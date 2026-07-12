@@ -1,0 +1,6379 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "Zotero Web API v3",
+    "description": "OpenAPI 3.0.3 specification of the Zotero Web API v3 (https://www.zotero.org/support/dev/web_api/v3). Authored for clean code generation with the Rust `progenitor` crate.\n\n## Progenitor compatibility\n- Auth is modeled as explicit header parameters (Zotero-API-Key) because progenitor does not interpret OpenAPI security schemes.\n- JSON request/response bodies use application/json. Binary downloads use application/octet-stream (maps to ByteStream).\n- No multipart/form-data: file upload auth/register steps use application/x-www-form-urlencoded (as Zotero does).\n- One response content type per status code.\n- nullable: true (3.0 style) is used instead of 3.1 null-union types.\n- libraryType path parameter (users|groups) + libraryId collapses duplicated user/group endpoints into a single operation.\n- The external file-upload POST (to the storage URL returned by authorization) is out-of-band and intentionally not modeled; clients handle it with their own HTTP client.\n",
+    "version": "3.0.0",
+    "contact": {
+      "name": "Zotero",
+      "url": "https://www.zotero.org/support/dev/web_api/v3"
+    },
+    "license": {
+      "name": "AGPL-3.0",
+      "url": "https://www.gnu.org/licenses/agpl-3.0.html"
+    }
+  },
+  "servers": [
+    {
+      "url": "https://api.zotero.org",
+      "description": "Zotero Web API production"
+    }
+  ],
+  "tags": [
+    {
+      "name": "Item Types & Fields",
+      "description": "Metadata: item types, fields, creator types, templates."
+    },
+    {
+      "name": "Keys",
+      "description": "API key inspection and deletion."
+    },
+    {
+      "name": "Collections",
+      "description": "Collection CRUD within a user/group library."
+    },
+    {
+      "name": "Items",
+      "description": "Item CRUD within a user/group library."
+    },
+    {
+      "name": "Searches",
+      "description": "Saved search CRUD within a user/group library."
+    },
+    {
+      "name": "Tags",
+      "description": "Tag listing and deletion within a user/group library."
+    },
+    {
+      "name": "Groups",
+      "description": "Group membership and metadata for a user."
+    },
+    {
+      "name": "Full-Text",
+      "description": "Full-text content index for attachment items."
+    },
+    {
+      "name": "Files",
+      "description": "Attachment file download and upload authorization/register."
+    },
+    {
+      "name": "Syncing",
+      "description": "Endpoints used for library synchronization."
+    }
+  ],
+  "paths": {
+    "/itemTypes": {
+      "get": {
+        "tags": [
+          "Item Types & Fields"
+        ],
+        "operationId": "getItemTypes",
+        "summary": "Get all item types",
+        "description": "Returns all available Zotero item types with localized names.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ZoteroApiKey"
+          },
+          {
+            "$ref": "#/components/parameters/ZoteroApiVersion"
+          },
+          {
+            "$ref": "#/components/parameters/Locale"
+          },
+          {
+            "$ref": "#/components/parameters/IfModifiedSinceHeader"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Array of item types.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ItemType"
+                  }
+                }
+              }
+            }
+          },
+          "304": {
+            "description": "Not Modified."
+          },
+          "400": {
+            "description": "Bad Request. Invalid parameter, type/field, or unparseable JSON."
+          }
+        }
+      }
+    },
+    "/itemFields": {
+      "get": {
+        "tags": [
+          "Item Types & Fields"
+        ],
+        "operationId": "getItemFields",
+        "summary": "Get all item fields",
+        "description": "Returns all available Zotero item fields with localized names.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ZoteroApiKey"
+          },
+          {
+            "$ref": "#/components/parameters/ZoteroApiVersion"
+          },
+          {
+            "$ref": "#/components/parameters/Locale"
+          },
+          {
+            "$ref": "#/components/parameters/IfModifiedSinceHeader"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Array of fields.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ItemField"
+                  }
+                }
+              }
+            }
+          },
+          "304": {
+            "description": "Not Modified."
+          },
+          "400": {
+            "description": "Bad Request. Invalid parameter, type/field, or unparseable JSON."
+          }
+        }
+      }
+    },
+    "/itemTypeFields": {
+      "get": {
+        "tags": [
+          "Item Types & Fields"
+        ],
+        "operationId": "getItemTypeFields",
+        "summary": "Get valid fields for an item type",
+        "description": "Returns the fields valid for the given item type.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ZoteroApiKey"
+          },
+          {
+            "$ref": "#/components/parameters/ZoteroApiVersion"
+          },
+          {
+            "name": "itemType",
+            "in": "query",
+            "required": true,
+            "description": "The item type.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/Locale"
+          },
+          {
+            "$ref": "#/components/parameters/IfModifiedSinceHeader"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Array of fields valid for the item type.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ItemField"
+                  }
+                }
+              }
+            }
+          },
+          "304": {
+            "description": "Not Modified."
+          },
+          "400": {
+            "description": "Bad Request. Invalid parameter, type/field, or unparseable JSON."
+          }
+        }
+      }
+    },
+    "/itemTypeCreatorTypes": {
+      "get": {
+        "tags": [
+          "Item Types & Fields"
+        ],
+        "operationId": "getItemTypeCreatorTypes",
+        "summary": "Get valid creator types for an item type",
+        "description": "Returns creator types valid for the given item type.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ZoteroApiKey"
+          },
+          {
+            "$ref": "#/components/parameters/ZoteroApiVersion"
+          },
+          {
+            "name": "itemType",
+            "in": "query",
+            "required": true,
+            "description": "The item type.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/Locale"
+          },
+          {
+            "$ref": "#/components/parameters/IfModifiedSinceHeader"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Array of creator types.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/CreatorType"
+                  }
+                }
+              }
+            }
+          },
+          "304": {
+            "description": "Not Modified."
+          },
+          "400": {
+            "description": "Bad Request. Invalid parameter, type/field, or unparseable JSON."
+          }
+        }
+      }
+    },
+    "/creatorFields": {
+      "get": {
+        "tags": [
+          "Item Types & Fields"
+        ],
+        "operationId": "getCreatorFields",
+        "summary": "Get localized creator fields",
+        "description": "Returns localized creator field names (firstName, lastName, name).",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ZoteroApiKey"
+          },
+          {
+            "$ref": "#/components/parameters/ZoteroApiVersion"
+          },
+          {
+            "$ref": "#/components/parameters/Locale"
+          },
+          {
+            "$ref": "#/components/parameters/IfModifiedSinceHeader"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Array of creator fields.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/CreatorField"
+                  }
+                }
+              }
+            }
+          },
+          "304": {
+            "description": "Not Modified."
+          },
+          "400": {
+            "description": "Bad Request. Invalid parameter, type/field, or unparseable JSON."
+          }
+        }
+      }
+    },
+    "/items/new": {
+      "get": {
+        "tags": [
+          "Item Types & Fields"
+        ],
+        "operationId": "getItemTemplate",
+        "summary": "Get a template for a new item",
+        "description": "Returns an empty editable-JSON template for the requested item type. Use this as the starting point for creating new items via POST to /{libraryType}/{libraryId}/items.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ZoteroApiKey"
+          },
+          {
+            "$ref": "#/components/parameters/ZoteroApiVersion"
+          },
+          {
+            "name": "itemType",
+            "in": "query",
+            "required": true,
+            "description": "The item type of the template.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/IfModifiedSinceHeader"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Empty item template.",
+            "headers": {},
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ItemTemplate"
+                }
+              }
+            }
+          },
+          "304": {
+            "description": "Not Modified."
+          },
+          "400": {
+            "description": "Bad Request. Invalid parameter, type/field, or unparseable JSON."
+          }
+        }
+      }
+    },
+    "/schema": {
+      "get": {
+        "tags": [
+          "Item Types & Fields"
+        ],
+        "operationId": "getSchema",
+        "summary": "Get the full Zotero schema",
+        "description": "Returns the entire Zotero schema including item types, fields, creator types, and translations for all locales.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ZoteroApiKey"
+          },
+          {
+            "$ref": "#/components/parameters/ZoteroApiVersion"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Full Zotero schema document.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "description": "Opaque schema object; treat as serde_json::Value."
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/keys/current": {
+      "get": {
+        "tags": [
+          "Keys"
+        ],
+        "operationId": "getCurrentKey",
+        "summary": "Get info for the current API key",
+        "description": "Returns user id, username, and privileges of the API key in the Zotero-API-Key header.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ZoteroApiKeyRequired"
+          },
+          {
+            "$ref": "#/components/parameters/ZoteroApiVersion"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Key info.",
+            "headers": {},
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KeyInfo"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden. Invalid API key, insufficient privileges."
+          }
+        }
+      }
+    },
+    "/keys/{key}": {
+      "get": {
+        "tags": [
+          "Keys"
+        ],
+        "operationId": "getKey",
+        "summary": "Get info for an API key",
+        "description": "Returns user id and privileges of the given API key.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/PathKey"
+          },
+          {
+            "$ref": "#/components/parameters/ZoteroApiVersion"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Key info.",
+            "headers": {},
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KeyInfo"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden. Invalid API key, insufficient privileges."
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "Keys"
+        ],
+        "operationId": "deleteKey",
+        "summary": "Delete an API key",
+        "description": "Deletes the given API key. Should only be done by the client that created it via OAuth.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/PathKey"
+          },
+          {
+            "$ref": "#/components/parameters/ZoteroApiVersion"
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Key deleted."
+          },
+          "403": {
+            "description": "Forbidden. Invalid API key, insufficient privileges."
+          }
+        }
+      }
+    },
+    "/users/{userID}/groups": {
+      "get": {
+        "tags": [
+          "Groups"
+        ],
+        "operationId": "getUserGroups",
+        "summary": "Get groups accessible to a user",
+        "description": "Returns groups the current API key has access to.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/PathUserId"
+          },
+          {
+            "$ref": "#/components/parameters/ZoteroApiKey"
+          },
+          {
+            "$ref": "#/components/parameters/ZoteroApiVersion"
+          },
+          {
+            "$ref": "#/components/parameters/Format"
+          },
+          {
+            "$ref": "#/components/parameters/Since"
+          },
+          {
+            "$ref": "#/components/parameters/Sort"
+          },
+          {
+            "$ref": "#/components/parameters/Direction"
+          },
+          {
+            "$ref": "#/components/parameters/Limit"
+          },
+          {
+            "$ref": "#/components/parameters/Start"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Groups.",
+            "headers": {
+              "Last-Modified-Version": {
+                "description": "Current library (multi-object) or object (single-object) version.",
+                "schema": {
+                  "type": "integer",
+                  "format": "int64"
+                }
+              },
+              "Total-Results": {
+                "description": "Total results across all pages.",
+                "schema": {
+                  "type": "integer",
+                  "format": "int64"
+                }
+              },
+              "Link": {
+                "description": "Pagination links (rel=first/prev/next/last/alternate).",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Group"
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden. Invalid API key, insufficient privileges."
+          },
+          "404": {
+            "description": "Not Found."
+          }
+        }
+      }
+    },
+    "/groups/{groupID}": {
+      "get": {
+        "tags": [
+          "Groups"
+        ],
+        "operationId": "getGroup",
+        "summary": "Get a group",
+        "description": "Returns metadata for a specific group.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/PathGroupId"
+          },
+          {
+            "$ref": "#/components/parameters/ZoteroApiKey"
+          },
+          {
+            "$ref": "#/components/parameters/ZoteroApiVersion"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Group metadata.",
+            "headers": {
+              "Last-Modified-Version": {
+                "description": "Current library (multi-object) or object (single-object) version.",
+                "schema": {
+                  "type": "integer",
+                  "format": "int64"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Group"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden. Invalid API key, insufficient privileges."
+          },
+          "404": {
+            "description": "Not Found."
+          }
+        }
+      }
+    },
+    "/{libraryType}/{libraryId}/collections": {
+      "get": {
+        "tags": [
+          "Collections"
+        ],
+        "operationId": "listCollections",
+        "summary": "List collections in a library",
+        "description": "Returns all collections. Supports search, sort, pagination, format=versions/keys.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/LibraryType"
+          },
+          {
+            "$ref": "#/components/parameters/LibraryId"
+          },
+          {
+            "$ref": "#/components/parameters/ZoteroApiKey"
+          },
+          {
+            "$ref": "#/components/parameters/ZoteroApiVersion"
+          },
+          {
+            "$ref": "#/components/parameters/Format"
+          },
+          {
+            "$ref": "#/components/parameters/Include"
+          },
+          {
+            "$ref": "#/components/parameters/Since"
+          },
+          {
+            "$ref": "#/components/parameters/Sort"
+          },
+          {
+            "$ref": "#/components/parameters/Direction"
+          },
+          {
+            "$ref": "#/components/parameters/Limit"
+          },
+          {
+            "$ref": "#/components/parameters/Start"
+          },
+          {
+            "$ref": "#/components/parameters/Q"
+          },
+          {
+            "$ref": "#/components/parameters/IfModifiedSinceVersion"
+          },
+          {
+            "$ref": "#/components/parameters/Locale"
+          },
+          {
+            "$ref": "#/components/parameters/Style"
+          },
+          {
+            "$ref": "#/components/parameters/Linkwrap"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Collections.",
+            "headers": {
+              "Last-Modified-Version": {
+                "description": "Current library (multi-object) or object (single-object) version.",
+                "schema": {
+                  "type": "integer",
+                  "format": "int64"
+                }
+              },
+              "Total-Results": {
+                "description": "Total results across all pages.",
+                "schema": {
+                  "type": "integer",
+                  "format": "int64"
+                }
+              },
+              "Link": {
+                "description": "Pagination links (rel=first/prev/next/last/alternate).",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Collection"
+                  }
+                }
+              }
+            }
+          },
+          "304": {
+            "description": "Not Modified."
+          },
+          "400": {
+            "description": "Bad Request. Invalid parameter, type/field, or unparseable JSON."
+          },
+          "403": {
+            "description": "Forbidden. Invalid API key, insufficient privileges."
+          },
+          "404": {
+            "description": "Not Found."
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "Collections"
+        ],
+        "operationId": "createCollections",
+        "summary": "Create one or more collections",
+        "description": "Creates up to 50 collections. Each is editable JSON. Returns successful/unchanged/failed map.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/LibraryType"
+          },
+          {
+            "$ref": "#/components/parameters/LibraryId"
+          },
+          {
+            "$ref": "#/components/parameters/ZoteroApiKeyRequired"
+          },
+          {
+            "$ref": "#/components/parameters/ZoteroApiVersion"
+          },
+          {
+            "$ref": "#/components/parameters/IfUnmodifiedSinceVersion"
+          },
+          {
+            "$ref": "#/components/parameters/ZoteroWriteToken"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/CollectionData"
+                },
+                "maxItems": 50
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Creation result.",
+            "headers": {
+              "Last-Modified-Version": {
+                "description": "Current library (multi-object) or object (single-object) version.",
+                "schema": {
+                  "type": "integer",
+                  "format": "int64"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MultiWriteResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request. Invalid parameter, type/field, or unparseable JSON."
+          },
+          "403": {
+            "description": "Forbidden. Invalid API key, insufficient privileges."
+          },
+          "409": {
+            "description": "Conflict. Library is locked."
+          },
+          "412": {
+            "description": "Precondition Failed. Version mismatch or duplicate write token."
+          },
+          "413": {
+            "description": "Request Entity Too Large. Too many items or quota exceeded."
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "Collections"
+        ],
+        "operationId": "deleteMultipleCollections",
+        "summary": "Delete multiple collections",
+        "description": "Deletes up to 50 collections.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/LibraryType"
+          },
+          {
+            "$ref": "#/components/parameters/LibraryId"
+          },
+          {
+            "$ref": "#/components/parameters/ZoteroApiKeyRequired"
+          },
+          {
+            "$ref": "#/components/parameters/ZoteroApiVersion"
+          },
+          {
+            "$ref": "#/components/parameters/CollectionKeyQuery"
+          },
+          {
+            "$ref": "#/components/parameters/IfUnmodifiedSinceVersion"
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Success (no content).",
+            "headers": {
+              "Last-Modified-Version": {
+                "description": "Current library (multi-object) or object (single-object) version.",
+                "schema": {
+                  "type": "integer",
+                  "format": "int64"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden. Invalid API key, insufficient privileges."
+          },
+          "409": {
+            "description": "Conflict. Library is locked."
+          },
+          "412": {
+            "description": "Precondition Failed. Version mismatch or duplicate write token."
+          },
+          "428": {
+            "description": "Precondition Required. If-Unmodified-Since-Version missing."
+          }
+        }
+      }
+    },
+    "/{libraryType}/{libraryId}/collections/top": {
+      "get": {
+        "tags": [
+          "Collections"
+        ],
+        "operationId": "listTopCollections",
+        "summary": "List top-level collections",
+        "description": "Returns only top-level collections (no parent).",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/LibraryType"
+          },
+          {
+            "$ref": "#/components/parameters/LibraryId"
+          },
+          {
+            "$ref": "#/components/parameters/ZoteroApiKey"
+          },
+          {
+            "$ref": "#/components/parameters/ZoteroApiVersion"
+          },
+          {
+            "$ref": "#/components/parameters/Format"
+          },
+          {
+            "$ref": "#/components/parameters/Include"
+          },
+          {
+            "$ref": "#/components/parameters/Since"
+          },
+          {
+            "$ref": "#/components/parameters/Sort"
+          },
+          {
+            "$ref": "#/components/parameters/Direction"
+          },
+          {
+            "$ref": "#/components/parameters/Limit"
+          },
+          {
+            "$ref": "#/components/parameters/Start"
+          },
+          {
+            "$ref": "#/components/parameters/Q"
+          },
+          {
+            "$ref": "#/components/parameters/IfModifiedSinceVersion"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Collections.",
+            "headers": {
+              "Last-Modified-Version": {
+                "description": "Current library (multi-object) or object (single-object) version.",
+                "schema": {
+                  "type": "integer",
+                  "format": "int64"
+                }
+              },
+              "Total-Results": {
+                "description": "Total results across all pages.",
+                "schema": {
+                  "type": "integer",
+                  "format": "int64"
+                }
+              },
+              "Link": {
+                "description": "Pagination links (rel=first/prev/next/last/alternate).",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Collection"
+                  }
+                }
+              }
+            }
+          },
+          "304": {
+            "description": "Not Modified."
+          },
+          "400": {
+            "description": "Bad Request. Invalid parameter, type/field, or unparseable JSON."
+          },
+          "403": {
+            "description": "Forbidden. Invalid API key, insufficient privileges."
+          },
+          "404": {
+            "description": "Not Found."
+          }
+        }
+      }
+    },
+    "/{libraryType}/{libraryId}/collections/{collectionKey}": {
+      "get": {
+        "tags": [
+          "Collections"
+        ],
+        "operationId": "getCollection",
+        "summary": "Get a collection",
+        "description": "Returns a single collection by key.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/LibraryType"
+          },
+          {
+            "$ref": "#/components/parameters/LibraryId"
+          },
+          {
+            "$ref": "#/components/parameters/CollectionKey"
+          },
+          {
+            "$ref": "#/components/parameters/ZoteroApiKey"
+          },
+          {
+            "$ref": "#/components/parameters/ZoteroApiVersion"
+          },
+          {
+            "$ref": "#/components/parameters/Include"
+          },
+          {
+            "$ref": "#/components/parameters/Locale"
+          },
+          {
+            "$ref": "#/components/parameters/Style"
+          },
+          {
+            "$ref": "#/components/parameters/Linkwrap"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The requested collection.",
+            "headers": {
+              "Last-Modified-Version": {
+                "description": "Current library (multi-object) or object (single-object) version.",
+                "schema": {
+                  "type": "integer",
+                  "format": "int64"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Collection"
+                }
+              }
+            }
+          },
+          "304": {
+            "description": "Not Modified."
+          },
+          "403": {
+            "description": "Forbidden. Invalid API key, insufficient privileges."
+          },
+          "404": {
+            "description": "Not Found."
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "Collections"
+        ],
+        "operationId": "updateCollection",
+        "summary": "Update a collection (full replace)",
+        "description": "Replaces the collection's editable JSON. Fields not specified will be removed.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/LibraryType"
+          },
+          {
+            "$ref": "#/components/parameters/LibraryId"
+          },
+          {
+            "$ref": "#/components/parameters/CollectionKey"
+          },
+          {
+            "$ref": "#/components/parameters/ZoteroApiKeyRequired"
+          },
+          {
+            "$ref": "#/components/parameters/ZoteroApiVersion"
+          },
+          {
+            "$ref": "#/components/parameters/IfUnmodifiedSinceVersion"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CollectionData"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Collection updated.",
+            "headers": {
+              "Last-Modified-Version": {
+                "description": "Current library (multi-object) or object (single-object) version.",
+                "schema": {
+                  "type": "integer",
+                  "format": "int64"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Collection"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request. Invalid parameter, type/field, or unparseable JSON."
+          },
+          "403": {
+            "description": "Forbidden. Invalid API key, insufficient privileges."
+          },
+          "409": {
+            "description": "Conflict. Library is locked."
+          },
+          "412": {
+            "description": "Precondition Failed. Version mismatch or duplicate write token."
+          }
+        }
+      },
+      "patch": {
+        "tags": [
+          "Collections"
+        ],
+        "operationId": "patchCollection",
+        "summary": "Partially update a collection",
+        "description": "PATCH semantics: only properties present are modified.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/LibraryType"
+          },
+          {
+            "$ref": "#/components/parameters/LibraryId"
+          },
+          {
+            "$ref": "#/components/parameters/CollectionKey"
+          },
+          {
+            "$ref": "#/components/parameters/ZoteroApiKeyRequired"
+          },
+          {
+            "$ref": "#/components/parameters/ZoteroApiVersion"
+          },
+          {
+            "$ref": "#/components/parameters/IfUnmodifiedSinceVersion"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CollectionPatch"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Success (no content).",
+            "headers": {
+              "Last-Modified-Version": {
+                "description": "Current library (multi-object) or object (single-object) version.",
+                "schema": {
+                  "type": "integer",
+                  "format": "int64"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request. Invalid parameter, type/field, or unparseable JSON."
+          },
+          "403": {
+            "description": "Forbidden. Invalid API key, insufficient privileges."
+          },
+          "409": {
+            "description": "Conflict. Library is locked."
+          },
+          "412": {
+            "description": "Precondition Failed. Version mismatch or duplicate write token."
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "Collections"
+        ],
+        "operationId": "deleteCollection",
+        "summary": "Delete a collection",
+        "description": "Deletes a single collection.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/LibraryType"
+          },
+          {
+            "$ref": "#/components/parameters/LibraryId"
+          },
+          {
+            "$ref": "#/components/parameters/CollectionKey"
+          },
+          {
+            "$ref": "#/components/parameters/ZoteroApiKeyRequired"
+          },
+          {
+            "$ref": "#/components/parameters/ZoteroApiVersion"
+          },
+          {
+            "$ref": "#/components/parameters/IfUnmodifiedSinceVersion"
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Success (no content).",
+            "headers": {
+              "Last-Modified-Version": {
+                "description": "Current library (multi-object) or object (single-object) version.",
+                "schema": {
+                  "type": "integer",
+                  "format": "int64"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden. Invalid API key, insufficient privileges."
+          },
+          "409": {
+            "description": "Conflict. Library is locked."
+          },
+          "412": {
+            "description": "Precondition Failed. Version mismatch or duplicate write token."
+          },
+          "428": {
+            "description": "Precondition Required. If-Unmodified-Since-Version missing."
+          }
+        }
+      }
+    },
+    "/{libraryType}/{libraryId}/collections/{collectionKey}/collections": {
+      "get": {
+        "tags": [
+          "Collections"
+        ],
+        "operationId": "listSubcollections",
+        "summary": "List subcollections",
+        "description": "Returns direct subcollections within the specified collection.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/LibraryType"
+          },
+          {
+            "$ref": "#/components/parameters/LibraryId"
+          },
+          {
+            "$ref": "#/components/parameters/CollectionKey"
+          },
+          {
+            "$ref": "#/components/parameters/ZoteroApiKey"
+          },
+          {
+            "$ref": "#/components/parameters/ZoteroApiVersion"
+          },
+          {
+            "$ref": "#/components/parameters/Format"
+          },
+          {
+            "$ref": "#/components/parameters/Include"
+          },
+          {
+            "$ref": "#/components/parameters/Since"
+          },
+          {
+            "$ref": "#/components/parameters/Sort"
+          },
+          {
+            "$ref": "#/components/parameters/Direction"
+          },
+          {
+            "$ref": "#/components/parameters/Limit"
+          },
+          {
+            "$ref": "#/components/parameters/Start"
+          },
+          {
+            "$ref": "#/components/parameters/IfModifiedSinceVersion"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Collections.",
+            "headers": {
+              "Last-Modified-Version": {
+                "description": "Current library (multi-object) or object (single-object) version.",
+                "schema": {
+                  "type": "integer",
+                  "format": "int64"
+                }
+              },
+              "Total-Results": {
+                "description": "Total results across all pages.",
+                "schema": {
+                  "type": "integer",
+                  "format": "int64"
+                }
+              },
+              "Link": {
+                "description": "Pagination links (rel=first/prev/next/last/alternate).",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Collection"
+                  }
+                }
+              }
+            }
+          },
+          "304": {
+            "description": "Not Modified."
+          },
+          "400": {
+            "description": "Bad Request. Invalid parameter, type/field, or unparseable JSON."
+          },
+          "403": {
+            "description": "Forbidden. Invalid API key, insufficient privileges."
+          },
+          "404": {
+            "description": "Not Found."
+          }
+        }
+      }
+    },
+    "/{libraryType}/{libraryId}/items": {
+      "get": {
+        "tags": [
+          "Items"
+        ],
+        "operationId": "listItems",
+        "summary": "List items in a library",
+        "description": "Returns all items excluding trashed. Supports search, sort, pagination, format=versions/keys for sync.",
+        "parameters": [
+          {
+            "name": "libraryType",
+            "in": "path",
+            "required": true,
+            "description": "Whether the library belongs to a user or a group.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "users",
+                "groups"
+              ]
+            }
+          },
+          {
+            "name": "libraryId",
+            "in": "path",
+            "required": true,
+            "description": "Numeric user or group ID.",
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "Zotero-API-Key",
+            "in": "header",
+            "required": false,
+            "description": "API key for authentication. Required for non-public libraries.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Zotero-API-Version",
+            "in": "header",
+            "required": false,
+            "description": "API version to use. Defaults to 3.",
+            "schema": {
+              "type": "integer",
+              "default": 3
+            }
+          },
+          {
+            "name": "format",
+            "in": "query",
+            "required": false,
+            "description": "Output format. json=JSON array/object, keys=newline keys, versions=key→version map, atom=Atom feed, bib=bibliography XHTML, others=export formats.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "json",
+                "keys",
+                "versions",
+                "atom",
+                "bib",
+                "bibtex",
+                "biblatex",
+                "bookmarks",
+                "coins",
+                "csljson",
+                "csv",
+                "mods",
+                "refer",
+                "rdf_bibliontology",
+                "rdf_dc",
+                "rdf_zotero",
+                "ris",
+                "tei",
+                "wikipedia"
+              ],
+              "default": "json"
+            }
+          },
+          {
+            "name": "include",
+            "in": "query",
+            "required": false,
+            "description": "Additional formats in JSON data block (comma-separated, e.g. data,bib).",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "since",
+            "in": "query",
+            "required": false,
+            "description": "Only objects modified after this library version.",
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "default": 0,
+              "minimum": 0
+            }
+          },
+          {
+            "name": "sort",
+            "in": "query",
+            "required": false,
+            "description": "Field to sort by. numItems is for tags only.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "dateAdded",
+                "dateModified",
+                "title",
+                "creator",
+                "itemType",
+                "date",
+                "publisher",
+                "publicationTitle",
+                "journalAbbreviation",
+                "language",
+                "accessDate",
+                "libraryCatalog",
+                "callNumber",
+                "rights",
+                "addedBy",
+                "numItems"
+              ]
+            }
+          },
+          {
+            "name": "direction",
+            "in": "query",
+            "required": false,
+            "description": "Sort direction.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "asc",
+                "desc"
+              ]
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "Max results (1–100 Web API). Required for export formats.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 25
+            }
+          },
+          {
+            "name": "start",
+            "in": "query",
+            "required": false,
+            "description": "Index of first result.",
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0
+            }
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "required": false,
+            "description": "Quick search (titles + creators by default). Phrase search only.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "qmode",
+            "in": "query",
+            "required": false,
+            "description": "Quick search mode for items. 'everything' includes full-text content.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "titleCreatorYear",
+                "everything"
+              ],
+              "default": "titleCreatorYear"
+            }
+          },
+          {
+            "name": "itemType",
+            "in": "query",
+            "required": false,
+            "description": "Item type search (Boolean: book, 'book || journalArticle', -attachment for NOT).",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "tag",
+            "in": "query",
+            "required": false,
+            "description": "Tag search (Boolean: foo, 'foo || bar', -foo for NOT, &-separated for AND).",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "itemKey",
+            "in": "query",
+            "required": false,
+            "description": "Comma-separated list of up to 50 item keys.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "includeTrashed",
+            "in": "query",
+            "required": false,
+            "description": "Include trashed items.",
+            "schema": {
+              "type": "integer",
+              "enum": [
+                0,
+                1
+              ],
+              "default": 0
+            }
+          },
+          {
+            "name": "If-Modified-Since-Version",
+            "in": "header",
+            "required": false,
+            "description": "Conditional-GET precondition. Returns 304 if not changed since this version.",
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "locale",
+            "in": "query",
+            "required": false,
+            "description": "Locale for localized names (e.g. fr-FR).",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "style",
+            "in": "query",
+            "required": false,
+            "description": "CSL style file name (without .csl) or remote CSL URL.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "linkwrap",
+            "in": "query",
+            "required": false,
+            "description": "Set to 1 to wrap URLs/DOIs as links in bib/citation output.",
+            "schema": {
+              "type": "integer",
+              "enum": [
+                0,
+                1
+              ],
+              "default": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Items.",
+            "headers": {
+              "Last-Modified-Version": {
+                "description": "Current library (multi-object) or object (single-object) version.",
+                "schema": {
+                  "type": "integer",
+                  "format": "int64"
+                }
+              },
+              "Total-Results": {
+                "description": "Total results across all pages.",
+                "schema": {
+                  "type": "integer",
+                  "format": "int64"
+                }
+              },
+              "Link": {
+                "description": "Pagination links (rel=first/prev/next/last/alternate).",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Item"
+                  }
+                }
+              }
+            }
+          },
+          "304": {
+            "description": "Not Modified."
+          },
+          "400": {
+            "description": "Bad Request. Invalid parameter, type/field, or unparseable JSON."
+          },
+          "403": {
+            "description": "Forbidden. Invalid API key, insufficient privileges."
+          },
+          "404": {
+            "description": "Not Found."
+          },
+          "429": {
+            "description": "Too Many Requests. Rate limited; honor Retry-After."
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "Items"
+        ],
+        "operationId": "createItems",
+        "summary": "Create one or more items",
+        "description": "Creates up to 50 items. Each is editable JSON. Response: successful/unchanged/failed map.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/LibraryType"
+          },
+          {
+            "$ref": "#/components/parameters/LibraryId"
+          },
+          {
+            "$ref": "#/components/parameters/ZoteroApiKeyRequired"
+          },
+          {
+            "$ref": "#/components/parameters/ZoteroApiVersion"
+          },
+          {
+            "$ref": "#/components/parameters/IfUnmodifiedSinceVersion"
+          },
+          {
+            "$ref": "#/components/parameters/ZoteroWriteToken"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/ItemData"
+                },
+                "maxItems": 50
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Creation result.",
+            "headers": {
+              "Last-Modified-Version": {
+                "description": "Current library (multi-object) or object (single-object) version.",
+                "schema": {
+                  "type": "integer",
+                  "format": "int64"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MultiWriteResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request. Invalid parameter, type/field, or unparseable JSON."
+          },
+          "403": {
+            "description": "Forbidden. Invalid API key, insufficient privileges."
+          },
+          "409": {
+            "description": "Conflict. Library is locked."
+          },
+          "412": {
+            "description": "Precondition Failed. Version mismatch or duplicate write token."
+          },
+          "413": {
+            "description": "Request Entity Too Large. Too many items or quota exceeded."
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "Items"
+        ],
+        "operationId": "deleteMultipleItems",
+        "summary": "Delete multiple items",
+        "description": "Deletes up to 50 items.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/LibraryType"
+          },
+          {
+            "$ref": "#/components/parameters/LibraryId"
+          },
+          {
+            "$ref": "#/components/parameters/ZoteroApiKeyRequired"
+          },
+          {
+            "$ref": "#/components/parameters/ZoteroApiVersion"
+          },
+          {
+            "$ref": "#/components/parameters/ItemKeyQuery"
+          },
+          {
+            "$ref": "#/components/parameters/IfUnmodifiedSinceVersion"
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Success (no content).",
+            "headers": {
+              "Last-Modified-Version": {
+                "description": "Current library (multi-object) or object (single-object) version.",
+                "schema": {
+                  "type": "integer",
+                  "format": "int64"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden. Invalid API key, insufficient privileges."
+          },
+          "409": {
+            "description": "Conflict. Library is locked."
+          },
+          "412": {
+            "description": "Precondition Failed. Version mismatch or duplicate write token."
+          },
+          "428": {
+            "description": "Precondition Required. If-Unmodified-Since-Version missing."
+          }
+        }
+      }
+    },
+    "/{libraryType}/{libraryId}/items/top": {
+      "get": {
+        "tags": [
+          "Items"
+        ],
+        "operationId": "listTopItems",
+        "summary": "List top-level items",
+        "description": "Returns top-level items excluding trashed and child items.",
+        "parameters": [
+          {
+            "name": "libraryType",
+            "in": "path",
+            "required": true,
+            "description": "Whether the library belongs to a user or a group.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "users",
+                "groups"
+              ]
+            }
+          },
+          {
+            "name": "libraryId",
+            "in": "path",
+            "required": true,
+            "description": "Numeric user or group ID.",
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "Zotero-API-Key",
+            "in": "header",
+            "required": false,
+            "description": "API key for authentication. Required for non-public libraries.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Zotero-API-Version",
+            "in": "header",
+            "required": false,
+            "description": "API version to use. Defaults to 3.",
+            "schema": {
+              "type": "integer",
+              "default": 3
+            }
+          },
+          {
+            "name": "format",
+            "in": "query",
+            "required": false,
+            "description": "Output format. json=JSON array/object, keys=newline keys, versions=key→version map, atom=Atom feed, bib=bibliography XHTML, others=export formats.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "json",
+                "keys",
+                "versions",
+                "atom",
+                "bib",
+                "bibtex",
+                "biblatex",
+                "bookmarks",
+                "coins",
+                "csljson",
+                "csv",
+                "mods",
+                "refer",
+                "rdf_bibliontology",
+                "rdf_dc",
+                "rdf_zotero",
+                "ris",
+                "tei",
+                "wikipedia"
+              ],
+              "default": "json"
+            }
+          },
+          {
+            "name": "include",
+            "in": "query",
+            "required": false,
+            "description": "Additional formats in JSON data block (comma-separated, e.g. data,bib).",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "since",
+            "in": "query",
+            "required": false,
+            "description": "Only objects modified after this library version.",
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "default": 0,
+              "minimum": 0
+            }
+          },
+          {
+            "name": "sort",
+            "in": "query",
+            "required": false,
+            "description": "Field to sort by. numItems is for tags only.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "dateAdded",
+                "dateModified",
+                "title",
+                "creator",
+                "itemType",
+                "date",
+                "publisher",
+                "publicationTitle",
+                "journalAbbreviation",
+                "language",
+                "accessDate",
+                "libraryCatalog",
+                "callNumber",
+                "rights",
+                "addedBy",
+                "numItems"
+              ]
+            }
+          },
+          {
+            "name": "direction",
+            "in": "query",
+            "required": false,
+            "description": "Sort direction.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "asc",
+                "desc"
+              ]
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "Max results (1–100 Web API). Required for export formats.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 25
+            }
+          },
+          {
+            "name": "start",
+            "in": "query",
+            "required": false,
+            "description": "Index of first result.",
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0
+            }
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "required": false,
+            "description": "Quick search (titles + creators by default). Phrase search only.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "qmode",
+            "in": "query",
+            "required": false,
+            "description": "Quick search mode for items. 'everything' includes full-text content.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "titleCreatorYear",
+                "everything"
+              ],
+              "default": "titleCreatorYear"
+            }
+          },
+          {
+            "name": "itemType",
+            "in": "query",
+            "required": false,
+            "description": "Item type search (Boolean: book, 'book || journalArticle', -attachment for NOT).",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "tag",
+            "in": "query",
+            "required": false,
+            "description": "Tag search (Boolean: foo, 'foo || bar', -foo for NOT, &-separated for AND).",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "itemKey",
+            "in": "query",
+            "required": false,
+            "description": "Comma-separated list of up to 50 item keys.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "includeTrashed",
+            "in": "query",
+            "required": false,
+            "description": "Include trashed items.",
+            "schema": {
+              "type": "integer",
+              "enum": [
+                0,
+                1
+              ],
+              "default": 0
+            }
+          },
+          {
+            "name": "If-Modified-Since-Version",
+            "in": "header",
+            "required": false,
+            "description": "Conditional-GET precondition. Returns 304 if not changed since this version.",
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "locale",
+            "in": "query",
+            "required": false,
+            "description": "Locale for localized names (e.g. fr-FR).",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "style",
+            "in": "query",
+            "required": false,
+            "description": "CSL style file name (without .csl) or remote CSL URL.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "linkwrap",
+            "in": "query",
+            "required": false,
+            "description": "Set to 1 to wrap URLs/DOIs as links in bib/citation output.",
+            "schema": {
+              "type": "integer",
+              "enum": [
+                0,
+                1
+              ],
+              "default": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Items.",
+            "headers": {
+              "Last-Modified-Version": {
+                "description": "Current library (multi-object) or object (single-object) version.",
+                "schema": {
+                  "type": "integer",
+                  "format": "int64"
+                }
+              },
+              "Total-Results": {
+                "description": "Total results across all pages.",
+                "schema": {
+                  "type": "integer",
+                  "format": "int64"
+                }
+              },
+              "Link": {
+                "description": "Pagination links (rel=first/prev/next/last/alternate).",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Item"
+                  }
+                }
+              }
+            }
+          },
+          "304": {
+            "description": "Not Modified."
+          },
+          "400": {
+            "description": "Bad Request. Invalid parameter, type/field, or unparseable JSON."
+          },
+          "403": {
+            "description": "Forbidden. Invalid API key, insufficient privileges."
+          },
+          "404": {
+            "description": "Not Found."
+          }
+        }
+      }
+    },
+    "/{libraryType}/{libraryId}/items/trash": {
+      "get": {
+        "tags": [
+          "Items"
+        ],
+        "operationId": "listTrashedItems",
+        "summary": "List items in the trash",
+        "description": "Returns items in the trash.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/LibraryType"
+          },
+          {
+            "$ref": "#/components/parameters/LibraryId"
+          },
+          {
+            "$ref": "#/components/parameters/ZoteroApiKey"
+          },
+          {
+            "$ref": "#/components/parameters/ZoteroApiVersion"
+          },
+          {
+            "$ref": "#/components/parameters/Format"
+          },
+          {
+            "$ref": "#/components/parameters/Include"
+          },
+          {
+            "$ref": "#/components/parameters/Sort"
+          },
+          {
+            "$ref": "#/components/parameters/Direction"
+          },
+          {
+            "$ref": "#/components/parameters/Limit"
+          },
+          {
+            "$ref": "#/components/parameters/Start"
+          },
+          {
+            "$ref": "#/components/parameters/Q"
+          },
+          {
+            "$ref": "#/components/parameters/IfModifiedSinceVersion"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Items.",
+            "headers": {
+              "Last-Modified-Version": {
+                "description": "Current library (multi-object) or object (single-object) version.",
+                "schema": {
+                  "type": "integer",
+                  "format": "int64"
+                }
+              },
+              "Total-Results": {
+                "description": "Total results across all pages.",
+                "schema": {
+                  "type": "integer",
+                  "format": "int64"
+                }
+              },
+              "Link": {
+                "description": "Pagination links (rel=first/prev/next/last/alternate).",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Item"
+                  }
+                }
+              }
+            }
+          },
+          "304": {
+            "description": "Not Modified."
+          },
+          "400": {
+            "description": "Bad Request. Invalid parameter, type/field, or unparseable JSON."
+          },
+          "403": {
+            "description": "Forbidden. Invalid API key, insufficient privileges."
+          },
+          "404": {
+            "description": "Not Found."
+          }
+        }
+      }
+    },
+    "/{libraryType}/{libraryId}/items/{itemKey}": {
+      "get": {
+        "tags": [
+          "Items"
+        ],
+        "operationId": "getItem",
+        "summary": "Get a specific item",
+        "description": "Returns a single item by key.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/LibraryType"
+          },
+          {
+            "$ref": "#/components/parameters/LibraryId"
+          },
+          {
+            "$ref": "#/components/parameters/ItemKey"
+          },
+          {
+            "$ref": "#/components/parameters/ZoteroApiKey"
+          },
+          {
+            "$ref": "#/components/parameters/ZoteroApiVersion"
+          },
+          {
+            "$ref": "#/components/parameters/Include"
+          },
+          {
+            "$ref": "#/components/parameters/Locale"
+          },
+          {
+            "$ref": "#/components/parameters/Style"
+          },
+          {
+            "$ref": "#/components/parameters/Linkwrap"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The requested item.",
+            "headers": {
+              "Last-Modified-Version": {
+                "description": "Current library (multi-object) or object (single-object) version.",
+                "schema": {
+                  "type": "integer",
+                  "format": "int64"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Item"
+                }
+              }
+            }
+          },
+          "304": {
+            "description": "Not Modified."
+          },
+          "403": {
+            "description": "Forbidden. Invalid API key, insufficient privileges."
+          },
+          "404": {
+            "description": "Not Found."
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "Items"
+        ],
+        "operationId": "updateItem",
+        "summary": "Update an item (full replace)",
+        "description": "Replaces the item's editable JSON. Fields not specified will be removed.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/LibraryType"
+          },
+          {
+            "$ref": "#/components/parameters/LibraryId"
+          },
+          {
+            "$ref": "#/components/parameters/ItemKey"
+          },
+          {
+            "$ref": "#/components/parameters/ZoteroApiKeyRequired"
+          },
+          {
+            "$ref": "#/components/parameters/ZoteroApiVersion"
+          },
+          {
+            "$ref": "#/components/parameters/IfUnmodifiedSinceVersion"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ItemData"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Success (no content).",
+            "headers": {
+              "Last-Modified-Version": {
+                "description": "Current library (multi-object) or object (single-object) version.",
+                "schema": {
+                  "type": "integer",
+                  "format": "int64"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request. Invalid parameter, type/field, or unparseable JSON."
+          },
+          "403": {
+            "description": "Forbidden. Invalid API key, insufficient privileges."
+          },
+          "409": {
+            "description": "Conflict. Library is locked."
+          },
+          "412": {
+            "description": "Precondition Failed. Version mismatch or duplicate write token."
+          }
+        }
+      },
+      "patch": {
+        "tags": [
+          "Items"
+        ],
+        "operationId": "patchItem",
+        "summary": "Partially update an item",
+        "description": "PATCH semantics: only properties present are modified.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/LibraryType"
+          },
+          {
+            "$ref": "#/components/parameters/LibraryId"
+          },
+          {
+            "$ref": "#/components/parameters/ItemKey"
+          },
+          {
+            "$ref": "#/components/parameters/ZoteroApiKeyRequired"
+          },
+          {
+            "$ref": "#/components/parameters/ZoteroApiVersion"
+          },
+          {
+            "$ref": "#/components/parameters/IfUnmodifiedSinceVersion"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ItemPatch"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Success (no content).",
+            "headers": {
+              "Last-Modified-Version": {
+                "description": "Current library (multi-object) or object (single-object) version.",
+                "schema": {
+                  "type": "integer",
+                  "format": "int64"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request. Invalid parameter, type/field, or unparseable JSON."
+          },
+          "403": {
+            "description": "Forbidden. Invalid API key, insufficient privileges."
+          },
+          "409": {
+            "description": "Conflict. Library is locked."
+          },
+          "412": {
+            "description": "Precondition Failed. Version mismatch or duplicate write token."
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "Items"
+        ],
+        "operationId": "deleteItem",
+        "summary": "Delete an item",
+        "description": "Deletes a single item.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/LibraryType"
+          },
+          {
+            "$ref": "#/components/parameters/LibraryId"
+          },
+          {
+            "$ref": "#/components/parameters/ItemKey"
+          },
+          {
+            "$ref": "#/components/parameters/ZoteroApiKeyRequired"
+          },
+          {
+            "$ref": "#/components/parameters/ZoteroApiVersion"
+          },
+          {
+            "$ref": "#/components/parameters/IfUnmodifiedSinceVersion"
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Success (no content).",
+            "headers": {
+              "Last-Modified-Version": {
+                "description": "Current library (multi-object) or object (single-object) version.",
+                "schema": {
+                  "type": "integer",
+                  "format": "int64"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden. Invalid API key, insufficient privileges."
+          },
+          "409": {
+            "description": "Conflict. Library is locked."
+          },
+          "412": {
+            "description": "Precondition Failed. Version mismatch or duplicate write token."
+          },
+          "428": {
+            "description": "Precondition Required. If-Unmodified-Since-Version missing."
+          }
+        }
+      }
+    },
+    "/{libraryType}/{libraryId}/items/{itemKey}/children": {
+      "get": {
+        "tags": [
+          "Items"
+        ],
+        "operationId": "listItemChildren",
+        "summary": "List child items of an item",
+        "description": "Returns child items (notes, attachments) of the specified item.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/LibraryType"
+          },
+          {
+            "$ref": "#/components/parameters/LibraryId"
+          },
+          {
+            "$ref": "#/components/parameters/ItemKey"
+          },
+          {
+            "$ref": "#/components/parameters/ZoteroApiKey"
+          },
+          {
+            "$ref": "#/components/parameters/ZoteroApiVersion"
+          },
+          {
+            "$ref": "#/components/parameters/Format"
+          },
+          {
+            "$ref": "#/components/parameters/Include"
+          },
+          {
+            "$ref": "#/components/parameters/Since"
+          },
+          {
+            "$ref": "#/components/parameters/Sort"
+          },
+          {
+            "$ref": "#/components/parameters/Direction"
+          },
+          {
+            "$ref": "#/components/parameters/Limit"
+          },
+          {
+            "$ref": "#/components/parameters/Start"
+          },
+          {
+            "$ref": "#/components/parameters/Q"
+          },
+          {
+            "$ref": "#/components/parameters/ItemTypeParam"
+          },
+          {
+            "$ref": "#/components/parameters/TagParam"
+          },
+          {
+            "$ref": "#/components/parameters/IfModifiedSinceVersion"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Items.",
+            "headers": {
+              "Last-Modified-Version": {
+                "description": "Current library (multi-object) or object (single-object) version.",
+                "schema": {
+                  "type": "integer",
+                  "format": "int64"
+                }
+              },
+              "Total-Results": {
+                "description": "Total results across all pages.",
+                "schema": {
+                  "type": "integer",
+                  "format": "int64"
+                }
+              },
+              "Link": {
+                "description": "Pagination links (rel=first/prev/next/last/alternate).",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Item"
+                  }
+                }
+              }
+            }
+          },
+          "304": {
+            "description": "Not Modified."
+          },
+          "400": {
+            "description": "Bad Request. Invalid parameter, type/field, or unparseable JSON."
+          },
+          "403": {
+            "description": "Forbidden. Invalid API key, insufficient privileges."
+          },
+          "404": {
+            "description": "Not Found."
+          }
+        }
+      }
+    },
+    "/{libraryType}/{libraryId}/collections/{collectionKey}/items": {
+      "get": {
+        "tags": [
+          "Items"
+        ],
+        "operationId": "listCollectionItems",
+        "summary": "List items in a collection",
+        "description": "Returns items within the specified collection.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/LibraryType"
+          },
+          {
+            "$ref": "#/components/parameters/LibraryId"
+          },
+          {
+            "$ref": "#/components/parameters/CollectionKey"
+          },
+          {
+            "$ref": "#/components/parameters/ZoteroApiKey"
+          },
+          {
+            "$ref": "#/components/parameters/ZoteroApiVersion"
+          },
+          {
+            "$ref": "#/components/parameters/Format"
+          },
+          {
+            "$ref": "#/components/parameters/Include"
+          },
+          {
+            "$ref": "#/components/parameters/Since"
+          },
+          {
+            "$ref": "#/components/parameters/Sort"
+          },
+          {
+            "$ref": "#/components/parameters/Direction"
+          },
+          {
+            "$ref": "#/components/parameters/Limit"
+          },
+          {
+            "$ref": "#/components/parameters/Start"
+          },
+          {
+            "$ref": "#/components/parameters/Q"
+          },
+          {
+            "$ref": "#/components/parameters/QModeItems"
+          },
+          {
+            "$ref": "#/components/parameters/ItemTypeParam"
+          },
+          {
+            "$ref": "#/components/parameters/TagParam"
+          },
+          {
+            "$ref": "#/components/parameters/ItemKeyQuery"
+          },
+          {
+            "$ref": "#/components/parameters/IfModifiedSinceVersion"
+          },
+          {
+            "$ref": "#/components/parameters/Locale"
+          },
+          {
+            "$ref": "#/components/parameters/Style"
+          },
+          {
+            "$ref": "#/components/parameters/Linkwrap"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Items.",
+            "headers": {
+              "Last-Modified-Version": {
+                "description": "Current library (multi-object) or object (single-object) version.",
+                "schema": {
+                  "type": "integer",
+                  "format": "int64"
+                }
+              },
+              "Total-Results": {
+                "description": "Total results across all pages.",
+                "schema": {
+                  "type": "integer",
+                  "format": "int64"
+                }
+              },
+              "Link": {
+                "description": "Pagination links (rel=first/prev/next/last/alternate).",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Item"
+                  }
+                }
+              }
+            }
+          },
+          "304": {
+            "description": "Not Modified."
+          },
+          "400": {
+            "description": "Bad Request. Invalid parameter, type/field, or unparseable JSON."
+          },
+          "403": {
+            "description": "Forbidden. Invalid API key, insufficient privileges."
+          },
+          "404": {
+            "description": "Not Found."
+          }
+        }
+      }
+    },
+    "/{libraryType}/{libraryId}/collections/{collectionKey}/items/top": {
+      "get": {
+        "tags": [
+          "Items"
+        ],
+        "operationId": "listCollectionTopItems",
+        "summary": "List top-level items in a collection",
+        "description": "Returns top-level items within the specified collection.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/LibraryType"
+          },
+          {
+            "$ref": "#/components/parameters/LibraryId"
+          },
+          {
+            "$ref": "#/components/parameters/CollectionKey"
+          },
+          {
+            "$ref": "#/components/parameters/ZoteroApiKey"
+          },
+          {
+            "$ref": "#/components/parameters/ZoteroApiVersion"
+          },
+          {
+            "$ref": "#/components/parameters/Format"
+          },
+          {
+            "$ref": "#/components/parameters/Include"
+          },
+          {
+            "$ref": "#/components/parameters/Since"
+          },
+          {
+            "$ref": "#/components/parameters/Sort"
+          },
+          {
+            "$ref": "#/components/parameters/Direction"
+          },
+          {
+            "$ref": "#/components/parameters/Limit"
+          },
+          {
+            "$ref": "#/components/parameters/Start"
+          },
+          {
+            "$ref": "#/components/parameters/Q"
+          },
+          {
+            "$ref": "#/components/parameters/QModeItems"
+          },
+          {
+            "$ref": "#/components/parameters/ItemTypeParam"
+          },
+          {
+            "$ref": "#/components/parameters/TagParam"
+          },
+          {
+            "$ref": "#/components/parameters/ItemKeyQuery"
+          },
+          {
+            "$ref": "#/components/parameters/IfModifiedSinceVersion"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Items.",
+            "headers": {
+              "Last-Modified-Version": {
+                "description": "Current library (multi-object) or object (single-object) version.",
+                "schema": {
+                  "type": "integer",
+                  "format": "int64"
+                }
+              },
+              "Total-Results": {
+                "description": "Total results across all pages.",
+                "schema": {
+                  "type": "integer",
+                  "format": "int64"
+                }
+              },
+              "Link": {
+                "description": "Pagination links (rel=first/prev/next/last/alternate).",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Item"
+                  }
+                }
+              }
+            }
+          },
+          "304": {
+            "description": "Not Modified."
+          },
+          "400": {
+            "description": "Bad Request. Invalid parameter, type/field, or unparseable JSON."
+          },
+          "403": {
+            "description": "Forbidden. Invalid API key, insufficient privileges."
+          },
+          "404": {
+            "description": "Not Found."
+          }
+        }
+      }
+    },
+    "/{libraryType}/{libraryId}/publications/items": {
+      "get": {
+        "tags": [
+          "Items"
+        ],
+        "operationId": "listPublicationsItems",
+        "summary": "List items in My Publications",
+        "description": "Returns items in the user's My Publications list.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/LibraryType"
+          },
+          {
+            "$ref": "#/components/parameters/LibraryId"
+          },
+          {
+            "$ref": "#/components/parameters/ZoteroApiKey"
+          },
+          {
+            "$ref": "#/components/parameters/ZoteroApiVersion"
+          },
+          {
+            "$ref": "#/components/parameters/Format"
+          },
+          {
+            "$ref": "#/components/parameters/Include"
+          },
+          {
+            "$ref": "#/components/parameters/Sort"
+          },
+          {
+            "$ref": "#/components/parameters/Direction"
+          },
+          {
+            "$ref": "#/components/parameters/Limit"
+          },
+          {
+            "$ref": "#/components/parameters/Start"
+          },
+          {
+            "$ref": "#/components/parameters/Q"
+          },
+          {
+            "$ref": "#/components/parameters/IfModifiedSinceVersion"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Items.",
+            "headers": {
+              "Last-Modified-Version": {
+                "description": "Current library (multi-object) or object (single-object) version.",
+                "schema": {
+                  "type": "integer",
+                  "format": "int64"
+                }
+              },
+              "Total-Results": {
+                "description": "Total results across all pages.",
+                "schema": {
+                  "type": "integer",
+                  "format": "int64"
+                }
+              },
+              "Link": {
+                "description": "Pagination links (rel=first/prev/next/last/alternate).",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Item"
+                  }
+                }
+              }
+            }
+          },
+          "304": {
+            "description": "Not Modified."
+          },
+          "400": {
+            "description": "Bad Request. Invalid parameter, type/field, or unparseable JSON."
+          },
+          "403": {
+            "description": "Forbidden. Invalid API key, insufficient privileges."
+          },
+          "404": {
+            "description": "Not Found."
+          }
+        }
+      }
+    },
+    "/{libraryType}/{libraryId}/searches": {
+      "get": {
+        "tags": [
+          "Searches"
+        ],
+        "operationId": "listSearches",
+        "summary": "List saved searches",
+        "description": "Returns all saved searches (metadata only, not results).",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/LibraryType"
+          },
+          {
+            "$ref": "#/components/parameters/LibraryId"
+          },
+          {
+            "$ref": "#/components/parameters/ZoteroApiKey"
+          },
+          {
+            "$ref": "#/components/parameters/ZoteroApiVersion"
+          },
+          {
+            "$ref": "#/components/parameters/Format"
+          },
+          {
+            "$ref": "#/components/parameters/Since"
+          },
+          {
+            "$ref": "#/components/parameters/Limit"
+          },
+          {
+            "$ref": "#/components/parameters/Start"
+          },
+          {
+            "$ref": "#/components/parameters/IfModifiedSinceVersion"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Saved searches.",
+            "headers": {
+              "Last-Modified-Version": {
+                "description": "Current library (multi-object) or object (single-object) version.",
+                "schema": {
+                  "type": "integer",
+                  "format": "int64"
+                }
+              },
+              "Total-Results": {
+                "description": "Total results across all pages.",
+                "schema": {
+                  "type": "integer",
+                  "format": "int64"
+                }
+              },
+              "Link": {
+                "description": "Pagination links (rel=first/prev/next/last/alternate).",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Search"
+                  }
+                }
+              }
+            }
+          },
+          "304": {
+            "description": "Not Modified."
+          },
+          "400": {
+            "description": "Bad Request. Invalid parameter, type/field, or unparseable JSON."
+          },
+          "403": {
+            "description": "Forbidden. Invalid API key, insufficient privileges."
+          },
+          "404": {
+            "description": "Not Found."
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "Searches"
+        ],
+        "operationId": "createSearches",
+        "summary": "Create one or more saved searches",
+        "description": "Creates up to 50 saved searches.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/LibraryType"
+          },
+          {
+            "$ref": "#/components/parameters/LibraryId"
+          },
+          {
+            "$ref": "#/components/parameters/ZoteroApiKeyRequired"
+          },
+          {
+            "$ref": "#/components/parameters/ZoteroApiVersion"
+          },
+          {
+            "$ref": "#/components/parameters/IfUnmodifiedSinceVersion"
+          },
+          {
+            "$ref": "#/components/parameters/ZoteroWriteToken"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/SearchData"
+                },
+                "maxItems": 50
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Creation result.",
+            "headers": {
+              "Last-Modified-Version": {
+                "description": "Current library (multi-object) or object (single-object) version.",
+                "schema": {
+                  "type": "integer",
+                  "format": "int64"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MultiWriteResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request. Invalid parameter, type/field, or unparseable JSON."
+          },
+          "403": {
+            "description": "Forbidden. Invalid API key, insufficient privileges."
+          },
+          "409": {
+            "description": "Conflict. Library is locked."
+          },
+          "412": {
+            "description": "Precondition Failed. Version mismatch or duplicate write token."
+          },
+          "413": {
+            "description": "Request Entity Too Large. Too many items or quota exceeded."
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "Searches"
+        ],
+        "operationId": "deleteMultipleSearches",
+        "summary": "Delete multiple saved searches",
+        "description": "Deletes up to 50 saved searches.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/LibraryType"
+          },
+          {
+            "$ref": "#/components/parameters/LibraryId"
+          },
+          {
+            "$ref": "#/components/parameters/ZoteroApiKeyRequired"
+          },
+          {
+            "$ref": "#/components/parameters/ZoteroApiVersion"
+          },
+          {
+            "$ref": "#/components/parameters/SearchKeyQuery"
+          },
+          {
+            "$ref": "#/components/parameters/IfUnmodifiedSinceVersion"
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Success (no content).",
+            "headers": {
+              "Last-Modified-Version": {
+                "description": "Current library (multi-object) or object (single-object) version.",
+                "schema": {
+                  "type": "integer",
+                  "format": "int64"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden. Invalid API key, insufficient privileges."
+          },
+          "409": {
+            "description": "Conflict. Library is locked."
+          },
+          "412": {
+            "description": "Precondition Failed. Version mismatch or duplicate write token."
+          },
+          "428": {
+            "description": "Precondition Required. If-Unmodified-Since-Version missing."
+          }
+        }
+      }
+    },
+    "/{libraryType}/{libraryId}/searches/{searchKey}": {
+      "get": {
+        "tags": [
+          "Searches"
+        ],
+        "operationId": "getSearch",
+        "summary": "Get a saved search",
+        "description": "Returns a single saved search by key.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/LibraryType"
+          },
+          {
+            "$ref": "#/components/parameters/LibraryId"
+          },
+          {
+            "$ref": "#/components/parameters/SearchKey"
+          },
+          {
+            "$ref": "#/components/parameters/ZoteroApiKey"
+          },
+          {
+            "$ref": "#/components/parameters/ZoteroApiVersion"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The requested saved search.",
+            "headers": {
+              "Last-Modified-Version": {
+                "description": "Current library (multi-object) or object (single-object) version.",
+                "schema": {
+                  "type": "integer",
+                  "format": "int64"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Search"
+                }
+              }
+            }
+          },
+          "304": {
+            "description": "Not Modified."
+          },
+          "403": {
+            "description": "Forbidden. Invalid API key, insufficient privileges."
+          },
+          "404": {
+            "description": "Not Found."
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "Searches"
+        ],
+        "operationId": "deleteSearch",
+        "summary": "Delete a saved search",
+        "description": "Deletes a single saved search.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/LibraryType"
+          },
+          {
+            "$ref": "#/components/parameters/LibraryId"
+          },
+          {
+            "$ref": "#/components/parameters/SearchKey"
+          },
+          {
+            "$ref": "#/components/parameters/ZoteroApiKeyRequired"
+          },
+          {
+            "$ref": "#/components/parameters/ZoteroApiVersion"
+          },
+          {
+            "$ref": "#/components/parameters/IfUnmodifiedSinceVersion"
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Success (no content).",
+            "headers": {
+              "Last-Modified-Version": {
+                "description": "Current library (multi-object) or object (single-object) version.",
+                "schema": {
+                  "type": "integer",
+                  "format": "int64"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden. Invalid API key, insufficient privileges."
+          },
+          "409": {
+            "description": "Conflict. Library is locked."
+          },
+          "412": {
+            "description": "Precondition Failed. Version mismatch or duplicate write token."
+          },
+          "428": {
+            "description": "Precondition Required. If-Unmodified-Since-Version missing."
+          }
+        }
+      }
+    },
+    "/{libraryType}/{libraryId}/tags": {
+      "get": {
+        "tags": [
+          "Tags"
+        ],
+        "operationId": "listTags",
+        "summary": "List all tags in a library",
+        "description": "Returns all tags. Supports sort, pagination, and conditional requests.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/LibraryType"
+          },
+          {
+            "$ref": "#/components/parameters/LibraryId"
+          },
+          {
+            "$ref": "#/components/parameters/ZoteroApiKey"
+          },
+          {
+            "$ref": "#/components/parameters/ZoteroApiVersion"
+          },
+          {
+            "$ref": "#/components/parameters/Format"
+          },
+          {
+            "$ref": "#/components/parameters/Since"
+          },
+          {
+            "$ref": "#/components/parameters/Sort"
+          },
+          {
+            "$ref": "#/components/parameters/Direction"
+          },
+          {
+            "$ref": "#/components/parameters/Limit"
+          },
+          {
+            "$ref": "#/components/parameters/Start"
+          },
+          {
+            "$ref": "#/components/parameters/Q"
+          },
+          {
+            "$ref": "#/components/parameters/QModeTags"
+          },
+          {
+            "$ref": "#/components/parameters/IfModifiedSinceVersion"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Tags.",
+            "headers": {
+              "Last-Modified-Version": {
+                "description": "Current library (multi-object) or object (single-object) version.",
+                "schema": {
+                  "type": "integer",
+                  "format": "int64"
+                }
+              },
+              "Total-Results": {
+                "description": "Total results across all pages.",
+                "schema": {
+                  "type": "integer",
+                  "format": "int64"
+                }
+              },
+              "Link": {
+                "description": "Pagination links (rel=first/prev/next/last/alternate).",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Tag"
+                  }
+                }
+              }
+            }
+          },
+          "304": {
+            "description": "Not Modified."
+          },
+          "400": {
+            "description": "Bad Request. Invalid parameter, type/field, or unparseable JSON."
+          },
+          "403": {
+            "description": "Forbidden. Invalid API key, insufficient privileges."
+          },
+          "404": {
+            "description": "Not Found."
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "Tags"
+        ],
+        "operationId": "deleteMultipleTags",
+        "summary": "Delete multiple tags",
+        "description": "Deletes up to 50 tags. Pass tags as 'tag1 || tag2 || ...' (space-pipe-space OR).",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/LibraryType"
+          },
+          {
+            "$ref": "#/components/parameters/LibraryId"
+          },
+          {
+            "$ref": "#/components/parameters/ZoteroApiKeyRequired"
+          },
+          {
+            "$ref": "#/components/parameters/ZoteroApiVersion"
+          },
+          {
+            "$ref": "#/components/parameters/TagDeleteQuery"
+          },
+          {
+            "$ref": "#/components/parameters/IfUnmodifiedSinceVersion"
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Success (no content).",
+            "headers": {
+              "Last-Modified-Version": {
+                "description": "Current library (multi-object) or object (single-object) version.",
+                "schema": {
+                  "type": "integer",
+                  "format": "int64"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden. Invalid API key, insufficient privileges."
+          },
+          "409": {
+            "description": "Conflict. Library is locked."
+          },
+          "412": {
+            "description": "Precondition Failed. Version mismatch or duplicate write token."
+          },
+          "428": {
+            "description": "Precondition Required. If-Unmodified-Since-Version missing."
+          }
+        }
+      }
+    },
+    "/{libraryType}/{libraryId}/items/{itemKey}/tags": {
+      "get": {
+        "tags": [
+          "Tags"
+        ],
+        "operationId": "listItemTags",
+        "summary": "List tags associated with an item",
+        "description": "Returns tags associated with the specified item.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/LibraryType"
+          },
+          {
+            "$ref": "#/components/parameters/LibraryId"
+          },
+          {
+            "$ref": "#/components/parameters/ItemKey"
+          },
+          {
+            "$ref": "#/components/parameters/ZoteroApiKey"
+          },
+          {
+            "$ref": "#/components/parameters/ZoteroApiVersion"
+          },
+          {
+            "$ref": "#/components/parameters/Format"
+          },
+          {
+            "$ref": "#/components/parameters/Sort"
+          },
+          {
+            "$ref": "#/components/parameters/Direction"
+          },
+          {
+            "$ref": "#/components/parameters/Limit"
+          },
+          {
+            "$ref": "#/components/parameters/Start"
+          },
+          {
+            "$ref": "#/components/parameters/IfModifiedSinceVersion"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Tags.",
+            "headers": {
+              "Last-Modified-Version": {
+                "description": "Current library (multi-object) or object (single-object) version.",
+                "schema": {
+                  "type": "integer",
+                  "format": "int64"
+                }
+              },
+              "Total-Results": {
+                "description": "Total results across all pages.",
+                "schema": {
+                  "type": "integer",
+                  "format": "int64"
+                }
+              },
+              "Link": {
+                "description": "Pagination links (rel=first/prev/next/last/alternate).",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Tag"
+                  }
+                }
+              }
+            }
+          },
+          "304": {
+            "description": "Not Modified."
+          },
+          "400": {
+            "description": "Bad Request. Invalid parameter, type/field, or unparseable JSON."
+          },
+          "403": {
+            "description": "Forbidden. Invalid API key, insufficient privileges."
+          },
+          "404": {
+            "description": "Not Found."
+          }
+        }
+      }
+    },
+    "/{libraryType}/{libraryId}/collections/{collectionKey}/tags": {
+      "get": {
+        "tags": [
+          "Tags"
+        ],
+        "operationId": "listCollectionTags",
+        "summary": "List tags within a collection",
+        "description": "Returns tags assigned to items within the specified collection.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/LibraryType"
+          },
+          {
+            "$ref": "#/components/parameters/LibraryId"
+          },
+          {
+            "$ref": "#/components/parameters/CollectionKey"
+          },
+          {
+            "$ref": "#/components/parameters/ZoteroApiKey"
+          },
+          {
+            "$ref": "#/components/parameters/ZoteroApiVersion"
+          },
+          {
+            "$ref": "#/components/parameters/Format"
+          },
+          {
+            "$ref": "#/components/parameters/Sort"
+          },
+          {
+            "$ref": "#/components/parameters/Direction"
+          },
+          {
+            "$ref": "#/components/parameters/Limit"
+          },
+          {
+            "$ref": "#/components/parameters/Start"
+          },
+          {
+            "$ref": "#/components/parameters/IfModifiedSinceVersion"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Tags.",
+            "headers": {
+              "Last-Modified-Version": {
+                "description": "Current library (multi-object) or object (single-object) version.",
+                "schema": {
+                  "type": "integer",
+                  "format": "int64"
+                }
+              },
+              "Total-Results": {
+                "description": "Total results across all pages.",
+                "schema": {
+                  "type": "integer",
+                  "format": "int64"
+                }
+              },
+              "Link": {
+                "description": "Pagination links (rel=first/prev/next/last/alternate).",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Tag"
+                  }
+                }
+              }
+            }
+          },
+          "304": {
+            "description": "Not Modified."
+          },
+          "400": {
+            "description": "Bad Request. Invalid parameter, type/field, or unparseable JSON."
+          },
+          "403": {
+            "description": "Forbidden. Invalid API key, insufficient privileges."
+          },
+          "404": {
+            "description": "Not Found."
+          }
+        }
+      }
+    },
+    "/{libraryType}/{libraryId}/items/tags": {
+      "get": {
+        "tags": [
+          "Tags"
+        ],
+        "operationId": "listItemTagsAll",
+        "summary": "List all tags based on items",
+        "description": "Returns all tags with ability to filter based on items. Supports itemQ, itemQMode, itemTag.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/LibraryType"
+          },
+          {
+            "$ref": "#/components/parameters/LibraryId"
+          },
+          {
+            "$ref": "#/components/parameters/ZoteroApiKey"
+          },
+          {
+            "$ref": "#/components/parameters/ZoteroApiVersion"
+          },
+          {
+            "$ref": "#/components/parameters/Format"
+          },
+          {
+            "$ref": "#/components/parameters/Sort"
+          },
+          {
+            "$ref": "#/components/parameters/Direction"
+          },
+          {
+            "$ref": "#/components/parameters/Limit"
+          },
+          {
+            "$ref": "#/components/parameters/Start"
+          },
+          {
+            "$ref": "#/components/parameters/Q"
+          },
+          {
+            "$ref": "#/components/parameters/QModeTags"
+          },
+          {
+            "$ref": "#/components/parameters/TagParam"
+          },
+          {
+            "$ref": "#/components/parameters/ItemQ"
+          },
+          {
+            "$ref": "#/components/parameters/ItemQMode"
+          },
+          {
+            "$ref": "#/components/parameters/ItemTag"
+          },
+          {
+            "$ref": "#/components/parameters/IfModifiedSinceVersion"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Tags.",
+            "headers": {
+              "Last-Modified-Version": {
+                "description": "Current library (multi-object) or object (single-object) version.",
+                "schema": {
+                  "type": "integer",
+                  "format": "int64"
+                }
+              },
+              "Total-Results": {
+                "description": "Total results across all pages.",
+                "schema": {
+                  "type": "integer",
+                  "format": "int64"
+                }
+              },
+              "Link": {
+                "description": "Pagination links (rel=first/prev/next/last/alternate).",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Tag"
+                  }
+                }
+              }
+            }
+          },
+          "304": {
+            "description": "Not Modified."
+          },
+          "400": {
+            "description": "Bad Request. Invalid parameter, type/field, or unparseable JSON."
+          },
+          "403": {
+            "description": "Forbidden. Invalid API key, insufficient privileges."
+          },
+          "404": {
+            "description": "Not Found."
+          }
+        }
+      }
+    },
+    "/{libraryType}/{libraryId}/items/top/tags": {
+      "get": {
+        "tags": [
+          "Tags"
+        ],
+        "operationId": "listTopItemTags",
+        "summary": "List tags assigned to top-level items",
+        "description": "Returns tags assigned to top-level items.",
+        "parameters": [
+          {
+            "name": "libraryType",
+            "in": "path",
+            "required": true,
+            "description": "Whether the library belongs to a user or a group.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "users",
+                "groups"
+              ]
+            }
+          },
+          {
+            "name": "libraryId",
+            "in": "path",
+            "required": true,
+            "description": "Numeric user or group ID.",
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "Zotero-API-Key",
+            "in": "header",
+            "required": false,
+            "description": "API key for authentication. Required for non-public libraries.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Zotero-API-Version",
+            "in": "header",
+            "required": false,
+            "description": "API version to use. Defaults to 3.",
+            "schema": {
+              "type": "integer",
+              "default": 3
+            }
+          },
+          {
+            "name": "format",
+            "in": "query",
+            "required": false,
+            "description": "Output format. json=JSON array/object, keys=newline keys, versions=key→version map, atom=Atom feed, bib=bibliography XHTML, others=export formats.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "json",
+                "keys",
+                "versions",
+                "atom",
+                "bib",
+                "bibtex",
+                "biblatex",
+                "bookmarks",
+                "coins",
+                "csljson",
+                "csv",
+                "mods",
+                "refer",
+                "rdf_bibliontology",
+                "rdf_dc",
+                "rdf_zotero",
+                "ris",
+                "tei",
+                "wikipedia"
+              ],
+              "default": "json"
+            }
+          },
+          {
+            "name": "sort",
+            "in": "query",
+            "required": false,
+            "description": "Field to sort by. numItems is for tags only.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "dateAdded",
+                "dateModified",
+                "title",
+                "creator",
+                "itemType",
+                "date",
+                "publisher",
+                "publicationTitle",
+                "journalAbbreviation",
+                "language",
+                "accessDate",
+                "libraryCatalog",
+                "callNumber",
+                "rights",
+                "addedBy",
+                "numItems"
+              ]
+            }
+          },
+          {
+            "name": "direction",
+            "in": "query",
+            "required": false,
+            "description": "Sort direction.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "asc",
+                "desc"
+              ]
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "Max results (1–100 Web API). Required for export formats.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 25
+            }
+          },
+          {
+            "name": "start",
+            "in": "query",
+            "required": false,
+            "description": "Index of first result.",
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0
+            }
+          },
+          {
+            "name": "If-Modified-Since-Version",
+            "in": "header",
+            "required": false,
+            "description": "Conditional-GET precondition. Returns 304 if not changed since this version.",
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Tags.",
+            "headers": {
+              "Last-Modified-Version": {
+                "description": "Current library (multi-object) or object (single-object) version.",
+                "schema": {
+                  "type": "integer",
+                  "format": "int64"
+                }
+              },
+              "Total-Results": {
+                "description": "Total results across all pages.",
+                "schema": {
+                  "type": "integer",
+                  "format": "int64"
+                }
+              },
+              "Link": {
+                "description": "Pagination links (rel=first/prev/next/last/alternate).",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Tag"
+                  }
+                }
+              }
+            }
+          },
+          "304": {
+            "description": "Not Modified."
+          },
+          "400": {
+            "description": "Bad Request. Invalid parameter, type/field, or unparseable JSON."
+          },
+          "403": {
+            "description": "Forbidden. Invalid API key, insufficient privileges."
+          },
+          "404": {
+            "description": "Not Found."
+          }
+        }
+      }
+    },
+    "/{libraryType}/{libraryId}/items/trash/tags": {
+      "get": {
+        "tags": [
+          "Tags"
+        ],
+        "operationId": "listTrashItemTags",
+        "summary": "List tags assigned to trashed items",
+        "description": "Returns tags assigned to items in the trash.",
+        "parameters": [
+          {
+            "name": "libraryType",
+            "in": "path",
+            "required": true,
+            "description": "Whether the library belongs to a user or a group.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "users",
+                "groups"
+              ]
+            }
+          },
+          {
+            "name": "libraryId",
+            "in": "path",
+            "required": true,
+            "description": "Numeric user or group ID.",
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "Zotero-API-Key",
+            "in": "header",
+            "required": false,
+            "description": "API key for authentication. Required for non-public libraries.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Zotero-API-Version",
+            "in": "header",
+            "required": false,
+            "description": "API version to use. Defaults to 3.",
+            "schema": {
+              "type": "integer",
+              "default": 3
+            }
+          },
+          {
+            "name": "format",
+            "in": "query",
+            "required": false,
+            "description": "Output format. json=JSON array/object, keys=newline keys, versions=key→version map, atom=Atom feed, bib=bibliography XHTML, others=export formats.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "json",
+                "keys",
+                "versions",
+                "atom",
+                "bib",
+                "bibtex",
+                "biblatex",
+                "bookmarks",
+                "coins",
+                "csljson",
+                "csv",
+                "mods",
+                "refer",
+                "rdf_bibliontology",
+                "rdf_dc",
+                "rdf_zotero",
+                "ris",
+                "tei",
+                "wikipedia"
+              ],
+              "default": "json"
+            }
+          },
+          {
+            "name": "sort",
+            "in": "query",
+            "required": false,
+            "description": "Field to sort by. numItems is for tags only.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "dateAdded",
+                "dateModified",
+                "title",
+                "creator",
+                "itemType",
+                "date",
+                "publisher",
+                "publicationTitle",
+                "journalAbbreviation",
+                "language",
+                "accessDate",
+                "libraryCatalog",
+                "callNumber",
+                "rights",
+                "addedBy",
+                "numItems"
+              ]
+            }
+          },
+          {
+            "name": "direction",
+            "in": "query",
+            "required": false,
+            "description": "Sort direction.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "asc",
+                "desc"
+              ]
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "Max results (1–100 Web API). Required for export formats.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 25
+            }
+          },
+          {
+            "name": "start",
+            "in": "query",
+            "required": false,
+            "description": "Index of first result.",
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0
+            }
+          },
+          {
+            "name": "If-Modified-Since-Version",
+            "in": "header",
+            "required": false,
+            "description": "Conditional-GET precondition. Returns 304 if not changed since this version.",
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Tags.",
+            "headers": {
+              "Last-Modified-Version": {
+                "description": "Current library (multi-object) or object (single-object) version.",
+                "schema": {
+                  "type": "integer",
+                  "format": "int64"
+                }
+              },
+              "Total-Results": {
+                "description": "Total results across all pages.",
+                "schema": {
+                  "type": "integer",
+                  "format": "int64"
+                }
+              },
+              "Link": {
+                "description": "Pagination links (rel=first/prev/next/last/alternate).",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Tag"
+                  }
+                }
+              }
+            }
+          },
+          "304": {
+            "description": "Not Modified."
+          },
+          "400": {
+            "description": "Bad Request. Invalid parameter, type/field, or unparseable JSON."
+          },
+          "403": {
+            "description": "Forbidden. Invalid API key, insufficient privileges."
+          },
+          "404": {
+            "description": "Not Found."
+          }
+        }
+      }
+    },
+    "/{libraryType}/{libraryId}/collections/{collectionKey}/items/tags": {
+      "get": {
+        "tags": [
+          "Tags"
+        ],
+        "operationId": "listCollectionItemTags",
+        "summary": "List tags assigned to items in a collection",
+        "description": "Returns tags assigned to items in the specified collection.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/LibraryType"
+          },
+          {
+            "$ref": "#/components/parameters/LibraryId"
+          },
+          {
+            "$ref": "#/components/parameters/CollectionKey"
+          },
+          {
+            "$ref": "#/components/parameters/ZoteroApiKey"
+          },
+          {
+            "$ref": "#/components/parameters/ZoteroApiVersion"
+          },
+          {
+            "$ref": "#/components/parameters/Format"
+          },
+          {
+            "$ref": "#/components/parameters/Sort"
+          },
+          {
+            "$ref": "#/components/parameters/Direction"
+          },
+          {
+            "$ref": "#/components/parameters/Limit"
+          },
+          {
+            "$ref": "#/components/parameters/Start"
+          },
+          {
+            "$ref": "#/components/parameters/IfModifiedSinceVersion"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Tags.",
+            "headers": {
+              "Last-Modified-Version": {
+                "description": "Current library (multi-object) or object (single-object) version.",
+                "schema": {
+                  "type": "integer",
+                  "format": "int64"
+                }
+              },
+              "Total-Results": {
+                "description": "Total results across all pages.",
+                "schema": {
+                  "type": "integer",
+                  "format": "int64"
+                }
+              },
+              "Link": {
+                "description": "Pagination links (rel=first/prev/next/last/alternate).",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Tag"
+                  }
+                }
+              }
+            }
+          },
+          "304": {
+            "description": "Not Modified."
+          },
+          "400": {
+            "description": "Bad Request. Invalid parameter, type/field, or unparseable JSON."
+          },
+          "403": {
+            "description": "Forbidden. Invalid API key, insufficient privileges."
+          },
+          "404": {
+            "description": "Not Found."
+          }
+        }
+      }
+    },
+    "/{libraryType}/{libraryId}/collections/{collectionKey}/items/top/tags": {
+      "get": {
+        "tags": [
+          "Tags"
+        ],
+        "operationId": "listCollectionTopItemTags",
+        "summary": "List tags assigned to top-level items in a collection",
+        "description": "Returns tags assigned to top-level items in the specified collection.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/LibraryType"
+          },
+          {
+            "$ref": "#/components/parameters/LibraryId"
+          },
+          {
+            "$ref": "#/components/parameters/CollectionKey"
+          },
+          {
+            "$ref": "#/components/parameters/ZoteroApiKey"
+          },
+          {
+            "$ref": "#/components/parameters/ZoteroApiVersion"
+          },
+          {
+            "$ref": "#/components/parameters/Format"
+          },
+          {
+            "$ref": "#/components/parameters/Sort"
+          },
+          {
+            "$ref": "#/components/parameters/Direction"
+          },
+          {
+            "$ref": "#/components/parameters/Limit"
+          },
+          {
+            "$ref": "#/components/parameters/Start"
+          },
+          {
+            "$ref": "#/components/parameters/IfModifiedSinceVersion"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Tags.",
+            "headers": {
+              "Last-Modified-Version": {
+                "description": "Current library (multi-object) or object (single-object) version.",
+                "schema": {
+                  "type": "integer",
+                  "format": "int64"
+                }
+              },
+              "Total-Results": {
+                "description": "Total results across all pages.",
+                "schema": {
+                  "type": "integer",
+                  "format": "int64"
+                }
+              },
+              "Link": {
+                "description": "Pagination links (rel=first/prev/next/last/alternate).",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Tag"
+                  }
+                }
+              }
+            }
+          },
+          "304": {
+            "description": "Not Modified."
+          },
+          "400": {
+            "description": "Bad Request. Invalid parameter, type/field, or unparseable JSON."
+          },
+          "403": {
+            "description": "Forbidden. Invalid API key, insufficient privileges."
+          },
+          "404": {
+            "description": "Not Found."
+          }
+        }
+      }
+    },
+    "/{libraryType}/{libraryId}/publications/items/tags": {
+      "get": {
+        "tags": [
+          "Tags"
+        ],
+        "operationId": "listPublicationsItemTags",
+        "summary": "List tags of items in My Publications",
+        "description": "Returns tags assigned to items in My Publications.",
+        "parameters": [
+          {
+            "name": "libraryType",
+            "in": "path",
+            "required": true,
+            "description": "Whether the library belongs to a user or a group.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "users",
+                "groups"
+              ]
+            }
+          },
+          {
+            "name": "libraryId",
+            "in": "path",
+            "required": true,
+            "description": "Numeric user or group ID.",
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "Zotero-API-Key",
+            "in": "header",
+            "required": false,
+            "description": "API key for authentication. Required for non-public libraries.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Zotero-API-Version",
+            "in": "header",
+            "required": false,
+            "description": "API version to use. Defaults to 3.",
+            "schema": {
+              "type": "integer",
+              "default": 3
+            }
+          },
+          {
+            "name": "format",
+            "in": "query",
+            "required": false,
+            "description": "Output format. json=JSON array/object, keys=newline keys, versions=key→version map, atom=Atom feed, bib=bibliography XHTML, others=export formats.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "json",
+                "keys",
+                "versions",
+                "atom",
+                "bib",
+                "bibtex",
+                "biblatex",
+                "bookmarks",
+                "coins",
+                "csljson",
+                "csv",
+                "mods",
+                "refer",
+                "rdf_bibliontology",
+                "rdf_dc",
+                "rdf_zotero",
+                "ris",
+                "tei",
+                "wikipedia"
+              ],
+              "default": "json"
+            }
+          },
+          {
+            "name": "sort",
+            "in": "query",
+            "required": false,
+            "description": "Field to sort by. numItems is for tags only.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "dateAdded",
+                "dateModified",
+                "title",
+                "creator",
+                "itemType",
+                "date",
+                "publisher",
+                "publicationTitle",
+                "journalAbbreviation",
+                "language",
+                "accessDate",
+                "libraryCatalog",
+                "callNumber",
+                "rights",
+                "addedBy",
+                "numItems"
+              ]
+            }
+          },
+          {
+            "name": "direction",
+            "in": "query",
+            "required": false,
+            "description": "Sort direction.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "asc",
+                "desc"
+              ]
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "Max results (1–100 Web API). Required for export formats.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 25
+            }
+          },
+          {
+            "name": "start",
+            "in": "query",
+            "required": false,
+            "description": "Index of first result.",
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0
+            }
+          },
+          {
+            "name": "If-Modified-Since-Version",
+            "in": "header",
+            "required": false,
+            "description": "Conditional-GET precondition. Returns 304 if not changed since this version.",
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Tags.",
+            "headers": {
+              "Last-Modified-Version": {
+                "description": "Current library (multi-object) or object (single-object) version.",
+                "schema": {
+                  "type": "integer",
+                  "format": "int64"
+                }
+              },
+              "Total-Results": {
+                "description": "Total results across all pages.",
+                "schema": {
+                  "type": "integer",
+                  "format": "int64"
+                }
+              },
+              "Link": {
+                "description": "Pagination links (rel=first/prev/next/last/alternate).",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Tag"
+                  }
+                }
+              }
+            }
+          },
+          "304": {
+            "description": "Not Modified."
+          },
+          "400": {
+            "description": "Bad Request. Invalid parameter, type/field, or unparseable JSON."
+          },
+          "403": {
+            "description": "Forbidden. Invalid API key, insufficient privileges."
+          },
+          "404": {
+            "description": "Not Found."
+          }
+        }
+      }
+    },
+    "/{libraryType}/{libraryId}/deleted": {
+      "get": {
+        "tags": [
+          "Syncing"
+        ],
+        "operationId": "getDeleted",
+        "summary": "Get deleted objects since a library version",
+        "description": "Returns keys/names of collections, searches, items, and tags deleted since the given version.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/LibraryType"
+          },
+          {
+            "$ref": "#/components/parameters/LibraryId"
+          },
+          {
+            "$ref": "#/components/parameters/ZoteroApiKey"
+          },
+          {
+            "$ref": "#/components/parameters/ZoteroApiVersion"
+          },
+          {
+            "$ref": "#/components/parameters/SinceRequired"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Deleted objects.",
+            "headers": {
+              "Last-Modified-Version": {
+                "description": "Current library (multi-object) or object (single-object) version.",
+                "schema": {
+                  "type": "integer",
+                  "format": "int64"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeletedResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request. Invalid parameter, type/field, or unparseable JSON."
+          },
+          "403": {
+            "description": "Forbidden. Invalid API key, insufficient privileges."
+          },
+          "404": {
+            "description": "Not Found."
+          }
+        }
+      }
+    },
+    "/{libraryType}/{libraryId}/fulltext": {
+      "get": {
+        "tags": [
+          "Full-Text"
+        ],
+        "operationId": "listFulltextVersions",
+        "summary": "Get full-text content versions",
+        "description": "Returns a map of item key → full-text content version for items modified since 'since'.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/LibraryType"
+          },
+          {
+            "$ref": "#/components/parameters/LibraryId"
+          },
+          {
+            "$ref": "#/components/parameters/ZoteroApiKeyRequired"
+          },
+          {
+            "$ref": "#/components/parameters/ZoteroApiVersion"
+          },
+          {
+            "$ref": "#/components/parameters/SinceRequired"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Map of item key → version.",
+            "headers": {
+              "Last-Modified-Version": {
+                "description": "Current library (multi-object) or object (single-object) version.",
+                "schema": {
+                  "type": "integer",
+                  "format": "int64"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FulltextVersionsMap"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request. Invalid parameter, type/field, or unparseable JSON."
+          },
+          "403": {
+            "description": "Forbidden. Invalid API key, insufficient privileges."
+          },
+          "404": {
+            "description": "Not Found."
+          }
+        }
+      }
+    },
+    "/{libraryType}/{libraryId}/items/{itemKey}/fulltext": {
+      "get": {
+        "tags": [
+          "Full-Text"
+        ],
+        "operationId": "getItemFulltext",
+        "summary": "Get full-text content of an item",
+        "description": "Returns full-text content and indexing stats for the specified attachment item.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/LibraryType"
+          },
+          {
+            "$ref": "#/components/parameters/LibraryId"
+          },
+          {
+            "$ref": "#/components/parameters/ItemKey"
+          },
+          {
+            "$ref": "#/components/parameters/ZoteroApiKeyRequired"
+          },
+          {
+            "$ref": "#/components/parameters/ZoteroApiVersion"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Full-text content.",
+            "headers": {
+              "Last-Modified-Version": {
+                "description": "Current library (multi-object) or object (single-object) version.",
+                "schema": {
+                  "type": "integer",
+                  "format": "int64"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FulltextContent"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden. Invalid API key, insufficient privileges."
+          },
+          "404": {
+            "description": "Not Found."
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "Full-Text"
+        ],
+        "operationId": "setItemFulltext",
+        "summary": "Set full-text content of an item",
+        "description": "Sets full-text content and indexing stats for an attachment item.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/LibraryType"
+          },
+          {
+            "$ref": "#/components/parameters/LibraryId"
+          },
+          {
+            "$ref": "#/components/parameters/ItemKey"
+          },
+          {
+            "$ref": "#/components/parameters/ZoteroApiKeyRequired"
+          },
+          {
+            "$ref": "#/components/parameters/ZoteroApiVersion"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FulltextContent"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Success (no content).",
+            "headers": {
+              "Last-Modified-Version": {
+                "description": "Current library (multi-object) or object (single-object) version.",
+                "schema": {
+                  "type": "integer",
+                  "format": "int64"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request. Invalid parameter, type/field, or unparseable JSON."
+          },
+          "403": {
+            "description": "Forbidden. Invalid API key, insufficient privileges."
+          },
+          "404": {
+            "description": "Not Found."
+          }
+        }
+      }
+    },
+    "/{libraryType}/{libraryId}/items/{itemKey}/file": {
+      "get": {
+        "tags": [
+          "Files"
+        ],
+        "operationId": "downloadItemFile",
+        "summary": "Download an attachment file",
+        "description": "Downloads the binary content of the attachment file. Response is a binary stream. Check ETag header matches the md5 property of the attachment item.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/LibraryType"
+          },
+          {
+            "$ref": "#/components/parameters/LibraryId"
+          },
+          {
+            "$ref": "#/components/parameters/ItemKey"
+          },
+          {
+            "$ref": "#/components/parameters/ZoteroApiKeyRequired"
+          },
+          {
+            "$ref": "#/components/parameters/ZoteroApiVersion"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Binary file content as a stream.",
+            "headers": {
+              "ETag": {
+                "description": "MD5 hash of the attachment file.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Last-Modified-Version": {
+                "description": "Current library (multi-object) or object (single-object) version.",
+                "schema": {
+                  "type": "integer",
+                  "format": "int64"
+                }
+              },
+              "Content-Type": {
+                "description": "MIME type of the attachment file.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden. Invalid API key, insufficient privileges."
+          },
+          "404": {
+            "description": "Not Found."
+          },
+          "429": {
+            "description": "Too Many Requests. Rate limited; honor Retry-After."
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "Files"
+        ],
+        "operationId": "authorizeFileUpload",
+        "summary": "Authorize a file upload or register a completed upload",
+        "description": "Two roles: (1) Authorize: send md5/filename/filesize/mtime with If-None-Match: * (new) or If-Match: <hash> (existing). Returns upload instructions or {\"exists\":1}. (2) Register: after POSTing prefix+file+suffix to the returned url (out-of-band), call again with upload=<uploadKey>. The external upload POST is not modeled here.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/LibraryType"
+          },
+          {
+            "$ref": "#/components/parameters/LibraryId"
+          },
+          {
+            "$ref": "#/components/parameters/ItemKey"
+          },
+          {
+            "$ref": "#/components/parameters/ZoteroApiKeyRequired"
+          },
+          {
+            "$ref": "#/components/parameters/ZoteroApiVersion"
+          },
+          {
+            "name": "If-None-Match",
+            "in": "header",
+            "required": false,
+            "description": "Use * for new files. Mutually exclusive with If-Match.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "If-Match",
+            "in": "header",
+            "required": false,
+            "description": "Previous MD5 hash. Mutually exclusive with If-None-Match.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "$ref": "#/components/schemas/FileUploadAuthRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Upload authorization or exists confirmation. When called as a registration step (upload=...), the server returns 204 No Content; the generated client treats non-200 responses as errors — callers should catch the error and inspect the status code to distinguish registration success from 204.",
+            "headers": {
+              "Last-Modified-Version": {
+                "description": "Current library (multi-object) or object (single-object) version.",
+                "schema": {
+                  "type": "integer",
+                  "format": "int64"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FileUploadAuthResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden. Invalid API key, insufficient privileges."
+          },
+          "409": {
+            "description": "Conflict. Library is locked."
+          },
+          "412": {
+            "description": "Precondition Failed. Version mismatch or duplicate write token."
+          },
+          "413": {
+            "description": "Request Entity Too Large. Too many items or quota exceeded."
+          },
+          "428": {
+            "description": "Precondition Required. If-Unmodified-Since-Version missing."
+          },
+          "429": {
+            "description": "Too Many Requests. Rate limited; honor Retry-After."
+          }
+        }
+      },
+      "patch": {
+        "tags": [
+          "Files"
+        ],
+        "operationId": "patchItemFile",
+        "summary": "Upload a binary diff (partial upload)",
+        "description": "Uploads a binary diff for an existing attachment. Body is raw binary diff. Recommended: Xdelta v3 with -9 -S djw.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/LibraryType"
+          },
+          {
+            "$ref": "#/components/parameters/LibraryId"
+          },
+          {
+            "$ref": "#/components/parameters/ItemKey"
+          },
+          {
+            "$ref": "#/components/parameters/ZoteroApiKeyRequired"
+          },
+          {
+            "$ref": "#/components/parameters/ZoteroApiVersion"
+          },
+          {
+            "name": "algorithm",
+            "in": "query",
+            "required": true,
+            "description": "Diff algorithm. vcdiff is an alias for xdelta.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "xdelta",
+                "vcdiff",
+                "bsdiff"
+              ]
+            }
+          },
+          {
+            "name": "upload",
+            "in": "query",
+            "required": true,
+            "description": "Upload key from authorization response.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "If-Match",
+            "in": "header",
+            "required": true,
+            "description": "Previous MD5 hash of the file.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/octet-stream": {
+              "schema": {
+                "type": "string",
+                "format": "binary"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Success (no content).",
+            "headers": {
+              "Last-Modified-Version": {
+                "description": "Current library (multi-object) or object (single-object) version.",
+                "schema": {
+                  "type": "integer",
+                  "format": "int64"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden. Invalid API key, insufficient privileges."
+          },
+          "409": {
+            "description": "Conflict. Library is locked."
+          },
+          "428": {
+            "description": "Precondition Required. If-Unmodified-Since-Version missing."
+          },
+          "429": {
+            "description": "Too Many Requests. Rate limited; honor Retry-After."
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "parameters": {
+      "ZoteroApiKey": {
+        "name": "Zotero-API-Key",
+        "in": "header",
+        "required": false,
+        "description": "API key for authentication. Required for non-public libraries.",
+        "schema": {
+          "type": "string"
+        }
+      },
+      "ZoteroApiKeyRequired": {
+        "name": "Zotero-API-Key",
+        "in": "header",
+        "required": true,
+        "description": "API key with appropriate library access. Required.",
+        "schema": {
+          "type": "string"
+        }
+      },
+      "ZoteroApiVersion": {
+        "name": "Zotero-API-Version",
+        "in": "header",
+        "required": false,
+        "description": "API version to use. Defaults to 3.",
+        "schema": {
+          "type": "integer",
+          "default": 3
+        }
+      },
+      "LibraryType": {
+        "name": "libraryType",
+        "in": "path",
+        "required": true,
+        "description": "Whether the library belongs to a user or a group.",
+        "schema": {
+          "type": "string",
+          "enum": [
+            "users",
+            "groups"
+          ]
+        }
+      },
+      "LibraryId": {
+        "name": "libraryId",
+        "in": "path",
+        "required": true,
+        "description": "Numeric user or group ID.",
+        "schema": {
+          "type": "integer",
+          "format": "int64"
+        }
+      },
+      "CollectionKey": {
+        "name": "collectionKey",
+        "in": "path",
+        "required": true,
+        "description": "8-character Zotero collection key.",
+        "schema": {
+          "type": "string",
+          "pattern": "^[23456789ABCDEFGHIJKLMNPQRSTUVWXYZ]{8}$"
+        }
+      },
+      "ItemKey": {
+        "name": "itemKey",
+        "in": "path",
+        "required": true,
+        "description": "8-character Zotero item key.",
+        "schema": {
+          "type": "string",
+          "pattern": "^[23456789ABCDEFGHIJKLMNPQRSTUVWXYZ]{8}$"
+        }
+      },
+      "SearchKey": {
+        "name": "searchKey",
+        "in": "path",
+        "required": true,
+        "description": "8-character Zotero saved search key.",
+        "schema": {
+          "type": "string",
+          "pattern": "^[23456789ABCDEFGHIJKLMNPQRSTUVWXYZ]{8}$"
+        }
+      },
+      "PathUserId": {
+        "name": "userID",
+        "in": "path",
+        "required": true,
+        "description": "Numeric user ID.",
+        "schema": {
+          "type": "integer",
+          "format": "int64"
+        }
+      },
+      "PathGroupId": {
+        "name": "groupID",
+        "in": "path",
+        "required": true,
+        "description": "Numeric group ID.",
+        "schema": {
+          "type": "integer",
+          "format": "int64"
+        }
+      },
+      "PathKey": {
+        "name": "key",
+        "in": "path",
+        "required": true,
+        "description": "The API key.",
+        "schema": {
+          "type": "string"
+        }
+      },
+      "Format": {
+        "name": "format",
+        "in": "query",
+        "required": false,
+        "description": "Output format. json=JSON array/object, keys=newline keys, versions=key→version map, atom=Atom feed, bib=bibliography XHTML, others=export formats.",
+        "schema": {
+          "type": "string",
+          "enum": [
+            "json",
+            "keys",
+            "versions",
+            "atom",
+            "bib",
+            "bibtex",
+            "biblatex",
+            "bookmarks",
+            "coins",
+            "csljson",
+            "csv",
+            "mods",
+            "refer",
+            "rdf_bibliontology",
+            "rdf_dc",
+            "rdf_zotero",
+            "ris",
+            "tei",
+            "wikipedia"
+          ],
+          "default": "json"
+        }
+      },
+      "Include": {
+        "name": "include",
+        "in": "query",
+        "required": false,
+        "description": "Additional formats in JSON data block (comma-separated, e.g. data,bib).",
+        "schema": {
+          "type": "string"
+        }
+      },
+      "Since": {
+        "name": "since",
+        "in": "query",
+        "required": false,
+        "description": "Only objects modified after this library version.",
+        "schema": {
+          "type": "integer",
+          "format": "int64",
+          "default": 0,
+          "minimum": 0
+        }
+      },
+      "SinceRequired": {
+        "name": "since",
+        "in": "query",
+        "required": true,
+        "description": "Only objects modified after this library version. Required.",
+        "schema": {
+          "type": "integer",
+          "format": "int64",
+          "minimum": 0
+        }
+      },
+      "Sort": {
+        "name": "sort",
+        "in": "query",
+        "required": false,
+        "description": "Field to sort by. numItems is for tags only.",
+        "schema": {
+          "type": "string",
+          "enum": [
+            "dateAdded",
+            "dateModified",
+            "title",
+            "creator",
+            "itemType",
+            "date",
+            "publisher",
+            "publicationTitle",
+            "journalAbbreviation",
+            "language",
+            "accessDate",
+            "libraryCatalog",
+            "callNumber",
+            "rights",
+            "addedBy",
+            "numItems"
+          ]
+        }
+      },
+      "Direction": {
+        "name": "direction",
+        "in": "query",
+        "required": false,
+        "description": "Sort direction.",
+        "schema": {
+          "type": "string",
+          "enum": [
+            "asc",
+            "desc"
+          ]
+        }
+      },
+      "Limit": {
+        "name": "limit",
+        "in": "query",
+        "required": false,
+        "description": "Max results (1–100 Web API). Required for export formats.",
+        "schema": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100,
+          "default": 25
+        }
+      },
+      "Start": {
+        "name": "start",
+        "in": "query",
+        "required": false,
+        "description": "Index of first result.",
+        "schema": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 0
+        }
+      },
+      "Q": {
+        "name": "q",
+        "in": "query",
+        "required": false,
+        "description": "Quick search (titles + creators by default). Phrase search only.",
+        "schema": {
+          "type": "string"
+        }
+      },
+      "QModeItems": {
+        "name": "qmode",
+        "in": "query",
+        "required": false,
+        "description": "Quick search mode for items. 'everything' includes full-text content.",
+        "schema": {
+          "type": "string",
+          "enum": [
+            "titleCreatorYear",
+            "everything"
+          ],
+          "default": "titleCreatorYear"
+        }
+      },
+      "QModeTags": {
+        "name": "qmode",
+        "in": "query",
+        "required": false,
+        "description": "Quick search mode for tags.",
+        "schema": {
+          "type": "string",
+          "enum": [
+            "contains",
+            "startsWith"
+          ],
+          "default": "contains"
+        }
+      },
+      "TagParam": {
+        "name": "tag",
+        "in": "query",
+        "required": false,
+        "description": "Tag search (Boolean: foo, 'foo || bar', -foo for NOT, &-separated for AND).",
+        "schema": {
+          "type": "string"
+        }
+      },
+      "ItemTypeParam": {
+        "name": "itemType",
+        "in": "query",
+        "required": false,
+        "description": "Item type search (Boolean: book, 'book || journalArticle', -attachment for NOT).",
+        "schema": {
+          "type": "string"
+        }
+      },
+      "ItemKeyQuery": {
+        "name": "itemKey",
+        "in": "query",
+        "required": false,
+        "description": "Comma-separated list of up to 50 item keys.",
+        "schema": {
+          "type": "string"
+        }
+      },
+      "CollectionKeyQuery": {
+        "name": "collectionKey",
+        "in": "query",
+        "required": true,
+        "description": "Comma-separated list of up to 50 collection keys to delete.",
+        "schema": {
+          "type": "string"
+        }
+      },
+      "SearchKeyQuery": {
+        "name": "searchKey",
+        "in": "query",
+        "required": true,
+        "description": "Comma-separated list of up to 50 search keys to delete.",
+        "schema": {
+          "type": "string"
+        }
+      },
+      "TagDeleteQuery": {
+        "name": "tag",
+        "in": "query",
+        "required": true,
+        "description": "Tags to delete: 'tag1 || tag2 || ...' (space-pipe-space OR). Up to 50.",
+        "schema": {
+          "type": "string"
+        }
+      },
+      "IncludeTrashed": {
+        "name": "includeTrashed",
+        "in": "query",
+        "required": false,
+        "description": "Include trashed items.",
+        "schema": {
+          "type": "integer",
+          "enum": [
+            0,
+            1
+          ],
+          "default": 0
+        }
+      },
+      "IfUnmodifiedSinceVersion": {
+        "name": "If-Unmodified-Since-Version",
+        "in": "header",
+        "required": false,
+        "description": "Optimistic-concurrency precondition. Returns 412 if changed since this version, 428 if not provided on writes.",
+        "schema": {
+          "type": "integer",
+          "format": "int64"
+        }
+      },
+      "IfModifiedSinceVersion": {
+        "name": "If-Modified-Since-Version",
+        "in": "header",
+        "required": false,
+        "description": "Conditional-GET precondition. Returns 304 if not changed since this version.",
+        "schema": {
+          "type": "integer",
+          "format": "int64"
+        }
+      },
+      "IfModifiedSinceHeader": {
+        "name": "If-Modified-Since",
+        "in": "header",
+        "required": false,
+        "description": "HTTP If-Modified-Since for conditional caching of metadata.",
+        "schema": {
+          "type": "string"
+        }
+      },
+      "ZoteroWriteToken": {
+        "name": "Zotero-Write-Token",
+        "in": "header",
+        "required": false,
+        "description": "32-char client-generated token to prevent duplicate unversioned writes.",
+        "schema": {
+          "type": "string"
+        }
+      },
+      "Locale": {
+        "name": "locale",
+        "in": "query",
+        "required": false,
+        "description": "Locale for localized names (e.g. fr-FR).",
+        "schema": {
+          "type": "string"
+        }
+      },
+      "Style": {
+        "name": "style",
+        "in": "query",
+        "required": false,
+        "description": "CSL style file name (without .csl) or remote CSL URL.",
+        "schema": {
+          "type": "string"
+        }
+      },
+      "Linkwrap": {
+        "name": "linkwrap",
+        "in": "query",
+        "required": false,
+        "description": "Set to 1 to wrap URLs/DOIs as links in bib/citation output.",
+        "schema": {
+          "type": "integer",
+          "enum": [
+            0,
+            1
+          ],
+          "default": 0
+        }
+      },
+      "ItemQ": {
+        "name": "itemQ",
+        "in": "query",
+        "required": false,
+        "description": "When listing tags, quick-search filter for underlying items.",
+        "schema": {
+          "type": "string"
+        }
+      },
+      "ItemQMode": {
+        "name": "itemQMode",
+        "in": "query",
+        "required": false,
+        "description": "When listing tags, quick-search mode for underlying items.",
+        "schema": {
+          "type": "string",
+          "enum": [
+            "contains",
+            "startsWith"
+          ],
+          "default": "contains"
+        }
+      },
+      "ItemTag": {
+        "name": "itemTag",
+        "in": "query",
+        "required": false,
+        "description": "When listing tags, tag filter for underlying items.",
+        "schema": {
+          "type": "string"
+        }
+      }
+    },
+    "headers": {
+      "LastModifiedVersion": {
+        "description": "Current library (multi-object) or object (single-object) version.",
+        "schema": {
+          "type": "integer",
+          "format": "int64"
+        }
+      },
+      "TotalResults": {
+        "description": "Total results across all pages.",
+        "schema": {
+          "type": "integer",
+          "format": "int64"
+        }
+      },
+      "LinkHeader": {
+        "description": "Pagination links (rel=first/prev/next/last/alternate).",
+        "schema": {
+          "type": "string"
+        }
+      },
+      "ETagHeader": {
+        "description": "MD5 hash of the attachment file.",
+        "schema": {
+          "type": "string"
+        }
+      },
+      "ContentTypeHeader": {
+        "description": "MIME type of the attachment file.",
+        "schema": {
+          "type": "string"
+        }
+      }
+    },
+    "responses": {
+      "NoContent": {
+        "description": "Success (no content)."
+      },
+      "NotModified": {
+        "description": "Not Modified."
+      },
+      "BadRequest": {
+        "description": "Bad Request. Invalid parameter, type/field, or unparseable JSON."
+      },
+      "Forbidden": {
+        "description": "Forbidden. Invalid API key, insufficient privileges."
+      },
+      "NotFound": {
+        "description": "Not Found."
+      },
+      "Conflict": {
+        "description": "Conflict. Library is locked."
+      },
+      "PreconditionFailed": {
+        "description": "Precondition Failed. Version mismatch or duplicate write token."
+      },
+      "PreconditionRequired": {
+        "description": "Precondition Required. If-Unmodified-Since-Version missing."
+      },
+      "PayloadTooLarge": {
+        "description": "Request Entity Too Large. Too many items or quota exceeded."
+      },
+      "TooManyRequests": {
+        "description": "Too Many Requests. Rate limited; honor Retry-After."
+      },
+      "InternalServerError": {
+        "description": "Internal Server Error."
+      },
+      "ServiceUnavailable": {
+        "description": "Service Unavailable."
+      }
+    },
+    "schemas": {
+      "Library": {
+        "type": "object",
+        "description": "Library that the object belongs to.",
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": [
+              "user",
+              "group"
+            ]
+          },
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "name": {
+            "type": "string"
+          },
+          "links": {
+            "$ref": "#/components/schemas/Links"
+          }
+        },
+        "required": [
+          "type",
+          "id"
+        ]
+      },
+      "Links": {
+        "type": "object",
+        "description": "HAL-style links.",
+        "properties": {
+          "self": {
+            "$ref": "#/components/schemas/Link"
+          },
+          "alternate": {
+            "$ref": "#/components/schemas/Link"
+          },
+          "up": {
+            "$ref": "#/components/schemas/Link"
+          },
+          "next": {
+            "$ref": "#/components/schemas/Link"
+          },
+          "prev": {
+            "$ref": "#/components/schemas/Link"
+          },
+          "first": {
+            "$ref": "#/components/schemas/Link"
+          },
+          "last": {
+            "$ref": "#/components/schemas/Link"
+          },
+          "enclosure": {
+            "$ref": "#/components/schemas/Link"
+          }
+        },
+        "additionalProperties": true
+      },
+      "Link": {
+        "type": "object",
+        "description": "A single HAL link.",
+        "properties": {
+          "href": {
+            "type": "string",
+            "format": "uri"
+          },
+          "type": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "length": {
+            "type": "integer",
+            "format": "int64"
+          }
+        },
+        "required": [
+          "href"
+        ]
+      },
+      "Meta": {
+        "type": "object",
+        "description": "Object metadata.",
+        "properties": {
+          "numItems": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "numCollections": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "creatorSummary": {
+            "type": "string"
+          },
+          "parsedDate": {
+            "type": "string"
+          },
+          "numChildren": {
+            "type": "integer",
+            "format": "int64"
+          }
+        },
+        "additionalProperties": true
+      },
+      "Creator": {
+        "type": "object",
+        "description": "A creator on an item.",
+        "properties": {
+          "creatorType": {
+            "type": "string"
+          },
+          "firstName": {
+            "type": "string"
+          },
+          "lastName": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "creatorType"
+        ]
+      },
+      "Tag": {
+        "type": "object",
+        "description": "A tag on an item.",
+        "properties": {
+          "tag": {
+            "type": "string"
+          },
+          "type": {
+            "type": "integer",
+            "nullable": true
+          }
+        },
+        "required": [
+          "tag"
+        ]
+      },
+      "Relations": {
+        "type": "object",
+        "description": "Predicate→URI relations (owl:sameAs, dc:relation, etc.).",
+        "additionalProperties": {
+          "type": "string"
+        }
+      },
+      "Collection": {
+        "type": "object",
+        "description": "A Zotero collection.",
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "version": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "library": {
+            "$ref": "#/components/schemas/Library"
+          },
+          "links": {
+            "$ref": "#/components/schemas/Links"
+          },
+          "meta": {
+            "$ref": "#/components/schemas/Meta"
+          },
+          "data": {
+            "$ref": "#/components/schemas/CollectionData"
+          }
+        },
+        "required": [
+          "key",
+          "version",
+          "data"
+        ]
+      },
+      "CollectionData": {
+        "type": "object",
+        "description": "Editable JSON for a collection.",
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "version": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "name": {
+            "type": "string"
+          },
+          "parentCollection": {
+            "description": "Parent collection key, or false for top-level.",
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "boolean"
+              }
+            ]
+          },
+          "relations": {
+            "$ref": "#/components/schemas/Relations"
+          }
+        },
+        "required": [
+          "name"
+        ]
+      },
+      "CollectionPatch": {
+        "type": "object",
+        "description": "Partial update for a collection (PATCH semantics).",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "parentCollection": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "boolean"
+              }
+            ]
+          },
+          "relations": {
+            "$ref": "#/components/schemas/Relations"
+          }
+        },
+        "additionalProperties": true
+      },
+      "Item": {
+        "type": "object",
+        "description": "A Zotero item.",
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "version": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "library": {
+            "$ref": "#/components/schemas/Library"
+          },
+          "links": {
+            "$ref": "#/components/schemas/Links"
+          },
+          "meta": {
+            "$ref": "#/components/schemas/Meta"
+          },
+          "data": {
+            "$ref": "#/components/schemas/ItemData"
+          }
+        },
+        "required": [
+          "key",
+          "version",
+          "data"
+        ]
+      },
+      "ItemData": {
+        "type": "object",
+        "description": "Editable JSON for an item. Fields depend on itemType; additionalProperties captures type-specific fields.",
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "version": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "itemType": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "creators": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Creator"
+            }
+          },
+          "tags": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Tag"
+            }
+          },
+          "collections": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "relations": {
+            "$ref": "#/components/schemas/Relations"
+          },
+          "parentItem": {
+            "type": "string",
+            "nullable": true
+          },
+          "dateAdded": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "dateModified": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "itemType"
+        ],
+        "additionalProperties": true
+      },
+      "ItemPatch": {
+        "type": "object",
+        "description": "Partial update for an item (PATCH semantics). Any valid item field can be included.",
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "version": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "itemType": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "creators": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Creator"
+            }
+          },
+          "tags": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Tag"
+            }
+          },
+          "collections": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "relations": {
+            "$ref": "#/components/schemas/Relations"
+          },
+          "parentItem": {
+            "type": "string",
+            "nullable": true
+          },
+          "dateAdded": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "dateModified": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "additionalProperties": true
+      },
+      "ItemTemplate": {
+        "type": "object",
+        "description": "Empty item template from /items/new?itemType=...",
+        "properties": {
+          "itemType": {
+            "type": "string"
+          },
+          "tags": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Tag"
+            }
+          },
+          "collections": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "relations": {
+            "$ref": "#/components/schemas/Relations"
+          }
+        },
+        "required": [
+          "itemType"
+        ],
+        "additionalProperties": true
+      },
+      "Search": {
+        "type": "object",
+        "description": "A saved search.",
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "version": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "library": {
+            "$ref": "#/components/schemas/Library"
+          },
+          "links": {
+            "$ref": "#/components/schemas/Links"
+          },
+          "meta": {
+            "$ref": "#/components/schemas/Meta"
+          },
+          "data": {
+            "$ref": "#/components/schemas/SearchData"
+          }
+        },
+        "required": [
+          "key",
+          "version",
+          "data"
+        ]
+      },
+      "SearchData": {
+        "type": "object",
+        "description": "Editable JSON for a saved search.",
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "version": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "name": {
+            "type": "string"
+          },
+          "conditions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SearchCondition"
+            }
+          }
+        },
+        "required": [
+          "name",
+          "conditions"
+        ]
+      },
+      "SearchCondition": {
+        "type": "object",
+        "description": "A single condition in a saved search.",
+        "properties": {
+          "condition": {
+            "type": "string"
+          },
+          "operator": {
+            "type": "string"
+          },
+          "value": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "condition",
+          "operator",
+          "value"
+        ]
+      },
+      "Group": {
+        "type": "object",
+        "description": "A Zotero group library.",
+        "properties": {
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "version": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "name": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string",
+            "description": "Group visibility.",
+            "enum": [
+              "Group",
+              "Private",
+              "PublicOpen",
+              "PublicClosed"
+            ]
+          },
+          "description": {
+            "type": "string"
+          },
+          "library": {
+            "$ref": "#/components/schemas/Library"
+          },
+          "links": {
+            "$ref": "#/components/schemas/Links"
+          },
+          "meta": {
+            "$ref": "#/components/schemas/Meta"
+          },
+          "data": {
+            "$ref": "#/components/schemas/GroupData"
+          }
+        },
+        "required": [
+          "id",
+          "version"
+        ]
+      },
+      "GroupData": {
+        "type": "object",
+        "description": "Editable JSON for a group.",
+        "properties": {
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "version": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "name": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string",
+            "format": "uri"
+          },
+          "libraryEditing": {
+            "type": "string",
+            "enum": [
+              "members",
+              "admins"
+            ]
+          },
+          "libraryReading": {
+            "type": "string",
+            "enum": [
+              "members",
+              "all"
+            ]
+          },
+          "fileEditing": {
+            "type": "string",
+            "enum": [
+              "members",
+              "admins"
+            ]
+          }
+        },
+        "additionalProperties": true
+      },
+      "KeyInfo": {
+        "type": "object",
+        "description": "API key info and privileges.",
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "userID": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "username": {
+            "type": "string"
+          },
+          "access": {
+            "$ref": "#/components/schemas/KeyAccess"
+          }
+        },
+        "required": [
+          "userID",
+          "username"
+        ]
+      },
+      "KeyAccess": {
+        "type": "object",
+        "description": "Access privileges for an API key.",
+        "properties": {
+          "user": {
+            "$ref": "#/components/schemas/KeyAccessScope"
+          },
+          "groups": {
+            "type": "object",
+            "description": "Per-group or 'all' wildcard scope.",
+            "properties": {
+              "all": {
+                "$ref": "#/components/schemas/KeyAccessScope"
+              }
+            },
+            "additionalProperties": {
+              "$ref": "#/components/schemas/KeyAccessScope"
+            }
+          }
+        }
+      },
+      "KeyAccessScope": {
+        "type": "object",
+        "description": "Library/files/notes/write flags.",
+        "properties": {
+          "library": {
+            "type": "boolean"
+          },
+          "files": {
+            "type": "boolean"
+          },
+          "notes": {
+            "type": "boolean"
+          },
+          "write": {
+            "type": "boolean"
+          }
+        }
+      },
+      "ItemType": {
+        "type": "object",
+        "description": "An item type.",
+        "properties": {
+          "itemType": {
+            "type": "string"
+          },
+          "localized": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "itemType",
+          "localized"
+        ]
+      },
+      "ItemField": {
+        "type": "object",
+        "description": "An item field.",
+        "properties": {
+          "field": {
+            "type": "string"
+          },
+          "localized": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "field",
+          "localized"
+        ]
+      },
+      "CreatorType": {
+        "type": "object",
+        "description": "A creator type.",
+        "properties": {
+          "creatorType": {
+            "type": "string"
+          },
+          "localized": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "creatorType",
+          "localized"
+        ]
+      },
+      "CreatorField": {
+        "type": "object",
+        "description": "A localized creator field (firstName, lastName, name).",
+        "properties": {
+          "field": {
+            "type": "string"
+          },
+          "localized": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "field",
+          "localized"
+        ]
+      },
+      "MultiWriteResponse": {
+        "type": "object",
+        "description": "Response from multi-object writes. Keys are numeric array indices.",
+        "properties": {
+          "successful": {
+            "type": "object",
+            "additionalProperties": true,
+            "description": "index → saved object."
+          },
+          "unchanged": {
+            "type": "object",
+            "additionalProperties": true,
+            "description": "index → object key (unchanged)."
+          },
+          "failed": {
+            "type": "object",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/MultiWriteFailure"
+            },
+            "description": "index → failure details."
+          }
+        }
+      },
+      "MultiWriteFailure": {
+        "type": "object",
+        "description": "Failure for one object in a multi-object write.",
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "code": {
+            "type": "integer"
+          },
+          "message": {
+            "type": "string"
+          }
+        }
+      },
+      "DeletedResponse": {
+        "type": "object",
+        "description": "Deleted objects since a library version.",
+        "properties": {
+          "collections": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "searches": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "tags": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "FulltextVersionsMap": {
+        "type": "object",
+        "description": "Map of item key → full-text content version.",
+        "additionalProperties": {
+          "type": "integer",
+          "format": "int64"
+        }
+      },
+      "FulltextContent": {
+        "type": "object",
+        "description": "Full-text content and indexing stats.",
+        "properties": {
+          "content": {
+            "type": "string"
+          },
+          "indexedChars": {
+            "type": "integer",
+            "format": "int64",
+            "nullable": true
+          },
+          "totalChars": {
+            "type": "integer",
+            "format": "int64",
+            "nullable": true
+          },
+          "indexedPages": {
+            "type": "integer",
+            "format": "int64",
+            "nullable": true
+          },
+          "totalPages": {
+            "type": "integer",
+            "format": "int64",
+            "nullable": true
+          }
+        },
+        "required": [
+          "content"
+        ]
+      },
+      "FileUploadAuthRequest": {
+        "type": "object",
+        "description": "Form-urlencoded body for upload auth/register.",
+        "properties": {
+          "md5": {
+            "type": "string",
+            "description": "MD5 hash of the file content."
+          },
+          "filename": {
+            "type": "string",
+            "description": "Filename for the upload."
+          },
+          "filesize": {
+            "type": "integer",
+            "format": "int64",
+            "description": "File size in bytes."
+          },
+          "mtime": {
+            "type": "integer",
+            "format": "int64",
+            "description": "File mtime in milliseconds."
+          },
+          "upload": {
+            "type": "string",
+            "description": "Upload key from authorization response (for register step)."
+          },
+          "params": {
+            "type": "integer",
+            "enum": [
+              1
+            ],
+            "description": "Set to 1 to get individual form params instead of prefix/suffix."
+          }
+        }
+      },
+      "FileUploadAuthResponse": {
+        "type": "object",
+        "description": "Upload authorization response.",
+        "properties": {
+          "url": {
+            "type": "string",
+            "format": "uri",
+            "description": "Upload destination URL."
+          },
+          "contentType": {
+            "type": "string",
+            "description": "Content-Type for the upload POST."
+          },
+          "prefix": {
+            "type": "string",
+            "description": "Multipart prefix to prepend."
+          },
+          "suffix": {
+            "type": "string",
+            "description": "Multipart suffix to append."
+          },
+          "uploadKey": {
+            "type": "string",
+            "description": "Key to register the upload after POSTing."
+          },
+          "params": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": true
+            },
+            "description": "Individual form params (when params=1 was requested)."
+          },
+          "exists": {
+            "type": "integer",
+            "enum": [
+              1
+            ],
+            "description": "If present and 1, the file already exists; no upload needed."
+          }
+        },
+        "additionalProperties": true
+      },
+      "Error": {
+        "type": "object",
+        "description": "Error response.",
+        "properties": {
+          "code": {
+            "type": "integer"
+          },
+          "message": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  }
+}
