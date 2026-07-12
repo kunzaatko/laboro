@@ -17,3 +17,6 @@
 *.db
 .beads-credential-key
 .beads/proxieddb/
+output/
+qdrant_storage/
+test_pdf.pdf
