@@ -1,0 +1,125 @@
+# Trait Seam — adding a runtime behavior seam (OCR backend / chunker / storage adapter)
+#
+# Per ARCHITECTURE.md abstraction rules: traits are for runtime behavior seams only
+# (OCR backend, chunker, storage/service adapter). Shared data contracts use
+# concrete structs/enums. Trait seams exist primarily to enable test doubles.
+#
+# This formula guides: define the trait → implement the concrete backend/adapter →
+# normalize output to the shared domain contract → add a test double → verify.
+#
+# Verification: `just test` (unit tests for the trait + implementation).
+
+formula = "trait-seam"
+description = "Add a runtime behavior trait seam (OCR backend / chunker / storage adapter) with test double"
+version = 1
+type = "workflow"
+
+[vars.change_name]
+description = "OpenSpec change driving the trait seam addition"
+required = true
+
+[vars.capability]
+description = "Which seam: ocr-backend | chunker | storage-adapter"
+required = true
+
+[vars.trait_name]
+description = "Name of the trait to define (e.g. OcrBackend, Chunker, StorageAdapter)"
+required = true
+
+[vars.domain_contract]
+description = "The concrete struct/enum the backend normalizes to (e.g. OcrOutput, Chunk, IndexRecord)"
+required = true
+
+[vars.acceptance_cmd]
+description = "Acceptance command — unit tests must pass for the trait + implementation"
+default = "just test"
+
+# --- Step 1: Plan review (human gate) ---
+# Confirm the trait is a genuine runtime seam (polymorphism / test double / extension point),
+# NOT speculative abstraction. Confirm the domain contract is a concrete struct.
+[[steps]]
+id = "plan-review"
+title = "Confirm {{trait_name}} is a valid runtime seam and {{domain_contract}} is a concrete contract"
+type = "task"
+gate = { type = "human" }
+
+# --- Step 2: Preflight ---
+# ops-explore finds existing traits/contracts to reuse; ops-librarian verifies
+# any external crate APIs the backend wraps (e.g. a MinerU client, Qdrant client).
+[[steps]]
+id = "preflight"
+title = "Preflight: find existing traits/contracts (ops-explore) + verify backend crate APIs (ops-librarian)"
+type = "task"
+needs = ["plan-review"]
+
+# --- Step 3: Define the trait ---
+# Small, focused, single responsibility. Object-safe if meant for `dyn Trait` (document why).
+# No trait hierarchies. The trait normalizes to the concrete domain contract, not backend types.
+[[steps]]
+id = "define-trait"
+title = "Define {{trait_name}} trait (small, focused, object-safe if dyn, normalizes to {{domain_contract}})"
+type = "task"
+needs = ["preflight"]
+
+# --- Step 4: Implement the concrete backend/adapter ---
+# Sync and async transports (if applicable) both produce the same domain output.
+[[steps]]
+id = "implement-backend"
+title = "Implement concrete backend for {{trait_name}} (sync + async normalize to {{domain_contract}})"
+type = "task"
+needs = ["define-trait"]
+
+# --- Step 5: Add a test double ---
+# The test double is the primary justification for the trait. Add it in the same file
+# under #[cfg(test)] or as a dedicated mock.
+[[steps]]
+id = "add-test-double"
+title = "Add test double for {{trait_name}} (primary justification for the seam)"
+type = "task"
+needs = ["implement-backend"]
+
+# --- Step 6: Autonomous verification gate ---
+# Unit tests for the trait + implementation + test double must pass.
+[[steps]]
+id = "verify"
+title = "Run verification: {{acceptance_cmd}} (trait + backend + test-double tests)"
+type = "task"
+needs = ["add-test-double"]
+
+# Acceptance command is interpolated in the step title above and set as issue
+# metadata by beads-graph-builder after pouring (bd update <id> --set-metadata
+# acceptance_cmd=<value>). Beads does NOT interpolate {{var}} in [steps.metadata].
+
+# --- Step 7: Dual adversarial review (human gates, parallel) ---
+# Reviewer A: trait is object-safe if dyn; no backend types leak into domain;
+# sync/async normalize to same output; no trait hierarchy.
+# Reviewer B: trait is small/focused; test double exists; no speculative abstraction;
+# pub(crate) where internal; clippy clean.
+[[steps]]
+id = "review-a"
+title = "Adversarial review A: trait safety + domain isolation + sync/async normalization"
+type = "task"
+needs = ["verify"]
+gate = { type = "human" }
+
+[[steps]]
+id = "review-b"
+title = "Adversarial review B: trait minimalism + test-double presence + visibility + clippy"
+type = "task"
+needs = ["verify"]
+gate = { type = "human" }
+
+# --- Step 8: Fix findings + re-verify ---
+[[steps]]
+id = "fix-findings"
+title = "Route review findings to implementer and re-verify {{acceptance_cmd}}"
+type = "task"
+needs = ["review-a", "review-b"]
+
+# --- Step 9: Archive + close (human gate) ---
+[[steps]]
+id = "archive-and-close"
+title = "Archive trait-seam change and close molecule"
+type = "task"
+needs = ["fix-findings"]
+gate = { type = "human" }
