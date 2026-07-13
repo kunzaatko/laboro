@@ -1,0 +1,117 @@
+## Context
+
+Exploration started with Chroma but converged on Qdrant because the project needs stronger metadata filtering, a cleaner Rust query path, and a more natural service boundary for future remote hosting. The project also established that semantic retrieval is a separate plane from Zotero-native search and that every indexed chunk must preserve full Zotero metadata plus provenance for later Rust-side post-processing. Since then, the indexing plan has also shifted: both semantic querying and semantic ingestion are now intended to live in Rust, with MinerU remaining an external OCR service.
+
+## Goals / Non-Goals
+
+**Goals:**
+- Define Qdrant as the semantic backend and capture the collection contract shared by Rust querying and Rust ingestion.
+- Specify how dense semantic queries work first, while preserving a forward path to sparse and hybrid retrieval.
+- Preserve filterable identity, collection, attachment, and provenance metadata alongside the full Zotero-native payload.
+- Make Qdrant responses fully deserializable in Rust.
+
+**Non-Goals:**
+- Define the OCR ingestion workflow itself.
+- Replace Zotero-native metadata/full-text search.
+- Commit to hybrid retrieval in the first implementation slice.
+
+## Decisions
+
+### Decision: Adopt Qdrant as the semantic retrieval backend
+Semantic search will target Qdrant rather than Chroma.
+
+Rationale:
+- Qdrant offers stronger payload filtering, a better Rust client fit, and a clearer path to remote service operation.
+- The project needs nested and array-aware filters for Zotero item, collection, and provenance data.
+
+Alternatives considered:
+- Chroma: rejected because it fit the long-term service/query shape less well.
+- LanceDB or Qdrant alternatives: interesting, but Qdrant best matched the current self-hosted service and Rust-query priorities.
+
+### Decision: Use named vectors from the start
+The collection contract will use explicit vector names rather than unnamed dense vectors.
+
+Rationale:
+- Named vectors improve clarity and make later dense+sparse evolution easier.
+- They reduce ambiguity between Rust, Python, and optional LangChain-assisted components.
+
+Alternatives considered:
+- Unnamed dense vectors: simpler initially, but harder to evolve cleanly.
+
+### Decision: Split payload into indexed fields plus preserved native metadata
+The payload contract will include queryable top-level or predictably nested filter fields and a preserved Zotero-native metadata object.
+
+Rationale:
+- Qdrant filters need stable indexed keys.
+- Post-processing tools need the full metadata object, not a lossy flattened projection.
+
+Alternatives considered:
+- Flat payload only: easier to query, but too lossy and brittle.
+- Entirely nested object only: better fidelity, but weaker operational clarity for indexing and filtering.
+
+### Decision: Use one concrete shared payload and provenance model across ingestion, query, and local state
+The semantic payload contract will be expressed as concrete shared Rust data structures that can be reused across Qdrant upsert/query code and local SQLite-backed indexing state, rather than as store-specific ad hoc shapes.
+
+Rationale:
+- The same provenance and item-identity semantics must survive serialization, filtering, and local state reconciliation.
+- Concrete data contracts are easier to version, hash, and test than trait-erased schema objects.
+
+### Decision: Make point identity deterministic from chunk identity
+Qdrant point IDs will be derived deterministically from the canonical chunk identity.
+
+Rationale:
+- Idempotent upserts depend on stable point identities.
+- Metadata-only resyncs should be able to update payloads without duplicating semantic records.
+
+### Decision: Dense retrieval first, hybrid retrieval later
+The first semantic capability will require dense retrieval with filters and preserve an extension path for sparse and hybrid search.
+
+Rationale:
+- Dense retrieval solves the primary semantic-search need.
+- Hybrid tuning is valuable but not necessary to establish the data contract.
+
+### Decision: Do not rely on server-side dense inference for the initial collection contract
+The initial Qdrant contract will assume that dense embeddings are produced by the Rust application rather than by self-hosted Qdrant.
+
+Rationale:
+- Current research indicates that self-hosted Qdrant still expects dense embeddings to be application-side in the typical OSS deployment path.
+- This keeps the collection contract valid for the intended local and self-hosted topology.
+
+Alternatives considered:
+- Treat Qdrant Cloud inference as the baseline: rejected because the current project direction favors self-hosted and compose-managed operation.
+
+### Decision: Track embedding compatibility practically through the collection contract
+The implementation will rely on Qdrant collection settings and a derived compatibility fingerprint of the effective collection and embedding settings, rather than inventing a parallel abstract embedding schema beyond what is needed for validation and migration decisions.
+
+Rationale:
+- The collection already encodes vector names, dimensions, and distance settings.
+- A practical fingerprint is sufficient to detect when points or queries are no longer compatible with the configured collection contract.
+
+Implementation shape:
+- The application will derive a small internal compatibility model from Qdrant collection-info responses rather than reusing generated Qdrant client structs as the durable app contract.
+- The compatibility model will normalize the effective vector configuration that matters for indexing and querying, including deterministic ordering for named-vector maps.
+
+Rationale:
+- Qdrant client response types are nested, generated, and include optional or inherited configuration semantics that are awkward to use as a long-lived app-level contract.
+- A smaller derived model is easier to hash, version, and compare consistently across indexing and query paths.
+
+## Risks / Trade-offs
+
+- [Embedding contract drift between Rust indexing and Rust querying paths] → Store and validate embedding metadata in the collection contract and indexed payload.
+- [Duplicating full item metadata on each chunk increases storage size] → Index only the fields used for filtering while preserving the full nested payload for fidelity.
+- [Hybrid retrieval may force collection evolution later] → Reserve vector naming and payload conventions now so the collection can grow without redesign.
+- [A compatibility fingerprint may be too coarse if derived inconsistently] → Define the fingerprint inputs centrally in the shared contract module and reuse them for both indexing and query validation.
+
+## Migration Plan
+
+1. Define the canonical Qdrant collection contract and version it.
+2. Create dense-only ingestion and query flows against that contract.
+3. Add payload indexes for the chosen filter keys.
+4. Introduce sparse or hybrid retrieval later using named-vector expansion or collection migration as needed.
+
+Rollback remains possible by keeping the vector backend behind a separate semantic-search capability boundary.
+
+## Open Questions
+
+- Should the first collection name be versioned directly (for example, `zotero_chunks_v1`) or mediated by an alias from day one?
+- Which payload fields deserve indexes in the initial implementation versus later performance tuning?

@@ -1,0 +1,21 @@
+## 1. Collection contract
+
+- [ ] 1.1 Define the initial Qdrant collection name, named dense vector contract, payload version fields, and index candidate list in shared configuration.
+- [ ] 1.2 Implement collection creation and validation logic that fails cleanly on contract mismatches.
+
+## 2. Payload and filtering model
+
+- [ ] 2.1 Define the Rust data model for semantic result payloads, including filterable fields, chunk provenance, and preserved Zotero-native metadata.
+- [ ] 2.2 Create the Qdrant payload indexes required for the initial item, collection, attachment, and provenance filters.
+
+## 3. Semantic query path
+
+- [ ] 3.1 Implement dense query embedding in Rust and issue filtered semantic queries against Qdrant.
+- [ ] 3.2 Return semantic results with chunk text, scores, parent linkage, and fully deserializable metadata payloads.
+
+## 4. Forward-compatibility and validation
+
+- [ ] 4.1 Add tests that verify collection contract mismatches are rejected before either Rust querying or Rust ingestion proceeds.
+- [ ] 4.2 Document the migration path for later sparse or hybrid retrieval without changing the first dense-only contract unexpectedly.
+- [ ] 4.3 Add integration tests against a real or compose-managed Qdrant instance that verify filtered dense semantic queries return the expected chunk text, metadata, and provenance.
+- [ ] 4.4 Add integration tests that deliberately create an incompatible collection contract and verify both query and ingestion paths fail with structured compatibility errors.
