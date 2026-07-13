@@ -1,27 +1,160 @@
 # Agent Instructions
 
-This project uses **bd** (beads) for issue tracking. Run `bd prime` for full workflow context.
+ZoteroMCP is a single Rust binary exposing Zotero research assistant workflows
+via MCP tools and a semantic RAG indexing pipeline. Issues are tracked with
+**bd** (beads); architectural rules live in `ARCHITECTURE.md`.
 
-> **Architecture in one line:** Issues live in a local Dolt database
-> (`.beads/dolt/`); cross-machine sync uses `bd dolt push/pull` (a
-> git-compatible protocol), stored under `refs/dolt/data` on your git
-> remote — separate from `refs/heads/*` where your code lives.
-> `.beads/issues.jsonl` is a passive export, not the wire protocol.
->
-> See [SYNC_CONCEPTS.md](https://github.com/gastownhall/beads/blob/main/docs/SYNC_CONCEPTS.md)
-> for the one-screen overview and anti-patterns (don't treat JSONL as the
-> source of truth; don't `bd import` during normal operation; don't
-> reach for third-party Dolt hosting before trying the default).
-
-## Quick Reference
+## Build / Test / Lint
 
 ```bash
-bd ready              # Find available work
-bd show <id>          # View issue details
-bd update <id> --claim  # Claim work atomically
-bd close <id>         # Complete work
-bd dolt push          # Push beads data to remote
+just setup-dev        # first-time setup: .env + pre-commit hooks
+just format           # cargo fmt
+just build            # cargo build (debug)
+just build-release    # cargo build --release
+just test             # cargo nextest run --no-fail-fast + cargo test --doc
+just clean            # cargo clean
+just changelog        # regenerate CHANGELOG.md (requires GITHUB_TOKEN or gh)
+just release <level> # cargo-release: patch|minor|major (--dry-run to preview)
 ```
+
+CI gates (must pass before merge):
+
+```bash
+cargo fmt -- --check
+cargo clippy --locked --all-features --all-targets -- -D warnings --no-deps
+cargo nextest run --locked --all-features
+cargo test --locked --all-features --doc
+```
+
+## Toolchain
+
+- Edition: **2024** (see `Cargo.toml`)
+- Rust: **stable** (CI uses `dtolnay/rust-toolchain@stable`)
+- Formatting: `rustfmt.toml` — `max_width = 120`, stable rustfmt (nightly options commented out, not active)
+- Linting: clippy with `-D warnings` (warnings are errors in CI)
+- No `rust-toolchain.toml` pinning file — uses installed stable
+
+## Repo Layout
+
+```
+src/main.rs                 # binary entry point (placeholder)
+openspec/                   # OpenSpec changes: design, proposals, specs, tasks
+.github/workflows/          # CI: lint, unit-tests, integration-tests, release
+justfile                    # task runner (format, test, build, release)
+Cargo.toml                  # single-crate manifest (edition 2024)
+rustfmt.toml                # rustfmt config (max_width=120)
+dist-workspace.toml         # cargo-dist release configuration
+release.toml                # cargo-release configuration (signed tags)
+cliff.toml                  # git-cliff changelog template
+.env.example                # environment variable template (empty placeholder)
+```
+
+The Rust implementation is a placeholder (`src/main.rs` only). The intended
+module structure, service layers, and integration contracts are fully
+specified in OpenSpec changes under `openspec/` and in `ARCHITECTURE.md`.
+
+## Architecture Boundaries
+
+See `ARCHITECTURE.md` for the full system map. The rules that directly affect
+edits:
+
+- Single binary with `mcp` and `index` subcommands; both reuse shared internal
+  service layers — MCP handlers are thin adapters, never call MCP tools internally
+- Traits are for runtime behavior seams only (OCR backends, chunkers,
+  storage/service adapters); shared data contracts are concrete structs/enums
+- Zotero reads use the local API; Zotero writes use the web API (hybrid routing)
+- MinerU is an external OCR service behind a Rust integration layer; sync and
+  async MinerU flows normalize to the same domain output
+- Deterministic chunk identities → deterministic Qdrant point IDs
+- Metadata-only Zotero changes trigger payload resync without invalidating OCR
+  cache (when attachment bytes and OCR processing identity are unchanged)
+
+## Conventions
+
+### Error handling
+
+- Use `anyhow` at the binary boundary: CLI handlers, MCP tool handlers, and
+  other user-facing code where context matters more than variant exhaustiveness
+- Use `thiserror` for library functions within the application: shared internal
+  services, domain logic, and integration layers where callers need to match
+  specific error variants
+- Never use `.unwrap()` or `.expect()` in non-test code; use `?` with context
+
+### Async policy
+
+- Async lives at the external service integration boundary (MinerU HTTP, Qdrant,
+  Zotero API, MCP transport)
+- The domain core (chunking, provenance, SQLite state, payload construction)
+  stays synchronous — do not introduce `async` into domain logic
+- Normalize sync and async MinerU flows to the same domain output path — the
+  caller should not care which transport mode was used
+- Isolate blocking work (SQLite writes, file I/O) from async contexts; use
+  `spawn_blocking` when calling from async
+
+### Trait discipline
+
+- Use traits only where you need polymorphism, a test seam, or an extension
+  point — not as a default abstraction strategy
+- Prefer concrete types in the domain core; abstract only when there is a real
+  substitution need (e.g. OCR backend, chunker, storage adapter)
+- If a trait is meant to be used as a trait object (`dyn Trait`), make it
+  object-safe intentionally and document that intent
+- Do not create trait hierarchies; prefer small, focused traits with one clear
+  responsibility
+- Reference: [Rust API Guidelines — Flexibility](https://rust-lang.github.io/api-guidelines/flexibility.html)
+
+### Module visibility
+
+- Default to private modules; use `pub(crate)` for internal boundaries
+- Keep the public API intentionally small — internal implementation details
+  should not leak
+- Prefer `pub(crate)` over `pub` unless a module is a genuine API boundary
+  (MCP tool surface, CLI public options)
+- Reference: [Rust API Guidelines — Documentation](https://rust-lang.github.io/api-guidelines/documentation.html)
+
+## Constraints / Forbidden Actions
+
+- **No new dependencies without justification** — add a crate only if it
+  provides significant value over a small amount of hand-written code; document
+  the rationale in the commit or PR
+- **No `unwrap()`/`panic!()` in non-test code** — use `?` with context
+- **Keep diffs minimal** — fix the root cause; don't refactor unrelated code in
+  the same change
+- **Prefer deletion over addition** — reuse existing patterns and helpers before
+  introducing new ones; do not duplicate logic
+- **Do not create throwaway example or demo files** — if you need to test
+  something, do it inline or in a test
+- **Do not introduce async into the domain core** — see async policy above
+- **Do not bypass OpenSpec** — changes to architecture, specs, or capabilities
+  go through OpenSpec change artifacts, not ad-hoc code
+- **Run all quality gates before claiming completion** — `just format`, clippy,
+  and tests must pass
+
+## Testing Strategy
+
+No tests exist yet. General guidance for when tests are added:
+
+- Unit tests live in the same file as the code they test (`#[cfg(test)] mod tests`)
+- Integration tests live in `tests/` at the crate root
+- Prefer focused tests that exercise a single behavior; run targeted tests first
+- Use snapshots (`insta`) for stable serialized outputs (Qdrant payloads, OCR
+  normalized output, provenance models) where appropriate
+- Trait seams (OCR backend, chunker, storage adapter) should have test doubles
+  — that is the primary reason they are traits
+- Run `just test` for the full suite; run `cargo nextest run <test_name>` for
+  targeted runs
+
+## Links
+
+- `ARCHITECTURE.md` — system map, module boundaries, invariants, change guide
+- `CONTRIBUTING.md` — contributor workflow, PR rules, release process
+- `openspec/` — active OpenSpec changes (design, specs, tasks)
+- [Rust API Guidelines](https://rust-lang.github.io/api-guidelines/)
+- [Tokio: Bridging with sync code](https://tokio.rs/tokio/topics/bridging)
+- [thiserror](https://docs.rs/thiserror/latest/thiserror/) ·
+  [anyhow](https://docs.rs/anyhow/latest/anyhow/)
+
+---
 
 <!-- BEGIN BEADS INTEGRATION v:1 profile:minimal hash:970c3bf2 -->
 ## Beads Issue Tracker
