@@ -1,0 +1,24 @@
+[package]
+name = "zotero-mcp-server"
+version = "0.1.0"
+edition = "2024"
+authors = ["Martin Kunz <martin.kunz@bighub.cz>"]
+license = "MIT"
+description = "MCP server for the Zotero research assistant"
+repository = "https://github.com/kunzaatko/zotero-mcp"
+homepage = "https://github.com/kunzaatko/zotero-mcp"
+
+[dependencies]
+
+
+[package.metadata.dist]
+dist = true
+
+[package.metadata.release]
+sign-commit = true
+sign-tag = true
+pre-release-hook = ["git-cliff", "--tag", "v{{version}}", "-o", "CHANGELOG.md"]
+
+[profile.dist]
+inherits = "release"
+lto = "thin"

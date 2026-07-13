@@ -1,0 +1,174 @@
+set shell := ["bash", "-cu"]
+set dotenv-load
+
+hint := BLUE + "" + NORMAL
+progress := CYAN + "●" + NORMAL
+ok := GREEN + "✓" + NORMAL
+warn := YELLOW + "⚠" + NORMAL
+fail := RED + "✗" + NORMAL
+
+[doc("Default recipe shows available commands")]
+[private]
+default:
+    @just --list
+
+required_vars := ""
+
+[doc("Verify environment variables required for backend")]
+[private]
+[script("bash")]
+_check-env:
+    set -euo pipefail
+    if [ ! -f .env ]; then
+        echo "{{ warn }} .env file not found" >&2;
+        echo "" >&2;
+        echo "{{ hint }} Run 'just setup' to configure your environment." >&2;
+        exit 1;
+    fi
+
+    MISSING=()
+
+    for var in {{ required_vars }}; do
+        if [[ -z "${!var:-}" ]]; then
+            MISSING+=("$var")
+        fi
+    done
+
+    if [[ ${#MISSING[@]} -gt 0 ]]; then
+        echo "{{ fail }} Missing required environment variables:" >&2;
+        for var in "${MISSING[@]}"; do
+            echo " - $var" >&2;
+        done
+        echo "" >&2;
+        echo "{{ hint }} Run 'just setup' to configure your environment." >&2;
+        exit 1
+    fi
+
+    echo "{{ ok }} All required environment variables are set."
+
+[doc("Set up local environment from example")]
+[group("dev")]
+[private]
+[script("bash")]
+_setup-env:
+    if [ -f .env ]; then
+        echo "{{ ok }} .env already exists." >&2
+        echo "{{ hint }} Remove it first if you want a new setup." >&2
+    else
+        cp .env.example .env
+        echo "{{ progress }} Created .env from .env.example" >&2
+        echo "{{ hint }} Please open .env and fill in the mandatory variables" >&2
+    fi
+
+[doc("Install pre-commit hooks")]
+[group("dev")]
+[private]
+[script("bash")]
+_install-hooks:
+    set -uo pipefail
+    if ! command -v pre-commit &> /dev/null; then
+        uv tool install pre-commit || { echo "{{ warn }} uv tool install pre-commit failed" >&2; exit 1; }
+    fi
+    pre-commit install-hooks || true
+    echo "{{ ok }} Pre-commit hooks installed and enabled." >&2
+
+[doc("Setup development environment")]
+[group("dev")]
+setup-dev: _setup-env _install-hooks
+
+[doc("Test all the project targets")]
+[group("test")]
+[script("bash")]
+@test:
+    set -euo pipefail
+    echo "{{ progress }} Running all tests..." >&2
+    cargo nextest run --no-fail-fast
+    cargo test --doc -- --skip "api::Client"
+
+[doc("""
+Internal: ensure a GitHub token is available for remote metadata.
+Priority:
+1. GITHUB_TOKEN environment variable
+2. gh CLI (via `gh auth token`)
+""")]
+[group("release")]
+[private]
+[script("bash")]
+_gh-token:
+    set -euo pipefail
+    if [ -n "${GITHUB_TOKEN:-}" ]; then
+        exit 0
+    fi
+    if ! command -v gh &>/dev/null; then
+        echo "{{ fail }} GITHUB_TOKEN is not set and gh CLI is not installed." >&2
+        echo "{{ hint }} Install gh and run: gh auth login" >&2
+        exit 1
+    fi
+    if ! gh auth status &>/dev/null; then
+        echo "{{ fail }} gh CLI is not authenticated. Run: gh auth login" >&2
+        exit 1
+    fi
+
+[doc("Regenerate CHANGELOG.md with enriched GitHub metadata.")]
+[group("release")]
+[script("bash")]
+changelog: _gh-token
+    set -euo pipefail
+    if [ -z "${GITHUB_TOKEN:-}" ]; then export GITHUB_TOKEN="$(gh auth token)"; fi
+    git-cliff -o CHANGELOG.md
+    echo "{{ ok }} CHANGELOG.md generated." >&2
+    echo "{{ hint }} Review the changes, then stage and commit if needed." >&2
+
+[arg('level', pattern='patch|minor|major', help="Release level")]
+[arg('is-dry-run', long='dry-run', pattern='true|false', help="Dry-run mode")]
+[doc("Release a new version (patch, minor, or major).")]
+[group("release")]
+[script("bash")]
+release level="patch" is-dry-run="false": _gh-token
+    set -euo pipefail
+    if ! command -v cargo-release &> /dev/null; then
+        echo "{{ fail }} cargo-release is not installed." >&2
+        echo "{{ hint }} Install it with: cargo install cargo-release" >&2
+        exit 1
+    fi
+    if [ -z "${GITHUB_TOKEN:-}" ] && command -v gh &> /dev/null && gh auth status &>/dev/null; then
+        export GITHUB_TOKEN="$(gh auth token)"
+    fi
+
+    RELEASE_STASHED=0
+    if ! git diff-index --quiet HEAD --; then
+        echo "{{ progress }} Stashing unstaged changes before release..." >&2 && git stash push -u -m "just-release-autostash" &> /dev/null && echo "{{ ok }} Stashed" >&2
+        RELEASE_STASHED=1
+    fi
+
+    cleanup() {
+        if [ "$RELEASE_STASHED" -eq 1 ]; then
+            echo -n "{{ progress }} Restoring stashed changes..." >&2 && git stash pop --quiet || true && echo "{{ ok }} Restored" >&2
+        fi
+    }
+    trap cleanup EXIT
+
+    SKIP=lockfile-check cargo release -p zotero-mcp-server --no-publish --push-remote origin {{ level }} {{ if is-dry-run == "false" { "--execute" } else { "" } }}
+
+    {{ if is-dry-run == "true" { 'echo "{{ progress }} Restoring CHANGELOG.md..." >&2 && git restore CHANGELOG.md &&
+    echo "{{ ok }} Restored" >&2' } else { 'echo "{{ ok }} Released: $(git describe --tags)" >&2' } }}
+
+[doc("Build the release binary")]
+[group("dev")]
+@build-release:
+    cargo build --release
+
+[doc("Build the debug binary")]
+[group("dev")]
+@build:
+    cargo build
+
+[doc("Format the code")]
+[group("dev")]
+@format:
+    cargo fmt
+
+[doc("Clean generated artifacts")]
+[group("dev")]
+@clean:
+    cargo clean

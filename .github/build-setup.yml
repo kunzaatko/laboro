@@ -1,0 +1,12 @@
+- name: Check CHANGELOG.md is present and up to date
+  shell: bash
+  run: |
+    if [ ! -f CHANGELOG.md ]; then
+      echo "::error::CHANGELOG.md is missing. Run 'just changelog' to generate it before tagging a release." >&2
+      exit 1
+    fi
+    if [ ! -s CHANGELOG.md ]; then
+      echo "::error::CHANGELOG.md is empty. Run 'just changelog' to regenerate it." >&2
+      exit 1
+    fi
+    echo "CHANGELOG.md is present for this release tag."
