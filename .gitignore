@@ -25,3 +25,6 @@ test_pdf.pdf
 # Cargo
 /target
 .env
+.opencode/commands/opsx-bulk-archive.md
+.opencode/commands/opsx-new.md
+.opencode/commands/opsx-verify.md
