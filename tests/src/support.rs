@@ -13,59 +13,23 @@
 //! - **Progenitor HTTP mock helpers**: generated-client unit test support using
 //!   `httpmock` helpers from build output (task 4.8).
 
-use zotero_mcp::integrations::ZoteroConfig;
-use zotero_mcp::integrations::zotero_web::Client as WebClient;
-
-/// Default local API base URL.
-///
-/// Matches the default in `ZoteroConfig::from_env()` and `ARCHITECTURE.md`
-/// invariant #3.
-pub const DEFAULT_LOCAL_BASE_URL: &str = "http://localhost:23119/api/";
+use zotero_mcp::test_support::ZoteroConfig;
 
 /// Checks if the Zotero local API is available by attempting a simple GET.
 ///
 /// Returns `true` if the local API responds, `false` otherwise. This is used
 /// by read integration tests to fail clearly when Zotero is not running.
+///
+/// The probe URL is built from `ZoteroConfig::from_env()` so it respects
+/// non-default `ZOTERO_LOCAL_BASE_URL`, `ZOTERO_LIBRARY_ID`, and
+/// `ZOTERO_LIBRARY_TYPE` settings.
 pub async fn is_local_api_available() -> bool {
     let config = ZoteroConfig::from_env();
-    let client = match ZoteroReadServiceAdapter::new(&config) {
-        Ok(c) => c,
-        Err(_) => return false,
-    };
-    client.ping().await
-}
-
-/// A thin adapter over [`ZoteroReadService`](zotero_mcp::zotero_read_service::ZoteroReadService)
-/// that provides a health-check method.
-///
-/// This is used by read integration tests to check if the local API is available
-/// before running the test suite.
-pub struct ZoteroReadServiceAdapter {
-    #[allow(dead_code)]
-    client: WebClient,
-}
-
-impl ZoteroReadServiceAdapter {
-    /// Creates a new adapter from a [`ZoteroConfig`].
-    pub fn new(config: &ZoteroConfig) -> Result<Self, String> {
-        let client = config.local_client().map_err(|e| e.to_string())?;
-        Ok(Self {
-            client,
-        })
-    }
-
-    /// Pings the local API by listing collections.
-    ///
-    /// Returns `true` if the API responds successfully, `false` otherwise.
-    pub async fn ping(&self) -> bool {
-        // We use a raw reqwest call instead of the generated client to avoid
-        // pulling in the full read service for a simple availability check.
-        // The local API requires no API key.
-        let url = format!("{}users/0/collections", DEFAULT_LOCAL_BASE_URL);
-        match reqwest::Client::new().get(&url).header("Zotero-API-Version", "3").send().await {
-            Ok(resp) => resp.status().is_success(),
-            Err(_) => false,
-        }
+    let url = format!("{}{}/{}/collections", config.local_base_url, config.library_type, config.library_id);
+    // The local API requires no API key — reads are unauthenticated.
+    match reqwest::Client::new().get(&url).header("Zotero-API-Version", "3").send().await {
+        Ok(resp) => resp.status().is_success(),
+        Err(_) => false,
     }
 }
 
@@ -81,7 +45,7 @@ Zotero local API not available or seeded fixtures not found.
 
 Before running the read integration suite:
   1. Ensure Zotero is running with the local API enabled.
-  2. Run: cargo run --bin zotero-mcp-test-helper -- read-tests-bootstrap
+  2. Run: cargo run -p zotero-mcp-tests --bin zotero-mcp-test-helper -- read-tests-bootstrap
   3. Sync Zotero (so the fixtures become visible through the local API).
   4. Re-run the read integration suite.
 
