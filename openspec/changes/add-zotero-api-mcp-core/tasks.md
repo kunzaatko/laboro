@@ -1,6 +1,6 @@
 ## 1. Rust MCP foundation
 
-- [ ] 1.1 Create the Rust MCP crate structure and add the dependencies needed for rmcp, async HTTP access, and configuration.
+- [x] 1.1 Create the Rust MCP crate structure and add the dependencies needed for rmcp, async HTTP access, and configuration.
 - [ ] 1.2 Generate or integrate the Zotero client layer from the OpenAPI schema and document the local-read/web-write routing boundary in code comments and configuration.
 
 ## 2. Read tools
