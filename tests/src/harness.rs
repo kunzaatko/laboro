@@ -23,6 +23,15 @@
 //! bootstrap. This is a design decision (see the OpenSpec `add-zotero-api-mcp-core`
 //! change, design.md "Manage read fixtures through a logged helper binary with
 //! an explicit sync boundary").
+//!
+//! ## Write Fixture Lifecycle
+//!
+//! Write integration tests use a [`WriteFixtureGuard`] that creates isolated
+//! test collections and items at runtime through the web API. The guard owns
+//! the cleanup contract: explicit async cleanup surfaces teardown failures as
+//! test failures, and a `Drop` impl performs best-effort cleanup as a
+//! panic-safety fallback. See the design.md decision "Use a hybrid
+//! explicit-cleanup plus RAII cleanup model for write tests".
 
 use anyhow::{Context, Result};
 use zotero_mcp::test_support::ZoteroConfig;
@@ -82,7 +91,7 @@ impl FixtureClient {
     ///
     /// Used by bootstrap to find the existing seeded collection and by cleanup
     /// to locate it for deletion.
-    async fn list_collections(&self) -> Result<Vec<types::Collection>> {
+    pub async fn list_collections(&self) -> Result<Vec<types::Collection>> {
         let lt: types::ListCollectionsLibraryType =
             parse_library_type(&self.library_type).map_err(|e| anyhow::anyhow!(e))?;
         let rv = self
@@ -102,7 +111,7 @@ impl FixtureClient {
     ///
     /// Returns the collection if found, `None` otherwise. Used by bootstrap
     /// (to decide create-vs-refresh) and cleanup (to locate the collection).
-    async fn find_read_test_collection(&self) -> Result<Option<types::Collection>> {
+    pub async fn find_read_test_collection(&self) -> Result<Option<types::Collection>> {
         let collections = self.list_collections().await?;
         Ok(collections.into_iter().find(|c| c.data.name == READ_TEST_COLLECTION_NAME))
     }
@@ -110,7 +119,7 @@ impl FixtureClient {
     /// Creates the seeded read test collection via the web API.
     ///
     /// Returns the created collection key.
-    async fn create_read_test_collection(&self) -> Result<String> {
+    pub async fn create_read_test_collection(&self) -> Result<String> {
         let collection_data = types::CollectionData {
             name: READ_TEST_COLLECTION_NAME.to_string(),
             key: None,
@@ -143,10 +152,47 @@ impl FixtureClient {
         })
     }
 
+    /// Creates a collection with a custom name via the web API.
+    ///
+    /// Used by [`WriteFixtureGuard`] to create isolated test collections.
+    /// Returns the created collection key.
+    pub async fn create_collection(&self, name: &str) -> Result<String> {
+        let collection_data = types::CollectionData {
+            name: name.to_string(),
+            key: None,
+            parent_collection: None,
+            relations: None,
+            version: None,
+        };
+        let lt: types::CreateCollectionsLibraryType =
+            parse_library_type(&self.library_type).map_err(|e| anyhow::anyhow!(e))?;
+        let rv = self
+            .client
+            .create_collections()
+            .library_type(lt)
+            .library_id(self.library_id)
+            .zotero_api_key(&self.api_key)
+            .zotero_api_version(3)
+            .body(vec![collection_data])
+            .send()
+            .await
+            .map_err(|e| anyhow::anyhow!("Failed to create collection '{name}': {e}"))?;
+
+        let response = rv.into_inner();
+        response.success.get("0").map(|s| s.to_owned()).ok_or_else(|| {
+            let failures: Vec<String> = response
+                .failed
+                .iter()
+                .map(|(k, v)| format!("index {k}: {}", v.message.as_deref().unwrap_or("unknown error")))
+                .collect();
+            anyhow::anyhow!("Collection creation failed for '{name}': {}", failures.join("; "))
+        })
+    }
+
     /// Creates a journal article item in the specified collection.
     ///
     /// Returns the created item key.
-    async fn create_journal_article(&self, collection_key: &str, title: &str) -> Result<String> {
+    pub async fn create_journal_article(&self, collection_key: &str, title: &str) -> Result<String> {
         let item = types::ItemData {
             item_type: "journalArticle".to_string(),
             title: Some(title.to_string()),
@@ -186,7 +232,7 @@ impl FixtureClient {
     }
 
     /// Deletes a single collection by key via the web API.
-    async fn delete_collection(&self, collection_key: &str) -> Result<()> {
+    pub async fn delete_collection(&self, collection_key: &str) -> Result<()> {
         let lt: types::DeleteCollectionLibraryType =
             parse_library_type(&self.library_type).map_err(|e| anyhow::anyhow!(e))?;
         let ck: types::DeleteCollectionCollectionKey =
@@ -207,7 +253,7 @@ impl FixtureClient {
     /// Lists items in a collection via the web API.
     ///
     /// Used by cleanup to find and delete items before removing the collection.
-    async fn list_collection_items(&self, collection_key: &str) -> Result<Vec<types::Item>> {
+    pub async fn list_collection_items(&self, collection_key: &str) -> Result<Vec<types::Item>> {
         let lt: types::ListCollectionItemsLibraryType =
             parse_library_type(&self.library_type).map_err(|e| anyhow::anyhow!(e))?;
         let ck: types::ListCollectionItemsCollectionKey =
@@ -227,7 +273,7 @@ impl FixtureClient {
     }
 
     /// Deletes a single item by key via the web API.
-    async fn delete_item(&self, item_key: &str) -> Result<()> {
+    pub async fn delete_item(&self, item_key: &str) -> Result<()> {
         let lt: types::DeleteItemLibraryType =
             parse_library_type(&self.library_type).map_err(|e| anyhow::anyhow!(e))?;
         let ik: types::DeleteItemItemKey =
@@ -243,6 +289,39 @@ impl FixtureClient {
             .await
             .map_err(|e| anyhow::anyhow!("Failed to delete item {item_key}: {e}"))?;
         Ok(())
+    }
+
+    /// Retrieves a single item by key via the web API.
+    ///
+    /// Used by write integration tests to verify partial updates by reading
+    /// back the item after a PATCH and asserting that only the patched fields
+    /// changed.
+    pub async fn get_item(&self, item_key: &str) -> Result<types::Item> {
+        let lt: types::GetItemLibraryType = parse_library_type(&self.library_type).map_err(|e| anyhow::anyhow!(e))?;
+        let ik: types::GetItemItemKey =
+            item_key.try_into().map_err(|_| anyhow::anyhow!("invalid item key: {item_key}"))?;
+        let rv = self
+            .client
+            .get_item()
+            .library_type(lt)
+            .library_id(self.library_id)
+            .item_key(ik)
+            .zotero_api_key(&self.api_key)
+            .zotero_api_version(3)
+            .send()
+            .await
+            .map_err(|e| anyhow::anyhow!("Failed to get item {item_key}: {e}"))?;
+        Ok(rv.into_inner())
+    }
+
+    /// Returns the library type string (`"users"` or `"groups"`).
+    pub fn library_type(&self) -> &str {
+        &self.library_type
+    }
+
+    /// Returns the library ID as `i64`.
+    pub fn library_id(&self) -> i64 {
+        self.library_id
     }
 }
 

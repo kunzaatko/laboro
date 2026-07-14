@@ -3,7 +3,7 @@
 //! This crate is a workspace member dedicated to verification. It holds:
 //! - Integration test harness code ([`harness`])
 //! - The read-fixture helper binary (`zotero-mcp-test-helper`, fleshed out in task 4.4)
-//! - The write-test guard (added in task 4.6)
+//! - The write-test guard ([`write_guard`], added in task 4.6)
 //! - Shared test support code ([`support`])
 //! - Integration test suites (read tests in 4.5, write tests in 4.7)
 //!
@@ -13,14 +13,19 @@
 
 /// Integration test harness code.
 ///
-/// This module will hold fixture lifecycle management, test-environment
-/// helpers, and shared orchestration used by both read and write integration
-/// test suites. Task 4.4 will add read-fixture bootstrap/cleanup logic here.
+/// Holds fixture lifecycle management, test-environment helpers, and shared
+/// orchestration used by both read and write integration test suites.
 pub mod harness;
+
+/// Write-fixture guard for isolated write integration tests.
+///
+/// Provides a guard that creates isolated test collections and items at
+/// runtime through the web API, with explicit async cleanup and best-effort
+/// RAII cleanup on drop.
+pub mod write_guard;
 
 /// Shared test support utilities.
 ///
-/// This module will hold common test helpers, assertion utilities, and shared
-/// fixtures used across integration test suites. Tasks 4.5–4.7 will add the
-/// actual test support code here.
+/// Holds common test helpers, assertion utilities, and shared fixtures used
+/// across integration test suites.
 pub mod support;
