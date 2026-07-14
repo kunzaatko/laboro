@@ -84,12 +84,12 @@ setup-dev: _setup-env _install-hooks
     echo "{{ progress }} Running all tests..." >&2
     cargo nextest run --workspace --no-fail-fast
 
-[doc("Run unit tests")]
+[doc("Run unit tests (main crate only, no integration)")]
 [group("test")]
 [script("bash")]
 @test-unit:
     echo "{{ progress }} Running unit tests..." >&2
-    cargo nextest run --package zotero-mcp-server --no-fail-fast
+    cargo nextest run --package zotero-mcp --no-fail-fast
 
 [doc("Bootstrap read integration tests")]
 [group("test")]
@@ -119,9 +119,12 @@ setup-dev: _setup-env _install-hooks
     echo "{{ progress }} Running write integration tests..." >&2
     cargo nextest run -E 'package(zotero-mcp-tests) & test(write_integration)' --no-fail-fast
 
-[doc("Run read integration tests")]
+[doc("Run all integration tests (read + write)")]
 [group("test")]
-@test-integration: test-integration-read
+[script("bash")]
+@test-integration:
+    echo "{{ progress }} Running all integration tests..." >&2
+    cargo nextest run --package zotero-mcp-tests --no-fail-fast
 
 [doc("""
 Internal: ensure a GitHub token is available for remote metadata.
@@ -194,12 +197,12 @@ release level="patch" is-dry-run="false": _gh-token
 [doc("Build the release binary")]
 [group("dev")]
 @build-release:
-    cargo build --release
+    cargo build --workspace --release
 
 [doc("Build the debug binary")]
 [group("dev")]
 @build:
-    cargo build
+    cargo build --workspace
 
 [doc("Format the code")]
 [group("dev")]

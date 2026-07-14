@@ -9,9 +9,9 @@ via MCP tools and a semantic RAG indexing pipeline. Issues are tracked with
 ```bash
 just setup-dev        # first-time setup: .env + pre-commit hooks
 just format           # cargo fmt
-just build            # cargo build (debug)
-just build-release    # cargo build --release
-just test             # cargo nextest run --no-fail-fast
+just build            # cargo build --workspace (debug)
+just build-release    # cargo build --workspace --release
+just test             # cargo nextest run --workspace --no-fail-fast
 just clean            # cargo clean
 just changelog        # regenerate CHANGELOG.md (requires GITHUB_TOKEN or gh)
 just release <level> # cargo-release: patch|minor|major (--dry-run to preview)
@@ -22,7 +22,7 @@ CI gates (must pass before merge):
 ```bash
 cargo fmt -- --check
 cargo clippy --locked --all-features --all-targets -- -D warnings --no-deps
-cargo nextest run --locked --all-features
+cargo nextest run --workspace --locked --all-features
 ```
 
 ## Toolchain
