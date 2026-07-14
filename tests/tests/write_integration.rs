@@ -289,12 +289,69 @@ async fn write_integration_create_and_delete_item() {
     let item = guard.get_item(&item_key).await.expect("Failed to read created item");
     assert_eq!(item.key, item_key, "Read item key should match created key");
 
+    // Capture the collection key before cleanup consumes the guard.
+    let collection_key = guard.collection_key().map(str::to_owned);
+
     // Clean up — this deletes the item and the collection.
     guard.cleanup().await.expect("Cleanup should succeed");
 
-    // After cleanup, reading the item should fail (404).
-    // Note: we use the guard's client indirectly — but after cleanup the
-    // guard is consumed. We verify cleanup succeeded by the absence of errors.
+    // After cleanup, reading the item should fail (404 or error).
+    // We use a fresh FixtureClient to verify the item is gone.
+    let config = zotero_mcp::test_support::ZoteroConfig::from_env();
+    let client =
+        zotero_mcp_tests::harness::FixtureClient::new(&config).expect("Failed to create client for post-delete check");
+    let result = client.get_item(&item_key).await;
+    assert!(result.is_err(), "Reading deleted item {item_key} should fail after cleanup, but got: {result:?}");
+
+    // The collection should also be gone.
+    if let Some(ck) = collection_key {
+        let coll_result = client.get_collection(&ck).await;
+        assert!(
+            coll_result.is_err(),
+            "Reading deleted collection {ck} should fail after cleanup, but got: {coll_result:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn write_integration_drop_does_not_panic() {
+    // This test verifies the RAII Drop fallback: dropping a guard without
+    // explicit cleanup must not panic. The Drop impl spawns a dedicated OS
+    // thread with a fresh runtime to attempt best-effort cleanup.
+    //
+    // We create a guard (which creates a collection), then drop it without
+    // calling cleanup(). If Drop panics, the test fails. If Drop succeeds
+    // (cleanup runs in the spawned thread), the collection is deleted.
+    let _lock = WRITE_TEST_LOCK.lock().await;
+
+    let guard = require_write_guard().await.expect("Failed to create write fixture guard");
+    let collection_key = guard.collection_key().map(str::to_owned);
+
+    // Drop the guard without explicit cleanup — this exercises the RAII
+    // fallback. We use `std::mem::drop` to make the intent explicit.
+    //
+    // The Drop impl MUST NOT panic. If it does, this test fails.
+    std::mem::drop(guard);
+
+    // If the RAII cleanup succeeded, the collection should be gone.
+    // We verify this with a fresh client. If the collection still exists
+    // (RAII cleanup failed silently), we don't fail the test — the RAII
+    // fallback is best-effort. But we clean it up so we don't leak.
+    if let Some(ck) = collection_key {
+        let config = zotero_mcp::test_support::ZoteroConfig::from_env();
+        if let Ok(client) = zotero_mcp_tests::harness::FixtureClient::new(&config) {
+            match client.get_collection(&ck).await {
+                Ok(_) => {
+                    // Collection still exists — RAII cleanup may have failed
+                    // (best-effort). Clean it up explicitly so we don't leak.
+                    let _ = client.delete_collection_versioned(&ck).await;
+                }
+                Err(_) => {
+                    // Collection is gone — RAII cleanup succeeded.
+                }
+            }
+        }
+    }
 }
 
 #[tokio::test]
@@ -317,7 +374,7 @@ async fn write_integration_multiple_patches_increment_version() {
         let result = guard
             .patch_item(&item_key, current_version, patch)
             .await
-            .expect(&format!("Patch iteration {i} should succeed"));
+            .unwrap_or_else(|e| panic!("Patch iteration {i} should succeed: {e}"));
 
         assert!(
             result.new_version > current_version,

@@ -60,6 +60,7 @@ pub const READ_TEST_ITEM_TITLES: &[&str] = &[
 /// Wraps the progenitor-generated [`WebClient`] with the API key and library
 /// identity needed for write operations. All fixture management goes through
 /// the **web API** (architecture invariant #3: writes → web API only).
+#[derive(Clone)]
 pub struct FixtureClient {
     client: WebClient,
     api_key: String,
@@ -120,36 +121,7 @@ impl FixtureClient {
     ///
     /// Returns the created collection key.
     pub async fn create_read_test_collection(&self) -> Result<String> {
-        let collection_data = types::CollectionData {
-            name: READ_TEST_COLLECTION_NAME.to_string(),
-            key: None,
-            parent_collection: None,
-            relations: None,
-            version: None,
-        };
-        let lt: types::CreateCollectionsLibraryType =
-            parse_library_type(&self.library_type).map_err(|e| anyhow::anyhow!(e))?;
-        let rv = self
-            .client
-            .create_collections()
-            .library_type(lt)
-            .library_id(self.library_id)
-            .zotero_api_key(&self.api_key)
-            .zotero_api_version(3)
-            .body(vec![collection_data])
-            .send()
-            .await
-            .map_err(|e| anyhow::anyhow!("Failed to create collection: {e}"))?;
-
-        let response = rv.into_inner();
-        response.success.get("0").map(|s| s.to_owned()).ok_or_else(|| {
-            let failures: Vec<String> = response
-                .failed
-                .iter()
-                .map(|(k, v)| format!("index {k}: {}", v.message.as_deref().unwrap_or("unknown error")))
-                .collect();
-            anyhow::anyhow!("Collection creation failed: {}", failures.join("; "))
-        })
+        self.create_collection_inner(READ_TEST_COLLECTION_NAME).await
     }
 
     /// Creates a collection with a custom name via the web API.
@@ -157,6 +129,15 @@ impl FixtureClient {
     /// Used by [`WriteFixtureGuard`] to create isolated test collections.
     /// Returns the created collection key.
     pub async fn create_collection(&self, name: &str) -> Result<String> {
+        self.create_collection_inner(name).await
+    }
+
+    /// Shared collection-creation logic for the web API.
+    ///
+    /// Both [`create_read_test_collection`] and [`create_collection`] delegate
+    /// here to avoid duplicating the request-building and response-parsing
+    /// logic.
+    async fn create_collection_inner(&self, name: &str) -> Result<String> {
         let collection_data = types::CollectionData {
             name: name.to_string(),
             key: None,
