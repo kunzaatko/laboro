@@ -27,11 +27,6 @@
 //! drift from hand-written HTTP stubs.
 
 #![cfg(test)]
-// The Progenitor-generated httpmock helpers produce many unused methods
-// (one per OpenAPI operation) and use patterns clippy flags. These are
-// generated and outside our control, so we suppress warnings for the
-// included code.
-#![allow(dead_code, unused_imports, clippy::all)]
 
 use crate::integrations::LAST_MODIFIED_VERSION_HEADER;
 use crate::integrations::ZoteroConfig;
@@ -40,10 +35,19 @@ use crate::integrations::zotero_web::types;
 use crate::zotero_read_service::ZoteroReadService;
 use crate::zotero_write_service::{WriteError, ZoteroWriteService};
 
-// Include the Progenitor-generated httpmock helpers. The `MockServerExt`
-// trait adds a method per OpenAPI operation (e.g. `server.patch_item(...)`),
-// and the `operations` module contains the `When`/`Then` wrapper types.
-include!(concat!(env!("OUT_DIR"), "/httpmock.rs"));
+// The Progenitor-generated httpmock helpers produce many unused methods
+// (one per OpenAPI operation) and use patterns clippy flags. These are
+// generated and outside our control, so we isolate them in a submodule with
+// targeted allows — the handwritten tests below remain fully clippy-clean.
+/// Progenitor-generated `httpmock` helpers (from `OUT_DIR/httpmock.rs`).
+///
+/// Exposes the `MockServerExt` trait and `operations` module. Suppresses
+/// warnings that apply only to the generated code.
+mod generated {
+    #![allow(dead_code, unused_imports, clippy::all)]
+    include!(concat!(env!("OUT_DIR"), "/httpmock.rs"));
+}
+use generated::MockServerExt;
 
 /// Builds a `ZoteroReadService` pointing at the given mock server URL.
 fn read_service_at(url: &str) -> ZoteroReadService {

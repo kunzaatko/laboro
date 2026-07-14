@@ -197,10 +197,10 @@ filter expressions:
 | Recipe | Scope | Command |
 |---|---|---|
 | `just test` | All tests (workspace) | `cargo nextest run --workspace --no-fail-fast` |
-| `just test-unit` | Unit tests only (main crate) | `cargo nextest run --package zotero-mcp` |
-| `just test-integration-read` | Read integration tests | `cargo nextest run --package zotero-mcp-tests` |
-| `just test-integration-write` | Write integration tests | `cargo nextest run -E 'package(zotero-mcp-tests) & test(write_integration)'` |
-| `just test-integration` | All integration tests | `cargo nextest run --package zotero-mcp-tests` |
+| `just test-unit` | Unit tests only (main crate) | `cargo nextest run --package zotero-mcp --no-fail-fast` |
+| `just test-integration-read` | Read integration tests | `cargo nextest run --package zotero-mcp-tests -E 'test(read_integration)' --no-fail-fast` |
+| `just test-integration-write` | Write integration tests | `cargo nextest run -E 'package(zotero-mcp-tests) & test(write_integration)' --no-fail-fast` |
+| `just test-integration` | All integration tests | `cargo nextest run --package zotero-mcp-tests --no-fail-fast` |
 
 ### Read-fixture bootstrap/sync/cleanup
 

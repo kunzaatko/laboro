@@ -43,7 +43,6 @@ use std::sync::LazyLock;
 use tokio::sync::Mutex;
 use zotero_mcp::test_support::WriteError;
 use zotero_mcp::test_support::zotero_web::types;
-use zotero_mcp_tests::support;
 use zotero_mcp_tests::write_guard::WriteFixtureGuard;
 
 /// Global mutex serializing write integration tests to avoid Zotero API
