@@ -25,6 +25,7 @@
 
 use rmcp::{ErrorData as McpError, handler::server::wrapper::Parameters, model::*, schemars, tool, tool_router};
 
+use crate::integrations::ZoteroApiError;
 use crate::integrations::ZoteroConfig;
 use crate::zotero_read_service::{ReadError, ZoteroReadService};
 
@@ -39,7 +40,6 @@ use crate::zotero_read_service::{ReadError, ZoteroReadService};
 #[derive(Debug, Clone, serde::Serialize)]
 struct VersionedEnvelope<T: serde::Serialize> {
     /// The response payload.
-    #[serde(flatten)]
     data: T,
     /// The Zotero library version from the `Last-Modified-Version` header.
     /// Forward this as `If-Unmodified-Since-Version` on subsequent writes.
@@ -250,9 +250,9 @@ fn versioned_success<T: serde::Serialize>(
 /// propagating a typed error.
 fn map_read_error(e: ReadError) -> McpError {
     let message = format!("{e}");
-    match &e {
-        ReadError::Config(_) => McpError::invalid_params(message, None),
-        ReadError::Api {
+    match e.inner() {
+        ZoteroApiError::Config(_) => McpError::invalid_params(message, None),
+        ZoteroApiError::Api {
             status,
             ..
         } if *status == 404 => McpError::resource_not_found(message, None),
@@ -263,7 +263,6 @@ fn map_read_error(e: ReadError) -> McpError {
 /// Loads Zotero configuration from environment variables.
 ///
 /// Variables:
-/// - `ZOTERO_LOCAL` — whether to use the local API (default: true)
 /// - `ZOTERO_API_KEY` — API key (for web API; not needed for local reads)
 /// - `ZOTERO_LIBRARY_ID` — library ID (default: 0 for the local API)
 /// - `ZOTERO_LIBRARY_TYPE` — library type (default: users)

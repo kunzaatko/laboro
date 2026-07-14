@@ -1,5 +1,3 @@
-#![allow(dead_code)]
-
 //! Zotero Local API client (reads only).
 //!
 //! ## Routing boundary
@@ -80,6 +78,7 @@ impl ZoteroLocalClient {
     }
 
     /// Returns a reference to the underlying HTTP client (for advanced use).
+    #[allow(dead_code)]
     pub(crate) fn http(&self) -> &reqwest::Client {
         &self.http
     }
@@ -164,19 +163,6 @@ impl ZoteroLocalClient {
         Self::decode_versioned(resp).await
     }
 
-    // --- Saved searches ---
-
-    /// Lists all saved searches in the library.
-    pub(crate) async fn list_searches(
-        &self,
-        library_type: &str,
-        library_id: &str,
-    ) -> Result<VersionedResponse<Vec<types::Search>>, ZoteroApiError> {
-        let url = self.url(&format!("{library_type}/{library_id}/searches"));
-        let resp = self.http.get(&url).send().await?;
-        Self::decode_versioned(resp).await
-    }
-
     // --- Tags ---
 
     /// Lists all tags in the library.
@@ -186,23 +172,6 @@ impl ZoteroLocalClient {
         library_id: &str,
     ) -> Result<VersionedResponse<Vec<types::Tag>>, ZoteroApiError> {
         let url = self.url(&format!("{library_type}/{library_id}/tags"));
-        let resp = self.http.get(&url).send().await?;
-        Self::decode_versioned(resp).await
-    }
-
-    // --- Full-text ---
-
-    /// Retrieves the full-text content for an item.
-    ///
-    /// This is the Zotero full-text index content, not the attachment bytes.
-    /// Used by the indexing pipeline as a content source.
-    pub(crate) async fn get_item_fulltext(
-        &self,
-        library_type: &str,
-        library_id: &str,
-        item_key: &str,
-    ) -> Result<VersionedResponse<types::FulltextContent>, ZoteroApiError> {
-        let url = self.url(&format!("{library_type}/{library_id}/items/{item_key}/fulltext"));
         let resp = self.http.get(&url).send().await?;
         Self::decode_versioned(resp).await
     }

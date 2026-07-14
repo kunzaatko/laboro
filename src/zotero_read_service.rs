@@ -1,5 +1,3 @@
-#![allow(dead_code)]
-
 //! Shared Zotero read service — routes reads through the local API.
 //!
 //! ## Routing Boundary (ARCHITECTURAL INVARIANT)
@@ -30,52 +28,32 @@
 //! — see `ARCHITECTURE.md` invariant #8. The two search paths must not be
 //! merged.
 
+use crate::integrations::ZoteroApiError;
 use crate::integrations::ZoteroConfig;
 use crate::integrations::zotero_local::{VersionedResponse, ZoteroLocalClient};
 use crate::integrations::zotero_web::types;
 
 /// Errors from Zotero read operations.
 ///
+/// Thin wrapper around [`ZoteroApiError`] so the read service exposes its own
+/// error type (decoupling callers from the integration layer) without
+/// duplicating the variant structure. The integration layer already provides
+/// matchable `Http` / `Api` / `Config` variants; callers reach them via
+/// [`ReadError::inner`].
+///
 /// Uses `thiserror` per `ARCHITECTURE.md`: the service layer exposes matchable
 /// error variants so callers (MCP handlers, index pipeline) can distinguish
 /// transport failures from Zotero-level API errors and configuration issues.
 #[derive(Debug, thiserror::Error)]
-pub(crate) enum ReadError {
-    /// An HTTP request failed at the transport level.
-    #[error("HTTP request failed: {0}")]
-    Http(#[from] reqwest::Error),
+#[error(transparent)]
+pub(crate) struct ReadError(#[from] ZoteroApiError);
 
-    /// The Zotero API returned a non-success status with a message.
-    #[error("Zotero API error: {status} - {message}")]
-    Api {
-        /// HTTP status code.
-        status: u16,
-        /// Error message from the response body or a generic description.
-        message: String,
-    },
-
-    /// Configuration is missing or invalid for the requested operation.
-    #[error("Configuration error: {0}")]
-    Config(String),
-}
-
-impl From<crate::integrations::ZoteroApiError> for ReadError {
-    /// Maps the integration-layer error to the read-service error.
+impl ReadError {
+    /// Returns the underlying integration-layer error.
     ///
-    /// This keeps the read service decoupled from the integration error enum
-    /// while preserving the variant structure (Http / Api / Config).
-    fn from(e: crate::integrations::ZoteroApiError) -> Self {
-        match e {
-            crate::integrations::ZoteroApiError::Http(e) => ReadError::Http(e),
-            crate::integrations::ZoteroApiError::Api {
-                status,
-                message,
-            } => ReadError::Api {
-                status,
-                message,
-            },
-            crate::integrations::ZoteroApiError::Config(msg) => ReadError::Config(msg),
-        }
+    /// Callers match on this to distinguish `Http` / `Api` / `Config` cases.
+    pub(crate) fn inner(&self) -> &ZoteroApiError {
+        &self.0
     }
 }
 
@@ -117,6 +95,7 @@ impl ZoteroReadService {
     /// Creates a read service from an existing [`ZoteroLocalClient`].
     ///
     /// Used by tests and by callers that already hold a configured client.
+    #[allow(dead_code)]
     pub(crate) fn with_client(client: ZoteroLocalClient) -> Self {
         Self {
             client,
@@ -175,15 +154,6 @@ impl ZoteroReadService {
         self.client.get_collection_items(library_type, library_id, collection_key).await.map_err(ReadError::from)
     }
 
-    /// Lists all saved searches in the library.
-    pub(crate) async fn list_searches(
-        &self,
-        library_type: &str,
-        library_id: &str,
-    ) -> Result<VersionedResponse<Vec<types::Search>>, ReadError> {
-        self.client.list_searches(library_type, library_id).await.map_err(ReadError::from)
-    }
-
     /// Lists all tags in the library.
     pub(crate) async fn list_tags(
         &self,
@@ -191,15 +161,5 @@ impl ZoteroReadService {
         library_id: &str,
     ) -> Result<VersionedResponse<Vec<types::Tag>>, ReadError> {
         self.client.list_tags(library_type, library_id).await.map_err(ReadError::from)
-    }
-
-    /// Retrieves the full-text content for an item.
-    pub(crate) async fn get_item_fulltext(
-        &self,
-        library_type: &str,
-        library_id: &str,
-        item_key: &str,
-    ) -> Result<VersionedResponse<types::FulltextContent>, ReadError> {
-        self.client.get_item_fulltext(library_type, library_id, item_key).await.map_err(ReadError::from)
     }
 }
