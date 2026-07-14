@@ -5,8 +5,8 @@
 
 ## 2. Read tools
 
-- [ ] 2.1 Implement the read-side client path for local Zotero item retrieval, child-item retrieval, and metadata-oriented search requests.
-- [ ] 2.2 Add MCP tools for the initial read surface and return structured responses that preserve Zotero version context.
+- [x] 2.1 Implement the read-side client path for local Zotero item retrieval, child-item retrieval, and metadata-oriented search requests.
+- [x] 2.2 Add MCP tools for the initial read surface and return structured responses that preserve Zotero version context.
 
 ## 3. Write tools
 

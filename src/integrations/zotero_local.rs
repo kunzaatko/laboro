@@ -1,5 +1,3 @@
-#![allow(dead_code)]
-
 //! Zotero Local API client (reads only).
 //!
 //! ## Routing boundary
@@ -19,12 +17,12 @@
 //! identical JSON shapes for read operations. This avoids duplicating the
 //! data contract while keeping the transport paths separate.
 //!
-//! ## Method stubs
+//! ## Version context
 //!
-//! The methods below are structural stubs that establish the read surface and
-//! routing boundary. Full implementation (query parameters, pagination,
-//! version-header capture) is task 2.1 of the `add-zotero-api-mcp-core`
-//! OpenSpec change.
+//! Every read response carries the `Last-Modified-Version` header, which
+//! captures the library version at the time of the read. This version context
+//! is preserved in [`VersionedResponse`] so downstream write/sync flows can
+//! forward it as `If-Unmodified-Since-Version` without an extra GET.
 
 use super::ZoteroApiError;
 use super::zotero_web::types;
@@ -33,6 +31,25 @@ use super::zotero_web::types;
 const ZOTERO_API_VERSION_HEADER: &str = "Zotero-API-Version";
 /// The API version this client targets.
 const ZOTERO_API_VERSION_VALUE: &str = "3";
+/// Header name for the Zotero library version returned on every response.
+const LAST_MODIFIED_VERSION_HEADER: &str = "Last-Modified-Version";
+
+/// A read response carrying the Zotero library version context.
+///
+/// The Zotero API returns `Last-Modified-Version` on every read response. This
+/// wrapper preserves that version so downstream write/sync flows can forward it
+/// as `If-Unmodified-Since-Version` (optimistic concurrency) without an extra
+/// GET to discover the current version.
+///
+/// `library_version` is `Option` because the header may be absent on some
+/// responses (e.g. error fallbacks); callers decide how to handle `None`.
+#[derive(Debug, Clone)]
+pub(crate) struct VersionedResponse<T> {
+    /// The decoded response payload.
+    pub(crate) data: T,
+    /// The `Last-Modified-Version` header value, when present.
+    pub(crate) library_version: Option<i64>,
+}
 
 /// Thin client for the Zotero local API (reads only).
 ///
@@ -61,6 +78,7 @@ impl ZoteroLocalClient {
     }
 
     /// Returns a reference to the underlying HTTP client (for advanced use).
+    #[allow(dead_code)]
     pub(crate) fn http(&self) -> &reqwest::Client {
         &self.http
     }
@@ -74,6 +92,8 @@ impl ZoteroLocalClient {
         format!("{base}/{path}")
     }
 
+    // --- Item reads ---
+
     /// Retrieves a single item by key from the local API.
     ///
     /// `library_id` should be `0` for the locally logged-in user.
@@ -83,10 +103,10 @@ impl ZoteroLocalClient {
         library_type: &str,
         library_id: &str,
         item_key: &str,
-    ) -> Result<types::Item, ZoteroApiError> {
+    ) -> Result<VersionedResponse<types::Item>, ZoteroApiError> {
         let url = self.url(&format!("{library_type}/{library_id}/items/{item_key}"));
         let resp = self.http.get(&url).send().await?;
-        Self::decode_item(resp).await
+        Self::decode_versioned(resp).await
     }
 
     /// Retrieves the child items (notes, attachments) of a parent item.
@@ -97,10 +117,10 @@ impl ZoteroLocalClient {
         library_type: &str,
         library_id: &str,
         item_key: &str,
-    ) -> Result<Vec<types::Item>, ZoteroApiError> {
+    ) -> Result<VersionedResponse<Vec<types::Item>>, ZoteroApiError> {
         let url = self.url(&format!("{library_type}/{library_id}/items/{item_key}/children"));
         let resp = self.http.get(&url).send().await?;
-        Self::decode_items(resp).await
+        Self::decode_versioned(resp).await
     }
 
     /// Performs a Zotero-native metadata search for items.
@@ -112,15 +132,59 @@ impl ZoteroLocalClient {
         library_type: &str,
         library_id: &str,
         query: &str,
-    ) -> Result<Vec<types::Item>, ZoteroApiError> {
+    ) -> Result<VersionedResponse<Vec<types::Item>>, ZoteroApiError> {
         let url = self.url(&format!("{library_type}/{library_id}/items"));
         let resp = self.http.get(&url).query(&[("q", query)]).send().await?;
-        Self::decode_items(resp).await
+        Self::decode_versioned(resp).await
     }
 
-    /// Decodes a single [`types::Item`] from a response, mapping non-success
-    /// statuses to [`ZoteroApiError::Api`].
-    async fn decode_item(resp: reqwest::Response) -> Result<types::Item, ZoteroApiError> {
+    // --- Collection reads ---
+
+    /// Lists all collections in the library.
+    pub(crate) async fn list_collections(
+        &self,
+        library_type: &str,
+        library_id: &str,
+    ) -> Result<VersionedResponse<Vec<types::Collection>>, ZoteroApiError> {
+        let url = self.url(&format!("{library_type}/{library_id}/collections"));
+        let resp = self.http.get(&url).send().await?;
+        Self::decode_versioned(resp).await
+    }
+
+    /// Lists the items in a collection.
+    pub(crate) async fn get_collection_items(
+        &self,
+        library_type: &str,
+        library_id: &str,
+        collection_key: &str,
+    ) -> Result<VersionedResponse<Vec<types::Item>>, ZoteroApiError> {
+        let url = self.url(&format!("{library_type}/{library_id}/collections/{collection_key}/items"));
+        let resp = self.http.get(&url).send().await?;
+        Self::decode_versioned(resp).await
+    }
+
+    // --- Tags ---
+
+    /// Lists all tags in the library.
+    pub(crate) async fn list_tags(
+        &self,
+        library_type: &str,
+        library_id: &str,
+    ) -> Result<VersionedResponse<Vec<types::Tag>>, ZoteroApiError> {
+        let url = self.url(&format!("{library_type}/{library_id}/tags"));
+        let resp = self.http.get(&url).send().await?;
+        Self::decode_versioned(resp).await
+    }
+
+    // --- Decoding helpers ---
+
+    /// Decodes a JSON body into `T` and captures the `Last-Modified-Version`
+    /// header into a [`VersionedResponse`].
+    ///
+    /// Maps non-success statuses to [`ZoteroApiError::Api`].
+    async fn decode_versioned<T: serde::de::DeserializeOwned>(
+        resp: reqwest::Response,
+    ) -> Result<VersionedResponse<T>, ZoteroApiError> {
         let status = resp.status();
         if !status.is_success() {
             let message = resp.text().await.unwrap_or_default();
@@ -129,21 +193,23 @@ impl ZoteroLocalClient {
                 message,
             });
         }
-        resp.json::<types::Item>().await.map_err(ZoteroApiError::from)
+        let library_version = extract_version(resp.headers());
+        resp.json::<T>()
+            .await
+            .map(|data| VersionedResponse {
+                data,
+                library_version,
+            })
+            .map_err(ZoteroApiError::from)
     }
+}
 
-    /// Decodes a `Vec<types::Item>` from a response.
-    async fn decode_items(resp: reqwest::Response) -> Result<Vec<types::Item>, ZoteroApiError> {
-        let status = resp.status();
-        if !status.is_success() {
-            let message = resp.text().await.unwrap_or_default();
-            return Err(ZoteroApiError::Api {
-                status: status.as_u16(),
-                message,
-            });
-        }
-        resp.json::<Vec<types::Item>>().await.map_err(ZoteroApiError::from)
-    }
+/// Extracts the `Last-Modified-Version` header from a response header map.
+///
+/// Returns `None` if the header is absent or unparseable. Read responses
+/// generally include it, but callers must handle `None` gracefully.
+fn extract_version(headers: &reqwest::header::HeaderMap) -> Option<i64> {
+    headers.get(LAST_MODIFIED_VERSION_HEADER).and_then(|v| v.to_str().ok()).and_then(|s| s.parse::<i64>().ok())
 }
 
 /// Builds the default header set for local API requests.
@@ -156,4 +222,29 @@ fn default_headers() -> reqwest::header::HeaderMap {
         headers.insert(ZOTERO_API_VERSION_HEADER, value);
     }
     headers
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extract_version_from_headers() {
+        let mut headers = reqwest::header::HeaderMap::new();
+        headers.insert(LAST_MODIFIED_VERSION_HEADER, reqwest::header::HeaderValue::from_static("42"));
+        assert_eq!(extract_version(&headers), Some(42));
+    }
+
+    #[test]
+    fn extract_version_missing_header() {
+        let headers = reqwest::header::HeaderMap::new();
+        assert_eq!(extract_version(&headers), None);
+    }
+
+    #[test]
+    fn extract_version_unparseable() {
+        let mut headers = reqwest::header::HeaderMap::new();
+        headers.insert(LAST_MODIFIED_VERSION_HEADER, reqwest::header::HeaderValue::from_static("not-a-number"));
+        assert_eq!(extract_version(&headers), None);
+    }
 }

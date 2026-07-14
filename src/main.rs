@@ -7,6 +7,7 @@ mod mcp_server;
 mod ocr;
 mod retrieval;
 mod storage;
+mod zotero_read_service;
 mod zotero_write_service;
 
 use anyhow::Result;
