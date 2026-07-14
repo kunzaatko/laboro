@@ -79,7 +79,7 @@ setup-dev: _setup-env _install-hooks
 [doc("Run example binaries and verify they exit without error")]
 [group("test")]
 [script("bash")]
-@test-examples:
+test-examples:
     set -euo pipefail
     echo "{{ progress }} Running example binaries..." >&2
     cargo run --example list_tools > /dev/null
@@ -88,7 +88,7 @@ setup-dev: _setup-env _install-hooks
 [doc("Test all the project targets")]
 [group("test")]
 [script("bash")]
-@test: test-examples
+test: test-examples
     set -euo pipefail
     echo "{{ progress }} Running all tests..." >&2
     cargo nextest run --workspace --no-fail-fast
@@ -96,42 +96,42 @@ setup-dev: _setup-env _install-hooks
 [doc("Run unit tests (main crate only, no integration)")]
 [group("test")]
 [script("bash")]
-@test-unit:
+test-unit:
     echo "{{ progress }} Running unit tests..." >&2
     cargo nextest run --package zotero-mcp --no-fail-fast
 
 [doc("Bootstrap read integration tests")]
 [group("test")]
 [script("bash")]
-@test-integration-read-bootstrap:
-    echo "{{ progress }} Running read integration tests..." >&2
+test-integration-read-bootstrap:
+    echo "{{ progress }} Running read integration tests bootstrap..." >&2
     cargo run --package zotero-mcp-tests --bin zotero-mcp-test-helper -- read-tests-bootstrap
 
 [doc("Cleanup read integration tests")]
 [group("test")]
 [script("bash")]
-@test-integration-read-cleanup:
-    echo "{{ progress }} Running read integration tests..." >&2
+test-integration-read-cleanup:
+    echo "{{ progress }} Running read integration tests cleanup..." >&2
     cargo run --package zotero-mcp-tests --bin zotero-mcp-test-helper -- read-tests-cleanup
 
 [doc("Run read integration tests")]
 [group("test")]
 [script("bash")]
-@test-integration-read:
+test-integration-read:
     echo "{{ progress }} Running read integration tests..." >&2
-    cargo nextest run --package zotero-mcp-tests -E 'test(read_integration)' --no-fail-fast
+    cargo nextest run --workspace -E 'package(zotero-mcp-tests) & test(read_integration)' --no-fail-fast
 
 [doc("Run write integration tests")]
 [group("test")]
 [script("bash")]
-@test-integration-write:
+test-integration-write:
     echo "{{ progress }} Running write integration tests..." >&2
-    cargo nextest run -E 'package(zotero-mcp-tests) & test(write_integration)' --no-fail-fast
+    cargo nextest run --workspace -E 'package(zotero-mcp-tests) & test(write_integration)' --no-fail-fast
 
 [doc("Run all integration tests (read + write)")]
 [group("test")]
 [script("bash")]
-@test-integration:
+test-integration:
     echo "{{ progress }} Running all integration tests..." >&2
     cargo nextest run --package zotero-mcp-tests --no-fail-fast
 
@@ -213,11 +213,6 @@ release level="patch" is-dry-run="false": _gh-token
 @build:
     cargo build --workspace
 
-[doc("List every MCP tool the server exposes (name, description, parameters)")]
-[group("example")]
-list-tools:
-    cargo run --example list_tools
-
 [doc("Format the code")]
 [group("dev")]
 @format:
@@ -227,3 +222,8 @@ list-tools:
 [group("dev")]
 @clean:
     cargo clean
+
+[doc("List every MCP tool the server exposes (name, description, parameters)")]
+[group("example")]
+list-tools:
+    cargo run --example list_tools
