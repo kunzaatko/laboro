@@ -8,20 +8,39 @@
 // `include!(concat!(env!("OUT_DIR"), "/codegen.rs"))` in
 // `src/integrations/zotero_web.rs`.
 //
-// Reruns only when the OpenAPI schema changes (cargo:rerun-if-changed).
+// Reruns only when the OpenAPI schema or build.rs changes
+// (cargo:rerun-if-changed).
+
+// NOTE on informational messages: Cargo does not support a `cargo::info`
+// directive for build scripts. See https://github.com/rust-lang/cargo/issues/7037.
+// Until that feature lands, `cargo::warning` is the only built-in channel whose
+// output is visible during normal builds. The messages below are therefore
+// prefixed with `[INFO]` so it is obvious they are not real warnings.
+
+use std::fs;
+use std::path::PathBuf;
 
 use openapiv3::OpenAPI;
 use progenitor::{GenerationSettings, Generator, InterfaceStyle, TagStyle};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("cargo:rerun-if-changed=openapi/zotero-web-api.json");
+    println!("cargo:rerun-if-changed=build.rs");
 
-    let spec_path = "openapi/zotero-web-api.json";
-    let schema_content =
-        std::fs::read_to_string(spec_path).map_err(|e| format!("failed to read OpenAPI schema: {e}"))?;
+    let manifest_dir = std::env::var("CARGO_MANIFEST_DIR").map_err(|e| format!("CARGO_MANIFEST_DIR not set: {e}"))?;
+    let spec_path = PathBuf::from(&manifest_dir).join("openapi/zotero-web-api.json");
+
+    // --- Parse the OpenAPI schema --------------------------------------------
+
+    let schema_content = fs::read_to_string(&spec_path).map_err(|e| format!("failed to read OpenAPI schema: {e}"))?;
+    eprintln!("[INFO] Schema size: {} bytes", schema_content.len());
+
     let schema: serde_json::Value =
         serde_json::from_str(&schema_content).map_err(|e| format!("failed to parse JSON: {e}"))?;
     let spec: OpenAPI = serde_json::from_value(schema).map_err(|e| format!("failed to parse OpenAPI spec: {e}"))?;
+    eprintln!("[INFO] Parsed OpenAPI spec with {} paths", spec.paths.paths.len());
+
+    // --- Configure and run progenitor ----------------------------------------
 
     let mut settings = GenerationSettings::default();
     settings
@@ -31,16 +50,24 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .with_derive("schemars::JsonSchema");
 
     let mut generator = Generator::new(&settings);
+
+    let start = std::time::Instant::now();
     let tokens =
         generator.generate_tokens(&spec).map_err(|e| format!("failed to generate progenitor client tokens: {e}"))?;
+    eprintln!("[INFO] Code generation took: {:?}", start.elapsed());
 
-    // Parse the token stream into a syn file for pretty-printing.
+    // --- Pretty-print the generated token stream ----------------------------
+
     let syntax = syn::parse2(tokens).map_err(|e| format!("failed to parse generated tokens: {e}"))?;
-    let output = prettyplease::unparse(&syntax);
+    let formatted_code = prettyplease::unparse(&syntax);
+    eprintln!("[INFO] Formatted code length: {} chars", formatted_code.len());
+
+    // --- Write to OUT_DIR ----------------------------------------------------
 
     let out_dir = std::env::var("OUT_DIR").map_err(|e| format!("OUT_DIR not set: {e}"))?;
-    let dest = std::path::Path::new(&out_dir).join("codegen.rs");
-    std::fs::write(&dest, output).map_err(|e| format!("failed to write generated client code: {e}"))?;
+    let dest = PathBuf::from(&out_dir).join("codegen.rs");
+    fs::write(&dest, formatted_code).map_err(|e| format!("failed to write generated client code: {e}"))?;
+    eprintln!("[INFO] Wrote {}", dest.display());
 
     Ok(())
 }
