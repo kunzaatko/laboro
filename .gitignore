@@ -28,3 +28,6 @@ test_pdf.pdf
 .opencode/commands/opsx-bulk-archive.md
 .opencode/commands/opsx-new.md
 .opencode/commands/opsx-verify.md
+
+# bv (beads viewer) local config and caches
+.bv/
