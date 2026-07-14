@@ -144,10 +144,13 @@ edits:
 
 ## Testing Strategy
 
-No tests exist yet. General guidance for when tests are added:
+The workspace has unit tests (in-crate `#[cfg(test)] mod tests`), httpmock-based
+client unit tests (`src/httpmock_client_tests.rs`), and integration tests in
+the `zotero-mcp-tests` member (`tests/tests/read_integration.rs`,
+`tests/tests/write_integration.rs`). General guidance for adding new tests:
 
 - Unit tests live in the same file as the code they test (`#[cfg(test)] mod tests`)
-- Integration tests live in `tests/` at the crate root
+- Integration tests live in `tests/tests/` in the tests workspace member
 - Prefer focused tests that exercise a single behavior; run targeted tests first
 - Use snapshots (`insta`) for stable serialized outputs (Qdrant payloads, OCR
   normalized output, provenance models) where appropriate
