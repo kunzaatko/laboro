@@ -6180,14 +6180,14 @@
         "type": "object",
         "description": "Response from multi-object writes. Keys are numeric array indices.",
         "properties": {
-          "successful": {
+          "success": {
             "type": "object",
-            "additionalProperties": true,
-            "description": "index → saved object."
+            "additionalProperties": { "type": "string" },
+            "description": "index → created item key (string)."
           },
           "unchanged": {
             "type": "object",
-            "additionalProperties": true,
+            "additionalProperties": { "type": "string" },
             "description": "index → object key (unchanged)."
           },
           "failed": {

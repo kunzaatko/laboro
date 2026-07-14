@@ -122,7 +122,7 @@ impl ZoteroWriteService {
         let api_key =
             config.api_key().ok_or_else(|| WriteError::Config("API key required for web API write access".into()))?;
         Ok(Self {
-            client: crate::integrations::zotero_web::Client::new(&config.web_base_url),
+            client: config.web_client().map_err(|e| WriteError::Config(e.to_string()))?,
             api_key: api_key.to_owned(),
         })
     }
@@ -185,7 +185,8 @@ impl ZoteroWriteService {
             .await;
 
         // For creates, the "expected version" is the library version if supplied.
-        self.handle_write_result(result, "created", library_version.unwrap_or(0)).await
+        // The response body carries the created item key — see handle_create_result.
+        self.handle_create_result(result, library_version.unwrap_or(0)).await
     }
 
     /// Deletes an item via DELETE.
@@ -215,6 +216,10 @@ impl ZoteroWriteService {
     /// On 412, maps to [`WriteError::Conflict`] with the server's current
     /// version if available. On other errors, maps to the appropriate
     /// [`WriteError`] variant.
+    ///
+    /// Used for PATCH and DELETE (which return 204 No Content — the response
+    /// body is not needed). For creates (POST), use [`handle_create_result`]
+    /// which extracts the created item key from the response body.
     async fn handle_write_result<T>(
         &self,
         result: Result<ResponseValue<T>, ProgenitorError>,
@@ -223,49 +228,102 @@ impl ZoteroWriteService {
     ) -> Result<WriteResult, WriteError> {
         match result {
             Ok(rv) => {
-                let new_version = extract_version(rv.headers());
-                // For creates, the item key might not be known beforehand.
-                // Use the provided key or "created" placeholder.
+                let new_version = extract_version(rv.headers()).ok_or_else(|| WriteError::Api {
+                    status: 200,
+                    message: "Missing Last-Modified-Version header in success response".into(),
+                })?;
                 Ok(WriteResult {
                     item_key: item_key.to_owned(),
                     new_version,
                 })
             }
-            Err(e) => {
-                let status = e.status();
-                if let Some(status) = status {
-                    if status.as_u16() == 412 {
-                        // Version conflict — extract server version if available.
-                        let server_version = extract_error_version(&e);
-                        return Err(WriteError::Conflict {
-                            item_key: item_key.to_owned(),
-                            expected_version,
-                            server_version,
-                        });
-                    }
-                    let message = format!("Zotero API returned {status}");
-                    return Err(WriteError::Api {
-                        status: status.as_u16(),
-                        message,
-                    });
-                }
-                // Transport-level error with no status code.
-                Err(map_progenitor_error(e))
+            Err(e) => Err(map_write_error(e, item_key, expected_version)),
+        }
+    }
+
+    /// Handles the result of a create (POST) operation.
+    ///
+    /// Unlike PATCH/DELETE (which return 204), a create returns 200 with a
+    /// [`types::MultiWriteResponse`] body. The `success` field maps the array
+    /// index to the created item key — we extract index `"0"` (we always send
+    /// exactly one item).
+    async fn handle_create_result(
+        &self,
+        result: Result<ResponseValue<types::MultiWriteResponse>, ProgenitorError<()>>,
+        expected_version: i64,
+    ) -> Result<WriteResult, WriteError> {
+        match result {
+            Ok(rv) => {
+                let new_version = extract_version(rv.headers()).ok_or_else(|| WriteError::Api {
+                    status: 200,
+                    message: "Missing Last-Modified-Version header in success response".into(),
+                })?;
+                let response = rv.into_inner();
+                let item_key = extract_created_key(&response)?;
+                Ok(WriteResult {
+                    item_key,
+                    new_version,
+                })
             }
+            Err(e) => Err(map_write_error(e, "new-item", expected_version)),
         }
     }
 }
 
+/// Extracts the created item key from a [`types::MultiWriteResponse`].
+///
+/// The `success` field maps the array index (as a string) to the created item
+/// key. We send exactly one item, so we look up index `"0"`.
+///
+/// Returns an error if the create failed (present in the `failed` map) or if
+/// the success entry is missing.
+fn extract_created_key(response: &types::MultiWriteResponse) -> Result<String, WriteError> {
+    if let Some(failure) = response.failed.get("0") {
+        let msg = failure.message.as_deref().unwrap_or("unknown error");
+        return Err(WriteError::Api {
+            status: 200,
+            message: format!("Item creation failed: {msg}"),
+        });
+    }
+    response.success.get("0").map(|s| s.to_owned()).ok_or_else(|| WriteError::Api {
+        status: 200,
+        message: "Missing item key in create response success field".into(),
+    })
+}
+
+/// Maps a progenitor error to a [`WriteError`].
+///
+/// Shared by [`ZoteroWriteService::handle_write_result`] and
+/// [`ZoteroWriteService::handle_create_result`]. A 412 response maps to
+/// [`WriteError::Conflict`]; other status codes map to [`WriteError::Api`];
+/// transport-level errors (no status) map via [`map_progenitor_error`].
+fn map_write_error<T>(e: ProgenitorError<T>, item_key: &str, expected_version: i64) -> WriteError {
+    if let Some(status) = e.status() {
+        if status.as_u16() == 412 {
+            let server_version = extract_error_version(&e);
+            return WriteError::Conflict {
+                item_key: item_key.to_owned(),
+                expected_version,
+                server_version,
+            };
+        }
+        let message = format!("Zotero API returned {status}");
+        return WriteError::Api {
+            status: status.as_u16(),
+            message,
+        };
+    }
+    map_progenitor_error(e)
+}
+
 /// Extracts the `Last-Modified-Version` header from a response header map.
 ///
-/// Returns 0 if the header is absent or unparseable (defensive — the Zotero
-/// API always includes it on successful writes, but we must not panic).
-fn extract_version(headers: &reqwest::header::HeaderMap) -> i64 {
-    headers
-        .get(LAST_MODIFIED_VERSION_HEADER)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|s| s.parse::<i64>().ok())
-        .unwrap_or(0)
+/// Returns `None` if the header is absent or unparseable. Callers must decide
+/// how to handle `None` — on a success response, a missing version header is an
+/// error (the Zotero API always includes it on successful writes); on a 412
+/// error response, the header may legitimately be absent.
+fn extract_version(headers: &reqwest::header::HeaderMap) -> Option<i64> {
+    headers.get(LAST_MODIFIED_VERSION_HEADER).and_then(|v| v.to_str().ok()).and_then(|s| s.parse::<i64>().ok())
 }
 
 /// Extracts the `Last-Modified-Version` header from a progenitor error.
@@ -275,16 +333,10 @@ fn extract_version(headers: &reqwest::header::HeaderMap) -> i64 {
 /// correct version.
 fn extract_error_version<T>(e: &ProgenitorError<T>) -> Option<i64> {
     match e {
-        ProgenitorError::ErrorResponse(rv) => extract_version_opt(rv.headers()),
-        ProgenitorError::UnexpectedResponse(response) => extract_version_opt(response.headers()),
+        ProgenitorError::ErrorResponse(rv) => extract_version(rv.headers()),
+        ProgenitorError::UnexpectedResponse(response) => extract_version(response.headers()),
         _ => None,
     }
-}
-
-/// Like [`extract_version`] but returns `Option` (for error paths where the
-/// header may legitimately be absent).
-fn extract_version_opt(headers: &reqwest::header::HeaderMap) -> Option<i64> {
-    headers.get(LAST_MODIFIED_VERSION_HEADER).and_then(|v| v.to_str().ok()).and_then(|s| s.parse::<i64>().ok())
 }
 
 /// Maps a progenitor error (without a status code) to a [`WriteError`].
@@ -401,13 +453,13 @@ mod tests {
     fn extract_version_from_headers() {
         let mut headers = reqwest::header::HeaderMap::new();
         headers.insert(LAST_MODIFIED_VERSION_HEADER, reqwest::header::HeaderValue::from_static("42"));
-        assert_eq!(extract_version(&headers), 42);
+        assert_eq!(extract_version(&headers), Some(42));
     }
 
     #[test]
     fn extract_version_missing_header() {
         let headers = reqwest::header::HeaderMap::new();
-        assert_eq!(extract_version(&headers), 0);
+        assert_eq!(extract_version(&headers), None);
     }
 
     #[test]
