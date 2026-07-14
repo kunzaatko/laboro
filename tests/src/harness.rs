@@ -212,25 +212,6 @@ impl FixtureClient {
         })
     }
 
-    /// Deletes a single collection by key via the web API.
-    pub async fn delete_collection(&self, collection_key: &str) -> Result<()> {
-        let lt: types::DeleteCollectionLibraryType =
-            parse_library_type(&self.library_type).map_err(|e| anyhow::anyhow!(e))?;
-        let ck: types::DeleteCollectionCollectionKey =
-            collection_key.try_into().map_err(|_| anyhow::anyhow!("invalid collection key: {collection_key}"))?;
-        self.client
-            .delete_collection()
-            .library_type(lt)
-            .library_id(self.library_id)
-            .collection_key(ck)
-            .zotero_api_key(&self.api_key)
-            .zotero_api_version(3)
-            .send()
-            .await
-            .map_err(|e| anyhow::anyhow!("Failed to delete collection {collection_key}: {e}"))?;
-        Ok(())
-    }
-
     /// Retrieves a collection by key via the web API.
     ///
     /// Used by cleanup to read the collection version before deleting it
@@ -300,25 +281,6 @@ impl FixtureClient {
             .await
             .map_err(|e| anyhow::anyhow!("Failed to list items in collection {collection_key}: {e}"))?;
         Ok(rv.into_inner())
-    }
-
-    /// Deletes a single item by key via the web API.
-    pub async fn delete_item(&self, item_key: &str) -> Result<()> {
-        let lt: types::DeleteItemLibraryType =
-            parse_library_type(&self.library_type).map_err(|e| anyhow::anyhow!(e))?;
-        let ik: types::DeleteItemItemKey =
-            item_key.try_into().map_err(|_| anyhow::anyhow!("invalid item key: {item_key}"))?;
-        self.client
-            .delete_item()
-            .library_type(lt)
-            .library_id(self.library_id)
-            .item_key(ik)
-            .zotero_api_key(&self.api_key)
-            .zotero_api_version(3)
-            .send()
-            .await
-            .map_err(|e| anyhow::anyhow!("Failed to delete item {item_key}: {e}"))?;
-        Ok(())
     }
 
     /// Deletes a single item by key with a version precondition.
@@ -403,7 +365,7 @@ pub async fn bootstrap_read_fixtures(client: &FixtureClient) -> Result<Bootstrap
         actions.push(format!(
             "Found existing collection '{READ_TEST_COLLECTION_NAME}' (key: {old_key}) — deleting for refresh"
         ));
-        client.delete_collection(&old_key).await?;
+        client.delete_collection_versioned(&old_key).await?;
         actions.push(format!("Deleted old collection (key: {old_key})"));
     }
 
@@ -456,12 +418,12 @@ pub async fn cleanup_read_fixtures(client: &FixtureClient) -> Result<CleanupSumm
     ));
     for item in &items {
         let item_key = &item.key;
-        client.delete_item(item_key).await?;
+        client.delete_item_versioned(item_key).await?;
         actions.push(format!("Deleted item (key: {item_key})"));
     }
 
     // Delete the collection itself.
-    client.delete_collection(&collection_key).await?;
+    client.delete_collection_versioned(&collection_key).await?;
     actions.push(format!("Deleted collection '{READ_TEST_COLLECTION_NAME}' (key: {collection_key})"));
 
     Ok(CleanupSummary {

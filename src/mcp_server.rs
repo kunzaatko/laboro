@@ -224,13 +224,104 @@ struct ConflictResponse {
 /// handlers delegate to these services and wrap results into structured MCP
 /// responses that preserve Zotero version context. Reads use the local API;
 /// writes use the web API (ARCHITECTURE.md invariant #3).
+///
+/// The server is constructed in two stages to separate static tool metadata
+/// from runtime configuration:
+///
+/// 1. [`new`](ZoteroMcpServer::new) builds the server cheaply — tool metadata is
+///    compiled by the `#[tool_router]` macro and is available immediately. No
+///    environment variables, network, or config are needed. This lets the
+///    `list_tools` example inspect the tool surface without spinning up the
+///    server.
+/// 2. [`configure`](ZoteroMcpServer::configure) injects the [`ZoteroReadService`]
+///    from a [`ZoteroConfig`]. Until this is called, read-tool handlers return an
+///    "unconfigured" MCP error rather than panicking.
+///
+/// This split mirrors the idiomatic rmcp pattern (cheap `new()` + deferred
+/// runtime wiring) and keeps tool-metadata inspection decoupled from external
+/// dependencies.
 #[derive(Clone)]
-pub(crate) struct ZoteroMcpServer {
-    read_service: ZoteroReadService,
-    write_service: ZoteroWriteService,
+pub struct ZoteroMcpServer {
+    /// The read service, injected by [`configure`](ZoteroMcpServer::configure).
+    /// `None` until configured — read handlers return an error in that state.
+    read_service: Option<ZoteroReadService>,
+    write_service: Option<ZoteroWriteService>,
 }
 
-#[tool_router(server_handler)]
+impl ZoteroMcpServer {
+    /// Creates a new, unconfigured MCP server.
+    ///
+    /// Tool metadata (names, descriptions, parameter schemas) is compiled
+    /// statically by the `#[tool_router]` macro and is available immediately
+    /// via [`ZoteroMcpServer::tool_router()`]. Read-tool handlers are NOT
+    /// operational until [`configure`](Self::configure) is called.
+    ///
+    /// This is the right entry point for code that only wants to inspect the
+    /// tool surface (e.g. the `list_tools` example) without environment or
+    /// network access.
+    pub fn new() -> Self {
+        Self {
+            read_service: None,
+            write_service: None,
+        }
+    }
+
+    /// Configures the server with a [`ZoteroConfig`], building the
+    /// [`ZoteroReadService`] that backs the read-tool handlers and the [`ZoteroWriteService`]
+    /// backing the write-tool handlers.
+    ///
+    /// Builds an HTTP client targeting the configured local API base URL — no
+    /// network call is made (the client connects lazily on first request). The
+    /// local API requires no API key, so this succeeds even without one set.
+    ///
+    /// Consumes and returns `self` for chaining:
+    ///
+    /// ```ignore
+    /// let server = ZoteroMcpServer::new()
+    ///     .configure(&config)
+    ///     .expect("read service construction");
+    /// ```
+    ///
+    /// Returns `anyhow::Result` because construction may fail with either a
+    /// [`ReadError`] (read service) or a [`WriteError`] (write service); this is
+    /// a wiring/setup boundary, so `anyhow` matches the convention over a
+    /// dedicated joined enum.
+    pub fn configure(mut self, config: &ZoteroConfig) -> anyhow::Result<Self> {
+        self.read_service = Some(ZoteroReadService::new(config)?);
+        self.write_service = Some(ZoteroWriteService::new(config)?);
+        Ok(self)
+    }
+
+    /// Returns the configured read service, or an MCP error if
+    /// [`configure`](Self::configure) has not been called.
+    ///
+    /// All read-tool handlers route through this so an unconfigured server
+    /// returns a structured error (`internal_error`) rather than panicking.
+    fn read_service(&self) -> Result<&ZoteroReadService, McpError> {
+        self.read_service
+            .as_ref()
+            .ok_or_else(|| McpError::internal_error("server is not configured — call configure() first", None))
+    }
+
+    /// Returns the configured write service, or an MCP error if
+    /// [`configure`](Self::configure) has not been called.
+    ///
+    /// All write-tool handlers route through this so an unconfigured server
+    /// returns a structured error (`internal_error`) rather than panicking.
+    fn write_service(&self) -> Result<&ZoteroWriteService, McpError> {
+        self.write_service
+            .as_ref()
+            .ok_or_else(|| McpError::internal_error("server is not configured — call configure() first", None))
+    }
+}
+
+impl Default for ZoteroMcpServer {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[tool_router(vis = "pub", server_handler)]
 impl ZoteroMcpServer {
     /// Simple health check for the MCP server.
     #[tool(description = "Health check returning 'pong'.")]
@@ -245,7 +336,7 @@ impl ZoteroMcpServer {
     )]
     async fn zotero_get_item(&self, Parameters(params): Parameters<GetItemParams>) -> Result<CallToolResult, McpError> {
         let resp = self
-            .read_service
+            .read_service()?
             .get_item(&params.library_type, &params.library_id, &params.item_key)
             .await
             .map_err(map_read_error)?;
@@ -262,7 +353,7 @@ impl ZoteroMcpServer {
         Parameters(params): Parameters<GetItemChildrenParams>,
     ) -> Result<CallToolResult, McpError> {
         let resp = self
-            .read_service
+            .read_service()?
             .get_item_children(&params.library_type, &params.library_id, &params.item_key)
             .await
             .map_err(map_read_error)?;
@@ -279,7 +370,7 @@ impl ZoteroMcpServer {
         Parameters(params): Parameters<SearchItemsParams>,
     ) -> Result<CallToolResult, McpError> {
         let resp = self
-            .read_service
+            .read_service()?
             .search_items(&params.library_type, &params.library_id, &params.query)
             .await
             .map_err(map_read_error)?;
@@ -296,7 +387,7 @@ impl ZoteroMcpServer {
         Parameters(params): Parameters<ListCollectionsParams>,
     ) -> Result<CallToolResult, McpError> {
         let resp = self
-            .read_service
+            .read_service()?
             .list_collections(&params.library_type, &params.library_id)
             .await
             .map_err(map_read_error)?;
@@ -310,7 +401,7 @@ impl ZoteroMcpServer {
         Parameters(params): Parameters<GetCollectionItemsParams>,
     ) -> Result<CallToolResult, McpError> {
         let resp = self
-            .read_service
+            .read_service()?
             .get_collection_items(&params.library_type, &params.library_id, &params.collection_key)
             .await
             .map_err(map_read_error)?;
@@ -324,7 +415,7 @@ impl ZoteroMcpServer {
         Parameters(params): Parameters<ListTagsParams>,
     ) -> Result<CallToolResult, McpError> {
         let resp =
-            self.read_service.list_tags(&params.library_type, &params.library_id).await.map_err(map_read_error)?;
+            self.read_service()?.list_tags(&params.library_type, &params.library_id).await.map_err(map_read_error)?;
         Ok(versioned_success(resp))
     }
 
@@ -351,7 +442,7 @@ impl ZoteroMcpServer {
     ) -> Result<CallToolResult, McpError> {
         let library_id = parse_library_id(&params.library_id)?;
         let result = self
-            .write_service
+            .write_service()?
             .patch_item(&params.library_type, library_id, &params.item_key, params.version, params.patch)
             .await
             .map_err(map_write_error)?;
@@ -372,7 +463,7 @@ impl ZoteroMcpServer {
     ) -> Result<CallToolResult, McpError> {
         let library_id = parse_library_id(&params.library_id)?;
         let result = self
-            .write_service
+            .write_service()?
             .create_item(&params.library_type, library_id, params.item, params.library_version)
             .await
             .map_err(map_write_error)?;
@@ -393,7 +484,7 @@ impl ZoteroMcpServer {
     ) -> Result<CallToolResult, McpError> {
         let library_id = parse_library_id(&params.library_id)?;
         let result = self
-            .write_service
+            .write_service()?
             .delete_item(&params.library_type, library_id, &params.item_key, params.version)
             .await
             .map_err(map_write_error)?;
@@ -504,6 +595,12 @@ fn parse_library_id(library_id: &str) -> Result<i64, McpError> {
 /// - `ZOTERO_LIBRARY_TYPE` — library type (default: users)
 /// - `ZOTERO_LOCAL_BASE_URL` — local API base URL (default: http://localhost:23119/api/)
 /// - `ZOTERO_WEB_BASE_URL` — web API base URL (default: https://api.zotero.org)
+///
+/// `#[allow(dead_code)]`: this module is compiled by both the binary crate
+/// (where `serve` and `config_from_env` are used) and the lib crate (where
+/// `ZoteroMcpServer::new` / `tools` are the public entry points). Each crate
+/// uses a disjoint subset, so one always sees the other's entrypoint as dead.
+#[allow(dead_code)]
 fn config_from_env() -> anyhow::Result<ZoteroConfig> {
     let local_base_url =
         std::env::var("ZOTERO_LOCAL_BASE_URL").unwrap_or_else(|_| "http://localhost:23119/api/".into());
@@ -530,14 +627,16 @@ fn config_from_env() -> anyhow::Result<ZoteroConfig> {
 /// Constructs the [`ZoteroMcpServer`] from environment configuration. Returns
 /// an error if the read or write service cannot be constructed (e.g. invalid
 /// base URL, or missing API key for the write service).
+///
+/// `#[allow(dead_code)]`: see [`config_from_env`] — this module is compiled by
+/// both the binary crate (where `serve` is the entrypoint) and the lib crate
+/// (where `ZoteroMcpServer::new` / `configure` are the public entry points).
+/// Each crate uses a disjoint subset, so one always sees the other's entrypoint
+/// as dead.
+#[allow(dead_code)]
 pub(crate) async fn serve() -> anyhow::Result<()> {
     let config = config_from_env()?;
-    let read_service = ZoteroReadService::new(&config)?;
-    let write_service = ZoteroWriteService::new(&config).map_err(|e| anyhow::anyhow!("{e}"))?;
-    let service = ZoteroMcpServer {
-        read_service,
-        write_service,
-    };
+    let service = ZoteroMcpServer::new().configure(&config)?;
     let transport = rmcp::transport::stdio();
     let peer = rmcp::ServiceExt::serve(service, transport).await?;
     peer.waiting().await?;

@@ -15,6 +15,7 @@
 //! re-exported through [`test_support`] for the `zotero-mcp-tests` member.
 
 mod integrations;
+pub mod mcp_server;
 mod zotero_read_service;
 mod zotero_write_service;
 
