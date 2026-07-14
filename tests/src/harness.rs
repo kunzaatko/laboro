@@ -250,6 +250,55 @@ impl FixtureClient {
         Ok(())
     }
 
+    /// Retrieves a collection by key via the web API.
+    ///
+    /// Used by cleanup to read the collection version before deleting it
+    /// (the Zotero API requires `If-Unmodified-Since-Version` for deletes).
+    pub async fn get_collection(&self, collection_key: &str) -> Result<types::Collection> {
+        let lt: types::GetCollectionLibraryType =
+            parse_library_type(&self.library_type).map_err(|e| anyhow::anyhow!(e))?;
+        let ck: types::GetCollectionCollectionKey =
+            collection_key.try_into().map_err(|_| anyhow::anyhow!("invalid collection key: {collection_key}"))?;
+        let rv = self
+            .client
+            .get_collection()
+            .library_type(lt)
+            .library_id(self.library_id)
+            .collection_key(ck)
+            .zotero_api_key(&self.api_key)
+            .zotero_api_version(3)
+            .send()
+            .await
+            .map_err(|e| anyhow::anyhow!("Failed to get collection {collection_key}: {e}"))?;
+        Ok(rv.into_inner())
+    }
+
+    /// Deletes a collection by key with a version precondition.
+    ///
+    /// The Zotero web API requires `If-Unmodified-Since-Version` for deletes
+    /// (returns 428 Precondition Required without it). This method reads the
+    /// collection's current version first, then deletes with that version.
+    pub async fn delete_collection_versioned(&self, collection_key: &str) -> Result<()> {
+        let collection = self.get_collection(collection_key).await?;
+        let version = collection.version;
+        let lt: types::DeleteCollectionLibraryType =
+            parse_library_type(&self.library_type).map_err(|e| anyhow::anyhow!(e))?;
+        let ck: types::DeleteCollectionCollectionKey =
+            collection_key.try_into().map_err(|_| anyhow::anyhow!("invalid collection key: {collection_key}"))?;
+        self.client
+            .delete_collection()
+            .library_type(lt)
+            .library_id(self.library_id)
+            .collection_key(ck)
+            .if_unmodified_since_version(version)
+            .zotero_api_key(&self.api_key)
+            .zotero_api_version(3)
+            .send()
+            .await
+            .map_err(|e| anyhow::anyhow!("Failed to delete collection {collection_key}: {e}"))?;
+        Ok(())
+    }
+
     /// Lists items in a collection via the web API.
     ///
     /// Used by cleanup to find and delete items before removing the collection.
@@ -283,6 +332,32 @@ impl FixtureClient {
             .library_type(lt)
             .library_id(self.library_id)
             .item_key(ik)
+            .zotero_api_key(&self.api_key)
+            .zotero_api_version(3)
+            .send()
+            .await
+            .map_err(|e| anyhow::anyhow!("Failed to delete item {item_key}: {e}"))?;
+        Ok(())
+    }
+
+    /// Deletes a single item by key with a version precondition.
+    ///
+    /// The Zotero web API requires `If-Unmodified-Since-Version` for deletes
+    /// (returns 428 Precondition Required without it). This method reads the
+    /// item's current version first, then deletes with that version.
+    pub async fn delete_item_versioned(&self, item_key: &str) -> Result<()> {
+        let item = self.get_item(item_key).await?;
+        let version = item.version;
+        let lt: types::DeleteItemLibraryType =
+            parse_library_type(&self.library_type).map_err(|e| anyhow::anyhow!(e))?;
+        let ik: types::DeleteItemItemKey =
+            item_key.try_into().map_err(|_| anyhow::anyhow!("invalid item key: {item_key}"))?;
+        self.client
+            .delete_item()
+            .library_type(lt)
+            .library_id(self.library_id)
+            .item_key(ik)
+            .if_unmodified_since_version(version)
             .zotero_api_key(&self.api_key)
             .zotero_api_version(3)
             .send()
