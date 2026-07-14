@@ -1,0 +1,131 @@
+# Bugfix Runner — bug -> molecule formula
+#
+# Converts a bug report (error text, symptom, or failure description) into a beads
+# molecule: research (fan out ops-explore + ops-librarian) -> update implementer
+# bead with diagnosis -> fix-implement (polecat) -> dual adversarial review
+# (parallel, distinct focus) -> fix review findings (session reuse) -> commit +
+# human check.
+#
+# Bugfixes are beads-only — no OpenSpec change unless the bug reveals a missing
+# spec, in which case route to ops-plan to create one before fixing (see the
+# escalation note in the orchestrator prompt).
+#
+# Verification gates are modeled as task steps carrying acceptance_cmd metadata
+# (beads gates are async-wait conditions, NOT command runners — the orchestrator
+# runs the command and resolves the gate). Human gates use native [steps.gate]
+# type = "human" (issue won't appear in `bd ready` until `bd gate resolve`).
+
+formula = "bugfix-runner"
+description = "Bug -> molecule runner: research -> update bead -> fix -> verify (acceptance_cmd) -> dual-review -> fix findings -> commit"
+version = 1
+type = "workflow"
+
+[vars.bug_summary]
+description = "Short bug description or symptom (what's broken)"
+required = true
+
+[vars.error_text]
+description = "Pasted error text, stack trace, or failure mode (empty if only a description)"
+default = ""
+
+[vars.acceptance_cmd]
+description = "Verification command to confirm the fix (e.g. just test, cargo test bug_x, just build)"
+default = "just test"
+
+[vars.bugfix_branch]
+description = "Git branch name for the fix (e.g. fix/chunk-identity-collision)"
+required = true
+
+# --- Step 1: Research the bug (orchestrator fans out) ---
+# The orchestrator fans out:
+#   - ops-explore      -> find the broken code path, symbol, and reproduction site
+#   - ops-librarian    -> verify expected/correct behavior in upstream docs or refs
+# This step represents the orchestrator's research activity — NOT a worker leaf.
+# The orchestrator owns and resolves this step itself.
+[[steps]]
+id = "research-bug"
+title = "Research bug: {{bug_summary}} — fan out ops-explore (find broken path) + ops-librarian (verify expected behavior)"
+type = "task"
+
+# --- Step 2: Update implementer bead with diagnosis ---
+# The orchestrator updates the fix-implement issue (step 3 below) metadata
+# with error_description, proposed_fix, and verification_cmd so the implementer
+# receives full evidence rather than a bare summary. Once the metadata is set
+# on step 3's issue, the orchestrator resolves step 2 immediately.
+#
+# Note: {{var}} is NOT interpolated in [steps.metadata] sub-tables — the
+# orchestrator runs `bd update <fix-implement-id> --set-metadata key=value`
+# after pouring the molecule, using the var values it received from the user.
+[[steps]]
+id = "update-implementer-bead"
+title = "Update implementer bead with diagnosis for {{bug_summary}} (error_text + proposed_fix + verification_cmd)"
+type = "task"
+needs = ["research-bug"]
+
+# --- Step 3: Implement fix (polecat pattern) ---
+# beads-implementer claims the fix-implement leaf, implements, self-reviews,
+# runs build-check, submits. Must use branch {{bugfix_branch}}.
+# The orchestrator MUST have set metadata (error_description, proposed_fix,
+# verification_cmd) on this issue before the implementer claims it.
+[[steps]]
+id = "fix-implement"
+title = "Implement fix for {{bug_summary}} on branch {{bugfix_branch}} (polecat: claim -> implement -> self-review -> build-check -> submit)"
+type = "task"
+needs = ["update-implementer-bead"]
+
+# --- Step 4: Verification gate (acceptance_cmd) ---
+# The orchestrator runs {{acceptance_cmd}} inline and resolves this gate on
+# pass. If verification fails, route back to the implementer session (reuse
+# task_id from step 3) with the failure output, re-fix, then re-run.
+# Beads gates do NOT run shell commands — the orchestrator owns this step.
+[[steps]]
+id = "verify"
+title = "Run verification: {{acceptance_cmd}} for {{bug_summary}}"
+type = "task"
+needs = ["fix-implement"]
+
+# --- Step 5a: Adversarial review A (human gate, parallel with B) ---
+# Focus: correctness + pipeline adherence — root-cause fix (not symptom patch),
+# architecture invariants (Zotero read-local/write-web, deterministic chunk
+# IDs, thin MCP handlers, OCR/provenance rules), async policy, trait discipline,
+# error-handling policy (anyhow boundary, thiserror domain, no unwrap/expect).
+[[steps]]
+id = "review-a"
+title = "Adversarial review A: correctness + pipeline adherence for {{bug_summary}}"
+type = "task"
+needs = ["verify"]
+gate = { type = "human" }
+
+# --- Step 5b: Adversarial review B (human gate, parallel with A) ---
+# Focus: quality + flexibility + conventions — clippy-clean, no unwrap/expect
+# in non-test, minimal diff, no speculative refactors, pub(crate) discipline,
+# reuse-over-duplication, dependency-justification.
+[[steps]]
+id = "review-b"
+title = "Adversarial review B: quality + flexibility + conventions for {{bug_summary}}"
+type = "task"
+needs = ["verify"]
+gate = { type = "human" }
+
+# --- Step 6: Route review findings to implementer (session reuse) ---
+# Orchestrator fan-in: merge findings A+B, dedupe, route fixes back to the SAME
+# beads-implementer session via task_id reuse. The bug context is already in the
+# implementer's active session — this is a true continuation (re-explaining
+# context from scratch would lose the diagnosis carried from steps 1-3).
+[[steps]]
+id = "fix-review-findings"
+title = "Route review findings to beads-implementer (reuse session) and re-verify {{acceptance_cmd}} for {{bug_summary}}"
+type = "task"
+needs = ["review-a", "review-b"]
+
+# --- Step 7: Commit + human check (human gate) ---
+# ops-git-expert commits the fix on {{bugfix_branch}} at the atomic checkpoint
+# (one commit with bd-ID + summary in trailer). The human gate is the final
+# check before the molecule closes — the user reviews the diff before close.
+# Merge to main is a separate human-gated decision outside this formula.
+[[steps]]
+id = "commit-and-check"
+title = "Commit fix for {{bug_summary}} on {{bugfix_branch}} via ops-git-expert — human check before close"
+type = "task"
+needs = ["fix-review-findings"]
+gate = { type = "human" }

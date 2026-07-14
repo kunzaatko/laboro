@@ -24,4 +24,4 @@
 - [x] 4.7 Add nextest-based write integration tests in the tests workspace member that exercise partial updates and optimistic-concurrency conflicts against self-created write fixtures and can be selected as a write-focused test group.
 - [x] 4.8 Use Progenitor-generated `httpmock` helpers for generated-client unit tests where they improve coverage of request or error-mapping behavior without live HTTP.
 - [x] 4.9 Audit and update cargo/nextest test commands that currently assume the main crate only so commands that should exercise the full repository test surface add `--workspace`, then expose the read-focused and write-focused suite entrypoints through `just` recipes.
-- [ ] 4.10 Update `ARCHITECTURE.md`, `CONTRIBUTING.md`, and other short documentation examples to describe the workspace tests member, the bootstrap/sync/cleanup workflow, and the revised `--workspace` test commands.
+- [x] 4.10 Update `ARCHITECTURE.md`, `CONTRIBUTING.md`, and other short documentation examples to describe the workspace tests member, the bootstrap/sync/cleanup workflow, and the revised `--workspace` test commands.
