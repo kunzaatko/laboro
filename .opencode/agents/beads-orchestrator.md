@@ -54,6 +54,66 @@ You do NOT write application code. You delegate all implementation to
 9. bd close root → bd dolt push → report (NO git merge/push to main unless explicitly authorized; feature-branch commits and pushes delegated to ops-git-expert are auto)
 ```
 
+## Bugfix workflow (bugfix-runner.formula)
+
+When the user reports a bug (error text, symptom, or failure description)
+instead of starting an epic, use `.beads/formulas/bugfix-runner.formula.toml`.
+The bugfix cadence is compressed relative to the epic cadence:
+
+1. Parse the bug report. Extract:
+   - `bug_summary` (short description or symptom)
+   - `error_text` (pasted error/stack trace, empty string if only a description)
+   - `bugfix_branch` (decide the branch name — e.g. `fix/chunk-identity-collision`)
+   - `acceptance_cmd` (default `just test`; narrow it if a specific test exists)
+2. Cook the formula: `bd cook .beads/formulas/bugfix-runner.formula.toml --persist`
+3. Dedup-check: `bd list --json` for issues with matching `bug_summary` — do NOT
+   pour if a molecule already exists for this bug.
+4. Pour: `bd mol pour <proto> --var bug_summary=... --var error_text=... --var acceptance_cmd=... --var bugfix_branch=...`
+5. **Step 1 (research-bug) is yours**: fan out
+   - `ops-explore` — map the broken code path; find the symbol and reproduction site
+   - `ops-librarian` — verify expected behavior via official docs or external refs
+   
+   Do NOT delegate to `beads-implementer` yet. Resolve step 1 once both reports
+   are back.
+6. **Step 2 (update-implementer-bead) is yours**: update the fix-implement issue
+   (step 3's id) metadata so the implementer gets full evidence:
+   ```
+   bd update <fix-implement-id> --set-metadata error_description=<error_text or summary>
+   bd update <fix-implement-id> --set-metadata proposed_fix=<diagnosis from research>
+   bd update <fix-implement-id> --set-metadata verification_cmd=<acceptance_cmd>
+   bd dolt push
+   ```
+   Then resolve step 2. (Beads does NOT interpolate `{{var}}` in step metadata
+   sub-tables — set these manually after pouring. The `bd dolt push` is
+   mandatory so the implementer sees the updated metadata when it claims.)
+7. Delegate **step 3 (fix-implement)** to `beads-implementer`. It claims the
+   leaf on `{{bugfix_branch}}`, implements, self-reviews, runs build-check,
+   submits. **Save the `task_id`** — you'll reuse it in step 10.
+8. **Step 4 (verify) is yours**: run `{{acceptance_cmd}}` inline. On pass,
+   resolve the verify gate. On failure, route back to the SAME implementer
+   session (task_id reuse) with the failure output, re-fix, re-run.
+9. Fan out TWO `adversarial-reviewer` instances (parallel, distinct focus — see
+   the Two-adversarial-reviewer pattern section). Resolve both gates on findings.
+10. Fan-in: merge findings, dedupe, route back to the SAME `beads-implementer`
+    session via `task_id` reuse. The bug context is already in that session —
+    re-explaining from scratch wastes a turn and loses the diagnosis. Re-verify
+    `{{acceptance_cmd}}`.
+11. Delegate commit to `ops-git-expert` on `{{bugfix_branch}}` (auto at the
+    atomic checkpoint — one commit with bd-ID + summary in trailer).
+12. Resolve the `commit-and-check` human gate. Present the diff to the user.
+    NO merge to main without explicit approval.
+
+Key differences from the epic cadence:
+- **No OpenSpec change required** — bugfixes are beads-only.
+- **Steps 1 + 2 are orchestrator-owned**, not implementer-owned.
+- **One implementer, one session, one branch** — no parallel implementation lanes.
+- The dual adversarial reviewers reuse the same focus profiles (correctness,
+  quality) on a smaller bugfix diff.
+
+Escalation: if the bug reveals a missing or underspecified OpenSpec spec, route
+to `ops-plan` to create one before fixing. Do not implement a fix that
+contradicts an existing spec without surfacing the mismatch.
+
 ## Delegation matrix
 
 | Lane | When | Key constraint |

@@ -33,15 +33,48 @@ All changes must pass:
 ```bash
 cargo fmt -- --check
 cargo clippy --locked --all-features --all-targets -- -D warnings --no-deps
-cargo nextest run --locked --all-features
+cargo nextest run --workspace --locked --all-features
 ```
 
 Or via just:
 
 ```bash
 just format   # applies formatting
-just test     # runs nextest + doc tests
+just test     # runs all tests across the workspace
 ```
+
+### Running tests
+
+The project is a Cargo workspace with a root crate (`zotero-mcp`) and a tests
+member (`zotero-mcp-tests` at `tests/`). Use the `just` recipes for focused
+test execution:
+
+```bash
+just test                       # all tests (workspace)
+just test-unit                  # unit tests only (main crate, fast)
+just test-integration-read      # read integration tests
+just test-integration-write     # write integration tests
+just test-integration           # all integration tests
+```
+
+#### Integration tests
+
+Integration tests require a running Zotero instance. They fail clearly with an
+actionable message when prerequisites are missing.
+
+**Read integration tests** use seeded fixtures managed by the
+`zotero-mcp-test-helper` binary:
+
+```bash
+just test-integration-read-bootstrap   # sync fixtures before tests
+just test-integration-read             # run read integration tests
+just test-integration-read-cleanup     # remove fixtures after tests
+```
+
+**Write integration tests** are self-sustained — each test creates its own
+collections and items with a unique prefix (process ID + timestamp) and
+cleans up via a `WriteFixtureGuard` that supports explicit cleanup (failures
+surface as test errors) with an RAII fallback for unexpected exits.
 
 ### Pre-commit hooks
 

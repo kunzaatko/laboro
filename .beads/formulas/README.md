@@ -12,6 +12,7 @@ ephemeral one.
 | `openspec-epic-runner` | Generic OpenSpec change → molecule: plan-review → implement → verify → dual-review → archive | Default for any change that doesn't fit a specialized formula |
 | `rust-bootstrap` | Foundational crate skeleton + CLI surface (`mcp` / `index` subcommands) | First stage — no Rust code exists yet; dependency root for all four active changes |
 | `trait-seam` | Adding a runtime behavior trait seam (OCR backend / chunker / storage adapter) with test double | Per ARCHITECTURE.md abstraction rules: traits for runtime seams only |
+| `bugfix-runner` | Bug → molecule: research → update bead → fix → verify → dual-review → fix findings → commit | When the user reports a bug (error text, symptom, or failure description) instead of starting an OpenSpec change |
 
 ## How to use (via beads-graph-builder agent)
 
@@ -40,6 +41,45 @@ bd update <issue-id> --spec-id openspec/changes/<change_name>/tasks.md
 
 # 6. Push so the orchestrator and workers see the new graph
 bd dolt push
+```
+
+## Bugfix workflow (bugfix-runner)
+
+Bugfixes are beads-only — no OpenSpec change is poured from. The orchestrator
+cooks/pours the formula directly because there is no spec to interpret. The
+research and update-bead steps are orchestrator-owned; the implementer owns a
+single fix leaf, and its session is reused for the post-review fixes (true
+context continuation via `task_id` reuse).
+
+```bash
+# 1. Cook the formula into a persisted proto (idempotent by proto-id)
+bd cook .beads/formulas/bugfix-runner.formula.toml --persist
+
+# 2. Dedup-check: does a molecule for this bug already exist?
+bd list --json | jq '.[] | select(.title | contains("<bug_summary keyword>"))'
+
+# 3. Pour the molecule with vars
+bd mol pour <proto-id> \
+  --var bug_summary="chunk identity collision on resync" \
+  --var error_text="thread 'main' panicked at src/chunking.rs:42..." \
+  --var acceptance_cmd="cargo test chunk_identity" \
+  --var bugfix_branch="fix/chunk-identity-collision"
+
+# 4. Orchestrator owns steps 1 (research-bug) and 2 (update-implementer-bead):
+#    - fan out ops-explore + ops-librarian for diagnosis
+#    - set metadata on the fix-implement issue before delegating
+bd update <fix-implement-id> --set-metadata error_description="..."
+bd update <fix-implement-id> --set-metadata proposed_fix="..."
+bd update <fix-implement-id> --set-metadata verification_cmd="cargo test chunk_identity"
+
+# 5. Push so the implementer sees the updated metadata
+bd dolt push
+
+# 6. Orchestrator delegates step 3 (fix-implement) to beads-implementer, then runs
+#    step 4 (verify) inline, then fans out dual adversarial review (parallel,
+#    distinct focus), routes findings back to the SAME beads-implementer session
+#    via task_id reuse (true context continuation), and delegates commit to
+#    ops-git-expert on the bugfix branch.
 ```
 
 ## Gates model

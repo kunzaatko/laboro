@@ -29,13 +29,15 @@ Zotero API → ingest/normalize → OCR (MinerU) → chunk → SQLite state
 
 ## Top-Level Shape
 
-Single binary, single crate (not a workspace). Two CLI subcommands:
+Single binary with two CLI subcommands, organized as a Cargo workspace with
+a root crate (`zotero-mcp`) and a tests member (`zotero-mcp-tests` at
+`tests/`):
 
 - `mcp` — serves the MCP server (HTTP transport, internal by default)
 - `index` — manages the RAG index; exposes `add` and `sync` subcommands
 
 ```
-zotero-mcp-server
+zotero-mcp
 ├── mcp                    # serves MCP tools (thin handlers over shared services)
 ├── index add              # index items by --collection | --item | --all
 └── index sync             # resync local index-state ledger
@@ -43,6 +45,29 @@ zotero-mcp-server
 
 Both subcommands **must** reuse shared internal service layers — they are thin
 adapters over the same services, never calling MCP tools internally.
+
+### Workspace structure
+
+```
+zotero-mcp (root crate)
+├── src/                   # main crate: binary + lib (test_support re-exports)
+├── tests/                 # zotero-mcp-tests workspace member
+│   ├── src/
+│   │   ├── lib.rs         # shared test support (fixtures, guards)
+│   │   ├── support.rs     # bootstrap/sync/cleanup helpers
+│   │   └── write_guard.rs # RAII write-fixture guard
+│   └── tests/
+│       ├── read_integration.rs    # read-path integration tests
+│       └── write_integration.rs   # write-path integration tests
+├── openapi/               # Zotero web API OpenAPI spec (Progenitor input)
+└── build.rs               # Progenitor client + httpmock helper generation
+```
+
+The tests workspace member depends on the root crate via a path dependency
+and accesses a narrow `test_support` module that re-exports the minimal types
+needed for fixture management and integration tests. Internal module
+structure is not exposed — the tests member imports from `test_support`
+rather than from internal modules directly.
 
 ## Module Map
 
@@ -155,14 +180,56 @@ Integration layer (Zotero / Qdrant / MinerU / SQLite clients)
 
 ## Build, Test, Release
 
-- Single binary: `cargo build` / `just build`
+- Single binary: `cargo build --workspace` / `just build`
 - Lint: `cargo clippy --locked --all-features --all-targets -- -D warnings --no-deps`
 - Format: `cargo fmt` / `just format` (config: `rustfmt.toml`, `max_width=120`)
-- Test: `just test`
+- Test: `just test` (runs `cargo nextest run --workspace --no-fail-fast`)
 - Release: `just release <patch|minor|major>` (cargo-release + cargo-dist, signed
   tags, git-cliff changelog)
 - Edition: 2024, stable Rust toolchain
-- No feature flags; no workspace; single crate
+- No feature flags; workspace with root crate + tests member
+
+### Test groups
+
+The workspace supports focused test execution via `just` recipes and nextest
+filter expressions:
+
+| Recipe | Scope | Command |
+|---|---|---|
+| `just test` | All tests (workspace) | `cargo nextest run --workspace --no-fail-fast` |
+| `just test-unit` | Unit tests only (main crate) | `cargo nextest run --package zotero-mcp` |
+| `just test-integration-read` | Read integration tests | `cargo nextest run --package zotero-mcp-tests` |
+| `just test-integration-write` | Write integration tests | `cargo nextest run -E 'package(zotero-mcp-tests) & test(write_integration)'` |
+| `just test-integration` | All integration tests | `cargo nextest run --package zotero-mcp-tests` |
+
+### Read-fixture bootstrap/sync/cleanup
+
+Read integration tests require a running Zotero instance with seeded fixtures.
+The `zotero-mcp-test-helper` binary (in the tests member) manages the fixture
+lifecycle:
+
+1. **Bootstrap** (`read-tests-bootstrap`): syncs the local Zotero library with
+   seeded fixture data so read tests have predictable items to query.
+2. **Cleanup** (`read-tests-cleanup`): removes seeded fixtures after the test
+   run.
+
+```bash
+just test-integration-read-bootstrap   # sync fixtures before tests
+just test-integration-read             # run read integration tests
+just test-integration-read-cleanup     # remove fixtures after tests
+```
+
+### Write-test guard pattern
+
+Write integration tests create their own fixtures (collections and items)
+rather than relying on shared pre-seeded mutable data. Each test run uses a
+unique prefix (process ID + timestamp) to isolate its fixtures. A guard
+(`WriteFixtureGuard`) manages the fixture lifecycle:
+
+- **Normal completion**: explicit cleanup is awaited so remote teardown
+  failures surface as test failures.
+- **Unexpected exit**: the guard attempts best-effort cleanup during `drop`
+  to minimize leaked fixtures (RAII fallback).
 
 ## Architecture Invariants
 
@@ -222,16 +289,18 @@ These rules must hold even if implementation details change:
 
 ## Dependencies
 
-The crate currently has no dependencies. As they are added, each must be
-justified in its commit. Expected core dependencies based on the OpenSpec
-specs:
+Each dependency must be justified in its commit. Current core dependencies:
 
-- CLI: `clap` (subcommand parsing, completions)
-- MCP server: MCP SDK (HTTP transport, internal by default)
-- Zotero: HTTP client + API client generation from OpenAPI
-- MinerU: HTTP client (generated from OpenAPI) + ZIP handling
-- Qdrant: Qdrant client + embedding model (application-managed vectors)
-- SQLite: `rusqlite` or equivalent (indexing-state ledger)
-- OCR cache: canonical ZIP artifacts in OS cache directory
+- CLI: `clap` (subcommand parsing, derive macros)
+- MCP server: `rmcp` (MCP SDK: server handler model, tool routing, stdio transport)
 - Error handling: `thiserror` (domain), `anyhow` (binary boundary)
-- Release: `cargo-dist` + `cargo-release` + `git-cliff`
+- Async runtime: `tokio` (MCP transport, external service integrations)
+- Serialization: `serde` + `serde_json` (MCP models, payloads, config)
+- HTTP client: `reqwest` (Zotero web API, other REST integrations)
+- Zotero client: `progenitor-client` + `progenitor` (build-time generation from OpenAPI)
+- Schema/types: `schemars`, `uuid`, `chrono`, `regress` (generated type support)
+- Async streams: `futures` (progenitor paginated/binary response handling)
+- Vector DB: `qdrant-client` (semantic retrieval)
+- SQLite: `rusqlite` (indexing-state ledger, bundled)
+- ZIP: `zip` (canonical OCR cache artifacts)
+- Dev: `httpmock` + `regex` (Progenitor-generated httpmock test helpers)

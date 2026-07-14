@@ -36,11 +36,23 @@ cargo nextest run --workspace --locked --all-features
 ## Repo Layout
 
 ```
-src/main.rs                 # binary entry point (placeholder)
+src/                        # root crate: binary + lib (test_support re-exports)
+src/main.rs                 # binary entry point
+src/lib.rs                  # lib facade (narrow test_support module)
+src/integrations.rs         # Zotero client, config, shared helpers
+src/zotero_read_service.rs  # shared read service (local API)
+src/zotero_write_service.rs # shared write service (web API)
+src/httpmock_client_tests.rs # unit tests with Progenitor-generated httpmock helpers
+build.rs                    # Progenitor client + httpmock helper generation
+openapi/                    # Zotero web API OpenAPI spec
+tests/                      # zotero-mcp-tests workspace member
+tests/src/                  # shared test support (fixtures, guards, helpers)
+tests/tests/                # integration tests (read_integration, write_integration)
 openspec/                   # OpenSpec changes: design, proposals, specs, tasks
 .github/workflows/          # CI: lint, unit-tests, integration-tests, release
 justfile                    # task runner (format, test, build, release)
-Cargo.toml                  # single-crate manifest (edition 2024)
+Cargo.toml                  # workspace root + root crate manifest (edition 2024)
+tests/Cargo.toml             # tests workspace member manifest
 rustfmt.toml                # rustfmt config (max_width=120)
 dist-workspace.toml         # cargo-dist release configuration
 release.toml                # cargo-release configuration (signed tags)
@@ -48,9 +60,10 @@ cliff.toml                  # git-cliff changelog template
 .env.example                # environment variable template (empty placeholder)
 ```
 
-The Rust implementation is a placeholder (`src/main.rs` only). The intended
-module structure, service layers, and integration contracts are fully
-specified in OpenSpec changes under `openspec/` and in `ARCHITECTURE.md`.
+The root crate exposes a narrow `test_support` module re-exporting the
+minimal types the tests workspace member needs. Internal modules are
+private. See `ARCHITECTURE.md` for the full system map, module boundaries,
+and invariants.
 
 ## Architecture Boundaries
 
