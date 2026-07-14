@@ -267,8 +267,8 @@ pub(crate) struct GetAttachmentContentResult {
 // --- Shared sub-structs ---
 
 /// Generic pagination request.
-#[allow(dead_code)]
 #[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct Page {
     /// Maximum number of results to return.
     pub limit: Option<usize>,
@@ -285,12 +285,63 @@ pub(crate) enum SortDirection {
     Desc,
 }
 
+/// Sort field for item search results.
+///
+/// Maps to the Zotero API `sort` parameter values.
+#[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum SortField {
+    DateAdded,
+    DateModified,
+    Title,
+    Creator,
+    ItemType,
+    Date,
+    Publisher,
+    PublicationTitle,
+    JournalAbbreviation,
+    Language,
+    Rights,
+    DateAddedAsc,
+    DateModifiedAsc,
+    LibraryCatalog,
+    CallNumber,
+    AccessDate,
+    #[serde(rename = "dateAdded")]
+    DateAddedRaw,
+    #[serde(rename = "dateModified")]
+    DateModifiedRaw,
+}
+
+impl SortField {
+    /// Returns the Zotero API sort parameter string.
+    pub(crate) fn as_api_str(&self) -> &'static str {
+        match self {
+            Self::DateAdded | Self::DateAddedRaw => "dateAdded",
+            Self::DateModified | Self::DateModifiedRaw => "dateModified",
+            Self::Title => "title",
+            Self::Creator => "creator",
+            Self::ItemType => "itemType",
+            Self::Date => "date",
+            Self::Publisher => "publisher",
+            Self::PublicationTitle => "publicationTitle",
+            Self::JournalAbbreviation => "journalAbbreviation",
+            Self::Language => "language",
+            Self::Rights => "rights",
+            Self::DateAddedAsc => "dateAdded",
+            Self::DateModifiedAsc => "dateModified",
+            Self::LibraryCatalog => "libraryCatalog",
+            Self::CallNumber => "callNumber",
+            Self::AccessDate => "accessDate",
+        }
+    }
+}
+
 /// Sort specification.
-#[allow(dead_code)]
 #[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
 pub(crate) struct Sort {
-    /// Field to sort by (e.g. `"dateAdded"`, `"title"`, `"creator"`).
-    pub field: String,
+    /// Field to sort by.
+    pub field: SortField,
     /// Sort direction.
     pub direction: SortDirection,
 }
@@ -298,8 +349,8 @@ pub(crate) struct Sort {
 // --- Search items params ---
 
 /// Search query text and mode.
-#[allow(dead_code)]
 #[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct SearchQuery {
     /// Search text.
     pub text: String,
@@ -319,8 +370,8 @@ pub(crate) enum SearchMode {
 }
 
 /// Filters for item search.
-#[allow(dead_code)]
 #[derive(Debug, Clone, Default, serde::Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct SearchFilters {
     /// Restrict to items in these collections.
     #[serde(default)]
@@ -334,8 +385,9 @@ pub(crate) struct SearchFilters {
     /// Restrict to these item types.
     #[serde(default)]
     pub item_types: Vec<String>,
-    /// Only items with attachments.
+    /// Only items with attachments. Not yet implemented in v1.
     #[serde(default)]
+    #[allow(dead_code)]
     pub has_attachments: Option<bool>,
     /// Include trashed items.
     #[serde(default)]
@@ -343,59 +395,87 @@ pub(crate) struct SearchFilters {
 }
 
 /// Include expansions for search results.
-#[allow(dead_code)]
+///
+/// All fields are accepted but not yet implemented in v1 — they will be
+/// used when snippet extraction and child-count aggregation are added.
 #[derive(Debug, Clone, Default, serde::Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct SearchInclude {
-    /// Include search snippets.
     #[serde(default)]
+    #[allow(dead_code)]
     pub snippet: bool,
-    /// Include child counts.
     #[serde(default)]
+    #[allow(dead_code)]
     pub child_counts: bool,
-    /// Include collection memberships.
     #[serde(default)]
+    #[allow(dead_code)]
     pub collections: bool,
-    /// Include tags.
     #[serde(default)]
+    #[allow(dead_code)]
     pub tags: bool,
 }
 
 /// Parameters for `zotero_search_items`.
-#[allow(dead_code)]
 #[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct SearchItemsParams {
     pub query: SearchQuery,
     #[serde(default)]
     pub filters: SearchFilters,
     pub sort: Option<Sort>,
     pub page: Option<Page>,
+    /// Accepted but not yet implemented in v1.
     #[serde(default)]
+    #[allow(dead_code)]
     pub include: SearchInclude,
 }
 
 // --- Get items params ---
 
-/// Include expansions for `zotero_get_items`.
-#[allow(dead_code)]
+/// Full-text retrieval mode for `zotero_get_items`.
+///
+/// Controls how much full-text content is returned when `include.fulltext`
+/// is set to a non-`none` value.
 #[derive(Debug, Clone, Default, serde::Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum FulltextMode {
+    /// Skip full-text retrieval (default).
+    #[default]
+    None,
+    /// Return a short excerpt (first 500 chars) of the full text.
+    Excerpt,
+    /// Return the complete full-text content.
+    Full,
+}
+
+/// Include expansions for `zotero_get_items`.
+#[derive(Debug, Clone, Default, serde::Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct GetItemsInclude {
     #[serde(default)]
     pub notes: bool,
     #[serde(default)]
     pub attachments: bool,
+    /// Accepted but always satisfied — collections are embedded in item data.
     #[serde(default)]
+    #[allow(dead_code)]
     pub collections: bool,
+    /// Accepted but always satisfied — tags are embedded in item data.
     #[serde(default)]
+    #[allow(dead_code)]
     pub tags: bool,
+    /// Accepted but always satisfied — relations are embedded in item data.
     #[serde(default)]
+    #[allow(dead_code)]
     pub relations: bool,
+    /// Full-text retrieval mode: `none` (default), `excerpt`, or `full`.
     #[serde(default)]
-    pub fulltext: bool,
+    pub fulltext: FulltextMode,
 }
 
 /// Parameters for `zotero_get_items`.
-#[allow(dead_code)]
 #[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct GetItemsParams {
     /// One or more Zotero item keys (e.g. `ABCD2345`).
     pub item_keys: Vec<String>,
@@ -405,47 +485,67 @@ pub(crate) struct GetItemsParams {
 
 // --- List collections params ---
 
+/// Scope mode for listing collections.
+#[derive(Debug, Clone, Default, serde::Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum CollectionScopeMode {
+    /// All collections (default).
+    #[default]
+    All,
+    /// Only top-level collections (no parent).
+    TopLevel,
+    /// Flat list under the root collection.
+    Flat,
+}
+
 /// Scope for listing collections.
-#[allow(dead_code)]
 #[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct CollectionScope {
     /// Restrict to children of this collection key.
     pub root_collection_key: Option<String>,
-    /// `"flat"` (default) or `"tree"`.
+    /// Scope mode. Accepted but not yet implemented in v1.
     #[serde(default)]
-    pub mode: String,
+    #[allow(dead_code)]
+    pub mode: CollectionScopeMode,
     /// Include trashed collections.
     #[serde(default)]
     pub include_trashed: bool,
 }
 
 /// Include expansions for collection listing.
-#[allow(dead_code)]
+///
+/// All fields are accepted but not yet implemented in v1.
 #[derive(Debug, Clone, Default, serde::Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct CollectionInclude {
     #[serde(default)]
+    #[allow(dead_code)]
     pub path: bool,
     #[serde(default)]
+    #[allow(dead_code)]
     pub child_counts: bool,
     #[serde(default)]
+    #[allow(dead_code)]
     pub item_counts: bool,
 }
 
 /// Parameters for `zotero_list_collections`.
-#[allow(dead_code)]
 #[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct ListCollectionsParams {
     pub scope: Option<CollectionScope>,
     pub page: Option<Page>,
     #[serde(default)]
+    #[allow(dead_code)]
     pub include: CollectionInclude,
 }
 
 // --- List tags params ---
 
 /// Filters for tag listing.
-#[allow(dead_code)]
 #[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct TagFilters {
     /// Filter by tag prefix.
     pub prefix: Option<String>,
@@ -456,27 +556,28 @@ pub(crate) struct TagFilters {
 }
 
 /// Include expansions for tag listing.
-#[allow(dead_code)]
 #[derive(Debug, Clone, Default, serde::Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct TagInclude {
     #[serde(default)]
+    #[allow(dead_code)]
     pub counts: bool,
 }
 
 /// Parameters for `zotero_list_tags`.
-#[allow(dead_code)]
 #[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct ListTagsParams {
     pub filters: Option<TagFilters>,
     pub page: Option<Page>,
     #[serde(default)]
+    #[allow(dead_code)]
     pub include: TagInclude,
 }
 
 // --- Get attachment content params ---
 
 /// How to resolve the attachment target.
-#[allow(dead_code)]
 #[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
 pub(crate) enum AttachmentTargetKind {
     #[serde(rename = "attachment_key")]
@@ -485,21 +586,32 @@ pub(crate) enum AttachmentTargetKind {
     ParentItem,
 }
 
+/// How to select an attachment when targeting via parent item.
+#[derive(Debug, Clone, Default, serde::Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum AttachmentSelectionMode {
+    /// First attachment (default).
+    #[default]
+    FirstAttachment,
+    /// First PDF attachment.
+    FirstPdf,
+}
+
 /// The attachment to resolve.
-#[allow(dead_code)]
 #[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct AttachmentTarget {
     pub kind: AttachmentTargetKind,
-    /// The attachment key or parent item key, depending on `kind`.
+    /// The attachment key (required when `kind` is `attachment_key`).
     pub attachment_key: Option<String>,
+    /// The parent item key (required when `kind` is `parent_item`).
     pub parent_item_key: Option<String>,
-    /// `"first"` (default), `"last"`, or `"all"`.
+    /// Selection mode for parent-item targeting.
     #[serde(default)]
-    pub selection_mode: String,
+    pub selection_mode: AttachmentSelectionMode,
 }
 
 /// What content to return for the attachment.
-#[allow(dead_code)]
 #[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
 pub(crate) enum AttachmentContentKind {
     #[serde(rename = "metadata")]
@@ -513,23 +625,23 @@ pub(crate) enum AttachmentContentKind {
 }
 
 /// Content selection for attachment retrieval.
-#[allow(dead_code)]
 #[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct AttachmentContent {
     pub kind: AttachmentContentKind,
 }
 
 /// Page range for `page_text` content.
-#[allow(dead_code)]
 #[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct AttachmentPage {
     pub start: Option<u32>,
     pub end: Option<u32>,
 }
 
 /// Parameters for `zotero_get_attachment_content`.
-#[allow(dead_code)]
 #[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct GetAttachmentContentParams {
     pub target: AttachmentTarget,
     pub content: AttachmentContent,
@@ -541,6 +653,7 @@ pub(crate) struct GetAttachmentContentParams {
 /// Common write options for batch operations.
 #[allow(dead_code)]
 #[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct WriteOptions {
     /// Stop on first error (default: false — continue and collect partial failures).
     #[serde(default)]
@@ -552,6 +665,7 @@ pub(crate) struct WriteOptions {
 /// A relation reference for write operations.
 #[allow(dead_code)]
 #[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct Relation {
     pub predicate: String,
     pub target: String,
@@ -560,6 +674,7 @@ pub(crate) struct Relation {
 /// Field-level patch changes for items.
 #[allow(dead_code)]
 #[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct PatchChanges {
     /// JSON merge patch applied to the item.
     pub fields: serde_json::Value,
@@ -618,6 +733,7 @@ pub(crate) enum ItemOperation {
 /// Parameters for `zotero_write_items`.
 #[allow(dead_code)]
 #[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct WriteItemsParams {
     pub operations: Vec<ItemOperation>,
     pub options: Option<WriteOptions>,
@@ -654,6 +770,7 @@ pub(crate) enum CollectionOperation {
 /// Parameters for `zotero_write_collections`.
 #[allow(dead_code)]
 #[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct WriteCollectionsParams {
     pub operations: Vec<CollectionOperation>,
     pub options: Option<WriteOptions>,
@@ -688,6 +805,7 @@ pub(crate) enum AttachmentOperation {
 /// Parameters for `zotero_write_attachments`.
 #[allow(dead_code)]
 #[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct WriteAttachmentsParams {
     pub operations: Vec<AttachmentOperation>,
     pub options: Option<WriteOptions>,
@@ -840,7 +958,7 @@ impl ZoteroMcpServer {
             SearchMode::TitleCreatorYear => Some("titleCreatorYear"),
             SearchMode::Everything => Some("everything"),
         };
-        let sort_field = params.sort.as_ref().map(|s| s.field.as_str());
+        let sort_field = params.sort.as_ref().map(|s| s.field.as_api_str());
         let sort_direction = params.sort.as_ref().map(|s| match s.direction {
             SortDirection::Asc => "asc",
             SortDirection::Desc => "desc",
@@ -904,62 +1022,23 @@ impl ZoteroMcpServer {
         &self,
         Parameters(params): Parameters<GetItemsParams>,
     ) -> Result<CallToolResult, McpError> {
+        // F2: Validate non-empty item_keys.
+        if params.item_keys.is_empty() {
+            return Err(McpError::invalid_params("item_keys must contain at least one key", None));
+        }
+
         let svc = self.read_service()?;
-        let (items, failures, library_version) = svc.get_items(&params.item_keys).await.map_err(map_read_error)?;
+        let (bundles, failures, warnings, library_version) = svc
+            .get_items_with_expansions(
+                &params.item_keys,
+                params.include.notes,
+                params.include.attachments,
+                params.include.fulltext.clone(),
+            )
+            .await
+            .map_err(map_read_error)?;
 
         let context = self.library_context("local-api", library_version)?;
-
-        // Build item bundles with optional expansions.
-        let include = &params.include;
-        let mut bundles: Vec<ItemBundle> = Vec::with_capacity(items.len());
-        let mut warnings = Vec::new();
-
-        for item in items {
-            let item_key = item.key.clone();
-
-            let notes = if include.notes {
-                match svc.get_item_children_filtered(&item_key, Some("note")).await {
-                    Ok(resp) => Some(resp.data),
-                    Err(e) => {
-                        warnings.push(format!("Failed to fetch notes for {item_key}: {e}"));
-                        None
-                    }
-                }
-            } else {
-                None
-            };
-
-            let attachments = if include.attachments {
-                match svc.get_item_children_filtered(&item_key, Some("attachment")).await {
-                    Ok(resp) => Some(resp.data),
-                    Err(e) => {
-                        warnings.push(format!("Failed to fetch attachments for {item_key}: {e}"));
-                        None
-                    }
-                }
-            } else {
-                None
-            };
-
-            let fulltext = if include.fulltext {
-                match svc.get_item_fulltext(&item_key).await {
-                    Ok(resp) => Some(resp.data),
-                    Err(e) => {
-                        warnings.push(format!("Failed to fetch fulltext for {item_key}: {e}"));
-                        None
-                    }
-                }
-            } else {
-                None
-            };
-
-            bundles.push(ItemBundle {
-                item,
-                notes,
-                attachments,
-                fulltext,
-            });
-        }
 
         // Note: tags, collections, and relations are already embedded in the
         // item's `data` field — no extra API call needed. The include flags
@@ -983,9 +1062,20 @@ impl ZoteroMcpServer {
         &self,
         Parameters(params): Parameters<ListCollectionsParams>,
     ) -> Result<CallToolResult, McpError> {
+        // Validate: root_collection_key is not supported by the local API
+        // (no sub-collections endpoint in the generated client).
+        if let Some(scope) = &params.scope
+            && scope.root_collection_key.is_some()
+        {
+            return Err(McpError::invalid_params(
+                "root_collection_key scope is not supported by the local API — use list_collection_items instead",
+                None,
+            ));
+        }
+
         let scope = params.scope.as_ref();
         let list_params = crate::zotero_read_service::CollectionListParams {
-            root_collection_key: scope.and_then(|s| s.root_collection_key.as_deref()),
+            root_collection_key: None,
             include_trashed: scope.map(|s| s.include_trashed).unwrap_or(false),
             limit: params.page.as_ref().and_then(|p| p.limit),
             cursor: params.page.as_ref().and_then(|p| p.cursor.as_deref()),
@@ -1001,13 +1091,6 @@ impl ZoteroMcpServer {
                 .unwrap_or(0);
         let next_cursor = compute_next_cursor(resp.total_results, resp.data.len(), limit, current_offset);
 
-        let mut warnings = Vec::new();
-        if scope.and_then(|s| s.root_collection_key.as_ref()).is_some() {
-            warnings.push(
-                "root_collection_key scope filtering is not supported in v1 — all collections returned".to_string(),
-            );
-        }
-
         let returned_count = resp.data.len();
         let result = ListCollectionsResult {
             summary: format!("Found {} collection(s)", returned_count),
@@ -1017,7 +1100,7 @@ impl ZoteroMcpServer {
                 returned: returned_count,
                 next_cursor,
             }),
-            warnings,
+            warnings: Vec::new(),
             partial_failures: Vec::new(),
         };
         Ok(read_result_success(result))
@@ -1080,18 +1163,30 @@ impl ZoteroMcpServer {
     ) -> Result<CallToolResult, McpError> {
         let svc = self.read_service()?;
 
-        // Validate page_text requires page range.
+        // F6: Validate page field is only present for page_text mode.
+        if !matches!(params.content.kind, AttachmentContentKind::PageText) && params.page.is_some() {
+            return Err(McpError::invalid_params("page field is only valid when content.kind is page_text", None));
+        }
+
+        // F6: Validate page_text requires valid page range.
         if matches!(params.content.kind, AttachmentContentKind::PageText) {
-            let has_page_range = params.page.as_ref().map(|p| p.start.is_some() && p.end.is_some()).unwrap_or(false);
-            if !has_page_range {
-                return Err(McpError::invalid_params(
-                    "page_text content mode requires both page.start and page.end",
-                    None,
-                ));
+            let page = params.page.as_ref().ok_or_else(|| {
+                McpError::invalid_params("page_text content mode requires page.start and page.end", None)
+            })?;
+            let start = page
+                .start
+                .ok_or_else(|| McpError::invalid_params("page_text content mode requires page.start", None))?;
+            let end =
+                page.end.ok_or_else(|| McpError::invalid_params("page_text content mode requires page.end", None))?;
+            if start == 0 || end == 0 {
+                return Err(McpError::invalid_params("page.start and page.end must be positive (1-based)", None));
+            }
+            if start > end {
+                return Err(McpError::invalid_params("page.start must be less than or equal to page.end", None));
             }
         }
 
-        // Resolve the attachment target.
+        // F10: Resolve the attachment target via the service layer.
         let attachment_key = match params.target.kind {
             AttachmentTargetKind::AttachmentKey => params.target.attachment_key.clone().ok_or_else(|| {
                 McpError::invalid_params("attachment_key is required when target.kind is attachment_key", None)
@@ -1100,51 +1195,9 @@ impl ZoteroMcpServer {
                 let parent_key = params.target.parent_item_key.clone().ok_or_else(|| {
                     McpError::invalid_params("parent_item_key is required when target.kind is parent_item", None)
                 })?;
-                let selection_mode = if params.target.selection_mode.is_empty() {
-                    "first_attachment"
-                } else {
-                    &params.target.selection_mode
-                };
-
-                // Fetch children filtered to attachments.
-                let children_resp =
-                    svc.get_item_children_filtered(&parent_key, Some("attachment")).await.map_err(map_read_error)?;
-
-                let attachments = children_resp.data;
-                if attachments.is_empty() {
-                    return Err(McpError::resource_not_found(
-                        format!("No attachments found for parent item {parent_key}"),
-                        None,
-                    ));
-                }
-
-                // Select the attachment based on selection_mode.
-                match selection_mode {
-                    "first_attachment" => attachments.into_iter().next().map(|a| a.key).ok_or_else(|| {
-                        McpError::resource_not_found(format!("No attachment found for parent item {parent_key}"), None)
-                    })?,
-                    "first_pdf" => {
-                        // Heuristic: find first attachment whose title contains "pdf".
-                        let pdf = attachments
-                            .iter()
-                            .find(|a| {
-                                a.data.title.as_deref().map(|t| t.to_lowercase().contains("pdf")).unwrap_or(false)
-                            })
-                            .or_else(|| attachments.first());
-                        pdf.map(|a| a.key.clone()).ok_or_else(|| {
-                            McpError::resource_not_found(
-                                format!("No PDF attachment found for parent item {parent_key}"),
-                                None,
-                            )
-                        })?
-                    }
-                    other => {
-                        return Err(McpError::invalid_params(
-                            format!("Unknown selection_mode: '{other}'. Supported: first_attachment, first_pdf"),
-                            None,
-                        ));
-                    }
-                }
+                svc.resolve_attachment_target(&parent_key, params.target.selection_mode.clone())
+                    .await
+                    .map_err(map_read_error)?
             }
         };
 
@@ -1258,13 +1311,42 @@ impl ZoteroMcpServer {
 // =========================================================================
 
 /// Wraps a read result into a successful [`CallToolResult`] with the payload
-/// as a JSON content block (structured content) plus a text mirror.
-fn read_result_success<T: serde::Serialize>(result: T) -> CallToolResult {
+/// as a JSON content block (structured content) plus a text mirror using the
+/// result's `summary` field.
+fn read_result_success<T: serde::Serialize + SummaryProvider>(result: T) -> CallToolResult {
+    let summary = result.summary();
     match ContentBlock::json(result) {
-        Ok(content) => CallToolResult::success(vec![ContentBlock::text("Zotero tool result"), content]),
+        Ok(content) => CallToolResult::success(vec![ContentBlock::text(summary), content]),
         Err(e) => CallToolResult::error(vec![ContentBlock::text(format!("Failed to serialize response: {e}"))]),
     }
 }
+
+/// Provides a human-readable summary for the text content mirror.
+///
+/// Implemented by all result types that have a `summary` field.
+trait SummaryProvider {
+    fn summary(&self) -> String;
+}
+
+macro_rules! impl_summary_provider {
+    ($($ty:ty),* $(,)?) => {
+        $(
+            impl SummaryProvider for $ty {
+                fn summary(&self) -> String {
+                    self.summary.clone()
+                }
+            }
+        )*
+    };
+}
+
+impl_summary_provider!(
+    SearchItemsResult,
+    GetItemsResult,
+    ListCollectionsResult,
+    ListTagsResult,
+    GetAttachmentContentResult,
+);
 
 /// Computes the next-page cursor from the total result count, the number of
 /// items returned in this page, the page limit, and the current offset.

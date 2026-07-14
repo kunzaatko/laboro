@@ -51,6 +51,9 @@ use crate::integrations::extract_version;
 use crate::integrations::parse_library_type;
 use crate::integrations::zotero_web::Client as WebClient;
 use crate::integrations::zotero_web::types;
+use crate::mcp_server::AttachmentSelectionMode;
+use crate::mcp_server::FulltextMode;
+use crate::mcp_server::ItemBundle;
 use base64::Engine as _;
 use progenitor_client::{Error as ProgenitorError, ResponseValue};
 use std::num::NonZeroU64;
@@ -268,6 +271,131 @@ impl ZoteroReadService {
         Ok((items, failures, library_version))
     }
 
+    /// Retrieves multiple items by key with optional expansions (notes,
+    /// attachments, full-text).
+    ///
+    /// This is the batch fetch used by the `zotero_get_items` MCP tool. It
+    /// fetches the base items, then for each item, if the corresponding
+    /// include flag is set, fetches the expansion data.
+    ///
+    /// Returns the item bundles, partial failures, warnings, and the most
+    /// recent `library_version` observed across the batch.
+    pub(crate) async fn get_items_with_expansions(
+        &self,
+        item_keys: &[String],
+        include_notes: bool,
+        include_attachments: bool,
+        fulltext_mode: FulltextMode,
+    ) -> Result<(Vec<ItemBundle>, Vec<crate::mcp_server::PartialFailure>, Vec<String>, Option<i64>), ReadError> {
+        let (items, failures, library_version) = self.get_items(item_keys).await?;
+
+        let mut bundles: Vec<ItemBundle> = Vec::with_capacity(items.len());
+        let mut warnings = Vec::new();
+
+        for item in items {
+            let item_key = item.key.clone();
+
+            let notes = if include_notes {
+                match self.get_item_children_filtered(&item_key, Some("note")).await {
+                    Ok(resp) => Some(resp.data),
+                    Err(e) => {
+                        warnings.push(format!("Failed to fetch notes for {item_key}: {e}"));
+                        None
+                    }
+                }
+            } else {
+                None
+            };
+
+            let attachments = if include_attachments {
+                match self.get_item_children_filtered(&item_key, Some("attachment")).await {
+                    Ok(resp) => Some(resp.data),
+                    Err(e) => {
+                        warnings.push(format!("Failed to fetch attachments for {item_key}: {e}"));
+                        None
+                    }
+                }
+            } else {
+                None
+            };
+
+            let fulltext = match fulltext_mode {
+                FulltextMode::None => None,
+                FulltextMode::Excerpt | FulltextMode::Full => match self.get_item_fulltext(&item_key).await {
+                    Ok(resp) => {
+                        if matches!(fulltext_mode, FulltextMode::Excerpt) {
+                            // Truncate to first 500 chars for excerpt mode.
+                            let mut ft = resp.data;
+                            if ft.content.len() > 500 {
+                                ft.content = ft.content.chars().take(500).collect::<String>() + "…";
+                            }
+                            Some(ft)
+                        } else {
+                            Some(resp.data)
+                        }
+                    }
+                    Err(e) => {
+                        warnings.push(format!("Failed to fetch fulltext for {item_key}: {e}"));
+                        None
+                    }
+                },
+            };
+
+            bundles.push(ItemBundle {
+                item,
+                notes,
+                attachments,
+                fulltext,
+            });
+        }
+
+        Ok((bundles, failures, warnings, library_version))
+    }
+
+    /// Resolves an attachment key from a parent item's children, using the
+    /// specified selection mode.
+    ///
+    /// Used by `zotero_get_attachment_content` when `target.kind = parent_item`.
+    /// Returns the resolved attachment key, or an error if no matching
+    /// attachment is found.
+    pub(crate) async fn resolve_attachment_target(
+        &self,
+        parent_item_key: &str,
+        selection_mode: AttachmentSelectionMode,
+    ) -> Result<String, ReadError> {
+        let children_resp = self.get_item_children_filtered(parent_item_key, Some("attachment")).await?;
+
+        let attachments = children_resp.data;
+        if attachments.is_empty() {
+            return Err(ReadError::from(ZoteroApiError::Config(format!(
+                "No attachments found for parent item {parent_item_key}"
+            ))));
+        }
+
+        match selection_mode {
+            AttachmentSelectionMode::FirstAttachment => {
+                attachments.into_iter().next().map(|a| a.key).ok_or_else(|| {
+                    ReadError::from(ZoteroApiError::Config(format!(
+                        "No attachment found for parent item {parent_item_key}"
+                    )))
+                })
+            }
+            AttachmentSelectionMode::FirstPdf => {
+                // The generated ItemData type does not expose contentType or
+                // filename fields. We check the title for ".pdf" extension as
+                // a heuristic. If no PDF is found, return an error.
+                let pdf = attachments
+                    .into_iter()
+                    .find(|a| a.data.title.as_deref().map(|t| t.to_lowercase().ends_with(".pdf")).unwrap_or(false));
+                pdf.map(|a| a.key).ok_or_else(|| {
+                    ReadError::from(ZoteroApiError::Config(format!(
+                        "No PDF attachment found for parent item {parent_item_key}"
+                    )))
+                })
+            }
+        }
+    }
+
     /// Retrieves the child items (notes, attachments) of a parent item.
     ///
     /// Uses the active library identity stored in the service.
@@ -357,11 +485,10 @@ impl ZoteroReadService {
     /// It supports query text, search mode, collection/tag/item-type filters,
     /// sort, and offset-based pagination exposed as opaque cursors.
     ///
-    /// If `collection_keys` contains exactly one key, the search routes
-    /// through `/collections/<key>/items` to apply the collection filter
-    /// server-side. Multiple collection keys are not supported in v1 — the
-    /// filter is silently dropped (callers should check warnings in the
-    /// result).
+    /// If `collection_keys` is non-empty, the search routes through
+    /// `/collections/<key>/items` using the first key to apply the collection
+    /// filter server-side. Multiple collection keys are not supported in v1 —
+    /// the handler adds a warning if more than one key is provided.
     pub(crate) async fn search_items_advanced(
         &self,
         params: &SearchParams<'_>,
@@ -373,8 +500,8 @@ impl ZoteroReadService {
         let tag_query = build_tag_query(params.tags_all, params.tags_any);
         let item_type_query = build_item_type_query(params.item_types);
 
-        // Route through collection-scoped endpoint if a single collection key is given.
-        if params.collection_keys.len() == 1 {
+        // Route through collection-scoped endpoint if at least one collection key is given.
+        if !params.collection_keys.is_empty() {
             let ck = &params.collection_keys[0];
             let lt = parse_library_type::<types::ListCollectionItemsLibraryType>(&self.library_type)
                 .map_err(ZoteroApiError::Config)?;

@@ -1,5 +1,3 @@
-#![allow(dead_code)]
-
 //! External service clients and transport adapters.
 //!
 //! Owns Zotero, Qdrant, and MinerU HTTP clients, normalizing transport concerns
