@@ -3,8 +3,10 @@ description: Independent adversarial code reviewer for the beads orchestration w
 mode: subagent
 hidden: true
 temperature: 0.2
+model: azure/gpt-5.3-codex
 permission:
-  read: allow
+  read:
+    "*": allow
   edit: deny
   bash:
     "cargo *": allow

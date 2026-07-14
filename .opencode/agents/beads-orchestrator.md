@@ -2,6 +2,7 @@
 description: "Central orchestrator for the beads + OpenSpec + OpenCode multi-agent workflow. Controls cadence: prime beads, fan out work, fan in, verify, route review, archive. Does NOT edit code directly — delegates all implementation to beads-implementer and commits to ops-git-expert."
 mode: primary
 temperature: 0.2
+model: neuralwatt/GLM-5.2
 permission:
   read: allow
   edit: ask

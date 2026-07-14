@@ -3,6 +3,7 @@ description: Reads an OpenSpec change and converts it into a beads issue molecul
 mode: subagent
 hidden: true
 temperature: 0.1
+model: neuralwatt/GLM-5.2-short
 permission:
   read: allow
   edit: deny
