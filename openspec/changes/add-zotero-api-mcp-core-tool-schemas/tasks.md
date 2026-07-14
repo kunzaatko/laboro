@@ -27,6 +27,6 @@
 ## 5. Verify and document the new tool contracts
 
 - [x] 5.1 Add or update unit tests for tool-schema validation, discriminated operation handling, response-envelope structure, and conflict mapping.
-- [ ] 5.2 Add or update integration tests for read-side tool behavior, including pagination/context preservation and attachment-content retrieval.
-- [ ] 5.3 Add or update integration tests for write-side behavior, including optimistic concurrency, partial success reporting, and attachment-write workflows.
-- [ ] 5.4 Update `ARCHITECTURE.md`, contributor-facing docs, and any MCP tool documentation so the v1 tool catalog, configuration-scoped library selection, and structured output contract are explicit.
+- [x] 5.2 Add or update integration tests for read-side tool behavior, including pagination/context preservation and attachment-content retrieval.
+- [x] 5.3 Add or update integration tests for write-side behavior, including optimistic concurrency, partial success reporting, and attachment-write workflows.
+- [x] 5.4 Update `ARCHITECTURE.md`, contributor-facing docs, and any MCP tool documentation so the v1 tool catalog, configuration-scoped library selection, and structured output contract are explicit.

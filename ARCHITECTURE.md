@@ -287,6 +287,55 @@ These rules must hold even if implementation details change:
   local is reachable
 3. Document the routing decision in the relevant OpenSpec change
 
+## V1 MCP Tool Catalog
+
+The MCP server exposes exactly eight domain-level tools for the active
+configured Zotero library:
+
+### Read tools (local API)
+- `zotero_search_items` — search items by query with filters, sort, pagination
+- `zotero_get_items` — get items by key with optional expansions (notes, attachments, tags, relations, fulltext)
+- `zotero_list_collections` — list collections with scope and pagination
+- `zotero_list_tags` — list tags with filters and pagination
+- `zotero_get_attachment_content` — get attachment content (metadata, fulltext, file reference, page text)
+
+### Write tools (web API)
+- `zotero_write_items` — batch item operations (create, patch, trash, notes, tags, relations, collections)
+- `zotero_write_collections` — batch collection operations (create, rename, reparent, trash)
+- `zotero_write_attachments` — batch attachment operations (attach file, replace file, trash)
+
+### Configuration-scoped library selection
+Library identity is sourced from MCP server configuration (environment variables),
+not from per-call tool parameters. Every tool result includes the active library
+identity in its `context` field.
+
+### Structured output contract
+Every tool returns a structured result envelope with:
+- `summary` — short text description suitable for MCP content
+- `context` — library identity, backend source, version context
+- domain result data (items, collections, tags, attachment, or results)
+- `page` — pagination metadata (returned, next_cursor) when applicable
+- `warnings` — non-fatal issues
+- `partial_failures` — per-item failures with retry guidance
+
+### Cursor-based pagination
+Search and list tools support opaque cursor-based pagination. Cursors are
+base64-encoded offsets. The `Total-Results` header from the Zotero API is used
+to determine if more results remain.
+
+### Discriminated batch operations
+Write tools accept arrays of discriminated operation objects with an explicit
+`op` field. Operations are validated against allowed discriminators and
+required fields. When both `set` and incremental `add`/`remove` are present
+for the same mutation, the request is rejected as invalid.
+
+### Optimistic concurrency
+Mutations of existing objects require `expected_version` (forwarded as
+`If-Unmodified-Since-Version`). Version mismatches return structured conflict
+responses with `expected_version`, `server_version` (when available),
+`message`, and `retryable` fields. Creates may accept an optional
+`expected_library_version` for library-wide preconditions.
+
 ## Dependencies
 
 Each dependency must be justified in its commit. Current core dependencies:

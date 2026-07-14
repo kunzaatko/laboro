@@ -431,3 +431,55 @@ async fn write_integration_tags_patch_preserves_other_fields() {
 
     guard.cleanup().await.expect("Cleanup should succeed");
 }
+
+// --- V1 tool contract stubs (Task 5.3) ---
+//
+// These stubs document the expected integration behavior of the v1 write-side
+// MCP tools. They are `#[ignore]` because they require a running Zotero web
+// API with valid credentials and stable integration infrastructure.
+// Implement the bodies when the integration harness is stable.
+
+#[tokio::test]
+#[ignore = "requires running Zotero web API with valid credentials"]
+async fn write_integration_batch_write_operations_apply_multiple_in_one_call() {
+    // TODO: Implement when integration test infrastructure is stable.
+    // This test verifies that zotero_write_items accepts a batch of multiple
+    // discriminated operations (create, patch, trash) in a single call and
+    // applies them in order, returning per-operation results.
+}
+
+#[tokio::test]
+#[ignore = "requires running Zotero web API with valid credentials"]
+async fn write_integration_conflict_response_has_expected_structure() {
+    // TODO: Implement when integration test infrastructure is stable.
+    // This test verifies that a version-conflict response from zotero_write_items
+    // includes expected_version, server_version (when available), message, and
+    // a retryable flag in the structured conflict outcome.
+}
+
+#[tokio::test]
+#[ignore = "requires running Zotero web API with valid credentials"]
+async fn write_integration_dry_run_mode_makes_no_actual_writes() {
+    // TODO: Implement when integration test infrastructure is stable.
+    // This test verifies that zotero_write_items in dry-run mode validates the
+    // batch and returns the projected results without performing any actual
+    // writes against the Zotero web API.
+}
+
+#[tokio::test]
+#[ignore = "requires running Zotero web API with valid credentials"]
+async fn write_integration_envelope_includes_per_operation_results() {
+    // TODO: Implement when integration test infrastructure is stable.
+    // This test verifies that the write result envelope includes a per-operation
+    // results array with status, item key, and version for each operation in
+    // the batch, plus partial_failures for any operations that did not succeed.
+}
+
+#[tokio::test]
+#[ignore = "requires running Zotero web API with valid credentials"]
+async fn write_integration_attachment_write_workflow() {
+    // TODO: Implement when integration test infrastructure is stable.
+    // This test verifies that zotero_write_attachments handles the full
+    // attachment write workflow (attach file, replace file, trash) as
+    // discriminated batch operations with expected-version preconditions.
+}

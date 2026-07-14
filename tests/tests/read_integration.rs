@@ -200,3 +200,52 @@ async fn read_integration_get_nonexistent_item_returns_error() {
         other => panic!("Expected Api error for nonexistent item, got: {other:?}"),
     }
 }
+
+// --- V1 tool contract stubs (Task 5.2) ---
+//
+// These stubs document the expected integration behavior of the v1 read-side
+// MCP tools. They are `#[ignore]` because they require a running Zotero
+// instance with seeded fixtures and stable integration infrastructure.
+// Implement the bodies when the integration harness is stable.
+
+#[tokio::test]
+#[ignore = "requires running Zotero instance with seeded fixtures"]
+async fn read_integration_search_with_filters_returns_filtered_results() {
+    // TODO: Implement when integration test infrastructure is stable.
+    // This test verifies that zotero_search_items with filters (item type,
+    // tag, collection scope) returns only items matching all filter criteria.
+}
+
+#[tokio::test]
+#[ignore = "requires running Zotero instance with seeded fixtures"]
+async fn read_integration_get_items_with_include_expansions_returns_expanded_data() {
+    // TODO: Implement when integration test infrastructure is stable.
+    // This test verifies that zotero_get_items with include expansions
+    // (notes, attachments, tags, relations, fulltext) returns the expanded
+    // data bundles in the normalized item structure.
+}
+
+#[tokio::test]
+#[ignore = "requires running Zotero instance with seeded fixtures"]
+async fn read_integration_list_collections_with_pagination_returns_cursor_metadata() {
+    // TODO: Implement when integration test infrastructure is stable.
+    // This test verifies that zotero_list_collections with pagination returns
+    // cursor metadata (next_cursor, total results) for navigating large lists.
+}
+
+#[tokio::test]
+#[ignore = "requires running Zotero instance with seeded fixtures"]
+async fn read_integration_list_tags_with_pagination_returns_cursor_metadata() {
+    // TODO: Implement when integration test infrastructure is stable.
+    // This test verifies that zotero_list_tags with pagination returns cursor
+    // metadata (next_cursor, total results) for navigating large tag lists.
+}
+
+#[tokio::test]
+#[ignore = "requires running Zotero instance with seeded fixtures"]
+async fn read_integration_response_envelope_includes_context_with_library_identity() {
+    // TODO: Implement when integration test infrastructure is stable.
+    // This test verifies that every read tool result envelope includes a
+    // context field carrying the active library identity (library_id,
+    // library_type) and the backend source (local API).
+}
