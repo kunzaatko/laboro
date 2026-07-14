@@ -152,6 +152,51 @@ impl ZoteroReadService {
         Ok(versioned(rv))
     }
 
+    /// Retrieves multiple items by key, collecting partial failures for
+    /// keys that could not be resolved.
+    ///
+    /// This is the batch fetch used by the `zotero_get_items` MCP tool. It
+    /// issues one local-API request per key and collects successes and
+    /// failures separately so the handler can report partial results.
+    ///
+    /// Returns the successfully resolved items, the partial failures, and
+    /// the most recent `library_version` observed across the batch.
+    pub(crate) async fn get_items(
+        &self,
+        item_keys: &[String],
+    ) -> Result<(Vec<types::Item>, Vec<crate::mcp_server::PartialFailure>, Option<i64>), ReadError> {
+        let mut items = Vec::with_capacity(item_keys.len());
+        let mut failures = Vec::new();
+        let mut library_version: Option<i64> = None;
+
+        for key in item_keys {
+            match self.get_item(key).await {
+                Ok(resp) => {
+                    items.push(resp.data);
+                    if library_version.is_none() {
+                        library_version = resp.library_version;
+                    }
+                }
+                Err(e) => {
+                    let retryable = !matches!(
+                        e.inner(),
+                        ZoteroApiError::Api {
+                            status: 404,
+                            ..
+                        }
+                    );
+                    failures.push(crate::mcp_server::PartialFailure {
+                        target: key.clone(),
+                        message: format!("{e}"),
+                        retryable,
+                    });
+                }
+            }
+        }
+
+        Ok((items, failures, library_version))
+    }
+
     /// Retrieves the child items (notes, attachments) of a parent item.
     ///
     /// Uses the active library identity stored in the service.

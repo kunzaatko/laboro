@@ -39,7 +39,13 @@ use crate::integrations::ZoteroConfig;
 use crate::zotero_read_service::{ReadError, ZoteroReadService};
 use crate::zotero_write_service::{WriteError, ZoteroWriteService};
 
-// --- v1 structured output envelope types ---
+// =========================================================================
+// v1 structured output envelope types
+// =========================================================================
+//
+// All types in this section are `pub(crate)` — they are internal
+// implementation details shared between the MCP handlers and the read/write
+// services. Only `ZoteroMcpServer` is the genuine public API boundary.
 
 /// Execution context included in every tool result.
 ///
@@ -48,7 +54,7 @@ use crate::zotero_write_service::{WriteError, ZoteroWriteService};
 /// "context SHALL include at least library.type, library.id, source, and
 /// library_version when available."
 #[derive(Debug, Clone, serde::Serialize, schemars::JsonSchema)]
-pub struct ToolContext {
+pub(crate) struct ToolContext {
     /// The active Zotero library identity.
     pub library: LibraryIdentity,
     /// The backend source: `"local-api"` (reads) or `"web-api"` (writes).
@@ -60,7 +66,7 @@ pub struct ToolContext {
 
 /// Active Zotero library identity.
 #[derive(Debug, Clone, serde::Serialize, schemars::JsonSchema)]
-pub struct LibraryIdentity {
+pub(crate) struct LibraryIdentity {
     /// Library type: `"users"` or `"groups"`.
     #[serde(rename = "type")]
     pub library_type: String,
@@ -68,26 +74,24 @@ pub struct LibraryIdentity {
     pub id: String,
 }
 
-/// Common envelope for read tool results.
-///
-/// Every read tool returns this envelope with stable top-level fields:
-/// `summary`, `context`, domain `data`, optional `page`, `warnings`, and
-/// `partial_failures`.
+/// Pagination metadata for paginated read results.
 #[derive(Debug, Clone, serde::Serialize, schemars::JsonSchema)]
-pub struct ReadResult<T> {
-    /// Short text summary suitable for MCP `content`.
-    pub summary: String,
-    /// Execution context (library, source, version).
-    pub context: ToolContext,
-    /// Domain-specific result data (items, collections, tags, attachment).
-    pub data: T,
-    /// Pagination metadata, when the result is paginated.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub page: Option<PageInfo>,
-    /// Non-fatal warnings encountered during the operation.
-    pub warnings: Vec<String>,
-    /// Partial failures for items that could not be fully resolved.
-    pub partial_failures: Vec<PartialFailure>,
+pub(crate) struct PageInfo {
+    /// Number of items returned in this page.
+    pub returned: usize,
+    /// Opaque cursor for the next page, if more results remain.
+    pub next_cursor: Option<String>,
+}
+
+/// A partial failure for a single item or operation.
+#[derive(Debug, Clone, serde::Serialize, schemars::JsonSchema)]
+pub(crate) struct PartialFailure {
+    /// The target identifier (item key, collection key, etc.).
+    pub target: String,
+    /// Human-readable error message.
+    pub message: String,
+    /// Whether the caller may retry this operation.
+    pub retryable: bool,
 }
 
 /// Common envelope for write tool results.
@@ -95,7 +99,7 @@ pub struct ReadResult<T> {
 /// Every write tool returns this envelope with per-operation outcomes.
 #[allow(dead_code)]
 #[derive(Debug, Clone, serde::Serialize, schemars::JsonSchema)]
-pub struct WriteResultEnvelope {
+pub(crate) struct WriteResultEnvelope {
     /// Short text summary suitable for MCP `content`.
     pub summary: String,
     /// Execution context (library, source, version).
@@ -108,30 +112,10 @@ pub struct WriteResultEnvelope {
     pub partial_failures: Vec<PartialFailure>,
 }
 
-/// Pagination metadata for paginated read results.
-#[derive(Debug, Clone, serde::Serialize, schemars::JsonSchema)]
-pub struct PageInfo {
-    /// Number of items returned in this page.
-    pub returned: usize,
-    /// Opaque cursor for the next page, if more results remain.
-    pub next_cursor: Option<String>,
-}
-
-/// A partial failure for a single item or operation.
-#[derive(Debug, Clone, serde::Serialize, schemars::JsonSchema)]
-pub struct PartialFailure {
-    /// The target identifier (item key, collection key, etc.).
-    pub target: String,
-    /// Human-readable error message.
-    pub message: String,
-    /// Whether the caller may retry this operation.
-    pub retryable: bool,
-}
-
 /// Per-operation outcome for write tools.
 #[allow(dead_code)]
 #[derive(Debug, Clone, serde::Serialize, schemars::JsonSchema)]
-pub struct OperationResult {
+pub(crate) struct OperationResult {
     /// The operation discriminator (e.g. `"create_item"`, `"patch_item"`).
     pub op: String,
     /// Status: `"success"`, `"conflict"`, or `"error"`.
@@ -147,7 +131,7 @@ pub struct OperationResult {
 /// Structured conflict detail for version-mismatch (HTTP 412) outcomes.
 #[allow(dead_code)]
 #[derive(Debug, Clone, serde::Serialize, schemars::JsonSchema)]
-pub struct ConflictDetail {
+pub(crate) struct ConflictDetail {
     /// The version the caller supplied as the precondition.
     pub expected_version: i64,
     /// The server's current version, if available.
@@ -158,82 +142,511 @@ pub struct ConflictDetail {
     pub retryable: bool,
 }
 
-// --- v1 tool parameter structs ---
+// -------------------------------------------------------------------------
+// Per-tool read result structs (spec: each tool has a specific primary field)
+// -------------------------------------------------------------------------
+
+/// Result for `zotero_search_items`.
+#[derive(Debug, Clone, serde::Serialize, schemars::JsonSchema)]
+pub(crate) struct SearchItemsResult {
+    pub summary: String,
+    pub context: ToolContext,
+    pub items: Vec<crate::integrations::zotero_web::types::Item>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub page: Option<PageInfo>,
+    pub warnings: Vec<String>,
+    pub partial_failures: Vec<PartialFailure>,
+}
+
+/// Result for `zotero_get_items`.
+#[derive(Debug, Clone, serde::Serialize, schemars::JsonSchema)]
+pub(crate) struct GetItemsResult {
+    pub summary: String,
+    pub context: ToolContext,
+    pub items: Vec<crate::integrations::zotero_web::types::Item>,
+    pub warnings: Vec<String>,
+    pub partial_failures: Vec<PartialFailure>,
+}
+
+/// Result for `zotero_list_collections`.
+#[derive(Debug, Clone, serde::Serialize, schemars::JsonSchema)]
+pub(crate) struct ListCollectionsResult {
+    pub summary: String,
+    pub context: ToolContext,
+    pub collections: Vec<crate::integrations::zotero_web::types::Collection>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub page: Option<PageInfo>,
+    pub warnings: Vec<String>,
+    pub partial_failures: Vec<PartialFailure>,
+}
+
+/// Result for `zotero_list_tags`.
+#[derive(Debug, Clone, serde::Serialize, schemars::JsonSchema)]
+pub(crate) struct ListTagsResult {
+    pub summary: String,
+    pub context: ToolContext,
+    pub tags: Vec<crate::integrations::zotero_web::types::Tag>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub page: Option<PageInfo>,
+    pub warnings: Vec<String>,
+    pub partial_failures: Vec<PartialFailure>,
+}
+
+/// Result for `zotero_get_attachment_content`.
+///
+/// The `attachment` field is a stub `serde_json::Value` — Group 2 will
+/// replace it with a typed discriminated union.
+#[allow(dead_code)]
+#[derive(Debug, Clone, serde::Serialize, schemars::JsonSchema)]
+pub(crate) struct GetAttachmentContentResult {
+    pub summary: String,
+    pub context: ToolContext,
+    pub attachment: serde_json::Value,
+    pub warnings: Vec<String>,
+    pub partial_failures: Vec<PartialFailure>,
+}
+
+// =========================================================================
+// v1 tool parameter structs
+// =========================================================================
 //
 // Per the v1 contract, NO tool parameter includes `library_id` or
 // `library_type` — the active library is sourced from configuration.
+// Each struct has the spec-required top-level field shape. Sub-fields use
+// basic types or enums for now; Group 2/3 will flesh out full validation.
+
+// --- Shared sub-structs ---
+
+/// Generic pagination request.
+#[allow(dead_code)]
+#[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
+pub(crate) struct Page {
+    /// Maximum number of results to return.
+    pub limit: Option<usize>,
+    /// Opaque cursor from a previous response's `page.next_cursor`.
+    pub cursor: Option<String>,
+}
+
+/// Sort direction.
+#[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
+pub(crate) enum SortDirection {
+    #[serde(rename = "asc")]
+    Asc,
+    #[serde(rename = "desc")]
+    Desc,
+}
+
+/// Sort specification.
+#[allow(dead_code)]
+#[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
+pub(crate) struct Sort {
+    /// Field to sort by (e.g. `"dateAdded"`, `"title"`, `"creator"`).
+    pub field: String,
+    /// Sort direction.
+    pub direction: SortDirection,
+}
+
+// --- Search items params ---
+
+/// Search query text and mode.
+#[allow(dead_code)]
+#[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
+pub(crate) struct SearchQuery {
+    /// Search text.
+    pub text: String,
+    /// Search mode. `"title_creator_year"` (default) or `"everything"`.
+    #[serde(default)]
+    pub mode: SearchMode,
+}
+
+/// Zotero search mode.
+#[derive(Debug, Clone, Default, serde::Deserialize, schemars::JsonSchema)]
+pub(crate) enum SearchMode {
+    #[default]
+    #[serde(rename = "title_creator_year")]
+    TitleCreatorYear,
+    #[serde(rename = "everything")]
+    Everything,
+}
+
+/// Filters for item search.
+#[allow(dead_code)]
+#[derive(Debug, Clone, Default, serde::Deserialize, schemars::JsonSchema)]
+pub(crate) struct SearchFilters {
+    /// Restrict to items in these collections.
+    #[serde(default)]
+    pub collection_keys: Vec<String>,
+    /// Items must have ALL of these tags.
+    #[serde(default)]
+    pub tags_all: Vec<String>,
+    /// Items must have at least one of these tags.
+    #[serde(default)]
+    pub tags_any: Vec<String>,
+    /// Restrict to these item types.
+    #[serde(default)]
+    pub item_types: Vec<String>,
+    /// Only items with attachments.
+    #[serde(default)]
+    pub has_attachments: Option<bool>,
+    /// Include trashed items.
+    #[serde(default)]
+    pub include_trashed: bool,
+}
+
+/// Include expansions for search results.
+#[allow(dead_code)]
+#[derive(Debug, Clone, Default, serde::Deserialize, schemars::JsonSchema)]
+pub(crate) struct SearchInclude {
+    /// Include search snippets.
+    #[serde(default)]
+    pub snippet: bool,
+    /// Include child counts.
+    #[serde(default)]
+    pub child_counts: bool,
+    /// Include collection memberships.
+    #[serde(default)]
+    pub collections: bool,
+    /// Include tags.
+    #[serde(default)]
+    pub tags: bool,
+}
 
 /// Parameters for `zotero_search_items`.
-///
-/// v1 input shape: `query`, `filters`, `sort`, `page`, `include`.
-/// Group 2 will flesh out the full filter/sort/include sections; for now the
-/// minimal `query` field is present so the tool is callable.
+#[allow(dead_code)]
 #[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
-struct SearchItemsParams {
-    #[schemars(description = "Search query text (Zotero q parameter)")]
-    query: String,
+pub(crate) struct SearchItemsParams {
+    pub query: SearchQuery,
+    #[serde(default)]
+    pub filters: SearchFilters,
+    pub sort: Option<Sort>,
+    pub page: Option<Page>,
+    #[serde(default)]
+    pub include: SearchInclude,
+}
+
+// --- Get items params ---
+
+/// Include expansions for `zotero_get_items`.
+#[allow(dead_code)]
+#[derive(Debug, Clone, Default, serde::Deserialize, schemars::JsonSchema)]
+pub(crate) struct GetItemsInclude {
+    #[serde(default)]
+    pub notes: bool,
+    #[serde(default)]
+    pub attachments: bool,
+    #[serde(default)]
+    pub collections: bool,
+    #[serde(default)]
+    pub tags: bool,
+    #[serde(default)]
+    pub relations: bool,
+    #[serde(default)]
+    pub fulltext: bool,
 }
 
 /// Parameters for `zotero_get_items`.
-///
-/// v1 input shape: `item_keys`, `include`.
-/// Group 2 will add the `include` expansion section.
+#[allow(dead_code)]
 #[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
-struct GetItemsParams {
-    #[schemars(description = "One or more Zotero item keys (e.g. ABCD2345)")]
-    item_keys: Vec<String>,
+pub(crate) struct GetItemsParams {
+    /// One or more Zotero item keys (e.g. `ABCD2345`).
+    pub item_keys: Vec<String>,
+    #[serde(default)]
+    pub include: GetItemsInclude,
+}
+
+// --- List collections params ---
+
+/// Scope for listing collections.
+#[allow(dead_code)]
+#[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
+pub(crate) struct CollectionScope {
+    /// Restrict to children of this collection key.
+    pub root_collection_key: Option<String>,
+    /// `"flat"` (default) or `"tree"`.
+    #[serde(default)]
+    pub mode: String,
+    /// Include trashed collections.
+    #[serde(default)]
+    pub include_trashed: bool,
+}
+
+/// Include expansions for collection listing.
+#[allow(dead_code)]
+#[derive(Debug, Clone, Default, serde::Deserialize, schemars::JsonSchema)]
+pub(crate) struct CollectionInclude {
+    #[serde(default)]
+    pub path: bool,
+    #[serde(default)]
+    pub child_counts: bool,
+    #[serde(default)]
+    pub item_counts: bool,
 }
 
 /// Parameters for `zotero_list_collections`.
-///
-/// v1 input shape: `scope`, `page`, `include`.
-/// Group 2 will flesh out scope/page/include.
-#[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
-struct ListCollectionsParams {}
-
-/// Parameters for `zotero_list_tags`.
-///
-/// v1 input shape: `filters`, `page`, `include`.
-/// Group 2 will flesh out filters/page/include.
-#[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
-struct ListTagsParams {}
-
-/// Parameters for `zotero_get_attachment_content`.
-///
-/// v1 input shape: `target`, `content`, optional `page`.
-/// Group 2 will implement the full discriminated target/content model.
 #[allow(dead_code)]
 #[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
-struct GetAttachmentContentParams {
-    #[schemars(description = "Attachment key or parent item key to resolve")]
-    target_key: String,
+pub(crate) struct ListCollectionsParams {
+    pub scope: Option<CollectionScope>,
+    pub page: Option<Page>,
+    #[serde(default)]
+    pub include: CollectionInclude,
+}
+
+// --- List tags params ---
+
+/// Filters for tag listing.
+#[allow(dead_code)]
+#[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
+pub(crate) struct TagFilters {
+    /// Filter by tag prefix.
+    pub prefix: Option<String>,
+    /// Filter to tags used in this collection.
+    pub collection_key: Option<String>,
+    /// Filter to tags used on this item type.
+    pub item_type: Option<String>,
+}
+
+/// Include expansions for tag listing.
+#[allow(dead_code)]
+#[derive(Debug, Clone, Default, serde::Deserialize, schemars::JsonSchema)]
+pub(crate) struct TagInclude {
+    #[serde(default)]
+    pub counts: bool,
+}
+
+/// Parameters for `zotero_list_tags`.
+#[allow(dead_code)]
+#[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
+pub(crate) struct ListTagsParams {
+    pub filters: Option<TagFilters>,
+    pub page: Option<Page>,
+    #[serde(default)]
+    pub include: TagInclude,
+}
+
+// --- Get attachment content params ---
+
+/// How to resolve the attachment target.
+#[allow(dead_code)]
+#[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
+pub(crate) enum AttachmentTargetKind {
+    #[serde(rename = "attachment_key")]
+    AttachmentKey,
+    #[serde(rename = "parent_item")]
+    ParentItem,
+}
+
+/// The attachment to resolve.
+#[allow(dead_code)]
+#[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
+pub(crate) struct AttachmentTarget {
+    pub kind: AttachmentTargetKind,
+    /// The attachment key or parent item key, depending on `kind`.
+    pub attachment_key: Option<String>,
+    pub parent_item_key: Option<String>,
+    /// `"first"` (default), `"last"`, or `"all"`.
+    #[serde(default)]
+    pub selection_mode: String,
+}
+
+/// What content to return for the attachment.
+#[allow(dead_code)]
+#[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
+pub(crate) enum AttachmentContentKind {
+    #[serde(rename = "metadata")]
+    Metadata,
+    #[serde(rename = "fulltext")]
+    Fulltext,
+    #[serde(rename = "file_reference")]
+    FileReference,
+    #[serde(rename = "page_text")]
+    PageText,
+}
+
+/// Content selection for attachment retrieval.
+#[allow(dead_code)]
+#[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
+pub(crate) struct AttachmentContent {
+    pub kind: AttachmentContentKind,
+}
+
+/// Page range for `page_text` content.
+#[allow(dead_code)]
+#[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
+pub(crate) struct AttachmentPage {
+    pub start: Option<u32>,
+    pub end: Option<u32>,
+}
+
+/// Parameters for `zotero_get_attachment_content`.
+#[allow(dead_code)]
+#[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
+pub(crate) struct GetAttachmentContentParams {
+    pub target: AttachmentTarget,
+    pub content: AttachmentContent,
+    pub page: Option<AttachmentPage>,
+}
+
+// --- Write tool params ---
+
+/// Common write options for batch operations.
+#[allow(dead_code)]
+#[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
+pub(crate) struct WriteOptions {
+    /// Stop on first error (default: false — continue and collect partial failures).
+    #[serde(default)]
+    pub stop_on_error: bool,
+    /// Forward this library version as `If-Unmodified-Since-Version`.
+    pub expected_library_version: Option<i64>,
+}
+
+/// A relation reference for write operations.
+#[allow(dead_code)]
+#[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
+pub(crate) struct Relation {
+    pub predicate: String,
+    pub target: String,
+}
+
+/// Field-level patch changes for items.
+#[allow(dead_code)]
+#[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
+pub(crate) struct PatchChanges {
+    /// JSON merge patch applied to the item.
+    pub fields: serde_json::Value,
+}
+
+// --- Write items operations ---
+
+/// Discriminated batch operation for `zotero_write_items`.
+#[allow(dead_code)]
+#[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub(crate) enum ItemOperation {
+    CreateItem {
+        item: serde_json::Value,
+    },
+    PatchItem {
+        item_key: String,
+        expected_version: i64,
+        changes: PatchChanges,
+    },
+    TrashItem {
+        item_key: String,
+        expected_version: i64,
+    },
+    CreateNote {
+        parent_item_key: String,
+        note_html: String,
+    },
+    PatchNote {
+        note_key: String,
+        expected_version: i64,
+        note_html: String,
+    },
+    UpdateTags {
+        item_key: String,
+        expected_version: i64,
+        add: Option<Vec<String>>,
+        remove: Option<Vec<String>>,
+        set: Option<Vec<String>>,
+    },
+    UpdateRelations {
+        item_key: String,
+        expected_version: i64,
+        add: Option<Vec<Relation>>,
+        remove: Option<Vec<Relation>>,
+    },
+    UpdateCollections {
+        item_key: String,
+        expected_version: i64,
+        add: Option<Vec<String>>,
+        remove: Option<Vec<String>>,
+        set: Option<Vec<String>>,
+    },
 }
 
 /// Parameters for `zotero_write_items`.
-///
-/// v1 input shape: `operations[]`, `options`.
-/// Group 3 will implement the full discriminated batch operation model.
 #[allow(dead_code)]
 #[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
-struct WriteItemsParams {}
+pub(crate) struct WriteItemsParams {
+    pub operations: Vec<ItemOperation>,
+    pub options: Option<WriteOptions>,
+}
+
+// --- Write collections operations ---
+
+/// Discriminated batch operation for `zotero_write_collections`.
+#[allow(dead_code)]
+#[allow(clippy::enum_variant_names)]
+#[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub(crate) enum CollectionOperation {
+    CreateCollection {
+        name: String,
+        parent_collection_key: Option<String>,
+    },
+    RenameCollection {
+        collection_key: String,
+        expected_version: i64,
+        name: String,
+    },
+    ReparentCollection {
+        collection_key: String,
+        expected_version: i64,
+        parent_collection_key: Option<String>,
+    },
+    TrashCollection {
+        collection_key: String,
+        expected_version: i64,
+    },
+}
 
 /// Parameters for `zotero_write_collections`.
-///
-/// v1 input shape: `operations[]`, `options`.
-/// Group 3 will implement the full discriminated batch operation model.
 #[allow(dead_code)]
 #[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
-struct WriteCollectionsParams {}
+pub(crate) struct WriteCollectionsParams {
+    pub operations: Vec<CollectionOperation>,
+    pub options: Option<WriteOptions>,
+}
+
+// --- Write attachments operations ---
+
+/// Discriminated batch operation for `zotero_write_attachments`.
+#[allow(dead_code)]
+#[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub(crate) enum AttachmentOperation {
+    AttachFile {
+        parent_item_key: String,
+        filename: String,
+        content_type: String,
+        #[serde(default)]
+        title: Option<String>,
+    },
+    ReplaceFile {
+        attachment_key: String,
+        expected_version: i64,
+        filename: String,
+        content_type: String,
+    },
+    TrashAttachment {
+        attachment_key: String,
+        expected_version: i64,
+    },
+}
 
 /// Parameters for `zotero_write_attachments`.
-///
-/// v1 input shape: `operations[]`, `options`.
-/// Group 3 will implement the full discriminated batch operation model.
 #[allow(dead_code)]
 #[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
-struct WriteAttachmentsParams {}
+pub(crate) struct WriteAttachmentsParams {
+    pub operations: Vec<AttachmentOperation>,
+    pub options: Option<WriteOptions>,
+}
 
-// --- Server ---
+// =========================================================================
+// Server
+// =========================================================================
 
 /// MCP server exposing Zotero read and write tools as thin adapters over the
 /// shared [`ZoteroReadService`] and [`ZoteroWriteService`].
@@ -374,12 +787,12 @@ impl ZoteroMcpServer {
         &self,
         Parameters(params): Parameters<SearchItemsParams>,
     ) -> Result<CallToolResult, McpError> {
-        let resp = self.read_service()?.search_items(&params.query).await.map_err(map_read_error)?;
+        let resp = self.read_service()?.search_items(&params.query.text).await.map_err(map_read_error)?;
         let context = self.library_context("local-api", resp.library_version)?;
-        let result = ReadResult {
-            summary: format!("Found {} item(s) matching '{}'", resp.data.len(), params.query),
+        let result = SearchItemsResult {
+            summary: format!("Found {} item(s) matching '{}'", resp.data.len(), params.query.text),
             context,
-            data: resp.data,
+            items: resp.data,
             page: None,
             warnings: Vec::new(),
             partial_failures: Vec::new(),
@@ -395,41 +808,13 @@ impl ZoteroMcpServer {
         &self,
         Parameters(params): Parameters<GetItemsParams>,
     ) -> Result<CallToolResult, McpError> {
-        let mut items = Vec::with_capacity(params.item_keys.len());
-        let mut failures = Vec::new();
-        let mut library_version: Option<i64> = None;
-
-        for key in &params.item_keys {
-            match self.read_service()?.get_item(key).await {
-                Ok(resp) => {
-                    items.push(resp.data);
-                    if library_version.is_none() {
-                        library_version = resp.library_version;
-                    }
-                }
-                Err(e) => {
-                    let retryable = !matches!(
-                        e.inner(),
-                        ZoteroApiError::Api {
-                            status: 404,
-                            ..
-                        }
-                    );
-                    failures.push(PartialFailure {
-                        target: key.clone(),
-                        message: format!("{e}"),
-                        retryable,
-                    });
-                }
-            }
-        }
-
+        let (items, failures, library_version) =
+            self.read_service()?.get_items(&params.item_keys).await.map_err(map_read_error)?;
         let context = self.library_context("local-api", library_version)?;
-        let result = ReadResult {
+        let result = GetItemsResult {
             summary: format!("Retrieved {} of {} requested item(s)", items.len(), params.item_keys.len()),
             context,
-            data: items,
-            page: None,
+            items,
             warnings: Vec::new(),
             partial_failures: failures,
         };
@@ -446,10 +831,10 @@ impl ZoteroMcpServer {
     ) -> Result<CallToolResult, McpError> {
         let resp = self.read_service()?.list_collections().await.map_err(map_read_error)?;
         let context = self.library_context("local-api", resp.library_version)?;
-        let result = ReadResult {
+        let result = ListCollectionsResult {
             summary: format!("Found {} collection(s)", resp.data.len()),
             context,
-            data: resp.data,
+            collections: resp.data,
             page: None,
             warnings: Vec::new(),
             partial_failures: Vec::new(),
@@ -467,10 +852,10 @@ impl ZoteroMcpServer {
     ) -> Result<CallToolResult, McpError> {
         let resp = self.read_service()?.list_tags().await.map_err(map_read_error)?;
         let context = self.library_context("local-api", resp.library_version)?;
-        let result = ReadResult {
+        let result = ListTagsResult {
             summary: format!("Found {} tag(s)", resp.data.len()),
             context,
-            data: resp.data,
+            tags: resp.data,
             page: None,
             warnings: Vec::new(),
             partial_failures: Vec::new(),
@@ -538,14 +923,15 @@ impl ZoteroMcpServer {
     }
 }
 
-// --- Helpers ---
+// =========================================================================
+// Helpers
+// =========================================================================
 
-/// Wraps a [`ReadResult`] into a successful [`CallToolResult`] with the
-/// payload as a JSON content block (structured content) plus a text mirror.
-fn read_result_success<T: serde::Serialize>(result: ReadResult<T>) -> CallToolResult {
-    let summary = result.summary.clone();
+/// Wraps a read result into a successful [`CallToolResult`] with the payload
+/// as a JSON content block (structured content) plus a text mirror.
+fn read_result_success<T: serde::Serialize>(result: T) -> CallToolResult {
     match ContentBlock::json(result) {
-        Ok(content) => CallToolResult::success(vec![ContentBlock::text(summary), content]),
+        Ok(content) => CallToolResult::success(vec![ContentBlock::text("Zotero tool result"), content]),
         Err(e) => CallToolResult::error(vec![ContentBlock::text(format!("Failed to serialize response: {e}"))]),
     }
 }
@@ -554,9 +940,8 @@ fn read_result_success<T: serde::Serialize>(result: ReadResult<T>) -> CallToolRe
 /// the payload as a JSON content block plus a text mirror.
 #[allow(dead_code)]
 fn write_result_success(envelope: WriteResultEnvelope) -> CallToolResult {
-    let summary = envelope.summary.clone();
     match ContentBlock::json(envelope) {
-        Ok(content) => CallToolResult::success(vec![ContentBlock::text(summary), content]),
+        Ok(content) => CallToolResult::success(vec![ContentBlock::text("Zotero write result"), content]),
         Err(e) => CallToolResult::error(vec![ContentBlock::text(format!("Failed to serialize write response: {e}"))]),
     }
 }
