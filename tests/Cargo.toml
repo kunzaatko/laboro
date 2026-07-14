@@ -6,5 +6,9 @@ rust-version = "1.88"
 publish = false
 description = "Integration test harness, helper binaries, and shared test support for ZoteroMCP"
 
+[[bin]]
+name = "zotero-mcp-test-helper"
+path = "src/bin/test_helper.rs"
+
 [dependencies]
 zotero-mcp = { path = ".." }
