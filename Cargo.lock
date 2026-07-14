@@ -3341,6 +3341,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "zotero-mcp-tests"
+version = "0.1.0"
+dependencies = [
+ "zotero-mcp",
+]
+
+[[package]]
 name = "zstd"
 version = "0.13.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"

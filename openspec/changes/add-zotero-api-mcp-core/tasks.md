@@ -17,7 +17,7 @@
 
 - [x] 4.1 Add tests that prove read tools never use the web write path and write tools never attempt local API writes.
 - [x] 4.2 Add tests or fixtures that verify partial-update behavior and explicit conflict handling semantics.
-- [ ] 4.3 Convert the repository to a Cargo workspace with a dedicated tests member that contains the integration harness, helper binary, and any shared test support code.
+- [x] 4.3 Convert the repository to a Cargo workspace with a dedicated tests member that contains the integration harness, helper binary, and any shared test support code.
 - [ ] 4.4 Add the read-fixture helper binary in the tests workspace member with `read-tests-bootstrap` and `read-tests-cleanup` subcommands, action logging, and a post-bootstrap reminder to sync Zotero before running read integration tests.
 - [ ] 4.5 Add nextest-based read integration tests in the tests workspace member that validate the local read path against the seeded read collection and fail clearly when bootstrap or sync prerequisites are missing.
 - [ ] 4.6 Add a write-test guard that creates isolated write fixtures, supports explicit async cleanup, and performs best-effort RAII cleanup on drop.

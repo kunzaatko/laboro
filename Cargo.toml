@@ -9,6 +9,10 @@ repository = "https://github.com/kunzaatko/zotero-mcp"
 homepage = "https://github.com/kunzaatko/zotero-mcp"
 rust-version = "1.88"
 
+[workspace]
+members = ["tests"]
+resolver = "3"
+
 [[bin]]
 name = "zotero-mcp"
 path = "src/main.rs"
