@@ -3345,17 +3345,9 @@ name = "zotero-mcp-tests"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "chrono",
  "clap",
- "futures",
- "progenitor-client",
- "regress",
  "reqwest 0.13.4",
- "schemars 1.2.1",
- "serde",
- "serde_json",
  "tokio",
- "uuid",
  "zotero-mcp",
 ]
 

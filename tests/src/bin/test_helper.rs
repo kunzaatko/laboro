@@ -17,7 +17,7 @@
 
 use anyhow::Result;
 use clap::{Parser, Subcommand};
-use zotero_mcp::integrations::ZoteroConfig;
+use zotero_mcp::test_support::ZoteroConfig;
 use zotero_mcp_tests::harness;
 
 /// Test-support binary for ZoteroMCP integration test fixture management.

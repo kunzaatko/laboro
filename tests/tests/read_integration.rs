@@ -23,9 +23,10 @@
 //! cargo nextest run --workspace --no-fail-fast
 //! ```
 
-use zotero_mcp::integrations::ZoteroConfig;
-use zotero_mcp::integrations::zotero_web::types;
-use zotero_mcp::zotero_read_service::ZoteroReadService;
+use zotero_mcp::test_support::ZoteroApiError;
+use zotero_mcp::test_support::ZoteroConfig;
+use zotero_mcp::test_support::ZoteroReadService;
+use zotero_mcp::test_support::zotero_web::types;
 use zotero_mcp_tests::harness::READ_TEST_COLLECTION_NAME;
 use zotero_mcp_tests::harness::READ_TEST_ITEM_TITLES;
 use zotero_mcp_tests::support;
@@ -218,7 +219,7 @@ async fn read_integration_get_nonexistent_item_returns_error() {
     let err = result.unwrap_err();
     let inner = err.inner();
     match inner {
-        zotero_mcp::integrations::ZoteroApiError::Api {
+        ZoteroApiError::Api {
             status,
             ..
         } => {

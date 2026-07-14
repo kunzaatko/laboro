@@ -25,9 +25,10 @@
 //! an explicit sync boundary").
 
 use anyhow::{Context, Result};
-use zotero_mcp::integrations::ZoteroConfig;
-use zotero_mcp::integrations::zotero_web::Client as WebClient;
-use zotero_mcp::integrations::zotero_web::types;
+use zotero_mcp::test_support::ZoteroConfig;
+use zotero_mcp::test_support::parse_library_type;
+use zotero_mcp::test_support::zotero_web::Client as WebClient;
+use zotero_mcp::test_support::zotero_web::types;
 
 /// Name of the seeded read test collection.
 ///
@@ -82,7 +83,8 @@ impl FixtureClient {
     /// Used by bootstrap to find the existing seeded collection and by cleanup
     /// to locate it for deletion.
     async fn list_collections(&self) -> Result<Vec<types::Collection>> {
-        let lt: types::ListCollectionsLibraryType = parse_library_type(&self.library_type)?;
+        let lt: types::ListCollectionsLibraryType =
+            parse_library_type(&self.library_type).map_err(|e| anyhow::anyhow!(e))?;
         let rv = self
             .client
             .list_collections()
@@ -116,7 +118,8 @@ impl FixtureClient {
             relations: None,
             version: None,
         };
-        let lt: types::CreateCollectionsLibraryType = parse_library_type(&self.library_type)?;
+        let lt: types::CreateCollectionsLibraryType =
+            parse_library_type(&self.library_type).map_err(|e| anyhow::anyhow!(e))?;
         let rv = self
             .client
             .create_collections()
@@ -157,7 +160,8 @@ impl FixtureClient {
             tags: Vec::new(),
             version: None,
         };
-        let lt: types::CreateItemsLibraryType = parse_library_type(&self.library_type)?;
+        let lt: types::CreateItemsLibraryType =
+            parse_library_type(&self.library_type).map_err(|e| anyhow::anyhow!(e))?;
         let rv = self
             .client
             .create_items()
@@ -183,7 +187,8 @@ impl FixtureClient {
 
     /// Deletes a single collection by key via the web API.
     async fn delete_collection(&self, collection_key: &str) -> Result<()> {
-        let lt: types::DeleteCollectionLibraryType = parse_library_type(&self.library_type)?;
+        let lt: types::DeleteCollectionLibraryType =
+            parse_library_type(&self.library_type).map_err(|e| anyhow::anyhow!(e))?;
         let ck: types::DeleteCollectionCollectionKey =
             collection_key.try_into().map_err(|_| anyhow::anyhow!("invalid collection key: {collection_key}"))?;
         self.client
@@ -203,7 +208,8 @@ impl FixtureClient {
     ///
     /// Used by cleanup to find and delete items before removing the collection.
     async fn list_collection_items(&self, collection_key: &str) -> Result<Vec<types::Item>> {
-        let lt: types::ListCollectionItemsLibraryType = parse_library_type(&self.library_type)?;
+        let lt: types::ListCollectionItemsLibraryType =
+            parse_library_type(&self.library_type).map_err(|e| anyhow::anyhow!(e))?;
         let ck: types::ListCollectionItemsCollectionKey =
             collection_key.try_into().map_err(|_| anyhow::anyhow!("invalid collection key: {collection_key}"))?;
         let rv = self
@@ -222,7 +228,8 @@ impl FixtureClient {
 
     /// Deletes a single item by key via the web API.
     async fn delete_item(&self, item_key: &str) -> Result<()> {
-        let lt: types::DeleteItemLibraryType = parse_library_type(&self.library_type)?;
+        let lt: types::DeleteItemLibraryType =
+            parse_library_type(&self.library_type).map_err(|e| anyhow::anyhow!(e))?;
         let ik: types::DeleteItemItemKey =
             item_key.try_into().map_err(|_| anyhow::anyhow!("invalid item key: {item_key}"))?;
         self.client
@@ -239,47 +246,35 @@ impl FixtureClient {
     }
 }
 
-/// Parses a library type string into a progenitor-generated enum.
-///
-/// Each generated operation has its own `LibraryType` enum (e.g.
-/// `ListCollectionsLibraryType`, `CreateCollectionsLibraryType`). These are
-/// structurally identical (variants `Users` and `Groups`) but are distinct
-/// types. This generic helper reuses the `FromStr` impl that progenitor
-/// generates for each enum.
-fn parse_library_type<T: std::str::FromStr>(s: &str) -> Result<T>
-where
-    T::Err: std::fmt::Display,
-{
-    s.parse::<T>().map_err(|e| anyhow::anyhow!("invalid library type: {s} ({e})"))
-}
-
 // --- Bootstrap / Cleanup ---
 
 /// Bootstraps the seeded read test collection and items.
 ///
-/// Creates the collection (if it doesn't exist) and the seeded items. Logs
-/// each action to the returned summary. Returns a summary of what was done.
+/// Creates or refreshes the seeded read collection so that running bootstrap
+/// twice produces the same state (idempotent). If the collection already
+/// exists, it is deleted and recreated with fresh items — this avoids
+/// duplicate items accumulating across repeated bootstrap runs.
 ///
-/// This function is idempotent: if the collection already exists, it reuses it.
-/// Items are always recreated (the bootstrap does not check for existing items
-/// — cleanup before bootstrap is the contributor's responsibility if they want
-/// a clean slate).
+/// All operations go through the Zotero **web API** (architecture invariant
+/// #3: writes → web API only). Logs each action to the returned summary.
 pub async fn bootstrap_read_fixtures(client: &FixtureClient) -> Result<BootstrapSummary> {
     let mut actions = Vec::new();
 
-    // Find or create the collection.
-    let collection_key = match client.find_read_test_collection().await? {
-        Some(collection) => {
-            let key = collection.key.clone();
-            actions.push(format!("Found existing collection '{READ_TEST_COLLECTION_NAME}' (key: {key})"));
-            key
-        }
-        None => {
-            let key = client.create_read_test_collection().await?;
-            actions.push(format!("Created collection '{READ_TEST_COLLECTION_NAME}' (key: {key})"));
-            key
-        }
-    };
+    // If the collection already exists, delete it for a clean slate.
+    // This makes bootstrap idempotent: running it twice produces the same
+    // final state (one collection with exactly the seeded items, no duplicates).
+    if let Some(existing) = client.find_read_test_collection().await? {
+        let old_key = existing.key.clone();
+        actions.push(format!(
+            "Found existing collection '{READ_TEST_COLLECTION_NAME}' (key: {old_key}) — deleting for refresh"
+        ));
+        client.delete_collection(&old_key).await?;
+        actions.push(format!("Deleted old collection (key: {old_key})"));
+    }
+
+    // Create a fresh collection.
+    let collection_key = client.create_read_test_collection().await?;
+    actions.push(format!("Created collection '{READ_TEST_COLLECTION_NAME}' (key: {collection_key})"));
 
     // Create the seeded items.
     let mut item_keys = Vec::new();
