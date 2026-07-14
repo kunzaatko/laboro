@@ -1,7 +1,6 @@
 ---
 description: Reads an OpenSpec change and converts it into a beads issue molecule. Cooks a formula, pours a molecule with dedup-check, links every issue to its OpenSpec spec path via --spec-id. Hidden internal subagent invoked by beads-orchestrator.
 mode: subagent
-hidden: true
 temperature: 0.1
 model: neuralwatt/GLM-5.2-short
 permission:
