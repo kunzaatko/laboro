@@ -76,10 +76,19 @@ _install-hooks:
 [group("dev")]
 setup-dev: _setup-env _install-hooks
 
+[doc("Run example binaries and verify they exit without error")]
+[group("test")]
+[script("bash")]
+@test-examples:
+    set -euo pipefail
+    echo "{{ progress }} Running example binaries..." >&2
+    cargo run --example list_tools > /dev/null
+    echo "{{ ok }} Examples ran successfully." >&2
+
 [doc("Test all the project targets")]
 [group("test")]
 [script("bash")]
-@test:
+@test: test-examples
     set -euo pipefail
     echo "{{ progress }} Running all tests..." >&2
     cargo nextest run --workspace --no-fail-fast
@@ -203,6 +212,11 @@ release level="patch" is-dry-run="false": _gh-token
 [group("dev")]
 @build:
     cargo build --workspace
+
+[doc("List every MCP tool the server exposes (name, description, parameters)")]
+[group("example")]
+list-tools:
+    cargo run --example list_tools
 
 [doc("Format the code")]
 [group("dev")]

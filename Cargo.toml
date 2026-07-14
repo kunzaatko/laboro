@@ -101,6 +101,13 @@ httpmock = "0.8"
 # Required by Progenitor-generated httpmock helpers (they reference
 # `regex::Regex` directly for path-matching patterns).
 regex = "1"
+# Pretty UTF-8 table rendering for the `list_tools` example, which observes the
+# MCP tool surface. The `custom_styling` feature makes comfy-table strip the
+# manual ANSI escape sequences we embed in cells when measuring column widths.
+comfy-table = { version = "7", features = ["custom_styling"] }
+# Terminal-width detection so the `list_tools` example can size and center its
+# table, with a graceful fallback when output is piped or headless.
+terminal_size = "0.4"
 
 [package.metadata.dist]
 dist = true
