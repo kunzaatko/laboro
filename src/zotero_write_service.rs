@@ -31,7 +31,7 @@
 
 use crate::integrations::ZoteroConfig;
 use crate::integrations::zotero_web::types;
-use progenitor::progenitor_client::{Error as ProgenitorError, ResponseValue};
+use progenitor_client::{Error as ProgenitorError, ResponseValue};
 
 /// Header name for the Zotero optimistic-concurrency response version.
 const LAST_MODIFIED_VERSION_HEADER: &str = "Last-Modified-Version";

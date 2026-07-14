@@ -38,10 +38,12 @@ serde_json = "1.0"
 # client code (query parameter encoding and binary stream downloads).
 reqwest = { version = "0.13", features = ["json", "query", "stream"] }
 
-# OpenAPI client generator. The Zotero web API schema under `openapi/` was
-# explicitly authored for clean progenitor code generation; using the macro
-# keeps the schema as the single source of truth for the web API surface.
-progenitor = "0.14"
+# Runtime support crate for the progenitor-generated client. The generated
+# code (included via `include!` from `OUT_DIR/codegen.rs`) references
+# `progenitor_client::{Error, ResponseValue, ...}` directly, so this crate
+# must be a regular dependency. The schema itself is the single source of
+# truth for the web API surface — generation happens in `build.rs`.
+progenitor-client = "0.14"
 
 # Async stream support required by progenitor's generated paginated/binaries
 # response handling.
@@ -64,6 +66,19 @@ rusqlite = { version = "0.40", features = ["bundled"] }
 
 # ZIP archive handling for canonical OCR cache artifacts.
 zip = "2.4"
+
+[build-dependencies]
+# OpenAPI client generator (build-time only). `default-features = false`
+# avoids pulling in the proc-macro crate — we only need `Generator`.
+progenitor = { version = "0.14", default-features = false }
+# OpenAPI 3.0 spec model — used to parse the schema for progenitor.
+openapiv3 = "2.2"
+# JSON parsing of the OpenAPI schema in build.rs.
+serde_json = "1.0"
+# Parsing the generated token stream for pretty-printing.
+syn = "2.0"
+# Pretty-printing the generated Rust source.
+prettyplease = "0.2"
 
 [package.metadata.dist]
 dist = true

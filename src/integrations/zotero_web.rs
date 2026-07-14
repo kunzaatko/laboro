@@ -26,7 +26,9 @@
 
 // Generated Zotero web API client and types.
 //
-// The `generate_api!` macro path is relative to `CARGO_MANIFEST_DIR` (the
-// crate root), so `openapi/zotero-web-api.json` resolves correctly from any
-// module that includes it.
-progenitor::generate_api!("openapi/zotero-web-api.json");
+// The client is generated at build time by `build.rs` (using progenitor's
+// `Generator`) into `OUT_DIR/codegen.rs`, then included here. This replaces
+// the inline `progenitor::generate_api!` macro so that the generated code is
+// visible to tooling (rust-analyzer, clippy, etc.) and recompiled only when
+// the OpenAPI schema changes.
+include!(concat!(env!("OUT_DIR"), "/codegen.rs"));
