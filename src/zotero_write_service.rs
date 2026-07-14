@@ -43,6 +43,123 @@ use crate::integrations::parse_library_type;
 use crate::integrations::zotero_web::types;
 use progenitor_client::{Error as ProgenitorError, ResponseValue};
 
+// =========================================================================
+// Batch operation outcome types (service layer)
+// =========================================================================
+//
+// These types are the service-layer representation of per-operation results
+// from batch write operations. The MCP handler maps them to the MCP-level
+// `OperationResult` / `ConflictDetail` types. They are `pub` so they can be
+// re-exported through `test_support` for the tests workspace member.
+
+/// Status of a single operation within a batch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WriteOutcomeStatus {
+    /// Operation succeeded.
+    Success,
+    /// Version conflict (HTTP 412).
+    Conflict,
+    /// Operation failed for other reasons.
+    Error,
+}
+
+/// Structured conflict detail from a version-mismatch outcome.
+#[derive(Debug, Clone)]
+pub struct WriteConflict {
+    /// The version the caller supplied as the precondition.
+    pub expected_version: i64,
+    /// The server's current version, if available.
+    pub server_version: Option<i64>,
+    /// Human-readable retry guidance.
+    pub message: String,
+    /// Whether the caller may retry with fresh version information.
+    pub retryable: bool,
+}
+
+/// Per-operation outcome from a batch write.
+///
+/// The MCP handler maps this to `OperationResult` in the structured response.
+#[derive(Debug, Clone)]
+pub struct WriteOutcome {
+    /// The operation discriminator (e.g. `"create_item"`, `"patch_item"`).
+    pub op: String,
+    /// Outcome status.
+    pub status: WriteOutcomeStatus,
+    /// The primary target key for this operation, when one exists.
+    pub target_key: Option<String>,
+    /// The new version from `Last-Modified-Version`, on success.
+    pub new_version: Option<i64>,
+    /// Conflict details, when `status` is `Conflict`.
+    pub conflict: Option<WriteConflict>,
+    /// Error message, when `status` is `Error`.
+    pub error_message: Option<String>,
+}
+
+impl WriteOutcome {
+    /// Creates a successful outcome.
+    pub fn success(op: &str, target_key: Option<String>, new_version: Option<i64>) -> Self {
+        Self {
+            op: op.to_owned(),
+            status: WriteOutcomeStatus::Success,
+            target_key,
+            new_version,
+            conflict: None,
+            error_message: None,
+        }
+    }
+
+    /// Creates a conflict outcome from a `WriteError::Conflict`.
+    pub fn conflict(op: &str, item_key: &str, e: &WriteError) -> Self {
+        match e {
+            WriteError::Conflict {
+                expected_version,
+                server_version,
+                ..
+            } => Self {
+                op: op.to_owned(),
+                status: WriteOutcomeStatus::Conflict,
+                target_key: Some(item_key.to_owned()),
+                new_version: None,
+                conflict: Some(WriteConflict {
+                    expected_version: *expected_version,
+                    server_version: *server_version,
+                    message: format!(
+                        "Version conflict: {item_key} changed since version {expected_version}. \
+                         Retry with fresh version information."
+                    ),
+                    retryable: true,
+                }),
+                error_message: None,
+            },
+            _ => Self::error(op, Some(item_key.to_owned()), format!("{e}")),
+        }
+    }
+
+    /// Creates an error outcome.
+    pub fn error(op: &str, target_key: Option<String>, message: String) -> Self {
+        Self {
+            op: op.to_owned(),
+            status: WriteOutcomeStatus::Error,
+            target_key,
+            new_version: None,
+            conflict: None,
+            error_message: Some(message),
+        }
+    }
+
+    /// Creates a dry-run outcome (validated but not executed).
+    pub fn dry_run(op: &str, target_key: Option<String>) -> Self {
+        Self {
+            op: op.to_owned(),
+            status: WriteOutcomeStatus::Success,
+            target_key,
+            new_version: None,
+            conflict: None,
+            error_message: None,
+        }
+    }
+}
+
 /// Errors from Zotero write operations.
 ///
 /// Uses `thiserror` per `ARCHITECTURE.md`: the service layer exposes matchable
@@ -314,6 +431,1056 @@ impl ZoteroWriteService {
             Err(e) => Err(map_write_error(e, "new-item", expected_version)),
         }
     }
+
+    // =====================================================================
+    // Batch operation methods (called by MCP handlers)
+    // =====================================================================
+
+    /// Executes a batch of item operations, returning per-operation outcomes.
+    ///
+    /// This is the service-level batch orchestrator called by the
+    /// `zotero_write_items` MCP handler. Each operation is executed
+    /// sequentially; failures are collected as per-operation outcomes rather
+    /// than aborting the batch (unless `stop_on_error` is set).
+    ///
+    /// When `dry_run` is true, operations are validated but not executed.
+    pub(crate) async fn execute_item_operations(
+        &self,
+        operations: &[crate::mcp_server::ItemOperation],
+        options: &crate::mcp_server::WriteOptions,
+    ) -> Vec<WriteOutcome> {
+        let mut results = Vec::with_capacity(operations.len());
+        for op in operations {
+            let outcome = self.execute_item_operation(op, options).await;
+            let is_error = matches!(outcome.status, WriteOutcomeStatus::Error);
+            results.push(outcome);
+            if options.stop_on_error && is_error {
+                break;
+            }
+        }
+        results
+    }
+
+    /// Executes a single item operation.
+    async fn execute_item_operation(
+        &self,
+        op: &crate::mcp_server::ItemOperation,
+        options: &crate::mcp_server::WriteOptions,
+    ) -> WriteOutcome {
+        match op {
+            crate::mcp_server::ItemOperation::CreateItem {
+                item,
+            } => {
+                if options.dry_run {
+                    return WriteOutcome::dry_run("create_item", None);
+                }
+                // The item is a raw JSON value — convert to ItemData for the
+                // typed API, or use raw HTTP if it contains fields not in ItemData.
+                match self.create_item_from_json(item.clone(), options.expected_library_version).await {
+                    Ok(r) => WriteOutcome::success("create_item", Some(r.item_key), Some(r.new_version)),
+                    Err(e) => WriteOutcome::conflict("create_item", "new-item", &e),
+                }
+            }
+            crate::mcp_server::ItemOperation::PatchItem {
+                item_key,
+                expected_version,
+                changes,
+            } => {
+                if options.dry_run {
+                    return WriteOutcome::dry_run("patch_item", Some(item_key.clone()));
+                }
+                match self.raw_patch_item(item_key, *expected_version, &changes.fields).await {
+                    Ok(r) => WriteOutcome::success("patch_item", Some(r.item_key), Some(r.new_version)),
+                    Err(e) => WriteOutcome::conflict("patch_item", item_key, &e),
+                }
+            }
+            crate::mcp_server::ItemOperation::TrashItem {
+                item_key,
+                expected_version,
+            } => {
+                if options.dry_run {
+                    return WriteOutcome::dry_run("trash_item", Some(item_key.clone()));
+                }
+                match self.delete_item(item_key, *expected_version).await {
+                    Ok(r) => WriteOutcome::success("trash_item", Some(r.item_key), Some(r.new_version)),
+                    Err(e) => WriteOutcome::conflict("trash_item", item_key, &e),
+                }
+            }
+            crate::mcp_server::ItemOperation::CreateNote {
+                parent_item_key,
+                note_html,
+            } => {
+                if options.dry_run {
+                    return WriteOutcome::dry_run("create_note", Some(parent_item_key.clone()));
+                }
+                match self.create_note(parent_item_key, note_html, options.expected_library_version).await {
+                    Ok(r) => WriteOutcome::success("create_note", Some(r.item_key), Some(r.new_version)),
+                    Err(e) => WriteOutcome::conflict("create_note", parent_item_key, &e),
+                }
+            }
+            crate::mcp_server::ItemOperation::PatchNote {
+                note_key,
+                expected_version,
+                note_html,
+            } => {
+                if options.dry_run {
+                    return WriteOutcome::dry_run("patch_note", Some(note_key.clone()));
+                }
+                match self.patch_note(note_key, *expected_version, note_html).await {
+                    Ok(r) => WriteOutcome::success("patch_note", Some(r.item_key), Some(r.new_version)),
+                    Err(e) => WriteOutcome::conflict("patch_note", note_key, &e),
+                }
+            }
+            crate::mcp_server::ItemOperation::UpdateTags {
+                item_key,
+                expected_version,
+                add,
+                remove,
+                set,
+            } => {
+                if options.dry_run {
+                    return WriteOutcome::dry_run("update_tags", Some(item_key.clone()));
+                }
+                match self
+                    .update_tags(item_key, *expected_version, add.as_deref(), remove.as_deref(), set.as_deref())
+                    .await
+                {
+                    Ok(r) => WriteOutcome::success("update_tags", Some(r.item_key), Some(r.new_version)),
+                    Err(e) => WriteOutcome::conflict("update_tags", item_key, &e),
+                }
+            }
+            crate::mcp_server::ItemOperation::UpdateRelations {
+                item_key,
+                expected_version,
+                add,
+                remove,
+            } => {
+                if options.dry_run {
+                    return WriteOutcome::dry_run("update_relations", Some(item_key.clone()));
+                }
+                match self.update_relations(item_key, *expected_version, add.as_deref(), remove.as_deref()).await {
+                    Ok(r) => WriteOutcome::success("update_relations", Some(r.item_key), Some(r.new_version)),
+                    Err(e) => WriteOutcome::conflict("update_relations", item_key, &e),
+                }
+            }
+            crate::mcp_server::ItemOperation::UpdateCollections {
+                item_key,
+                expected_version,
+                add,
+                remove,
+                set,
+            } => {
+                if options.dry_run {
+                    return WriteOutcome::dry_run("update_collections", Some(item_key.clone()));
+                }
+                match self
+                    .update_collections(item_key, *expected_version, add.as_deref(), remove.as_deref(), set.as_deref())
+                    .await
+                {
+                    Ok(r) => WriteOutcome::success("update_collections", Some(r.item_key), Some(r.new_version)),
+                    Err(e) => WriteOutcome::conflict("update_collections", item_key, &e),
+                }
+            }
+        }
+    }
+
+    /// Executes a batch of collection operations, returning per-operation outcomes.
+    pub(crate) async fn execute_collection_operations(
+        &self,
+        operations: &[crate::mcp_server::CollectionOperation],
+        options: &crate::mcp_server::WriteOptions,
+    ) -> Vec<WriteOutcome> {
+        let mut results = Vec::with_capacity(operations.len());
+        for op in operations {
+            let outcome = self.execute_collection_operation(op, options).await;
+            let is_error = matches!(outcome.status, WriteOutcomeStatus::Error);
+            results.push(outcome);
+            if options.stop_on_error && is_error {
+                break;
+            }
+        }
+        results
+    }
+
+    /// Executes a single collection operation.
+    async fn execute_collection_operation(
+        &self,
+        op: &crate::mcp_server::CollectionOperation,
+        options: &crate::mcp_server::WriteOptions,
+    ) -> WriteOutcome {
+        match op {
+            crate::mcp_server::CollectionOperation::CreateCollection {
+                name,
+                parent_collection_key,
+            } => {
+                if options.dry_run {
+                    return WriteOutcome::dry_run("create_collection", None);
+                }
+                match self
+                    .create_collection(name, parent_collection_key.as_deref(), options.expected_library_version)
+                    .await
+                {
+                    Ok(r) => WriteOutcome::success("create_collection", Some(r.item_key), Some(r.new_version)),
+                    Err(e) => WriteOutcome::conflict("create_collection", "new-collection", &e),
+                }
+            }
+            crate::mcp_server::CollectionOperation::RenameCollection {
+                collection_key,
+                expected_version,
+                name,
+            } => {
+                if options.dry_run {
+                    return WriteOutcome::dry_run("rename_collection", Some(collection_key.clone()));
+                }
+                match self.rename_collection(collection_key, *expected_version, name).await {
+                    Ok(r) => WriteOutcome::success("rename_collection", Some(r.item_key), Some(r.new_version)),
+                    Err(e) => WriteOutcome::conflict("rename_collection", collection_key, &e),
+                }
+            }
+            crate::mcp_server::CollectionOperation::ReparentCollection {
+                collection_key,
+                expected_version,
+                parent_collection_key,
+            } => {
+                if options.dry_run {
+                    return WriteOutcome::dry_run("reparent_collection", Some(collection_key.clone()));
+                }
+                match self
+                    .reparent_collection(collection_key, *expected_version, parent_collection_key.as_deref())
+                    .await
+                {
+                    Ok(r) => WriteOutcome::success("reparent_collection", Some(r.item_key), Some(r.new_version)),
+                    Err(e) => WriteOutcome::conflict("reparent_collection", collection_key, &e),
+                }
+            }
+            crate::mcp_server::CollectionOperation::TrashCollection {
+                collection_key,
+                expected_version,
+            } => {
+                if options.dry_run {
+                    return WriteOutcome::dry_run("trash_collection", Some(collection_key.clone()));
+                }
+                match self.trash_collection(collection_key, *expected_version).await {
+                    Ok(r) => WriteOutcome::success("trash_collection", Some(r.item_key), Some(r.new_version)),
+                    Err(e) => WriteOutcome::conflict("trash_collection", collection_key, &e),
+                }
+            }
+        }
+    }
+
+    /// Executes a batch of attachment operations, returning per-operation outcomes.
+    pub(crate) async fn execute_attachment_operations(
+        &self,
+        operations: &[crate::mcp_server::AttachmentOperation],
+        options: &crate::mcp_server::WriteOptions,
+    ) -> Vec<WriteOutcome> {
+        let mut results = Vec::with_capacity(operations.len());
+        for op in operations {
+            let outcome = self.execute_attachment_operation(op, options).await;
+            let is_error = matches!(outcome.status, WriteOutcomeStatus::Error);
+            results.push(outcome);
+            if options.stop_on_error && is_error {
+                break;
+            }
+        }
+        results
+    }
+
+    /// Executes a single attachment operation.
+    async fn execute_attachment_operation(
+        &self,
+        op: &crate::mcp_server::AttachmentOperation,
+        options: &crate::mcp_server::WriteOptions,
+    ) -> WriteOutcome {
+        match op {
+            crate::mcp_server::AttachmentOperation::AttachFile {
+                parent_item_key,
+                file_path,
+                title,
+            } => {
+                if options.dry_run {
+                    return WriteOutcome::dry_run("attach_file", Some(parent_item_key.clone()));
+                }
+                match self
+                    .attach_file(parent_item_key, file_path, title.as_deref(), options.expected_library_version)
+                    .await
+                {
+                    Ok(r) => WriteOutcome::success("attach_file", Some(r.item_key), Some(r.new_version)),
+                    Err(e) => WriteOutcome::conflict("attach_file", parent_item_key, &e),
+                }
+            }
+            crate::mcp_server::AttachmentOperation::ReplaceFile {
+                attachment_key,
+                expected_version,
+                file_path,
+            } => {
+                if options.dry_run {
+                    return WriteOutcome::dry_run("replace_file", Some(attachment_key.clone()));
+                }
+                match self.replace_file(attachment_key, *expected_version, file_path).await {
+                    Ok(r) => WriteOutcome::success("replace_file", Some(r.item_key), Some(r.new_version)),
+                    Err(e) => WriteOutcome::conflict("replace_file", attachment_key, &e),
+                }
+            }
+            crate::mcp_server::AttachmentOperation::TrashAttachment {
+                attachment_key,
+                expected_version,
+            } => {
+                if options.dry_run {
+                    return WriteOutcome::dry_run("trash_attachment", Some(attachment_key.clone()));
+                }
+                match self.delete_item(attachment_key, *expected_version).await {
+                    Ok(r) => WriteOutcome::success("trash_attachment", Some(r.item_key), Some(r.new_version)),
+                    Err(e) => WriteOutcome::conflict("trash_attachment", attachment_key, &e),
+                }
+            }
+        }
+    }
+
+    // =====================================================================
+    // Individual write methods (item operations)
+    // =====================================================================
+
+    /// Creates an item from raw JSON, supporting fields not in `types::ItemData`.
+    ///
+    /// The Zotero API accepts additional properties on item data (e.g. `note`,
+    /// `abstractNote`, `linkMode`, `contentType`). The generated `ItemData`
+    /// type doesn't capture these, so we bypass the typed client and POST
+    /// directly when the JSON contains fields beyond the typed struct.
+    async fn create_item_from_json(
+        &self,
+        item: serde_json::Value,
+        library_version: Option<i64>,
+    ) -> Result<WriteResult, WriteError> {
+        // Try to convert to ItemData first — if it succeeds, use the typed path.
+        if let Ok(typed) = serde_json::from_value::<types::ItemData>(item.clone()) {
+            return self.create_item(typed, library_version).await;
+        }
+        // Fall back to raw HTTP POST for items with fields not in ItemData.
+        self.raw_create_items(&[item], library_version).await
+    }
+
+    /// Creates a note item as a child of the specified parent.
+    ///
+    /// The Zotero API stores note content in the `note` field, which is not
+    /// part of the generated `ItemData` type. This method constructs the
+    /// request JSON directly and POSTs via the raw HTTP path.
+    pub async fn create_note(
+        &self,
+        parent_item_key: &str,
+        note_html: &str,
+        library_version: Option<i64>,
+    ) -> Result<WriteResult, WriteError> {
+        let note_item = serde_json::json!({
+            "itemType": "note",
+            "parentItem": parent_item_key,
+            "note": note_html,
+            "tags": [],
+        });
+        self.raw_create_items(&[note_item], library_version).await
+    }
+
+    /// Patches a note's HTML content.
+    ///
+    /// The `note` field is not in the generated `ItemPatch` type, so this
+    /// method uses the raw HTTP PATCH path.
+    pub async fn patch_note(
+        &self,
+        note_key: &str,
+        expected_version: i64,
+        note_html: &str,
+    ) -> Result<WriteResult, WriteError> {
+        let patch = serde_json::json!({ "note": note_html });
+        self.raw_patch_item(note_key, expected_version, &patch).await
+    }
+
+    /// Updates tags on an item.
+    ///
+    /// - If `set` is provided, replaces all tags with the specified set.
+    /// - If `add` and/or `remove` are provided, fetches the current tags and
+    ///   computes the new set (Zotero's PATCH replaces the entire tags array).
+    pub async fn update_tags(
+        &self,
+        item_key: &str,
+        expected_version: i64,
+        add: Option<&[String]>,
+        remove: Option<&[String]>,
+        set: Option<&[String]>,
+    ) -> Result<WriteResult, WriteError> {
+        let new_tags: Vec<types::Tag> = if let Some(set_tags) = set {
+            set_tags
+                .iter()
+                .map(|t| types::Tag {
+                    tag: t.clone(),
+                    type_: None,
+                })
+                .collect()
+        } else {
+            // Need to fetch current tags for incremental update.
+            let current = self.get_item_web(item_key).await?;
+            let mut current_tags: Vec<String> = current.data.tags.iter().map(|t| t.tag.clone()).collect();
+            if let Some(remove_tags) = remove {
+                current_tags.retain(|t| !remove_tags.contains(t));
+            }
+            if let Some(add_tags) = add {
+                for t in add_tags {
+                    if !current_tags.contains(t) {
+                        current_tags.push(t.clone());
+                    }
+                }
+            }
+            current_tags
+                .into_iter()
+                .map(|t| types::Tag {
+                    tag: t,
+                    type_: None,
+                })
+                .collect()
+        };
+
+        let patch = types::ItemPatch {
+            tags: new_tags,
+            ..Default::default()
+        };
+        self.patch_item(item_key, expected_version, patch).await
+    }
+
+    /// Updates relations on an item.
+    ///
+    /// Fetches the current relations and applies the specified additions and
+    /// removals. Relations are stored as a predicate→target map in the Zotero API.
+    pub(crate) async fn update_relations(
+        &self,
+        item_key: &str,
+        expected_version: i64,
+        add: Option<&[crate::mcp_server::Relation]>,
+        remove: Option<&[crate::mcp_server::Relation]>,
+    ) -> Result<WriteResult, WriteError> {
+        let current = self.get_item_web(item_key).await?;
+        let mut relations: std::collections::HashMap<String, String> =
+            current.data.relations.map(|r| r.into()).unwrap_or_default();
+
+        if let Some(remove_rels) = remove {
+            for rel in remove_rels {
+                // Relations map predicate→target. Remove matching entries.
+                relations.retain(|pred, target| !(*pred == rel.predicate && *target == rel.target));
+            }
+        }
+        if let Some(add_rels) = add {
+            for rel in add_rels {
+                relations.insert(rel.predicate.clone(), rel.target.clone());
+            }
+        }
+
+        let patch = types::ItemPatch {
+            relations: Some(types::Relations::from(relations)),
+            ..Default::default()
+        };
+        self.patch_item(item_key, expected_version, patch).await
+    }
+
+    /// Updates collection membership for an item.
+    ///
+    /// - If `set` is provided, replaces all collection memberships.
+    /// - If `add` and/or `remove` are provided, fetches the current collections
+    ///   and computes the new set.
+    pub async fn update_collections(
+        &self,
+        item_key: &str,
+        expected_version: i64,
+        add: Option<&[String]>,
+        remove: Option<&[String]>,
+        set: Option<&[String]>,
+    ) -> Result<WriteResult, WriteError> {
+        let new_collections: Vec<String> = if let Some(set_cols) = set {
+            set_cols.to_vec()
+        } else {
+            let current = self.get_item_web(item_key).await?;
+            let mut cols = current.data.collections;
+            if let Some(remove_cols) = remove {
+                cols.retain(|c| !remove_cols.contains(c));
+            }
+            if let Some(add_cols) = add {
+                for c in add_cols {
+                    if !cols.contains(c) {
+                        cols.push(c.clone());
+                    }
+                }
+            }
+            cols
+        };
+
+        let patch = types::ItemPatch {
+            collections: new_collections,
+            ..Default::default()
+        };
+        self.patch_item(item_key, expected_version, patch).await
+    }
+
+    // =====================================================================
+    // Collection write methods
+    // =====================================================================
+
+    /// Creates a new collection via POST.
+    ///
+    /// The `library_version` parameter (if supplied) is forwarded as
+    /// `If-Unmodified-Since-Version` for library-level optimistic concurrency.
+    pub async fn create_collection(
+        &self,
+        name: &str,
+        parent_collection_key: Option<&str>,
+        library_version: Option<i64>,
+    ) -> Result<WriteResult, WriteError> {
+        let lt = parse_library_type::<types::CreateCollectionsLibraryType>(&self.library_type)
+            .map_err(WriteError::Config)?;
+
+        let parent = parent_collection_key.map(|s| types::CollectionDataParentCollection::String(s.to_owned()));
+        let collection = types::CollectionData {
+            key: None,
+            name: name.to_owned(),
+            parent_collection: parent,
+            relations: None,
+            version: None,
+        };
+
+        let write_token = if library_version.is_none() {
+            Some(generate_write_token())
+        } else {
+            None
+        };
+
+        let mut builder = self
+            .client
+            .create_collections()
+            .library_type(lt)
+            .library_id(self.library_id)
+            .zotero_api_key(&self.api_key)
+            .zotero_api_version(3)
+            .body(vec![collection]);
+        if let Some(v) = library_version {
+            builder = builder.if_unmodified_since_version(v);
+        }
+        if let Some(token) = write_token.as_deref() {
+            builder = builder.zotero_write_token(token);
+        }
+        let result = builder.send().await;
+
+        self.handle_create_result(result, library_version.unwrap_or(0)).await
+    }
+
+    /// Renames a collection via PATCH.
+    pub async fn rename_collection(
+        &self,
+        collection_key: &str,
+        expected_version: i64,
+        name: &str,
+    ) -> Result<WriteResult, WriteError> {
+        let patch = types::CollectionPatch {
+            name: Some(name.to_owned()),
+            parent_collection: None,
+            relations: None,
+        };
+        self.patch_collection(collection_key, expected_version, patch).await
+    }
+
+    /// Reparents a collection via PATCH.
+    pub async fn reparent_collection(
+        &self,
+        collection_key: &str,
+        expected_version: i64,
+        parent_collection_key: Option<&str>,
+    ) -> Result<WriteResult, WriteError> {
+        let parent = parent_collection_key
+            .map(|s| types::CollectionPatchParentCollection::String(s.to_owned()))
+            .or(Some(types::CollectionPatchParentCollection::Boolean(false)));
+        let patch = types::CollectionPatch {
+            name: None,
+            parent_collection: parent,
+            relations: None,
+        };
+        self.patch_collection(collection_key, expected_version, patch).await
+    }
+
+    /// Trashes (deletes) a collection via DELETE.
+    pub async fn trash_collection(
+        &self,
+        collection_key: &str,
+        expected_version: i64,
+    ) -> Result<WriteResult, WriteError> {
+        let lt =
+            parse_library_type::<types::DeleteCollectionLibraryType>(&self.library_type).map_err(WriteError::Config)?;
+        let ck: types::DeleteCollectionCollectionKey = collection_key
+            .try_into()
+            .map_err(|_| WriteError::Config(format!("invalid collection key: {collection_key}")))?;
+
+        let result = self
+            .client
+            .delete_collection()
+            .library_type(lt)
+            .library_id(self.library_id)
+            .collection_key(ck)
+            .if_unmodified_since_version(expected_version)
+            .zotero_api_key(&self.api_key)
+            .zotero_api_version(3)
+            .send()
+            .await;
+
+        self.handle_write_result(result, collection_key, expected_version).await
+    }
+
+    /// Patches a collection via PATCH (shared helper).
+    async fn patch_collection(
+        &self,
+        collection_key: &str,
+        expected_version: i64,
+        patch: types::CollectionPatch,
+    ) -> Result<WriteResult, WriteError> {
+        let lt =
+            parse_library_type::<types::PatchCollectionLibraryType>(&self.library_type).map_err(WriteError::Config)?;
+        let ck: types::PatchCollectionCollectionKey = collection_key
+            .try_into()
+            .map_err(|_| WriteError::Config(format!("invalid collection key: {collection_key}")))?;
+
+        let result = self
+            .client
+            .patch_collection()
+            .library_type(lt)
+            .library_id(self.library_id)
+            .collection_key(ck)
+            .if_unmodified_since_version(expected_version)
+            .zotero_api_key(&self.api_key)
+            .zotero_api_version(3)
+            .body(patch)
+            .send()
+            .await;
+
+        self.handle_write_result(result, collection_key, expected_version).await
+    }
+
+    // =====================================================================
+    // Attachment write methods
+    // =====================================================================
+
+    /// Attaches a file to an item via the full Zotero upload workflow.
+    ///
+    /// Steps:
+    /// 1. Create attachment item (POST /items with itemType=attachment)
+    /// 2. Get upload authorization (POST /items/{key}/file with If-None-Match: *)
+    /// 3. Upload file to the returned URL (prefix + file + suffix)
+    /// 4. Register upload (POST /items/{key}/file with upload=uploadKey)
+    pub async fn attach_file(
+        &self,
+        parent_item_key: &str,
+        file_path: &str,
+        title: Option<&str>,
+        library_version: Option<i64>,
+    ) -> Result<WriteResult, WriteError> {
+        // Read file contents (blocking I/O — use spawn_blocking to avoid
+        // blocking the async runtime).
+        let file_path_owned = file_path.to_owned();
+        let file_data = tokio::task::spawn_blocking(move || std::fs::read(&file_path_owned))
+            .await
+            .map_err(|e| WriteError::Config(format!("failed to read file: {e}")))?
+            .map_err(|e| WriteError::Config(format!("failed to read file {file_path}: {e}")))?;
+
+        let filename = std::path::Path::new(file_path)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .ok_or_else(|| WriteError::Config(format!("cannot extract filename from path: {file_path}")))?;
+
+        let content_type = mime_type_from_extension(filename);
+        let md5_hash = compute_md5_hex(&file_data);
+        let filesize = file_data.len() as i64;
+        let mtime = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as i64)
+            .unwrap_or(0);
+
+        // Step 1: Create attachment item.
+        let attachment_title = title.unwrap_or(filename);
+        let attachment_item = serde_json::json!({
+            "itemType": "attachment",
+            "parentItem": parent_item_key,
+            "linkMode": "imported_file",
+            "title": attachment_title,
+            "contentType": content_type,
+            "filename": filename,
+            "md5": null,
+            "mtime": null,
+            "tags": [],
+        });
+        let create_result = self.raw_create_items(&[attachment_item], library_version).await?;
+        let attachment_key = &create_result.item_key;
+
+        // Step 2: Get upload authorization.
+        let auth_response = self.authorize_upload(attachment_key, filename, &md5_hash, filesize, mtime, None).await?;
+
+        // If the file already exists (exists=1), skip upload.
+        if auth_response.exists.map(|e| *e == 1).unwrap_or(false) {
+            return Ok(create_result);
+        }
+
+        // Step 3: Upload file to the returned URL.
+        if let (Some(upload_url), Some(prefix), Some(suffix)) =
+            (auth_response.url.as_deref(), auth_response.prefix.as_deref(), auth_response.suffix.as_deref())
+        {
+            self.upload_file(upload_url, &auth_response.content_type, prefix, &file_data, suffix).await?;
+        } else {
+            return Err(WriteError::Api {
+                status: 200,
+                message: "Upload authorization response missing url/prefix/suffix".into(),
+            });
+        }
+
+        // Step 4: Register upload.
+        let upload_key = auth_response.upload_key.ok_or_else(|| WriteError::Api {
+            status: 200,
+            message: "Upload authorization response missing uploadKey".into(),
+        })?;
+        self.register_upload(attachment_key, &upload_key).await?;
+
+        Ok(create_result)
+    }
+
+    /// Replaces the file content of an existing attachment.
+    ///
+    /// Uses `If-Match: <expected_version>` (the existing file's MD5) instead
+    /// of `If-None-Match: *`.
+    pub async fn replace_file(
+        &self,
+        attachment_key: &str,
+        expected_version: i64,
+        file_path: &str,
+    ) -> Result<WriteResult, WriteError> {
+        // Read file contents.
+        let file_path_owned = file_path.to_owned();
+        let file_data = tokio::task::spawn_blocking(move || std::fs::read(&file_path_owned))
+            .await
+            .map_err(|e| WriteError::Config(format!("failed to read file: {e}")))?
+            .map_err(|e| WriteError::Config(format!("failed to read file {file_path}: {e}")))?;
+
+        let filename = std::path::Path::new(file_path)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .ok_or_else(|| WriteError::Config(format!("cannot extract filename from path: {file_path}")))?;
+
+        let md5_hash = compute_md5_hex(&file_data);
+        let filesize = file_data.len() as i64;
+        let mtime = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as i64)
+            .unwrap_or(0);
+
+        // For replace, we need the existing file's MD5 for If-Match.
+        // The expected_version here is the item version, but the Zotero file
+        // replace flow uses If-Match with the existing file's MD5 hash.
+        // We fetch the attachment item to get its current md5.
+        let current = self.get_item_web(attachment_key).await?;
+        let existing_md5 = current.data.version.map(|v| v.to_string()).unwrap_or_else(|| expected_version.to_string());
+
+        // Get upload authorization with If-Match.
+        let auth_response =
+            self.authorize_upload(attachment_key, filename, &md5_hash, filesize, mtime, Some(&existing_md5)).await?;
+
+        if auth_response.exists.map(|e| *e == 1).unwrap_or(false) {
+            return Ok(WriteResult {
+                item_key: attachment_key.to_owned(),
+                new_version: expected_version,
+            });
+        }
+
+        // Upload file.
+        if let (Some(upload_url), Some(prefix), Some(suffix)) =
+            (auth_response.url.as_deref(), auth_response.prefix.as_deref(), auth_response.suffix.as_deref())
+        {
+            self.upload_file(upload_url, &auth_response.content_type, prefix, &file_data, suffix).await?;
+        } else {
+            return Err(WriteError::Api {
+                status: 200,
+                message: "Upload authorization response missing url/prefix/suffix".into(),
+            });
+        }
+
+        // Register upload.
+        let upload_key = auth_response.upload_key.ok_or_else(|| WriteError::Api {
+            status: 200,
+            message: "Upload authorization response missing uploadKey".into(),
+        })?;
+        self.register_upload(attachment_key, &upload_key).await?;
+
+        Ok(WriteResult {
+            item_key: attachment_key.to_owned(),
+            new_version: expected_version,
+        })
+    }
+
+    // =====================================================================
+    // Internal helpers (raw HTTP, file upload protocol)
+    // =====================================================================
+
+    /// Fetches an item via the web API (for incremental updates in write flows).
+    ///
+    /// This is used by `update_tags`, `update_relations`, and `update_collections`
+    /// to fetch the current item state before computing incremental changes.
+    /// Reads through the web API (not local) because this is part of a write flow.
+    async fn get_item_web(&self, item_key: &str) -> Result<types::Item, WriteError> {
+        let lt = parse_library_type::<types::GetItemLibraryType>(&self.library_type).map_err(WriteError::Config)?;
+        let ik: types::GetItemItemKey =
+            item_key.try_into().map_err(|_| WriteError::Config(format!("invalid item key: {item_key}")))?;
+
+        let result = self
+            .client
+            .get_item()
+            .library_type(lt)
+            .library_id(self.library_id)
+            .item_key(ik)
+            .zotero_api_key(&self.api_key)
+            .zotero_api_version(3)
+            .send()
+            .await;
+
+        match result {
+            Ok(rv) => Ok(rv.into_inner()),
+            Err(e) => Err(map_write_error(e, item_key, 0)),
+        }
+    }
+
+    /// Creates items via raw HTTP POST, supporting fields not in `types::ItemData`.
+    ///
+    /// This bypasses the progenitor-generated `create_items` builder to allow
+    /// sending additional properties (like `note`, `linkMode`, `contentType`)
+    /// that the typed `ItemData` struct doesn't capture.
+    async fn raw_create_items(
+        &self,
+        items: &[serde_json::Value],
+        library_version: Option<i64>,
+    ) -> Result<WriteResult, WriteError> {
+        let url = format!("{}/{}/{}/items", self.client.baseurl, self.library_type, self.library_id);
+
+        let mut request = self
+            .client
+            .client
+            .post(&url)
+            .header("Zotero-API-Key", &self.api_key)
+            .header("Zotero-API-Version", "3")
+            .json(items);
+
+        if let Some(v) = library_version {
+            request = request.header("If-Unmodified-Since-Version", v.to_string());
+        } else {
+            let token = generate_write_token();
+            request = request.header("Zotero-Write-Token", token);
+        }
+
+        let response = request.send().await.map_err(WriteError::Http)?;
+        let status = response.status();
+        let new_version = extract_version(response.headers()).ok_or_else(|| WriteError::Api {
+            status: status.as_u16(),
+            message: "Missing Last-Modified-Version header in create response".into(),
+        })?;
+
+        if !status.is_success() {
+            let body = response.text().await.unwrap_or_default();
+            if status.as_u16() == 412 {
+                return Err(WriteError::Conflict {
+                    item_key: "new-item".into(),
+                    expected_version: library_version.unwrap_or(0),
+                    server_version: Some(new_version),
+                });
+            }
+            return Err(WriteError::Api {
+                status: status.as_u16(),
+                message: body,
+            });
+        }
+
+        let response_body: types::MultiWriteResponse = response.json().await.map_err(|e| WriteError::Api {
+            status: status.as_u16(),
+            message: format!("failed to parse create response: {e}"),
+        })?;
+
+        let item_key = extract_created_key(&response_body)?;
+        Ok(WriteResult {
+            item_key,
+            new_version,
+        })
+    }
+
+    /// Patches an item via raw HTTP, supporting fields not in `types::ItemPatch`.
+    ///
+    /// Used by `patch_note` to send the `note` field which isn't in the
+    /// generated `ItemPatch` type.
+    async fn raw_patch_item(
+        &self,
+        item_key: &str,
+        expected_version: i64,
+        patch: &serde_json::Value,
+    ) -> Result<WriteResult, WriteError> {
+        let url = format!("{}/{}/{}/items/{}", self.client.baseurl, self.library_type, self.library_id, item_key);
+
+        let response = self
+            .client
+            .client
+            .patch(&url)
+            .header("Zotero-API-Key", &self.api_key)
+            .header("Zotero-API-Version", "3")
+            .header("If-Unmodified-Since-Version", expected_version.to_string())
+            .json(patch)
+            .send()
+            .await
+            .map_err(WriteError::Http)?;
+
+        let status = response.status();
+        let new_version = extract_version(response.headers()).ok_or_else(|| WriteError::Api {
+            status: status.as_u16(),
+            message: "Missing Last-Modified-Version header in patch response".into(),
+        })?;
+
+        if !status.is_success() {
+            if status.as_u16() == 412 {
+                return Err(WriteError::Conflict {
+                    item_key: item_key.to_owned(),
+                    expected_version,
+                    server_version: Some(new_version),
+                });
+            }
+            let body = response.text().await.unwrap_or_default();
+            return Err(WriteError::Api {
+                status: status.as_u16(),
+                message: body,
+            });
+        }
+
+        Ok(WriteResult {
+            item_key: item_key.to_owned(),
+            new_version,
+        })
+    }
+
+    /// Gets upload authorization for a file attachment.
+    ///
+    /// Sends a POST to `/{libraryType}/{libraryId}/items/{itemKey}/file` with
+    /// the file's MD5, size, and mtime. Uses `If-None-Match: *` for new uploads
+    /// or `If-Match: <md5>` for replacements.
+    async fn authorize_upload(
+        &self,
+        item_key: &str,
+        filename: &str,
+        md5: &str,
+        filesize: i64,
+        mtime: i64,
+        existing_md5: Option<&str>,
+    ) -> Result<types::FileUploadAuthResponse, WriteError> {
+        let lt = parse_library_type::<types::AuthorizeFileUploadLibraryType>(&self.library_type)
+            .map_err(WriteError::Config)?;
+        let ik: types::AuthorizeFileUploadItemKey =
+            item_key.try_into().map_err(|_| WriteError::Config(format!("invalid item key: {item_key}")))?;
+
+        let auth_request = types::FileUploadAuthRequest {
+            filename: Some(filename.to_owned()),
+            filesize: Some(filesize),
+            md5: Some(md5.to_owned()),
+            mtime: Some(mtime),
+            ..Default::default()
+        };
+
+        let mut builder = self
+            .client
+            .authorize_file_upload()
+            .library_type(lt)
+            .library_id(self.library_id)
+            .item_key(ik)
+            .zotero_api_key(&self.api_key)
+            .zotero_api_version(3)
+            .body(auth_request);
+
+        if let Some(existing) = existing_md5 {
+            builder = builder.if_match(existing);
+        } else {
+            builder = builder.if_none_match("*");
+        }
+
+        let result = builder.send().await;
+        match result {
+            Ok(rv) => Ok(rv.into_inner()),
+            Err(e) => Err(map_write_error(e, item_key, 0)),
+        }
+    }
+
+    /// Uploads file content to the external upload URL.
+    ///
+    /// The body is `prefix + file_contents + suffix` as raw bytes, with the
+    /// content type from the authorization response.
+    async fn upload_file(
+        &self,
+        url: &str,
+        content_type: &Option<String>,
+        prefix: &str,
+        file_data: &[u8],
+        suffix: &str,
+    ) -> Result<(), WriteError> {
+        let prefix_bytes = prefix.as_bytes();
+        let suffix_bytes = suffix.as_bytes();
+        let mut body = Vec::with_capacity(prefix_bytes.len() + file_data.len() + suffix_bytes.len());
+        body.extend_from_slice(prefix_bytes);
+        body.extend_from_slice(file_data);
+        body.extend_from_slice(suffix_bytes);
+
+        let ct = content_type.as_deref().unwrap_or("application/octet-stream");
+        let response = self
+            .client
+            .client
+            .post(url)
+            .header(reqwest::header::CONTENT_TYPE, ct)
+            .body(body)
+            .send()
+            .await
+            .map_err(WriteError::Http)?;
+
+        let status = response.status();
+        if !status.is_success() {
+            let body = response.text().await.unwrap_or_default();
+            return Err(WriteError::Api {
+                status: status.as_u16(),
+                message: format!("File upload failed: {body}"),
+            });
+        }
+        Ok(())
+    }
+
+    /// Registers a completed upload with the Zotero API.
+    ///
+    /// Sends a POST to `/{libraryType}/{libraryId}/items/{itemKey}/file` with
+    /// `upload=<uploadKey>` and `If-None-Match: *`.
+    async fn register_upload(&self, item_key: &str, upload_key: &str) -> Result<(), WriteError> {
+        let lt = parse_library_type::<types::AuthorizeFileUploadLibraryType>(&self.library_type)
+            .map_err(WriteError::Config)?;
+        let ik: types::AuthorizeFileUploadItemKey =
+            item_key.try_into().map_err(|_| WriteError::Config(format!("invalid item key: {item_key}")))?;
+
+        let register_request = types::FileUploadAuthRequest {
+            upload: Some(upload_key.to_owned()),
+            ..Default::default()
+        };
+
+        let result = self
+            .client
+            .authorize_file_upload()
+            .library_type(lt)
+            .library_id(self.library_id)
+            .item_key(ik)
+            .if_none_match("*")
+            .zotero_api_key(&self.api_key)
+            .zotero_api_version(3)
+            .body(register_request)
+            .send()
+            .await;
+
+        match result {
+            Ok(_) => Ok(()),
+            Err(e) => Err(map_write_error(e, item_key, 0)),
+        }
+    }
 }
 
 /// Parses a library ID string into an `i64`.
@@ -322,6 +1489,51 @@ impl ZoteroWriteService {
 /// this helper converts it at service construction time.
 fn parse_library_id(s: &str) -> Result<i64, String> {
     s.parse::<i64>().map_err(|_| format!("invalid library ID (not a number): {s}"))
+}
+
+/// Computes the MD5 hash of a byte slice and returns it as a lowercase hex string.
+///
+/// Used by the Zotero file upload protocol — the authorization request requires
+/// the MD5 of the file content.
+fn compute_md5_hex(data: &[u8]) -> String {
+    use md5::{Digest, Md5};
+    let mut hasher = Md5::new();
+    hasher.update(data);
+    let digest = hasher.finalize();
+    digest.iter().fold(String::with_capacity(32), |mut acc, b| {
+        acc.push_str(&format!("{b:02x}"));
+        acc
+    })
+}
+
+/// Determines a MIME content type from a filename extension.
+///
+/// A simple match on common file types — no new dependency needed for this.
+/// Falls back to `application/octet-stream` for unknown extensions.
+fn mime_type_from_extension(filename: &str) -> &'static str {
+    let ext = filename.rsplit('.').next().map(|e| e.to_ascii_lowercase()).unwrap_or_default();
+    match ext.as_str() {
+        "pdf" => "application/pdf",
+        "html" | "htm" => "text/html",
+        "txt" => "text/plain",
+        "doc" => "application/msword",
+        "docx" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "rtf" => "application/rtf",
+        "odt" => "application/vnd.oasis.opendocument.text",
+        "epub" => "application/epub+zip",
+        "jpg" | "jpeg" => "image/jpeg",
+        "png" => "image/png",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "tiff" | "tif" => "image/tiff",
+        "bmp" => "image/bmp",
+        "svg" => "image/svg+xml",
+        "csv" => "text/csv",
+        "json" => "application/json",
+        "xml" => "application/xml",
+        "zip" => "application/zip",
+        _ => "application/octet-stream",
+    }
 }
 
 /// Extracts the created item key from a [`types::MultiWriteResponse`].
@@ -730,4 +1942,110 @@ mod tests {
     // The mapping logic itself is a 3-line conditional in `map_write_error`:
     //   if status == 412 → WriteError::Conflict { ... }
     // The structure and matching of the resulting Conflict variant is fully tested.
+
+    // --- MD5 computation ---
+
+    #[test]
+    fn compute_md5_hex_known_value() {
+        // MD5 of "hello" is 5d41402abc4b2a76b9719d911017c592
+        let result = compute_md5_hex(b"hello");
+        assert_eq!(result, "5d41402abc4b2a76b9719d911017c592");
+    }
+
+    #[test]
+    fn compute_md5_hex_empty_input() {
+        // MD5 of empty input is d41d8cd98f00b204e9800998ecf8427e
+        let result = compute_md5_hex(b"");
+        assert_eq!(result, "d41d8cd98f00b204e9800998ecf8427e");
+    }
+
+    #[test]
+    fn compute_md5_hex_is_lowercase() {
+        let result = compute_md5_hex(b"test");
+        assert_eq!(result.len(), 32);
+        assert!(result.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit()));
+    }
+
+    // --- MIME type detection ---
+
+    #[test]
+    fn mime_type_pdf() {
+        assert_eq!(mime_type_from_extension("paper.pdf"), "application/pdf");
+    }
+
+    #[test]
+    fn mime_type_html() {
+        assert_eq!(mime_type_from_extension("page.html"), "text/html");
+        assert_eq!(mime_type_from_extension("page.htm"), "text/html");
+    }
+
+    #[test]
+    fn mime_type_unknown_falls_back_to_octet_stream() {
+        assert_eq!(mime_type_from_extension("file.xyz"), "application/octet-stream");
+    }
+
+    #[test]
+    fn mime_type_case_insensitive() {
+        assert_eq!(mime_type_from_extension("FILE.PDF"), "application/pdf");
+    }
+
+    #[test]
+    fn mime_type_no_extension() {
+        assert_eq!(mime_type_from_extension("noextension"), "application/octet-stream");
+    }
+
+    // --- WriteOutcome construction ---
+
+    #[test]
+    fn write_outcome_success_carries_fields() {
+        let outcome = WriteOutcome::success("create_item", Some("KEY123".into()), Some(42));
+        assert_eq!(outcome.op, "create_item");
+        assert_eq!(outcome.status, WriteOutcomeStatus::Success);
+        assert_eq!(outcome.target_key.as_deref(), Some("KEY123"));
+        assert_eq!(outcome.new_version, Some(42));
+        assert!(outcome.conflict.is_none());
+        assert!(outcome.error_message.is_none());
+    }
+
+    #[test]
+    fn write_outcome_dry_run_has_no_version() {
+        let outcome = WriteOutcome::dry_run("patch_item", Some("KEY".into()));
+        assert_eq!(outcome.status, WriteOutcomeStatus::Success);
+        assert!(outcome.new_version.is_none());
+    }
+
+    #[test]
+    fn write_outcome_conflict_from_write_error() {
+        let e = WriteError::Conflict {
+            item_key: "KEY".into(),
+            expected_version: 10,
+            server_version: Some(15),
+        };
+        let outcome = WriteOutcome::conflict("patch_item", "KEY", &e);
+        assert_eq!(outcome.status, WriteOutcomeStatus::Conflict);
+        assert_eq!(outcome.target_key.as_deref(), Some("KEY"));
+        let conf = outcome.conflict.as_ref().expect("conflict should be present");
+        assert_eq!(conf.expected_version, 10);
+        assert_eq!(conf.server_version, Some(15));
+        assert!(conf.retryable);
+    }
+
+    #[test]
+    fn write_outcome_error_carries_message() {
+        let outcome = WriteOutcome::error("trash_item", Some("KEY".into()), "not found".into());
+        assert_eq!(outcome.status, WriteOutcomeStatus::Error);
+        assert_eq!(outcome.error_message.as_deref(), Some("not found"));
+    }
+
+    #[test]
+    fn write_outcome_conflict_from_non_conflict_error_becomes_error() {
+        let e = WriteError::Api {
+            status: 500,
+            message: "server error".into(),
+        };
+        let outcome = WriteOutcome::conflict("create_item", "new-item", &e);
+        // Non-conflict errors should be mapped to Error status, not Conflict.
+        assert_eq!(outcome.status, WriteOutcomeStatus::Error);
+        assert!(outcome.conflict.is_none());
+    }
 }

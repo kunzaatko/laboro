@@ -82,6 +82,12 @@ rusqlite = { version = "0.40", features = ["bundled"] }
 # ZIP archive handling for canonical OCR cache artifacts.
 zip = "8.6"
 
+# MD5 hashing for Zotero file upload protocol (authorization requires file MD5).
+# Justified: the Zotero web API requires an MD5 hash of file content for the
+# attachment upload authorization step. Hand-writing MD5 would be error-prone;
+# this crate is small, focused, and well-maintained.
+md-5 = "0.10"
+
 [build-dependencies]
 # OpenAPI client generator (build-time only). `default-features = false`
 # avoids pulling in the proc-macro crate — we only need `Generator`.

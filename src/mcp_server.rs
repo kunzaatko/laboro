@@ -652,13 +652,17 @@ pub(crate) struct GetAttachmentContentParams {
 
 /// Common write options for batch operations.
 #[allow(dead_code)]
-#[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
+#[derive(Debug, Clone, Default, serde::Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct WriteOptions {
-    /// Stop on first error (default: false — continue and collect partial failures).
+    /// If true, stop on first error (default: false — continue and collect partial failures).
     #[serde(default)]
     pub stop_on_error: bool,
-    /// Forward this library version as `If-Unmodified-Since-Version`.
+    /// If true, validate operations but do not execute them.
+    #[serde(default)]
+    pub dry_run: bool,
+    /// Forward this library version as `If-Unmodified-Since-Version` for
+    /// library-wide optimistic concurrency on create operations.
     pub expected_library_version: Option<i64>,
 }
 
@@ -785,16 +789,16 @@ pub(crate) struct WriteCollectionsParams {
 pub(crate) enum AttachmentOperation {
     AttachFile {
         parent_item_key: String,
-        filename: String,
-        content_type: String,
+        /// Host-local absolute path to the file to upload.
+        file_path: String,
         #[serde(default)]
         title: Option<String>,
     },
     ReplaceFile {
         attachment_key: String,
         expected_version: i64,
-        filename: String,
-        content_type: String,
+        /// Host-local absolute path to the replacement file.
+        file_path: String,
     },
     TrashAttachment {
         attachment_key: String,
@@ -1266,43 +1270,57 @@ impl ZoteroMcpServer {
     /// Batch item mutations: create, patch, trash, notes, tags, relations, collection membership.
     ///
     /// Uses the active configured library. Routes through the web API.
-    /// Stub: full implementation in group 3.
     #[tool(description = "Batch item mutations: create, patch, trash, notes, tags, relations, collection membership.")]
     async fn zotero_write_items(
         &self,
-        Parameters(_params): Parameters<WriteItemsParams>,
+        Parameters(params): Parameters<WriteItemsParams>,
     ) -> Result<CallToolResult, McpError> {
-        Err(McpError::internal_error("zotero_write_items: not yet implemented — will be implemented in group 3", None))
+        let svc = self.write_service()?;
+
+        // Validate: set + add/remove mutual exclusion for update_tags and update_collections.
+        for op in &params.operations {
+            validate_set_vs_incremental(op)?;
+        }
+
+        let options = params.options.unwrap_or_default();
+        let outcomes = svc.execute_item_operations(&params.operations, &options).await;
+
+        let envelope = build_write_envelope(self, &outcomes, &options, "items");
+        Ok(write_result_success(envelope))
     }
 
     /// Batch collection mutations: create, rename, reparent, trash.
     ///
     /// Uses the active configured library. Routes through the web API.
-    /// Stub: full implementation in group 3.
     #[tool(description = "Batch collection mutations: create, rename, reparent, trash.")]
     async fn zotero_write_collections(
         &self,
-        Parameters(_params): Parameters<WriteCollectionsParams>,
+        Parameters(params): Parameters<WriteCollectionsParams>,
     ) -> Result<CallToolResult, McpError> {
-        Err(McpError::internal_error(
-            "zotero_write_collections: not yet implemented — will be implemented in group 3",
-            None,
-        ))
+        let svc = self.write_service()?;
+
+        let options = params.options.unwrap_or_default();
+        let outcomes = svc.execute_collection_operations(&params.operations, &options).await;
+
+        let envelope = build_write_envelope(self, &outcomes, &options, "collections");
+        Ok(write_result_success(envelope))
     }
 
     /// Batch attachment operations: attach file, replace file, trash.
     ///
     /// Uses the active configured library. Routes through the web API.
-    /// Stub: full implementation in group 3.
     #[tool(description = "Batch attachment operations: attach file, replace file, trash.")]
     async fn zotero_write_attachments(
         &self,
-        Parameters(_params): Parameters<WriteAttachmentsParams>,
+        Parameters(params): Parameters<WriteAttachmentsParams>,
     ) -> Result<CallToolResult, McpError> {
-        Err(McpError::internal_error(
-            "zotero_write_attachments: not yet implemented — will be implemented in group 3",
-            None,
-        ))
+        let svc = self.write_service()?;
+
+        let options = params.options.unwrap_or_default();
+        let outcomes = svc.execute_attachment_operations(&params.operations, &options).await;
+
+        let envelope = build_write_envelope(self, &outcomes, &options, "attachments");
+        Ok(write_result_success(envelope))
     }
 }
 
@@ -1374,9 +1392,138 @@ fn compute_next_cursor(
 /// the payload as a JSON content block plus a text mirror.
 #[allow(dead_code)]
 fn write_result_success(envelope: WriteResultEnvelope) -> CallToolResult {
+    let summary = envelope.summary.clone();
     match ContentBlock::json(envelope) {
-        Ok(content) => CallToolResult::success(vec![ContentBlock::text("Zotero write result"), content]),
+        Ok(content) => CallToolResult::success(vec![ContentBlock::text(summary), content]),
         Err(e) => CallToolResult::error(vec![ContentBlock::text(format!("Failed to serialize write response: {e}"))]),
+    }
+}
+
+/// Validates that `set` and `add`/`remove` are not both present for the same
+/// operation (tags, collections).
+///
+/// Per the spec: "When both `set` and incremental `add` or `remove` fields
+/// are present for the same logical mutation, the MCP SHALL reject the request
+/// as invalid rather than guessing precedence."
+fn validate_set_vs_incremental(op: &ItemOperation) -> Result<(), McpError> {
+    match op {
+        ItemOperation::UpdateTags {
+            set,
+            add,
+            remove,
+            ..
+        } if set.is_some() && (add.is_some() || remove.is_some()) => Err(McpError::invalid_params(
+            "update_tags: 'set' cannot be combined with 'add' or 'remove' — choose one mode",
+            None,
+        )),
+        ItemOperation::UpdateCollections {
+            set,
+            add,
+            remove,
+            ..
+        } if set.is_some() && (add.is_some() || remove.is_some()) => Err(McpError::invalid_params(
+            "update_collections: 'set' cannot be combined with 'add' or 'remove' — choose one mode",
+            None,
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// Builds a [`WriteResultEnvelope`] from service-layer outcomes.
+///
+/// Maps `WriteOutcome` to `OperationResult`, collects partial failures, and
+/// determines the highest new version for the context.
+fn build_write_envelope(
+    server: &ZoteroMcpServer,
+    outcomes: &[crate::zotero_write_service::WriteOutcome],
+    options: &WriteOptions,
+    tool_name: &str,
+) -> WriteResultEnvelope {
+    let mut results = Vec::with_capacity(outcomes.len());
+    let mut partial_failures = Vec::new();
+    let mut warnings = Vec::new();
+    let mut latest_version: Option<i64> = None;
+
+    for outcome in outcomes {
+        let (status_str, conflict) = match &outcome.status {
+            crate::zotero_write_service::WriteOutcomeStatus::Success => ("success", None),
+            crate::zotero_write_service::WriteOutcomeStatus::Conflict => {
+                let conflict = outcome.conflict.as_ref().map(|c| ConflictDetail {
+                    expected_version: c.expected_version,
+                    server_version: c.server_version,
+                    message: c.message.clone(),
+                    retryable: c.retryable,
+                });
+                ("conflict", conflict)
+            }
+            crate::zotero_write_service::WriteOutcomeStatus::Error => ("error", None),
+        };
+
+        if let Some(v) = outcome.new_version {
+            latest_version = Some(latest_version.map_or(v, |prev: i64| prev.max(v)));
+        }
+
+        if matches!(outcome.status, crate::zotero_write_service::WriteOutcomeStatus::Error)
+            && let Some(msg) = &outcome.error_message
+        {
+            partial_failures.push(PartialFailure {
+                target: outcome.target_key.clone().unwrap_or_default(),
+                message: msg.clone(),
+                retryable: !matches!(outcome.status, crate::zotero_write_service::WriteOutcomeStatus::Error),
+            });
+        }
+
+        if matches!(outcome.status, crate::zotero_write_service::WriteOutcomeStatus::Conflict)
+            && let Some(conf) = &outcome.conflict
+        {
+            partial_failures.push(PartialFailure {
+                target: outcome.target_key.clone().unwrap_or_default(),
+                message: conf.message.clone(),
+                retryable: conf.retryable,
+            });
+        }
+
+        results.push(OperationResult {
+            op: outcome.op.clone(),
+            status: status_str.to_owned(),
+            target_key: outcome.target_key.clone(),
+            new_version: outcome.new_version,
+            conflict,
+        });
+    }
+
+    if options.dry_run {
+        warnings.push("dry_run mode — operations were validated but not executed".to_string());
+    }
+
+    let success_count = results.iter().filter(|r| r.status == "success").count();
+    let conflict_count = results.iter().filter(|r| r.status == "conflict").count();
+    let error_count = results.iter().filter(|r| r.status == "error").count();
+
+    let summary = if options.dry_run {
+        format!("Dry run: {success_count} of {} {tool_name} operation(s) would succeed", results.len())
+    } else {
+        format!(
+            "{success_count} succeeded, {conflict_count} conflicted, {error_count} failed of {} {tool_name} operation(s)",
+            results.len()
+        )
+    };
+
+    let context = server.library_context("web-api", latest_version).unwrap_or(ToolContext {
+        library: LibraryIdentity {
+            library_type: String::new(),
+            id: String::new(),
+        },
+        source: "web-api".to_owned(),
+        library_version: latest_version,
+    });
+
+    WriteResultEnvelope {
+        summary,
+        context,
+        results,
+        warnings,
+        partial_failures,
     }
 }
 
@@ -1446,4 +1593,201 @@ pub(crate) async fn serve() -> anyhow::Result<()> {
     let peer = rmcp::ServiceExt::serve(service, transport).await?;
     peer.waiting().await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // --- validate_set_vs_incremental ---
+
+    #[test]
+    fn validate_update_tags_set_only_is_valid() {
+        let op = ItemOperation::UpdateTags {
+            item_key: "KEY".into(),
+            expected_version: 1,
+            add: None,
+            remove: None,
+            set: Some(vec!["tag1".into()]),
+        };
+        assert!(validate_set_vs_incremental(&op).is_ok());
+    }
+
+    #[test]
+    fn validate_update_tags_add_only_is_valid() {
+        let op = ItemOperation::UpdateTags {
+            item_key: "KEY".into(),
+            expected_version: 1,
+            add: Some(vec!["tag1".into()]),
+            remove: None,
+            set: None,
+        };
+        assert!(validate_set_vs_incremental(&op).is_ok());
+    }
+
+    #[test]
+    fn validate_update_tags_set_and_add_is_invalid() {
+        let op = ItemOperation::UpdateTags {
+            item_key: "KEY".into(),
+            expected_version: 1,
+            add: Some(vec!["tag1".into()]),
+            remove: None,
+            set: Some(vec!["tag2".into()]),
+        };
+        assert!(validate_set_vs_incremental(&op).is_err());
+    }
+
+    #[test]
+    fn validate_update_tags_set_and_remove_is_invalid() {
+        let op = ItemOperation::UpdateTags {
+            item_key: "KEY".into(),
+            expected_version: 1,
+            add: None,
+            remove: Some(vec!["tag1".into()]),
+            set: Some(vec!["tag2".into()]),
+        };
+        assert!(validate_set_vs_incremental(&op).is_err());
+    }
+
+    #[test]
+    fn validate_update_collections_set_and_add_is_invalid() {
+        let op = ItemOperation::UpdateCollections {
+            item_key: "KEY".into(),
+            expected_version: 1,
+            add: Some(vec!["COLL1".into()]),
+            remove: None,
+            set: Some(vec!["COLL2".into()]),
+        };
+        assert!(validate_set_vs_incremental(&op).is_err());
+    }
+
+    #[test]
+    fn validate_non_update_ops_pass() {
+        let op = ItemOperation::CreateItem {
+            item: serde_json::json!({"itemType": "book"}),
+        };
+        assert!(validate_set_vs_incremental(&op).is_ok());
+    }
+
+    // --- WriteOptions defaults ---
+
+    #[test]
+    fn write_options_default_is_not_dry_run() {
+        let opts = WriteOptions::default();
+        assert!(!opts.dry_run);
+        assert!(!opts.stop_on_error);
+        assert!(opts.expected_library_version.is_none());
+    }
+
+    // --- AttachmentOperation deserialization ---
+
+    #[test]
+    fn attach_file_deserializes_with_file_path() {
+        let json = serde_json::json!({
+            "op": "attach_file",
+            "parent_item_key": "ABCD1234",
+            "file_path": "/path/to/file.pdf",
+            "title": "My PDF"
+        });
+        let op: AttachmentOperation = serde_json::from_value(json).expect("should deserialize");
+        match op {
+            AttachmentOperation::AttachFile {
+                parent_item_key,
+                file_path,
+                title,
+            } => {
+                assert_eq!(parent_item_key, "ABCD1234");
+                assert_eq!(file_path, "/path/to/file.pdf");
+                assert_eq!(title.as_deref(), Some("My PDF"));
+            }
+            _ => panic!("expected AttachFile"),
+        }
+    }
+
+    #[test]
+    fn replace_file_deserializes_with_file_path() {
+        let json = serde_json::json!({
+            "op": "replace_file",
+            "attachment_key": "ABCD1234",
+            "expected_version": 42,
+            "file_path": "/path/to/replacement.pdf"
+        });
+        let op: AttachmentOperation = serde_json::from_value(json).expect("should deserialize");
+        match op {
+            AttachmentOperation::ReplaceFile {
+                attachment_key,
+                expected_version,
+                file_path,
+            } => {
+                assert_eq!(attachment_key, "ABCD1234");
+                assert_eq!(expected_version, 42);
+                assert_eq!(file_path, "/path/to/replacement.pdf");
+            }
+            _ => panic!("expected ReplaceFile"),
+        }
+    }
+
+    #[test]
+    fn trash_attachment_deserializes() {
+        let json = serde_json::json!({
+            "op": "trash_attachment",
+            "attachment_key": "ABCD1234",
+            "expected_version": 10
+        });
+        let op: AttachmentOperation = serde_json::from_value(json).expect("should deserialize");
+        match op {
+            AttachmentOperation::TrashAttachment {
+                attachment_key,
+                expected_version,
+            } => {
+                assert_eq!(attachment_key, "ABCD1234");
+                assert_eq!(expected_version, 10);
+            }
+            _ => panic!("expected TrashAttachment"),
+        }
+    }
+
+    // --- WriteResultEnvelope structure ---
+
+    #[test]
+    fn write_result_envelope_serializes() {
+        let envelope = WriteResultEnvelope {
+            summary: "1 succeeded".into(),
+            context: ToolContext {
+                library: LibraryIdentity {
+                    library_type: "users".into(),
+                    id: "123".into(),
+                },
+                source: "web-api".into(),
+                library_version: Some(42),
+            },
+            results: vec![OperationResult {
+                op: "create_item".into(),
+                status: "success".into(),
+                target_key: Some("KEY".into()),
+                new_version: Some(42),
+                conflict: None,
+            }],
+            warnings: vec![],
+            partial_failures: vec![],
+        };
+        let json = serde_json::to_string(&envelope).expect("should serialize");
+        assert!(json.contains("create_item"));
+        assert!(json.contains("success"));
+        assert!(json.contains("web-api"));
+    }
+
+    #[test]
+    fn conflict_detail_serializes_with_all_fields() {
+        let detail = ConflictDetail {
+            expected_version: 10,
+            server_version: Some(15),
+            message: "Version conflict".into(),
+            retryable: true,
+        };
+        let json = serde_json::to_string(&detail).expect("should serialize");
+        assert!(json.contains("expected_version"));
+        assert!(json.contains("server_version"));
+        assert!(json.contains("retryable"));
+    }
 }
