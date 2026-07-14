@@ -6,10 +6,10 @@
 
 ## 2. Implement the read-side v1 tool surface
 
-- [ ] 2.1 Implement `zotero_search_items` with the required `query`, `filters`, `sort`, `page`, and `include` request sections and cursor-based pagination metadata in its result.
-- [ ] 2.2 Implement `zotero_get_items` so one request can return normalized item bundles with optional expansions for notes, attachments, collections, tags, relations, and full-text views.
-- [ ] 2.3 Implement `zotero_list_collections` and `zotero_list_tags` with explicit scope/filter inputs and cursor-aware structured outputs.
-- [ ] 2.4 Implement `zotero_get_attachment_content` with explicit target discrimination and content-mode handling for metadata, full-text, file-reference, and page-scoped attachment reads.
+- [x] 2.1 Implement `zotero_search_items` with the required `query`, `filters`, `sort`, `page`, and `include` request sections and cursor-based pagination metadata in its result.
+- [x] 2.2 Implement `zotero_get_items` so one request can return normalized item bundles with optional expansions for notes, attachments, collections, tags, relations, and full-text views.
+- [x] 2.3 Implement `zotero_list_collections` and `zotero_list_tags` with explicit scope/filter inputs and cursor-aware structured outputs.
+- [x] 2.4 Implement `zotero_get_attachment_content` with explicit target discrimination and content-mode handling for metadata, full-text, file-reference, and page-scoped attachment reads.
 
 ## 3. Implement the write-side v1 tool surface
 

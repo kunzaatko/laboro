@@ -143,6 +143,9 @@ impl ZoteroConfig {
 /// Header name for the Zotero library version returned on every response.
 pub const LAST_MODIFIED_VERSION_HEADER: &str = "Last-Modified-Version";
 
+/// Header name for the total result count returned on list endpoints.
+pub const TOTAL_RESULTS_HEADER: &str = "Total-Results";
+
 /// Extracts the `Last-Modified-Version` header from a response header map.
 ///
 /// Returns `None` if the header is absent or unparseable. Read responses
@@ -151,6 +154,14 @@ pub const LAST_MODIFIED_VERSION_HEADER: &str = "Last-Modified-Version";
 /// header may legitimately be absent).
 pub fn extract_version(headers: &reqwest::header::HeaderMap) -> Option<i64> {
     headers.get(LAST_MODIFIED_VERSION_HEADER).and_then(|v| v.to_str().ok()).and_then(|s| s.parse::<i64>().ok())
+}
+
+/// Extracts the `Total-Results` header from a list response header map.
+///
+/// Returns `None` if the header is absent or unparseable. Used to determine
+/// whether a next-page cursor should be returned.
+pub fn extract_total_results(headers: &reqwest::header::HeaderMap) -> Option<u64> {
+    headers.get(TOTAL_RESULTS_HEADER).and_then(|v| v.to_str().ok()).and_then(|s| s.parse::<u64>().ok())
 }
 
 /// Parses a library type string into a progenitor-generated enum.

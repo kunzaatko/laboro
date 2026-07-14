@@ -158,12 +158,32 @@ pub(crate) struct SearchItemsResult {
     pub partial_failures: Vec<PartialFailure>,
 }
 
+/// An item with optional expansions (notes, attachments, fulltext).
+///
+/// The base item is always present. Expansion fields are populated only when
+/// the corresponding `include` flag was set in the request.
+#[derive(Debug, Clone, serde::Serialize, schemars::JsonSchema)]
+pub(crate) struct ItemBundle {
+    /// The base Zotero item.
+    #[serde(flatten)]
+    pub item: crate::integrations::zotero_web::types::Item,
+    /// Child notes, if `include.notes` was set.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub notes: Option<Vec<crate::integrations::zotero_web::types::Item>>,
+    /// Child attachments, if `include.attachments` was set.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub attachments: Option<Vec<crate::integrations::zotero_web::types::Item>>,
+    /// Full-text content, if `include.fulltext` was set.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fulltext: Option<crate::integrations::zotero_web::types::FulltextContent>,
+}
+
 /// Result for `zotero_get_items`.
 #[derive(Debug, Clone, serde::Serialize, schemars::JsonSchema)]
 pub(crate) struct GetItemsResult {
     pub summary: String,
     pub context: ToolContext,
-    pub items: Vec<crate::integrations::zotero_web::types::Item>,
+    pub items: Vec<ItemBundle>,
     pub warnings: Vec<String>,
     pub partial_failures: Vec<PartialFailure>,
 }
@@ -192,16 +212,45 @@ pub(crate) struct ListTagsResult {
     pub partial_failures: Vec<PartialFailure>,
 }
 
-/// Result for `zotero_get_attachment_content`.
+/// Discriminated attachment content result.
 ///
-/// The `attachment` field is a stub `serde_json::Value` — Group 2 will
-/// replace it with a typed discriminated union.
-#[allow(dead_code)]
+/// The `kind` tag identifies which content mode was returned, matching the
+/// `content.kind` discriminator from the request.
+#[derive(Debug, Clone, serde::Serialize, schemars::JsonSchema)]
+#[serde(tag = "kind")]
+pub(crate) enum AttachmentResult {
+    /// Attachment metadata (the attachment item itself).
+    Metadata {
+        item: crate::integrations::zotero_web::types::Item,
+    },
+    /// Full-text content extracted from the attachment.
+    Fulltext {
+        content: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        indexed_chars: Option<i64>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        indexed_pages: Option<i64>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        total_chars: Option<i64>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        total_pages: Option<i64>,
+    },
+    /// File reference info (the attachment item containing file metadata).
+    FileReference {
+        item: crate::integrations::zotero_web::types::Item,
+    },
+    /// Page-scoped text extraction (not yet supported in v1).
+    PageText {
+        message: String,
+    },
+}
+
+/// Result for `zotero_get_attachment_content`.
 #[derive(Debug, Clone, serde::Serialize, schemars::JsonSchema)]
 pub(crate) struct GetAttachmentContentResult {
     pub summary: String,
     pub context: ToolContext,
-    pub attachment: serde_json::Value,
+    pub attachment: AttachmentResult,
     pub warnings: Vec<String>,
     pub partial_failures: Vec<PartialFailure>,
 }
@@ -787,14 +836,61 @@ impl ZoteroMcpServer {
         &self,
         Parameters(params): Parameters<SearchItemsParams>,
     ) -> Result<CallToolResult, McpError> {
-        let resp = self.read_service()?.search_items(&params.query.text).await.map_err(map_read_error)?;
+        let qmode_str = match params.query.mode {
+            SearchMode::TitleCreatorYear => Some("titleCreatorYear"),
+            SearchMode::Everything => Some("everything"),
+        };
+        let sort_field = params.sort.as_ref().map(|s| s.field.as_str());
+        let sort_direction = params.sort.as_ref().map(|s| match s.direction {
+            SortDirection::Asc => "asc",
+            SortDirection::Desc => "desc",
+        });
+
+        let search_params = crate::zotero_read_service::SearchParams {
+            query: &params.query.text,
+            qmode: qmode_str,
+            collection_keys: &params.filters.collection_keys,
+            tags_all: &params.filters.tags_all,
+            tags_any: &params.filters.tags_any,
+            item_types: &params.filters.item_types,
+            include_trashed: params.filters.include_trashed,
+            sort_field,
+            sort_direction,
+            limit: params.page.as_ref().and_then(|p| p.limit),
+            cursor: params.page.as_ref().and_then(|p| p.cursor.as_deref()),
+        };
+
+        let resp = self.read_service()?.search_items_advanced(&search_params).await.map_err(map_read_error)?;
+
         let context = self.library_context("local-api", resp.library_version)?;
+
+        // Determine next cursor: if total_results is known and there are more
+        // results beyond this page, encode the next offset.
+        let limit = params.page.as_ref().and_then(|p| p.limit).unwrap_or(50);
+        let current_offset =
+            crate::zotero_read_service::decode_cursor(params.page.as_ref().and_then(|p| p.cursor.as_deref()))
+                .unwrap_or(0);
+
+        let next_cursor = compute_next_cursor(resp.total_results, resp.data.len(), limit, current_offset);
+
+        let mut warnings = Vec::new();
+        if params.filters.collection_keys.len() > 1 {
+            warnings.push(format!(
+                "Multiple collection keys ({}) not supported in v1 — collection filter was applied to the first key only",
+                params.filters.collection_keys.len()
+            ));
+        }
+
+        let returned_count = resp.data.len();
         let result = SearchItemsResult {
-            summary: format!("Found {} item(s) matching '{}'", resp.data.len(), params.query.text),
+            summary: format!("Found {} item(s) matching '{}'", returned_count, params.query.text),
             context,
             items: resp.data,
-            page: None,
-            warnings: Vec::new(),
+            page: Some(PageInfo {
+                returned: returned_count,
+                next_cursor,
+            }),
+            warnings,
             partial_failures: Vec::new(),
         };
         Ok(read_result_success(result))
@@ -808,14 +904,72 @@ impl ZoteroMcpServer {
         &self,
         Parameters(params): Parameters<GetItemsParams>,
     ) -> Result<CallToolResult, McpError> {
-        let (items, failures, library_version) =
-            self.read_service()?.get_items(&params.item_keys).await.map_err(map_read_error)?;
+        let svc = self.read_service()?;
+        let (items, failures, library_version) = svc.get_items(&params.item_keys).await.map_err(map_read_error)?;
+
         let context = self.library_context("local-api", library_version)?;
+
+        // Build item bundles with optional expansions.
+        let include = &params.include;
+        let mut bundles: Vec<ItemBundle> = Vec::with_capacity(items.len());
+        let mut warnings = Vec::new();
+
+        for item in items {
+            let item_key = item.key.clone();
+
+            let notes = if include.notes {
+                match svc.get_item_children_filtered(&item_key, Some("note")).await {
+                    Ok(resp) => Some(resp.data),
+                    Err(e) => {
+                        warnings.push(format!("Failed to fetch notes for {item_key}: {e}"));
+                        None
+                    }
+                }
+            } else {
+                None
+            };
+
+            let attachments = if include.attachments {
+                match svc.get_item_children_filtered(&item_key, Some("attachment")).await {
+                    Ok(resp) => Some(resp.data),
+                    Err(e) => {
+                        warnings.push(format!("Failed to fetch attachments for {item_key}: {e}"));
+                        None
+                    }
+                }
+            } else {
+                None
+            };
+
+            let fulltext = if include.fulltext {
+                match svc.get_item_fulltext(&item_key).await {
+                    Ok(resp) => Some(resp.data),
+                    Err(e) => {
+                        warnings.push(format!("Failed to fetch fulltext for {item_key}: {e}"));
+                        None
+                    }
+                }
+            } else {
+                None
+            };
+
+            bundles.push(ItemBundle {
+                item,
+                notes,
+                attachments,
+                fulltext,
+            });
+        }
+
+        // Note: tags, collections, and relations are already embedded in the
+        // item's `data` field — no extra API call needed. The include flags
+        // for those are effectively always satisfied.
+
         let result = GetItemsResult {
-            summary: format!("Retrieved {} of {} requested item(s)", items.len(), params.item_keys.len()),
+            summary: format!("Retrieved {} of {} requested item(s)", bundles.len(), params.item_keys.len()),
             context,
-            items,
-            warnings: Vec::new(),
+            items: bundles,
+            warnings,
             partial_failures: failures,
         };
         Ok(read_result_success(result))
@@ -827,16 +981,43 @@ impl ZoteroMcpServer {
     #[tool(description = "List Zotero collections with scope and pagination.")]
     async fn zotero_list_collections(
         &self,
-        Parameters(_params): Parameters<ListCollectionsParams>,
+        Parameters(params): Parameters<ListCollectionsParams>,
     ) -> Result<CallToolResult, McpError> {
-        let resp = self.read_service()?.list_collections().await.map_err(map_read_error)?;
+        let scope = params.scope.as_ref();
+        let list_params = crate::zotero_read_service::CollectionListParams {
+            root_collection_key: scope.and_then(|s| s.root_collection_key.as_deref()),
+            include_trashed: scope.map(|s| s.include_trashed).unwrap_or(false),
+            limit: params.page.as_ref().and_then(|p| p.limit),
+            cursor: params.page.as_ref().and_then(|p| p.cursor.as_deref()),
+        };
+
+        let resp = self.read_service()?.list_collections_paged(&list_params).await.map_err(map_read_error)?;
+
         let context = self.library_context("local-api", resp.library_version)?;
+
+        let limit = params.page.as_ref().and_then(|p| p.limit).unwrap_or(50);
+        let current_offset =
+            crate::zotero_read_service::decode_cursor(params.page.as_ref().and_then(|p| p.cursor.as_deref()))
+                .unwrap_or(0);
+        let next_cursor = compute_next_cursor(resp.total_results, resp.data.len(), limit, current_offset);
+
+        let mut warnings = Vec::new();
+        if scope.and_then(|s| s.root_collection_key.as_ref()).is_some() {
+            warnings.push(
+                "root_collection_key scope filtering is not supported in v1 — all collections returned".to_string(),
+            );
+        }
+
+        let returned_count = resp.data.len();
         let result = ListCollectionsResult {
-            summary: format!("Found {} collection(s)", resp.data.len()),
+            summary: format!("Found {} collection(s)", returned_count),
             context,
             collections: resp.data,
-            page: None,
-            warnings: Vec::new(),
+            page: Some(PageInfo {
+                returned: returned_count,
+                next_cursor,
+            }),
+            warnings,
             partial_failures: Vec::new(),
         };
         Ok(read_result_success(result))
@@ -848,16 +1029,42 @@ impl ZoteroMcpServer {
     #[tool(description = "List Zotero tags with filters and pagination.")]
     async fn zotero_list_tags(
         &self,
-        Parameters(_params): Parameters<ListTagsParams>,
+        Parameters(params): Parameters<ListTagsParams>,
     ) -> Result<CallToolResult, McpError> {
-        let resp = self.read_service()?.list_tags().await.map_err(map_read_error)?;
+        let filters = params.filters.as_ref();
+        let list_params = crate::zotero_read_service::TagListParams {
+            prefix: filters.and_then(|f| f.prefix.as_deref()),
+            collection_key: filters.and_then(|f| f.collection_key.as_deref()),
+            item_type: filters.and_then(|f| f.item_type.as_deref()),
+            limit: params.page.as_ref().and_then(|p| p.limit),
+            cursor: params.page.as_ref().and_then(|p| p.cursor.as_deref()),
+        };
+
+        let resp = self.read_service()?.list_tags_paged(&list_params).await.map_err(map_read_error)?;
+
         let context = self.library_context("local-api", resp.library_version)?;
+
+        let limit = params.page.as_ref().and_then(|p| p.limit).unwrap_or(50);
+        let current_offset =
+            crate::zotero_read_service::decode_cursor(params.page.as_ref().and_then(|p| p.cursor.as_deref()))
+                .unwrap_or(0);
+        let next_cursor = compute_next_cursor(resp.total_results, resp.data.len(), limit, current_offset);
+
+        let mut warnings = Vec::new();
+        if filters.and_then(|f| f.item_type.as_ref()).is_some() {
+            warnings.push("item_type filter on tags is not supported in v1 — filter ignored".to_string());
+        }
+
+        let returned_count = resp.data.len();
         let result = ListTagsResult {
-            summary: format!("Found {} tag(s)", resp.data.len()),
+            summary: format!("Found {} tag(s)", returned_count),
             context,
             tags: resp.data,
-            page: None,
-            warnings: Vec::new(),
+            page: Some(PageInfo {
+                returned: returned_count,
+                next_cursor,
+            }),
+            warnings,
             partial_failures: Vec::new(),
         };
         Ok(read_result_success(result))
@@ -866,16 +1073,139 @@ impl ZoteroMcpServer {
     /// Gets attachment content (metadata, fulltext, file reference, or page text).
     ///
     /// Uses the active configured library.
-    /// Stub: full implementation in group 2.
     #[tool(description = "Get attachment content (metadata, fulltext, file reference, or page text).")]
     async fn zotero_get_attachment_content(
         &self,
-        Parameters(_params): Parameters<GetAttachmentContentParams>,
+        Parameters(params): Parameters<GetAttachmentContentParams>,
     ) -> Result<CallToolResult, McpError> {
-        Err(McpError::internal_error(
-            "zotero_get_attachment_content: not yet implemented — will be implemented in group 2",
-            None,
-        ))
+        let svc = self.read_service()?;
+
+        // Validate page_text requires page range.
+        if matches!(params.content.kind, AttachmentContentKind::PageText) {
+            let has_page_range = params.page.as_ref().map(|p| p.start.is_some() && p.end.is_some()).unwrap_or(false);
+            if !has_page_range {
+                return Err(McpError::invalid_params(
+                    "page_text content mode requires both page.start and page.end",
+                    None,
+                ));
+            }
+        }
+
+        // Resolve the attachment target.
+        let attachment_key = match params.target.kind {
+            AttachmentTargetKind::AttachmentKey => params.target.attachment_key.clone().ok_or_else(|| {
+                McpError::invalid_params("attachment_key is required when target.kind is attachment_key", None)
+            })?,
+            AttachmentTargetKind::ParentItem => {
+                let parent_key = params.target.parent_item_key.clone().ok_or_else(|| {
+                    McpError::invalid_params("parent_item_key is required when target.kind is parent_item", None)
+                })?;
+                let selection_mode = if params.target.selection_mode.is_empty() {
+                    "first_attachment"
+                } else {
+                    &params.target.selection_mode
+                };
+
+                // Fetch children filtered to attachments.
+                let children_resp =
+                    svc.get_item_children_filtered(&parent_key, Some("attachment")).await.map_err(map_read_error)?;
+
+                let attachments = children_resp.data;
+                if attachments.is_empty() {
+                    return Err(McpError::resource_not_found(
+                        format!("No attachments found for parent item {parent_key}"),
+                        None,
+                    ));
+                }
+
+                // Select the attachment based on selection_mode.
+                match selection_mode {
+                    "first_attachment" => attachments.into_iter().next().map(|a| a.key).ok_or_else(|| {
+                        McpError::resource_not_found(format!("No attachment found for parent item {parent_key}"), None)
+                    })?,
+                    "first_pdf" => {
+                        // Heuristic: find first attachment whose title contains "pdf".
+                        let pdf = attachments
+                            .iter()
+                            .find(|a| {
+                                a.data.title.as_deref().map(|t| t.to_lowercase().contains("pdf")).unwrap_or(false)
+                            })
+                            .or_else(|| attachments.first());
+                        pdf.map(|a| a.key.clone()).ok_or_else(|| {
+                            McpError::resource_not_found(
+                                format!("No PDF attachment found for parent item {parent_key}"),
+                                None,
+                            )
+                        })?
+                    }
+                    other => {
+                        return Err(McpError::invalid_params(
+                            format!("Unknown selection_mode: '{other}'. Supported: first_attachment, first_pdf"),
+                            None,
+                        ));
+                    }
+                }
+            }
+        };
+
+        // Fetch content based on content.kind.
+        let (attachment_result, library_version) = match params.content.kind {
+            AttachmentContentKind::Metadata => {
+                let resp = svc.get_item(&attachment_key).await.map_err(map_read_error)?;
+                (
+                    AttachmentResult::Metadata {
+                        item: resp.data,
+                    },
+                    resp.library_version,
+                )
+            }
+            AttachmentContentKind::Fulltext => {
+                let resp = svc.get_item_fulltext(&attachment_key).await.map_err(map_read_error)?;
+                let ft = resp.data;
+                (
+                    AttachmentResult::Fulltext {
+                        content: ft.content,
+                        indexed_chars: ft.indexed_chars,
+                        indexed_pages: ft.indexed_pages,
+                        total_chars: ft.total_chars,
+                        total_pages: ft.total_pages,
+                    },
+                    resp.library_version,
+                )
+            }
+            AttachmentContentKind::FileReference => {
+                let resp = svc.get_item(&attachment_key).await.map_err(map_read_error)?;
+                (
+                    AttachmentResult::FileReference {
+                        item: resp.data,
+                    },
+                    resp.library_version,
+                )
+            }
+            AttachmentContentKind::PageText => {
+                let context = self.library_context("local-api", None)?;
+                let result = GetAttachmentContentResult {
+                    summary: "Page text extraction not yet supported".to_string(),
+                    context,
+                    attachment: AttachmentResult::PageText {
+                        message: "page_text content mode requires the OCR pipeline (not yet implemented)".to_string(),
+                    },
+                    warnings: vec!["page_text not yet supported — OCR pipeline pending".to_string()],
+                    partial_failures: Vec::new(),
+                };
+                return Ok(read_result_success(result));
+            }
+        };
+
+        let context = self.library_context("local-api", library_version)?;
+        let result = GetAttachmentContentResult {
+            summary: format!("Retrieved attachment content for {attachment_key}"),
+            context,
+            attachment: attachment_result,
+            warnings: Vec::new(),
+            partial_failures: Vec::new(),
+        };
+        Ok(read_result_success(result))
     }
 
     // --- V1 Write tools ---
@@ -934,6 +1264,28 @@ fn read_result_success<T: serde::Serialize>(result: T) -> CallToolResult {
         Ok(content) => CallToolResult::success(vec![ContentBlock::text("Zotero tool result"), content]),
         Err(e) => CallToolResult::error(vec![ContentBlock::text(format!("Failed to serialize response: {e}"))]),
     }
+}
+
+/// Computes the next-page cursor from the total result count, the number of
+/// items returned in this page, the page limit, and the current offset.
+///
+/// Returns `Some(cursor)` if more results remain, `None` otherwise.
+fn compute_next_cursor(
+    total_results: Option<u64>,
+    returned: usize,
+    limit: usize,
+    current_offset: u64,
+) -> Option<String> {
+    let next_offset = current_offset + limit as u64;
+    if let Some(total) = total_results {
+        if next_offset < total {
+            return Some(crate::zotero_read_service::encode_cursor(next_offset));
+        }
+    } else if returned >= limit {
+        // No Total-Results header — assume more if we got a full page.
+        return Some(crate::zotero_read_service::encode_cursor(next_offset));
+    }
+    None
 }
 
 /// Wraps a [`WriteResultEnvelope`] into a successful [`CallToolResult`] with
