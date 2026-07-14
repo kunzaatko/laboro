@@ -2,6 +2,14 @@
 
 //! Shared Zotero write service — routes metadata edits through the web API.
 //!
+//! ## Visibility
+//!
+//! Types in this module are `pub` so they can be re-exported through the
+//! crate's narrow [`test_support`][crate::test_support] surface for the
+//! `zotero-mcp-tests` workspace member. They are not part of the stable
+//! public API — consumers should use `test_support` rather than importing
+//! this module directly.
+//!
 //! ## Routing Boundary (ARCHITECTURAL INVARIANT)
 //!
 //! Zotero writes go through the **WEB API only** — never the local API.
@@ -41,7 +49,7 @@ use progenitor_client::{Error as ProgenitorError, ResponseValue};
 /// error variants so callers (MCP handlers, index sync) can distinguish
 /// version conflicts from transport failures and configuration issues.
 #[derive(Debug, thiserror::Error)]
-pub(crate) enum WriteError {
+pub enum WriteError {
     /// Version conflict (HTTP 412 Precondition Failed). The item changed since
     /// the supplied `If-Unmodified-Since-Version` — the caller must retry with
     /// fresh version information.
@@ -79,11 +87,11 @@ pub(crate) enum WriteError {
 /// header so callers (MCP tools, index sync) know the new object version
 /// without an extra GET.
 #[derive(Debug, Clone)]
-pub(crate) struct WriteResult {
+pub struct WriteResult {
     /// The item key affected by the write.
-    pub(crate) item_key: String,
+    pub item_key: String,
     /// The new version from the `Last-Modified-Version` response header.
-    pub(crate) new_version: i64,
+    pub new_version: i64,
 }
 
 /// Shared Zotero write service — routes metadata edits through the web API.
@@ -106,7 +114,7 @@ pub(crate) struct WriteResult {
 /// `If-Unmodified-Since-Version` header. A 412 response is mapped to
 /// [`WriteError::Conflict`].
 #[derive(Debug, Clone)]
-pub(crate) struct ZoteroWriteService {
+pub struct ZoteroWriteService {
     /// Progenitor-generated web API client.
     client: crate::integrations::zotero_web::Client,
     /// API key passed to each write method call (`Zotero-API-Key` header).
@@ -117,7 +125,7 @@ impl ZoteroWriteService {
     /// Creates a new write service from a [`ZoteroConfig`].
     ///
     /// Returns [`WriteError::Config`] if no API key is configured.
-    pub(crate) fn new(config: &ZoteroConfig) -> Result<Self, WriteError> {
+    pub fn new(config: &ZoteroConfig) -> Result<Self, WriteError> {
         let api_key =
             config.api_key().ok_or_else(|| WriteError::Config("API key required for web API write access".into()))?;
         Ok(Self {
@@ -135,7 +143,7 @@ impl ZoteroWriteService {
     /// The `version` parameter is forwarded as `If-Unmodified-Since-Version`.
     /// If the item changed since that version, the Zotero API returns 412 and
     /// this method returns [`WriteError::Conflict`].
-    pub(crate) async fn patch_item(
+    pub async fn patch_item(
         &self,
         library_type: &str,
         library_id: i64,
@@ -172,7 +180,7 @@ impl ZoteroWriteService {
     ///
     /// Returns the created item's key and version. Note: the Zotero API
     /// returns `Success` (200) with a body for creates, not 204.
-    pub(crate) async fn create_item(
+    pub async fn create_item(
         &self,
         library_type: &str,
         library_id: i64,
@@ -215,7 +223,7 @@ impl ZoteroWriteService {
     /// The `version` parameter is forwarded as `If-Unmodified-Since-Version`.
     /// If the item changed since that version, the Zotero API returns 412 and
     /// this method returns [`WriteError::Conflict`].
-    pub(crate) async fn delete_item(
+    pub async fn delete_item(
         &self,
         library_type: &str,
         library_id: i64,
