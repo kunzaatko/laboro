@@ -54,11 +54,11 @@ use progenitor_client::{Error as ProgenitorError, ResponseValue};
 /// `library_version` is `Option` because the header may be absent on some
 /// responses (e.g. error fallbacks); callers decide how to handle `None`.
 #[derive(Debug, Clone)]
-pub(crate) struct VersionedResponse<T> {
+pub struct VersionedResponse<T> {
     /// The decoded response payload.
-    pub(crate) data: T,
+    pub data: T,
     /// The `Last-Modified-Version` header value, when present.
-    pub(crate) library_version: Option<i64>,
+    pub library_version: Option<i64>,
 }
 
 /// Errors from Zotero read operations.
@@ -74,13 +74,13 @@ pub(crate) struct VersionedResponse<T> {
 /// transport failures from Zotero-level API errors and configuration issues.
 #[derive(Debug, thiserror::Error)]
 #[error(transparent)]
-pub(crate) struct ReadError(#[from] ZoteroApiError);
+pub struct ReadError(#[from] ZoteroApiError);
 
 impl ReadError {
     /// Returns the underlying integration-layer error.
     ///
     /// Callers match on this to distinguish `Http` / `Api` / `Config` cases.
-    pub(crate) fn inner(&self) -> &ZoteroApiError {
+    pub fn inner(&self) -> &ZoteroApiError {
         &self.0
     }
 }
@@ -104,7 +104,7 @@ impl ReadError {
 /// from the same [`ZoteroConfig`] and reuse the same read logic. MCP handlers
 /// are thin adapters — they delegate to this service and add no business logic.
 #[derive(Debug, Clone)]
-pub(crate) struct ZoteroReadService {
+pub struct ZoteroReadService {
     /// Progenitor-generated client targeting the local API base URL.
     client: WebClient,
 }
@@ -115,7 +115,7 @@ impl ZoteroReadService {
     /// Builds a [`zotero_web::Client`] targeting the configured local API base
     /// URL. The local API requires no API key, so this succeeds even without
     /// one configured.
-    pub(crate) fn new(config: &ZoteroConfig) -> Result<Self, ReadError> {
+    pub fn new(config: &ZoteroConfig) -> Result<Self, ReadError> {
         let client = config.local_client().map_err(ReadError::from)?;
         Ok(Self {
             client,
@@ -128,14 +128,14 @@ impl ZoteroReadService {
     /// The client should be constructed with the local base URL to respect
     /// the routing boundary.
     #[allow(dead_code)]
-    pub(crate) fn with_client(client: WebClient) -> Self {
+    pub fn with_client(client: WebClient) -> Self {
         Self {
             client,
         }
     }
 
     /// Retrieves a single item by key from the local API.
-    pub(crate) async fn get_item(
+    pub async fn get_item(
         &self,
         library_type: &str,
         library_id: &str,
@@ -161,7 +161,7 @@ impl ZoteroReadService {
     }
 
     /// Retrieves the child items (notes, attachments) of a parent item.
-    pub(crate) async fn get_item_children(
+    pub async fn get_item_children(
         &self,
         library_type: &str,
         library_id: &str,
@@ -191,7 +191,7 @@ impl ZoteroReadService {
     ///
     /// This is the local-API `q` search, distinct from semantic retrieval
     /// (Qdrant) — see `ARCHITECTURE.md` invariant #8.
-    pub(crate) async fn search_items(
+    pub async fn search_items(
         &self,
         library_type: &str,
         library_id: &str,
@@ -215,7 +215,7 @@ impl ZoteroReadService {
     }
 
     /// Lists all collections in the library.
-    pub(crate) async fn list_collections(
+    pub async fn list_collections(
         &self,
         library_type: &str,
         library_id: &str,
@@ -238,7 +238,7 @@ impl ZoteroReadService {
     }
 
     /// Lists the items in a collection.
-    pub(crate) async fn get_collection_items(
+    pub async fn get_collection_items(
         &self,
         library_type: &str,
         library_id: &str,
@@ -266,7 +266,7 @@ impl ZoteroReadService {
     }
 
     /// Lists all tags in the library.
-    pub(crate) async fn list_tags(
+    pub async fn list_tags(
         &self,
         library_type: &str,
         library_id: &str,

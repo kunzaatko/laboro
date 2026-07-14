@@ -34,7 +34,7 @@
 //! See `ARCHITECTURE.md` invariant #3 and the `add-zotero-api-mcp-core`
 //! OpenSpec change for the full rationale.
 
-pub(crate) mod zotero_web;
+pub mod zotero_web;
 
 /// Configuration for Zotero API access.
 ///
@@ -49,23 +49,55 @@ pub(crate) mod zotero_web;
 /// This routing is architectural and must never be inverted — see the module
 /// docs and `ARCHITECTURE.md` invariant #3.
 #[derive(Debug, Clone)]
-pub(crate) struct ZoteroConfig {
+pub struct ZoteroConfig {
     /// Local API base URL (for reads). Typically `http://localhost:23119/api/`.
-    pub(crate) local_base_url: String,
+    pub local_base_url: String,
     /// Web API base URL (for reads fallback + writes). Typically
     /// `https://api.zotero.org`.
-    pub(crate) web_base_url: String,
+    pub web_base_url: String,
     /// Zotero API key (required for web API access, especially writes).
     /// Reads via the local API do not require a key.
-    pub(crate) api_key: Option<String>,
+    pub api_key: Option<String>,
     /// Library ID (numeric user ID or group ID). Use `0` for the locally
     /// logged-in user when targeting the local API.
-    pub(crate) library_id: String,
+    pub library_id: String,
     /// Library type: `"users"` or `"groups"`.
-    pub(crate) library_type: String,
+    pub library_type: String,
 }
 
 impl ZoteroConfig {
+    /// Loads Zotero configuration from environment variables.
+    ///
+    /// Variables:
+    /// - `ZOTERO_API_KEY` — API key (for web API; not needed for local reads)
+    /// - `ZOTERO_LIBRARY_ID` — library ID (default: 0 for the local API)
+    /// - `ZOTERO_LIBRARY_TYPE` — library type (default: users)
+    /// - `ZOTERO_LOCAL_BASE_URL` — local API base URL (default: http://localhost:23119/api/)
+    /// - `ZOTERO_WEB_BASE_URL` — web API base URL (default: https://api.zotero.org)
+    ///
+    /// This is infallible — all variables have sensible defaults. It is shared
+    /// by the MCP server, the CLI, and the tests workspace member's helper binary.
+    pub fn from_env() -> Self {
+        let local_base_url =
+            std::env::var("ZOTERO_LOCAL_BASE_URL").unwrap_or_else(|_| "http://localhost:23119/api/".into());
+        let web_base_url = std::env::var("ZOTERO_WEB_BASE_URL").unwrap_or_else(|_| "https://api.zotero.org".into());
+        let api_key = std::env::var("ZOTERO_API_KEY").ok().filter(|s| !s.is_empty());
+        let library_id = std::env::var("ZOTERO_LIBRARY_ID").unwrap_or_else(|_| "0".into());
+        let library_type = std::env::var("ZOTERO_LIBRARY_TYPE").unwrap_or_else(|_| "users".into()).to_lowercase();
+        let library_type = match library_type.as_str() {
+            "group" | "groups" => "groups".to_string(),
+            _ => "users".to_string(),
+        };
+
+        Self {
+            local_base_url,
+            web_base_url,
+            api_key,
+            library_id,
+            library_type,
+        }
+    }
+
     /// Builds a progenitor-generated [`zotero_web::Client`] targeting the
     /// **local** API base URL for reads.
     ///
@@ -74,7 +106,7 @@ impl ZoteroConfig {
     /// a separate client type. The same generated `Client` type is used for
     /// both reads (local) and writes (web); the difference is the base URL and
     /// the methods called.
-    pub(crate) fn local_client(&self) -> Result<zotero_web::Client, ZoteroApiError> {
+    pub fn local_client(&self) -> Result<zotero_web::Client, ZoteroApiError> {
         Ok(zotero_web::Client::new(&self.local_base_url))
     }
 
@@ -85,7 +117,7 @@ impl ZoteroConfig {
     /// The API key itself is not embedded in the client; it is passed to each
     /// generated method call as an explicit parameter (the `Zotero-API-Key`
     /// header parameter in the OpenAPI schema).
-    pub(crate) fn web_client(&self) -> Result<zotero_web::Client, ZoteroApiError> {
+    pub fn web_client(&self) -> Result<zotero_web::Client, ZoteroApiError> {
         if self.api_key.is_none() {
             return Err(ZoteroApiError::Config("API key required for web API access".into()));
         }
@@ -96,7 +128,7 @@ impl ZoteroConfig {
     ///
     /// Used by the write service to pass the key to each progenitor-generated
     /// method call.
-    pub(crate) fn api_key(&self) -> Option<&str> {
+    pub fn api_key(&self) -> Option<&str> {
         self.api_key.as_deref()
     }
 }
@@ -109,7 +141,7 @@ impl ZoteroConfig {
 // (HTTP header extraction, error-level normalization), not domain logic.
 
 /// Header name for the Zotero library version returned on every response.
-pub(crate) const LAST_MODIFIED_VERSION_HEADER: &str = "Last-Modified-Version";
+pub const LAST_MODIFIED_VERSION_HEADER: &str = "Last-Modified-Version";
 
 /// Extracts the `Last-Modified-Version` header from a response header map.
 ///
@@ -117,7 +149,7 @@ pub(crate) const LAST_MODIFIED_VERSION_HEADER: &str = "Last-Modified-Version";
 /// generally include it; callers must handle `None` gracefully (on a success
 /// write, a missing version header is an error; on a 412 error response, the
 /// header may legitimately be absent).
-pub(crate) fn extract_version(headers: &reqwest::header::HeaderMap) -> Option<i64> {
+pub fn extract_version(headers: &reqwest::header::HeaderMap) -> Option<i64> {
     headers.get(LAST_MODIFIED_VERSION_HEADER).and_then(|v| v.to_str().ok()).and_then(|s| s.parse::<i64>().ok())
 }
 
@@ -133,7 +165,7 @@ pub(crate) fn extract_version(headers: &reqwest::header::HeaderMap) -> Option<i6
 /// a generic `String` so both [`ReadError`][crate::zotero_read_service::ReadError]
 /// and [`WriteError`][crate::zotero_write_service::WriteError] can wrap it in
 /// their respective `Config` variants.
-pub(crate) fn parse_library_type<T: std::str::FromStr>(s: &str) -> Result<T, String>
+pub fn parse_library_type<T: std::str::FromStr>(s: &str) -> Result<T, String>
 where
     T::Err: std::fmt::Display,
 {
@@ -146,7 +178,7 @@ where
 /// matchable error variants so callers (shared services) can distinguish
 /// transport failures from Zotero-level API errors and configuration issues.
 #[derive(Debug, thiserror::Error)]
-pub(crate) enum ZoteroApiError {
+pub enum ZoteroApiError {
     /// An HTTP request failed at the transport level.
     #[error("HTTP request failed: {0}")]
     Http(#[from] reqwest::Error),
