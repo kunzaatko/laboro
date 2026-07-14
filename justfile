@@ -112,6 +112,13 @@ setup-dev: _setup-env _install-hooks
     echo "{{ progress }} Running read integration tests..." >&2
     cargo nextest run --package zotero-mcp-tests --no-fail-fast
 
+[doc("Run write integration tests")]
+[group("test")]
+[script("bash")]
+@test-integration-write:
+    echo "{{ progress }} Running write integration tests..." >&2
+    cargo nextest run -E 'package(zotero-mcp-tests) & test(write_integration)' --no-fail-fast
+
 [doc("Run read integration tests")]
 [group("test")]
 @test-integration: test-integration-read

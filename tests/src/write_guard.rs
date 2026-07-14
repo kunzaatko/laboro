@@ -179,16 +179,18 @@ impl WriteFixtureGuard {
 
         let mut errors: Vec<String> = Vec::new();
 
-        // Delete tracked items first.
+        // Delete tracked items first (versioned — Zotero requires the precondition).
+        // A small delay between deletes avoids Zotero API rate limiting (429).
         for item_key in &self.item_keys {
-            if let Err(e) = self.client.delete_item(item_key).await {
+            if let Err(e) = self.client.delete_item_versioned(item_key).await {
                 errors.push(format!("Failed to delete item {item_key}: {e}"));
             }
+            tokio::time::sleep(tokio::time::Duration::from_millis(500)).await;
         }
 
-        // Delete the collection.
+        // Delete the collection (versioned — Zotero requires the precondition).
         if let Some(collection_key) = &self.collection_key {
-            if let Err(e) = self.client.delete_collection(collection_key).await {
+            if let Err(e) = self.client.delete_collection_versioned(collection_key).await {
                 errors.push(format!("Failed to delete collection {collection_key}: {e}"));
             }
         }
@@ -237,13 +239,14 @@ fn try_block_on_cleanup(client: &FixtureClient, item_keys: Vec<String>, collecti
         let mut errors: Vec<String> = Vec::new();
 
         for item_key in &item_keys {
-            if let Err(e) = client.delete_item(item_key).await {
+            if let Err(e) = client.delete_item_versioned(item_key).await {
                 errors.push(format!("delete item {item_key}: {e}"));
             }
+            tokio::time::sleep(tokio::time::Duration::from_millis(500)).await;
         }
 
         if let Some(ck) = &collection_key {
-            if let Err(e) = client.delete_collection(ck).await {
+            if let Err(e) = client.delete_collection_versioned(ck).await {
                 errors.push(format!("delete collection {ck}: {e}"));
             }
         }
