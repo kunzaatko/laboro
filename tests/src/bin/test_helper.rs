@@ -75,8 +75,8 @@ async fn run_bootstrap() -> Result<()> {
     println!();
     println!("┌──────────────────────────────────────────────────────────────────┐");
     println!("│  Reminder: You must sync Zotero before running the read          │");
-    println!("│  integration suite. The local API will not see the fixtures     │");
-    println!("│  until Zotero syncs them from the web API.                      │");
+    println!("│  integration suite. The local API will not see the fixtures      │");
+    println!("│  until Zotero syncs them from the web API.                       │");
     println!("└──────────────────────────────────────────────────────────────────┘");
 
     Ok(())
