@@ -655,9 +655,14 @@ pub(crate) struct GetAttachmentContentParams {
 #[derive(Debug, Clone, Default, serde::Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct WriteOptions {
-    /// If true, stop on first error (default: false — continue and collect partial failures).
+    /// If true, stop on first error and discard remaining operations.
+    ///
+    /// The Zotero web API does not support multi-object transactions, so true
+    /// atomicity (all-or-nothing rollback) is impossible. `atomic` is the
+    /// practical equivalent: stop on first error so the caller knows exactly
+    /// which operations were applied and which were not attempted.
     #[serde(default)]
-    pub stop_on_error: bool,
+    pub atomic: bool,
     /// If true, validate operations but do not execute them.
     #[serde(default)]
     pub dry_run: bool,
@@ -1675,8 +1680,21 @@ mod tests {
     fn write_options_default_is_not_dry_run() {
         let opts = WriteOptions::default();
         assert!(!opts.dry_run);
-        assert!(!opts.stop_on_error);
+        assert!(!opts.atomic);
         assert!(opts.expected_library_version.is_none());
+    }
+
+    #[test]
+    fn write_options_deserializes_atomic_and_dry_run() {
+        let json = serde_json::json!({
+            "atomic": true,
+            "dry_run": true,
+            "expected_library_version": 42
+        });
+        let opts: WriteOptions = serde_json::from_value(json).expect("should deserialize");
+        assert!(opts.atomic);
+        assert!(opts.dry_run);
+        assert_eq!(opts.expected_library_version, Some(42));
     }
 
     // --- AttachmentOperation deserialization ---

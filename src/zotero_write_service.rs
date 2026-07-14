@@ -1,5 +1,3 @@
-#![allow(dead_code)]
-
 //! Shared Zotero write service — routes metadata edits through the web API.
 //!
 //! ## Visibility
@@ -441,7 +439,7 @@ impl ZoteroWriteService {
     /// This is the service-level batch orchestrator called by the
     /// `zotero_write_items` MCP handler. Each operation is executed
     /// sequentially; failures are collected as per-operation outcomes rather
-    /// than aborting the batch (unless `stop_on_error` is set).
+    /// than aborting the batch (unless `atomic` is set).
     ///
     /// When `dry_run` is true, operations are validated but not executed.
     pub(crate) async fn execute_item_operations(
@@ -454,7 +452,7 @@ impl ZoteroWriteService {
             let outcome = self.execute_item_operation(op, options).await;
             let is_error = matches!(outcome.status, WriteOutcomeStatus::Error);
             results.push(outcome);
-            if options.stop_on_error && is_error {
+            if options.atomic && is_error {
                 break;
             }
         }
@@ -595,7 +593,7 @@ impl ZoteroWriteService {
             let outcome = self.execute_collection_operation(op, options).await;
             let is_error = matches!(outcome.status, WriteOutcomeStatus::Error);
             results.push(outcome);
-            if options.stop_on_error && is_error {
+            if options.atomic && is_error {
                 break;
             }
         }
@@ -679,7 +677,7 @@ impl ZoteroWriteService {
             let outcome = self.execute_attachment_operation(op, options).await;
             let is_error = matches!(outcome.status, WriteOutcomeStatus::Error);
             results.push(outcome);
-            if options.stop_on_error && is_error {
+            if options.atomic && is_error {
                 break;
             }
         }
@@ -1075,26 +1073,14 @@ impl ZoteroWriteService {
         title: Option<&str>,
         library_version: Option<i64>,
     ) -> Result<WriteResult, WriteError> {
-        // Read file contents (blocking I/O — use spawn_blocking to avoid
-        // blocking the async runtime).
-        let file_path_owned = file_path.to_owned();
-        let file_data = tokio::task::spawn_blocking(move || std::fs::read(&file_path_owned))
-            .await
-            .map_err(|e| WriteError::Config(format!("failed to read file: {e}")))?
-            .map_err(|e| WriteError::Config(format!("failed to read file {file_path}: {e}")))?;
-
-        let filename = std::path::Path::new(file_path)
-            .file_name()
-            .and_then(|n| n.to_str())
-            .ok_or_else(|| WriteError::Config(format!("cannot extract filename from path: {file_path}")))?;
+        // Read file contents (blocking I/O — delegated to spawn_blocking).
+        let file_data = read_file_blocking(file_path).await?;
+        let filename = filename_from_path(file_path)?;
 
         let content_type = mime_type_from_extension(filename);
         let md5_hash = compute_md5_hex(&file_data);
         let filesize = file_data.len() as i64;
-        let mtime = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_millis() as i64)
-            .unwrap_or(0);
+        let mtime = current_mtime_millis();
 
         // Step 1: Create attachment item.
         let attachment_title = title.unwrap_or(filename);
@@ -1144,45 +1130,37 @@ impl ZoteroWriteService {
 
     /// Replaces the file content of an existing attachment.
     ///
-    /// Uses `If-Match: <expected_version>` (the existing file's MD5) instead
-    /// of `If-None-Match: *`.
+    /// Uses `If-Match: <existing_md5>` (the attachment's current file MD5) for
+    /// the upload authorization, as required by the Zotero file replace flow.
+    /// The `expected_version` parameter is used as an item-level precondition
+    /// (`If-Unmodified-Since-Version`) when fetching the attachment item.
     pub async fn replace_file(
         &self,
         attachment_key: &str,
         expected_version: i64,
         file_path: &str,
     ) -> Result<WriteResult, WriteError> {
-        // Read file contents.
-        let file_path_owned = file_path.to_owned();
-        let file_data = tokio::task::spawn_blocking(move || std::fs::read(&file_path_owned))
-            .await
-            .map_err(|e| WriteError::Config(format!("failed to read file: {e}")))?
-            .map_err(|e| WriteError::Config(format!("failed to read file {file_path}: {e}")))?;
-
-        let filename = std::path::Path::new(file_path)
-            .file_name()
-            .and_then(|n| n.to_str())
-            .ok_or_else(|| WriteError::Config(format!("cannot extract filename from path: {file_path}")))?;
+        // Read file contents (blocking I/O — delegated to spawn_blocking).
+        let file_data = read_file_blocking(file_path).await?;
+        let filename = filename_from_path(file_path)?;
 
         let md5_hash = compute_md5_hex(&file_data);
         let filesize = file_data.len() as i64;
-        let mtime = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_millis() as i64)
-            .unwrap_or(0);
+        let mtime = current_mtime_millis();
 
-        // For replace, we need the existing file's MD5 for If-Match.
-        // The expected_version here is the item version, but the Zotero file
-        // replace flow uses If-Match with the existing file's MD5 hash.
-        // We fetch the attachment item to get its current md5.
-        let current = self.get_item_web(attachment_key).await?;
-        let existing_md5 = current.data.version.map(|v| v.to_string()).unwrap_or_else(|| expected_version.to_string());
+        // Fetch the attachment item via raw HTTP to get its current `md5` field.
+        // The generated `ItemData` type doesn't capture `md5`, so we parse the
+        // raw JSON response. We also check the item version precondition here.
+        let existing_md5 = self.get_attachment_md5(attachment_key, expected_version).await?;
 
-        // Get upload authorization with If-Match.
-        let auth_response =
-            self.authorize_upload(attachment_key, filename, &md5_hash, filesize, mtime, Some(&existing_md5)).await?;
+        // Get upload authorization with If-Match (for replace) or If-None-Match
+        // (for new files without an existing MD5).
+        let auth_response = self
+            .authorize_upload(attachment_key, filename, &md5_hash, filesize, mtime, existing_md5.as_deref())
+            .await?;
 
         if auth_response.exists.map(|e| *e == 1).unwrap_or(false) {
+            // File already exists on server — return the current item version.
             return Ok(WriteResult {
                 item_key: attachment_key.to_owned(),
                 new_version: expected_version,
@@ -1201,17 +1179,76 @@ impl ZoteroWriteService {
             });
         }
 
-        // Register upload.
+        // Register upload and capture the actual post-write version.
         let upload_key = auth_response.upload_key.ok_or_else(|| WriteError::Api {
             status: 200,
             message: "Upload authorization response missing uploadKey".into(),
         })?;
-        self.register_upload(attachment_key, &upload_key).await?;
+        let new_version = self.register_upload(attachment_key, &upload_key).await?;
 
+        // Fall back to the expected version if the server didn't return a
+        // Last-Modified-Version header (shouldn't happen, but be defensive).
         Ok(WriteResult {
             item_key: attachment_key.to_owned(),
-            new_version: expected_version,
+            new_version: new_version.unwrap_or(expected_version),
         })
+    }
+
+    /// Fetches the `md5` field of an attachment item via raw HTTP.
+    ///
+    /// The generated `ItemData` type doesn't capture the `md5` field (it's an
+    /// attachment-specific property with `additionalProperties`), so we fetch
+    /// the item as raw JSON and extract `data.md5`.
+    ///
+    /// The `expected_version` is forwarded as `If-Unmodified-Since-Version`
+    /// for an item-level precondition check.
+    async fn get_attachment_md5(&self, item_key: &str, expected_version: i64) -> Result<Option<String>, WriteError> {
+        let url = format!("{}/{}/{}/items/{}", self.client.baseurl, self.library_type, self.library_id, item_key);
+
+        let response = self
+            .client
+            .client
+            .get(&url)
+            .header("Zotero-API-Key", &self.api_key)
+            .header("Zotero-API-Version", "3")
+            .header("If-Unmodified-Since-Version", expected_version.to_string())
+            .send()
+            .await
+            .map_err(WriteError::Http)?;
+
+        let status = response.status();
+
+        // Check for conflict first (412 — version mismatch).
+        if status.as_u16() == 412 {
+            let server_version = extract_version(response.headers());
+            return Err(WriteError::Conflict {
+                item_key: item_key.to_owned(),
+                expected_version,
+                server_version,
+            });
+        }
+        if !status.is_success() {
+            let body = response.text().await.unwrap_or_default();
+            return Err(WriteError::Api {
+                status: status.as_u16(),
+                message: body,
+            });
+        }
+
+        // Parse the raw JSON to extract data.md5.
+        let json: serde_json::Value = response.json().await.map_err(|e| WriteError::Api {
+            status: status.as_u16(),
+            message: format!("failed to parse attachment item response: {e}"),
+        })?;
+
+        let md5 = json
+            .get("data")
+            .and_then(|d| d.get("md5"))
+            .and_then(|m| m.as_str())
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_owned());
+
+        Ok(md5)
     }
 
     // =====================================================================
@@ -1274,25 +1311,30 @@ impl ZoteroWriteService {
 
         let response = request.send().await.map_err(WriteError::Http)?;
         let status = response.status();
-        let new_version = extract_version(response.headers()).ok_or_else(|| WriteError::Api {
-            status: status.as_u16(),
-            message: "Missing Last-Modified-Version header in create response".into(),
-        })?;
 
+        // Check HTTP status FIRST — on 412, the Last-Modified-Version header
+        // may be absent, and we must return Conflict, not a missing-header error.
+        if status.as_u16() == 412 {
+            let server_version = extract_version(response.headers());
+            return Err(WriteError::Conflict {
+                item_key: "new-item".into(),
+                expected_version: library_version.unwrap_or(0),
+                server_version,
+            });
+        }
         if !status.is_success() {
             let body = response.text().await.unwrap_or_default();
-            if status.as_u16() == 412 {
-                return Err(WriteError::Conflict {
-                    item_key: "new-item".into(),
-                    expected_version: library_version.unwrap_or(0),
-                    server_version: Some(new_version),
-                });
-            }
             return Err(WriteError::Api {
                 status: status.as_u16(),
                 message: body,
             });
         }
+
+        // Only extract Last-Modified-Version for successful responses.
+        let new_version = extract_version(response.headers()).ok_or_else(|| WriteError::Api {
+            status: status.as_u16(),
+            message: "Missing Last-Modified-Version header in create response".into(),
+        })?;
 
         let response_body: types::MultiWriteResponse = response.json().await.map_err(|e| WriteError::Api {
             status: status.as_u16(),
@@ -1331,25 +1373,30 @@ impl ZoteroWriteService {
             .map_err(WriteError::Http)?;
 
         let status = response.status();
-        let new_version = extract_version(response.headers()).ok_or_else(|| WriteError::Api {
-            status: status.as_u16(),
-            message: "Missing Last-Modified-Version header in patch response".into(),
-        })?;
 
+        // Check HTTP status FIRST — on 412, the Last-Modified-Version header
+        // may be absent, and we must return Conflict, not a missing-header error.
+        if status.as_u16() == 412 {
+            let server_version = extract_version(response.headers());
+            return Err(WriteError::Conflict {
+                item_key: item_key.to_owned(),
+                expected_version,
+                server_version,
+            });
+        }
         if !status.is_success() {
-            if status.as_u16() == 412 {
-                return Err(WriteError::Conflict {
-                    item_key: item_key.to_owned(),
-                    expected_version,
-                    server_version: Some(new_version),
-                });
-            }
             let body = response.text().await.unwrap_or_default();
             return Err(WriteError::Api {
                 status: status.as_u16(),
                 message: body,
             });
         }
+
+        // Only extract Last-Modified-Version for successful responses.
+        let new_version = extract_version(response.headers()).ok_or_else(|| WriteError::Api {
+            status: status.as_u16(),
+            message: "Missing Last-Modified-Version header in patch response".into(),
+        })?;
 
         Ok(WriteResult {
             item_key: item_key.to_owned(),
@@ -1452,7 +1499,9 @@ impl ZoteroWriteService {
     ///
     /// Sends a POST to `/{libraryType}/{libraryId}/items/{itemKey}/file` with
     /// `upload=<uploadKey>` and `If-None-Match: *`.
-    async fn register_upload(&self, item_key: &str, upload_key: &str) -> Result<(), WriteError> {
+    ///
+    /// Returns the `Last-Modified-Version` header from the response, when present.
+    async fn register_upload(&self, item_key: &str, upload_key: &str) -> Result<Option<i64>, WriteError> {
         let lt = parse_library_type::<types::AuthorizeFileUploadLibraryType>(&self.library_type)
             .map_err(WriteError::Config)?;
         let ik: types::AuthorizeFileUploadItemKey =
@@ -1477,7 +1526,7 @@ impl ZoteroWriteService {
             .await;
 
         match result {
-            Ok(_) => Ok(()),
+            Ok(rv) => Ok(extract_version(rv.headers())),
             Err(e) => Err(map_write_error(e, item_key, 0)),
         }
     }
@@ -1489,6 +1538,37 @@ impl ZoteroWriteService {
 /// this helper converts it at service construction time.
 fn parse_library_id(s: &str) -> Result<i64, String> {
     s.parse::<i64>().map_err(|_| format!("invalid library ID (not a number): {s}"))
+}
+
+/// Reads a file's contents into a `Vec<u8>`, using `spawn_blocking` to avoid
+/// blocking the async runtime.
+///
+/// Shared by `attach_file` and `replace_file` — both need to read a host-local
+/// file before computing its MD5 and uploading it.
+async fn read_file_blocking(file_path: &str) -> Result<Vec<u8>, WriteError> {
+    let file_path_owned = file_path.to_owned();
+    tokio::task::spawn_blocking(move || std::fs::read(&file_path_owned))
+        .await
+        .map_err(|e| WriteError::Config(format!("failed to join file read task: {e}")))?
+        .map_err(|e| WriteError::Config(format!("failed to read file {file_path}: {e}")))
+}
+
+/// Extracts the filename from a path, returning an error if the path has no
+/// file name component.
+///
+/// Shared by `attach_file` and `replace_file`.
+fn filename_from_path(file_path: &str) -> Result<&str, WriteError> {
+    std::path::Path::new(file_path)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| WriteError::Config(format!("cannot extract filename from path: {file_path}")))
+}
+
+/// Computes the current Unix epoch time in milliseconds.
+///
+/// Shared by `attach_file` and `replace_file` for the `mtime` upload parameter.
+fn current_mtime_millis() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
 }
 
 /// Computes the MD5 hash of a byte slice and returns it as a lowercase hex string.
