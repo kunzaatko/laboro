@@ -24,11 +24,13 @@ use openapiv3::OpenAPI;
 use progenitor::{GenerationSettings, Generator, InterfaceStyle, TagStyle};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    println!("cargo:rerun-if-changed=openapi/zotero-web-api.json");
+    const ZOTERO_WEB_API_SCHEMA_FILE: &str = "openapi/zotero-web-api.json";
+
+    println!("cargo:rerun-if-changed={}", ZOTERO_WEB_API_SCHEMA_FILE);
     println!("cargo:rerun-if-changed=build.rs");
 
     let manifest_dir = std::env::var("CARGO_MANIFEST_DIR").map_err(|e| format!("CARGO_MANIFEST_DIR not set: {e}"))?;
-    let spec_path = PathBuf::from(&manifest_dir).join("openapi/zotero-web-api.json");
+    let spec_path = PathBuf::from(&manifest_dir).join(ZOTERO_WEB_API_SCHEMA_FILE);
 
     // --- Parse the OpenAPI schema --------------------------------------------
 
