@@ -247,4 +247,35 @@ mod tests {
         headers.insert(LAST_MODIFIED_VERSION_HEADER, reqwest::header::HeaderValue::from_static("not-a-number"));
         assert_eq!(extract_version(&headers), None);
     }
+
+    // --- URL construction (routing boundary: local API targets localhost) ---
+
+    #[test]
+    fn url_targets_localhost_not_zotero_org() {
+        let client = ZoteroLocalClient::new("http://localhost:23119/api/".into()).unwrap();
+        let url = client.url("users/0/items/ABCD1234");
+        assert!(url.starts_with("http://localhost:23119"), "local client must target localhost, got: {url}");
+        assert!(!url.contains("api.zotero.org"), "local client must not target api.zotero.org, got: {url}");
+    }
+
+    #[test]
+    fn url_joins_base_and_path() {
+        let client = ZoteroLocalClient::new("http://localhost:23119/api/".into()).unwrap();
+        assert_eq!(client.url("users/0/items/ABCD1234"), "http://localhost:23119/api/users/0/items/ABCD1234");
+    }
+
+    #[test]
+    fn url_normalizes_trailing_slash_on_base() {
+        let client = ZoteroLocalClient::new("http://localhost:23119/api".into()).unwrap();
+        assert_eq!(client.url("users/0/items"), "http://localhost:23119/api/users/0/items");
+    }
+
+    #[test]
+    fn url_preserves_path_segments() {
+        let client = ZoteroLocalClient::new("http://localhost:23119/api/".into()).unwrap();
+        assert_eq!(
+            client.url("users/0/collections/KEY123/items"),
+            "http://localhost:23119/api/users/0/collections/KEY123/items"
+        );
+    }
 }

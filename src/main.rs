@@ -10,6 +10,9 @@ mod storage;
 mod zotero_read_service;
 mod zotero_write_service;
 
+#[cfg(test)]
+mod routing_boundary_tests;
+
 use anyhow::Result;
 use clap::Parser;
 

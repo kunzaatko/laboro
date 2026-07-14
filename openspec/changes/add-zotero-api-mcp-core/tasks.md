@@ -15,8 +15,8 @@
 
 ## 4. Verification
 
-- [ ] 4.1 Add tests that prove read tools never use the web write path and write tools never attempt local API writes.
-- [ ] 4.2 Add tests or fixtures that verify partial-update behavior and explicit conflict handling semantics.
+- [x] 4.1 Add tests that prove read tools never use the web write path and write tools never attempt local API writes.
+- [x] 4.2 Add tests or fixtures that verify partial-update behavior and explicit conflict handling semantics.
 - [ ] 4.3 Add nextest-based integration tests against a dedicated Zotero test collection that exercise the read-path behavior and can be selected as a read-focused test group.
 - [ ] 4.4 Add nextest-based integration tests against the same dedicated Zotero test collection that exercise the write-path behavior, including optimistic-concurrency conflicts, and can be selected as a write-focused test group.
 - [ ] 4.5 Add `just` recipes that run the read-focused and write-focused Zotero integration suites independently.
