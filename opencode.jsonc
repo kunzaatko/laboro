@@ -25,5 +25,13 @@
             "repository": "langchain-ai/langchain",
             "description": "Langchain is a Python framework for LLM applications. The qdrant integration is under `langchain/libs/partners/qdrant."
         }
+    },
+    "permission":{
+        "external_directory": {
+            "~/.cargo/registry/src/" : "allow"
+        },
+        "edit": {
+            "~/.cargo/registry/src/": "deny"
+        }
     }
 }
