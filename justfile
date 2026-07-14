@@ -82,7 +82,39 @@ setup-dev: _setup-env _install-hooks
 @test:
     set -euo pipefail
     echo "{{ progress }} Running all tests..." >&2
-    cargo nextest run --no-fail-fast
+    cargo nextest run --workspace --no-fail-fast
+
+[doc("Run unit tests")]
+[group("test")]
+[script("bash")]
+@test-unit:
+    echo "{{ progress }} Running unit tests..." >&2
+    cargo nextest run --package zotero-mcp-server --no-fail-fast
+
+[doc("Bootstrap read integration tests")]
+[group("test")]
+[script("bash")]
+@test-integration-read-bootstrap:
+    echo "{{ progress }} Running read integration tests..." >&2
+    cargo run --package zotero-mcp-tests --bin zotero-mcp-test-helper -- read-tests-bootstrap
+
+[doc("Cleanup read integration tests")]
+[group("test")]
+[script("bash")]
+@test-integration-read-cleanup:
+    echo "{{ progress }} Running read integration tests..." >&2
+    cargo run --package zotero-mcp-tests --bin zotero-mcp-test-helper -- read-tests-cleanup
+
+[doc("Run read integration tests")]
+[group("test")]
+[script("bash")]
+@test-integration-read:
+    echo "{{ progress }} Running read integration tests..." >&2
+    cargo nextest run --package zotero-mcp-tests --no-fail-fast
+
+[doc("Run read integration tests")]
+[group("test")]
+@test-integration: test-integration-read
 
 [doc("""
 Internal: ensure a GitHub token is available for remote metadata.
