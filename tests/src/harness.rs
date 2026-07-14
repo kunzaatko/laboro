@@ -3,13 +3,354 @@
 //! This module provides fixture lifecycle management, test-environment helpers,
 //! and shared orchestration used by both read and write integration test suites.
 //!
-//! ## Planned contents
+//! ## Read Fixture Lifecycle
 //!
-//! - **Read fixture bootstrap/cleanup** (task 4.4): the `read-tests-bootstrap`
-//!   and `read-tests-cleanup` subcommands will use harness functions to create,
-//!   refresh, and remove the seeded read collection.
-//! - **Write-test guard** (task 4.6): a guard object that creates isolated
-//!   write fixtures, supports explicit async cleanup, and performs best-effort
-//!   RAII cleanup on drop.
+//! Read integration tests use a **seeded read collection** that is prepared
+//! ahead of the test run by the `zotero-mcp-test-helper` binary (see
+//! `src/bin/test_helper.rs`). The lifecycle is:
 //!
-//! Currently a stub — implementation arrives in tasks 4.4 and 4.6.
+//! 1. **Bootstrap** (`read-tests-bootstrap`): creates or refreshes the seeded
+//!    read collection and items via the Zotero **web API** (writes go through
+//!    the web API per architecture invariant #3).
+//! 2. **Sync**: the user syncs Zotero so the fixtures become visible through
+//!    the **local API** (reads use the local API).
+//! 3. **Run tests**: the read integration suite validates the local read path
+//!    against the seeded collection.
+//! 4. **Cleanup** (`read-tests-cleanup`): removes the seeded read collection
+//!    and associated items via the web API.
+//!
+//! The sync boundary is explicit — the helper binary prints a reminder after
+//! bootstrap. This is a design decision (see the OpenSpec `add-zotero-api-mcp-core`
+//! change, design.md "Manage read fixtures through a logged helper binary with
+//! an explicit sync boundary").
+
+use anyhow::{Context, Result};
+use zotero_mcp::integrations::ZoteroConfig;
+use zotero_mcp::integrations::zotero_web::Client as WebClient;
+use zotero_mcp::integrations::zotero_web::types;
+
+/// Name of the seeded read test collection.
+///
+/// This name is used to find or create the collection during bootstrap and to
+/// locate it during cleanup. It is deterministic so the bootstrap is idempotent.
+pub const READ_TEST_COLLECTION_NAME: &str = "ZoteroMCP Read Test Collection";
+
+/// Titles of the seeded read test items.
+///
+/// These are deterministic so tests can assert on their presence. The titles
+/// are chosen to be searchable via the Zotero `q` parameter.
+pub const READ_TEST_ITEM_TITLES: &[&str] = &[
+    "ZoteroMCP Read Test: Semantic Search Foundations",
+    "ZoteroMCP Read Test: Local API Routing Boundary",
+    "ZoteroMCP Read Test: Optimistic Concurrency Patterns",
+];
+
+/// A Zotero web API client configured for fixture management.
+///
+/// Wraps the progenitor-generated [`WebClient`] with the API key and library
+/// identity needed for write operations. All fixture management goes through
+/// the **web API** (architecture invariant #3: writes → web API only).
+pub struct FixtureClient {
+    client: WebClient,
+    api_key: String,
+    library_type: String,
+    library_id: i64,
+}
+
+impl FixtureClient {
+    /// Creates a new fixture client from a [`ZoteroConfig`].
+    ///
+    /// Requires an API key — returns an error if not configured.
+    pub fn new(config: &ZoteroConfig) -> Result<Self> {
+        let api_key = config
+            .api_key()
+            .ok_or_else(|| anyhow::anyhow!("ZOTERO_API_KEY is required for fixture management (web API writes)"))?
+            .to_owned();
+        let client = config.web_client().map_err(|e| anyhow::anyhow!("{e}"))?;
+        let library_id: i64 =
+            config.library_id.parse().with_context(|| format!("invalid ZOTERO_LIBRARY_ID: {}", config.library_id))?;
+        Ok(Self {
+            client,
+            api_key,
+            library_type: config.library_type.clone(),
+            library_id,
+        })
+    }
+
+    /// Lists all collections in the library via the web API.
+    ///
+    /// Used by bootstrap to find the existing seeded collection and by cleanup
+    /// to locate it for deletion.
+    async fn list_collections(&self) -> Result<Vec<types::Collection>> {
+        let lt: types::ListCollectionsLibraryType = parse_library_type(&self.library_type)?;
+        let rv = self
+            .client
+            .list_collections()
+            .library_type(lt)
+            .library_id(self.library_id)
+            .zotero_api_key(&self.api_key)
+            .zotero_api_version(3)
+            .send()
+            .await
+            .map_err(|e| anyhow::anyhow!("Failed to list collections: {e}"))?;
+        Ok(rv.into_inner())
+    }
+
+    /// Finds the seeded read test collection by name.
+    ///
+    /// Returns the collection if found, `None` otherwise. Used by bootstrap
+    /// (to decide create-vs-refresh) and cleanup (to locate the collection).
+    async fn find_read_test_collection(&self) -> Result<Option<types::Collection>> {
+        let collections = self.list_collections().await?;
+        Ok(collections.into_iter().find(|c| c.data.name == READ_TEST_COLLECTION_NAME))
+    }
+
+    /// Creates the seeded read test collection via the web API.
+    ///
+    /// Returns the created collection key.
+    async fn create_read_test_collection(&self) -> Result<String> {
+        let collection_data = types::CollectionData {
+            name: READ_TEST_COLLECTION_NAME.to_string(),
+            key: None,
+            parent_collection: None,
+            relations: None,
+            version: None,
+        };
+        let lt: types::CreateCollectionsLibraryType = parse_library_type(&self.library_type)?;
+        let rv = self
+            .client
+            .create_collections()
+            .library_type(lt)
+            .library_id(self.library_id)
+            .zotero_api_key(&self.api_key)
+            .zotero_api_version(3)
+            .body(vec![collection_data])
+            .send()
+            .await
+            .map_err(|e| anyhow::anyhow!("Failed to create collection: {e}"))?;
+
+        let response = rv.into_inner();
+        response.success.get("0").map(|s| s.to_owned()).ok_or_else(|| {
+            let failures: Vec<String> = response
+                .failed
+                .iter()
+                .map(|(k, v)| format!("index {k}: {}", v.message.as_deref().unwrap_or("unknown error")))
+                .collect();
+            anyhow::anyhow!("Collection creation failed: {}", failures.join("; "))
+        })
+    }
+
+    /// Creates a journal article item in the specified collection.
+    ///
+    /// Returns the created item key.
+    async fn create_journal_article(&self, collection_key: &str, title: &str) -> Result<String> {
+        let item = types::ItemData {
+            item_type: "journalArticle".to_string(),
+            title: Some(title.to_string()),
+            collections: vec![collection_key.to_string()],
+            creators: Vec::new(),
+            date_added: None,
+            date_modified: None,
+            key: None,
+            parent_item: None,
+            relations: None,
+            tags: Vec::new(),
+            version: None,
+        };
+        let lt: types::CreateItemsLibraryType = parse_library_type(&self.library_type)?;
+        let rv = self
+            .client
+            .create_items()
+            .library_type(lt)
+            .library_id(self.library_id)
+            .zotero_api_key(&self.api_key)
+            .zotero_api_version(3)
+            .body(vec![item])
+            .send()
+            .await
+            .map_err(|e| anyhow::anyhow!("Failed to create item '{title}': {e}"))?;
+
+        let response = rv.into_inner();
+        response.success.get("0").map(|s| s.to_owned()).ok_or_else(|| {
+            let failures: Vec<String> = response
+                .failed
+                .iter()
+                .map(|(k, v)| format!("index {k}: {}", v.message.as_deref().unwrap_or("unknown error")))
+                .collect();
+            anyhow::anyhow!("Item creation failed for '{title}': {}", failures.join("; "))
+        })
+    }
+
+    /// Deletes a single collection by key via the web API.
+    async fn delete_collection(&self, collection_key: &str) -> Result<()> {
+        let lt: types::DeleteCollectionLibraryType = parse_library_type(&self.library_type)?;
+        let ck: types::DeleteCollectionCollectionKey =
+            collection_key.try_into().map_err(|_| anyhow::anyhow!("invalid collection key: {collection_key}"))?;
+        self.client
+            .delete_collection()
+            .library_type(lt)
+            .library_id(self.library_id)
+            .collection_key(ck)
+            .zotero_api_key(&self.api_key)
+            .zotero_api_version(3)
+            .send()
+            .await
+            .map_err(|e| anyhow::anyhow!("Failed to delete collection {collection_key}: {e}"))?;
+        Ok(())
+    }
+
+    /// Lists items in a collection via the web API.
+    ///
+    /// Used by cleanup to find and delete items before removing the collection.
+    async fn list_collection_items(&self, collection_key: &str) -> Result<Vec<types::Item>> {
+        let lt: types::ListCollectionItemsLibraryType = parse_library_type(&self.library_type)?;
+        let ck: types::ListCollectionItemsCollectionKey =
+            collection_key.try_into().map_err(|_| anyhow::anyhow!("invalid collection key: {collection_key}"))?;
+        let rv = self
+            .client
+            .list_collection_items()
+            .library_type(lt)
+            .library_id(self.library_id)
+            .collection_key(ck)
+            .zotero_api_key(&self.api_key)
+            .zotero_api_version(3)
+            .send()
+            .await
+            .map_err(|e| anyhow::anyhow!("Failed to list items in collection {collection_key}: {e}"))?;
+        Ok(rv.into_inner())
+    }
+
+    /// Deletes a single item by key via the web API.
+    async fn delete_item(&self, item_key: &str) -> Result<()> {
+        let lt: types::DeleteItemLibraryType = parse_library_type(&self.library_type)?;
+        let ik: types::DeleteItemItemKey =
+            item_key.try_into().map_err(|_| anyhow::anyhow!("invalid item key: {item_key}"))?;
+        self.client
+            .delete_item()
+            .library_type(lt)
+            .library_id(self.library_id)
+            .item_key(ik)
+            .zotero_api_key(&self.api_key)
+            .zotero_api_version(3)
+            .send()
+            .await
+            .map_err(|e| anyhow::anyhow!("Failed to delete item {item_key}: {e}"))?;
+        Ok(())
+    }
+}
+
+/// Parses a library type string into a progenitor-generated enum.
+///
+/// Each generated operation has its own `LibraryType` enum (e.g.
+/// `ListCollectionsLibraryType`, `CreateCollectionsLibraryType`). These are
+/// structurally identical (variants `Users` and `Groups`) but are distinct
+/// types. This generic helper reuses the `FromStr` impl that progenitor
+/// generates for each enum.
+fn parse_library_type<T: std::str::FromStr>(s: &str) -> Result<T>
+where
+    T::Err: std::fmt::Display,
+{
+    s.parse::<T>().map_err(|e| anyhow::anyhow!("invalid library type: {s} ({e})"))
+}
+
+// --- Bootstrap / Cleanup ---
+
+/// Bootstraps the seeded read test collection and items.
+///
+/// Creates the collection (if it doesn't exist) and the seeded items. Logs
+/// each action to the returned summary. Returns a summary of what was done.
+///
+/// This function is idempotent: if the collection already exists, it reuses it.
+/// Items are always recreated (the bootstrap does not check for existing items
+/// — cleanup before bootstrap is the contributor's responsibility if they want
+/// a clean slate).
+pub async fn bootstrap_read_fixtures(client: &FixtureClient) -> Result<BootstrapSummary> {
+    let mut actions = Vec::new();
+
+    // Find or create the collection.
+    let collection_key = match client.find_read_test_collection().await? {
+        Some(collection) => {
+            let key = collection.key.clone();
+            actions.push(format!("Found existing collection '{READ_TEST_COLLECTION_NAME}' (key: {key})"));
+            key
+        }
+        None => {
+            let key = client.create_read_test_collection().await?;
+            actions.push(format!("Created collection '{READ_TEST_COLLECTION_NAME}' (key: {key})"));
+            key
+        }
+    };
+
+    // Create the seeded items.
+    let mut item_keys = Vec::new();
+    for title in READ_TEST_ITEM_TITLES {
+        let item_key = client.create_journal_article(&collection_key, title).await?;
+        actions.push(format!("Created item '{title}' (key: {item_key})"));
+        item_keys.push(item_key);
+    }
+
+    Ok(BootstrapSummary {
+        collection_key,
+        item_keys,
+        actions,
+    })
+}
+
+/// Cleans up the seeded read test collection and its items.
+///
+/// Deletes all items in the collection first, then deletes the collection
+/// itself. Logs each action to the returned summary. Returns a summary of
+/// what was done.
+///
+/// If the collection is not found, logs that and returns an empty summary.
+pub async fn cleanup_read_fixtures(client: &FixtureClient) -> Result<CleanupSummary> {
+    let mut actions = Vec::new();
+
+    let collection = match client.find_read_test_collection().await? {
+        Some(c) => c,
+        None => {
+            actions.push(format!("Collection '{READ_TEST_COLLECTION_NAME}' not found — nothing to clean up"));
+            return Ok(CleanupSummary {
+                actions,
+            });
+        }
+    };
+
+    let collection_key = collection.key.clone();
+
+    // Delete items in the collection first.
+    let items = client.list_collection_items(&collection_key).await?;
+    actions.push(format!(
+        "Found {} items in collection '{READ_TEST_COLLECTION_NAME}' (key: {collection_key})",
+        items.len()
+    ));
+    for item in &items {
+        let item_key = &item.key;
+        client.delete_item(item_key).await?;
+        actions.push(format!("Deleted item (key: {item_key})"));
+    }
+
+    // Delete the collection itself.
+    client.delete_collection(&collection_key).await?;
+    actions.push(format!("Deleted collection '{READ_TEST_COLLECTION_NAME}' (key: {collection_key})"));
+
+    Ok(CleanupSummary {
+        actions,
+    })
+}
+
+/// Summary of a bootstrap operation.
+pub struct BootstrapSummary {
+    /// The key of the seeded read test collection.
+    pub collection_key: String,
+    /// The keys of the created items.
+    pub item_keys: Vec<String>,
+    /// Human-readable action log entries.
+    pub actions: Vec<String>,
+}
+
+/// Summary of a cleanup operation.
+pub struct CleanupSummary {
+    /// Human-readable action log entries.
+    pub actions: Vec<String>,
+}
