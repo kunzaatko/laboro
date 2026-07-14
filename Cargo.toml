@@ -90,6 +90,18 @@ syn = { version = "2", features = ["full"] }
 # Pretty-printing the generated Rust source.
 prettyplease = "0.2"
 
+[dev-dependencies]
+# HTTP mock server for unit testing the progenitor-generated Zotero client.
+# Justified by the OpenSpec spec (zotero-write-tools/spec.md): Progenitor
+# generates typed `httpmock` helpers that keep unit tests aligned with the
+# OpenAPI surface. This is the recommended way to test generated clients
+# without live HTTP (design.md: "Use Progenitor-generated HTTP mocks for
+# client-level unit tests").
+httpmock = "0.8"
+# Required by Progenitor-generated httpmock helpers (they reference
+# `regex::Regex` directly for path-matching patterns).
+regex = "1"
+
 [package.metadata.dist]
 dist = true
 

@@ -71,5 +71,30 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     fs::write(&dest, formatted_code).map_err(|e| format!("failed to write generated client code: {e}"))?;
     eprintln!("[INFO] Wrote {}", dest.display());
 
+    // --- Generate httpmock test helpers --------------------------------------
+    //
+    // Progenitor can generate strongly-typed `httpmock` helpers that wrap
+    // `httpmock::When` / `httpmock::Then` for each OpenAPI operation. These
+    // let unit tests mock the generated client without live HTTP, keeping
+    // tests aligned with the OpenAPI surface (design decision: "Use
+    // Progenitor-generated HTTP mocks for client-level unit tests").
+    //
+    // The output is written to `OUT_DIR/httpmock.rs` and included in a
+    // `#[cfg(test)]` module via `include!`. The `crate_path` points at the
+    // generated client module so the helpers reference the correct types.
+    //
+    // A fresh `Generator` is used because `generate_tokens` mutates internal
+    // type-space state; reusing it for `httpmock` would duplicate type
+    // registrations.
+    let mut mock_generator = Generator::new(&settings);
+    let mock_tokens = mock_generator
+        .httpmock(&spec, "crate::integrations::zotero_web")
+        .map_err(|e| format!("failed to generate httpmock helpers: {e}"))?;
+    let mock_syntax = syn::parse2(mock_tokens).map_err(|e| format!("failed to parse httpmock tokens: {e}"))?;
+    let mock_code = prettyplease::unparse(&mock_syntax);
+    let mock_dest = PathBuf::from(&out_dir).join("httpmock.rs");
+    fs::write(&mock_dest, &mock_code).map_err(|e| format!("failed to write httpmock helpers: {e}"))?;
+    eprintln!("[INFO] Wrote {} ({} chars)", mock_dest.display(), mock_code.len());
+
     Ok(())
 }
