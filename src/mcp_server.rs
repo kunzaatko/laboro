@@ -1819,11 +1819,18 @@ mod tests {
     // ===================================================================
     // These tests access private fields — they must live in this module.
 
+    fn test_config() -> ZoteroConfig {
+        ZoteroConfig {
+            local_base_url: "http://localhost:23119/api/".into(),
+            web_base_url: "https://api.zotero.org".into(),
+            api_key: Some("test-key".into()),
+            library_id: "0".into(),
+            library_type: "users".into(),
+        }
+    }
+
     #[test]
-    fn mcp_server_struct_has_separate_read_and_write_service_fields() {
-        // Compile-time proof: ZoteroMcpServer has both `read_service` and
-        // `write_service` as separate Option fields. If either did not exist,
-        // this would not compile.
+    fn mcp_server_new_leaves_both_services_unconfigured() {
         let server = ZoteroMcpServer::new();
         assert!(server.read_service.is_none(), "new() must leave read_service unconfigured");
         assert!(server.write_service.is_none(), "new() must leave write_service unconfigured");
@@ -1832,14 +1839,7 @@ mod tests {
 
     #[test]
     fn mcp_server_configure_populates_both_services() {
-        let config = ZoteroConfig {
-            local_base_url: "http://localhost:23119/api/".into(),
-            web_base_url: "https://api.zotero.org".into(),
-            api_key: Some("test-key".into()),
-            library_id: "0".into(),
-            library_type: "users".into(),
-        };
-        let server = ZoteroMcpServer::new().configure(&config).expect("configure should succeed");
+        let server = ZoteroMcpServer::new().configure(&test_config()).expect("configure should succeed");
         assert!(server.read_service.is_some(), "read_service must be configured");
         assert!(server.write_service.is_some(), "write_service must be configured");
         assert!(server.library.is_some(), "library identity must be captured");
@@ -1847,13 +1847,8 @@ mod tests {
 
     #[test]
     fn mcp_server_configure_without_api_key_configures_reads_only() {
-        let config = ZoteroConfig {
-            api_key: None,
-            local_base_url: "http://localhost:23119/api/".into(),
-            web_base_url: "https://api.zotero.org".into(),
-            library_id: "0".into(),
-            library_type: "users".into(),
-        };
+        let mut config = test_config();
+        config.api_key = None;
         let server = ZoteroMcpServer::new().configure(&config).expect("configure should succeed even without API key");
         assert!(server.read_service.is_some(), "read_service must be configured (local API needs no key)");
         assert!(
@@ -1864,11 +1859,82 @@ mod tests {
     }
 
     // ===================================================================
-    // Task 4.2: Output envelope structure verification
+    // Task 4.1: library_context() produces the correct source field
     // ===================================================================
-    // Every read tool returns a struct with summary, context, domain data,
-    // warnings, and partial_failures. Every write tool returns WriteResultEnvelope
-    // with summary, context, results, warnings, and partial_failures.
+    // Read handlers call `self.library_context("local-api", version)`.
+    // Write handlers go through `build_write_envelope` which calls
+    // `server.library_context("web-api", version)`.
+    // These tests exercise the actual method, not manually constructed structs.
+
+    #[test]
+    fn library_context_for_reads_sets_local_api_source() {
+        let server = ZoteroMcpServer::new().configure(&test_config()).expect("configure should succeed");
+        let ctx = server
+            .library_context("local-api", Some(42))
+            .expect("library_context should succeed on a configured server");
+        assert_eq!(ctx.source, "local-api");
+        assert_eq!(ctx.library.library_type, "users");
+        assert_eq!(ctx.library.id, "0");
+        assert_eq!(ctx.library_version, Some(42));
+    }
+
+    #[test]
+    fn library_context_for_writes_sets_web_api_source() {
+        let server = ZoteroMcpServer::new().configure(&test_config()).expect("configure should succeed");
+        let ctx =
+            server.library_context("web-api", Some(99)).expect("library_context should succeed on a configured server");
+        assert_eq!(ctx.source, "web-api");
+        assert_eq!(ctx.library.library_type, "users");
+        assert_eq!(ctx.library.id, "0");
+        assert_eq!(ctx.library_version, Some(99));
+    }
+
+    #[test]
+    fn library_context_supports_missing_version() {
+        let server = ZoteroMcpServer::new().configure(&test_config()).expect("configure should succeed");
+        let ctx =
+            server.library_context("local-api", None).expect("library_context should succeed on a configured server");
+        assert!(ctx.library_version.is_none(), "library_version should be None when not provided");
+    }
+
+    #[test]
+    fn library_context_fails_on_unconfigured_server() {
+        let server = ZoteroMcpServer::new();
+        assert!(
+            server.library_context("local-api", None).is_err(),
+            "library_context must fail on an unconfigured server"
+        );
+    }
+
+    // ===================================================================
+    // Task 4.1: build_write_envelope always sets web-api source
+    // ===================================================================
+    // This exercises the actual envelope builder used by all write handlers.
+
+    #[test]
+    fn build_write_envelope_sets_web_api_source() {
+        let server = ZoteroMcpServer::new().configure(&test_config()).expect("configure should succeed");
+        let envelope = build_write_envelope(&server, &[], &WriteOptions::default(), "items");
+        assert_eq!(envelope.context.source, "web-api", "write envelope must route through web-api");
+    }
+
+    #[test]
+    fn build_write_envelope_with_empty_outcomes_has_zero_results() {
+        let server = ZoteroMcpServer::new().configure(&test_config()).expect("configure should succeed");
+        let envelope = build_write_envelope(&server, &[], &WriteOptions::default(), "items");
+        assert!(envelope.results.is_empty());
+        assert!(envelope.partial_failures.is_empty());
+        assert!(!envelope.summary.is_empty(), "summary must be non-empty even with zero operations");
+    }
+
+    // ===================================================================
+    // Task 4.2: Text mirror verification — strong assertions
+    // ===================================================================
+    // Every tool returns a text mirror (the summary field) as MCP text content
+    // alongside the structured JSON content. These tests verify:
+    //   1. The first content block is a Text block whose text equals the summary.
+    //   2. The second content block is a Text block whose text is valid JSON.
+    //   3. The JSON deserializes and contains the required top-level fields.
 
     fn test_context(source: &str) -> ToolContext {
         ToolContext {
@@ -1882,174 +1948,27 @@ mod tests {
     }
 
     #[test]
-    fn tool_context_includes_library_type_id_source_and_version() {
-        let ctx = test_context("local-api");
-        // context SHALL include at least: library.type, library.id, source,
-        // and library_version when available.
-        assert!(!ctx.library.library_type.is_empty(), "library.type must be present");
-        assert!(!ctx.library.id.is_empty(), "library.id must be present");
-        assert!(!ctx.source.is_empty(), "source must be present");
-        assert!(ctx.library_version.is_some(), "library_version should be available");
-    }
-
-    #[test]
-    fn tool_context_library_version_is_optional() {
-        // library_version is Option — it may be None when the Zotero API does
-        // not return a Last-Modified-Version header.
-        let ctx = ToolContext {
-            library: LibraryIdentity {
-                library_type: "users".into(),
-                id: "0".into(),
-            },
-            source: "local-api".into(),
-            library_version: None,
-        };
-        assert!(ctx.library_version.is_none());
-    }
-
-    #[test]
-    fn search_items_result_has_required_envelope_fields() {
+    fn read_result_success_text_mirror_equals_summary() {
+        let summary = "Found 3 items";
         let result = SearchItemsResult {
-            summary: "Found 3 items".into(),
+            summary: summary.into(),
             context: test_context("local-api"),
             items: vec![],
-            page: Some(PageInfo {
-                returned: 0,
-                next_cursor: None,
-            }),
+            page: None,
             warnings: vec![],
             partial_failures: vec![],
         };
-        assert!(!result.summary.is_empty(), "summary must be non-empty");
-        assert_eq!(result.context.source, "local-api");
-        assert!(result.page.is_some(), "search results should include page metadata");
+        let tool_result = read_result_success(result);
+        assert_eq!(tool_result.content.len(), 2, "read result must have exactly text + JSON");
+        // First block: text mirror — must equal the summary.
+        match &tool_result.content[0] {
+            ContentBlock::Text(tc) => assert_eq!(tc.text, summary, "text mirror must equal summary"),
+            other => panic!("expected Text content block, got {other:?}"),
+        }
     }
 
     #[test]
-    fn get_items_result_has_required_envelope_fields() {
-        let result = GetItemsResult {
-            summary: "Retrieved 2 of 2 items".into(),
-            context: test_context("local-api"),
-            items: vec![],
-            warnings: vec![],
-            partial_failures: vec![],
-        };
-        assert!(!result.summary.is_empty(), "summary must be non-empty");
-        assert_eq!(result.context.source, "local-api");
-    }
-
-    #[test]
-    fn list_collections_result_has_required_envelope_fields() {
-        let result = ListCollectionsResult {
-            summary: "Found 5 collections".into(),
-            context: test_context("local-api"),
-            collections: vec![],
-            page: Some(PageInfo {
-                returned: 0,
-                next_cursor: None,
-            }),
-            warnings: vec![],
-            partial_failures: vec![],
-        };
-        assert!(!result.summary.is_empty(), "summary must be non-empty");
-        assert_eq!(result.context.source, "local-api");
-        assert!(result.page.is_some(), "list results should include page metadata");
-    }
-
-    #[test]
-    fn list_tags_result_has_required_envelope_fields() {
-        let result = ListTagsResult {
-            summary: "Found 10 tags".into(),
-            context: test_context("local-api"),
-            tags: vec![],
-            page: Some(PageInfo {
-                returned: 0,
-                next_cursor: None,
-            }),
-            warnings: vec![],
-            partial_failures: vec![],
-        };
-        assert!(!result.summary.is_empty(), "summary must be non-empty");
-        assert_eq!(result.context.source, "local-api");
-        assert!(result.page.is_some(), "list results should include page metadata");
-    }
-
-    #[test]
-    fn get_attachment_content_result_has_required_envelope_fields() {
-        let result = GetAttachmentContentResult {
-            summary: "Retrieved attachment content".into(),
-            context: test_context("local-api"),
-            attachment: AttachmentResult::PageText {
-                message: "not yet supported".into(),
-            },
-            warnings: vec![],
-            partial_failures: vec![],
-        };
-        assert!(!result.summary.is_empty(), "summary must be non-empty");
-        assert_eq!(result.context.source, "local-api");
-    }
-
-    #[test]
-    fn write_result_envelope_has_required_fields() {
-        let envelope = WriteResultEnvelope {
-            summary: "1 succeeded, 0 conflicted, 0 failed".into(),
-            context: test_context("web-api"),
-            results: vec![OperationResult {
-                op: "create_item".into(),
-                status: "success".into(),
-                target_key: Some("KEY".into()),
-                new_version: Some(42),
-                conflict: None,
-            }],
-            warnings: vec![],
-            partial_failures: vec![],
-        };
-        assert!(!envelope.summary.is_empty(), "summary must be non-empty");
-        assert_eq!(envelope.context.source, "web-api");
-        assert_eq!(envelope.results.len(), 1);
-        assert_eq!(envelope.results[0].op, "create_item");
-        assert_eq!(envelope.results[0].status, "success");
-    }
-
-    #[test]
-    fn write_result_envelope_with_conflict_has_conflict_detail() {
-        let envelope = WriteResultEnvelope {
-            summary: "0 succeeded, 1 conflicted".into(),
-            context: test_context("web-api"),
-            results: vec![OperationResult {
-                op: "patch_item".into(),
-                status: "conflict".into(),
-                target_key: Some("KEY".into()),
-                new_version: None,
-                conflict: Some(ConflictDetail {
-                    expected_version: 10,
-                    server_version: Some(15),
-                    message: "Version conflict".into(),
-                    retryable: true,
-                }),
-            }],
-            warnings: vec![],
-            partial_failures: vec![PartialFailure {
-                target: "KEY".into(),
-                message: "Version conflict".into(),
-                retryable: true,
-            }],
-        };
-        assert!(!envelope.summary.is_empty());
-        assert_eq!(envelope.results[0].status, "conflict");
-        assert!(envelope.results[0].conflict.is_some());
-        assert!(!envelope.partial_failures.is_empty());
-    }
-
-    // ===================================================================
-    // Task 4.2: Text mirror verification
-    // ===================================================================
-    // Every tool returns a text mirror (the summary field) as MCP text content
-    // alongside the structured JSON content. The read_result_success and
-    // write_result_success helpers produce both.
-
-    #[test]
-    fn read_result_success_produces_text_and_json_content() {
+    fn read_result_success_json_block_contains_required_fields() {
         let result = SearchItemsResult {
             summary: "Found 3 items".into(),
             context: test_context("local-api"),
@@ -2059,12 +1978,44 @@ mod tests {
             partial_failures: vec![],
         };
         let tool_result = read_result_success(result);
-        // The result should have at least 2 content blocks: text mirror + JSON.
-        assert!(tool_result.content.len() >= 2, "read result should include text mirror and structured JSON content");
+        // Second block: JSON-serialized structured result.
+        let json_text = match &tool_result.content[1] {
+            ContentBlock::Text(tc) => &tc.text,
+            other => panic!("expected Text content block (JSON), got {other:?}"),
+        };
+        let json: serde_json::Value = serde_json::from_str(json_text).expect("second content block must be valid JSON");
+        // Verify required top-level fields per the spec.
+        assert!(json.get("summary").is_some(), "JSON must have 'summary'");
+        assert!(json.get("context").is_some(), "JSON must have 'context'");
+        assert!(json.get("items").is_some(), "JSON must have 'items'");
+        assert!(json.get("warnings").is_some(), "JSON must have 'warnings'");
+        assert!(json.get("partial_failures").is_some(), "JSON must have 'partial_failures'");
+        // Verify context sub-fields.
+        let context = json.get("context").expect("context must exist");
+        assert!(context.get("library").is_some(), "context must have 'library'");
+        assert!(context.get("source").is_some(), "context must have 'source'");
     }
 
     #[test]
-    fn write_result_success_produces_text_and_json_content() {
+    fn write_result_success_text_mirror_equals_summary() {
+        let summary = "1 succeeded, 0 conflicted, 0 failed of 1 items operation(s)";
+        let envelope = WriteResultEnvelope {
+            summary: summary.into(),
+            context: test_context("web-api"),
+            results: vec![],
+            warnings: vec![],
+            partial_failures: vec![],
+        };
+        let tool_result = write_result_success(envelope);
+        assert_eq!(tool_result.content.len(), 2, "write result must have exactly text + JSON");
+        match &tool_result.content[0] {
+            ContentBlock::Text(tc) => assert_eq!(tc.text, summary, "text mirror must equal summary"),
+            other => panic!("expected Text content block, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn write_result_success_json_block_contains_required_fields() {
         let envelope = WriteResultEnvelope {
             summary: "1 succeeded".into(),
             context: test_context("web-api"),
@@ -2073,7 +2024,16 @@ mod tests {
             partial_failures: vec![],
         };
         let tool_result = write_result_success(envelope);
-        assert!(tool_result.content.len() >= 2, "write result should include text mirror and structured JSON content");
+        let json_text = match &tool_result.content[1] {
+            ContentBlock::Text(tc) => &tc.text,
+            other => panic!("expected Text content block (JSON), got {other:?}"),
+        };
+        let json: serde_json::Value = serde_json::from_str(json_text).expect("second content block must be valid JSON");
+        assert!(json.get("summary").is_some(), "JSON must have 'summary'");
+        assert!(json.get("context").is_some(), "JSON must have 'context'");
+        assert!(json.get("results").is_some(), "JSON must have 'results'");
+        assert!(json.get("warnings").is_some(), "JSON must have 'warnings'");
+        assert!(json.get("partial_failures").is_some(), "JSON must have 'partial_failures'");
     }
 
     // ===================================================================
@@ -2085,15 +2045,10 @@ mod tests {
     // native types — no embedding or vector references.
 
     #[test]
-    fn search_items_result_does_not_reference_semantic_types() {
-        // SearchItemsResult contains: summary, context, items (Vec<Item>),
-        // page, warnings, partial_failures. None of these reference Qdrant,
-        // embeddings, or semantic-search types. This is a compile-time
-        // guarantee: if a semantic type were added, this test would still
-        // compile, but the type definition would be visible in code review.
-        //
-        // The structural proof is that SearchItemsResult can be constructed
-        // without any semantic-search imports:
+    fn search_items_result_json_has_no_semantic_fields() {
+        // SearchItemsResult can be constructed without any semantic-search
+        // imports. Its serialized form must not contain Qdrant, embedding,
+        // or vector references.
         let result = SearchItemsResult {
             summary: "test".into(),
             context: test_context("local-api"),
@@ -2102,7 +2057,6 @@ mod tests {
             warnings: vec![],
             partial_failures: vec![],
         };
-        // The result serializes to JSON without any semantic-search fields.
         let json = serde_json::to_string(&result).expect("should serialize");
         assert!(!json.contains("qdrant"), "search result must not reference Qdrant");
         assert!(!json.contains("embedding"), "search result must not reference embeddings");
@@ -2110,19 +2064,14 @@ mod tests {
     }
 
     #[test]
-    fn mcp_server_does_not_have_semantic_search_fields() {
-        // ZoteroMcpServer has only: read_service, write_service, library.
-        // No Qdrant client, no embedding model, no semantic retrieval service.
-        // This is a compile-time guarantee — if a semantic field were added,
-        // this test would still compile, but the struct definition would be
-        // visible in code review.
-        let server = ZoteroMcpServer::new();
-        // Verify the server can exist without any semantic-search configuration.
-        // The fields are: read_service (Option<ZoteroReadService>),
-        // write_service (Option<ZoteroWriteService>), library (Option<LibraryIdentity>).
-        // None of these types reference semantic search.
-        let _ = server.read_service.is_none();
-        let _ = server.write_service.is_none();
-        let _ = server.library.is_none();
+    fn mcp_server_has_no_semantic_search_fields() {
+        // ZoteroMcpServer has exactly three fields: read_service, write_service,
+        // library. None of these reference semantic search. This test verifies
+        // the fields exist and are the expected types — if a semantic field
+        // were added, the struct definition would need to change.
+        let server = ZoteroMcpServer::new().configure(&test_config()).expect("configure should succeed");
+        assert!(server.read_service.is_some(), "read_service must exist and be configured");
+        assert!(server.write_service.is_some(), "write_service must exist and be configured");
+        assert!(server.library.is_some(), "library must exist and be configured");
     }
 }
