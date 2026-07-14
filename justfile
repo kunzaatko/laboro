@@ -149,8 +149,8 @@ release level="patch" is-dry-run="false": _gh-token
 
     SKIP=lockfile-check cargo release -p zotero-mcp-server --no-publish --push-remote origin {{ level }} {{ if is-dry-run == "false" { "--execute" } else { "" } }}
 
-    {{ if is-dry-run == "true" { 'echo "{{ progress }} Restoring CHANGELOG.md..." >&2 && git restore CHANGELOG.md &&
-    echo "{{ ok }} Restored" >&2' } else { 'echo "{{ ok }} Released: $(git describe --tags)" >&2' } }}
+    {{ if is-dry-run == "true" { 'echo "' + progress + ' Restoring CHANGELOG.md..." >&2 && git restore CHANGELOG.md &&
+    echo "' + ok + ' Restored" >&2' } else { 'echo "' + ok + ' Released: $(git describe --tags)" >&2' } }}
 
 [doc("Build the release binary")]
 [group("dev")]
