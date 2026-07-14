@@ -1,8 +1,8 @@
 ## 1. Align configuration and public MCP contracts
 
-- [ ] 1.1 Update the MCP-facing request/response structs to remove per-call `library_id` and `library_type` from core tool inputs and add the common structured result context (`library`, `source`, version context, warnings, partial failures).
-- [ ] 1.2 Update MCP server configuration and service adapters so the active Zotero library context is sourced from configuration while remaining visible in every tool result.
-- [ ] 1.3 Replace the current tool registration metadata with the v1 core catalog of eight exact tool names and descriptions.
+- [x] 1.1 Update the MCP-facing request/response structs to remove per-call `library_id` and `library_type` from core tool inputs and add the common structured result context (`library`, `source`, version context, warnings, partial failures).
+- [x] 1.2 Update MCP server configuration and service adapters so the active Zotero library context is sourced from configuration while remaining visible in every tool result.
+- [x] 1.3 Replace the current tool registration metadata with the v1 core catalog of eight exact tool names and descriptions.
 
 ## 2. Implement the read-side v1 tool surface
 

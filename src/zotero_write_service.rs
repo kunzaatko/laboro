@@ -119,18 +119,29 @@ pub struct ZoteroWriteService {
     client: crate::integrations::zotero_web::Client,
     /// API key passed to each write method call (`Zotero-API-Key` header).
     api_key: String,
+    /// Active library type (`"users"` or `"groups"`) from configuration.
+    library_type: String,
+    /// Active library ID parsed from configuration.
+    library_id: i64,
 }
 
 impl ZoteroWriteService {
     /// Creates a new write service from a [`ZoteroConfig`].
     ///
     /// Returns [`WriteError::Config`] if no API key is configured.
+    ///
+    /// The active library identity (`library_type`, `library_id`) is sourced
+    /// from the config and stored in the service — write methods no longer
+    /// accept per-call library parameters.
     pub fn new(config: &ZoteroConfig) -> Result<Self, WriteError> {
         let api_key =
             config.api_key().ok_or_else(|| WriteError::Config("API key required for web API write access".into()))?;
+        let library_id = parse_library_id(&config.library_id).map_err(WriteError::Config)?;
         Ok(Self {
             client: config.web_client().map_err(|e| WriteError::Config(e.to_string()))?,
             api_key: api_key.to_owned(),
+            library_type: config.library_type.clone(),
+            library_id,
         })
     }
 
@@ -143,15 +154,15 @@ impl ZoteroWriteService {
     /// The `version` parameter is forwarded as `If-Unmodified-Since-Version`.
     /// If the item changed since that version, the Zotero API returns 412 and
     /// this method returns [`WriteError::Conflict`].
+    ///
+    /// Uses the active library identity stored in the service.
     pub async fn patch_item(
         &self,
-        library_type: &str,
-        library_id: i64,
         item_key: &str,
         version: i64,
         patch: types::ItemPatch,
     ) -> Result<WriteResult, WriteError> {
-        let lt = parse_library_type::<types::PatchItemLibraryType>(library_type).map_err(WriteError::Config)?;
+        let lt = parse_library_type::<types::PatchItemLibraryType>(&self.library_type).map_err(WriteError::Config)?;
         let ik: types::PatchItemItemKey =
             item_key.try_into().map_err(|_| WriteError::Config(format!("invalid item key: {item_key}")))?;
 
@@ -159,7 +170,7 @@ impl ZoteroWriteService {
             .client
             .patch_item()
             .library_type(lt)
-            .library_id(library_id)
+            .library_id(self.library_id)
             .item_key(ik)
             .if_unmodified_since_version(version)
             .zotero_api_key(&self.api_key)
@@ -180,14 +191,14 @@ impl ZoteroWriteService {
     ///
     /// Returns the created item's key and version. Note: the Zotero API
     /// returns `Success` (200) with a body for creates, not 204.
+    ///
+    /// Uses the active library identity stored in the service.
     pub async fn create_item(
         &self,
-        library_type: &str,
-        library_id: i64,
         item: types::ItemData,
         library_version: Option<i64>,
     ) -> Result<WriteResult, WriteError> {
-        let lt = parse_library_type::<types::CreateItemsLibraryType>(library_type).map_err(WriteError::Config)?;
+        let lt = parse_library_type::<types::CreateItemsLibraryType>(&self.library_type).map_err(WriteError::Config)?;
         let items = vec![item];
 
         // Generate a write token for unversioned creates to prevent duplicates.
@@ -201,7 +212,7 @@ impl ZoteroWriteService {
             .client
             .create_items()
             .library_type(lt)
-            .library_id(library_id)
+            .library_id(self.library_id)
             .zotero_api_key(&self.api_key)
             .zotero_api_version(3)
             .body(items);
@@ -223,14 +234,10 @@ impl ZoteroWriteService {
     /// The `version` parameter is forwarded as `If-Unmodified-Since-Version`.
     /// If the item changed since that version, the Zotero API returns 412 and
     /// this method returns [`WriteError::Conflict`].
-    pub async fn delete_item(
-        &self,
-        library_type: &str,
-        library_id: i64,
-        item_key: &str,
-        version: i64,
-    ) -> Result<WriteResult, WriteError> {
-        let lt = parse_library_type::<types::DeleteItemLibraryType>(library_type).map_err(WriteError::Config)?;
+    ///
+    /// Uses the active library identity stored in the service.
+    pub async fn delete_item(&self, item_key: &str, version: i64) -> Result<WriteResult, WriteError> {
+        let lt = parse_library_type::<types::DeleteItemLibraryType>(&self.library_type).map_err(WriteError::Config)?;
         let ik: types::DeleteItemItemKey =
             item_key.try_into().map_err(|_| WriteError::Config(format!("invalid item key: {item_key}")))?;
 
@@ -238,7 +245,7 @@ impl ZoteroWriteService {
             .client
             .delete_item()
             .library_type(lt)
-            .library_id(library_id)
+            .library_id(self.library_id)
             .item_key(ik)
             .if_unmodified_since_version(version)
             .zotero_api_key(&self.api_key)
@@ -307,6 +314,14 @@ impl ZoteroWriteService {
             Err(e) => Err(map_write_error(e, "new-item", expected_version)),
         }
     }
+}
+
+/// Parses a library ID string into an `i64`.
+///
+/// The config stores `library_id` as a string (from environment variables);
+/// this helper converts it at service construction time.
+fn parse_library_id(s: &str) -> Result<i64, String> {
+    s.parse::<i64>().map_err(|_| format!("invalid library ID (not a number): {s}"))
 }
 
 /// Extracts the created item key from a [`types::MultiWriteResponse`].

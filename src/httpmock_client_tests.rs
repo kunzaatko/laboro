@@ -52,7 +52,7 @@ use generated::MockServerExt;
 /// Builds a `ZoteroReadService` pointing at the given mock server URL.
 fn read_service_at(url: &str) -> ZoteroReadService {
     let client = zotero_web::Client::new(url);
-    ZoteroReadService::with_client(client)
+    ZoteroReadService::with_client(client, "users", 0)
 }
 
 /// Builds a `ZoteroWriteService` pointing at the given mock server URL.
@@ -118,7 +118,7 @@ async fn read_get_item_parses_response_and_version() {
     });
 
     let service = read_service_at(&server.base_url());
-    let result = service.get_item("users", "0", "ABCD2345").await.expect("get_item should succeed");
+    let result = service.get_item("ABCD2345").await.expect("get_item should succeed");
 
     assert_eq!(result.data.key, "ABCD2345");
     assert_eq!(result.data.data.title.as_deref(), Some("The Pragmatic Programmer"));
@@ -137,7 +137,7 @@ async fn read_get_item_maps_404_to_api_error() {
     });
 
     let service = read_service_at(&server.base_url());
-    let err = service.get_item("users", "0", "NTFND9XY").await.unwrap_err();
+    let err = service.get_item("NTFND9XY").await.unwrap_err();
     let inner = err.inner();
     match inner {
         crate::integrations::ZoteroApiError::Api {
@@ -163,7 +163,7 @@ async fn read_search_items_returns_versioned_list() {
     });
 
     let service = read_service_at(&server.base_url());
-    let result = service.search_items("users", "0", "rust").await.expect("search_items should succeed");
+    let result = service.search_items("rust").await.expect("search_items should succeed");
 
     assert_eq!(result.data.len(), 2);
     assert_eq!(result.data[0].key, "KEY2345A");
@@ -196,7 +196,7 @@ async fn write_patch_item_returns_new_version() {
     });
 
     let service = write_service_at(&server.base_url());
-    let result = service.patch_item("users", 0, "ABCD2345", 10, patch).await.expect("patch_item should succeed");
+    let result = service.patch_item("ABCD2345", 10, patch).await.expect("patch_item should succeed");
 
     assert_eq!(result.item_key, "ABCD2345");
     assert_eq!(result.new_version, 11);
@@ -224,7 +224,7 @@ async fn write_patch_item_412_maps_to_conflict() {
     });
 
     let service = write_service_at(&server.base_url());
-    let err = service.patch_item("users", 0, "ABCD2345", 10, patch).await.unwrap_err();
+    let err = service.patch_item("ABCD2345", 10, patch).await.unwrap_err();
 
     match err {
         WriteError::Conflict {
@@ -255,7 +255,7 @@ async fn write_delete_item_returns_new_version() {
     });
 
     let service = write_service_at(&server.base_url());
-    let result = service.delete_item("users", 0, "DEL2345X", 5).await.expect("delete_item should succeed");
+    let result = service.delete_item("DEL2345X", 5).await.expect("delete_item should succeed");
 
     assert_eq!(result.item_key, "DEL2345X");
     assert_eq!(result.new_version, 6);
@@ -276,7 +276,7 @@ async fn write_delete_item_412_maps_to_conflict() {
     });
 
     let service = write_service_at(&server.base_url());
-    let err = service.delete_item("users", 0, "DEL2345X", 5).await.unwrap_err();
+    let err = service.delete_item("DEL2345X", 5).await.unwrap_err();
 
     match err {
         WriteError::Conflict {
@@ -311,7 +311,7 @@ async fn write_create_item_returns_key_and_version() {
     });
 
     let service = write_service_at(&server.base_url());
-    let result = service.create_item("users", 0, item, None).await.expect("create_item should succeed");
+    let result = service.create_item(item, None).await.expect("create_item should succeed");
 
     assert_eq!(result.item_key, "NEWKEY9X");
     assert_eq!(result.new_version, 1);
@@ -333,7 +333,7 @@ async fn write_create_item_412_maps_to_conflict() {
     });
 
     let service = write_service_at(&server.base_url());
-    let err = service.create_item("users", 0, item, Some(3)).await.unwrap_err();
+    let err = service.create_item(item, Some(3)).await.unwrap_err();
 
     match err {
         WriteError::Conflict {
@@ -370,7 +370,7 @@ async fn write_patch_item_400_maps_to_api_error() {
     });
 
     let service = write_service_at(&server.base_url());
-    let err = service.patch_item("users", 0, "BADRQS9X", 1, patch).await.unwrap_err();
+    let err = service.patch_item("BADRQS9X", 1, patch).await.unwrap_err();
 
     match err {
         WriteError::Api {

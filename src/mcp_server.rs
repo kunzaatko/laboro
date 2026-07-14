@@ -11,209 +11,227 @@
 //! structured MCP response. No business logic lives here — the `index`
 //! subcommand reuses the same services without going through MCP.
 //!
+//! ## Active Library Context (v1 contract)
+//!
+//! The active Zotero library identity (`library_type`, `library_id`) is sourced
+//! from [`ZoteroConfig`] at server configuration time. Core tool inputs do NOT
+//! accept per-call `library_id` or `library_type` — every tool result includes
+//! the active library identity in its `context` field so the caller always
+//! knows which library was targeted.
+//!
 //! ## Version Context (spec requirement)
 //!
-//! Read responses preserve the Zotero `Last-Modified-Version` header by
-//! including the `library_version` field in each structured response. This
+//! Read and write responses preserve the Zotero `Last-Modified-Version` header
+//! by including the `library_version` field in the structured `context`. This
 //! allows callers to forward the version as `If-Unmodified-Since-Version` on
 //! subsequent writes.
 //!
-//! ## Write Semantics (spec requirement)
-//!
-//! Write tool handlers (`zotero_patch_item`, `zotero_create_item`,
-//! `zotero_delete_item`) route through [`ZoteroWriteService`] (web API only).
-//! They forward the `If-Unmodified-Since-Version` precondition and surface the
-//! updated version from `Last-Modified-Version` on success. On 412, a
-//! structured [`ConflictResponse`] is returned in the MCP error's `data` field.
-//!
 //! ## Native vs Semantic Search (invariant #8)
 //!
-//! [`zotero_search_items`] performs Zotero-native metadata search only. It
-//! does not consult the semantic vector backend — that is a separate
-//! capability.
+//! [`ZoteroMcpServer::zotero_search_items`] performs Zotero-native metadata
+//! search only. It does not consult the semantic vector backend — that is a
+//! separate capability.
 
 use rmcp::{ErrorData as McpError, handler::server::wrapper::Parameters, model::*, schemars, tool, tool_router};
 
 use crate::integrations::ZoteroApiError;
 use crate::integrations::ZoteroConfig;
-use crate::integrations::zotero_web::types;
 use crate::zotero_read_service::{ReadError, ZoteroReadService};
-use crate::zotero_write_service::{WriteError, WriteResult, ZoteroWriteService};
+use crate::zotero_write_service::{WriteError, ZoteroWriteService};
 
-// --- Shared response models ---
+// --- v1 structured output envelope types ---
 
-/// Common envelope for read responses that carry Zotero version context.
+/// Execution context included in every tool result.
 ///
-/// Every MCP read tool returns its payload wrapped in a type that includes the
-/// `library_version` from the `Last-Modified-Version` response header. This
-/// satisfies the spec requirement: "Read responses SHALL preserve Zotero
-/// version context."
-#[derive(Debug, Clone, serde::Serialize)]
-struct VersionedEnvelope<T: serde::Serialize> {
-    /// The response payload.
-    data: T,
-    /// The Zotero library version from the `Last-Modified-Version` header.
+/// Carries the active library identity, the backend source used, and the
+/// most relevant Zotero version context. Satisfies the spec requirement:
+/// "context SHALL include at least library.type, library.id, source, and
+/// library_version when available."
+#[derive(Debug, Clone, serde::Serialize, schemars::JsonSchema)]
+pub struct ToolContext {
+    /// The active Zotero library identity.
+    pub library: LibraryIdentity,
+    /// The backend source: `"local-api"` (reads) or `"web-api"` (writes).
+    pub source: String,
+    /// The Zotero library version from `Last-Modified-Version`, when available.
     /// Forward this as `If-Unmodified-Since-Version` on subsequent writes.
-    library_version: Option<i64>,
+    pub library_version: Option<i64>,
 }
 
-// --- Tool parameter structs ---
-
-/// Parameters for retrieving a single item by key.
-#[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
-struct GetItemParams {
-    #[schemars(description = "Zotero item key (e.g. ABCD2345)")]
-    item_key: String,
-    #[schemars(description = "Library type: 'users' or 'groups'")]
-    library_type: String,
-    #[schemars(description = "Library ID (numeric user ID or group ID; use 0 for the local API)")]
-    library_id: String,
+/// Active Zotero library identity.
+#[derive(Debug, Clone, serde::Serialize, schemars::JsonSchema)]
+pub struct LibraryIdentity {
+    /// Library type: `"users"` or `"groups"`.
+    #[serde(rename = "type")]
+    pub library_type: String,
+    /// Library ID (numeric user ID or group ID).
+    pub id: String,
 }
 
-/// Parameters for retrieving child items of a parent.
-#[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
-struct GetItemChildrenParams {
-    #[schemars(description = "Parent Zotero item key")]
-    item_key: String,
-    #[schemars(description = "Library type: 'users' or 'groups'")]
-    library_type: String,
-    #[schemars(description = "Library ID (use 0 for the local API)")]
-    library_id: String,
+/// Common envelope for read tool results.
+///
+/// Every read tool returns this envelope with stable top-level fields:
+/// `summary`, `context`, domain `data`, optional `page`, `warnings`, and
+/// `partial_failures`.
+#[derive(Debug, Clone, serde::Serialize, schemars::JsonSchema)]
+pub struct ReadResult<T> {
+    /// Short text summary suitable for MCP `content`.
+    pub summary: String,
+    /// Execution context (library, source, version).
+    pub context: ToolContext,
+    /// Domain-specific result data (items, collections, tags, attachment).
+    pub data: T,
+    /// Pagination metadata, when the result is paginated.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub page: Option<PageInfo>,
+    /// Non-fatal warnings encountered during the operation.
+    pub warnings: Vec<String>,
+    /// Partial failures for items that could not be fully resolved.
+    pub partial_failures: Vec<PartialFailure>,
 }
 
-/// Parameters for Zotero-native metadata search.
+/// Common envelope for write tool results.
+///
+/// Every write tool returns this envelope with per-operation outcomes.
+#[allow(dead_code)]
+#[derive(Debug, Clone, serde::Serialize, schemars::JsonSchema)]
+pub struct WriteResultEnvelope {
+    /// Short text summary suitable for MCP `content`.
+    pub summary: String,
+    /// Execution context (library, source, version).
+    pub context: ToolContext,
+    /// Per-operation outcomes.
+    pub results: Vec<OperationResult>,
+    /// Non-fatal warnings.
+    pub warnings: Vec<String>,
+    /// Partial failures for operations that did not succeed.
+    pub partial_failures: Vec<PartialFailure>,
+}
+
+/// Pagination metadata for paginated read results.
+#[derive(Debug, Clone, serde::Serialize, schemars::JsonSchema)]
+pub struct PageInfo {
+    /// Number of items returned in this page.
+    pub returned: usize,
+    /// Opaque cursor for the next page, if more results remain.
+    pub next_cursor: Option<String>,
+}
+
+/// A partial failure for a single item or operation.
+#[derive(Debug, Clone, serde::Serialize, schemars::JsonSchema)]
+pub struct PartialFailure {
+    /// The target identifier (item key, collection key, etc.).
+    pub target: String,
+    /// Human-readable error message.
+    pub message: String,
+    /// Whether the caller may retry this operation.
+    pub retryable: bool,
+}
+
+/// Per-operation outcome for write tools.
+#[allow(dead_code)]
+#[derive(Debug, Clone, serde::Serialize, schemars::JsonSchema)]
+pub struct OperationResult {
+    /// The operation discriminator (e.g. `"create_item"`, `"patch_item"`).
+    pub op: String,
+    /// Status: `"success"`, `"conflict"`, or `"error"`.
+    pub status: String,
+    /// The primary target key for this operation, when one exists.
+    pub target_key: Option<String>,
+    /// The new version from `Last-Modified-Version`, on success.
+    pub new_version: Option<i64>,
+    /// Conflict details, when `status` is `"conflict"`.
+    pub conflict: Option<ConflictDetail>,
+}
+
+/// Structured conflict detail for version-mismatch (HTTP 412) outcomes.
+#[allow(dead_code)]
+#[derive(Debug, Clone, serde::Serialize, schemars::JsonSchema)]
+pub struct ConflictDetail {
+    /// The version the caller supplied as the precondition.
+    pub expected_version: i64,
+    /// The server's current version, if available.
+    pub server_version: Option<i64>,
+    /// Human-readable retry guidance.
+    pub message: String,
+    /// Whether the caller may retry with fresh version information.
+    pub retryable: bool,
+}
+
+// --- v1 tool parameter structs ---
+//
+// Per the v1 contract, NO tool parameter includes `library_id` or
+// `library_type` — the active library is sourced from configuration.
+
+/// Parameters for `zotero_search_items`.
+///
+/// v1 input shape: `query`, `filters`, `sort`, `page`, `include`.
+/// Group 2 will flesh out the full filter/sort/include sections; for now the
+/// minimal `query` field is present so the tool is callable.
 #[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
 struct SearchItemsParams {
-    #[schemars(description = "Search query (Zotero q parameter)")]
+    #[schemars(description = "Search query text (Zotero q parameter)")]
     query: String,
-    #[schemars(description = "Library type: 'users' or 'groups'")]
-    library_type: String,
-    #[schemars(description = "Library ID (use 0 for the local API)")]
-    library_id: String,
 }
 
-/// Parameters for listing collections.
-#[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
-struct ListCollectionsParams {
-    #[schemars(description = "Library type: 'users' or 'groups'")]
-    library_type: String,
-    #[schemars(description = "Library ID (use 0 for the local API)")]
-    library_id: String,
-}
-
-/// Parameters for listing items in a collection.
-#[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
-struct GetCollectionItemsParams {
-    #[schemars(description = "Collection key")]
-    collection_key: String,
-    #[schemars(description = "Library type: 'users' or 'groups'")]
-    library_type: String,
-    #[schemars(description = "Library ID (use 0 for the local API)")]
-    library_id: String,
-}
-
-/// Parameters for listing tags.
-#[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
-struct ListTagsParams {
-    #[schemars(description = "Library type: 'users' or 'groups'")]
-    library_type: String,
-    #[schemars(description = "Library ID (use 0 for the local API)")]
-    library_id: String,
-}
-
-// --- Write tool parameter structs ---
-
-/// Parameters for partially updating a Zotero item via PATCH.
+/// Parameters for `zotero_get_items`.
 ///
-/// The `version` parameter is forwarded as `If-Unmodified-Since-Version`.
-/// Only the fields supplied in `patch` are modified — unspecified fields are
-/// left untouched (PATCH semantics, the primary write path).
+/// v1 input shape: `item_keys`, `include`.
+/// Group 2 will add the `include` expansion section.
 #[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
-struct PatchItemParams {
-    #[schemars(description = "Zotero item key (e.g. ABCD2345)")]
-    item_key: String,
-    #[schemars(description = "Library type: 'users' or 'groups'")]
-    library_type: String,
-    #[schemars(description = "Library ID (numeric user ID or group ID)")]
-    library_id: String,
-    #[schemars(
-        description = "Expected version (If-Unmodified-Since-Version precondition). Obtain from a prior read's library_version."
-    )]
-    version: i64,
-    #[schemars(description = "Partial update body — only supplied fields are modified.")]
-    patch: types::ItemPatch,
+struct GetItemsParams {
+    #[schemars(description = "One or more Zotero item keys (e.g. ABCD2345)")]
+    item_keys: Vec<String>,
 }
 
-/// Parameters for creating a new Zotero item via POST.
-#[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
-struct CreateItemParams {
-    #[schemars(description = "Library type: 'users' or 'groups'")]
-    library_type: String,
-    #[schemars(description = "Library ID (numeric user ID or group ID)")]
-    library_id: String,
-    #[schemars(description = "Full item body to create.")]
-    item: types::ItemData,
-    #[schemars(
-        description = "Optional library version precondition (If-Unmodified-Since-Version). If omitted, a write token prevents duplicate creates."
-    )]
-    library_version: Option<i64>,
-}
-
-/// Parameters for deleting a Zotero item via DELETE.
-#[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
-struct DeleteItemParams {
-    #[schemars(description = "Zotero item key (e.g. ABCD2345)")]
-    item_key: String,
-    #[schemars(description = "Library type: 'users' or 'groups'")]
-    library_type: String,
-    #[schemars(description = "Library ID (numeric user ID or group ID)")]
-    library_id: String,
-    #[schemars(description = "Expected version (If-Unmodified-Since-Version precondition).")]
-    version: i64,
-}
-
-// --- Write response models ---
-
-/// Success response for write operations.
+/// Parameters for `zotero_list_collections`.
 ///
-/// Surfaces the affected item key and the new version from the
-/// `Last-Modified-Version` response header, satisfying the spec requirement:
-/// "reports the resulting updated version information on success."
-#[derive(Debug, Clone, serde::Serialize)]
-struct WriteResponse {
-    /// The item key affected by the write.
-    item_key: String,
-    /// The new version from the `Last-Modified-Version` response header.
-    new_version: i64,
-}
+/// v1 input shape: `scope`, `page`, `include`.
+/// Group 2 will flesh out scope/page/include.
+#[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
+struct ListCollectionsParams {}
 
-impl WriteResponse {
-    fn from_result(result: WriteResult) -> Self {
-        Self {
-            item_key: result.item_key,
-            new_version: result.new_version,
-        }
-    }
-}
-
-/// Structured conflict response for version-mismatch (HTTP 412) errors.
+/// Parameters for `zotero_list_tags`.
 ///
-/// Carries the information a caller needs to retry with a fresh version:
-/// the item key, the version they supplied, and the server's current version
-/// (if available). Satisfies the spec requirement: "returns a structured
-/// conflict response that indicates the update must be retried with fresh
-/// version information."
-#[derive(Debug, Clone, serde::Serialize)]
-struct ConflictResponse {
-    /// The item key that had the conflict.
-    item_key: String,
-    /// The version the caller supplied as the precondition.
-    expected_version: i64,
-    /// The server's current version, if available in the 412 response headers.
-    server_version: Option<i64>,
-    /// Human-readable guidance indicating the update must be retried.
-    message: String,
+/// v1 input shape: `filters`, `page`, `include`.
+/// Group 2 will flesh out filters/page/include.
+#[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
+struct ListTagsParams {}
+
+/// Parameters for `zotero_get_attachment_content`.
+///
+/// v1 input shape: `target`, `content`, optional `page`.
+/// Group 2 will implement the full discriminated target/content model.
+#[allow(dead_code)]
+#[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
+struct GetAttachmentContentParams {
+    #[schemars(description = "Attachment key or parent item key to resolve")]
+    target_key: String,
 }
+
+/// Parameters for `zotero_write_items`.
+///
+/// v1 input shape: `operations[]`, `options`.
+/// Group 3 will implement the full discriminated batch operation model.
+#[allow(dead_code)]
+#[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
+struct WriteItemsParams {}
+
+/// Parameters for `zotero_write_collections`.
+///
+/// v1 input shape: `operations[]`, `options`.
+/// Group 3 will implement the full discriminated batch operation model.
+#[allow(dead_code)]
+#[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
+struct WriteCollectionsParams {}
+
+/// Parameters for `zotero_write_attachments`.
+///
+/// v1 input shape: `operations[]`, `options`.
+/// Group 3 will implement the full discriminated batch operation model.
+#[allow(dead_code)]
+#[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
+struct WriteAttachmentsParams {}
 
 // --- Server ---
 
@@ -225,27 +243,30 @@ struct ConflictResponse {
 /// responses that preserve Zotero version context. Reads use the local API;
 /// writes use the web API (ARCHITECTURE.md invariant #3).
 ///
-/// The server is constructed in two stages to separate static tool metadata
-/// from runtime configuration:
+/// ## Active Library Context
+///
+/// The active Zotero library identity is sourced from [`ZoteroConfig`] at
+/// [`configure`](Self::configure) time. Core tool inputs do NOT accept
+/// per-call `library_id` or `library_type`. Every tool result includes the
+/// active library identity in its `context` field.
+///
+/// ## Two-Stage Construction
 ///
 /// 1. [`new`](ZoteroMcpServer::new) builds the server cheaply — tool metadata is
 ///    compiled by the `#[tool_router]` macro and is available immediately. No
-///    environment variables, network, or config are needed. This lets the
-///    `list_tools` example inspect the tool surface without spinning up the
-///    server.
-/// 2. [`configure`](ZoteroMcpServer::configure) injects the [`ZoteroReadService`]
-///    from a [`ZoteroConfig`]. Until this is called, read-tool handlers return an
+///    environment variables, network, or config are needed.
+/// 2. [`configure`](ZoteroMcpServer::configure) injects the services from a
+///    [`ZoteroConfig`]. Until this is called, tool handlers return an
 ///    "unconfigured" MCP error rather than panicking.
-///
-/// This split mirrors the idiomatic rmcp pattern (cheap `new()` + deferred
-/// runtime wiring) and keeps tool-metadata inspection decoupled from external
-/// dependencies.
 #[derive(Clone)]
 pub struct ZoteroMcpServer {
     /// The read service, injected by [`configure`](ZoteroMcpServer::configure).
     /// `None` until configured — read handlers return an error in that state.
     read_service: Option<ZoteroReadService>,
     write_service: Option<ZoteroWriteService>,
+    /// The active library identity, sourced from config at configure time.
+    /// Included in every tool result's `context`.
+    library: Option<LibraryIdentity>,
 }
 
 impl ZoteroMcpServer {
@@ -253,50 +274,51 @@ impl ZoteroMcpServer {
     ///
     /// Tool metadata (names, descriptions, parameter schemas) is compiled
     /// statically by the `#[tool_router]` macro and is available immediately
-    /// via [`ZoteroMcpServer::tool_router()`]. Read-tool handlers are NOT
+    /// via [`ZoteroMcpServer::tool_router()`]. Tool handlers are NOT
     /// operational until [`configure`](Self::configure) is called.
-    ///
-    /// This is the right entry point for code that only wants to inspect the
-    /// tool surface (e.g. the `list_tools` example) without environment or
-    /// network access.
     pub fn new() -> Self {
         Self {
             read_service: None,
             write_service: None,
+            library: None,
         }
     }
 
     /// Configures the server with a [`ZoteroConfig`], building the
-    /// [`ZoteroReadService`] that backs the read-tool handlers and the [`ZoteroWriteService`]
-    /// backing the write-tool handlers.
+    /// [`ZoteroReadService`] and [`ZoteroWriteService`] and capturing the
+    /// active library identity for inclusion in every tool result.
     ///
-    /// Builds an HTTP client targeting the configured local API base URL — no
-    /// network call is made (the client connects lazily on first request). The
-    /// local API requires no API key, so this succeeds even without one set.
-    ///
-    /// Consumes and returns `self` for chaining:
-    ///
-    /// ```ignore
-    /// let server = ZoteroMcpServer::new()
-    ///     .configure(&config)
-    ///     .expect("read service construction");
-    /// ```
+    /// Builds HTTP clients targeting the configured local and web API base
+    /// URLs — no network call is made (clients connect lazily on first
+    /// request). The local API requires no API key, so read service
+    /// construction succeeds even without one set.
     ///
     /// Returns `anyhow::Result` because construction may fail with either a
-    /// [`ReadError`] (read service) or a [`WriteError`] (write service); this is
-    /// a wiring/setup boundary, so `anyhow` matches the convention over a
-    /// dedicated joined enum.
+    /// [`ReadError`] (read service) or a [`WriteError`] (write service); this
+    /// is a wiring/setup boundary, so `anyhow` matches the convention.
     pub fn configure(mut self, config: &ZoteroConfig) -> anyhow::Result<Self> {
         self.read_service = Some(ZoteroReadService::new(config)?);
-        self.write_service = Some(ZoteroWriteService::new(config)?);
+        // The write service requires an API key; if it's missing, we log a
+        // warning but still configure reads. Write tools will return an error
+        // when called.
+        match ZoteroWriteService::new(config) {
+            Ok(ws) => self.write_service = Some(ws),
+            Err(e) => {
+                // Write service construction failed (likely missing API key).
+                // We still configure reads so read tools work. Write handlers
+                // will return an "unconfigured" error.
+                eprintln!("Warning: write service not configured: {e}");
+            }
+        }
+        self.library = Some(LibraryIdentity {
+            library_type: config.library_type.clone(),
+            id: config.library_id.clone(),
+        });
         Ok(self)
     }
 
     /// Returns the configured read service, or an MCP error if
     /// [`configure`](Self::configure) has not been called.
-    ///
-    /// All read-tool handlers route through this so an unconfigured server
-    /// returns a structured error (`internal_error`) rather than panicking.
     fn read_service(&self) -> Result<&ZoteroReadService, McpError> {
         self.read_service
             .as_ref()
@@ -304,14 +326,26 @@ impl ZoteroMcpServer {
     }
 
     /// Returns the configured write service, or an MCP error if
-    /// [`configure`](Self::configure) has not been called.
-    ///
-    /// All write-tool handlers route through this so an unconfigured server
-    /// returns a structured error (`internal_error`) rather than panicking.
+    /// [`configure`](Self::configure) has not been called or the write service
+    /// could not be constructed (e.g. missing API key).
+    #[allow(dead_code)]
     fn write_service(&self) -> Result<&ZoteroWriteService, McpError> {
-        self.write_service
-            .as_ref()
-            .ok_or_else(|| McpError::internal_error("server is not configured — call configure() first", None))
+        self.write_service.as_ref().ok_or_else(|| {
+            McpError::internal_error("write service is not configured (API key required for writes)", None)
+        })
+    }
+
+    /// Returns the active library identity for tool result context, or an
+    /// MCP error if the server is not configured.
+    fn library_context(&self, source: &str, library_version: Option<i64>) -> Result<ToolContext, McpError> {
+        Ok(ToolContext {
+            library: self
+                .library
+                .clone()
+                .ok_or_else(|| McpError::internal_error("server is not configured — call configure() first", None))?,
+            source: source.to_owned(),
+            library_version,
+        })
     }
 }
 
@@ -329,193 +363,205 @@ impl ZoteroMcpServer {
         "pong".to_string()
     }
 
-    /// Retrieves a single Zotero item by key from the local API.
-    #[tool(
-        name = "zotero_get_item",
-        description = "Retrieve a Zotero item by library identity and item key from the local Zotero API. Returns the item with version context."
-    )]
-    async fn zotero_get_item(&self, Parameters(params): Parameters<GetItemParams>) -> Result<CallToolResult, McpError> {
-        let resp = self
-            .read_service()?
-            .get_item(&params.library_type, &params.library_id, &params.item_key)
-            .await
-            .map_err(map_read_error)?;
-        Ok(versioned_success(resp))
-    }
+    // --- V1 Read tools ---
 
-    /// Retrieves child items (notes, attachments) for a parent item.
-    #[tool(
-        name = "zotero_get_item_children",
-        description = "Retrieve child items (notes, attachments) for a parent Zotero item from the local API."
-    )]
-    async fn zotero_get_item_children(
-        &self,
-        Parameters(params): Parameters<GetItemChildrenParams>,
-    ) -> Result<CallToolResult, McpError> {
-        let resp = self
-            .read_service()?
-            .get_item_children(&params.library_type, &params.library_id, &params.item_key)
-            .await
-            .map_err(map_read_error)?;
-        Ok(versioned_success(resp))
-    }
-
-    /// Performs a Zotero-native metadata search (NOT semantic search).
-    #[tool(
-        name = "zotero_search_items",
-        description = "Search Zotero items by metadata/full-text query (Zotero q parameter). This is native Zotero search, not semantic retrieval."
-    )]
+    /// Searches Zotero items by query with filters, sort, and pagination.
+    ///
+    /// This is native Zotero metadata search, NOT semantic retrieval.
+    /// Uses the active configured library.
+    #[tool(description = "Search Zotero items by query with filters, sort, and pagination.")]
     async fn zotero_search_items(
         &self,
         Parameters(params): Parameters<SearchItemsParams>,
     ) -> Result<CallToolResult, McpError> {
-        let resp = self
-            .read_service()?
-            .search_items(&params.library_type, &params.library_id, &params.query)
-            .await
-            .map_err(map_read_error)?;
-        Ok(versioned_success(resp))
+        let resp = self.read_service()?.search_items(&params.query).await.map_err(map_read_error)?;
+        let context = self.library_context("local-api", resp.library_version)?;
+        let result = ReadResult {
+            summary: format!("Found {} item(s) matching '{}'", resp.data.len(), params.query),
+            context,
+            data: resp.data,
+            page: None,
+            warnings: Vec::new(),
+            partial_failures: Vec::new(),
+        };
+        Ok(read_result_success(result))
     }
 
-    /// Lists all collections in the library.
-    #[tool(
-        name = "zotero_list_collections",
-        description = "List all Zotero collections in the library from the local API."
-    )]
+    /// Gets one or more Zotero items by key with optional expansions.
+    ///
+    /// Uses the active configured library.
+    #[tool(description = "Get one or more Zotero items by key with optional expansions.")]
+    async fn zotero_get_items(
+        &self,
+        Parameters(params): Parameters<GetItemsParams>,
+    ) -> Result<CallToolResult, McpError> {
+        let mut items = Vec::with_capacity(params.item_keys.len());
+        let mut failures = Vec::new();
+        let mut library_version: Option<i64> = None;
+
+        for key in &params.item_keys {
+            match self.read_service()?.get_item(key).await {
+                Ok(resp) => {
+                    items.push(resp.data);
+                    if library_version.is_none() {
+                        library_version = resp.library_version;
+                    }
+                }
+                Err(e) => {
+                    let retryable = !matches!(
+                        e.inner(),
+                        ZoteroApiError::Api {
+                            status: 404,
+                            ..
+                        }
+                    );
+                    failures.push(PartialFailure {
+                        target: key.clone(),
+                        message: format!("{e}"),
+                        retryable,
+                    });
+                }
+            }
+        }
+
+        let context = self.library_context("local-api", library_version)?;
+        let result = ReadResult {
+            summary: format!("Retrieved {} of {} requested item(s)", items.len(), params.item_keys.len()),
+            context,
+            data: items,
+            page: None,
+            warnings: Vec::new(),
+            partial_failures: failures,
+        };
+        Ok(read_result_success(result))
+    }
+
+    /// Lists Zotero collections with scope and pagination.
+    ///
+    /// Uses the active configured library.
+    #[tool(description = "List Zotero collections with scope and pagination.")]
     async fn zotero_list_collections(
         &self,
-        Parameters(params): Parameters<ListCollectionsParams>,
+        Parameters(_params): Parameters<ListCollectionsParams>,
     ) -> Result<CallToolResult, McpError> {
-        let resp = self
-            .read_service()?
-            .list_collections(&params.library_type, &params.library_id)
-            .await
-            .map_err(map_read_error)?;
-        Ok(versioned_success(resp))
+        let resp = self.read_service()?.list_collections().await.map_err(map_read_error)?;
+        let context = self.library_context("local-api", resp.library_version)?;
+        let result = ReadResult {
+            summary: format!("Found {} collection(s)", resp.data.len()),
+            context,
+            data: resp.data,
+            page: None,
+            warnings: Vec::new(),
+            partial_failures: Vec::new(),
+        };
+        Ok(read_result_success(result))
     }
 
-    /// Lists items in a collection.
-    #[tool(name = "zotero_get_collection_items", description = "List items in a Zotero collection from the local API.")]
-    async fn zotero_get_collection_items(
-        &self,
-        Parameters(params): Parameters<GetCollectionItemsParams>,
-    ) -> Result<CallToolResult, McpError> {
-        let resp = self
-            .read_service()?
-            .get_collection_items(&params.library_type, &params.library_id, &params.collection_key)
-            .await
-            .map_err(map_read_error)?;
-        Ok(versioned_success(resp))
-    }
-
-    /// Lists all tags in the library.
-    #[tool(name = "zotero_list_tags", description = "List all Zotero tags in the library from the local API.")]
+    /// Lists Zotero tags with filters and pagination.
+    ///
+    /// Uses the active configured library.
+    #[tool(description = "List Zotero tags with filters and pagination.")]
     async fn zotero_list_tags(
         &self,
-        Parameters(params): Parameters<ListTagsParams>,
+        Parameters(_params): Parameters<ListTagsParams>,
     ) -> Result<CallToolResult, McpError> {
-        let resp =
-            self.read_service()?.list_tags(&params.library_type, &params.library_id).await.map_err(map_read_error)?;
-        Ok(versioned_success(resp))
+        let resp = self.read_service()?.list_tags().await.map_err(map_read_error)?;
+        let context = self.library_context("local-api", resp.library_version)?;
+        let result = ReadResult {
+            summary: format!("Found {} tag(s)", resp.data.len()),
+            context,
+            data: resp.data,
+            page: None,
+            warnings: Vec::new(),
+            partial_failures: Vec::new(),
+        };
+        Ok(read_result_success(result))
     }
 
-    // --- Write tool handlers (thin adapters over ZoteroWriteService) ---
-    //
-    // These handlers route metadata edits through the Zotero WEB API via
-    // `ZoteroWriteService` (ARCHITECTURE.md invariant #3). Each handler
-    // forwards the `If-Unmodified-Since-Version` precondition and returns the
-    // updated version from `Last-Modified-Version` on success. On 412, a
-    // structured conflict response is returned.
-
-    /// Partially updates a Zotero item via PATCH (web API).
+    /// Gets attachment content (metadata, fulltext, file reference, or page text).
     ///
-    /// Only the fields supplied in `patch` are modified. The `version`
-    /// parameter is forwarded as `If-Unmodified-Since-Version`; a version
-    /// mismatch returns a structured conflict response.
-    #[tool(
-        name = "zotero_patch_item",
-        description = "Partially update a Zotero item's metadata via the web API (PATCH). Only supplied fields are modified. Requires a version precondition for optimistic concurrency."
-    )]
-    async fn zotero_patch_item(
+    /// Uses the active configured library.
+    /// Stub: full implementation in group 2.
+    #[tool(description = "Get attachment content (metadata, fulltext, file reference, or page text).")]
+    async fn zotero_get_attachment_content(
         &self,
-        Parameters(params): Parameters<PatchItemParams>,
+        Parameters(_params): Parameters<GetAttachmentContentParams>,
     ) -> Result<CallToolResult, McpError> {
-        let library_id = parse_library_id(&params.library_id)?;
-        let result = self
-            .write_service()?
-            .patch_item(&params.library_type, library_id, &params.item_key, params.version, params.patch)
-            .await
-            .map_err(map_write_error)?;
-        Ok(write_success(result))
+        Err(McpError::internal_error(
+            "zotero_get_attachment_content: not yet implemented — will be implemented in group 2",
+            None,
+        ))
     }
 
-    /// Creates a new Zotero item via POST (web API).
+    // --- V1 Write tools ---
+
+    /// Batch item mutations: create, patch, trash, notes, tags, relations, collection membership.
     ///
-    /// Returns the created item key and the new version. If `library_version`
-    /// is omitted, a write token prevents duplicate creates from retries.
-    #[tool(
-        name = "zotero_create_item",
-        description = "Create a new Zotero item via the web API (POST). Returns the created item key and version."
-    )]
-    async fn zotero_create_item(
+    /// Uses the active configured library. Routes through the web API.
+    /// Stub: full implementation in group 3.
+    #[tool(description = "Batch item mutations: create, patch, trash, notes, tags, relations, collection membership.")]
+    async fn zotero_write_items(
         &self,
-        Parameters(params): Parameters<CreateItemParams>,
+        Parameters(_params): Parameters<WriteItemsParams>,
     ) -> Result<CallToolResult, McpError> {
-        let library_id = parse_library_id(&params.library_id)?;
-        let result = self
-            .write_service()?
-            .create_item(&params.library_type, library_id, params.item, params.library_version)
-            .await
-            .map_err(map_write_error)?;
-        Ok(write_success(result))
+        Err(McpError::internal_error("zotero_write_items: not yet implemented — will be implemented in group 3", None))
     }
 
-    /// Deletes a Zotero item via DELETE (web API).
+    /// Batch collection mutations: create, rename, reparent, trash.
     ///
-    /// The `version` parameter is forwarded as `If-Unmodified-Since-Version`;
-    /// a version mismatch returns a structured conflict response.
-    #[tool(
-        name = "zotero_delete_item",
-        description = "Delete a Zotero item via the web API (DELETE). Requires a version precondition for optimistic concurrency."
-    )]
-    async fn zotero_delete_item(
+    /// Uses the active configured library. Routes through the web API.
+    /// Stub: full implementation in group 3.
+    #[tool(description = "Batch collection mutations: create, rename, reparent, trash.")]
+    async fn zotero_write_collections(
         &self,
-        Parameters(params): Parameters<DeleteItemParams>,
+        Parameters(_params): Parameters<WriteCollectionsParams>,
     ) -> Result<CallToolResult, McpError> {
-        let library_id = parse_library_id(&params.library_id)?;
-        let result = self
-            .write_service()?
-            .delete_item(&params.library_type, library_id, &params.item_key, params.version)
-            .await
-            .map_err(map_write_error)?;
-        Ok(write_success(result))
+        Err(McpError::internal_error(
+            "zotero_write_collections: not yet implemented — will be implemented in group 3",
+            None,
+        ))
+    }
+
+    /// Batch attachment operations: attach file, replace file, trash.
+    ///
+    /// Uses the active configured library. Routes through the web API.
+    /// Stub: full implementation in group 3.
+    #[tool(description = "Batch attachment operations: attach file, replace file, trash.")]
+    async fn zotero_write_attachments(
+        &self,
+        Parameters(_params): Parameters<WriteAttachmentsParams>,
+    ) -> Result<CallToolResult, McpError> {
+        Err(McpError::internal_error(
+            "zotero_write_attachments: not yet implemented — will be implemented in group 3",
+            None,
+        ))
     }
 }
 
 // --- Helpers ---
 
-/// Wraps a [`VersionedResponse`] into a successful [`CallToolResult`] with the
-/// payload as a JSON content block, preserving the `library_version` field.
-fn versioned_success<T: serde::Serialize>(resp: crate::zotero_read_service::VersionedResponse<T>) -> CallToolResult {
-    let envelope = VersionedEnvelope {
-        data: resp.data,
-        library_version: resp.library_version,
-    };
+/// Wraps a [`ReadResult`] into a successful [`CallToolResult`] with the
+/// payload as a JSON content block (structured content) plus a text mirror.
+fn read_result_success<T: serde::Serialize>(result: ReadResult<T>) -> CallToolResult {
+    let summary = result.summary.clone();
+    match ContentBlock::json(result) {
+        Ok(content) => CallToolResult::success(vec![ContentBlock::text(summary), content]),
+        Err(e) => CallToolResult::error(vec![ContentBlock::text(format!("Failed to serialize response: {e}"))]),
+    }
+}
+
+/// Wraps a [`WriteResultEnvelope`] into a successful [`CallToolResult`] with
+/// the payload as a JSON content block plus a text mirror.
+#[allow(dead_code)]
+fn write_result_success(envelope: WriteResultEnvelope) -> CallToolResult {
+    let summary = envelope.summary.clone();
     match ContentBlock::json(envelope) {
-        Ok(content) => CallToolResult::success(vec![content]),
-        Err(e) => {
-            // Serialization should not fail for our own envelope, but handle
-            // defensively rather than panicking.
-            CallToolResult::error(vec![ContentBlock::text(format!("Failed to serialize response: {e}"))])
-        }
+        Ok(content) => CallToolResult::success(vec![ContentBlock::text(summary), content]),
+        Err(e) => CallToolResult::error(vec![ContentBlock::text(format!("Failed to serialize write response: {e}"))]),
     }
 }
 
 /// Maps a [`ReadError`] to an MCP error response.
-///
-/// Uses `anyhow`-style context at the binary boundary per `ARCHITECTURE.md`:
-/// the MCP handler returns a structured error to the MCP client rather than
-/// propagating a typed error.
 fn map_read_error(e: ReadError) -> McpError {
     let message = format!("{e}");
     match e.inner() {
@@ -528,28 +574,14 @@ fn map_read_error(e: ReadError) -> McpError {
     }
 }
 
-// --- Write helpers ---
-
-/// Wraps a [`WriteResult`] into a successful [`CallToolResult`] with the
-/// payload as a JSON content block, surfacing the updated version.
-fn write_success(result: WriteResult) -> CallToolResult {
-    let response = WriteResponse::from_result(result);
-    match ContentBlock::json(response) {
-        Ok(content) => CallToolResult::success(vec![content]),
-        Err(e) => CallToolResult::error(vec![ContentBlock::text(format!("Failed to serialize write response: {e}"))]),
-    }
-}
-
 /// Maps a [`WriteError`] to an MCP error response.
 ///
 /// - `WriteError::Conflict` → structured conflict data in the error's `data`
-///   field, carrying `item_key`, `expected_version`, `server_version`, and a
-///   retry guidance message. Uses `McpError::internal_error` because the
-///   request was well-formed but the optimistic-concurrency precondition
-///   failed — the structured `data` carries the conflict details.
-/// - `WriteError::Config` → `McpError::invalid_params` (caller misconfigured).
+///   field.
+/// - `WriteError::Config` → `McpError::invalid_params`.
 /// - `WriteError::Api` with 404 → `McpError::resource_not_found`.
 /// - Other errors → `McpError::internal_error`.
+#[allow(dead_code)]
 fn map_write_error(e: WriteError) -> McpError {
     let message = format!("{e}");
     match &e {
@@ -558,14 +590,14 @@ fn map_write_error(e: WriteError) -> McpError {
             expected_version,
             server_version,
         } => {
-            let conflict = ConflictResponse {
-                item_key: item_key.clone(),
+            let conflict = ConflictDetail {
                 expected_version: *expected_version,
                 server_version: *server_version,
                 message: format!(
                     "Version conflict: item {item_key} changed since version {expected_version}. \
                      Retry with fresh version information."
                 ),
+                retryable: true,
             };
             let data = serde_json::to_value(&conflict).ok();
             McpError::internal_error(message, data)
@@ -579,63 +611,17 @@ fn map_write_error(e: WriteError) -> McpError {
     }
 }
 
-/// Parses the string `library_id` parameter into the `i64` the write service
-/// expects. Returns an `invalid_params` MCP error if the value is not numeric.
-fn parse_library_id(library_id: &str) -> Result<i64, McpError> {
-    library_id
-        .parse::<i64>()
-        .map_err(|_| McpError::invalid_params(format!("library_id must be a numeric value, got '{library_id}'"), None))
-}
-
-/// Loads Zotero configuration from environment variables.
-///
-/// Variables:
-/// - `ZOTERO_API_KEY` — API key (for web API; not needed for local reads)
-/// - `ZOTERO_LIBRARY_ID` — library ID (default: 0 for the local API)
-/// - `ZOTERO_LIBRARY_TYPE` — library type (default: users)
-/// - `ZOTERO_LOCAL_BASE_URL` — local API base URL (default: http://localhost:23119/api/)
-/// - `ZOTERO_WEB_BASE_URL` — web API base URL (default: https://api.zotero.org)
-///
-/// `#[allow(dead_code)]`: this module is compiled by both the binary crate
-/// (where `serve` and `config_from_env` are used) and the lib crate (where
-/// `ZoteroMcpServer::new` / `tools` are the public entry points). Each crate
-/// uses a disjoint subset, so one always sees the other's entrypoint as dead.
-#[allow(dead_code)]
-fn config_from_env() -> anyhow::Result<ZoteroConfig> {
-    let local_base_url =
-        std::env::var("ZOTERO_LOCAL_BASE_URL").unwrap_or_else(|_| "http://localhost:23119/api/".into());
-    let web_base_url = std::env::var("ZOTERO_WEB_BASE_URL").unwrap_or_else(|_| "https://api.zotero.org".into());
-    let api_key = std::env::var("ZOTERO_API_KEY").ok().filter(|s| !s.is_empty());
-    let library_id = std::env::var("ZOTERO_LIBRARY_ID").unwrap_or_else(|_| "0".into());
-    let library_type = std::env::var("ZOTERO_LIBRARY_TYPE").unwrap_or_else(|_| "users".into()).to_lowercase();
-    let library_type = match library_type.as_str() {
-        "group" | "groups" => "groups".to_string(),
-        _ => "users".to_string(),
-    };
-
-    Ok(ZoteroConfig {
-        local_base_url,
-        web_base_url,
-        api_key,
-        library_id,
-        library_type,
-    })
-}
-
 /// Start the MCP server on stdio and block until the transport closes.
 ///
 /// Constructs the [`ZoteroMcpServer`] from environment configuration. Returns
-/// an error if the read or write service cannot be constructed (e.g. invalid
-/// base URL, or missing API key for the write service).
+/// an error if the read service cannot be constructed.
 ///
-/// `#[allow(dead_code)]`: see [`config_from_env`] — this module is compiled by
-/// both the binary crate (where `serve` is the entrypoint) and the lib crate
-/// (where `ZoteroMcpServer::new` / `configure` are the public entry points).
-/// Each crate uses a disjoint subset, so one always sees the other's entrypoint
-/// as dead.
+/// `#[allow(dead_code)]`: this module is compiled by both the binary crate
+/// (where `serve` is the entrypoint) and the lib crate (where
+/// `ZoteroMcpServer::new` / `configure` are the public entry points).
 #[allow(dead_code)]
 pub(crate) async fn serve() -> anyhow::Result<()> {
-    let config = config_from_env()?;
+    let config = ZoteroConfig::from_env();
     let service = ZoteroMcpServer::new().configure(&config)?;
     let transport = rmcp::transport::stdio();
     let peer = rmcp::ServiceExt::serve(service, transport).await?;

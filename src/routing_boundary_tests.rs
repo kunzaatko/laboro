@@ -169,7 +169,7 @@ fn read_service_with_client_takes_generated_client() {
     // base URL by the caller). This compiles only because the read service
     // wraps the generated client type.
     let client = zotero_web::Client::new("http://localhost:23119/api/");
-    let _service = ZoteroReadService::with_client(client);
+    let _service = ZoteroReadService::with_client(client, "users", 0);
 }
 
 // ---------------------------------------------------------------------------

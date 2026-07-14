@@ -133,9 +133,7 @@ impl WriteFixtureGuard {
         version: i64,
         patch: types::ItemPatch,
     ) -> Result<zotero_mcp::test_support::WriteResult, zotero_mcp::test_support::WriteError> {
-        self.write_service
-            .patch_item(self.client.library_type(), self.client.library_id(), item_key, version, patch)
-            .await
+        self.write_service.patch_item(item_key, version, patch).await
     }
 
     /// Retrieves an item by key via the web API (for verifying updates).

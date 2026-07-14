@@ -85,28 +85,14 @@ impl ReadError {
     }
 }
 
-/// Shared Zotero read service — routes reads through the local API.
-///
-/// Constructed from a [`ZoteroConfig`]. Stores a progenitor-generated
-/// [`zotero_web::Client`] instantiated with the **local** base URL. All read
-/// methods return [`VersionedResponse<T>`] so callers receive the Zotero
-/// library version context needed for downstream write/sync flows.
-///
-/// ## Routing
-///
-/// Reads go through the **LOCAL API only** — never the web API. The routing
-/// boundary is enforced by constructing the client with the local base URL
-/// (`http://localhost:23119/api/`). See `ARCHITECTURE.md` invariant #3.
-///
-/// ## Reuse
-///
-/// Both the `mcp` subcommand and the `index` subcommand construct this service
-/// from the same [`ZoteroConfig`] and reuse the same read logic. MCP handlers
-/// are thin adapters — they delegate to this service and add no business logic.
 #[derive(Debug, Clone)]
 pub struct ZoteroReadService {
     /// Progenitor-generated client targeting the local API base URL.
     client: WebClient,
+    /// Active library type (`"users"` or `"groups"`) from configuration.
+    library_type: String,
+    /// Active library ID parsed from configuration.
+    library_id: i64,
 }
 
 impl ZoteroReadService {
@@ -115,34 +101,40 @@ impl ZoteroReadService {
     /// Builds a [`zotero_web::Client`] targeting the configured local API base
     /// URL. The local API requires no API key, so this succeeds even without
     /// one configured.
+    ///
+    /// The active library identity (`library_type`, `library_id`) is sourced
+    /// from the config and stored in the service — read methods no longer
+    /// accept per-call library parameters.
     pub fn new(config: &ZoteroConfig) -> Result<Self, ReadError> {
         let client = config.local_client().map_err(ReadError::from)?;
+        let library_id = parse_library_id(&config.library_id).map_err(ReadError::from)?;
         Ok(Self {
             client,
+            library_type: config.library_type.clone(),
+            library_id,
         })
     }
 
-    /// Creates a read service from an existing [`zotero_web::Client`].
+    /// Creates a read service from an existing [`zotero_web::Client`] and
+    /// explicit library identity.
     ///
     /// Used by tests and by callers that already hold a configured client.
     /// The client should be constructed with the local base URL to respect
     /// the routing boundary.
     #[allow(dead_code)]
-    pub fn with_client(client: WebClient) -> Self {
+    pub fn with_client(client: WebClient, library_type: &str, library_id: i64) -> Self {
         Self {
             client,
+            library_type: library_type.to_owned(),
+            library_id,
         }
     }
 
     /// Retrieves a single item by key from the local API.
-    pub async fn get_item(
-        &self,
-        library_type: &str,
-        library_id: &str,
-        item_key: &str,
-    ) -> Result<VersionedResponse<types::Item>, ReadError> {
-        let lt = parse_library_type::<types::GetItemLibraryType>(library_type).map_err(ZoteroApiError::Config)?;
-        let lid = parse_library_id(library_id)?;
+    ///
+    /// Uses the active library identity stored in the service.
+    pub async fn get_item(&self, item_key: &str) -> Result<VersionedResponse<types::Item>, ReadError> {
+        let lt = parse_library_type::<types::GetItemLibraryType>(&self.library_type).map_err(ZoteroApiError::Config)?;
         let ik: types::GetItemItemKey =
             item_key.try_into().map_err(|_| ZoteroApiError::Config(format!("invalid item key: {item_key}")))?;
 
@@ -150,7 +142,7 @@ impl ZoteroReadService {
             .client
             .get_item()
             .library_type(lt)
-            .library_id(lid)
+            .library_id(self.library_id)
             .item_key(ik)
             .zotero_api_version(3)
             .send()
@@ -161,15 +153,14 @@ impl ZoteroReadService {
     }
 
     /// Retrieves the child items (notes, attachments) of a parent item.
-    pub async fn get_item_children(
-        &self,
-        library_type: &str,
-        library_id: &str,
-        item_key: &str,
-    ) -> Result<VersionedResponse<Vec<types::Item>>, ReadError> {
-        let lt =
-            parse_library_type::<types::ListItemChildrenLibraryType>(library_type).map_err(ZoteroApiError::Config)?;
-        let lid = parse_library_id(library_id)?;
+    ///
+    /// Uses the active library identity stored in the service.
+    ///
+    /// Used by `zotero_get_items` with `include` expansions (group 2).
+    #[allow(dead_code)]
+    pub async fn get_item_children(&self, item_key: &str) -> Result<VersionedResponse<Vec<types::Item>>, ReadError> {
+        let lt = parse_library_type::<types::ListItemChildrenLibraryType>(&self.library_type)
+            .map_err(ZoteroApiError::Config)?;
         let ik: types::ListItemChildrenItemKey =
             item_key.try_into().map_err(|_| ZoteroApiError::Config(format!("invalid item key: {item_key}")))?;
 
@@ -177,7 +168,7 @@ impl ZoteroReadService {
             .client
             .list_item_children()
             .library_type(lt)
-            .library_id(lid)
+            .library_id(self.library_id)
             .item_key(ik)
             .zotero_api_version(3)
             .send()
@@ -191,20 +182,17 @@ impl ZoteroReadService {
     ///
     /// This is the local-API `q` search, distinct from semantic retrieval
     /// (Qdrant) — see `ARCHITECTURE.md` invariant #8.
-    pub async fn search_items(
-        &self,
-        library_type: &str,
-        library_id: &str,
-        query: &str,
-    ) -> Result<VersionedResponse<Vec<types::Item>>, ReadError> {
-        let lt = parse_library_type::<types::ListItemsLibraryType>(library_type).map_err(ZoteroApiError::Config)?;
-        let lid = parse_library_id(library_id)?;
+    ///
+    /// Uses the active library identity stored in the service.
+    pub async fn search_items(&self, query: &str) -> Result<VersionedResponse<Vec<types::Item>>, ReadError> {
+        let lt =
+            parse_library_type::<types::ListItemsLibraryType>(&self.library_type).map_err(ZoteroApiError::Config)?;
 
         let rv = self
             .client
             .list_items()
             .library_type(lt)
-            .library_id(lid)
+            .library_id(self.library_id)
             .q(query)
             .zotero_api_version(3)
             .send()
@@ -215,20 +203,17 @@ impl ZoteroReadService {
     }
 
     /// Lists all collections in the library.
-    pub async fn list_collections(
-        &self,
-        library_type: &str,
-        library_id: &str,
-    ) -> Result<VersionedResponse<Vec<types::Collection>>, ReadError> {
-        let lt =
-            parse_library_type::<types::ListCollectionsLibraryType>(library_type).map_err(ZoteroApiError::Config)?;
-        let lid = parse_library_id(library_id)?;
+    ///
+    /// Uses the active library identity stored in the service.
+    pub async fn list_collections(&self) -> Result<VersionedResponse<Vec<types::Collection>>, ReadError> {
+        let lt = parse_library_type::<types::ListCollectionsLibraryType>(&self.library_type)
+            .map_err(ZoteroApiError::Config)?;
 
         let rv = self
             .client
             .list_collections()
             .library_type(lt)
-            .library_id(lid)
+            .library_id(self.library_id)
             .zotero_api_version(3)
             .send()
             .await
@@ -238,15 +223,17 @@ impl ZoteroReadService {
     }
 
     /// Lists the items in a collection.
+    ///
+    /// Uses the active library identity stored in the service.
+    ///
+    /// Used by `zotero_list_collections` with scope expansion (group 2).
+    #[allow(dead_code)]
     pub async fn get_collection_items(
         &self,
-        library_type: &str,
-        library_id: &str,
         collection_key: &str,
     ) -> Result<VersionedResponse<Vec<types::Item>>, ReadError> {
-        let lt = parse_library_type::<types::ListCollectionItemsLibraryType>(library_type)
+        let lt = parse_library_type::<types::ListCollectionItemsLibraryType>(&self.library_type)
             .map_err(ZoteroApiError::Config)?;
-        let lid = parse_library_id(library_id)?;
         let ck: types::ListCollectionItemsCollectionKey = collection_key
             .try_into()
             .map_err(|_| ZoteroApiError::Config(format!("invalid collection key: {collection_key}")))?;
@@ -255,7 +242,7 @@ impl ZoteroReadService {
             .client
             .list_collection_items()
             .library_type(lt)
-            .library_id(lid)
+            .library_id(self.library_id)
             .collection_key(ck)
             .zotero_api_version(3)
             .send()
@@ -266,19 +253,17 @@ impl ZoteroReadService {
     }
 
     /// Lists all tags in the library.
-    pub async fn list_tags(
-        &self,
-        library_type: &str,
-        library_id: &str,
-    ) -> Result<VersionedResponse<Vec<types::Tag>>, ReadError> {
-        let lt = parse_library_type::<types::ListTagsLibraryType>(library_type).map_err(ZoteroApiError::Config)?;
-        let lid = parse_library_id(library_id)?;
+    ///
+    /// Uses the active library identity stored in the service.
+    pub async fn list_tags(&self) -> Result<VersionedResponse<Vec<types::Tag>>, ReadError> {
+        let lt =
+            parse_library_type::<types::ListTagsLibraryType>(&self.library_type).map_err(ZoteroApiError::Config)?;
 
         let rv = self
             .client
             .list_tags()
             .library_type(lt)
-            .library_id(lid)
+            .library_id(self.library_id)
             .zotero_api_version(3)
             .send()
             .await
