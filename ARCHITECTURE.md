@@ -158,7 +158,7 @@ Integration layer (Zotero / Qdrant / MinerU / SQLite clients)
 - Single binary: `cargo build` / `just build`
 - Lint: `cargo clippy --locked --all-features --all-targets -- -D warnings --no-deps`
 - Format: `cargo fmt` / `just format` (config: `rustfmt.toml`, `max_width=120`)
-- Test: `cargo nextest run --locked --all-features` + `cargo test --locked --all-features --doc`
+- Test: `just test`
 - Release: `just release <patch|minor|major>` (cargo-release + cargo-dist, signed
   tags, git-cliff changelog)
 - Edition: 2024, stable Rust toolchain

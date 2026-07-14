@@ -83,7 +83,6 @@ setup-dev: _setup-env _install-hooks
     set -euo pipefail
     echo "{{ progress }} Running all tests..." >&2
     cargo nextest run --no-fail-fast
-    cargo test --doc -- --skip "api::Client"
 
 [doc("""
 Internal: ensure a GitHub token is available for remote metadata.

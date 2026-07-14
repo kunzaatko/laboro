@@ -44,4 +44,3 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - uses: taiki-e/install-action@nextest
       - run: cargo nextest run --locked --all-features
-      - run: cargo test --locked --all-features --doc

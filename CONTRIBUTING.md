@@ -34,7 +34,6 @@ All changes must pass:
 cargo fmt -- --check
 cargo clippy --locked --all-features --all-targets -- -D warnings --no-deps
 cargo nextest run --locked --all-features
-cargo test --locked --all-features --doc
 ```
 
 Or via just:

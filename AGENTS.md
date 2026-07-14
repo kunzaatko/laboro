@@ -11,7 +11,7 @@ just setup-dev        # first-time setup: .env + pre-commit hooks
 just format           # cargo fmt
 just build            # cargo build (debug)
 just build-release    # cargo build --release
-just test             # cargo nextest run --no-fail-fast + cargo test --doc
+just test             # cargo nextest run --no-fail-fast
 just clean            # cargo clean
 just changelog        # regenerate CHANGELOG.md (requires GITHUB_TOKEN or gh)
 just release <level> # cargo-release: patch|minor|major (--dry-run to preview)
@@ -23,7 +23,6 @@ CI gates (must pass before merge):
 cargo fmt -- --check
 cargo clippy --locked --all-features --all-targets -- -D warnings --no-deps
 cargo nextest run --locked --all-features
-cargo test --locked --all-features --doc
 ```
 
 ## Toolchain
