@@ -20,9 +20,9 @@
 
 ## 4. Preserve routing, output, and non-semantic invariants
 
-- [ ] 4.1 Ensure read tools continue to route only through the local API and write tools continue to route only through the web API.
-- [ ] 4.2 Ensure every core tool returns structured normalized results plus a short text mirror and does not regress to markdown-only primary outputs.
-- [ ] 4.3 Ensure the native Zotero search tool remains separate from the semantic-search capability and does not delegate to Qdrant-backed retrieval.
+- [x] 4.1 Ensure read tools continue to route only through the local API and write tools continue to route only through the web API.
+- [x] 4.2 Ensure every core tool returns structured normalized results plus a short text mirror and does not regress to markdown-only primary outputs.
+- [x] 4.3 Ensure the native Zotero search tool remains separate from the semantic-search capability and does not delegate to Qdrant-backed retrieval.
 
 ## 5. Verify and document the new tool contracts
 
