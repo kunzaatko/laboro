@@ -226,9 +226,7 @@ impl ZoteroMcpServer {
 
 /// Wraps a [`VersionedResponse`] into a successful [`CallToolResult`] with the
 /// payload as a JSON content block, preserving the `library_version` field.
-fn versioned_success<T: serde::Serialize>(
-    resp: crate::integrations::zotero_local::VersionedResponse<T>,
-) -> CallToolResult {
+fn versioned_success<T: serde::Serialize>(resp: crate::zotero_read_service::VersionedResponse<T>) -> CallToolResult {
     let envelope = VersionedEnvelope {
         data: resp.data,
         library_version: resp.library_version,

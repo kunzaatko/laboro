@@ -15,14 +15,15 @@
 //! - **Read fallback**: when the local API is unavailable, reads can fall back
 //!   to the web API.
 //!
-//! The local API is the primary read path — see [`super::zotero_local`].
+//! The local API is the primary read path. The same generated `Client` type
+//! is used for both paths — the routing boundary is enforced by the base URL
+//! passed to `Client::new` (local URL for reads, web URL for writes).
 //!
 //! ## Generated types reuse
 //!
-//! The [`types`] module is `pub(crate)`-re-exported so that the hand-written
-//! [`super::ZoteroLocalClient`] can deserialize local API responses into the
-//! same structs the web client uses (the local and web APIs share identical
-//! JSON shapes for read responses).
+//! The [`types`] module is `pub(crate)`-re-exported so that both the read
+//! service and write service can deserialize responses into the same structs
+//! (the local and web APIs share identical JSON shapes for read responses).
 
 // Generated Zotero web API client and types.
 //

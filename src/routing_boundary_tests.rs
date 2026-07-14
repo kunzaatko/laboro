@@ -1,37 +1,35 @@
 //! Routing boundary tests — prove reads use the local API and writes use the web API.
 //!
 //! These tests enforce ARCHITECTURE.md invariant #3 (the local-read / web-write
-//! routing boundary) at the structural and type level. They live inside the
+//! routing boundary) at the structural and config level. They live inside the
 //! crate (not in `tests/`) because the types under test are `pub(crate)` and
 //! must not be made public just for tests.
 //!
 //! ## What is proven
 //!
-//! 1. **`ZoteroLocalClient` has no write methods** — the type exists and is
-//!    constructed from the local base URL; it has no `patch_item`, `create_item`,
-//!    or `delete_item` methods (enforced by the type system — these methods
-//!    simply don't exist on the type).
+//! 1. **Config routing** — `ZoteroConfig::local_client()` and
+//!    `ZoteroConfig::web_client()` both produce a `zotero_web::Client`, but
+//!    the routing boundary is encoded in the base URL each is constructed with:
+//!    `local_base_url` (localhost) for reads, `web_base_url` (api.zotero.org)
+//!    for writes. The config fields make the routing decision visible.
 //!
-//! 2. **`ZoteroWriteService` does not hold a `ZoteroLocalClient`** — the write
-//!    service requires an API key (web API auth), which the local client does
-//!    not need. If the write service held a local client, it would not require
-//!    a key.
+//! 2. **Read service uses the local path** — `ZoteroReadService` is built from
+//!    `ZoteroConfig::local_client()` (local base URL) and succeeds without an
+//!    API key (the local API is unauthenticated).
 //!
-//! 3. **Read service only uses the local API** — `ZoteroReadService` wraps
-//!    `ZoteroLocalClient` (proven by `with_client` taking a `ZoteroLocalClient`)
-//!    and succeeds without an API key.
+//! 3. **Write service uses the web path** — `ZoteroWriteService` is built from
+//!    `ZoteroConfig::web_client()` (web base URL) and requires an API key
+//!    (the web API requires auth).
 //!
-//! 4. **Write service only uses the web API** — `ZoteroWriteService` requires
-//!    an API key and is constructed from `ZoteroConfig::web_client()`.
-//!
-//! 5. **Config routing** — `ZoteroConfig::local_client()` produces a
-//!    `ZoteroLocalClient`; `ZoteroConfig::web_client()` produces a
-//!    `zotero_web::Client`.
+//! 4. **No separate local client type** — both paths use the same generated
+//!    `zotero_web::Client`; the routing boundary is the base URL, not a type
+//!    split. This is the progenitor-buildrs refactoring outcome: the
+//!    hand-written `ZoteroLocalClient` is gone.
 
 #![cfg(test)]
 
+use crate::integrations::ZoteroConfig;
 use crate::integrations::zotero_web;
-use crate::integrations::{ZoteroConfig, ZoteroLocalClient};
 use crate::zotero_read_service::ZoteroReadService;
 use crate::zotero_write_service::{WriteError, ZoteroWriteService};
 
@@ -59,14 +57,9 @@ fn config_without_key() -> ZoteroConfig {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn local_client_type_exists() {
-    // If ZoteroLocalClient did not exist, this would not compile.
-    assert!(std::mem::size_of::<ZoteroLocalClient>() > 0);
-}
-
-#[test]
 fn web_client_type_exists() {
-    // If zotero_web::Client did not exist, this would not compile.
+    // The generated Client type is the single client type for both paths.
+    // If it did not exist, this would not compile.
     assert!(std::mem::size_of::<zotero_web::Client>() > 0);
 }
 
@@ -81,22 +74,23 @@ fn write_service_type_exists() {
 }
 
 // ---------------------------------------------------------------------------
-// Config routing: local_client → ZoteroLocalClient, web_client → web Client
+// Config routing: local_client and web_client both return zotero_web::Client,
+// distinguished by the base URL they are constructed with.
 // ---------------------------------------------------------------------------
 
 #[test]
-fn config_local_client_produces_zotero_local_client() {
+fn config_local_client_produces_generated_client() {
     let config = config_with_key();
     let client = config.local_client().expect("local_client() should succeed");
-    // This assignment compiles only because local_client() returns ZoteroLocalClient.
-    let _: &ZoteroLocalClient = &client;
+    // Both paths return the same generated Client type; the routing boundary
+    // is the base URL, not the type.
+    let _: zotero_web::Client = client;
 }
 
 #[test]
-fn config_web_client_produces_web_client() {
+fn config_web_client_produces_generated_client() {
     let config = config_with_key();
     let client = config.web_client().expect("web_client() should succeed with API key");
-    // This assignment compiles only because web_client() returns zotero_web::Client.
     let _: zotero_web::Client = client;
 }
 
@@ -116,33 +110,77 @@ fn config_local_client_succeeds_without_api_key() {
 }
 
 // ---------------------------------------------------------------------------
-// Read service routing: wraps ZoteroLocalClient, not the web client
+// Routing boundary is encoded in config fields, not in client types.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn config_local_base_url_targets_localhost() {
+    // The local base URL must point at localhost, not api.zotero.org.
+    // This is the structural enforcement of the read routing boundary.
+    let config = config_with_key();
+    assert!(
+        config.local_base_url.starts_with("http://localhost"),
+        "local_base_url must target localhost, got: {}",
+        config.local_base_url
+    );
+    assert!(
+        !config.local_base_url.contains("api.zotero.org"),
+        "local_base_url must not target api.zotero.org, got: {}",
+        config.local_base_url
+    );
+}
+
+#[test]
+fn config_web_base_url_targets_zotero_org() {
+    // The web base URL must point at api.zotero.org for writes.
+    let config = config_with_key();
+    assert!(
+        config.web_base_url.contains("api.zotero.org"),
+        "web_base_url must target api.zotero.org, got: {}",
+        config.web_base_url
+    );
+}
+
+#[test]
+fn config_local_and_web_base_urls_differ() {
+    // The two base URLs must be distinct — this is the routing boundary made
+    // visible in configuration. If they were the same, reads and writes would
+    // share a transport path, violating invariant #3.
+    let config = config_with_key();
+    assert_ne!(config.local_base_url, config.web_base_url, "local and web base URLs must differ (routing boundary)");
+}
+
+// ---------------------------------------------------------------------------
+// Read service routing: built from local_client (local base URL), no API key
 // ---------------------------------------------------------------------------
 
 #[test]
 fn read_service_succeeds_without_api_key() {
-    // ZoteroReadService wraps ZoteroLocalClient, which needs no API key.
-    // If it wrapped the web client, it would fail without a key.
+    // ZoteroReadService is built from local_client(), which uses the local
+    // base URL and needs no API key. If it used the web client, it would
+    // fail without a key.
     let config = config_without_key();
     let _service = ZoteroReadService::new(&config).expect("read service should succeed without API key");
 }
 
 #[test]
-fn read_service_with_client_takes_local_client_not_web_client() {
-    // with_client accepts a ZoteroLocalClient — this compiles only because
-    // the read service wraps the local client type.
-    let local = ZoteroLocalClient::new("http://localhost:23119/api/".into()).unwrap();
-    let _service = ZoteroReadService::with_client(local);
+fn read_service_with_client_takes_generated_client() {
+    // with_client accepts a zotero_web::Client (constructed with the local
+    // base URL by the caller). This compiles only because the read service
+    // wraps the generated client type.
+    let client = zotero_web::Client::new("http://localhost:23119/api/");
+    let _service = ZoteroReadService::with_client(client);
 }
 
 // ---------------------------------------------------------------------------
-// Write service routing: wraps zotero_web::Client, not ZoteroLocalClient
+// Write service routing: built from web_client (web base URL), requires API key
 // ---------------------------------------------------------------------------
 
 #[test]
 fn write_service_fails_without_api_key() {
-    // ZoteroWriteService wraps the web client, which requires an API key.
-    // If it held a ZoteroLocalClient (which needs no key), this would succeed.
+    // ZoteroWriteService is built from web_client(), which requires an API
+    // key (web API auth). If it used the local client (which needs no key),
+    // this would succeed.
     let config = config_without_key();
     let err = ZoteroWriteService::new(&config).unwrap_err();
     assert!(matches!(err, WriteError::Config(_)), "expected WriteError::Config without API key, got {err:?}");
@@ -152,35 +190,4 @@ fn write_service_fails_without_api_key() {
 fn write_service_succeeds_with_api_key() {
     let config = config_with_key();
     let _service = ZoteroWriteService::new(&config).expect("write service should succeed with API key");
-}
-
-// ---------------------------------------------------------------------------
-// Structural proof: ZoteroLocalClient has no write methods
-// ---------------------------------------------------------------------------
-
-/// Compile-time proof that `ZoteroLocalClient` does not expose write methods.
-///
-/// This test references the read methods that DO exist on `ZoteroLocalClient`.
-/// The absence of `patch_item`, `create_item`, and `delete_item` is enforced
-/// by the type system — if someone added a write method to `ZoteroLocalClient`,
-/// the routing boundary would be violated at the type level, and these tests
-/// would need updating to reflect the new (incorrect) surface.
-///
-/// The write methods exist only on `ZoteroWriteService`, which wraps the web
-/// client — see [`write_service_succeeds_with_api_key`] and the write service
-/// source.
-#[test]
-fn local_client_only_exposes_read_methods() {
-    // Reference the read method symbols to prove they exist on ZoteroLocalClient.
-    // (We don't call them — they're async and need a running Zotero instance.)
-    let _ = ZoteroLocalClient::get_item;
-    let _ = ZoteroLocalClient::get_item_children;
-    let _ = ZoteroLocalClient::search_items;
-    let _ = ZoteroLocalClient::list_collections;
-    let _ = ZoteroLocalClient::get_collection_items;
-    let _ = ZoteroLocalClient::list_tags;
-
-    // If ZoteroLocalClient had patch_item/create_item/delete_item, they would
-    // appear here. They do not — writes go through ZoteroWriteService.
-    // This is a structural invariant, not just a convention.
 }

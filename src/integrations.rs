@@ -34,10 +34,7 @@
 //! See `ARCHITECTURE.md` invariant #3 and the `add-zotero-api-mcp-core`
 //! OpenSpec change for the full rationale.
 
-pub(crate) mod zotero_local;
 pub(crate) mod zotero_web;
-
-pub(crate) use zotero_local::ZoteroLocalClient;
 
 /// Configuration for Zotero API access.
 ///
@@ -69,11 +66,16 @@ pub(crate) struct ZoteroConfig {
 }
 
 impl ZoteroConfig {
-    /// Builds a [`ZoteroLocalClient`] configured for the local read path.
+    /// Builds a progenitor-generated [`zotero_web::Client`] targeting the
+    /// **local** API base URL for reads.
     ///
-    /// The local client only performs GET requests and requires no API key.
-    pub(crate) fn local_client(&self) -> Result<ZoteroLocalClient, ZoteroApiError> {
-        ZoteroLocalClient::new(self.local_base_url.clone())
+    /// The local API requires no API key — reads are unauthenticated. The
+    /// routing boundary is enforced by the base URL (`local_base_url`), not by
+    /// a separate client type. The same generated `Client` type is used for
+    /// both reads (local) and writes (web); the difference is the base URL and
+    /// the methods called.
+    pub(crate) fn local_client(&self) -> Result<zotero_web::Client, ZoteroApiError> {
+        Ok(zotero_web::Client::new(&self.local_base_url))
     }
 
     /// Builds a progenitor-generated web API [`zotero_web::Client`] for writes
