@@ -75,6 +75,28 @@ impl ZoteroConfig {
     pub(crate) fn local_client(&self) -> Result<ZoteroLocalClient, ZoteroApiError> {
         ZoteroLocalClient::new(self.local_base_url.clone())
     }
+
+    /// Builds a progenitor-generated web API [`zotero_web::Client`] for writes
+    /// (and read fallback).
+    ///
+    /// Requires an API key — returns [`ZoteroApiError::Config`] if missing.
+    /// The API key itself is not embedded in the client; it is passed to each
+    /// generated method call as an explicit parameter (the `Zotero-API-Key`
+    /// header parameter in the OpenAPI schema).
+    pub(crate) fn web_client(&self) -> Result<zotero_web::Client, ZoteroApiError> {
+        if self.api_key.is_none() {
+            return Err(ZoteroApiError::Config("API key required for web API access".into()));
+        }
+        Ok(zotero_web::Client::new(&self.web_base_url))
+    }
+
+    /// Returns the configured API key, or `None` if not set.
+    ///
+    /// Used by the write service to pass the key to each progenitor-generated
+    /// method call.
+    pub(crate) fn api_key(&self) -> Option<&str> {
+        self.api_key.as_deref()
+    }
 }
 
 /// Errors raised by the Zotero integration layer.

@@ -1,0 +1,424 @@
+#![allow(dead_code)]
+
+//! Shared Zotero write service — routes metadata edits through the web API.
+//!
+//! ## Routing Boundary (ARCHITECTURAL INVARIANT)
+//!
+//! Zotero writes go through the **WEB API only** — never the local API.
+//! See `ARCHITECTURE.md` invariant #3 and the [`integrations`][super::integrations]
+//! module docs for the full routing boundary.
+//!
+//! ## Role in the Layering
+//!
+//! This service is the **shared internal layer** reused by both MCP handlers
+//! and the indexing pipeline. MCP handlers are thin adapters over this
+//! service — they do not call the web API directly.
+//!
+//! ## Write Semantics
+//!
+//! - **PATCH** is the primary write path (design decision — see the OpenSpec
+//!   `add-zotero-api-mcp-core` change). Only supplied fields are modified;
+//!   unspecified fields are left untouched.
+//! - **Optimistic concurrency**: the `version` parameter on each write method
+//!   is forwarded as the `If-Unmodified-Since-Version` header. A 412 response
+//!   is mapped to [`WriteError::Conflict`].
+//! - **Version surfacing**: on success, the `Last-Modified-Version` response
+//!   header is extracted and returned in [`WriteResult`] so callers know the
+//!   new object version without an extra GET.
+//! - **Idempotency**: `Zotero-Write-Token` (32-char) is supported for
+//!   unversioned writes to prevent duplicate writes from retries. It is
+//!   redundant with versioned writes — see [`ZoteroWriteService::create_item`].
+
+use crate::integrations::ZoteroConfig;
+use crate::integrations::zotero_web::types;
+use progenitor::progenitor_client::{Error as ProgenitorError, ResponseValue};
+
+/// Header name for the Zotero optimistic-concurrency response version.
+const LAST_MODIFIED_VERSION_HEADER: &str = "Last-Modified-Version";
+
+/// Errors from Zotero write operations.
+///
+/// Uses `thiserror` per `ARCHITECTURE.md`: the service layer exposes matchable
+/// error variants so callers (MCP handlers, index sync) can distinguish
+/// version conflicts from transport failures and configuration issues.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum WriteError {
+    /// Version conflict (HTTP 412 Precondition Failed). The item changed since
+    /// the supplied `If-Unmodified-Since-Version` — the caller must retry with
+    /// fresh version information.
+    #[error("Version conflict: item {item_key} changed since version {expected_version}")]
+    Conflict {
+        /// The item key that was targeted.
+        item_key: String,
+        /// The version the caller supplied as the precondition.
+        expected_version: i64,
+        /// The server's current version, if available in the response headers.
+        server_version: Option<i64>,
+    },
+
+    /// An HTTP request failed at the transport level.
+    #[error("HTTP request failed: {0}")]
+    Http(#[from] reqwest::Error),
+
+    /// The Zotero API returned a non-success status (other than 412).
+    #[error("Zotero API error: {status} - {message}")]
+    Api {
+        /// HTTP status code.
+        status: u16,
+        /// Error message from the response body or a generic description.
+        message: String,
+    },
+
+    /// Configuration is missing or invalid for the requested operation.
+    #[error("Configuration error: {0}")]
+    Config(String),
+}
+
+/// Result of a successful write operation.
+///
+/// Carries the updated version from the `Last-Modified-Version` response
+/// header so callers (MCP tools, index sync) know the new object version
+/// without an extra GET.
+#[derive(Debug, Clone)]
+pub(crate) struct WriteResult {
+    /// The item key affected by the write.
+    pub(crate) item_key: String,
+    /// The new version from the `Last-Modified-Version` response header.
+    pub(crate) new_version: i64,
+}
+
+/// Shared Zotero write service — routes metadata edits through the web API.
+///
+/// Constructed from a [`ZoteroConfig`]. Stores the progenitor-generated web
+/// [`Client`][crate::integrations::zotero_web::Client] and API key. All write
+/// methods forward the `If-Unmodified-Since-Version` precondition and extract
+/// `Last-Modified-Version` from the response.
+///
+/// ## Routing
+///
+/// Writes go through the **WEB API only** — never the local API. See
+/// `ARCHITECTURE.md` invariant #3.
+///
+/// ## Concurrency
+///
+/// PATCH is the primary write path (design decision — see the OpenSpec
+/// `add-zotero-api-mcp-core` change). Optimistic concurrency is modeled via
+/// the `version` parameter on each write method, which is forwarded as the
+/// `If-Unmodified-Since-Version` header. A 412 response is mapped to
+/// [`WriteError::Conflict`].
+#[derive(Debug, Clone)]
+pub(crate) struct ZoteroWriteService {
+    /// Progenitor-generated web API client.
+    client: crate::integrations::zotero_web::Client,
+    /// API key passed to each write method call (`Zotero-API-Key` header).
+    api_key: String,
+}
+
+impl ZoteroWriteService {
+    /// Creates a new write service from a [`ZoteroConfig`].
+    ///
+    /// Returns [`WriteError::Config`] if no API key is configured.
+    pub(crate) fn new(config: &ZoteroConfig) -> Result<Self, WriteError> {
+        let api_key =
+            config.api_key().ok_or_else(|| WriteError::Config("API key required for web API write access".into()))?;
+        Ok(Self {
+            client: crate::integrations::zotero_web::Client::new(&config.web_base_url),
+            api_key: api_key.to_owned(),
+        })
+    }
+
+    /// Partially updates an item via PATCH.
+    ///
+    /// Only the fields in `patch` are modified; unspecified fields are left
+    /// untouched (PATCH semantics — the primary write path per the design
+    /// decision in the OpenSpec change).
+    ///
+    /// The `version` parameter is forwarded as `If-Unmodified-Since-Version`.
+    /// If the item changed since that version, the Zotero API returns 412 and
+    /// this method returns [`WriteError::Conflict`].
+    pub(crate) async fn patch_item(
+        &self,
+        library_type: &str,
+        library_id: i64,
+        item_key: &str,
+        version: i64,
+        patch: types::ItemPatch,
+    ) -> Result<WriteResult, WriteError> {
+        let lt = parse_library_type_patch(library_type)?;
+        let ik: types::PatchItemItemKey =
+            item_key.try_into().map_err(|_| WriteError::Config(format!("invalid item key: {item_key}")))?;
+
+        let result = self.client.patch_item(lt, library_id, &ik, Some(version), &self.api_key, Some(3), &patch).await;
+
+        self.handle_write_result(result, item_key, version).await
+    }
+
+    /// Creates a new item via POST.
+    ///
+    /// The `library_version` parameter (if supplied) is forwarded as
+    /// `If-Unmodified-Since-Version` for library-level optimistic concurrency.
+    /// When no library version is supplied, a `Zotero-Write-Token` is
+    /// generated to prevent duplicate writes from retries.
+    ///
+    /// Returns the created item's key and version. Note: the Zotero API
+    /// returns `Success` (200) with a body for creates, not 204.
+    pub(crate) async fn create_item(
+        &self,
+        library_type: &str,
+        library_id: i64,
+        item: types::ItemData,
+        library_version: Option<i64>,
+    ) -> Result<WriteResult, WriteError> {
+        let lt = parse_library_type_create(library_type)?;
+        let items = vec![item];
+
+        // Generate a write token for unversioned creates to prevent duplicates.
+        let write_token = if library_version.is_none() {
+            Some(generate_write_token())
+        } else {
+            None
+        };
+
+        let result = self
+            .client
+            .create_items(lt, library_id, library_version, &self.api_key, Some(3), write_token.as_deref(), &items)
+            .await;
+
+        // For creates, the "expected version" is the library version if supplied.
+        self.handle_write_result(result, "created", library_version.unwrap_or(0)).await
+    }
+
+    /// Deletes an item via DELETE.
+    ///
+    /// The `version` parameter is forwarded as `If-Unmodified-Since-Version`.
+    /// If the item changed since that version, the Zotero API returns 412 and
+    /// this method returns [`WriteError::Conflict`].
+    pub(crate) async fn delete_item(
+        &self,
+        library_type: &str,
+        library_id: i64,
+        item_key: &str,
+        version: i64,
+    ) -> Result<WriteResult, WriteError> {
+        let lt = parse_library_type_delete(library_type)?;
+        let ik: types::DeleteItemItemKey =
+            item_key.try_into().map_err(|_| WriteError::Config(format!("invalid item key: {item_key}")))?;
+
+        let result = self.client.delete_item(lt, library_id, &ik, Some(version), &self.api_key, Some(3)).await;
+
+        self.handle_write_result(result, item_key, version).await
+    }
+
+    /// Handles the result of a progenitor-generated write method call.
+    ///
+    /// On success, extracts `Last-Modified-Version` from the response headers.
+    /// On 412, maps to [`WriteError::Conflict`] with the server's current
+    /// version if available. On other errors, maps to the appropriate
+    /// [`WriteError`] variant.
+    async fn handle_write_result<T>(
+        &self,
+        result: Result<ResponseValue<T>, ProgenitorError>,
+        item_key: &str,
+        expected_version: i64,
+    ) -> Result<WriteResult, WriteError> {
+        match result {
+            Ok(rv) => {
+                let new_version = extract_version(rv.headers());
+                // For creates, the item key might not be known beforehand.
+                // Use the provided key or "created" placeholder.
+                Ok(WriteResult {
+                    item_key: item_key.to_owned(),
+                    new_version,
+                })
+            }
+            Err(e) => {
+                let status = e.status();
+                if let Some(status) = status {
+                    if status.as_u16() == 412 {
+                        // Version conflict — extract server version if available.
+                        let server_version = extract_error_version(&e);
+                        return Err(WriteError::Conflict {
+                            item_key: item_key.to_owned(),
+                            expected_version,
+                            server_version,
+                        });
+                    }
+                    let message = format!("Zotero API returned {status}");
+                    return Err(WriteError::Api {
+                        status: status.as_u16(),
+                        message,
+                    });
+                }
+                // Transport-level error with no status code.
+                Err(map_progenitor_error(e))
+            }
+        }
+    }
+}
+
+/// Extracts the `Last-Modified-Version` header from a response header map.
+///
+/// Returns 0 if the header is absent or unparseable (defensive — the Zotero
+/// API always includes it on successful writes, but we must not panic).
+fn extract_version(headers: &reqwest::header::HeaderMap) -> i64 {
+    headers
+        .get(LAST_MODIFIED_VERSION_HEADER)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.parse::<i64>().ok())
+        .unwrap_or(0)
+}
+
+/// Extracts the `Last-Modified-Version` header from a progenitor error.
+///
+/// The 412 response may include the current version in the
+/// `Last-Modified-Version` header, allowing the caller to retry with the
+/// correct version.
+fn extract_error_version<T>(e: &ProgenitorError<T>) -> Option<i64> {
+    match e {
+        ProgenitorError::ErrorResponse(rv) => extract_version_opt(rv.headers()),
+        ProgenitorError::UnexpectedResponse(response) => extract_version_opt(response.headers()),
+        _ => None,
+    }
+}
+
+/// Like [`extract_version`] but returns `Option` (for error paths where the
+/// header may legitimately be absent).
+fn extract_version_opt(headers: &reqwest::header::HeaderMap) -> Option<i64> {
+    headers.get(LAST_MODIFIED_VERSION_HEADER).and_then(|v| v.to_str().ok()).and_then(|s| s.parse::<i64>().ok())
+}
+
+/// Maps a progenitor error (without a status code) to a [`WriteError`].
+///
+/// This handles transport errors and invalid-request errors that don't have
+/// an HTTP status.
+fn map_progenitor_error<T>(e: ProgenitorError<T>) -> WriteError {
+    match e {
+        ProgenitorError::CommunicationError(e) => WriteError::Http(e),
+        ProgenitorError::InvalidUpgrade(e) => WriteError::Http(e),
+        ProgenitorError::ResponseBodyError(e) => WriteError::Http(e),
+        ProgenitorError::InvalidRequest(msg) => WriteError::Config(msg),
+        ProgenitorError::Custom(msg) => WriteError::Config(msg),
+        // These variants have status codes and should have been handled
+        // earlier, but we map them defensively.
+        ProgenitorError::ErrorResponse(_) => WriteError::Config("unexpected error response without status code".into()),
+        ProgenitorError::UnexpectedResponse(_) => WriteError::Config("unexpected response without status code".into()),
+        ProgenitorError::InvalidResponsePayload(_, _) => WriteError::Config("invalid response payload".into()),
+    }
+}
+
+// --- Library type parsing ---
+//
+// Each progenitor-generated operation has its own `LibraryType` enum (e.g.
+// `PatchItemLibraryType`, `CreateItemsLibraryType`). These are structurally
+// identical (variants `Users` and `Groups`) but are distinct types. We
+// provide per-operation parsers to avoid a trait-based abstraction for what
+// is a simple two-variant conversion.
+
+fn parse_library_type_patch(s: &str) -> Result<types::PatchItemLibraryType, WriteError> {
+    match s {
+        "users" => Ok(types::PatchItemLibraryType::Users),
+        "groups" => Ok(types::PatchItemLibraryType::Groups),
+        _ => Err(WriteError::Config(format!("invalid library type: {s} (expected 'users' or 'groups')"))),
+    }
+}
+
+fn parse_library_type_create(s: &str) -> Result<types::CreateItemsLibraryType, WriteError> {
+    match s {
+        "users" => Ok(types::CreateItemsLibraryType::Users),
+        "groups" => Ok(types::CreateItemsLibraryType::Groups),
+        _ => Err(WriteError::Config(format!("invalid library type: {s} (expected 'users' or 'groups')"))),
+    }
+}
+
+fn parse_library_type_delete(s: &str) -> Result<types::DeleteItemLibraryType, WriteError> {
+    match s {
+        "users" => Ok(types::DeleteItemLibraryType::Users),
+        "groups" => Ok(types::DeleteItemLibraryType::Groups),
+        _ => Err(WriteError::Config(format!("invalid library type: {s} (expected 'users' or 'groups')"))),
+    }
+}
+
+/// Generates a 32-character `Zotero-Write-Token` for unversioned writes.
+///
+/// The token is derived from the current time and process ID. It is not
+/// cryptographically random, but it is sufficient for preventing duplicate
+/// writes from retries — the Zotero API deduplicates based on the token
+/// value, not its entropy.
+///
+/// This avoids adding a `rand` dependency; the token only needs to be unique
+/// per write attempt, not unpredictable.
+fn generate_write_token() -> String {
+    use std::collections::hash_map::DefaultHasher;
+    use std::hash::{Hash, Hasher};
+
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+
+    let mut h1 = DefaultHasher::new();
+    now.hash(&mut h1);
+    std::process::id().hash(&mut h1);
+    let part1 = h1.finish();
+
+    let mut h2 = DefaultHasher::new();
+    (now ^ 0xDEADBEEF).hash(&mut h2);
+    (std::process::id() as u128 ^ 0xCAFEBABE).hash(&mut h2);
+    let part2 = h2.finish();
+
+    format!("{part1:016x}{part2:016x}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn write_token_is_32_chars() {
+        let token = generate_write_token();
+        assert_eq!(token.len(), 32, "write token must be exactly 32 characters");
+        assert!(token.chars().all(|c| c.is_ascii_hexdigit()), "write token must be hex");
+    }
+
+    #[test]
+    fn write_tokens_differ_across_calls() {
+        let t1 = generate_write_token();
+        // Small delay to ensure different timestamp.
+        std::thread::sleep(std::time::Duration::from_nanos(100));
+        let t2 = generate_write_token();
+        assert_ne!(t1, t2, "consecutive write tokens should differ");
+    }
+
+    #[test]
+    fn parse_library_type_patch_valid() {
+        assert!(matches!(parse_library_type_patch("users"), Ok(types::PatchItemLibraryType::Users)));
+        assert!(matches!(parse_library_type_patch("groups"), Ok(types::PatchItemLibraryType::Groups)));
+    }
+
+    #[test]
+    fn parse_library_type_patch_invalid() {
+        assert!(parse_library_type_patch("invalid").is_err());
+    }
+
+    #[test]
+    fn extract_version_from_headers() {
+        let mut headers = reqwest::header::HeaderMap::new();
+        headers.insert(LAST_MODIFIED_VERSION_HEADER, reqwest::header::HeaderValue::from_static("42"));
+        assert_eq!(extract_version(&headers), 42);
+    }
+
+    #[test]
+    fn extract_version_missing_header() {
+        let headers = reqwest::header::HeaderMap::new();
+        assert_eq!(extract_version(&headers), 0);
+    }
+
+    #[test]
+    fn write_error_conflict_display() {
+        let e = WriteError::Conflict {
+            item_key: "ABCD1234".into(),
+            expected_version: 10,
+            server_version: Some(12),
+        };
+        let msg = format!("{e}");
+        assert!(msg.contains("ABCD1234"));
+        assert!(msg.contains("10"));
+    }
+}

@@ -10,8 +10,8 @@
 
 ## 3. Write tools
 
-- [ ] 3.1 Implement the web-API write path for partial metadata updates, including API-key handling and write-precondition forwarding.
-- [ ] 3.2 Add structured conflict and version-mismatch responses for write failures and success responses that surface updated version information.
+- [x] 3.1 Implement the web-API write path for partial metadata updates, including API-key handling and write-precondition forwarding.
+- [x] 3.2 Add structured conflict and version-mismatch responses for write failures and success responses that surface updated version information.
 
 ## 4. Verification
 
