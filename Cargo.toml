@@ -44,6 +44,8 @@ reqwest = { version = "0.13", features = ["json", "query", "stream"] }
 # must be a regular dependency. The schema itself is the single source of
 # truth for the web API surface — generation happens in `build.rs`.
 progenitor-client = "0.14"
+schemars = { version = "1.2.1", features = ["uuid1"] }
+uuid = { version = "1.23.4", features = ["serde", "v4"] }
 
 # Async stream support required by progenitor's generated paginated/binaries
 # response handling.
@@ -51,7 +53,11 @@ futures = "0.3"
 
 # `date-time` format support for Zotero timestamp fields in the generated
 # types (e.g. ItemData.createdByUser, KeyInfo.accessedAt).
-chrono = { version = "0.4", features = ["serde"] }
+chrono = { version = "0.4", default-features = false, features = [
+  "clock",
+  "serde",
+  "now",
+] }
 
 # ECMA regex engine used by typify-generated types for OpenAPI string pattern
 # validation. Required because progenitor's generated `types` module references
@@ -65,7 +71,7 @@ qdrant-client = "1.18"
 rusqlite = { version = "0.40", features = ["bundled"] }
 
 # ZIP archive handling for canonical OCR cache artifacts.
-zip = "2.4"
+zip = "8.6"
 
 [build-dependencies]
 # OpenAPI client generator (build-time only). `default-features = false`
@@ -76,7 +82,7 @@ openapiv3 = "2.2"
 # JSON parsing of the OpenAPI schema in build.rs.
 serde_json = "1.0"
 # Parsing the generated token stream for pretty-printing.
-syn = "2.0"
+syn = { version = "2", features = ["full"] }
 # Pretty-printing the generated Rust source.
 prettyplease = "0.2"
 

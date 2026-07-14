@@ -24,11 +24,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let spec: OpenAPI = serde_json::from_value(schema).map_err(|e| format!("failed to parse OpenAPI spec: {e}"))?;
 
     let mut settings = GenerationSettings::default();
-    settings.with_interface(InterfaceStyle::Builder).with_tag(TagStyle::Merged).with_derive("Clone");
-    // NOTE: schemars::JsonSchema derive was considered but omitted because
-    // chrono 0.4.45 does not support schemars integration, causing a build
-    // error on generated types containing chrono::DateTime fields. Add when
-    // chrono gains a schemars feature or the dependency tree aligns.
+    settings
+        .with_interface(InterfaceStyle::Builder)
+        .with_tag(TagStyle::Merged)
+        .with_derive("Clone")
+        .with_derive("schemars::JsonSchema");
 
     let mut generator = Generator::new(&settings);
     let tokens =
