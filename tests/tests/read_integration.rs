@@ -249,3 +249,15 @@ async fn read_integration_response_envelope_includes_context_with_library_identi
     // context field carrying the active library identity (library_id,
     // library_type) and the backend source (local API).
 }
+
+#[tokio::test]
+#[ignore = "requires running Zotero instance with seeded fixtures"]
+async fn read_integration_get_attachment_content_resolves_target_and_content_mode() {
+    // TODO: Implement when integration test infrastructure is stable
+    // This test verifies that zotero_get_attachment_content:
+    // - Resolves attachment_key target to the correct attachment
+    // - Resolves parent_item target with first_attachment/first_pdf selection
+    // - Returns metadata, fulltext, or file_reference content based on content.kind
+    // - Rejects page_text without valid page range
+    // - Returns structured result with context, attachment, warnings, partial_failures
+}
