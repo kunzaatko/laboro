@@ -17,6 +17,11 @@
 
 - [x] 4.1 Add tests that prove read tools never use the web write path and write tools never attempt local API writes.
 - [x] 4.2 Add tests or fixtures that verify partial-update behavior and explicit conflict handling semantics.
-- [ ] 4.3 Add nextest-based integration tests against a dedicated Zotero test collection that exercise the read-path behavior and can be selected as a read-focused test group.
-- [ ] 4.4 Add nextest-based integration tests against the same dedicated Zotero test collection that exercise the write-path behavior, including optimistic-concurrency conflicts, and can be selected as a write-focused test group.
-- [ ] 4.5 Add `just` recipes that run the read-focused and write-focused Zotero integration suites independently.
+- [ ] 4.3 Convert the repository to a Cargo workspace with a dedicated tests member that contains the integration harness, helper binary, and any shared test support code.
+- [ ] 4.4 Add the read-fixture helper binary in the tests workspace member with `read-tests-bootstrap` and `read-tests-cleanup` subcommands, action logging, and a post-bootstrap reminder to sync Zotero before running read integration tests.
+- [ ] 4.5 Add nextest-based read integration tests in the tests workspace member that validate the local read path against the seeded read collection and fail clearly when bootstrap or sync prerequisites are missing.
+- [ ] 4.6 Add a write-test guard that creates isolated write fixtures, supports explicit async cleanup, and performs best-effort RAII cleanup on drop.
+- [ ] 4.7 Add nextest-based write integration tests in the tests workspace member that exercise partial updates and optimistic-concurrency conflicts against self-created write fixtures and can be selected as a write-focused test group.
+- [ ] 4.8 Use Progenitor-generated `httpmock` helpers for generated-client unit tests where they improve coverage of request or error-mapping behavior without live HTTP.
+- [ ] 4.9 Audit and update cargo/nextest test commands that currently assume the main crate only so commands that should exercise the full repository test surface add `--workspace`, then expose the read-focused and write-focused suite entrypoints through `just` recipes.
+- [ ] 4.10 Update `ARCHITECTURE.md`, `CONTRIBUTING.md`, and other short documentation examples to describe the workspace tests member, the bootstrap/sync/cleanup workflow, and the revised `--workspace` test commands.

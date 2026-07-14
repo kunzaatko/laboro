@@ -30,8 +30,29 @@ The system SHALL preserve relevant Zotero response versioning context needed by 
 - **THEN** the MCP includes that version context in its structured response
 
 ### Requirement: Read-path integration validation SHALL be supported after the core read phase
-The implementation SHALL support integration tests for the read-path behavior against a dedicated Zotero test collection so the phase can be verified through real end-to-end read operations.
+The implementation SHALL support integration tests for the read-path behavior against a seeded Zotero read test collection managed by the dedicated tests workspace member so the phase can be verified through real end-to-end read operations.
 
 #### Scenario: Run read-tagged integration tests
 - **WHEN** the read-side Zotero core implementation is complete
 - **THEN** the project can run read-focused integration tests through the chosen nextest-based integration suite and a corresponding `just` recipe against the dedicated Zotero test collection
+
+### Requirement: Read fixtures SHALL be bootstrapped through a helper binary
+The implementation SHALL provide a helper binary in the dedicated tests workspace member that manages the lifecycle of the seeded read fixtures used by integration tests.
+
+#### Scenario: Bootstrap read fixtures
+- **WHEN** a contributor runs `read-tests-bootstrap`
+- **THEN** the helper binary creates or refreshes the seeded read test collection and the items needed by the read integration suite
+- **AND** the binary logs the actions it performs
+- **AND** the binary prints a reminder that the user must sync Zotero before running the read integration suite
+
+#### Scenario: Cleanup read fixtures
+- **WHEN** a contributor runs `read-tests-cleanup`
+- **THEN** the helper binary removes the seeded read test collection and associated items
+- **AND** the binary logs the cleanup actions it performs
+
+### Requirement: Read integration suites SHALL fail clearly when bootstrap prerequisites are missing
+The implementation SHALL make missing read bootstrap or missing post-bootstrap sync visible as an actionable test failure rather than a silent mismatch.
+
+#### Scenario: Read suite runs before bootstrap or sync
+- **WHEN** the read integration suite starts without the seeded fixtures being visible through the local API
+- **THEN** the suite fails with a message that directs the contributor to run the bootstrap flow and sync Zotero before retrying

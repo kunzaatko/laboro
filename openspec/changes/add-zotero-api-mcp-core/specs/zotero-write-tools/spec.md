@@ -30,8 +30,33 @@ The system SHALL provide a partial metadata update flow that modifies only the f
 - **THEN** the MCP updates only those fields and does not require the caller to resend the entire item representation
 
 ### Requirement: Write-path integration validation SHALL be supported after the core write phase
-The implementation SHALL support integration tests for the write-path behavior against a dedicated Zotero test collection so optimistic concurrency, partial updates, and conflict handling can be verified through real end-to-end write operations.
+The implementation SHALL support integration tests for the write-path behavior through self-sustained fixtures created by the dedicated tests workspace member so optimistic concurrency, partial updates, and conflict handling can be verified through real end-to-end write operations.
 
 #### Scenario: Run write-tagged integration tests
 - **WHEN** the write-side Zotero core implementation is complete
-- **THEN** the project can run write-focused integration tests through the chosen nextest-based integration suite and a corresponding `just` recipe against the dedicated Zotero test collection
+- **THEN** the project can run write-focused integration tests through the chosen nextest-based integration suite and a corresponding `just` recipe against isolated write fixtures that are created during the test run
+
+### Requirement: Write integration fixtures SHALL be self-sustained
+The implementation SHALL ensure that write integration tests create the collections and items they mutate instead of relying on a shared pre-seeded mutable collection.
+
+#### Scenario: Write test prepares its own collection
+- **WHEN** a write integration test begins
+- **THEN** it creates the collection and items needed for that test or test run before asserting write behavior
+
+### Requirement: Write-fixture cleanup SHALL use a guard with explicit cleanup and RAII fallback
+The implementation SHALL manage write-test fixtures through a guard that supports explicit cleanup and best-effort drop-time cleanup.
+
+#### Scenario: Write test completes normally
+- **WHEN** a write integration test finishes after creating remote fixtures
+- **THEN** it awaits explicit guard cleanup so remote teardown failures surface as test failures
+
+#### Scenario: Write test exits unexpectedly
+- **WHEN** a write integration test aborts after creating remote fixtures but before explicit cleanup runs
+- **THEN** the guard attempts best-effort cleanup during drop so leaked fixtures are minimized
+
+### Requirement: Unit tests for generated Zotero clients SHALL use Progenitor-generated HTTP mocks where practical
+The implementation SHALL use Progenitor-generated `httpmock` helpers for unit tests that need schema-aligned HTTP behavior without a live Zotero server where those helpers provide the needed coverage.
+
+#### Scenario: Client-level unit test validates error mapping or request behavior
+- **WHEN** a unit test needs to exercise generated Zotero client interactions without live HTTP
+- **THEN** the test may use Progenitor-generated `httpmock` helpers from build output instead of hand-written HTTP fixtures
