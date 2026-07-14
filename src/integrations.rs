@@ -101,6 +101,45 @@ impl ZoteroConfig {
     }
 }
 
+// --- Shared Zotero client helpers ---
+//
+// These helpers are shared between [`ZoteroReadService`][crate::zotero_read_service]
+// and [`ZoteroWriteService`][crate::zotero_write_service] to avoid duplication.
+// They live in the integration layer because they are transport-level concerns
+// (HTTP header extraction, error-level normalization), not domain logic.
+
+/// Header name for the Zotero library version returned on every response.
+pub(crate) const LAST_MODIFIED_VERSION_HEADER: &str = "Last-Modified-Version";
+
+/// Extracts the `Last-Modified-Version` header from a response header map.
+///
+/// Returns `None` if the header is absent or unparseable. Read responses
+/// generally include it; callers must handle `None` gracefully (on a success
+/// write, a missing version header is an error; on a 412 error response, the
+/// header may legitimately be absent).
+pub(crate) fn extract_version(headers: &reqwest::header::HeaderMap) -> Option<i64> {
+    headers.get(LAST_MODIFIED_VERSION_HEADER).and_then(|v| v.to_str().ok()).and_then(|s| s.parse::<i64>().ok())
+}
+
+/// Parses a library type string into a progenitor-generated enum.
+///
+/// Each generated operation has its own `LibraryType` enum (e.g.
+/// `GetItemLibraryType`, `PatchItemLibraryType`). These are structurally
+/// identical (variants `Users` and `Groups`) but are distinct types. This
+/// generic helper reuses the `FromStr` impl that progenitor generates for each
+/// enum, avoiding per-operation parser duplication.
+///
+/// The error string is formatted for `ZoteroApiError::Config` but returned as
+/// a generic `String` so both [`ReadError`][crate::zotero_read_service::ReadError]
+/// and [`WriteError`][crate::zotero_write_service::WriteError] can wrap it in
+/// their respective `Config` variants.
+pub(crate) fn parse_library_type<T: std::str::FromStr>(s: &str) -> Result<T, String>
+where
+    T::Err: std::fmt::Display,
+{
+    s.parse::<T>().map_err(|e| format!("invalid library type: {s} ({e})"))
+}
+
 /// Errors raised by the Zotero integration layer.
 ///
 /// Uses `thiserror` per `ARCHITECTURE.md`: the integration layer exposes

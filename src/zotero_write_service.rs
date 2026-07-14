@@ -30,11 +30,10 @@
 //!   redundant with versioned writes — see [`ZoteroWriteService::create_item`].
 
 use crate::integrations::ZoteroConfig;
+use crate::integrations::extract_version;
+use crate::integrations::parse_library_type;
 use crate::integrations::zotero_web::types;
 use progenitor_client::{Error as ProgenitorError, ResponseValue};
-
-/// Header name for the Zotero optimistic-concurrency response version.
-const LAST_MODIFIED_VERSION_HEADER: &str = "Last-Modified-Version";
 
 /// Errors from Zotero write operations.
 ///
@@ -144,11 +143,22 @@ impl ZoteroWriteService {
         version: i64,
         patch: types::ItemPatch,
     ) -> Result<WriteResult, WriteError> {
-        let lt = parse_library_type_patch(library_type)?;
+        let lt = parse_library_type::<types::PatchItemLibraryType>(library_type).map_err(WriteError::Config)?;
         let ik: types::PatchItemItemKey =
             item_key.try_into().map_err(|_| WriteError::Config(format!("invalid item key: {item_key}")))?;
 
-        let result = self.client.patch_item(lt, library_id, &ik, Some(version), &self.api_key, Some(3), &patch).await;
+        let result = self
+            .client
+            .patch_item()
+            .library_type(lt)
+            .library_id(library_id)
+            .item_key(ik)
+            .if_unmodified_since_version(version)
+            .zotero_api_key(&self.api_key)
+            .zotero_api_version(3)
+            .body(patch)
+            .send()
+            .await;
 
         self.handle_write_result(result, item_key, version).await
     }
@@ -169,7 +179,7 @@ impl ZoteroWriteService {
         item: types::ItemData,
         library_version: Option<i64>,
     ) -> Result<WriteResult, WriteError> {
-        let lt = parse_library_type_create(library_type)?;
+        let lt = parse_library_type::<types::CreateItemsLibraryType>(library_type).map_err(WriteError::Config)?;
         let items = vec![item];
 
         // Generate a write token for unversioned creates to prevent duplicates.
@@ -179,10 +189,21 @@ impl ZoteroWriteService {
             None
         };
 
-        let result = self
+        let mut builder = self
             .client
-            .create_items(lt, library_id, library_version, &self.api_key, Some(3), write_token.as_deref(), &items)
-            .await;
+            .create_items()
+            .library_type(lt)
+            .library_id(library_id)
+            .zotero_api_key(&self.api_key)
+            .zotero_api_version(3)
+            .body(items);
+        if let Some(v) = library_version {
+            builder = builder.if_unmodified_since_version(v);
+        }
+        if let Some(token) = write_token.as_deref() {
+            builder = builder.zotero_write_token(token);
+        }
+        let result = builder.send().await;
 
         // For creates, the "expected version" is the library version if supplied.
         // The response body carries the created item key — see handle_create_result.
@@ -201,11 +222,21 @@ impl ZoteroWriteService {
         item_key: &str,
         version: i64,
     ) -> Result<WriteResult, WriteError> {
-        let lt = parse_library_type_delete(library_type)?;
+        let lt = parse_library_type::<types::DeleteItemLibraryType>(library_type).map_err(WriteError::Config)?;
         let ik: types::DeleteItemItemKey =
             item_key.try_into().map_err(|_| WriteError::Config(format!("invalid item key: {item_key}")))?;
 
-        let result = self.client.delete_item(lt, library_id, &ik, Some(version), &self.api_key, Some(3)).await;
+        let result = self
+            .client
+            .delete_item()
+            .library_type(lt)
+            .library_id(library_id)
+            .item_key(ik)
+            .if_unmodified_since_version(version)
+            .zotero_api_key(&self.api_key)
+            .zotero_api_version(3)
+            .send()
+            .await;
 
         self.handle_write_result(result, item_key, version).await
     }
@@ -316,16 +347,6 @@ fn map_write_error<T>(e: ProgenitorError<T>, item_key: &str, expected_version: i
     map_progenitor_error(e)
 }
 
-/// Extracts the `Last-Modified-Version` header from a response header map.
-///
-/// Returns `None` if the header is absent or unparseable. Callers must decide
-/// how to handle `None` — on a success response, a missing version header is an
-/// error (the Zotero API always includes it on successful writes); on a 412
-/// error response, the header may legitimately be absent.
-fn extract_version(headers: &reqwest::header::HeaderMap) -> Option<i64> {
-    headers.get(LAST_MODIFIED_VERSION_HEADER).and_then(|v| v.to_str().ok()).and_then(|s| s.parse::<i64>().ok())
-}
-
 /// Extracts the `Last-Modified-Version` header from a progenitor error.
 ///
 /// The 412 response may include the current version in the
@@ -355,38 +376,6 @@ fn map_progenitor_error<T>(e: ProgenitorError<T>) -> WriteError {
         ProgenitorError::ErrorResponse(_) => WriteError::Config("unexpected error response without status code".into()),
         ProgenitorError::UnexpectedResponse(_) => WriteError::Config("unexpected response without status code".into()),
         ProgenitorError::InvalidResponsePayload(_, _) => WriteError::Config("invalid response payload".into()),
-    }
-}
-
-// --- Library type parsing ---
-//
-// Each progenitor-generated operation has its own `LibraryType` enum (e.g.
-// `PatchItemLibraryType`, `CreateItemsLibraryType`). These are structurally
-// identical (variants `Users` and `Groups`) but are distinct types. We
-// provide per-operation parsers to avoid a trait-based abstraction for what
-// is a simple two-variant conversion.
-
-fn parse_library_type_patch(s: &str) -> Result<types::PatchItemLibraryType, WriteError> {
-    match s {
-        "users" => Ok(types::PatchItemLibraryType::Users),
-        "groups" => Ok(types::PatchItemLibraryType::Groups),
-        _ => Err(WriteError::Config(format!("invalid library type: {s} (expected 'users' or 'groups')"))),
-    }
-}
-
-fn parse_library_type_create(s: &str) -> Result<types::CreateItemsLibraryType, WriteError> {
-    match s {
-        "users" => Ok(types::CreateItemsLibraryType::Users),
-        "groups" => Ok(types::CreateItemsLibraryType::Groups),
-        _ => Err(WriteError::Config(format!("invalid library type: {s} (expected 'users' or 'groups')"))),
-    }
-}
-
-fn parse_library_type_delete(s: &str) -> Result<types::DeleteItemLibraryType, WriteError> {
-    match s {
-        "users" => Ok(types::DeleteItemLibraryType::Users),
-        "groups" => Ok(types::DeleteItemLibraryType::Groups),
-        _ => Err(WriteError::Config(format!("invalid library type: {s} (expected 'users' or 'groups')"))),
     }
 }
 
@@ -421,6 +410,7 @@ fn generate_write_token() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::integrations::LAST_MODIFIED_VERSION_HEADER;
 
     #[test]
     fn write_token_is_32_chars() {
@@ -440,13 +430,16 @@ mod tests {
 
     #[test]
     fn parse_library_type_patch_valid() {
-        assert!(matches!(parse_library_type_patch("users"), Ok(types::PatchItemLibraryType::Users)));
-        assert!(matches!(parse_library_type_patch("groups"), Ok(types::PatchItemLibraryType::Groups)));
+        let r: types::PatchItemLibraryType = parse_library_type("users").unwrap();
+        assert!(matches!(r, types::PatchItemLibraryType::Users));
+        let r: types::PatchItemLibraryType = parse_library_type("groups").unwrap();
+        assert!(matches!(r, types::PatchItemLibraryType::Groups));
     }
 
     #[test]
     fn parse_library_type_patch_invalid() {
-        assert!(parse_library_type_patch("invalid").is_err());
+        let r: Result<types::PatchItemLibraryType, String> = parse_library_type("invalid");
+        assert!(r.is_err());
     }
 
     #[test]

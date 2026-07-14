@@ -1,11 +1,16 @@
 #![allow(dead_code)]
+#![allow(unused_imports)]
 
 //! Zotero Web API client generated from the OpenAPI schema.
 //!
-//! This module is produced by the `progenitor::generate_api!` macro, which
+//! This module is produced by `build.rs` using progenitor's
+//! [`GenerationSettings`][progenitor::GenerationSettings] with the
+//! [`InterfaceStyle::Builder`][progenitor::InterfaceStyle] and
+//! [`TagStyle::Merged`][progenitor::TagStyle] settings. The build script
 //! reads `openapi/zotero-web-api.json` (OpenAPI 3.0.3) at compile time and
 //! emits a type-safe [`Client`] plus a [`types`] module containing all
-//! request/response structs.
+//! request/response structs. The generated code is written to
+//! `OUT_DIR/codegen.rs` and included here via `include!`.
 //!
 //! ## Role in the routing boundary
 //!

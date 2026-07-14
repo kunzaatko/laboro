@@ -38,12 +38,11 @@
 
 use crate::integrations::ZoteroApiError;
 use crate::integrations::ZoteroConfig;
+use crate::integrations::extract_version;
+use crate::integrations::parse_library_type;
 use crate::integrations::zotero_web::Client as WebClient;
 use crate::integrations::zotero_web::types;
 use progenitor_client::{Error as ProgenitorError, ResponseValue};
-
-/// Header name for the Zotero library version returned on every response.
-const LAST_MODIFIED_VERSION_HEADER: &str = "Last-Modified-Version";
 
 /// A read response carrying the Zotero library version context.
 ///
@@ -142,14 +141,19 @@ impl ZoteroReadService {
         library_id: &str,
         item_key: &str,
     ) -> Result<VersionedResponse<types::Item>, ReadError> {
-        let lt = parse_library_type::<types::GetItemLibraryType>(library_type)?;
+        let lt = parse_library_type::<types::GetItemLibraryType>(library_type).map_err(ZoteroApiError::Config)?;
         let lid = parse_library_id(library_id)?;
         let ik: types::GetItemItemKey =
             item_key.try_into().map_err(|_| ZoteroApiError::Config(format!("invalid item key: {item_key}")))?;
 
         let rv = self
             .client
-            .get_item(lt, lid, &ik, None, None, None, None, None, Some(3))
+            .get_item()
+            .library_type(lt)
+            .library_id(lid)
+            .item_key(ik)
+            .zotero_api_version(3)
+            .send()
             .await
             .map_err(map_progenitor_error)?;
 
@@ -163,16 +167,20 @@ impl ZoteroReadService {
         library_id: &str,
         item_key: &str,
     ) -> Result<VersionedResponse<Vec<types::Item>>, ReadError> {
-        let lt = parse_library_type::<types::ListItemChildrenLibraryType>(library_type)?;
+        let lt =
+            parse_library_type::<types::ListItemChildrenLibraryType>(library_type).map_err(ZoteroApiError::Config)?;
         let lid = parse_library_id(library_id)?;
         let ik: types::ListItemChildrenItemKey =
             item_key.try_into().map_err(|_| ZoteroApiError::Config(format!("invalid item key: {item_key}")))?;
 
         let rv = self
             .client
-            .list_item_children(
-                lt, lid, &ik, None, None, None, None, None, None, None, None, None, None, None, None, None,
-            )
+            .list_item_children()
+            .library_type(lt)
+            .library_id(lid)
+            .item_key(ik)
+            .zotero_api_version(3)
+            .send()
             .await
             .map_err(map_progenitor_error)?;
 
@@ -189,34 +197,17 @@ impl ZoteroReadService {
         library_id: &str,
         query: &str,
     ) -> Result<VersionedResponse<Vec<types::Item>>, ReadError> {
-        let lt = parse_library_type::<types::ListItemsLibraryType>(library_type)?;
+        let lt = parse_library_type::<types::ListItemsLibraryType>(library_type).map_err(ZoteroApiError::Config)?;
         let lid = parse_library_id(library_id)?;
 
         let rv = self
             .client
-            .list_items(
-                lt,
-                lid,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                Some(query),
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-            )
+            .list_items()
+            .library_type(lt)
+            .library_id(lid)
+            .q(query)
+            .zotero_api_version(3)
+            .send()
             .await
             .map_err(map_progenitor_error)?;
 
@@ -229,14 +220,17 @@ impl ZoteroReadService {
         library_type: &str,
         library_id: &str,
     ) -> Result<VersionedResponse<Vec<types::Collection>>, ReadError> {
-        let lt = parse_library_type::<types::ListCollectionsLibraryType>(library_type)?;
+        let lt =
+            parse_library_type::<types::ListCollectionsLibraryType>(library_type).map_err(ZoteroApiError::Config)?;
         let lid = parse_library_id(library_id)?;
 
         let rv = self
             .client
-            .list_collections(
-                lt, lid, None, None, None, None, None, None, None, None, None, None, None, None, None, None,
-            )
+            .list_collections()
+            .library_type(lt)
+            .library_id(lid)
+            .zotero_api_version(3)
+            .send()
             .await
             .map_err(map_progenitor_error)?;
 
@@ -250,7 +244,8 @@ impl ZoteroReadService {
         library_id: &str,
         collection_key: &str,
     ) -> Result<VersionedResponse<Vec<types::Item>>, ReadError> {
-        let lt = parse_library_type::<types::ListCollectionItemsLibraryType>(library_type)?;
+        let lt = parse_library_type::<types::ListCollectionItemsLibraryType>(library_type)
+            .map_err(ZoteroApiError::Config)?;
         let lid = parse_library_id(library_id)?;
         let ck: types::ListCollectionItemsCollectionKey = collection_key
             .try_into()
@@ -258,10 +253,12 @@ impl ZoteroReadService {
 
         let rv = self
             .client
-            .list_collection_items(
-                lt, lid, &ck, None, None, None, None, None, None, None, None, None, None, None, None, None, None, None,
-                None, None, None,
-            )
+            .list_collection_items()
+            .library_type(lt)
+            .library_id(lid)
+            .collection_key(ck)
+            .zotero_api_version(3)
+            .send()
             .await
             .map_err(map_progenitor_error)?;
 
@@ -274,12 +271,16 @@ impl ZoteroReadService {
         library_type: &str,
         library_id: &str,
     ) -> Result<VersionedResponse<Vec<types::Tag>>, ReadError> {
-        let lt = parse_library_type::<types::ListTagsLibraryType>(library_type)?;
+        let lt = parse_library_type::<types::ListTagsLibraryType>(library_type).map_err(ZoteroApiError::Config)?;
         let lid = parse_library_id(library_id)?;
 
         let rv = self
             .client
-            .list_tags(lt, lid, None, None, None, None, None, None, None, None, None, None, None)
+            .list_tags()
+            .library_type(lt)
+            .library_id(lid)
+            .zotero_api_version(3)
+            .send()
             .await
             .map_err(map_progenitor_error)?;
 
@@ -288,14 +289,6 @@ impl ZoteroReadService {
 }
 
 // --- Helpers ---
-
-/// Extracts the `Last-Modified-Version` header from a response header map.
-///
-/// Returns `None` if the header is absent or unparseable. Read responses
-/// generally include it, but callers must handle `None` gracefully.
-fn extract_version(headers: &reqwest::header::HeaderMap) -> Option<i64> {
-    headers.get(LAST_MODIFIED_VERSION_HEADER).and_then(|v| v.to_str().ok()).and_then(|s| s.parse::<i64>().ok())
-}
 
 /// Converts a progenitor [`ResponseValue<T>`] into a [`VersionedResponse<T>`],
 /// extracting the `Last-Modified-Version` header.
@@ -306,20 +299,6 @@ fn versioned<T>(rv: ResponseValue<T>) -> VersionedResponse<T> {
         data,
         library_version,
     }
-}
-
-/// Parses a library type string into a progenitor-generated enum.
-///
-/// Each generated operation has its own `LibraryType` enum (e.g.
-/// `GetItemLibraryType`, `ListItemsLibraryType`). These are structurally
-/// identical (variants `Users` and `Groups`) but are distinct types. This
-/// generic helper reuses the `FromStr` impl that progenitor generates for each
-/// enum, avoiding per-operation parser duplication.
-fn parse_library_type<T: std::str::FromStr>(s: &str) -> Result<T, ZoteroApiError>
-where
-    T::Err: std::fmt::Display,
-{
-    s.parse::<T>().map_err(|e| ZoteroApiError::Config(format!("invalid library type: {s} ({e})")))
 }
 
 /// Parses a library ID string into an `i64`.
@@ -364,6 +343,7 @@ fn map_progenitor_error(e: ProgenitorError<()>) -> ZoteroApiError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::integrations::LAST_MODIFIED_VERSION_HEADER;
 
     #[test]
     fn extract_version_from_headers() {
