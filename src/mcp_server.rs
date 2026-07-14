@@ -6,9 +6,10 @@
 //! ## Thin Adapter Rule (ARCHITECTURE.md invariant #1)
 //!
 //! Every tool handler in this module is a thin adapter: it parses typed
-//! parameters, delegates to [`ZoteroReadService`], and wraps the result into a
+//! parameters, delegates to [`ZoteroReadService`] (reads, local API) or
+//! [`ZoteroWriteService`] (writes, web API), and wraps the result into a
 //! structured MCP response. No business logic lives here — the `index`
-//! subcommand reuses the same read service without going through MCP.
+//! subcommand reuses the same services without going through MCP.
 //!
 //! ## Version Context (spec requirement)
 //!
@@ -16,6 +17,14 @@
 //! including the `library_version` field in each structured response. This
 //! allows callers to forward the version as `If-Unmodified-Since-Version` on
 //! subsequent writes.
+//!
+//! ## Write Semantics (spec requirement)
+//!
+//! Write tool handlers (`zotero_patch_item`, `zotero_create_item`,
+//! `zotero_delete_item`) route through [`ZoteroWriteService`] (web API only).
+//! They forward the `If-Unmodified-Since-Version` precondition and surface the
+//! updated version from `Last-Modified-Version` on success. On 412, a
+//! structured [`ConflictResponse`] is returned in the MCP error's `data` field.
 //!
 //! ## Native vs Semantic Search (invariant #8)
 //!
@@ -27,7 +36,9 @@ use rmcp::{ErrorData as McpError, handler::server::wrapper::Parameters, model::*
 
 use crate::integrations::ZoteroApiError;
 use crate::integrations::ZoteroConfig;
+use crate::integrations::zotero_web::types;
 use crate::zotero_read_service::{ReadError, ZoteroReadService};
+use crate::zotero_write_service::{WriteError, WriteResult, ZoteroWriteService};
 
 // --- Shared response models ---
 
@@ -110,17 +121,113 @@ struct ListTagsParams {
     library_id: String,
 }
 
+// --- Write tool parameter structs ---
+
+/// Parameters for partially updating a Zotero item via PATCH.
+///
+/// The `version` parameter is forwarded as `If-Unmodified-Since-Version`.
+/// Only the fields supplied in `patch` are modified — unspecified fields are
+/// left untouched (PATCH semantics, the primary write path).
+#[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
+struct PatchItemParams {
+    #[schemars(description = "Zotero item key (e.g. ABCD2345)")]
+    item_key: String,
+    #[schemars(description = "Library type: 'users' or 'groups'")]
+    library_type: String,
+    #[schemars(description = "Library ID (numeric user ID or group ID)")]
+    library_id: String,
+    #[schemars(
+        description = "Expected version (If-Unmodified-Since-Version precondition). Obtain from a prior read's library_version."
+    )]
+    version: i64,
+    #[schemars(description = "Partial update body — only supplied fields are modified.")]
+    patch: types::ItemPatch,
+}
+
+/// Parameters for creating a new Zotero item via POST.
+#[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
+struct CreateItemParams {
+    #[schemars(description = "Library type: 'users' or 'groups'")]
+    library_type: String,
+    #[schemars(description = "Library ID (numeric user ID or group ID)")]
+    library_id: String,
+    #[schemars(description = "Full item body to create.")]
+    item: types::ItemData,
+    #[schemars(
+        description = "Optional library version precondition (If-Unmodified-Since-Version). If omitted, a write token prevents duplicate creates."
+    )]
+    library_version: Option<i64>,
+}
+
+/// Parameters for deleting a Zotero item via DELETE.
+#[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
+struct DeleteItemParams {
+    #[schemars(description = "Zotero item key (e.g. ABCD2345)")]
+    item_key: String,
+    #[schemars(description = "Library type: 'users' or 'groups'")]
+    library_type: String,
+    #[schemars(description = "Library ID (numeric user ID or group ID)")]
+    library_id: String,
+    #[schemars(description = "Expected version (If-Unmodified-Since-Version precondition).")]
+    version: i64,
+}
+
+// --- Write response models ---
+
+/// Success response for write operations.
+///
+/// Surfaces the affected item key and the new version from the
+/// `Last-Modified-Version` response header, satisfying the spec requirement:
+/// "reports the resulting updated version information on success."
+#[derive(Debug, Clone, serde::Serialize)]
+struct WriteResponse {
+    /// The item key affected by the write.
+    item_key: String,
+    /// The new version from the `Last-Modified-Version` response header.
+    new_version: i64,
+}
+
+impl WriteResponse {
+    fn from_result(result: WriteResult) -> Self {
+        Self {
+            item_key: result.item_key,
+            new_version: result.new_version,
+        }
+    }
+}
+
+/// Structured conflict response for version-mismatch (HTTP 412) errors.
+///
+/// Carries the information a caller needs to retry with a fresh version:
+/// the item key, the version they supplied, and the server's current version
+/// (if available). Satisfies the spec requirement: "returns a structured
+/// conflict response that indicates the update must be retried with fresh
+/// version information."
+#[derive(Debug, Clone, serde::Serialize)]
+struct ConflictResponse {
+    /// The item key that had the conflict.
+    item_key: String,
+    /// The version the caller supplied as the precondition.
+    expected_version: i64,
+    /// The server's current version, if available in the 412 response headers.
+    server_version: Option<i64>,
+    /// Human-readable guidance indicating the update must be retried.
+    message: String,
+}
+
 // --- Server ---
 
-/// MCP server exposing Zotero read tools as thin adapters over the shared
-/// [`ZoteroReadService`].
+/// MCP server exposing Zotero read and write tools as thin adapters over the
+/// shared [`ZoteroReadService`] and [`ZoteroWriteService`].
 ///
-/// The server holds a [`ZoteroReadService`] constructed from environment
-/// configuration. Tool handlers delegate to this service and wrap results into
-/// structured MCP responses that preserve Zotero version context.
+/// The server holds services constructed from environment configuration. Tool
+/// handlers delegate to these services and wrap results into structured MCP
+/// responses that preserve Zotero version context. Reads use the local API;
+/// writes use the web API (ARCHITECTURE.md invariant #3).
 #[derive(Clone)]
 pub(crate) struct ZoteroMcpServer {
     read_service: ZoteroReadService,
+    write_service: ZoteroWriteService,
 }
 
 #[tool_router(server_handler)]
@@ -220,6 +327,78 @@ impl ZoteroMcpServer {
             self.read_service.list_tags(&params.library_type, &params.library_id).await.map_err(map_read_error)?;
         Ok(versioned_success(resp))
     }
+
+    // --- Write tool handlers (thin adapters over ZoteroWriteService) ---
+    //
+    // These handlers route metadata edits through the Zotero WEB API via
+    // `ZoteroWriteService` (ARCHITECTURE.md invariant #3). Each handler
+    // forwards the `If-Unmodified-Since-Version` precondition and returns the
+    // updated version from `Last-Modified-Version` on success. On 412, a
+    // structured conflict response is returned.
+
+    /// Partially updates a Zotero item via PATCH (web API).
+    ///
+    /// Only the fields supplied in `patch` are modified. The `version`
+    /// parameter is forwarded as `If-Unmodified-Since-Version`; a version
+    /// mismatch returns a structured conflict response.
+    #[tool(
+        name = "zotero_patch_item",
+        description = "Partially update a Zotero item's metadata via the web API (PATCH). Only supplied fields are modified. Requires a version precondition for optimistic concurrency."
+    )]
+    async fn zotero_patch_item(
+        &self,
+        Parameters(params): Parameters<PatchItemParams>,
+    ) -> Result<CallToolResult, McpError> {
+        let library_id = parse_library_id(&params.library_id)?;
+        let result = self
+            .write_service
+            .patch_item(&params.library_type, library_id, &params.item_key, params.version, params.patch)
+            .await
+            .map_err(map_write_error)?;
+        Ok(write_success(result))
+    }
+
+    /// Creates a new Zotero item via POST (web API).
+    ///
+    /// Returns the created item key and the new version. If `library_version`
+    /// is omitted, a write token prevents duplicate creates from retries.
+    #[tool(
+        name = "zotero_create_item",
+        description = "Create a new Zotero item via the web API (POST). Returns the created item key and version."
+    )]
+    async fn zotero_create_item(
+        &self,
+        Parameters(params): Parameters<CreateItemParams>,
+    ) -> Result<CallToolResult, McpError> {
+        let library_id = parse_library_id(&params.library_id)?;
+        let result = self
+            .write_service
+            .create_item(&params.library_type, library_id, params.item, params.library_version)
+            .await
+            .map_err(map_write_error)?;
+        Ok(write_success(result))
+    }
+
+    /// Deletes a Zotero item via DELETE (web API).
+    ///
+    /// The `version` parameter is forwarded as `If-Unmodified-Since-Version`;
+    /// a version mismatch returns a structured conflict response.
+    #[tool(
+        name = "zotero_delete_item",
+        description = "Delete a Zotero item via the web API (DELETE). Requires a version precondition for optimistic concurrency."
+    )]
+    async fn zotero_delete_item(
+        &self,
+        Parameters(params): Parameters<DeleteItemParams>,
+    ) -> Result<CallToolResult, McpError> {
+        let library_id = parse_library_id(&params.library_id)?;
+        let result = self
+            .write_service
+            .delete_item(&params.library_type, library_id, &params.item_key, params.version)
+            .await
+            .map_err(map_write_error)?;
+        Ok(write_success(result))
+    }
 }
 
 // --- Helpers ---
@@ -258,6 +437,65 @@ fn map_read_error(e: ReadError) -> McpError {
     }
 }
 
+// --- Write helpers ---
+
+/// Wraps a [`WriteResult`] into a successful [`CallToolResult`] with the
+/// payload as a JSON content block, surfacing the updated version.
+fn write_success(result: WriteResult) -> CallToolResult {
+    let response = WriteResponse::from_result(result);
+    match ContentBlock::json(response) {
+        Ok(content) => CallToolResult::success(vec![content]),
+        Err(e) => CallToolResult::error(vec![ContentBlock::text(format!("Failed to serialize write response: {e}"))]),
+    }
+}
+
+/// Maps a [`WriteError`] to an MCP error response.
+///
+/// - `WriteError::Conflict` → structured conflict data in the error's `data`
+///   field, carrying `item_key`, `expected_version`, `server_version`, and a
+///   retry guidance message. Uses `McpError::internal_error` because the
+///   request was well-formed but the optimistic-concurrency precondition
+///   failed — the structured `data` carries the conflict details.
+/// - `WriteError::Config` → `McpError::invalid_params` (caller misconfigured).
+/// - `WriteError::Api` with 404 → `McpError::resource_not_found`.
+/// - Other errors → `McpError::internal_error`.
+fn map_write_error(e: WriteError) -> McpError {
+    let message = format!("{e}");
+    match &e {
+        WriteError::Conflict {
+            item_key,
+            expected_version,
+            server_version,
+        } => {
+            let conflict = ConflictResponse {
+                item_key: item_key.clone(),
+                expected_version: *expected_version,
+                server_version: *server_version,
+                message: format!(
+                    "Version conflict: item {item_key} changed since version {expected_version}. \
+                     Retry with fresh version information."
+                ),
+            };
+            let data = serde_json::to_value(&conflict).ok();
+            McpError::internal_error(message, data)
+        }
+        WriteError::Config(_) => McpError::invalid_params(message, None),
+        WriteError::Api {
+            status,
+            ..
+        } if *status == 404 => McpError::resource_not_found(message, None),
+        _ => McpError::internal_error(message, None),
+    }
+}
+
+/// Parses the string `library_id` parameter into the `i64` the write service
+/// expects. Returns an `invalid_params` MCP error if the value is not numeric.
+fn parse_library_id(library_id: &str) -> Result<i64, McpError> {
+    library_id
+        .parse::<i64>()
+        .map_err(|_| McpError::invalid_params(format!("library_id must be a numeric value, got '{library_id}'"), None))
+}
+
 /// Loads Zotero configuration from environment variables.
 ///
 /// Variables:
@@ -290,13 +528,15 @@ fn config_from_env() -> anyhow::Result<ZoteroConfig> {
 /// Start the MCP server on stdio and block until the transport closes.
 ///
 /// Constructs the [`ZoteroMcpServer`] from environment configuration. Returns
-/// an error if the read service cannot be constructed (e.g. invalid local API
-/// base URL).
+/// an error if the read or write service cannot be constructed (e.g. invalid
+/// base URL, or missing API key for the write service).
 pub(crate) async fn serve() -> anyhow::Result<()> {
     let config = config_from_env()?;
     let read_service = ZoteroReadService::new(&config)?;
+    let write_service = ZoteroWriteService::new(&config).map_err(|e| anyhow::anyhow!("{e}"))?;
     let service = ZoteroMcpServer {
         read_service,
+        write_service,
     };
     let transport = rmcp::transport::stdio();
     let peer = rmcp::ServiceExt::serve(service, transport).await?;
