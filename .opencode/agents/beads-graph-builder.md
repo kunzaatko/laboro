@@ -6,16 +6,7 @@ model: neuralwatt/GLM-5.2-short
 permission:
   read: allow
   edit: deny
-  bash:
-    "bd *": allow
-    "cat *": allow
-    "ls *": allow
-    "git status*": allow
-    "git diff*": allow
-    "git log*": allow
-    "head *": allow
-    "tail *": allow
-    "*": deny
+  bash: allow
   task: deny
   glob: allow
   grep: allow
