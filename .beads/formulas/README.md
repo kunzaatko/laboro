@@ -13,6 +13,7 @@ ephemeral one.
 | `rust-bootstrap` | Foundational crate skeleton + CLI surface (`mcp` / `index` subcommands) | First stage — no Rust code exists yet; dependency root for all four active changes |
 | `trait-seam` | Adding a runtime behavior trait seam (OCR backend / chunker / storage adapter) with test double | Per ARCHITECTURE.md abstraction rules: traits for runtime seams only |
 | `bugfix-runner` | Bug → molecule: research → update bead → fix → verify → dual-review → fix findings → commit | When the user reports a bug (error text, symptom, or failure description) instead of starting an OpenSpec change |
+| `quality-pass-runner` | Editor-spotted quality findings → molecule: triage → route (human) → characterize → refactor → verify (behavior-preserving) → dual-review (retuned) → commit | When the user spots style/structure/quality issues in their editor (function too long, duplicate helpers, leaky visibility, convention violations) — pure refactors are beads-only |
 
 ## How to use (via beads-graph-builder agent)
 
@@ -80,6 +81,49 @@ bd dolt push
 #    distinct focus), routes findings back to the SAME beads-implementer session
 #    via task_id reuse (true context continuation), and delegates commit to
 #    ops-git-expert on the bugfix branch.
+```
+
+## Quality pass workflow (quality-pass-runner)
+
+Quality passes are beads-only for pure refactors (no behavior change) — the
+route-decision human gate determines whether to stay beads-only or escalate to
+OpenSpec. The core principle is **characterize before you cut**: freeze current
+behavior with tests BEFORE refactoring, then verify the refactor preserved it.
+
+Reviewer focus profiles are **retuned** for refactors:
+- A = behavior preservation (tests protect old behavior? contracts drift? scope creep?)
+- B = structural simplification (actually simpler? visibility discipline? traits at seams?)
+
+```bash
+# 1. Cook the formula into a persisted proto (idempotent by proto-id)
+bd cook .beads/formulas/quality-pass-runner.formula.toml --persist
+
+# 2. Dedup-check: does a molecule for this module already exist?
+#    (Quality-pass molecules are beads-only — search by title/metadata,
+#    not by --spec which finds spec-linked issues.)
+bd list --json | jq '.[] | select(.title | contains("refactor") or contains("quality"))'
+
+# 3. Pour the molecule with vars
+bd mol pour <proto-id> \
+  --var quality_findings="chunking::derive_id is 80 lines and duplicates logic from storage::hash_chunk; integrations module leaks pub types that should be pub(crate)" \
+  --var module_scope="src/chunking.rs, src/integrations.rs" \
+  --var acceptance_cmd="cargo nextest run -E 'package(zotero-mcp)'" \
+  --var refactor_branch="refactor/extract-chunk-helper"
+
+# 4. Orchestrator owns step 1 (intake-triage): cluster findings, classify
+#    (pure-refactor vs behavior-change vs architecture-change), draft non-goals.
+# 5. Step 2 (route-decision) is a human gate: user confirms routing + non-goals.
+#    If OpenSpec is needed, orchestrator loads ops-plan/openspec-propose.
+# 6. Step 3 (characterize-behavior): beads-implementer adds tests/snapshots to
+#    freeze current behavior BEFORE refactoring. Save task_id for step 4.
+# 7. Step 4 (implement-refactor): SAME beads-implementer session via task_id
+#    reuse. Minimal diff, no speculative refactors, convention compliance.
+# 8. Step 5 (verify): orchestrator runs acceptance_cmd (+ cargo mutants and
+#    insta snapshot review for high-risk behavior-critical refactors).
+# 9. Steps 6a+6b (dual review, parallel, retuned focus): A=behavior-preservation,
+#    B=structural-simplification. Routes findings back via task_id reuse.
+# 10. Step 8 (commit-and-close): ops-git-expert commits on refactor branch.
+#     Human gate before close. Merge to main is separate human-gated decision.
 ```
 
 ## Gates model

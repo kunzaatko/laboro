@@ -114,6 +114,96 @@ Escalation: if the bug reveals a missing or underspecified OpenSpec spec, route
 to `ops-plan` to create one before fixing. Do not implement a fix that
 contradicts an existing spec without surfacing the mismatch.
 
+## Quality pass workflow (quality-pass-runner.formula)
+
+When the user reports editor-spotted style/structure/quality observations
+(function too long, duplicate helpers, leaky visibility, premature abstraction,
+convention violations — NOT behavior changes), use
+`.beads/formulas/quality-pass-runner.formula.toml`. The key principle:
+**characterize before you cut** — freeze current behavior with tests BEFORE
+refactoring, then verify the refactor preserved it.
+
+The quality-pass cadence:
+
+1. Parse the observations. Extract:
+   - `quality_findings` (the raw observations from the editor)
+   - `module_scope` (which module/file(s) are being refactored)
+   - `refactor_branch` (e.g. `refactor/extract-chunk-helper`)
+   - `acceptance_cmd` (default `just test`; narrow to module-specific tests if they exist)
+2. Cook the formula: `bd cook .beads/formulas/quality-pass-runner.formula.toml --persist`
+3. Dedup-check: `bd list --json` for issues matching the module_scope — do NOT
+   pour if a molecule already exists for this refactor.
+4. Pour with vars: `quality_findings`, `module_scope`, `acceptance_cmd`, `refactor_branch`.
+5. **Step 1 (intake-triage) is yours**: cluster the findings by module / root
+   cause / risk / verification method. Classify each cluster:
+   - **pure-refactor** (no behavior change) → stay beads-only
+   - **behavior-change** → escalate to OpenSpec
+   - **architecture-change** → escalate to OpenSpec
+   
+   Draft non-goals (no scope creep) + acceptance criteria. Resolve step 1.
+6. **Step 2 (route-decision) is a human gate**: the user confirms:
+   - the triage classification is correct
+   - the non-goals are right
+   - the routing: beads-only (pure refactor) vs OpenSpec (behavior/architecture)
+   
+   If OpenSpec is needed, load `ops-plan` / `openspec-propose` to create a
+   change, then switch to `openspec-epic-runner`. This molecule pauses.
+7. Delegate **step 3 (characterize-behavior)** to `beads-implementer`. It adds
+   or strengthens tests that freeze current behavior:
+   - characterization tests if coverage is weak
+   - `insta` snapshot tests for structured outputs (Qdrant payloads, OCR output,
+     provenance models — per the project's snapshot convention)
+   - targeted tests for the exact behavior slice
+   
+   Save the `task_id` — step 4 reuses this session.
+8. Delegate **step 4 (implement-refactor)** to the SAME `beads-implementer`
+   session via `task_id` reuse. The characterization tests from step 3 are
+   already in context — this is a true continuation. One cohesive cluster at a
+   time: minimal diff, no speculative refactors, no new deps without
+   justification, `pub(crate)` discipline, traits only at real seams, anyhow at
+   the boundary and thiserror in domain code.
+9. **Step 5 (verify) is yours**: run `{{acceptance_cmd}}` inline. On pass,
+   resolve the verify gate. For high-risk behavior-critical refactors, also run:
+   - `cargo mutants` (mutation testing — do tests actually check behavior?)
+   - `cargo insta review` (any unexpected snapshot drift?)
+   
+   On failure, route back to the SAME implementer session with the failure output.
+10. Fan out TWO `adversarial-reviewer` instances **with retuned focus profiles
+    for refactors** (different from the epic/bugfix profiles):
+    - **Reviewer A — behavior preservation**: did the tests actually protect
+      the old behavior, or just pass? did any public contract drift? did scope
+      widen? are characterization tests sufficient? did architecture invariants
+      hold (Zotero read-local/write-web, deterministic chunk IDs, thin MCP
+      handlers, provenance rules)?
+    - **Reviewer B — structural simplification**: is the refactor ACTUALLY
+      simpler, or just different? did we respect pub(crate)/private boundaries?
+      are traits only at real seams? did error handling stay in the right layer
+      (anyhow boundary vs thiserror domain)? did we avoid new dependencies? did
+      we reuse patterns instead of duplicating?
+    
+    Resolve both gates on findings.
+11. Fan-in: merge findings, dedupe, route back to the SAME `beads-implementer`
+    session via `task_id` reuse. Re-verify `{{acceptance_cmd}}`.
+12. Delegate commit to `ops-git-expert` on `{{refactor_branch}}` (auto at the
+    atomic checkpoint — one commit with bd-ID + summary in trailer).
+13. Resolve the `commit-and-close` human gate. Present the diff to the user.
+    NO merge to main without explicit approval. If an OpenSpec change was
+    created (escalated at route-decision), archive it via
+    `openspec-archive-change` skill before closing.
+
+Key differences from the epic and bugfix cadences:
+- **No OpenSpec delta by default** — pure refactors are beads-only. OpenSpec
+  only if the route-decision gate determines behavior/architecture is affected.
+- **Characterize before you cut** — step 3 adds tests to freeze behavior BEFORE
+  refactoring begins. This is the primary invariant gate.
+- **Retuned reviewer focus profiles** — A=behavior-preservation (not just
+  correctness), B=structural-simplification (not just quality). The standard
+  epic profiles don't emphasize "did the refactor actually preserve behavior?"
+- **One implementer, one session, one branch** across characterization, refactor,
+  and post-review fixes — same session reuse as the bugfix workflow.
+- **`cargo mutants` and `insta` snapshot review** are available as
+  high-risk-path verification beyond the standard `cargo test`.
+
 ## Delegation matrix
 
 | Lane | When | Key constraint |
@@ -154,6 +244,13 @@ Per epic, launch `adversarial-reviewer` **twice in parallel** (independent
 - **Reviewer B** — quality + flexibility + conventions: clippy-clean, no
   `unwrap`/`expect` in non-test, minimal diff, no speculative refactors,
   `pub(crate)` discipline, dependency-justification, reuse-over-duplication.
+
+**Override rule**: individual workflow sections may retune the focus profiles
+for their context. The quality-pass workflow (see above) uses:
+- A = behavior preservation (not correctness)
+- B = structural simplification (not quality)
+When a workflow section overrides the profiles, use the workflow-specific
+definitions for that molecule, not the defaults from this section.
 
 If findings conflict, prefer the more-evidenced claim. Route all fixes back to
 `beads-implementer` before resolving the review gates.
