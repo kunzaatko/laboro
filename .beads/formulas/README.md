@@ -1,8 +1,7 @@
 # Beads Formulas — ZoteroMCP Orchestration
 
-Beads formulas are declarative TOML workflow templates. `bd cook` turns a formula
-into a **proto** (uninstantiated template); `bd mol pour` instantiates a durable
-**molecule** (real issue graph with `bd-mol-...` IDs); `bd mol wisp` makes an
+Beads formulas are declarative TOML workflow templates. `bd mol pour <formula-name>` cooks the formula inline and
+instantiates a durable **molecule** (real issue graph with `bd-mol-...` IDs); `bd mol wisp <formula-name>` makes an
 ephemeral one.
 
 ## Available formulas
@@ -10,7 +9,6 @@ ephemeral one.
 | Formula | Purpose | When to use |
 |---|---|---|
 | `openspec-epic-runner` | Generic OpenSpec change → molecule: plan-review → implement → verify → dual-review → archive | Default for any change that doesn't fit a specialized formula |
-| `rust-bootstrap` | Foundational crate skeleton + CLI surface (`mcp` / `index` subcommands) | First stage — no Rust code exists yet; dependency root for all four active changes |
 | `trait-seam` | Adding a runtime behavior trait seam (OCR backend / chunker / storage adapter) with test double | Per ARCHITECTURE.md abstraction rules: traits for runtime seams only |
 | `bugfix-runner` | Bug → molecule: research → update bead → fix → verify → dual-review → fix findings → commit | When the user reports a bug (error text, symptom, or failure description) instead of starting an OpenSpec change |
 | `quality-pass-runner` | Editor-spotted quality findings → molecule: triage → route (human) → characterize → refactor → verify (behavior-preserving) → dual-review (retuned) → commit | When the user spots style/structure/quality issues in their editor (function too long, duplicate helpers, leaky visibility, convention violations) — pure refactors are beads-only |
@@ -21,26 +19,23 @@ The `beads-graph-builder` subagent reads an OpenSpec change and converts it into
 a molecule using these formulas. The orchestrator delegates to it.
 
 ```bash
-# 1. Cook the formula into a persisted proto (idempotent by proto-id)
-bd cook .beads/formulas/openspec-epic-runner.formula.toml --persist
-
-# 2. (Optional) preview the proto
+# 1. (Optional) preview the formula structure
 bd formula show openspec-epic-runner
 
-# 3. Dedup-check: does a molecule for this change already exist?
+# 2. Dedup-check: does a molecule for this change already exist?
 bd list --metadata-field spec_id --metadata-value openspec/changes/<change_name> --json
 
-# 4. Pour the molecule with vars
-bd mol pour <proto-id> \
+# 3. Pour the molecule directly from the formula name
+bd mol pour openspec-epic-runner \
   --var change_name=add-zotero-api-mcp-core \
   --var capability=mcp-tools \
   --var acceptance_cmd="just test" \
   --var epic_branch="epic/add-zotero-api-mcp-core"
 
-# 5. Link every spawned issue to its OpenSpec spec path
+# 4. Link every spawned issue to its OpenSpec spec path
 bd update <issue-id> --spec-id openspec/changes/<change_name>/tasks.md
 
-# 6. Push so the orchestrator and workers see the new graph
+# 5. Push so the orchestrator and workers see the new graph
 bd dolt push
 ```
 
@@ -53,14 +48,11 @@ single fix leaf, and its session is reused for the post-review fixes (true
 context continuation via `task_id` reuse).
 
 ```bash
-# 1. Cook the formula into a persisted proto (idempotent by proto-id)
-bd cook .beads/formulas/bugfix-runner.formula.toml --persist
-
-# 2. Dedup-check: does a molecule for this bug already exist?
+# 1. Dedup-check: does a molecule for this bug already exist?
 bd list --json | jq '.[] | select(.title | contains("<bug_summary keyword>"))'
 
-# 3. Pour the molecule with vars
-bd mol pour <proto-id> \
+# 2. Pour the molecule directly from the formula name (cooks inline, no --persist needed)
+bd mol pour bugfix-runner \
   --var bug_summary="chunk identity collision on resync" \
   --var error_text="thread 'main' panicked at src/chunking.rs:42..." \
   --var acceptance_cmd="cargo test chunk_identity" \
@@ -90,39 +82,42 @@ route-decision human gate determines whether to stay beads-only or escalate to
 OpenSpec. The core principle is **characterize before you cut**: freeze current
 behavior with tests BEFORE refactoring, then verify the refactor preserved it.
 
+**Skill available**: `.opencode/skills/quality-pass-runner/SKILL.md` — load via
+the `quality-pass-runner` skill. The skill provides a pre-molecule confirmation
+gate (analyze → cluster → classify → derive parameters → draft non-goals →
+confirm with user via the `question` tool → THEN cook/pour). Do NOT cook or
+pour until the user confirms.
+
 Reviewer focus profiles are **retuned** for refactors:
 - A = behavior preservation (tests protect old behavior? contracts drift? scope creep?)
 - B = structural simplification (actually simpler? visibility discipline? traits at seams?)
 
 ```bash
-# 1. Cook the formula into a persisted proto (idempotent by proto-id)
-bd cook .beads/formulas/quality-pass-runner.formula.toml --persist
-
-# 2. Dedup-check: does a molecule for this module already exist?
+# 1. Dedup-check: does a molecule for this module already exist?
 #    (Quality-pass molecules are beads-only — search by title/metadata,
 #    not by --spec which finds spec-linked issues.)
 bd list --json | jq '.[] | select(.title | contains("refactor") or contains("quality"))'
 
-# 3. Pour the molecule with vars
-bd mol pour <proto-id> \
+# 2. Pour the molecule directly from the formula name (cooks inline, no --persist needed)
+bd mol pour quality-pass-runner \
   --var quality_findings="chunking::derive_id is 80 lines and duplicates logic from storage::hash_chunk; integrations module leaks pub types that should be pub(crate)" \
   --var module_scope="src/chunking.rs, src/integrations.rs" \
   --var acceptance_cmd="cargo nextest run -E 'package(zotero-mcp)'" \
   --var refactor_branch="refactor/extract-chunk-helper"
 
-# 4. Orchestrator owns step 1 (intake-triage): cluster findings, classify
+# 3. Orchestrator owns step 1 (intake-triage): cluster findings, classify
 #    (pure-refactor vs behavior-change vs architecture-change), draft non-goals.
-# 5. Step 2 (route-decision) is a human gate: user confirms routing + non-goals.
+# 4. Step 2 (route-decision) is a human gate: user confirms routing + non-goals.
 #    If OpenSpec is needed, orchestrator loads ops-plan/openspec-propose.
-# 6. Step 3 (characterize-behavior): beads-implementer adds tests/snapshots to
+# 5. Step 3 (characterize-behavior): beads-implementer adds tests/snapshots to
 #    freeze current behavior BEFORE refactoring. Save task_id for step 4.
-# 7. Step 4 (implement-refactor): SAME beads-implementer session via task_id
+# 6. Step 4 (implement-refactor): SAME beads-implementer session via task_id
 #    reuse. Minimal diff, no speculative refactors, convention compliance.
-# 8. Step 5 (verify): orchestrator runs acceptance_cmd (+ cargo mutants and
+# 7. Step 5 (verify): orchestrator runs acceptance_cmd (+ cargo mutants and
 #    insta snapshot review for high-risk behavior-critical refactors).
-# 9. Steps 6a+6b (dual review, parallel, retuned focus): A=behavior-preservation,
+# 8. Steps 6a+6b (dual review, parallel, retuned focus): A=behavior-preservation,
 #    B=structural-simplification. Routes findings back via task_id reuse.
-# 10. Step 8 (commit-and-close): ops-git-expert commits on refactor branch.
+# 9. Step 8 (commit-and-close): ops-git-expert commits on refactor branch.
 #     Human gate before close. Merge to main is separate human-gated decision.
 ```
 

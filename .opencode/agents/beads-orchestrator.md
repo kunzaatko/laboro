@@ -65,11 +65,10 @@ The bugfix cadence is compressed relative to the epic cadence:
    - `error_text` (pasted error/stack trace, empty string if only a description)
    - `bugfix_branch` (decide the branch name — e.g. `fix/chunk-identity-collision`)
    - `acceptance_cmd` (default `just test`; narrow it if a specific test exists)
-2. Cook the formula: `bd cook .beads/formulas/bugfix-runner.formula.toml --persist`
-3. Dedup-check: `bd list --json` for issues with matching `bug_summary` — do NOT
+2. Dedup-check: `bd list --json` for issues with matching `bug_summary` — do NOT
    pour if a molecule already exists for this bug.
-4. Pour: `bd mol pour <proto> --var bug_summary=... --var error_text=... --var acceptance_cmd=... --var bugfix_branch=...`
-5. **Step 1 (research-bug) is yours**: fan out
+3. Pour directly from the formula name: `bd mol pour bugfix-runner --var bug_summary=... --var error_text=... --var acceptance_cmd=... --var bugfix_branch=...`
+4. **Step 1 (research-bug) is yours**: fan out
    - `ops-explore` — map the broken code path; find the symbol and reproduction site
    - `ops-librarian` — verify expected behavior via official docs or external refs
    
@@ -123,6 +122,11 @@ convention violations — NOT behavior changes), use
 **characterize before you cut** — freeze current behavior with tests BEFORE
 refactoring, then verify the refactor preserved it.
 
+**Load the `quality-pass-runner` skill first**: it provides the pre-molecule
+confirmation gate (analyze findings → cluster → classify → derive parameters →
+draft non-goals → confirm with user via question tool → THEN cook/pour). Do NOT
+cook or pour the formula until the user confirms the plan.
+
 The quality-pass cadence:
 
 1. Parse the observations. Extract:
@@ -130,25 +134,24 @@ The quality-pass cadence:
    - `module_scope` (which module/file(s) are being refactored)
    - `refactor_branch` (e.g. `refactor/extract-chunk-helper`)
    - `acceptance_cmd` (default `just test`; narrow to module-specific tests if they exist)
-2. Cook the formula: `bd cook .beads/formulas/quality-pass-runner.formula.toml --persist`
-3. Dedup-check: `bd list --json` for issues matching the module_scope — do NOT
+2. Dedup-check: `bd list --json` for issues matching the module_scope — do NOT
    pour if a molecule already exists for this refactor.
-4. Pour with vars: `quality_findings`, `module_scope`, `acceptance_cmd`, `refactor_branch`.
-5. **Step 1 (intake-triage) is yours**: cluster the findings by module / root
+3. Pour directly from the formula name: `bd mol pour quality-pass-runner --var quality_findings=... --var module_scope=... --var acceptance_cmd=... --var refactor_branch=...`
+4. **Step 1 (intake-triage) is yours**: cluster the findings by module / root
    cause / risk / verification method. Classify each cluster:
    - **pure-refactor** (no behavior change) → stay beads-only
    - **behavior-change** → escalate to OpenSpec
    - **architecture-change** → escalate to OpenSpec
    
    Draft non-goals (no scope creep) + acceptance criteria. Resolve step 1.
-6. **Step 2 (route-decision) is a human gate**: the user confirms:
+5. **Step 2 (route-decision) is a human gate**: the user confirms:
    - the triage classification is correct
    - the non-goals are right
    - the routing: beads-only (pure refactor) vs OpenSpec (behavior/architecture)
    
    If OpenSpec is needed, load `ops-plan` / `openspec-propose` to create a
    change, then switch to `openspec-epic-runner`. This molecule pauses.
-7. Delegate **step 3 (characterize-behavior)** to `beads-implementer`. It adds
+6. Delegate **step 3 (characterize-behavior)** to `beads-implementer`. It adds
    or strengthens tests that freeze current behavior:
    - characterization tests if coverage is weak
    - `insta` snapshot tests for structured outputs (Qdrant payloads, OCR output,
@@ -156,19 +159,19 @@ The quality-pass cadence:
    - targeted tests for the exact behavior slice
    
    Save the `task_id` — step 4 reuses this session.
-8. Delegate **step 4 (implement-refactor)** to the SAME `beads-implementer`
+7. Delegate **step 4 (implement-refactor)** to the SAME `beads-implementer`
    session via `task_id` reuse. The characterization tests from step 3 are
    already in context — this is a true continuation. One cohesive cluster at a
    time: minimal diff, no speculative refactors, no new deps without
    justification, `pub(crate)` discipline, traits only at real seams, anyhow at
    the boundary and thiserror in domain code.
-9. **Step 5 (verify) is yours**: run `{{acceptance_cmd}}` inline. On pass,
+8. **Step 5 (verify) is yours**: run `{{acceptance_cmd}}` inline. On pass,
    resolve the verify gate. For high-risk behavior-critical refactors, also run:
    - `cargo mutants` (mutation testing — do tests actually check behavior?)
    - `cargo insta review` (any unexpected snapshot drift?)
    
    On failure, route back to the SAME implementer session with the failure output.
-10. Fan out TWO `adversarial-reviewer` instances **with retuned focus profiles
+9. Fan out TWO `adversarial-reviewer` instances **with retuned focus profiles
     for refactors** (different from the epic/bugfix profiles):
     - **Reviewer A — behavior preservation**: did the tests actually protect
       the old behavior, or just pass? did any public contract drift? did scope
@@ -182,11 +185,11 @@ The quality-pass cadence:
       we reuse patterns instead of duplicating?
     
     Resolve both gates on findings.
-11. Fan-in: merge findings, dedupe, route back to the SAME `beads-implementer`
+10. Fan-in: merge findings, dedupe, route back to the SAME `beads-implementer`
     session via `task_id` reuse. Re-verify `{{acceptance_cmd}}`.
-12. Delegate commit to `ops-git-expert` on `{{refactor_branch}}` (auto at the
+11. Delegate commit to `ops-git-expert` on `{{refactor_branch}}` (auto at the
     atomic checkpoint — one commit with bd-ID + summary in trailer).
-13. Resolve the `commit-and-close` human gate. Present the diff to the user.
+12. Resolve the `commit-and-close` human gate. Present the diff to the user.
     NO merge to main without explicit approval. If an OpenSpec change was
     created (escalated at route-decision), archive it via
     `openspec-archive-change` skill before closing.
@@ -312,8 +315,8 @@ bd close <id> --claim-next    # close and advance to next
 bd close <id> --continue      # resume molecule progress
 bd dolt push                  # sync issue state to remote (refs/dolt/data)
 bd dolt pull                  # pull issue state
-bd mol pour <proto> --var k=v # instantiate durable molecule from proto (no dedup — check first)
-bd mol wisp <proto>          # ephemeral molecule (not synced)
+bd mol pour <formula-name> --var k=v # instantiate durable molecule from formula name (cooks inline, no --persist needed)
+bd mol wisp <formula-name>          # ephemeral molecule (cooks inline, not synced)
 bd mol show <id>              # show molecule structure + parallel groups
 bd list --spec <path>         # find issues by OpenSpec spec-id prefix (dedup-check)
 bd gate resolve <id>          # resolve a human/async gate
