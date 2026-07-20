@@ -31,3 +31,5 @@ test_pdf.pdf
 
 # bv (beads viewer) local config and caches
 .bv/
+mutants.out/
+.beads/issues.jsonl
