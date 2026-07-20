@@ -1,5 +1,8 @@
 ---
-description: Independent adversarial code reviewer for the beads orchestration workflow. Launched twice per epic by the orchestrator with distinct focus prompts (correctness/pipeline-adherence vs quality/flexibility/conventions). Read-only — produces pass-or-block-with-findings, never edits code.
+description: >-
+  Independent adversarial code reviewer for the beads orchestration workflow. Launched twice per epic by the
+  orchestrator with distinct focus prompts (correctness/pipeline-adherence vs quality/flexibility/conventions).
+  Read-only — produces pass-or-block-with-findings, never edits code.
 mode: subagent
 hidden: true
 temperature: 0.2

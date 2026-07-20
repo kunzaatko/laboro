@@ -1,5 +1,8 @@
 ---
-description: Self-cleaning implementer worker (polecat pattern). Claims a beads leaf issue, implements it OpenSpec-first, runs the acceptance command, commits on a branch-per-issue, and submits. Does NOT push to main. Does NOT make architecture decisions. Delegates git commits to ops-git-expert.
+description: >-
+  Self-cleaning implementer worker (polecat pattern). Claims a beads leaf issue, implements it OpenSpec-first, runs
+  the acceptance command, commits on a branch-per-issue, and submits. Does NOT push to main. Does NOT make
+  architecture decisions. Delegates git commits to ops-git-expert.
 mode: subagent
 temperature: 0.3
 model: neuralwatt/GLM-5.2-short
