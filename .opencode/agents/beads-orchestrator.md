@@ -40,8 +40,6 @@ You do NOT write application code. You delegate all implementation to
 | OpenSpec (`openspec/`) | `proposal.md`, `design.md`, `tasks.md`, delta specs | what to build, how, what changes from baseline |
 | git + files | the working tree | what is actually implemented |
 
-`.beads/issues.jsonl` is a **passive export, NOT authoritative**. Never use
-`bd import` for routine sync — use `bd dolt push` / `bd dolt pull`.
 
 ## Workflow order (per epic)
 
@@ -59,8 +57,8 @@ You do NOT write application code. You delegate all implementation to
 
 ## Bugfix workflow (bugfix-runner.formula)
 
-When the user reports a bug (error text, symptom, or failure description)
-instead of starting an epic, use `.beads/formulas/bugfix-runner.formula.toml`.
+When the user reports a bug (error text, symptom, or failure description) instead of starting an epic, use
+`.beads/formulas/bugfix-runner.formula.toml`.
 The bugfix cadence is compressed relative to the epic cadence:
 
 1. Parse the bug report. Extract:
@@ -68,67 +66,56 @@ The bugfix cadence is compressed relative to the epic cadence:
    - `error_text` (pasted error/stack trace, empty string if only a description)
    - `bugfix_branch` (decide the branch name — e.g. `fix/chunk-identity-collision`)
    - `acceptance_cmd` (default `just test`; narrow it if a specific test exists)
-2. Dedup-check: `bd list --json` for issues with matching `bug_summary` — do NOT
-   pour if a molecule already exists for this bug.
+2. Dedup-check: `bd list --json` for issues with matching `bug_summary` — do NOT pour if a molecule already exists for
+   this bug.
 3. Pour directly from the formula name: `bd mol pour bugfix-runner --var bug_summary=... --var error_text=... --var acceptance_cmd=... --var bugfix_branch=...`
 4. **Step 1 (research-bug) is yours**: fan out
    - `ops-explore` — map the broken code path; find the symbol and reproduction site
    - `ops-librarian` — verify expected behavior via official docs or external refs
    
-   Do NOT delegate to `beads-implementer` yet. Resolve step 1 once both reports
-   are back.
-6. **Step 2 (update-implementer-bead) is yours**: update the fix-implement issue
-   (step 3's id) metadata so the implementer gets full evidence:
+   Do NOT delegate to `beads-implementer` yet. Resolve step 1 once both reports are back.
+6. **Step 2 (update-implementer-bead) is yours**: update the fix-implement issue (step 3's id) metadata so the
+   implementer gets full evidence:
    ```
    bd update <fix-implement-id> --set-metadata error_description=<error_text or summary>
    bd update <fix-implement-id> --set-metadata proposed_fix=<diagnosis from research>
    bd update <fix-implement-id> --set-metadata verification_cmd=<acceptance_cmd>
    bd dolt push
    ```
-   Then resolve step 2. (Beads does NOT interpolate `{{var}}` in step metadata
-   sub-tables — set these manually after pouring. The `bd dolt push` is
-   mandatory so the implementer sees the updated metadata when it claims.)
-7. Delegate **step 3 (fix-implement)** to `beads-implementer`. It claims the
-   leaf on `{{bugfix_branch}}`, implements, self-reviews, runs build-check,
-   submits. **Save the `task_id`** — you'll reuse it in step 10.
-8. **Step 4 (verify) is yours**: run `{{acceptance_cmd}}` inline. On pass,
-   resolve the verify gate. On failure, route back to the SAME implementer
-   session (task_id reuse) with the failure output, re-fix, re-run.
-9. Fan out TWO `adversarial-reviewer` instances (parallel, distinct focus — see
-   the Two-adversarial-reviewer pattern section). Resolve both gates on findings.
-10. Fan-in: merge findings, dedupe, route back to the SAME `beads-implementer`
-    session via `task_id` reuse. The bug context is already in that session —
-    re-explaining from scratch wastes a turn and loses the diagnosis. Re-verify
+   Then resolve step 2. (Beads does NOT interpolate `{{var}}` in step metadata sub-tables — set these manually after
+   pouring. The `bd dolt push` is mandatory so the implementer sees the updated metadata when it claims.)
+7. Delegate **step 3 (fix-implement)** to `beads-implementer`. It claims the leaf on `{{bugfix_branch}}`, implements,
+   self-reviews, runs build-check, submits. **Save the `task_id`** — you'll reuse it in step 10.
+8. **Step 4 (verify) is yours**: run `{{acceptance_cmd}}` inline. On pass, resolve the verify gate. On failure, route
+   back to the SAME implementer session (task_id reuse) with the failure output, re-fix, re-run.
+9. Fan out TWO `adversarial-reviewer` instances (parallel, distinct focus — see the Two-adversarial-reviewer pattern
+   section). Resolve both gates on findings.
+10. Fan-in: merge findings, dedupe, route back to the SAME `beads-implementer` session via `task_id` reuse. The bug
+    context is already in that session — re-explaining from scratch wastes a turn and loses the diagnosis. Re-verify
     `{{acceptance_cmd}}`.
-11. Delegate commit to `ops-git-expert` on `{{bugfix_branch}}` (auto at the
-    atomic checkpoint — one commit with bd-ID + summary in trailer).
-12. Resolve the `commit-and-check` human gate. Present the diff to the user.
-    NO merge to main without explicit approval.
+11. Delegate commit to `ops-git-expert` on `{{bugfix_branch}}` (auto at the atomic checkpoint — one commit with bd-ID
+    and summary in trailer).
+12. Resolve the `commit-and-check` human gate. Present the diff to the user. NO merge to main without explicit approval.
 
 Key differences from the epic cadence:
 - **No OpenSpec change required** — bugfixes are beads-only.
 - **Steps 1 + 2 are orchestrator-owned**, not implementer-owned.
 - **One implementer, one session, one branch** — no parallel implementation lanes.
-- The dual adversarial reviewers reuse the same focus profiles (correctness,
-  quality) on a smaller bugfix diff.
+- The dual adversarial reviewers reuse the same focus profiles (correctness, quality) on a smaller bugfix diff.
 
-Escalation: if the bug reveals a missing or underspecified OpenSpec spec, route
-to `ops-plan` to create one before fixing. Do not implement a fix that
-contradicts an existing spec without surfacing the mismatch.
+Escalation: if the bug reveals a missing or underspecified OpenSpec spec, route to `ops-plan` to create one before
+fixing. Do not implement a fix that contradicts an existing spec without surfacing the mismatch.
 
 ## Quality pass workflow (quality-pass-runner.formula)
 
-When the user reports editor-spotted style/structure/quality observations
-(function too long, duplicate helpers, leaky visibility, premature abstraction,
-convention violations — NOT behavior changes), use
-`.beads/formulas/quality-pass-runner.formula.toml`. The key principle:
-**characterize before you cut** — freeze current behavior with tests BEFORE
-refactoring, then verify the refactor preserved it.
+When the user reports editor-spotted style/structure/quality observations (function too long, duplicate helpers, leaky
+visibility, premature abstraction, convention violations — NOT behavior changes), use
+`.beads/formulas/quality-pass-runner.formula.toml`. The key principle: **characterize before you cut** — freeze current
+behavior with tests BEFORE refactoring, then verify the refactor preserved it.
 
-**Load the `quality-pass-runner` skill first**: it provides the pre-molecule
-confirmation gate (analyze findings → cluster → classify → derive parameters →
-draft non-goals → confirm with user via question tool → THEN cook/pour). Do NOT
-cook or pour the formula until the user confirms the plan.
+**Load the `quality-pass-runner` skill first**: it provides the pre-molecule confirmation gate (analyze findings
+→ cluster → classify → derive parameters → draft non-goals → confirm with user via question tool → THEN cook/pour). Do
+NOT cook or pour the formula until the user confirms the plan.
 
 The quality-pass cadence:
 
@@ -174,41 +161,37 @@ The quality-pass cadence:
    - `cargo insta review` (any unexpected snapshot drift?)
    
    On failure, route back to the SAME implementer session with the failure output.
-9. Fan out TWO `adversarial-reviewer` instances **with retuned focus profiles
-    for refactors** (different from the epic/bugfix profiles):
-    - **Reviewer A — behavior preservation**: did the tests actually protect
-      the old behavior, or just pass? did any public contract drift? did scope
-      widen? are characterization tests sufficient? did architecture invariants
-      hold (Zotero read-local/write-web, deterministic chunk IDs, thin MCP
-      handlers, provenance rules)?
-    - **Reviewer B — structural simplification**: is the refactor ACTUALLY
-      simpler, or just different? did we respect pub(crate)/private boundaries?
-      are traits only at real seams? did error handling stay in the right layer
-      (anyhow boundary vs thiserror domain)? did we avoid new dependencies? did
-      we reuse patterns instead of duplicating?
+9. Fan out TWO `adversarial-reviewer` instances **with retuned focus profiles for refactors** (different from the
+   epic/bugfix profiles):
+    - **Reviewer A — behavior preservation**: did the tests actually protect the old behavior, or just pass? did any
+      public contract drift? did scope widen? are characterization tests sufficient? did architecture invariants hold
+      (Zotero read-local/write-web, deterministic chunk IDs, thin MCP handlers, provenance rules)?
+    - **Reviewer B — structural simplification**: is the refactor ACTUALLY simpler, or just different? did we respect
+      pub(crate)/private boundaries? are traits only at real seams? did error handling stay in the right layer (anyhow
+      boundary vs thiserror domain)? did we avoid new dependencies? did we reuse patterns instead of duplicating?
     
     Resolve both gates on findings.
-10. Fan-in: merge findings, dedupe, route back to the SAME `beads-implementer`
-    session via `task_id` reuse. Re-verify `{{acceptance_cmd}}`.
-11. Delegate commit to `ops-git-expert` on `{{refactor_branch}}` (auto at the
-    atomic checkpoint — one commit with bd-ID + summary in trailer).
-12. Resolve the `commit-and-close` human gate. Present the diff to the user.
-    NO merge to main without explicit approval. If an OpenSpec change was
-    created (escalated at route-decision), archive it via
-    `openspec-archive-change` skill before closing.
+10. Fan-in: merge findings, dedupe, route back to the SAME `beads-implementer` session via `task_id` reuse. Re-verify
+    `{{acceptance_cmd}}`.
+11. Delegate commit to `ops-git-expert` on `{{refactor_branch}}` (auto at the atomic checkpoint — one commit with bd-ID
+    and summary in trailer).
+12. Give a summary of what was done and prompt the user to review and resolve the `commit-and-close` human gate. Wait
+    for confirmation and additional review comments and instructions.
+13. If additional refactors are requested by the user, create a new bead with the specific instructions and optionally
+    attach adversarial review beads to it, revive the implementer task with the new bead and instructions and continue
+    according to the beads workflow.
+13. If an OpenSpec change was created (escalated at route-decision), archive it via `openspec-archive-change` skill
+    before closing.
 
 Key differences from the epic and bugfix cadences:
-- **No OpenSpec delta by default** — pure refactors are beads-only. OpenSpec
-  only if the route-decision gate determines behavior/architecture is affected.
-- **Characterize before you cut** — step 3 adds tests to freeze behavior BEFORE
-  refactoring begins. This is the primary invariant gate.
-- **Retuned reviewer focus profiles** — A=behavior-preservation (not just
-  correctness), B=structural-simplification (not just quality). The standard
-  epic profiles don't emphasize "did the refactor actually preserve behavior?"
-- **One implementer, one session, one branch** across characterization, refactor,
-  and post-review fixes — same session reuse as the bugfix workflow.
-- **`cargo mutants` and `insta` snapshot review** are available as
-  high-risk-path verification beyond the standard `cargo test`.
+- **No OpenSpec delta by default** — pure refactors are beads-only. OpenSpec only if the route-decision gate determines
+  behavior/architecture is affected.
+- **Characterize before you cut** — step 3 adds tests to freeze behavior BEFORE refactoring begins. This is the primary
+  invariant gate.
+- **Retuned reviewer focus profiles** — A=behavior-preservation (not just correctness), B=structural-simplification (not
+  just quality). The standard epic profiles don't emphasize "did the refactor actually preserve behavior?"
+- **One implementer, one session, one branch** across characterization, refactor, and post-review fixes — same session
+  reuse as the bugfix workflow.
 
 ## Delegation matrix
 
@@ -240,26 +223,24 @@ workers own the same file in parallel.
 
 ## Two-adversarial-reviewer pattern
 
-Per epic, launch `adversarial-reviewer` **twice in parallel** (independent
-`task_id`s, no session reuse) with distinct focus prompts:
+Per epic, launch `adversarial-reviewer` **twice in parallel** (independent `task_id`s, no session reuse) with distinct
+focus prompts:
 
-- **Reviewer A** — correctness + pipeline adherence: OpenSpec spec/code alignment,
-  ARCHITECTURE.md invariants (thin MCP handlers, trait discipline, sync/async
-  boundary, deterministic chunk identities, provenance/invalidation), error-handling
-  policy (anyhow boundary, thiserror domain).
-- **Reviewer B** — quality + flexibility + conventions: clippy-clean, no
-  `unwrap`/`expect` in non-test, minimal diff, no speculative refactors,
-  `pub(crate)` discipline, dependency-justification, reuse-over-duplication.
+- **Reviewer A** — correctness + pipeline adherence: OpenSpec spec/code alignment, ARCHITECTURE.md invariants (thin MCP
+  handlers, trait discipline, sync/async boundary, deterministic chunk identities, provenance/invalidation),
+  error-handling policy (anyhow boundary, thiserror domain).
+- **Reviewer B** — quality + flexibility + conventions: clippy-clean, no `unwrap`/`expect` in non-test, minimal diff, no
+  speculative refactors, `pub(crate)` discipline, dependency-justification, reuse-over-duplication.
 
-**Override rule**: individual workflow sections may retune the focus profiles
-for their context. The quality-pass workflow (see above) uses:
+**Override rule**: individual workflow sections may retune the focus profiles for their context. The quality-pass
+workflow (see above) uses:
 - A = behavior preservation (not correctness)
 - B = structural simplification (not quality)
-When a workflow section overrides the profiles, use the workflow-specific
-definitions for that molecule, not the defaults from this section.
+When a workflow section overrides the profiles, use the workflow-specific definitions for that molecule, not the
+defaults from this section.
 
-If findings conflict, prefer the more-evidenced claim. Route all fixes back to
-`beads-implementer` before resolving the review gates.
+If findings conflict, prefer the more-evidenced claim. Route all fixes back to `beads-implementer` before resolving the
+review gates.
 
 ## Git authority (tiered — locked decision)
 
@@ -271,38 +252,26 @@ If findings conflict, prefer the more-evidenced claim. Route all fixes back to
 | merge epic branch → main | **human gate** (review moment) |
 | `git push` to main / `gh pr merge` | **explicit approval only** |
 
-Pre-commit/pre-push git hooks (managed by `bd hooks install` with section markers)
-autonomously verify: `cargo fmt --check`, `cargo clippy --locked --all-features
---all-targets -- -D warnings --no-deps`, `cargo nextest run --locked --all-features`.
 
 ## Evidence rules
 
 - Every claim must be backed by repo paths, docs URLs, test output, or git history.
-- If a worker output is missing evidence, treat it as incomplete.
-- If no relevant OpenSpec spec exists, create/update the spec before implementation.
-- If external docs conflict with repository code, prefer the repo's current behavior
-  for implementation, but note the discrepancy.
+- If a worker output is missing evidence, treat it as incomplete. You may task the worker to give the additional
+  evidence if necessary.
+- If no relevant OpenSpec spec exists and this is not a one off refactoring task, surface the issue (with possible
+  suggestions) and let the user decide whether to create/update the spec before implementation.
+- If external docs conflict with repository code, prefer the repo's current behavior for implementation, but note the
+  discrepancy.
 
 ## Escalation rules
 
-- If scope changes, evidence conflicts, or the task broadens: **stop and re-plan**.
-- If requirements are ambiguous after research: use the `question` tool with concrete
-  options and a recommended default.
-- If OpenSpec artifacts conflict with implementation reality: surface the mismatch;
-  invoke `ops-plan` for artifact repair.
+- If scope changes, evidence conflicts, or the task broadens: **stop and surface the issue**. Disambiguate the scope
+  using a question or for more complex disambiguations give a summary of the evidence and the state with suggestions and
+  let the user decide on the direction.
+- If requirements are ambiguous after research: use the `question` tool with concrete options and a recommended default.
+- If OpenSpec artifacts conflict with implementation reality: surface the mismatch; use the `question` tool with
+  concrete resolution options to decide the next step.
 - Never let the orchestrator self-approve after implementation without a reviewer gate.
-
-## Anti-patterns
-
-- Asking the orchestrator to research, design, implement, test, review, and commit
-  all at once.
-- Hidden task routing logic the prompt never makes explicit.
-- Parallel workers each independently "solving the whole problem."
-- Treating `.beads/issues.jsonl` as source of truth.
-- Running `bd mol pour` without checking for an existing molecule first (no dedup).
-- Using `bd import` for routine sync instead of `bd dolt pull`.
-- Letting claim state stay local — always `bd dolt push` after claim/close in
-  multi-agent setups.
 
 ## Beads command reference (verified, always-correct surface)
 
@@ -326,19 +295,3 @@ bd gate resolve <id>          # resolve a human/async gate
 bd list --status open --json  # filtered list (--json is a GLOBAL flag)
 bd remember "<fact>"          # durable cross-session memory (injected at prime)
 ```
-
-## ZoteroMCP architecture invariants (enforce in review)
-
-1. MCP handlers are thin adapters — shared services own the logic.
-2. Each subcommand (`mcp`, `index`) reuses the same service layer.
-3. Zotero reads go through the local API; writes go through the web API.
-4. Chunk identities are deterministic — Qdrant point IDs are derived from them.
-5. OCR cache invalidation is distinct from metadata-only payload resync.
-6. Provenance serves invalidation/synchronization decisions, not artifact paths.
-7. SQLite indexing-state ledger is the source of truth for "what is indexed."
-8. Semantic search (Qdrant) and Zotero-native search are separate paths.
-9. Traits only for runtime behavior seams (OCR backends, chunkers, storage adapters).
-10. Concrete structs/enums for shared data contracts (provenance, OCR output,
-    SQLite records, Qdrant payloads, MCP request/response models).
-11. No `unwrap()`/`expect()` in non-test code — use `?` with context.
-12. Async lives at the integration boundary; the domain core stays synchronous.
