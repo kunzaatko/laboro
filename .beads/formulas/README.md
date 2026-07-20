@@ -9,7 +9,6 @@ ephemeral one.
 | Formula | Purpose | When to use |
 |---|---|---|
 | `openspec-epic-runner` | Generic OpenSpec change → molecule: plan-review → implement → verify → dual-review → archive | Default for any change that doesn't fit a specialized formula |
-| `trait-seam` | Adding a runtime behavior trait seam (OCR backend / chunker / storage adapter) with test double | Per ARCHITECTURE.md abstraction rules: traits for runtime seams only |
 | `bugfix-runner` | Bug → molecule: research → update bead → fix → verify → dual-review → fix findings → commit | When the user reports a bug (error text, symptom, or failure description) instead of starting an OpenSpec change |
 | `quality-pass-runner` | Editor-spotted quality findings → molecule: triage → route (human) → characterize → refactor → verify (behavior-preserving) → dual-review (retuned) → commit | When the user spots style/structure/quality issues in their editor (function too long, duplicate helpers, leaky visibility, convention violations) — pure refactors are beads-only |
 
