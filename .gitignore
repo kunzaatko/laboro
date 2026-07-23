@@ -33,3 +33,4 @@ test_pdf.pdf
 .bv/
 mutants.out/
 .beads/issues.jsonl
+TODO.md
