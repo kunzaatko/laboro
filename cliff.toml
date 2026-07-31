@@ -20,7 +20,7 @@ body = """
 {%- for commit in commits %}
 - {% if commit.scope %}*({{ commit.scope }})* {% endif %}{% if commit.breaking %}[**breaking**] {% endif %}{% if commit.remote.pr_title %}{{ commit.remote.pr_title }}{% else %}{{ commit.message | upper_first }}{% endif %}{% if commit.remote.username %} by [@{{ commit.remote.username }}](https://github.com/{{ commit.remote.username }}){% endif %}{% if commit.remote.pr_number %} in [#{{ commit.remote.pr_number }}]({{ self::remote_url() }}/pull/{{ commit.remote.pr_number }}){% endif %}
 {%- endfor %}
-{% endfor %}
+{%- endfor %}
 """
 footer = ""
 trim = true
