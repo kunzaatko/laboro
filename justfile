@@ -167,11 +167,11 @@ changelog: _gh-authenticated
     echo "{{ hint }} Review the changes, then stage and commit if needed." >&2
 
 [arg('level', pattern='patch|minor|major', help="Release level")]
-[arg('is-dry-run', long='dry-run', pattern='true|false', help="Dry-run mode")]
+[arg('dry-run', long='dry-run', value="true", help="Dry-run mode")]
 [doc("Release a new version (patch, minor, or major).")]
 [group("release")]
 [script("bash")]
-release level="patch" is-dry-run="false": _gh-authenticated
+release level="patch" dry-run="false": _gh-authenticated
     set -euo pipefail
     if ! command -v cargo-release &> /dev/null; then
         echo "{{ fail }} cargo-release is not installed." >&2
@@ -193,9 +193,9 @@ release level="patch" is-dry-run="false": _gh-authenticated
     trap cleanup EXIT
 
     if [ -z "${GITHUB_TOKEN:-}" ]; then export GITHUB_TOKEN="$(gh auth token)"; fi
-    SKIP=lockfile-check cargo release -p zotero-mcp-server --no-publish --push-remote origin {{ level }} {{ if is-dry-run == "false" { "--execute" } else { "" } }}
+    SKIP=lockfile-check cargo release -p zotero-mcp-server --no-publish --push-remote origin {{ level }} {{ if dry-run == "false" { "--execute" } else { "" } }}
 
-    {{ if is-dry-run == "true" { 'echo "' + progress + ' Restoring CHANGELOG.md..." >&2 && git restore CHANGELOG.md &&
+    {{ if dry-run == "true" { 'echo "' + progress + ' Restoring CHANGELOG.md..." >&2 && git restore CHANGELOG.md &&
     echo "' + ok + ' Restored" >&2' } else { 'echo "' + ok + ' Released: $(git describe --tags)" >&2' } }}
 
 [doc("Build the release binary")]
