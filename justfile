@@ -144,11 +144,8 @@ Priority:
 [group("release")]
 [private]
 [script("bash")]
-_gh-token:
+_gh-authenticated:
     set -euo pipefail
-    if [ -n "${GITHUB_TOKEN:-}" ]; then
-        exit 0
-    fi
     if ! command -v gh &>/dev/null; then
         echo "{{ fail }} GITHUB_TOKEN is not set and gh CLI is not installed." >&2
         echo "{{ hint }} Install gh and run: gh auth login" >&2
@@ -162,7 +159,7 @@ _gh-token:
 [doc("Regenerate CHANGELOG.md with enriched GitHub metadata.")]
 [group("release")]
 [script("bash")]
-changelog: _gh-token
+changelog: _gh-authenticated
     set -euo pipefail
     if [ -z "${GITHUB_TOKEN:-}" ]; then export GITHUB_TOKEN="$(gh auth token)"; fi
     git-cliff -o CHANGELOG.md
@@ -174,15 +171,12 @@ changelog: _gh-token
 [doc("Release a new version (patch, minor, or major).")]
 [group("release")]
 [script("bash")]
-release level="patch" is-dry-run="false": _gh-token
+release level="patch" is-dry-run="false": _gh-authenticated
     set -euo pipefail
     if ! command -v cargo-release &> /dev/null; then
         echo "{{ fail }} cargo-release is not installed." >&2
         echo "{{ hint }} Install it with: cargo install cargo-release" >&2
         exit 1
-    fi
-    if [ -z "${GITHUB_TOKEN:-}" ] && command -v gh &> /dev/null && gh auth status &>/dev/null; then
-        export GITHUB_TOKEN="$(gh auth token)"
     fi
 
     RELEASE_STASHED=0
@@ -198,6 +192,7 @@ release level="patch" is-dry-run="false": _gh-token
     }
     trap cleanup EXIT
 
+    if [ -z "${GITHUB_TOKEN:-}" ]; then export GITHUB_TOKEN="$(gh auth token)"; fi
     SKIP=lockfile-check cargo release -p zotero-mcp-server --no-publish --push-remote origin {{ level }} {{ if is-dry-run == "false" { "--execute" } else { "" } }}
 
     {{ if is-dry-run == "true" { 'echo "' + progress + ' Restoring CHANGELOG.md..." >&2 && git restore CHANGELOG.md &&
