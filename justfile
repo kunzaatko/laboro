@@ -218,6 +218,12 @@ release level="patch" dry-run="false": _gh-authenticated
 @clean:
     cargo clean
 
+[arg('open', long="open", value="true", help="Open the docs in a browser")]
+[doc("Build documentation")]
+[group("dev")]
+@doc open="false":
+    cargo doc {{ if open == "true" { "--open" } else { "" } }}
+
 [doc("List every MCP tool the server exposes (name, description, parameters)")]
 [group("example")]
 list-tools:
