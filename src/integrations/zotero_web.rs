@@ -1,5 +1,4 @@
-#![allow(dead_code)]
-#![allow(unused_imports)]
+#![allow(dead_code,unused_imports)]
 
 //! Zotero Web API client generated from the OpenAPI schema.
 //!

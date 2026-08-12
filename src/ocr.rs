@@ -1,4 +1,4 @@
-#![allow(dead_code)]
+#![expect(dead_code, reason = "Stub for later implementation")]
 
 //! MinerU OCR integration and canonical output model.
 //!

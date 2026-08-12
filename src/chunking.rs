@@ -1,4 +1,4 @@
-#![allow(dead_code)]
+#![expect(dead_code, reason = "Stub for later implementation")]
 
 //! Chunk identity derivation and chunker implementations.
 //!

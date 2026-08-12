@@ -44,7 +44,7 @@ use crate::zotero_write_service::{WriteError, ZoteroWriteService};
 /// Exposes the `MockServerExt` trait and `operations` module. Suppresses
 /// warnings that apply only to the generated code.
 mod generated {
-    #![allow(dead_code, unused_imports, clippy::all)]
+    #![expect(dead_code, clippy::all, reason = "Progenitor-generated httpmock helpers")]
     include!(concat!(env!("OUT_DIR"), "/httpmock.rs"));
 }
 use generated::MockServerExt;
