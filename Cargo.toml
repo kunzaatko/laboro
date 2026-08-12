@@ -131,6 +131,9 @@ sign-commit = true
 sign-tag = true
 pre-release-hook = ["git-cliff", "--tag", "v{{version}}", "-o", "CHANGELOG.md"]
 
+[package.metadata.cargo-shear]
+ignored = ["uuid"]
+
 [profile.dist]
 inherits = "release"
 lto = "thin"
