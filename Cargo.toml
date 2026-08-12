@@ -50,6 +50,10 @@ base64 = "0.22"
 # client code (query parameter encoding and binary stream downloads).
 reqwest = { version = "0.13", features = ["json", "query", "stream"] }
 
+# Required by Progenitor-generated httpmock helpers (they reference
+# `regex::Regex` directly for path-matching patterns).
+regex = "1"
+
 # Runtime support crate for the progenitor-generated client. The generated
 # code (included via `include!` from `OUT_DIR/codegen.rs`) references
 # `progenitor_client::{Error, ResponseValue, ...}` directly, so this crate
@@ -134,6 +138,7 @@ ignored = [
   "regress", # Required for "pattern" validation in Progenitor client
   "chrono",  # Required for date-time support in Progenitor client
   "futures", # Required for async stream support in Progenitor client
+  "regex",   # Required for httpmock from Progenitor generated mocks
 ]
 
 [profile.dist]
