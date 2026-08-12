@@ -127,9 +127,9 @@ repos:
   # --- Cargo ---
   - repo: local
     hooks:
-      - id: cargo-dist-generate
-        name: cargo dist generate
-        entry: cargo dist generate
+      - id: dist-generate
+        name: dist generate
+        entry: dist generate
         language: system
         files: (^|/)dist-workspace.toml$
         pass_filenames: false
