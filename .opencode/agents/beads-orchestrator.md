@@ -72,7 +72,7 @@ The bugfix cadence is compressed relative to the epic cadence:
 4. **Step 1 (research-bug) is yours**: fan out
    - `ops-explore` — map the broken code path; find the symbol and reproduction site
    - `ops-librarian` — verify expected behavior via official docs or external refs
-   
+
    Do NOT delegate to `beads-implementer` yet. Resolve step 1 once both reports are back.
 6. **Step 2 (update-implementer-bead) is yours**: update the fix-implement issue (step 3's id) metadata so the
    implementer gets full evidence:
@@ -132,13 +132,13 @@ The quality-pass cadence:
    - **pure-refactor** (no behavior change) → stay beads-only
    - **behavior-change** → escalate to OpenSpec
    - **architecture-change** → escalate to OpenSpec
-   
+
    Draft non-goals (no scope creep) + acceptance criteria. Resolve step 1.
 5. **Step 2 (route-decision) is a human gate**: the user confirms:
    - the triage classification is correct
    - the non-goals are right
    - the routing: beads-only (pure refactor) vs OpenSpec (behavior/architecture)
-   
+
    If OpenSpec is needed, load `ops-plan` / `openspec-propose` to create a
    change, then switch to `openspec-epic-runner`. This molecule pauses.
 6. Delegate **step 3 (characterize-behavior)** to `beads-implementer`. It adds
@@ -147,7 +147,7 @@ The quality-pass cadence:
    - `insta` snapshot tests for structured outputs (Qdrant payloads, OCR output,
      provenance models — per the project's snapshot convention)
    - targeted tests for the exact behavior slice
-   
+
    Save the `task_id` — step 4 reuses this session.
 7. Delegate **step 4 (implement-refactor)** to the SAME `beads-implementer`
    session via `task_id` reuse. The characterization tests from step 3 are
@@ -159,7 +159,7 @@ The quality-pass cadence:
    resolve the verify gate. For high-risk behavior-critical refactors, also run:
    - `cargo mutants` (mutation testing — do tests actually check behavior?)
    - `cargo insta review` (any unexpected snapshot drift?)
-   
+
    On failure, route back to the SAME implementer session with the failure output.
 9. Fan out TWO `adversarial-reviewer` instances **with retuned focus profiles for refactors** (different from the
    epic/bugfix profiles):
@@ -169,7 +169,7 @@ The quality-pass cadence:
     - **Reviewer B — structural simplification**: is the refactor ACTUALLY simpler, or just different? did we respect
       pub(crate)/private boundaries? are traits only at real seams? did error handling stay in the right layer (anyhow
       boundary vs thiserror domain)? did we avoid new dependencies? did we reuse patterns instead of duplicating?
-    
+
     Resolve both gates on findings.
 10. Fan-in: merge findings, dedupe, route back to the SAME `beads-implementer` session via `task_id` reuse. Re-verify
     `{{acceptance_cmd}}`.
