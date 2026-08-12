@@ -53,6 +53,16 @@ repos:
         name: ruff format
         stages: [pre-commit]
 
+  # --- Rust: cargo shear ---
+  - repo: local
+    hooks:
+      - id: cargo-shear
+        name: cargo shear
+        entry: cargo shear
+        language: system
+        files: Cargo.toml
+        stages: [pre-commit]
+
   # --- YAML: yamlfmt ---
   - repo: https://github.com/google/yamlfmt
     rev: v0.21.0
