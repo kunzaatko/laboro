@@ -77,13 +77,13 @@ chrono = { version = "0.4", default-features = false, features = [
 regress = "0.11"
 
 # Qdrant vector database client for semantic retrieval.
-qdrant-client = "1.18"
+# qdrant-client = "1.18" # Stub for later implementation
 
 # SQLite access for the indexing-state ledger; bundled avoids system lib deps.
 rusqlite = { version = "0.40", features = ["bundled"] }
 
 # ZIP archive handling for canonical OCR cache artifacts.
-zip = "8.6"
+# zip = "8.6" # Stub for later implementation
 
 # MD5 hashing for Zotero file upload protocol (authorization requires file MD5).
 # Justified: the Zotero web API requires an MD5 hash of file content for the
@@ -112,9 +112,6 @@ prettyplease = "0.2"
 # without live HTTP (design.md: "Use Progenitor-generated HTTP mocks for
 # client-level unit tests").
 httpmock = "0.8"
-# Required by Progenitor-generated httpmock helpers (they reference
-# `regex::Regex` directly for path-matching patterns).
-regex = "1"
 # Pretty UTF-8 table rendering for the `list_tools` example, which observes the
 # MCP tool surface. The `custom_styling` feature makes comfy-table strip the
 # manual ANSI escape sequences we embed in cells when measuring column widths.
@@ -132,7 +129,12 @@ sign-tag = true
 pre-release-hook = ["git-cliff", "--tag", "v{{version}}", "-o", "CHANGELOG.md"]
 
 [package.metadata.cargo-shear]
-ignored = ["uuid"]
+ignored = [
+  "uuid",    # Required for UUID support with Progenitor
+  "regress", # Required for "pattern" validation in Progenitor client
+  "chrono",  # Required for date-time support in Progenitor client
+  "futures", # Required for async stream support in Progenitor client
+]
 
 [profile.dist]
 inherits = "release"
