@@ -5791,6 +5791,31 @@
           "dateModified": {
             "type": "string",
             "format": "date-time"
+          },
+          "note": {
+            "type": "string",
+            "description": "Note HTML content (note and note-like items)."
+          },
+          "linkMode": {
+            "type": "string",
+            "description": "Attachment link mode."
+          },
+          "contentType": {
+            "type": "string",
+            "description": "Attachment MIME content type."
+          },
+          "filename": {
+            "type": "string",
+            "description": "Attachment filename."
+          },
+          "md5": {
+            "type": "string",
+            "description": "MD5 hash of the attachment file content."
+          },
+          "mtime": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Attachment file modification time in milliseconds since epoch."
           }
         },
         "required": [
@@ -5847,6 +5872,31 @@
           "dateModified": {
             "type": "string",
             "format": "date-time"
+          },
+          "note": {
+            "type": "string",
+            "description": "Note HTML content (note and note-like items)."
+          },
+          "linkMode": {
+            "type": "string",
+            "description": "Attachment link mode."
+          },
+          "contentType": {
+            "type": "string",
+            "description": "Attachment MIME content type."
+          },
+          "filename": {
+            "type": "string",
+            "description": "Attachment filename."
+          },
+          "md5": {
+            "type": "string",
+            "description": "MD5 hash of the attachment file content."
+          },
+          "mtime": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Attachment file modification time in milliseconds since epoch."
           }
         },
         "additionalProperties": true

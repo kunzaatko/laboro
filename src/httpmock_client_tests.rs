@@ -84,6 +84,12 @@ fn item_data(item_type: &str, title: &str) -> types::ItemData {
         tags: Vec::new(),
         title: Some(title.into()),
         version: None,
+        note: None,
+        link_mode: None,
+        content_type: None,
+        filename: None,
+        md5: None,
+        mtime: None,
     }
 }
 

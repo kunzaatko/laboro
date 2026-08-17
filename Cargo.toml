@@ -95,6 +95,36 @@ rusqlite = { version = "0.40", features = ["bundled"] }
 # this crate is small, focused, and well-maintained.
 md-5 = "0.10"
 
+# Per-client rate limiting for the Zotero API execution gateway.
+# Justified by the OpenSpec change (zotero-library-driver/spec.md): the remote
+# transport enforces Zotero's four-request concurrency guideline and the local
+# transport limits dialog-bearing requests to five per minute. `governor`
+# provides the Generic Cell Rate Algorithm rate limiter that gives each
+# generated-SDK `Client` its own independently configurable limiter (local and
+# remote receive different defaults). Hand-writing a token bucket would be
+# error-prone and unverified; this crate is the standard Rust rate-limiting
+# implementation.
+governor = "0.10"
+
+# Randomness for full-jitter exponential backoff in the Zotero API execution
+# gateway. Justified by the OpenSpec change (zotero-library-driver/spec.md):
+# the gateway uses capped exponential backoff with full jitter for retries
+# (remote: 250ms base / max 2s cap; local: 100ms base / max 500ms cap). Full
+# jitter picks a delay uniformly in [0, backoff_cap], which avoids thundering-
+# herd retry storms. `rand` provides the CSPRNG-backed uniform sampling needed
+# for this; hand-rolling a PRNG would be unverified.
+rand = "0.9"
+
+# Structured logging for driver verification and integration events.
+# Justified by the OpenSpec change (zotero-library-driver/spec.md): enabled
+# local verification failures must be logged at error level and enabled remote
+# verification failures at warning level, without leaking the API key.
+# `tracing`'s structured fields let us tag the backend and verification stage
+# (source/stage) while keeping sensitive values out of the message. A
+# subscriber (e.g. tracing-subscriber) can be wired at the binary boundary;
+# the crate macros are no-ops without one, which is safe for library reuse.
+tracing = "0.1"
+
 [features]
 test-support = []
 

@@ -16,7 +16,10 @@
 
 mod integrations;
 pub mod mcp_server;
+mod zotero_client;
+mod zotero_driver;
 mod zotero_read_service;
+mod zotero_service;
 mod zotero_write_service;
 
 #[cfg(test)]

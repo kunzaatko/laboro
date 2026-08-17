@@ -186,6 +186,12 @@ impl FixtureClient {
             relations: None,
             tags: Vec::new(),
             version: None,
+            note: None,
+            link_mode: None,
+            content_type: None,
+            filename: None,
+            md5: None,
+            mtime: None,
         };
         let lt: types::CreateItemsLibraryType =
             parse_library_type(&self.library_type).map_err(|e| anyhow::anyhow!(e))?;

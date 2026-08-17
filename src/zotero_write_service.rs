@@ -39,6 +39,7 @@ use crate::integrations::ZoteroConfig;
 use crate::integrations::extract_version;
 use crate::integrations::parse_library_type;
 use crate::integrations::zotero_web::types;
+use crate::zotero_client::{Client as ZoteroClient, RequestClass, Source, remote_policy};
 use progenitor_client::{Error as ProgenitorError, ResponseValue};
 
 // =========================================================================
@@ -228,16 +229,26 @@ pub struct WriteResult {
 /// the `version` parameter on each write method, which is forwarded as the
 /// `If-Unmodified-Since-Version` header. A 412 response is mapped to
 /// [`WriteError::Conflict`].
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct ZoteroWriteService {
-    /// Progenitor-generated web API client.
-    client: crate::integrations::zotero_web::Client,
+    /// Shared gateway web API client.
+    client: ZoteroClient,
     /// API key passed to each write method call (`Zotero-API-Key` header).
     api_key: String,
     /// Active library type (`"users"` or `"groups"`) from configuration.
     library_type: String,
     /// Active library ID parsed from configuration.
     library_id: i64,
+}
+
+impl std::fmt::Debug for ZoteroWriteService {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ZoteroWriteService")
+            .field("library_type", &self.library_type)
+            .field("library_id", &self.library_id)
+            .field("has_api_key", &true)
+            .finish()
+    }
 }
 
 impl ZoteroWriteService {
@@ -253,7 +264,7 @@ impl ZoteroWriteService {
             config.api_key().ok_or_else(|| WriteError::Config("API key required for web API write access".into()))?;
         let library_id = parse_library_id(&config.library_id).map_err(WriteError::Config)?;
         Ok(Self {
-            client: config.web_client().map_err(|e| WriteError::Config(e.to_string()))?,
+            client: ZoteroClient::new(Source::Remote, &config.web_base_url, &remote_policy()),
             api_key: api_key.to_owned(),
             library_type: config.library_type.clone(),
             library_id,
@@ -281,17 +292,30 @@ impl ZoteroWriteService {
         let ik: types::PatchItemItemKey =
             item_key.try_into().map_err(|_| WriteError::Config(format!("invalid item key: {item_key}")))?;
 
+        let request_class = RequestClass::patch(true);
+        let api_key = self.api_key.clone();
+        let sdk = self.client.sdk().clone();
         let result = self
             .client
-            .patch_item()
-            .library_type(lt)
-            .library_id(self.library_id)
-            .item_key(ik)
-            .if_unmodified_since_version(version)
-            .zotero_api_key(&self.api_key)
-            .zotero_api_version(3)
-            .body(patch)
-            .send()
+            .execute(request_class, move || {
+                let sdk = sdk.clone();
+                let lt = lt;
+                let ik = ik.clone();
+                let api_key = api_key.clone();
+                let patch = patch.clone();
+                async move {
+                    sdk.patch_item()
+                        .library_type(lt)
+                        .library_id(self.library_id)
+                        .item_key(ik)
+                        .if_unmodified_since_version(version)
+                        .zotero_api_key(api_key)
+                        .zotero_api_version(3)
+                        .body(patch)
+                        .send()
+                        .await
+                }
+            })
             .await;
 
         self.handle_write_result(result, item_key, version).await
@@ -323,21 +347,35 @@ impl ZoteroWriteService {
             None
         };
 
-        let mut builder = self
+        let request_class = RequestClass::post();
+        let api_key = self.api_key.clone();
+        let sdk = self.client.sdk().clone();
+        let result = self
             .client
-            .create_items()
-            .library_type(lt)
-            .library_id(self.library_id)
-            .zotero_api_key(&self.api_key)
-            .zotero_api_version(3)
-            .body(items);
-        if let Some(v) = library_version {
-            builder = builder.if_unmodified_since_version(v);
-        }
-        if let Some(token) = write_token.as_deref() {
-            builder = builder.zotero_write_token(token);
-        }
-        let result = builder.send().await;
+            .execute(request_class, move || {
+                let sdk = sdk.clone();
+                let lt = lt;
+                let api_key = api_key.clone();
+                let items = items.clone();
+                let write_token = write_token.clone();
+                async move {
+                    let mut builder = sdk
+                        .create_items()
+                        .library_type(lt)
+                        .library_id(self.library_id)
+                        .zotero_api_key(api_key)
+                        .zotero_api_version(3)
+                        .body(items);
+                    if let Some(v) = library_version {
+                        builder = builder.if_unmodified_since_version(v);
+                    }
+                    if let Some(token) = write_token.as_deref() {
+                        builder = builder.zotero_write_token(token);
+                    }
+                    builder.send().await
+                }
+            })
+            .await;
 
         // For creates, the "expected version" is the library version if supplied.
         // The response body carries the created item key — see handle_create_result.
@@ -356,16 +394,28 @@ impl ZoteroWriteService {
         let ik: types::DeleteItemItemKey =
             item_key.try_into().map_err(|_| WriteError::Config(format!("invalid item key: {item_key}")))?;
 
+        let request_class = RequestClass::delete(true);
+        let api_key = self.api_key.clone();
+        let sdk = self.client.sdk().clone();
         let result = self
             .client
-            .delete_item()
-            .library_type(lt)
-            .library_id(self.library_id)
-            .item_key(ik)
-            .if_unmodified_since_version(version)
-            .zotero_api_key(&self.api_key)
-            .zotero_api_version(3)
-            .send()
+            .execute(request_class, move || {
+                let sdk = sdk.clone();
+                let lt = lt;
+                let ik = ik.clone();
+                let api_key = api_key.clone();
+                async move {
+                    sdk.delete_item()
+                        .library_type(lt)
+                        .library_id(self.library_id)
+                        .item_key(ik)
+                        .if_unmodified_since_version(version)
+                        .zotero_api_key(api_key)
+                        .zotero_api_version(3)
+                        .send()
+                        .await
+                }
+            })
             .await;
 
         self.handle_write_result(result, item_key, version).await
@@ -739,56 +789,62 @@ impl ZoteroWriteService {
     // Individual write methods (item operations)
     // =====================================================================
 
-    /// Creates an item from raw JSON, supporting fields not in `types::ItemData`.
-    ///
-    /// The Zotero API accepts additional properties on item data (e.g. `note`,
-    /// `abstractNote`, `linkMode`, `contentType`). The generated `ItemData`
-    /// type doesn't capture these, so we bypass the typed client and POST
-    /// directly when the JSON contains fields beyond the typed struct.
+    /// Creates an item from JSON by converting to typed `ItemData`.
     async fn create_item_from_json(
         &self,
         item: serde_json::Value,
         library_version: Option<i64>,
     ) -> Result<WriteResult, WriteError> {
-        // Try to convert to ItemData first — if it succeeds, use the typed path.
-        if let Ok(typed) = serde_json::from_value::<types::ItemData>(item.clone()) {
-            return self.create_item(typed, library_version).await;
-        }
-        // Fall back to raw HTTP POST for items with fields not in ItemData.
-        self.raw_create_items(&[item], library_version).await
+        let typed = serde_json::from_value::<types::ItemData>(item)
+            .map_err(|e| WriteError::Config(format!("invalid item payload: {e}")))?;
+        self.create_item(typed, library_version).await
     }
 
     /// Creates a note item as a child of the specified parent.
     ///
-    /// The Zotero API stores note content in the `note` field, which is not
-    /// part of the generated `ItemData` type. This method constructs the
-    /// request JSON directly and POSTs via the raw HTTP path.
+    /// The Zotero API stores note content in the `note` field.
     pub async fn create_note(
         &self,
         parent_item_key: &str,
         note_html: &str,
         library_version: Option<i64>,
     ) -> Result<WriteResult, WriteError> {
-        let note_item = serde_json::json!({
-            "itemType": "note",
-            "parentItem": parent_item_key,
-            "note": note_html,
-            "tags": [],
-        });
+        let note_item = types::ItemData {
+            collections: Vec::new(),
+            content_type: None,
+            creators: Vec::new(),
+            date_added: None,
+            date_modified: None,
+            filename: None,
+            item_type: "note".to_owned(),
+            key: None,
+            link_mode: None,
+            md5: None,
+            mtime: None,
+            note: Some(note_html.to_owned()),
+            parent_item: Some(parent_item_key.to_owned()),
+            relations: None,
+            tags: Vec::new(),
+            title: None,
+            version: None,
+        };
         self.raw_create_items(&[note_item], library_version).await
     }
 
     /// Patches a note's HTML content.
     ///
-    /// The `note` field is not in the generated `ItemPatch` type, so this
-    /// method uses the raw HTTP PATCH path.
+    /// Uses typed `ItemPatch` through the shared request gateway.
     pub async fn patch_note(
         &self,
         note_key: &str,
         expected_version: i64,
         note_html: &str,
     ) -> Result<WriteResult, WriteError> {
-        let patch = serde_json::json!({ "note": note_html });
+        let patch = serde_json::to_value(types::ItemPatch {
+            note: Some(note_html.to_owned()),
+            ..Default::default()
+        })
+        .map_err(|e| WriteError::Config(format!("failed to encode note patch: {e}")))?;
         self.raw_patch_item(note_key, expected_version, &patch).await
     }
 
@@ -947,21 +1003,35 @@ impl ZoteroWriteService {
             None
         };
 
-        let mut builder = self
+        let request_class = RequestClass::post();
+        let api_key = self.api_key.clone();
+        let sdk = self.client.sdk().clone();
+        let result = self
             .client
-            .create_collections()
-            .library_type(lt)
-            .library_id(self.library_id)
-            .zotero_api_key(&self.api_key)
-            .zotero_api_version(3)
-            .body(vec![collection]);
-        if let Some(v) = library_version {
-            builder = builder.if_unmodified_since_version(v);
-        }
-        if let Some(token) = write_token.as_deref() {
-            builder = builder.zotero_write_token(token);
-        }
-        let result = builder.send().await;
+            .execute(request_class, move || {
+                let sdk = sdk.clone();
+                let lt = lt;
+                let api_key = api_key.clone();
+                let collection = collection.clone();
+                let write_token = write_token.clone();
+                async move {
+                    let mut builder = sdk
+                        .create_collections()
+                        .library_type(lt)
+                        .library_id(self.library_id)
+                        .zotero_api_key(api_key)
+                        .zotero_api_version(3)
+                        .body(vec![collection]);
+                    if let Some(v) = library_version {
+                        builder = builder.if_unmodified_since_version(v);
+                    }
+                    if let Some(token) = write_token.as_deref() {
+                        builder = builder.zotero_write_token(token);
+                    }
+                    builder.send().await
+                }
+            })
+            .await;
 
         self.handle_create_result(result, library_version.unwrap_or(0)).await
     }
@@ -1011,16 +1081,28 @@ impl ZoteroWriteService {
             .try_into()
             .map_err(|_| WriteError::Config(format!("invalid collection key: {collection_key}")))?;
 
+        let request_class = RequestClass::delete(true);
+        let api_key = self.api_key.clone();
+        let sdk = self.client.sdk().clone();
         let result = self
             .client
-            .delete_collection()
-            .library_type(lt)
-            .library_id(self.library_id)
-            .collection_key(ck)
-            .if_unmodified_since_version(expected_version)
-            .zotero_api_key(&self.api_key)
-            .zotero_api_version(3)
-            .send()
+            .execute(request_class, move || {
+                let sdk = sdk.clone();
+                let lt = lt;
+                let ck = ck.clone();
+                let api_key = api_key.clone();
+                async move {
+                    sdk.delete_collection()
+                        .library_type(lt)
+                        .library_id(self.library_id)
+                        .collection_key(ck)
+                        .if_unmodified_since_version(expected_version)
+                        .zotero_api_key(api_key)
+                        .zotero_api_version(3)
+                        .send()
+                        .await
+                }
+            })
             .await;
 
         self.handle_write_result(result, collection_key, expected_version).await
@@ -1039,17 +1121,30 @@ impl ZoteroWriteService {
             .try_into()
             .map_err(|_| WriteError::Config(format!("invalid collection key: {collection_key}")))?;
 
+        let request_class = RequestClass::patch(true);
+        let api_key = self.api_key.clone();
+        let sdk = self.client.sdk().clone();
         let result = self
             .client
-            .patch_collection()
-            .library_type(lt)
-            .library_id(self.library_id)
-            .collection_key(ck)
-            .if_unmodified_since_version(expected_version)
-            .zotero_api_key(&self.api_key)
-            .zotero_api_version(3)
-            .body(patch)
-            .send()
+            .execute(request_class, move || {
+                let sdk = sdk.clone();
+                let lt = lt;
+                let ck = ck.clone();
+                let api_key = api_key.clone();
+                let patch = patch.clone();
+                async move {
+                    sdk.patch_collection()
+                        .library_type(lt)
+                        .library_id(self.library_id)
+                        .collection_key(ck)
+                        .if_unmodified_since_version(expected_version)
+                        .zotero_api_key(api_key)
+                        .zotero_api_version(3)
+                        .body(patch)
+                        .send()
+                        .await
+                }
+            })
             .await;
 
         self.handle_write_result(result, collection_key, expected_version).await
@@ -1084,17 +1179,25 @@ impl ZoteroWriteService {
 
         // Step 1: Create attachment item.
         let attachment_title = title.unwrap_or(filename);
-        let attachment_item = serde_json::json!({
-            "itemType": "attachment",
-            "parentItem": parent_item_key,
-            "linkMode": "imported_file",
-            "title": attachment_title,
-            "contentType": content_type,
-            "filename": filename,
-            "md5": null,
-            "mtime": null,
-            "tags": [],
-        });
+        let attachment_item = types::ItemData {
+            collections: Vec::new(),
+            content_type: Some(content_type.to_owned()),
+            creators: Vec::new(),
+            date_added: None,
+            date_modified: None,
+            filename: Some(filename.to_owned()),
+            item_type: "attachment".to_owned(),
+            key: None,
+            link_mode: Some("imported_file".to_owned()),
+            md5: None,
+            mtime: None,
+            note: None,
+            parent_item: Some(parent_item_key.to_owned()),
+            relations: None,
+            tags: Vec::new(),
+            title: Some(attachment_title.to_owned()),
+            version: None,
+        };
         let create_result = self.raw_create_items(&[attachment_item], library_version).await?;
         let attachment_key = &create_result.item_key;
 
@@ -1194,61 +1297,49 @@ impl ZoteroWriteService {
         })
     }
 
-    /// Fetches the `md5` field of an attachment item via raw HTTP.
+    /// Fetches the `md5` field of an attachment item via typed GET.
     ///
-    /// The generated `ItemData` type doesn't capture the `md5` field (it's an
-    /// attachment-specific property with `additionalProperties`), so we fetch
-    /// the item as raw JSON and extract `data.md5`.
-    ///
-    /// The `expected_version` is forwarded as `If-Unmodified-Since-Version`
-    /// for an item-level precondition check.
+    /// The `expected_version` is used only for conflict reporting metadata.
     async fn get_attachment_md5(&self, item_key: &str, expected_version: i64) -> Result<Option<String>, WriteError> {
-        let url = format!("{}/{}/{}/items/{}", self.client.baseurl, self.library_type, self.library_id, item_key);
+        let lt = parse_library_type::<types::GetItemLibraryType>(&self.library_type).map_err(WriteError::Config)?;
+        let ik: types::GetItemItemKey =
+            item_key.try_into().map_err(|_| WriteError::Config(format!("invalid item key: {item_key}")))?;
 
-        let response = self
+        let api_key = self.api_key.clone();
+        let sdk = self.client.sdk().clone();
+        let result = self
             .client
-            .client
-            .get(&url)
-            .header("Zotero-API-Key", &self.api_key)
-            .header("Zotero-API-Version", "3")
-            .header("If-Unmodified-Since-Version", expected_version.to_string())
-            .send()
-            .await
-            .map_err(WriteError::Http)?;
+            .execute(RequestClass::get(), move || {
+                let sdk = sdk.clone();
+                let lt = lt;
+                let ik = ik.clone();
+                let api_key = api_key.clone();
+                async move {
+                    sdk.get_item()
+                        .library_type(lt)
+                        .library_id(self.library_id)
+                        .item_key(ik)
+                        .zotero_api_key(api_key)
+                        .zotero_api_version(3)
+                        .send()
+                        .await
+                }
+            })
+            .await;
 
-        let status = response.status();
-
-        // Check for conflict first (412 — version mismatch).
-        if status.as_u16() == 412 {
-            let server_version = extract_version(response.headers());
-            return Err(WriteError::Conflict {
-                item_key: item_key.to_owned(),
-                expected_version,
-                server_version,
-            });
+        match result {
+            Ok(rv) => Ok(rv.into_inner().data.md5.filter(|s| !s.is_empty())),
+            Err(e) => {
+                if e.status().map(|s| s.as_u16()) == Some(412) {
+                    return Err(WriteError::Conflict {
+                        item_key: item_key.to_owned(),
+                        expected_version,
+                        server_version: extract_error_version(&e),
+                    });
+                }
+                Err(map_write_error(e, item_key, expected_version))
+            }
         }
-        if !status.is_success() {
-            let body = response.text().await.unwrap_or_default();
-            return Err(WriteError::Api {
-                status: status.as_u16(),
-                message: body,
-            });
-        }
-
-        // Parse the raw JSON to extract data.md5.
-        let json: serde_json::Value = response.json().await.map_err(|e| WriteError::Api {
-            status: status.as_u16(),
-            message: format!("failed to parse attachment item response: {e}"),
-        })?;
-
-        let md5 = json
-            .get("data")
-            .and_then(|d| d.get("md5"))
-            .and_then(|m| m.as_str())
-            .filter(|s| !s.is_empty())
-            .map(|s| s.to_owned());
-
-        Ok(md5)
     }
 
     // =====================================================================
@@ -1265,15 +1356,26 @@ impl ZoteroWriteService {
         let ik: types::GetItemItemKey =
             item_key.try_into().map_err(|_| WriteError::Config(format!("invalid item key: {item_key}")))?;
 
+        let api_key = self.api_key.clone();
+        let sdk = self.client.sdk().clone();
         let result = self
             .client
-            .get_item()
-            .library_type(lt)
-            .library_id(self.library_id)
-            .item_key(ik)
-            .zotero_api_key(&self.api_key)
-            .zotero_api_version(3)
-            .send()
+            .execute(RequestClass::get(), move || {
+                let sdk = sdk.clone();
+                let lt = lt;
+                let ik = ik.clone();
+                let api_key = api_key.clone();
+                async move {
+                    sdk.get_item()
+                        .library_type(lt)
+                        .library_id(self.library_id)
+                        .item_key(ik)
+                        .zotero_api_key(api_key)
+                        .zotero_api_version(3)
+                        .send()
+                        .await
+                }
+            })
             .await;
 
         match result {
@@ -1282,126 +1384,93 @@ impl ZoteroWriteService {
         }
     }
 
-    /// Creates items via raw HTTP POST, supporting fields not in `types::ItemData`.
-    ///
-    /// This bypasses the progenitor-generated `create_items` builder to allow
-    /// sending additional properties (like `note`, `linkMode`, `contentType`)
-    /// that the typed `ItemData` struct doesn't capture.
+    /// Creates items via typed POST through the gateway.
     async fn raw_create_items(
         &self,
-        items: &[serde_json::Value],
+        items: &[types::ItemData],
         library_version: Option<i64>,
     ) -> Result<WriteResult, WriteError> {
-        let url = format!("{}/{}/{}/items", self.client.baseurl, self.library_type, self.library_id);
-
-        let mut request = self
-            .client
-            .client
-            .post(&url)
-            .header("Zotero-API-Key", &self.api_key)
-            .header("Zotero-API-Version", "3")
-            .json(items);
-
-        if let Some(v) = library_version {
-            request = request.header("If-Unmodified-Since-Version", v.to_string());
+        let lt = parse_library_type::<types::CreateItemsLibraryType>(&self.library_type).map_err(WriteError::Config)?;
+        let write_token = if library_version.is_none() {
+            Some(generate_write_token())
         } else {
-            let token = generate_write_token();
-            request = request.header("Zotero-Write-Token", token);
-        }
+            None
+        };
 
-        let response = request.send().await.map_err(WriteError::Http)?;
-        let status = response.status();
+        let request_class = RequestClass::post();
+        let api_key = self.api_key.clone();
+        let items = items.to_vec();
+        let sdk = self.client.sdk().clone();
+        let result = self
+            .client
+            .execute(request_class, move || {
+                let sdk = sdk.clone();
+                let lt = lt;
+                let api_key = api_key.clone();
+                let write_token = write_token.clone();
+                let items = items.clone();
+                async move {
+                    let mut builder = sdk
+                        .create_items()
+                        .library_type(lt)
+                        .library_id(self.library_id)
+                        .zotero_api_key(api_key)
+                        .zotero_api_version(3)
+                        .body(items);
+                    if let Some(v) = library_version {
+                        builder = builder.if_unmodified_since_version(v);
+                    }
+                    if let Some(token) = write_token.as_deref() {
+                        builder = builder.zotero_write_token(token);
+                    }
+                    builder.send().await
+                }
+            })
+            .await;
 
-        // Check HTTP status FIRST — on 412, the Last-Modified-Version header
-        // may be absent, and we must return Conflict, not a missing-header error.
-        if status.as_u16() == 412 {
-            let server_version = extract_version(response.headers());
-            return Err(WriteError::Conflict {
-                item_key: "new-item".into(),
-                expected_version: library_version.unwrap_or(0),
-                server_version,
-            });
-        }
-        if !status.is_success() {
-            let body = response.text().await.unwrap_or_default();
-            return Err(WriteError::Api {
-                status: status.as_u16(),
-                message: body,
-            });
-        }
-
-        // Only extract Last-Modified-Version for successful responses.
-        let new_version = extract_version(response.headers()).ok_or_else(|| WriteError::Api {
-            status: status.as_u16(),
-            message: "Missing Last-Modified-Version header in create response".into(),
-        })?;
-
-        let response_body: types::MultiWriteResponse = response.json().await.map_err(|e| WriteError::Api {
-            status: status.as_u16(),
-            message: format!("failed to parse create response: {e}"),
-        })?;
-
-        let item_key = extract_created_key(&response_body)?;
-        Ok(WriteResult {
-            item_key,
-            new_version,
-        })
+        self.handle_create_result(result, library_version.unwrap_or(0)).await
     }
 
-    /// Patches an item via raw HTTP, supporting fields not in `types::ItemPatch`.
-    ///
-    /// Used by `patch_note` to send the `note` field which isn't in the
-    /// generated `ItemPatch` type.
+    /// Patches an item via typed PATCH through the gateway.
     async fn raw_patch_item(
         &self,
         item_key: &str,
         expected_version: i64,
         patch: &serde_json::Value,
     ) -> Result<WriteResult, WriteError> {
-        let url = format!("{}/{}/{}/items/{}", self.client.baseurl, self.library_type, self.library_id, item_key);
+        let lt = parse_library_type::<types::PatchItemLibraryType>(&self.library_type).map_err(WriteError::Config)?;
+        let ik: types::PatchItemItemKey =
+            item_key.try_into().map_err(|_| WriteError::Config(format!("invalid item key: {item_key}")))?;
+        let patch_body = serde_json::from_value::<types::ItemPatch>(patch.clone())
+            .map_err(|e| WriteError::Config(format!("invalid item patch payload: {e}")))?;
 
-        let response = self
+        let request_class = RequestClass::patch(true);
+        let api_key = self.api_key.clone();
+        let sdk = self.client.sdk().clone();
+        let result = self
             .client
-            .client
-            .patch(&url)
-            .header("Zotero-API-Key", &self.api_key)
-            .header("Zotero-API-Version", "3")
-            .header("If-Unmodified-Since-Version", expected_version.to_string())
-            .json(patch)
-            .send()
-            .await
-            .map_err(WriteError::Http)?;
+            .execute(request_class, move || {
+                let sdk = sdk.clone();
+                let lt = lt;
+                let ik = ik.clone();
+                let api_key = api_key.clone();
+                let patch_body = patch_body.clone();
+                async move {
+                    sdk.patch_item()
+                        .library_type(lt)
+                        .library_id(self.library_id)
+                        .item_key(ik)
+                        .if_unmodified_since_version(expected_version)
+                        .zotero_api_key(api_key)
+                        .zotero_api_version(3)
+                        .body(patch_body)
+                        .send()
+                        .await
+                }
+            })
+            .await;
 
-        let status = response.status();
-
-        // Check HTTP status FIRST — on 412, the Last-Modified-Version header
-        // may be absent, and we must return Conflict, not a missing-header error.
-        if status.as_u16() == 412 {
-            let server_version = extract_version(response.headers());
-            return Err(WriteError::Conflict {
-                item_key: item_key.to_owned(),
-                expected_version,
-                server_version,
-            });
-        }
-        if !status.is_success() {
-            let body = response.text().await.unwrap_or_default();
-            return Err(WriteError::Api {
-                status: status.as_u16(),
-                message: body,
-            });
-        }
-
-        // Only extract Last-Modified-Version for successful responses.
-        let new_version = extract_version(response.headers()).ok_or_else(|| WriteError::Api {
-            status: status.as_u16(),
-            message: "Missing Last-Modified-Version header in patch response".into(),
-        })?;
-
-        Ok(WriteResult {
-            item_key: item_key.to_owned(),
-            new_version,
-        })
+        self.handle_write_result(result, item_key, expected_version).await
     }
 
     /// Gets upload authorization for a file attachment.
@@ -1431,23 +1500,39 @@ impl ZoteroWriteService {
             ..Default::default()
         };
 
-        let mut builder = self
+        let request_class = RequestClass::post();
+        let api_key = self.api_key.clone();
+        let existing_md5 = existing_md5.map(str::to_owned);
+        let sdk = self.client.sdk().clone();
+        let result = self
             .client
-            .authorize_file_upload()
-            .library_type(lt)
-            .library_id(self.library_id)
-            .item_key(ik)
-            .zotero_api_key(&self.api_key)
-            .zotero_api_version(3)
-            .body(auth_request);
+            .execute(request_class, move || {
+                let sdk = sdk.clone();
+                let lt = lt;
+                let ik = ik.clone();
+                let api_key = api_key.clone();
+                let auth_request = auth_request.clone();
+                let existing_md5 = existing_md5.clone();
+                async move {
+                    let mut builder = sdk
+                        .authorize_file_upload()
+                        .library_type(lt)
+                        .library_id(self.library_id)
+                        .item_key(ik)
+                        .zotero_api_key(api_key)
+                        .zotero_api_version(3)
+                        .body(auth_request);
 
-        if let Some(existing) = existing_md5 {
-            builder = builder.if_match(existing);
-        } else {
-            builder = builder.if_none_match("*");
-        }
+                    if let Some(existing) = existing_md5.as_deref() {
+                        builder = builder.if_match(existing);
+                    } else {
+                        builder = builder.if_none_match("*");
+                    }
 
-        let result = builder.send().await;
+                    builder.send().await
+                }
+            })
+            .await;
         match result {
             Ok(rv) => Ok(rv.into_inner()),
             Err(e) => Err(map_write_error(e, item_key, 0)),
@@ -1474,15 +1559,9 @@ impl ZoteroWriteService {
         body.extend_from_slice(suffix_bytes);
 
         let ct = content_type.as_deref().unwrap_or("application/octet-stream");
-        let response = self
-            .client
-            .client
-            .post(url)
-            .header(reqwest::header::CONTENT_TYPE, ct)
-            .body(body)
-            .send()
-            .await
-            .map_err(WriteError::Http)?;
+        // Route the out-of-band upload through the gateway's rate-limit and
+        // pause-gate controls (single non-retrying POST to the external URL).
+        let response = self.client.execute_upload(url, ct, body).await.map_err(WriteError::Http)?;
 
         let status = response.status();
         if !status.is_success() {
@@ -1512,17 +1591,30 @@ impl ZoteroWriteService {
             ..Default::default()
         };
 
+        let request_class = RequestClass::post();
+        let api_key = self.api_key.clone();
+        let sdk = self.client.sdk().clone();
         let result = self
             .client
-            .authorize_file_upload()
-            .library_type(lt)
-            .library_id(self.library_id)
-            .item_key(ik)
-            .if_none_match("*")
-            .zotero_api_key(&self.api_key)
-            .zotero_api_version(3)
-            .body(register_request)
-            .send()
+            .execute(request_class, move || {
+                let sdk = sdk.clone();
+                let lt = lt;
+                let ik = ik.clone();
+                let api_key = api_key.clone();
+                let register_request = register_request.clone();
+                async move {
+                    sdk.authorize_file_upload()
+                        .library_type(lt)
+                        .library_id(self.library_id)
+                        .item_key(ik)
+                        .if_none_match("*")
+                        .zotero_api_key(api_key)
+                        .zotero_api_version(3)
+                        .body(register_request)
+                        .send()
+                        .await
+                }
+            })
             .await;
 
         match result {

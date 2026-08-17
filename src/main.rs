@@ -7,7 +7,10 @@ mod mcp_server;
 mod ocr;
 mod retrieval;
 mod storage;
+mod zotero_client;
+mod zotero_driver;
 mod zotero_read_service;
+mod zotero_service;
 mod zotero_write_service;
 
 #[cfg(test)]

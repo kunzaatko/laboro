@@ -104,10 +104,14 @@ impl ZoteroConfig {
     /// a separate client type. The same generated `Client` type is used for
     /// both reads (local) and writes (web); the difference is the base URL and
     /// the methods called.
+    ///
+    /// Retained for the config-routing boundary tests; the shared execution
+    /// gateway (`crate::zotero_client::Client`) now owns transport construction
+    /// via `Source`, superseding direct `ZoteroConfig` client building.
+    #[allow(dead_code)]
     pub fn local_client(&self) -> Result<zotero_web::Client, ZoteroApiError> {
         Ok(zotero_web::Client::new(&self.local_base_url))
     }
-
     /// Builds a progenitor-generated web API [`zotero_web::Client`] for writes
     /// (and read fallback).
     ///
@@ -115,6 +119,11 @@ impl ZoteroConfig {
     /// The API key itself is not embedded in the client; it is passed to each
     /// generated method call as an explicit parameter (the `Zotero-API-Key`
     /// header parameter in the OpenAPI schema).
+    ///
+    /// Retained for the config-routing boundary tests; the shared execution
+    /// gateway (`crate::zotero_client::Client`) now owns transport construction
+    /// via `Source`, superseding direct `ZoteroConfig` client building.
+    #[allow(dead_code)]
     pub fn web_client(&self) -> Result<zotero_web::Client, ZoteroApiError> {
         if self.api_key.is_none() {
             return Err(ZoteroApiError::Config("API key required for web API access".into()));
@@ -130,7 +139,6 @@ impl ZoteroConfig {
         self.api_key.as_deref()
     }
 }
-
 // --- Shared Zotero client helpers ---
 //
 // These helpers are shared between [`ZoteroReadService`][crate::zotero_read_service]

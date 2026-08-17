@@ -49,11 +49,11 @@ use crate::integrations::ZoteroConfig;
 use crate::integrations::extract_total_results;
 use crate::integrations::extract_version;
 use crate::integrations::parse_library_type;
-use crate::integrations::zotero_web::Client as WebClient;
 use crate::integrations::zotero_web::types;
 use crate::mcp_server::AttachmentSelectionMode;
 use crate::mcp_server::FulltextMode;
 use crate::mcp_server::ItemBundle;
+use crate::zotero_client::{Client as ZoteroClient, RequestClass, Source, local_policy};
 use base64::Engine as _;
 use progenitor_client::{Error as ProgenitorError, ResponseValue};
 use std::num::NonZeroU64;
@@ -147,10 +147,10 @@ pub(crate) struct TagListParams<'a> {
     pub cursor: Option<&'a str>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct ZoteroReadService {
-    /// Progenitor-generated client targeting the local API base URL.
-    client: WebClient,
+    /// Shared gateway client targeting the local API base URL.
+    client: ZoteroClient,
     /// Active library type (`"users"` or `"groups"`) from configuration.
     library_type: String,
     /// Active library ID parsed from configuration.
@@ -159,6 +159,16 @@ pub struct ZoteroReadService {
     /// a key, but some endpoints (e.g. `get_item_fulltext`) have generated
     /// builders that require one — we pass an empty string when absent.
     api_key: Option<String>,
+}
+
+impl std::fmt::Debug for ZoteroReadService {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ZoteroReadService")
+            .field("library_type", &self.library_type)
+            .field("library_id", &self.library_id)
+            .field("has_api_key", &self.api_key.is_some())
+            .finish()
+    }
 }
 
 impl ZoteroReadService {
@@ -172,7 +182,7 @@ impl ZoteroReadService {
     /// from the config and stored in the service — read methods no longer
     /// accept per-call library parameters.
     pub fn new(config: &ZoteroConfig) -> Result<Self, ReadError> {
-        let client = config.local_client().map_err(ReadError::from)?;
+        let client = ZoteroClient::new(Source::Local, &config.local_base_url, &local_policy());
         let library_id = parse_library_id(&config.library_id).map_err(ReadError::from)?;
         Ok(Self {
             client,
@@ -189,7 +199,8 @@ impl ZoteroReadService {
     /// The client should be constructed with the local base URL to respect
     /// the routing boundary.
     #[allow(dead_code)]
-    pub fn with_client(client: WebClient, library_type: &str, library_id: i64) -> Self {
+    pub fn with_client(client: crate::integrations::zotero_web::Client, library_type: &str, library_id: i64) -> Self {
+        let client = ZoteroClient::new(Source::Local, &client.baseurl, &local_policy());
         Self {
             client,
             library_type: library_type.to_owned(),
@@ -212,14 +223,23 @@ impl ZoteroReadService {
         let ik: types::GetItemItemKey =
             item_key.try_into().map_err(|_| ZoteroApiError::Config(format!("invalid item key: {item_key}")))?;
 
+        let sdk = self.client.sdk().clone();
         let rv = self
             .client
-            .get_item()
-            .library_type(lt)
-            .library_id(self.library_id)
-            .item_key(ik)
-            .zotero_api_version(3)
-            .send()
+            .execute(RequestClass::get(), move || {
+                let sdk = sdk.clone();
+                let lt = lt;
+                let ik = ik.clone();
+                async move {
+                    sdk.get_item()
+                        .library_type(lt)
+                        .library_id(self.library_id)
+                        .item_key(ik)
+                        .zotero_api_version(3)
+                        .send()
+                        .await
+                }
+            })
             .await
             .map_err(map_progenitor_error)?;
 
@@ -409,14 +429,23 @@ impl ZoteroReadService {
         let ik: types::ListItemChildrenItemKey =
             item_key.try_into().map_err(|_| ZoteroApiError::Config(format!("invalid item key: {item_key}")))?;
 
+        let sdk = self.client.sdk().clone();
         let rv = self
             .client
-            .list_item_children()
-            .library_type(lt)
-            .library_id(self.library_id)
-            .item_key(ik)
-            .zotero_api_version(3)
-            .send()
+            .execute(RequestClass::get(), move || {
+                let sdk = sdk.clone();
+                let lt = lt;
+                let ik = ik.clone();
+                async move {
+                    sdk.list_item_children()
+                        .library_type(lt)
+                        .library_id(self.library_id)
+                        .item_key(ik)
+                        .zotero_api_version(3)
+                        .send()
+                        .await
+                }
+            })
             .await
             .map_err(map_progenitor_error)?;
 
@@ -437,19 +466,28 @@ impl ZoteroReadService {
         let ik: types::ListItemChildrenItemKey =
             item_key.try_into().map_err(|_| ZoteroApiError::Config(format!("invalid item key: {item_key}")))?;
 
-        let mut builder = self
+        let sdk = self.client.sdk().clone();
+        let rv = self
             .client
-            .list_item_children()
-            .library_type(lt)
-            .library_id(self.library_id)
-            .item_key(ik)
-            .zotero_api_version(3);
-
-        if let Some(it) = item_type_filter {
-            builder = builder.item_type(it);
-        }
-
-        let rv = builder.send().await.map_err(map_progenitor_error)?;
+            .execute(RequestClass::get(), move || {
+                let sdk = sdk.clone();
+                let lt = lt;
+                let ik = ik.clone();
+                async move {
+                    let mut builder = sdk
+                        .list_item_children()
+                        .library_type(lt)
+                        .library_id(self.library_id)
+                        .item_key(ik)
+                        .zotero_api_version(3);
+                    if let Some(it) = item_type_filter {
+                        builder = builder.item_type(it);
+                    }
+                    builder.send().await
+                }
+            })
+            .await
+            .map_err(map_progenitor_error)?;
         Ok(versioned(rv))
     }
 
@@ -464,14 +502,22 @@ impl ZoteroReadService {
         let lt =
             parse_library_type::<types::ListItemsLibraryType>(&self.library_type).map_err(ZoteroApiError::Config)?;
 
+        let sdk = self.client.sdk().clone();
         let rv = self
             .client
-            .list_items()
-            .library_type(lt)
-            .library_id(self.library_id)
-            .q(query)
-            .zotero_api_version(3)
-            .send()
+            .execute(RequestClass::get(), move || {
+                let sdk = sdk.clone();
+                let lt = lt;
+                async move {
+                    sdk.list_items()
+                        .library_type(lt)
+                        .library_id(self.library_id)
+                        .q(query)
+                        .zotero_api_version(3)
+                        .send()
+                        .await
+                }
+            })
             .await
             .map_err(map_progenitor_error)?;
 
@@ -508,35 +554,53 @@ impl ZoteroReadService {
             let ck_enum: types::ListCollectionItemsCollectionKey =
                 ck.try_into().map_err(|_| ZoteroApiError::Config(format!("invalid collection key: {ck}")))?;
 
-            let mut builder = self
+            let page_limit = NonZeroU64::new(limit as u64).unwrap_or(NonZeroU64::MIN);
+            let qmode = params.qmode;
+            let sort_field = params.sort_field;
+            let sort_direction = params.sort_direction;
+            let query = params.query;
+            let sdk = self.client.sdk().clone();
+            let rv = self
                 .client
-                .list_collection_items()
-                .library_type(lt)
-                .library_id(self.library_id)
-                .collection_key(ck_enum)
-                .q(params.query)
-                .limit(NonZeroU64::new(limit as u64).unwrap_or(NonZeroU64::MIN))
-                .start(start)
-                .zotero_api_version(3);
+                .execute(RequestClass::get(), move || {
+                    let sdk = sdk.clone();
+                    let lt = lt;
+                    let ck_enum = ck_enum.clone();
+                    let item_type_query = item_type_query.clone();
+                    let tag_query = tag_query.clone();
+                    async move {
+                        let mut builder = sdk
+                            .list_collection_items()
+                            .library_type(lt)
+                            .library_id(self.library_id)
+                            .collection_key(ck_enum)
+                            .q(query)
+                            .limit(page_limit)
+                            .start(start)
+                            .zotero_api_version(3);
 
-            if let Some(qmode) = params.qmode {
-                builder = builder.qmode(qmode);
-            }
-            if !item_type_query.is_empty() {
-                builder = builder.item_type(&item_type_query);
-            }
-            if !tag_query.is_empty() {
-                builder = builder.tag(&tag_query);
-            }
-            // include_trashed is not supported on the collection-scoped endpoint.
-            if let Some(field) = params.sort_field {
-                builder = builder.sort(field);
-            }
-            if let Some(dir) = params.sort_direction {
-                builder = builder.direction(dir);
-            }
+                        if let Some(qmode) = qmode {
+                            builder = builder.qmode(qmode);
+                        }
+                        if !item_type_query.is_empty() {
+                            builder = builder.item_type(&item_type_query);
+                        }
+                        if !tag_query.is_empty() {
+                            builder = builder.tag(&tag_query);
+                        }
+                        // include_trashed is not supported on the collection-scoped endpoint.
+                        if let Some(field) = sort_field {
+                            builder = builder.sort(field);
+                        }
+                        if let Some(dir) = sort_direction {
+                            builder = builder.direction(dir);
+                        }
 
-            let rv = builder.send().await.map_err(map_progenitor_error)?;
+                        builder.send().await
+                    }
+                })
+                .await
+                .map_err(map_progenitor_error)?;
             return Ok(versioned(rv));
         }
 
@@ -544,36 +608,54 @@ impl ZoteroReadService {
         let lt =
             parse_library_type::<types::ListItemsLibraryType>(&self.library_type).map_err(ZoteroApiError::Config)?;
 
-        let mut builder = self
+        let page_limit = NonZeroU64::new(limit as u64).unwrap_or(NonZeroU64::MIN);
+        let qmode = params.qmode;
+        let sort_field = params.sort_field;
+        let sort_direction = params.sort_direction;
+        let include_trashed = params.include_trashed;
+        let query = params.query;
+        let sdk = self.client.sdk().clone();
+        let rv = self
             .client
-            .list_items()
-            .library_type(lt)
-            .library_id(self.library_id)
-            .q(params.query)
-            .limit(NonZeroU64::new(limit as u64).unwrap_or(NonZeroU64::MIN))
-            .start(start)
-            .zotero_api_version(3);
+            .execute(RequestClass::get(), move || {
+                let sdk = sdk.clone();
+                let lt = lt;
+                let item_type_query = item_type_query.clone();
+                let tag_query = tag_query.clone();
+                async move {
+                    let mut builder = sdk
+                        .list_items()
+                        .library_type(lt)
+                        .library_id(self.library_id)
+                        .q(query)
+                        .limit(page_limit)
+                        .start(start)
+                        .zotero_api_version(3);
 
-        if let Some(qmode) = params.qmode {
-            builder = builder.qmode(qmode);
-        }
-        if !item_type_query.is_empty() {
-            builder = builder.item_type(&item_type_query);
-        }
-        if !tag_query.is_empty() {
-            builder = builder.tag(&tag_query);
-        }
-        if params.include_trashed {
-            builder = builder.include_trashed(1i64);
-        }
-        if let Some(field) = params.sort_field {
-            builder = builder.sort(field);
-        }
-        if let Some(dir) = params.sort_direction {
-            builder = builder.direction(dir);
-        }
+                    if let Some(qmode) = qmode {
+                        builder = builder.qmode(qmode);
+                    }
+                    if !item_type_query.is_empty() {
+                        builder = builder.item_type(&item_type_query);
+                    }
+                    if !tag_query.is_empty() {
+                        builder = builder.tag(&tag_query);
+                    }
+                    if include_trashed {
+                        builder = builder.include_trashed(1i64);
+                    }
+                    if let Some(field) = sort_field {
+                        builder = builder.sort(field);
+                    }
+                    if let Some(dir) = sort_direction {
+                        builder = builder.direction(dir);
+                    }
 
-        let rv = builder.send().await.map_err(map_progenitor_error)?;
+                    builder.send().await
+                }
+            })
+            .await
+            .map_err(map_progenitor_error)?;
         Ok(versioned(rv))
     }
 
@@ -585,13 +667,21 @@ impl ZoteroReadService {
         let lt = parse_library_type::<types::ListCollectionsLibraryType>(&self.library_type)
             .map_err(ZoteroApiError::Config)?;
 
+        let sdk = self.client.sdk().clone();
         let rv = self
             .client
-            .list_collections()
-            .library_type(lt)
-            .library_id(self.library_id)
-            .zotero_api_version(3)
-            .send()
+            .execute(RequestClass::get(), move || {
+                let sdk = sdk.clone();
+                let lt = lt;
+                async move {
+                    sdk.list_collections()
+                        .library_type(lt)
+                        .library_id(self.library_id)
+                        .zotero_api_version(3)
+                        .send()
+                        .await
+                }
+            })
             .await
             .map_err(map_progenitor_error)?;
 
@@ -612,21 +702,32 @@ impl ZoteroReadService {
         let lt = parse_library_type::<types::ListCollectionsLibraryType>(&self.library_type)
             .map_err(ZoteroApiError::Config)?;
 
-        let builder = self
-            .client
-            .list_collections()
-            .library_type(lt)
-            .library_id(self.library_id)
-            .limit(NonZeroU64::new(limit as u64).unwrap_or(NonZeroU64::MIN))
-            .start(start)
-            .zotero_api_version(3);
+        let page_limit = NonZeroU64::new(limit as u64).unwrap_or(NonZeroU64::MIN);
 
         // root_collection_key is not a direct query parameter on /collections.
         // The Zotero API uses /collections/<key>/collections for sub-collections.
         // For v1, we list all collections and let the caller filter client-side.
         // (The MCP handler adds a warning if root_collection_key is set.)
 
-        let rv = builder.send().await.map_err(map_progenitor_error)?;
+        let sdk = self.client.sdk().clone();
+        let rv = self
+            .client
+            .execute(RequestClass::get(), move || {
+                let sdk = sdk.clone();
+                let lt = lt;
+                async move {
+                    sdk.list_collections()
+                        .library_type(lt)
+                        .library_id(self.library_id)
+                        .limit(page_limit)
+                        .start(start)
+                        .zotero_api_version(3)
+                        .send()
+                        .await
+                }
+            })
+            .await
+            .map_err(map_progenitor_error)?;
         Ok(versioned(rv))
     }
 
@@ -646,14 +747,23 @@ impl ZoteroReadService {
             .try_into()
             .map_err(|_| ZoteroApiError::Config(format!("invalid collection key: {collection_key}")))?;
 
+        let sdk = self.client.sdk().clone();
         let rv = self
             .client
-            .list_collection_items()
-            .library_type(lt)
-            .library_id(self.library_id)
-            .collection_key(ck)
-            .zotero_api_version(3)
-            .send()
+            .execute(RequestClass::get(), move || {
+                let sdk = sdk.clone();
+                let lt = lt;
+                let ck = ck.clone();
+                async move {
+                    sdk.list_collection_items()
+                        .library_type(lt)
+                        .library_id(self.library_id)
+                        .collection_key(ck)
+                        .zotero_api_version(3)
+                        .send()
+                        .await
+                }
+            })
             .await
             .map_err(map_progenitor_error)?;
 
@@ -668,13 +778,16 @@ impl ZoteroReadService {
         let lt =
             parse_library_type::<types::ListTagsLibraryType>(&self.library_type).map_err(ZoteroApiError::Config)?;
 
+        let sdk = self.client.sdk().clone();
         let rv = self
             .client
-            .list_tags()
-            .library_type(lt)
-            .library_id(self.library_id)
-            .zotero_api_version(3)
-            .send()
+            .execute(RequestClass::get(), move || {
+                let sdk = sdk.clone();
+                let lt = lt;
+                async move {
+                    sdk.list_tags().library_type(lt).library_id(self.library_id).zotero_api_version(3).send().await
+                }
+            })
             .await
             .map_err(map_progenitor_error)?;
 
@@ -700,20 +813,32 @@ impl ZoteroReadService {
             let ck_enum: types::ListCollectionTagsCollectionKey =
                 ck.try_into().map_err(|_| ZoteroApiError::Config(format!("invalid collection key: {ck}")))?;
 
-            let builder = self
-                .client
-                .list_collection_tags()
-                .library_type(lt)
-                .library_id(self.library_id)
-                .collection_key(ck_enum)
-                .limit(NonZeroU64::new(limit as u64).unwrap_or(NonZeroU64::MIN))
-                .start(start)
-                .zotero_api_version(3);
+            let page_limit = NonZeroU64::new(limit as u64).unwrap_or(NonZeroU64::MIN);
 
             // Note: ListCollectionTags does not support q/prefix filtering.
             // Prefix filtering is applied client-side by the caller if needed.
 
-            let rv = builder.send().await.map_err(map_progenitor_error)?;
+            let sdk = self.client.sdk().clone();
+            let rv = self
+                .client
+                .execute(RequestClass::get(), move || {
+                    let sdk = sdk.clone();
+                    let lt = lt;
+                    let ck_enum = ck_enum.clone();
+                    async move {
+                        sdk.list_collection_tags()
+                            .library_type(lt)
+                            .library_id(self.library_id)
+                            .collection_key(ck_enum)
+                            .limit(page_limit)
+                            .start(start)
+                            .zotero_api_version(3)
+                            .send()
+                            .await
+                    }
+                })
+                .await
+                .map_err(map_progenitor_error)?;
             return Ok(versioned(rv));
         }
 
@@ -721,20 +846,32 @@ impl ZoteroReadService {
         let lt =
             parse_library_type::<types::ListTagsLibraryType>(&self.library_type).map_err(ZoteroApiError::Config)?;
 
-        let mut builder = self
+        let page_limit = NonZeroU64::new(limit as u64).unwrap_or(NonZeroU64::MIN);
+        let prefix = params.prefix;
+        let sdk = self.client.sdk().clone();
+        let rv = self
             .client
-            .list_tags()
-            .library_type(lt)
-            .library_id(self.library_id)
-            .limit(NonZeroU64::new(limit as u64).unwrap_or(NonZeroU64::MIN))
-            .start(start)
-            .zotero_api_version(3);
+            .execute(RequestClass::get(), move || {
+                let sdk = sdk.clone();
+                let lt = lt;
+                async move {
+                    let mut builder = sdk
+                        .list_tags()
+                        .library_type(lt)
+                        .library_id(self.library_id)
+                        .limit(page_limit)
+                        .start(start)
+                        .zotero_api_version(3);
 
-        if let Some(prefix) = params.prefix {
-            builder = builder.q(prefix);
-        }
+                    if let Some(prefix) = prefix {
+                        builder = builder.q(prefix);
+                    }
 
-        let rv = builder.send().await.map_err(map_progenitor_error)?;
+                    builder.send().await
+                }
+            })
+            .await
+            .map_err(map_progenitor_error)?;
         Ok(versioned(rv))
     }
 
@@ -752,15 +889,26 @@ impl ZoteroReadService {
         let ik: types::GetItemFulltextItemKey =
             item_key.try_into().map_err(|_| ZoteroApiError::Config(format!("invalid item key: {item_key}")))?;
 
+        let api_key = self.api_key_or_empty().to_owned();
+        let sdk = self.client.sdk().clone();
         let rv = self
             .client
-            .get_item_fulltext()
-            .library_type(lt)
-            .library_id(self.library_id)
-            .item_key(ik)
-            .zotero_api_key(self.api_key_or_empty())
-            .zotero_api_version(3)
-            .send()
+            .execute(RequestClass::get(), move || {
+                let sdk = sdk.clone();
+                let lt = lt;
+                let ik = ik.clone();
+                let api_key = api_key.clone();
+                async move {
+                    sdk.get_item_fulltext()
+                        .library_type(lt)
+                        .library_id(self.library_id)
+                        .item_key(ik)
+                        .zotero_api_key(api_key)
+                        .zotero_api_version(3)
+                        .send()
+                        .await
+                }
+            })
             .await
             .map_err(map_progenitor_error)?;
 
@@ -835,7 +983,7 @@ fn versioned<T>(rv: ResponseValue<T>) -> VersionedResponse<T> {
 /// The local API uses `0` for the locally logged-in user. The MCP tool
 /// parameters accept strings for flexibility; this helper converts at the
 /// service boundary.
-fn parse_library_id(s: &str) -> Result<i64, ZoteroApiError> {
+pub(crate) fn parse_library_id(s: &str) -> Result<i64, ZoteroApiError> {
     s.parse::<i64>().map_err(|_| ZoteroApiError::Config(format!("invalid library ID (not a number): {s}")))
 }
 
@@ -844,7 +992,7 @@ fn parse_library_id(s: &str) -> Result<i64, ZoteroApiError> {
 /// Error responses with an HTTP status (e.g. 404 Not Found) map to
 /// [`ZoteroApiError::Api`]; transport-level and request-construction errors
 /// map to [`ZoteroApiError::Http`] or [`ZoteroApiError::Config`].
-fn map_progenitor_error(e: ProgenitorError<()>) -> ZoteroApiError {
+pub(crate) fn map_progenitor_error(e: ProgenitorError<()>) -> ZoteroApiError {
     if let Some(status) = e.status() {
         return ZoteroApiError::Api {
             status: status.as_u16(),
