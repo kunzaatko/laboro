@@ -23,6 +23,8 @@ mod zotero_write_service;
 #[path = "httpmock_client_tests.rs"]
 mod httpmock_client_tests;
 
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
 /// Narrow re-exports for the `zotero-mcp-tests` workspace member.
 ///
 /// This module exposes only the types the tests member needs for fixture

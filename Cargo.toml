@@ -95,6 +95,9 @@ rusqlite = { version = "0.40", features = ["bundled"] }
 # this crate is small, focused, and well-maintained.
 md-5 = "0.10"
 
+[features]
+test-support = []
+
 [build-dependencies]
 # OpenAPI client generator (build-time only). `default-features = false`
 # avoids pulling in the proc-macro crate — we only need `Generator`.
