@@ -22,9 +22,10 @@
 use std::marker::PhantomData;
 
 use crate::integrations::{ZoteroConfig, extract_version, zotero_web};
+use crate::mcp_server::{AttachmentSelectionMode, FulltextMode, ItemBundle};
 use crate::zotero_client::{Client, ClientPolicies, RequestClass, Source};
 use crate::zotero_read_service::{ReadError, VersionedResponse};
-use crate::zotero_service::ZoteroService;
+use crate::zotero_service::{CollectionListParams, SearchParams, TagListParams, ZoteroService};
 
 /// Marker for a validated local client (passed the local health check).
 #[derive(Debug, Clone)]
@@ -109,6 +110,28 @@ impl TransportClient for LocalClient<Validated> {
         &self.inner
     }
 }
+
+impl LocalClient<Validated> {
+    /// Wraps an existing gateway as validated WITHOUT running the network
+    /// health check.
+    ///
+    /// # Transitional — do not use for production driver construction
+    ///
+    /// This exists ONLY so the legacy synchronous `ZoteroReadService` wrapper
+    /// keeps compiling and testing during Phase 2, before the MCP server is
+    /// rewired to the driver. It **bypasses the OpenSpec verification
+    /// invariant** that only clients that passed the local health check are
+    /// `Validated`. The `ZoteroDriver` uses the verifying async
+    /// [`validate`](Self::validate) path and MUST NOT use this constructor; it
+    /// must be removed once the legacy wrapper is retired in Phase 3.
+    pub(crate) fn presumed_validated(inner: Client) -> Self {
+        Self {
+            inner,
+            _state: PhantomData,
+        }
+    }
+}
+
 impl TransportClient for LocalClient<()> {
     fn inner(&self) -> &Client {
         &self.inner
@@ -195,6 +218,29 @@ impl TransportClient for RemoteClient<Authenticated> {
         &self.inner
     }
 }
+
+impl RemoteClient<Authenticated> {
+    /// Wraps an existing gateway as authenticated WITHOUT running the network
+    /// checks.
+    ///
+    /// # Transitional — do not use for production driver construction
+    ///
+    /// This exists ONLY so the legacy synchronous `ZoteroWriteService` wrapper
+    /// keeps compiling and testing during Phase 2, before the MCP server is
+    /// rewired to the driver. It **bypasses the OpenSpec verification
+    /// invariant** (it does not run `GET /keys/current` nor the library
+    /// versions check). The `ZoteroDriver` uses the verifying async
+    /// [`authenticate`](Self::authenticate) path and MUST NOT use this
+    /// constructor; it must be removed once the legacy wrapper is retired in
+    /// Phase 3.
+    pub(crate) fn presumed_authenticated(inner: Client) -> Self {
+        Self {
+            inner,
+            _state: PhantomData,
+        }
+    }
+}
+
 impl TransportClient for RemoteClient<()> {
     fn inner(&self) -> &Client {
         &self.inner
@@ -297,14 +343,151 @@ impl<'a> SelectedReadService<'a> {
     }
 
     /// Delegates a read to the selected backend, so callers do not have to
-    /// match the enum for every operation.
+    /// match the enum for every operation. This is the full read-tool surface
+    /// the MCP handlers use; each method dispatches to whichever transport was
+    /// selected once per request.
     pub(crate) async fn get_item(
         &self,
         item_key: &str,
-    ) -> Result<VersionedResponse<zotero_web::types::Item>, crate::zotero_read_service::ReadError> {
+    ) -> Result<VersionedResponse<zotero_web::types::Item>, ReadError> {
         match self {
             SelectedReadService::Local(svc) => svc.get_item(item_key).await,
             SelectedReadService::Remote(svc) => svc.get_item(item_key).await,
+        }
+    }
+
+    pub(crate) async fn get_items(
+        &self,
+        item_keys: &[String],
+    ) -> Result<(Vec<zotero_web::types::Item>, Vec<crate::mcp_server::PartialFailure>, Option<i64>), ReadError> {
+        match self {
+            SelectedReadService::Local(svc) => svc.get_items(item_keys).await,
+            SelectedReadService::Remote(svc) => svc.get_items(item_keys).await,
+        }
+    }
+
+    pub(crate) async fn get_items_with_expansions(
+        &self,
+        item_keys: &[String],
+        include_notes: bool,
+        include_attachments: bool,
+        fulltext_mode: FulltextMode,
+    ) -> Result<(Vec<ItemBundle>, Vec<crate::mcp_server::PartialFailure>, Vec<String>, Option<i64>), ReadError> {
+        match self {
+            SelectedReadService::Local(svc) => {
+                svc.get_items_with_expansions(item_keys, include_notes, include_attachments, fulltext_mode).await
+            }
+            SelectedReadService::Remote(svc) => {
+                svc.get_items_with_expansions(item_keys, include_notes, include_attachments, fulltext_mode).await
+            }
+        }
+    }
+
+    pub(crate) async fn resolve_attachment_target(
+        &self,
+        parent_item_key: &str,
+        selection_mode: AttachmentSelectionMode,
+    ) -> Result<String, ReadError> {
+        match self {
+            SelectedReadService::Local(svc) => svc.resolve_attachment_target(parent_item_key, selection_mode).await,
+            SelectedReadService::Remote(svc) => svc.resolve_attachment_target(parent_item_key, selection_mode).await,
+        }
+    }
+
+    pub(crate) async fn get_item_children(
+        &self,
+        item_key: &str,
+    ) -> Result<VersionedResponse<Vec<zotero_web::types::Item>>, ReadError> {
+        match self {
+            SelectedReadService::Local(svc) => svc.get_item_children(item_key).await,
+            SelectedReadService::Remote(svc) => svc.get_item_children(item_key).await,
+        }
+    }
+
+    pub(crate) async fn get_item_children_filtered(
+        &self,
+        item_key: &str,
+        item_type_filter: Option<&str>,
+    ) -> Result<VersionedResponse<Vec<zotero_web::types::Item>>, ReadError> {
+        match self {
+            SelectedReadService::Local(svc) => svc.get_item_children_filtered(item_key, item_type_filter).await,
+            SelectedReadService::Remote(svc) => svc.get_item_children_filtered(item_key, item_type_filter).await,
+        }
+    }
+
+    pub(crate) async fn search_items(
+        &self,
+        query: &str,
+    ) -> Result<VersionedResponse<Vec<zotero_web::types::Item>>, ReadError> {
+        match self {
+            SelectedReadService::Local(svc) => svc.search_items(query).await,
+            SelectedReadService::Remote(svc) => svc.search_items(query).await,
+        }
+    }
+
+    pub(crate) async fn search_items_advanced(
+        &self,
+        params: &SearchParams<'_>,
+    ) -> Result<VersionedResponse<Vec<zotero_web::types::Item>>, ReadError> {
+        match self {
+            SelectedReadService::Local(svc) => svc.search_items_advanced(params).await,
+            SelectedReadService::Remote(svc) => svc.search_items_advanced(params).await,
+        }
+    }
+
+    pub(crate) async fn list_collections(
+        &self,
+    ) -> Result<VersionedResponse<Vec<zotero_web::types::Collection>>, ReadError> {
+        match self {
+            SelectedReadService::Local(svc) => svc.list_collections().await,
+            SelectedReadService::Remote(svc) => svc.list_collections().await,
+        }
+    }
+
+    pub(crate) async fn list_collections_paged(
+        &self,
+        params: &CollectionListParams<'_>,
+    ) -> Result<VersionedResponse<Vec<zotero_web::types::Collection>>, ReadError> {
+        match self {
+            SelectedReadService::Local(svc) => svc.list_collections_paged(params).await,
+            SelectedReadService::Remote(svc) => svc.list_collections_paged(params).await,
+        }
+    }
+
+    pub(crate) async fn get_collection_items(
+        &self,
+        collection_key: &str,
+    ) -> Result<VersionedResponse<Vec<zotero_web::types::Item>>, ReadError> {
+        match self {
+            SelectedReadService::Local(svc) => svc.get_collection_items(collection_key).await,
+            SelectedReadService::Remote(svc) => svc.get_collection_items(collection_key).await,
+        }
+    }
+
+    pub(crate) async fn list_tags(&self) -> Result<VersionedResponse<Vec<zotero_web::types::Tag>>, ReadError> {
+        match self {
+            SelectedReadService::Local(svc) => svc.list_tags().await,
+            SelectedReadService::Remote(svc) => svc.list_tags().await,
+        }
+    }
+
+    pub(crate) async fn list_tags_paged(
+        &self,
+        params: &TagListParams<'_>,
+    ) -> Result<VersionedResponse<Vec<zotero_web::types::Tag>>, ReadError> {
+        match self {
+            SelectedReadService::Local(svc) => svc.list_tags_paged(params).await,
+            SelectedReadService::Remote(svc) => svc.list_tags_paged(params).await,
+        }
+    }
+
+    pub(crate) async fn get_item_fulltext(
+        &self,
+        item_key: &str,
+    ) -> Result<VersionedResponse<zotero_web::types::FulltextContent>, ReadError> {
+        match self {
+            SelectedReadService::Local(svc) => svc.get_item_fulltext(item_key).await,
+            SelectedReadService::Remote(svc) => svc.get_item_fulltext(item_key).await,
         }
     }
 }

@@ -10,10 +10,10 @@
 
 ## 2. Read and write service migration
 
-- [ ] 2.1 Migrate the existing read logic onto the new generic service substrate without changing the existing read tool request/response envelopes.
-- [ ] 2.2 Migrate the existing write logic onto the new generic service substrate while preserving remote-only routing, optimistic concurrency, and per-operation write outcomes.
-- [ ] 2.3 Implement `ZoteroDriver::read_service` one-time local-first selection: validated enabled local, otherwise authenticated enabled remote, otherwise a no-usable-read-backend error mapped at MCP boundary to an actionable internal error without a successful envelope.
-- [ ] 2.4 Implement `ZoteroDriver::write_service` as remote-only selection with explicit configuration/authentication errors.
+- [x] 2.1 Migrate the existing read logic onto the new generic service substrate without changing the existing read tool request/response envelopes.
+- [x] 2.2 Migrate the existing write logic onto the new generic service substrate while preserving remote-only routing, optimistic concurrency, and per-operation write outcomes.
+- [x] 2.3 Implement `ZoteroDriver::read_service` one-time local-first selection: validated enabled local, otherwise authenticated enabled remote, otherwise a no-usable-read-backend error mapped at MCP boundary to an actionable internal error without a successful envelope.
+- [x] 2.4 Implement `ZoteroDriver::write_service` as remote-only selection with explicit configuration/authentication errors.
 
 ## 3. MCP routing consolidation
 
