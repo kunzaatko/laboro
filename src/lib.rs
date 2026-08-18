@@ -7,17 +7,26 @@
 //!
 //! ## Public API surface
 //!
-//! The public API is intentionally small (per `ARCHITECTURE.md`): only the
-//! [`test_support`] module is exposed, re-exporting the minimal types the tests
-//! workspace member needs for fixture management and integration tests.
-//! The internal modules ([`integrations`], [`zotero`]) are private to the lib
-//! crate; their types are re-exported through [`test_support`] for the
-//! `zotero-mcp-tests` member.
+//! The public API is intentionally small (per `ARCHITECTURE.md`): it exposes the
+//! [`test_support`] module (re-exporting the minimal types the tests workspace
+//! member needs) and a narrow [`mcp_server`] compatibility facade (the server
+//! type used by `examples/list_tools.rs`). The internal modules ([`integrations`],
+//! [`zotero`], [`delivery`]) are private to the lib crate; their types reach
+//! external consumers only through those curated exports.
 
+mod delivery;
 mod integrations;
-mod library_tools;
-pub mod mcp_server;
 mod zotero;
+
+/// Narrow public facade for the MCP server surface.
+///
+/// The delivery implementation lives at the private [`delivery::mcp`] module.
+/// This facade re-exports only the curated entry points external consumers need
+/// (currently the server type used by `examples/list_tools.rs`); the rest of
+/// the delivery surface stays internal.
+pub mod mcp_server {
+    pub use crate::delivery::mcp::ZoteroMcpServer;
+}
 
 #[cfg(test)]
 #[path = "httpmock_client_tests.rs"]

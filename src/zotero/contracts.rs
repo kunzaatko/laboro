@@ -3,7 +3,7 @@
 //! ## Ownership
 //!
 //! This module owns the concrete domain contracts that cross the [`crate::zotero`]
-//! curated facade. These are the types consumers (`library_tools`, indexing)
+//! curated facade. These are the types consumers (`delivery::mcp::tools`, indexing)
 //! depend on — concrete DTOs, read options, version/page values, write outcomes,
 //! partial failures, conflicts, and domain errors. Generated SDK types are
 //! mapped **inside** `zotero` and never appear in consumer-facing signatures,

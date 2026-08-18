@@ -1,5 +1,6 @@
 ---
-source: src/library_tools.rs
+source: src/delivery/mcp/tools.rs
+assertion_line: 968
 expression: definition
 ---
 {

@@ -8,7 +8,7 @@
 //! (`mod.rs`) provides the **only** `pub(crate)` Zotero surface; all
 //! implementation submodules remain private to the crate.
 //!
-//! It provides a curated capability facade: consumers (`library_tools`,
+//! It provides a curated capability facade: consumers (`delivery::mcp::tools`,
 //! `indexing`) depend on concrete [`contracts`], capability methods, and the
 //! selected read/write facades — never on generated SDK types, raw clients,
 //! request builders, policy objects, or generic service internals.

@@ -1,10 +1,8 @@
 mod chunking;
-mod cli;
+mod delivery;
 mod indexer;
 mod ingest;
 mod integrations;
-mod library_tools;
-mod mcp_server;
 mod ocr;
 mod retrieval;
 mod storage;
@@ -42,20 +40,20 @@ fn init_tracing() {
 #[tokio::main]
 async fn main() -> Result<()> {
     init_tracing();
-    let cli = cli::Cli::parse();
+    let cli = delivery::cli::Cli::parse();
 
     match cli.command {
-        cli::Command::Mcp => cli::run_mcp().await,
-        cli::Command::Index(index) => match index {
-            cli::IndexCommand::Add {
+        delivery::cli::Command::Mcp => delivery::cli::run_mcp().await,
+        delivery::cli::Command::Index(index) => match index {
+            delivery::cli::IndexCommand::Add {
                 collection,
                 item,
                 all,
             } => {
-                let selector = cli::IndexSelector::from_args(collection, item, all)?;
-                cli::run_index_add(selector).await
+                let selector = delivery::cli::IndexSelector::from_args(collection, item, all)?;
+                delivery::cli::run_index_add(selector).await
             }
-            cli::IndexCommand::Sync => cli::run_index_sync().await,
+            delivery::cli::IndexCommand::Sync => delivery::cli::run_index_sync().await,
         },
     }
 }
