@@ -228,6 +228,16 @@ pub(crate) enum AttachmentResult {
     NoFulltext {
         message: String,
     },
+    /// The target did not resolve to an attachment item — either the supplied
+    /// `attachment_key` names a non-attachment item (e.g. a journal article) or
+    /// the parent item has no attachment children (or no PDF when
+    /// `selection_mode` requires one).
+    ///
+    /// This is a normal, expected state rather than an error; callers can
+    /// distinguish "no attachment available" from a genuine retrieval failure.
+    NoAttachment {
+        message: String,
+    },
     /// File reference info (the attachment item containing file metadata).
     FileReference {
         item: crate::zotero::Item,
@@ -795,6 +805,31 @@ impl ZoteroLibraryTools {
             library_version,
         })
     }
+
+    /// Builds a graceful, non-error [`GetAttachmentContentResult`] indicating
+    /// that the request did not resolve to an attachment item.
+    ///
+    /// Used when the supplied `attachment_key` names a non-attachment item or a
+    /// parent item has no attachment children. Lets callers treat "no attachment
+    /// available" as a normal outcome rather than a hard MCP error.
+    fn no_attachment_result(
+        &self,
+        source: &str,
+        requested_key: &str,
+        reason: &str,
+    ) -> Result<CallToolResult, McpError> {
+        let context = self.library_context(source, None)?;
+        let result = GetAttachmentContentResult {
+            summary: format!("No attachment available for {requested_key}"),
+            context,
+            attachment: AttachmentResult::NoAttachment {
+                message: reason.to_owned(),
+            },
+            warnings: vec![reason.to_owned()],
+            partial_failures: Vec::new(),
+        };
+        Ok(read_result_success(result))
+    }
 }
 
 impl Default for ZoteroLibraryTools {
@@ -1072,9 +1107,17 @@ impl ZoteroLibraryTools {
                 let parent_key = params.target.parent_item_key.clone().ok_or_else(|| {
                     McpError::invalid_params("parent_item_key is required when target.kind is parent_item", None)
                 })?;
-                svc.resolve_attachment_target(&parent_key, params.target.selection_mode.clone())
-                    .await
-                    .map_err(map_read_error)?
+                match svc.resolve_attachment_target(&parent_key, params.target.selection_mode.clone()).await {
+                    Ok(key) => key,
+                    // A parent item with no attachment children (or no PDF when
+                    // `selection_mode` requires one) is a normal state, not an
+                    // error — report it gracefully.
+                    Err(e) if is_no_attachment(&e) => {
+                        let reason = format!("No attachment resolved for parent item {parent_key}: {}", e.inner());
+                        return self.no_attachment_result(source, &parent_key, &reason);
+                    }
+                    Err(e) => return Err(map_read_error(e)),
+                }
             }
         };
 
@@ -1082,6 +1125,13 @@ impl ZoteroLibraryTools {
         let (attachment_result, library_version) = match params.content.kind {
             AttachmentContentKind::Metadata => {
                 let resp = svc.get_item(&attachment_key).await.map_err(map_read_error)?;
+                if resp.data.data.item_type != "attachment" {
+                    let reason = format!(
+                        "Item {attachment_key} is of type '{}' and is not an attachment",
+                        resp.data.data.item_type
+                    );
+                    return self.no_attachment_result(source, &attachment_key, &reason);
+                }
                 (
                     AttachmentResult::Metadata {
                         item: resp.data,
@@ -1134,6 +1184,13 @@ impl ZoteroLibraryTools {
 
             AttachmentContentKind::FileReference => {
                 let resp = svc.get_item(&attachment_key).await.map_err(map_read_error)?;
+                if resp.data.data.item_type != "attachment" {
+                    let reason = format!(
+                        "Item {attachment_key} is of type '{}' and is not an attachment",
+                        resp.data.data.item_type
+                    );
+                    return self.no_attachment_result(source, &attachment_key, &reason);
+                }
                 (
                     AttachmentResult::FileReference {
                         item: resp.data,
@@ -1443,6 +1500,27 @@ fn is_no_fulltext(e: &ReadError) -> bool {
             status: 404,
             ..
         }
+    )
+}
+
+/// Returns `true` when a read error indicates that no attachment resolved from
+/// a parent item — i.e. the `Config` errors produced by
+/// [`SelectedReadService::resolve_attachment_target`] when a parent has no
+/// attachment children or no matching PDF.
+///
+/// This is a normal, expected state (e.g. a parent with no child attachments),
+/// not a transport or configuration failure — callers route it to a graceful
+/// result rather than a hard error.
+///
+/// The match is deliberately coupled to the exact messages emitted by
+/// `resolve_attachment_target` in `src/zotero/service.rs`; keep them in sync.
+fn is_no_attachment(e: &ReadError) -> bool {
+    matches!(
+        e.inner(),
+        ZoteroApiError::Config(msg)
+            if msg.starts_with("No attachments found for parent item")
+                || msg.starts_with("No attachment found for parent item")
+                || msg.starts_with("No PDF attachment found for parent item")
     )
 }
 
@@ -2348,6 +2426,121 @@ mod tests {
         assert_eq!(json["warnings"].as_array().map(Vec::len), Some(1), "full JSON: {json}");
 
         assert_eq!(fulltext_not_found.calls(), 1, "fulltext handler must dispatch to get_item_fulltext");
+    }
+
+    #[tokio::test]
+    async fn attachment_content_non_attachment_target_returns_graceful_no_attachment() {
+        // When `target.kind = attachment_key` names a non-attachment item (e.g.
+        // a journal article), `zotero_get_attachment_content` must NOT return it
+        // as attachment content — it should return a graceful `NoAttachment`
+        // result rather than pretending the item is an attachment.
+        let api_key = "test-key";
+        let mock_server = httpmock::MockServer::start();
+        mock_local_versions_ok(&mock_server);
+
+        let get_item_mock = mock_server.get_item(|when, then| {
+            when.library_type(types::LibraryType::Users)
+                .library_id(0)
+                .item_key(&"DE2W7A4Z".parse().expect("valid key"))
+                .zotero_api_version(3);
+            // The target is a journal article, NOT an attachment.
+            then.ok(&item("DE2W7A4Z", 11, "journalArticle", "Not an attachment"))
+                .into_inner()
+                .header(LAST_MODIFIED_VERSION_HEADER, "11");
+        });
+
+        let server = ZoteroMcpServer::new()
+            .configure_with_policies(
+                &config_at_urls(&mock_server.base_url(), &mock_server.base_url(), Some(api_key)),
+                TransportEnablement::all(),
+                &no_throttle_no_backoff_policies(),
+            )
+            .await
+            .expect("configure should succeed");
+
+        let result = server
+            .zotero_get_attachment_content(Parameters(GetAttachmentContentParams {
+                target: AttachmentTarget {
+                    kind: AttachmentTargetKind::AttachmentKey,
+                    attachment_key: Some("DE2W7A4Z".into()),
+                    parent_item_key: None,
+                    selection_mode: AttachmentSelectionMode::default(),
+                },
+                content: AttachmentContent {
+                    kind: AttachmentContentKind::Metadata,
+                },
+                page: None,
+            }))
+            .await
+            .expect("handler should return Ok (not a hard error)");
+
+        assert!(
+            result.is_error != Some(true),
+            "non-attachment target must not become a hard error, got: {:?}",
+            result.content
+        );
+        let json = structured_json(&result);
+        assert_eq!(json["attachment"]["kind"], "NoAttachment", "full JSON: {json}");
+        assert!(
+            json["attachment"]["message"].as_str().unwrap().contains("not an attachment"),
+            "NoAttachment message should explain the type mismatch: {json}"
+        );
+        assert_eq!(json["warnings"].as_array().map(Vec::len), Some(1), "full JSON: {json}");
+        assert_eq!(get_item_mock.calls(), 1, "handler must dispatch to get_item");
+    }
+
+    #[tokio::test]
+    async fn attachment_content_parent_with_no_attachments_is_graceful_no_attachment() {
+        // When `target.kind = parent_item` resolves to a parent that has no
+        // attachment children, `zotero_get_attachment_content` must return a
+        // graceful `NoAttachment` result rather than a hard error.
+        let api_key = "test-key";
+        let mock_server = httpmock::MockServer::start();
+        mock_local_versions_ok(&mock_server);
+
+        let children_mock = mock_server.list_item_children(|when, then| {
+            when.library_type(types::LibraryType::Users)
+                .library_id(0)
+                .item_key(&"EKB3IHEJ".parse().expect("valid key"))
+                .zotero_api_version(3);
+            let empty: Vec<types::Item> = Vec::new();
+            then.ok(&empty).into_inner().header(LAST_MODIFIED_VERSION_HEADER, "20");
+        });
+
+        let server = ZoteroMcpServer::new()
+            .configure_with_policies(
+                &config_at_urls(&mock_server.base_url(), &mock_server.base_url(), Some(api_key)),
+                TransportEnablement::all(),
+                &no_throttle_no_backoff_policies(),
+            )
+            .await
+            .expect("configure should succeed");
+
+        let result = server
+            .zotero_get_attachment_content(Parameters(GetAttachmentContentParams {
+                target: AttachmentTarget {
+                    kind: AttachmentTargetKind::ParentItem,
+                    attachment_key: None,
+                    parent_item_key: Some("EKB3IHEJ".into()),
+                    selection_mode: AttachmentSelectionMode::default(),
+                },
+                content: AttachmentContent {
+                    kind: AttachmentContentKind::FileReference,
+                },
+                page: None,
+            }))
+            .await
+            .expect("handler should return Ok (not a hard error)");
+
+        assert!(
+            result.is_error != Some(true),
+            "parent-with-no-attachments must not become a hard error, got: {:?}",
+            result.content
+        );
+        let json = structured_json(&result);
+        assert_eq!(json["attachment"]["kind"], "NoAttachment", "full JSON: {json}");
+        assert_eq!(json["warnings"].as_array().map(Vec::len), Some(1), "full JSON: {json}");
+        assert_eq!(children_mock.calls(), 1, "handler must dispatch to list_item_children");
     }
 
     #[tokio::test]
