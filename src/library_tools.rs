@@ -1634,32 +1634,81 @@ pub(crate) async fn serve() -> anyhow::Result<()> {
 mod tests {
     use std::num::NonZeroU64;
 
-    /// Locks the versioned contract of the MCP tool surface.
+    /// Locks the versioned contract of each MCP tool the server exposes.
     ///
     /// The `#[tool_router]` macro compiles the static tool metadata (names,
-    /// descriptions, parameter JSON schemas) at build time, so this needs no
-    /// server instance, env vars, or network — mirroring `examples/list_tools.rs`.
+    /// descriptions, parameter JSON schemas) at build time, so these tests need
+    /// no server instance, env vars, or network — mirroring `examples/list_tools.rs`.
     ///
-    /// Serializing the full tool list and asserting against a snapshot means any
-    /// change to the exposed tool contract (a renamed/added/removed tool, an
-    /// altered description, a shifted parameter schema) fails here and is
-    /// deliberately reviewed via `cargo insta review` before being accepted.
+    /// Each tool has its own explicit [`#[test]`](std::test) with its own `insta`
+    /// snapshot, so a contract change (a renamed/added/removed tool, an altered
+    /// description, a shifted parameter schema) fails the specific tool's test and
+    /// is deliberately reviewed via `cargo insta review`. Adding a new tool is a
+    /// deliberate act: add a test here for it.
     ///
     /// See ARCHITECTURE.md §V1 MCP Tool Catalog for the intended tool set.
     #[cfg(test)]
     mod mcp_tool_surface_snapshot {
         use super::super::ZoteroMcpServer;
 
-        /// Snapshot each MCP tool's full definition exactly as handed to a client.
-        #[test]
-        fn tools_match_their_contracts() {
+        /// Serialize one tool's full definition — exactly the object handed to an
+        /// MCP client — and assert it matches the tool's own snapshot.
+        ///
+        /// Fails loudly (rather than silently) if the named tool is no longer
+        /// exposed, which catches removals/renames even before the snapshot diff.
+        fn assert_tool_snapshot(name: &str) {
             let tools = ZoteroMcpServer::tool_router().list_all();
-            assert!(!tools.is_empty(), "server must expose at least one tool");
-            for tool in tools {
-                let name = tool.name.to_string();
-                let definition = serde_json::to_string_pretty(&tool).expect("tool definition serializes");
-                insta::assert_snapshot!(format!("tool_{name}"), definition);
-            }
+            let tool = tools
+                .iter()
+                .find(|t| t.name.as_ref() == name)
+                .unwrap_or_else(|| panic!("tool {name:?} is not exposed by the server"));
+            let definition = serde_json::to_string_pretty(tool).expect("tool definition serializes");
+            insta::assert_snapshot!(name, definition);
+        }
+
+        #[test]
+        fn ping() {
+            assert_tool_snapshot("ping");
+        }
+
+        #[test]
+        fn zotero_search_items() {
+            assert_tool_snapshot("zotero_search_items");
+        }
+
+        #[test]
+        fn zotero_get_items() {
+            assert_tool_snapshot("zotero_get_items");
+        }
+
+        #[test]
+        fn zotero_list_collections() {
+            assert_tool_snapshot("zotero_list_collections");
+        }
+
+        #[test]
+        fn zotero_list_tags() {
+            assert_tool_snapshot("zotero_list_tags");
+        }
+
+        #[test]
+        fn zotero_get_attachment_content() {
+            assert_tool_snapshot("zotero_get_attachment_content");
+        }
+
+        #[test]
+        fn zotero_write_items() {
+            assert_tool_snapshot("zotero_write_items");
+        }
+
+        #[test]
+        fn zotero_write_collections() {
+            assert_tool_snapshot("zotero_write_collections");
+        }
+
+        #[test]
+        fn zotero_write_attachments() {
+            assert_tool_snapshot("zotero_write_attachments");
         }
     }
 
