@@ -227,7 +227,7 @@ release level="patch" dry-run="false": _gh-authenticated
 [doc("Run clippy")]
 [group("dev")]
 @lint:
-    cargo clippy --all-targets -- --deny warnings
+    cargo clippy --all-targets --all-features -- --deny warnings --no-deps
 
 [doc("List every MCP tool the server exposes (name, description, parameters)")]
 [group("example")]
