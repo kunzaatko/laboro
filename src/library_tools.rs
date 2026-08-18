@@ -218,6 +218,16 @@ pub(crate) enum AttachmentResult {
         #[serde(skip_serializing_if = "Option::is_none")]
         total_pages: Option<i64>,
     },
+    /// The attachment has no indexed full-text content (e.g. a PDF that has not
+    /// been OCR'd/indexed by Zotero yet).
+    ///
+    /// The Zotero API returns `404 Not Found` from `GET /items/{key}/fulltext`
+    /// when no full-text content is found for the item — a normal, expected
+    /// state rather than an error. This variant lets callers distinguish "no
+    /// fulltext yet" from a genuine retrieval failure.
+    NoFulltext {
+        message: String,
+    },
     /// File reference info (the attachment item containing file metadata).
     FileReference {
         item: crate::zotero::Item,
@@ -1079,20 +1089,49 @@ impl ZoteroLibraryTools {
                     resp.library_version,
                 )
             }
+
             AttachmentContentKind::Fulltext => {
-                let resp = svc.get_item_fulltext(&attachment_key).await.map_err(map_read_error)?;
-                let ft: &crate::zotero::generated::zotero_web::types::FulltextContent = &resp.data;
-                (
-                    AttachmentResult::Fulltext {
-                        content: ft.content.clone(),
-                        indexed_chars: ft.indexed_chars,
-                        indexed_pages: ft.indexed_pages,
-                        total_chars: ft.total_chars,
-                        total_pages: ft.total_pages,
-                    },
-                    resp.library_version,
-                )
+                match svc.get_item_fulltext(&attachment_key).await {
+                    Ok(resp) => {
+                        let ft: &crate::zotero::generated::zotero_web::types::FulltextContent = &resp.data;
+                        (
+                            AttachmentResult::Fulltext {
+                                content: ft.content.clone(),
+                                indexed_chars: ft.indexed_chars,
+                                indexed_pages: ft.indexed_pages,
+                                total_chars: ft.total_chars,
+                                total_pages: ft.total_pages,
+                            },
+                            resp.library_version,
+                        )
+                    }
+                    // The Zotero API returns 404 from `GET /items/{key}/fulltext`
+                    // when no full-text content is indexed for the item — a
+                    // normal, documented state (e.g. a PDF not yet OCR'd), not
+                    // an error. Report it as a structured result rather than a
+                    // hard MCP error, consistent with how `zotero_get_items`
+                    // `include.fulltext` downgrades the same condition to a
+                    // warning.
+                    Err(e) if is_no_fulltext(&e) => {
+                        let context = self.library_context(source, None)?;
+                        let result = GetAttachmentContentResult {
+                            summary: format!("No full-text content is indexed for attachment {attachment_key}"),
+                            context,
+                            attachment: AttachmentResult::NoFulltext {
+                                message: format!(
+                                    "No full-text content was found for attachment {attachment_key} \
+                                     (the Zotero API returned 404). The PDF may not have been OCR'd/indexed yet."
+                                ),
+                            },
+                            warnings: vec![format!("No full-text content is indexed for attachment {attachment_key}")],
+                            partial_failures: Vec::new(),
+                        };
+                        return Ok(read_result_success(result));
+                    }
+                    Err(e) => return Err(map_read_error(e)),
+                }
             }
+
             AttachmentContentKind::FileReference => {
                 let resp = svc.get_item(&attachment_key).await.map_err(map_read_error)?;
                 (
@@ -1389,6 +1428,22 @@ fn build_write_envelope(
         warnings,
         partial_failures,
     })
+}
+
+/// Returns `true` when a read error is the documented Zotero "no full-text
+/// content" response (`404 Not Found` from `GET /items/{key}/fulltext`).
+///
+/// This is a normal, expected state (a PDF that has not been OCR'd/indexed),
+/// not a transport or configuration failure — callers route it to a graceful
+/// result rather than a hard error.
+fn is_no_fulltext(e: &ReadError) -> bool {
+    matches!(
+        e.inner(),
+        ZoteroApiError::Api {
+            status: 404,
+            ..
+        }
+    )
 }
 
 /// Maps a [`ReadError`] to an MCP error response.
@@ -2229,6 +2284,70 @@ mod tests {
         assert_eq!(get_item_mock.calls(), 1, "get_items handler must dispatch to get_item");
         assert_eq!(write_item_mock.calls(), 1, "write_items handler must dispatch to create_items");
         assert_eq!(write_attachment_mock.calls(), 1, "write_attachments handler must dispatch to delete_item");
+    }
+
+    #[tokio::test]
+    async fn attachment_fulltext_no_fulltext_404_is_graceful_not_error() {
+        // The Zotero API documents `404 Not Found` from `GET /items/{key}/fulltext`
+        // as the expected "no full-text content was found" response (e.g. a PDF
+        // that has not been OCR'd/indexed yet). `zotero_get_attachment_content`
+        // with `content.kind = fulltext` must surface that as a structured
+        // `NoFulltext` result with a warning — not as a hard JSON-RPC error —
+        // consistent with how `zotero_get_items` `include.fulltext` downgrades
+        // the same condition.
+        let api_key = "test-key";
+        let mock_server = httpmock::MockServer::start();
+        mock_local_versions_ok(&mock_server);
+
+        let fulltext_not_found = mock_server.get_item_fulltext(|when, then| {
+            when.library_type(types::LibraryType::Users)
+                .library_id(0)
+                .item_key(&"U7A79KB9".parse().expect("valid key"))
+                .zotero_api_version(3);
+            then.not_found();
+        });
+
+        let server = ZoteroMcpServer::new()
+            .configure_with_policies(
+                &config_at_urls(&mock_server.base_url(), &mock_server.base_url(), Some(api_key)),
+                TransportEnablement::all(),
+                &no_throttle_no_backoff_policies(),
+            )
+            .await
+            .expect("configure should succeed");
+
+        let result = server
+            .zotero_get_attachment_content(Parameters(GetAttachmentContentParams {
+                target: AttachmentTarget {
+                    kind: AttachmentTargetKind::AttachmentKey,
+                    attachment_key: Some("U7A79KB9".into()),
+                    parent_item_key: None,
+                    selection_mode: AttachmentSelectionMode::default(),
+                },
+                content: AttachmentContent {
+                    kind: AttachmentContentKind::Fulltext,
+                },
+                page: None,
+            }))
+            .await
+            .expect("fulltext handler should return Ok (not a hard error)");
+
+        // The handler must not produce an error result.
+        assert!(
+            result.is_error != Some(true),
+            "no-fulltext 404 must not become a hard MCP error, got: {:?}",
+            result.content
+        );
+
+        let json = structured_json(&result);
+        assert_eq!(json["attachment"]["kind"], "NoFulltext", "full JSON: {json}");
+        assert!(
+            json["attachment"]["message"].as_str().unwrap().contains("404"),
+            "NoFulltext message should explain the 404: {json}"
+        );
+        assert_eq!(json["warnings"].as_array().map(Vec::len), Some(1), "full JSON: {json}");
+
+        assert_eq!(fulltext_not_found.calls(), 1, "fulltext handler must dispatch to get_item_fulltext");
     }
 
     #[tokio::test]
