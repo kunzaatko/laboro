@@ -26,6 +26,13 @@
             "description": "Langchain is a Python framework for LLM applications. The qdrant integration is under `langchain/libs/partners/qdrant."
         }
     },
+    "mcp": {
+        "zotero":{
+            "type": "local",
+            "command": ["cargo", "run", "--", "mcp"],
+            "enabled": false,
+        }
+    },
     "permission":{
         "external_directory": {
             "~/.cargo/registry/src/" : "allow"
