@@ -34,3 +34,6 @@ test_pdf.pdf
 mutants.out/
 .beads/issues.jsonl
 TODO.md
+.opencode/skills/openspec-bulk-archive-change
+.opencode/skills/openspec-new-change
+.opencode/skills/openspec-verify-change
