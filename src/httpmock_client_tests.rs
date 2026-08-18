@@ -30,9 +30,9 @@
 
 use crate::integrations::LAST_MODIFIED_VERSION_HEADER;
 use crate::integrations::ZoteroConfig;
-use crate::integrations::zotero_web::types;
-use crate::zotero_driver::{TransportEnablement, ZoteroDriver};
-use crate::zotero_write_service::WriteError;
+use crate::zotero::contracts::WriteError;
+use crate::zotero::driver::{TransportEnablement, ZoteroDriver};
+use crate::zotero::generated::zotero_web::types;
 
 // The Progenitor-generated httpmock helpers produce many unused methods
 // (one per OpenAPI operation) and use patterns clippy flags. These are

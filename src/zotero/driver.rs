@@ -21,11 +21,13 @@
 
 use std::marker::PhantomData;
 
-use crate::integrations::{ZoteroConfig, extract_version, zotero_web};
-use crate::mcp_server::{AttachmentSelectionMode, FulltextMode, ItemBundle};
-use crate::zotero_client::{Client, ClientPolicies, RequestClass, Source};
-use crate::zotero_read_service::{ReadError, VersionedResponse};
-use crate::zotero_service::{CollectionListParams, SearchParams, TagListParams, ZoteroService};
+use crate::integrations::{ZoteroConfig, extract_version};
+use crate::zotero::client::{Client, ClientPolicies, RequestClass, Source};
+use crate::zotero::contracts::{AttachmentSelectionMode, FulltextMode, ItemBundle};
+use crate::zotero::contracts::{CollectionListParams, SearchParams, TagListParams};
+use crate::zotero::contracts::{ReadError, VersionedResponse, WriteError, WriteOutcome, WriteResult};
+use crate::zotero::generated::zotero_web;
+use crate::zotero::service::ZoteroService;
 
 /// Marker for a validated local client (passed the local health check).
 #[derive(Debug, Clone)]
@@ -96,7 +98,7 @@ impl LocalClient<()> {
                 }
             })
             .await
-            .map_err(crate::zotero_read_service::map_progenitor_error)?;
+            .map_err(crate::zotero::contracts::map_progenitor_error)?;
         if extract_version(rv.headers()).is_none() {
             return Err(crate::integrations::ZoteroApiError::Config(
                 "local health check: missing or unparseable Last-Modified-Version header".into(),
@@ -169,7 +171,7 @@ impl RemoteClient<()> {
                 async move { sdk.get_current_key().zotero_api_key(api_key).zotero_api_version(3).send().await }
             })
             .await
-            .map_err(crate::zotero_read_service::map_progenitor_error)?;
+            .map_err(crate::zotero::contracts::map_progenitor_error)?;
 
         // 2) Prove access to the configured library via its versions request.
         //    `format=json` rather than `versions`: the SDK types this as
@@ -198,7 +200,7 @@ impl RemoteClient<()> {
                 }
             })
             .await
-            .map_err(crate::zotero_read_service::map_progenitor_error)?;
+            .map_err(crate::zotero::contracts::map_progenitor_error)?;
         if extract_version(rv.headers()).is_none() {
             return Err(crate::integrations::ZoteroApiError::Config(
                 "remote verification: missing or unparseable Last-Modified-Version header".into(),
@@ -343,17 +345,23 @@ impl<'a> SelectedReadService<'a> {
     pub(crate) async fn get_item(
         &self,
         item_key: &str,
-    ) -> Result<VersionedResponse<zotero_web::types::Item>, ReadError> {
-        match self {
+    ) -> Result<VersionedResponse<crate::zotero::contracts::Item>, ReadError> {
+        let resp = match self {
             SelectedReadService::Local(svc) => svc.get_item(item_key).await,
             SelectedReadService::Remote(svc) => svc.get_item(item_key).await,
-        }
+        }?;
+        Ok(VersionedResponse {
+            data: crate::zotero::contracts::Item::from(resp.data),
+            library_version: resp.library_version,
+            total_results: resp.total_results,
+        })
     }
 
     pub(crate) async fn get_items(
         &self,
         item_keys: &[String],
-    ) -> Result<(Vec<zotero_web::types::Item>, Vec<crate::mcp_server::PartialFailure>, Option<i64>), ReadError> {
+    ) -> Result<(Vec<zotero_web::types::Item>, Vec<crate::zotero::contracts::PartialFailure>, Option<i64>), ReadError>
+    {
         match self {
             SelectedReadService::Local(svc) => svc.get_items(item_keys).await,
             SelectedReadService::Remote(svc) => svc.get_items(item_keys).await,
@@ -366,7 +374,8 @@ impl<'a> SelectedReadService<'a> {
         include_notes: bool,
         include_attachments: bool,
         fulltext_mode: FulltextMode,
-    ) -> Result<(Vec<ItemBundle>, Vec<crate::mcp_server::PartialFailure>, Vec<String>, Option<i64>), ReadError> {
+    ) -> Result<(Vec<ItemBundle>, Vec<crate::zotero::contracts::PartialFailure>, Vec<String>, Option<i64>), ReadError>
+    {
         match self {
             SelectedReadService::Local(svc) => {
                 svc.get_items_with_expansions(item_keys, include_notes, include_attachments, fulltext_mode).await
@@ -422,11 +431,16 @@ impl<'a> SelectedReadService<'a> {
     pub(crate) async fn search_items_advanced(
         &self,
         params: &SearchParams<'_>,
-    ) -> Result<VersionedResponse<Vec<zotero_web::types::Item>>, ReadError> {
-        match self {
+    ) -> Result<VersionedResponse<Vec<crate::zotero::contracts::Item>>, ReadError> {
+        let resp = match self {
             SelectedReadService::Local(svc) => svc.search_items_advanced(params).await,
             SelectedReadService::Remote(svc) => svc.search_items_advanced(params).await,
-        }
+        }?;
+        Ok(VersionedResponse {
+            data: resp.data.into_iter().map(crate::zotero::contracts::Item::from).collect(),
+            library_version: resp.library_version,
+            total_results: resp.total_results,
+        })
     }
 
     pub(crate) async fn list_collections(
@@ -441,11 +455,16 @@ impl<'a> SelectedReadService<'a> {
     pub(crate) async fn list_collections_paged(
         &self,
         params: &CollectionListParams<'_>,
-    ) -> Result<VersionedResponse<Vec<zotero_web::types::Collection>>, ReadError> {
-        match self {
+    ) -> Result<VersionedResponse<Vec<crate::zotero::contracts::Collection>>, ReadError> {
+        let resp = match self {
             SelectedReadService::Local(svc) => svc.list_collections_paged(params).await,
             SelectedReadService::Remote(svc) => svc.list_collections_paged(params).await,
-        }
+        }?;
+        Ok(VersionedResponse {
+            data: resp.data.into_iter().map(crate::zotero::contracts::Collection::from).collect(),
+            library_version: resp.library_version,
+            total_results: resp.total_results,
+        })
     }
 
     pub(crate) async fn get_collection_items(
@@ -468,21 +487,106 @@ impl<'a> SelectedReadService<'a> {
     pub(crate) async fn list_tags_paged(
         &self,
         params: &TagListParams<'_>,
-    ) -> Result<VersionedResponse<Vec<zotero_web::types::Tag>>, ReadError> {
-        match self {
+    ) -> Result<VersionedResponse<Vec<crate::zotero::contracts::Tag>>, ReadError> {
+        let resp = match self {
             SelectedReadService::Local(svc) => svc.list_tags_paged(params).await,
             SelectedReadService::Remote(svc) => svc.list_tags_paged(params).await,
-        }
+        }?;
+        Ok(VersionedResponse {
+            data: resp.data.into_iter().map(crate::zotero::contracts::Tag::from).collect(),
+            library_version: resp.library_version,
+            total_results: resp.total_results,
+        })
     }
 
     pub(crate) async fn get_item_fulltext(
         &self,
         item_key: &str,
-    ) -> Result<VersionedResponse<zotero_web::types::FulltextContent>, ReadError> {
-        match self {
+    ) -> Result<VersionedResponse<crate::zotero::contracts::FulltextContent>, ReadError> {
+        let resp = match self {
             SelectedReadService::Local(svc) => svc.get_item_fulltext(item_key).await,
             SelectedReadService::Remote(svc) => svc.get_item_fulltext(item_key).await,
-        }
+        }?;
+        Ok(VersionedResponse {
+            data: crate::zotero::contracts::FulltextContent::from(resp.data),
+            library_version: resp.library_version,
+            total_results: resp.total_results,
+        })
+    }
+}
+
+/// A selected write-backed service, retaining the remote (web-API) transport.
+///
+/// `write_service()` returns one of these so callers (the MCP layer) can issue
+/// batch write operations through a concrete remote-only facade without seeing
+/// the underlying client or generic service types. Writes are remote-only
+/// (`ARCHITECTURE.md` invariant #3).
+pub struct SelectedWriteService<'a>(&'a ZoteroService<RemoteClient<Authenticated>>);
+
+impl<'a> SelectedWriteService<'a> {
+    pub(crate) fn new(svc: &'a ZoteroService<RemoteClient<Authenticated>>) -> Self {
+        Self(svc)
+    }
+
+    /// Executes a batch of item operations.
+    pub(crate) async fn execute_item_operations(
+        &self,
+        operations: &[crate::zotero::contracts::ItemOperation],
+        options: &crate::zotero::contracts::WriteOptions,
+    ) -> Vec<WriteOutcome> {
+        self.0.execute_item_operations(operations, options).await
+    }
+
+    /// Executes a batch of collection operations.
+    pub(crate) async fn execute_collection_operations(
+        &self,
+        operations: &[crate::zotero::contracts::CollectionOperation],
+        options: &crate::zotero::contracts::WriteOptions,
+    ) -> Vec<WriteOutcome> {
+        self.0.execute_collection_operations(operations, options).await
+    }
+
+    /// Executes a batch of attachment operations.
+    pub(crate) async fn execute_attachment_operations(
+        &self,
+        operations: &[crate::zotero::contracts::AttachmentOperation],
+        options: &crate::zotero::contracts::WriteOptions,
+    ) -> Vec<WriteOutcome> {
+        self.0.execute_attachment_operations(operations, options).await
+    }
+
+    /// Patches an item (used by lower-level write tests).
+    pub(crate) async fn patch_item(
+        &self,
+        item_key: &str,
+        version: i64,
+        patch: zotero_web::types::ItemPatch,
+    ) -> Result<WriteResult, WriteError> {
+        self.0.patch_item(item_key, version, patch).await
+    }
+
+    /// Creates a new item (used by lower-level write tests).
+    pub(crate) async fn create_item(
+        &self,
+        item: zotero_web::types::ItemData,
+        library_version: Option<i64>,
+    ) -> Result<WriteResult, WriteError> {
+        self.0.create_item(item, library_version).await
+    }
+
+    /// Deletes an item (used by lower-level write tests).
+    pub(crate) async fn delete_item(&self, item_key: &str, version: i64) -> Result<WriteResult, WriteError> {
+        self.0.delete_item(item_key, version).await
+    }
+
+    /// Creates a note item (used by lower-level write tests).
+    pub(crate) async fn create_note(
+        &self,
+        parent_item_key: &str,
+        note_html: &str,
+        library_version: Option<i64>,
+    ) -> Result<WriteResult, WriteError> {
+        self.0.create_note(parent_item_key, note_html, library_version).await
     }
 }
 
@@ -564,7 +668,7 @@ impl ZoteroDriver {
         enablement: TransportEnablement,
         policies: &ClientPolicies,
     ) -> Result<Self, DriverError> {
-        let library_id = crate::zotero_read_service::parse_library_id(&config.library_id)
+        let library_id = crate::zotero::contracts::parse_library_id(&config.library_id)
             .map_err(|e| DriverError::Config(e.to_string()))?;
         let context = DriverContext {
             local_base_url: config.local_base_url.clone(),
@@ -706,11 +810,11 @@ impl ZoteroDriver {
         Err(DriverError::NoReadBackend)
     }
 
-    /// Returns the remote write-capable service.
+    /// Returns the remote write-capable service behind the selected write facade.
     ///
     /// Local availability never changes write routing; writes are remote-only.
-    pub fn write_service(&self) -> Result<&ZoteroService<RemoteClient<Authenticated>>, DriverError> {
-        self.remote.as_ref().ok_or(DriverError::NoWriteBackend)
+    pub fn write_service(&self) -> Result<SelectedWriteService<'_>, DriverError> {
+        self.remote.as_ref().map(SelectedWriteService::new).ok_or(DriverError::NoWriteBackend)
     }
 }
 
@@ -719,9 +823,10 @@ mod tests {
     use std::marker::PhantomData;
     use std::num::NonZeroU64;
 
-    use crate::integrations::{LAST_MODIFIED_VERSION_HEADER, ZoteroConfig, zotero_web::types};
+    use crate::integrations::{LAST_MODIFIED_VERSION_HEADER, ZoteroConfig};
+    use crate::zotero::generated::zotero_web::types;
 
-    use crate::zotero_client::ClientPolicies;
+    use crate::zotero::client::ClientPolicies;
     use tracing_test::traced_test;
 
     use super::{

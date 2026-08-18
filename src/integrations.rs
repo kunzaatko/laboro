@@ -32,7 +32,7 @@
 //! See `ARCHITECTURE.md` invariant #3 and the `add-zotero-api-mcp-core`
 //! OpenSpec change for the full rationale.
 
-pub mod zotero_web;
+use crate::zotero::generated::zotero_web;
 
 /// Configuration for Zotero API access.
 ///
@@ -106,7 +106,7 @@ impl ZoteroConfig {
     /// the methods called.
     ///
     /// Retained for the config-routing boundary tests; the shared execution
-    /// gateway (`crate::zotero_client::Client`) now owns transport construction
+    /// gateway (`crate::zotero::client::Client`) now owns transport construction
     /// via `Source`, superseding direct `ZoteroConfig` client building.
     #[allow(dead_code)]
     pub fn local_client(&self) -> Result<zotero_web::Client, ZoteroApiError> {
@@ -121,7 +121,7 @@ impl ZoteroConfig {
     /// header parameter in the OpenAPI schema).
     ///
     /// Retained for the config-routing boundary tests; the shared execution
-    /// gateway (`crate::zotero_client::Client`) now owns transport construction
+    /// gateway (`crate::zotero::client::Client`) now owns transport construction
     /// via `Source`, superseding direct `ZoteroConfig` client building.
     #[allow(dead_code)]
     pub fn web_client(&self) -> Result<zotero_web::Client, ZoteroApiError> {
@@ -165,8 +165,8 @@ pub fn cloak_secret(secret: Option<&str>) -> String {
 
 // --- Shared Zotero client helpers ---
 //
-// These helpers are shared between [`ZoteroReadService`][crate::zotero_read_service]
-// and [`ZoteroWriteService`][crate::zotero_write_service] to avoid duplication.
+// These helpers are shared between the read and write surfaces of the
+// [`zotero`][crate::zotero] module to avoid duplication.
 // They live in the integration layer because they are transport-level concerns
 // (HTTP header extraction, error-level normalization), not domain logic.
 
@@ -203,8 +203,8 @@ pub fn extract_total_results(headers: &reqwest::header::HeaderMap) -> Option<u64
 /// enum, avoiding per-operation parser duplication.
 ///
 /// The error string is formatted for `ZoteroApiError::Config` but returned as
-/// a generic `String` so both [`ReadError`][crate::zotero_read_service::ReadError]
-/// and [`WriteError`][crate::zotero_write_service::WriteError] can wrap it in
+/// a generic `String` so both [`ReadError`][crate::zotero::contracts::ReadError]
+/// and [`WriteError`][crate::zotero::contracts::WriteError] can wrap it in
 /// their respective `Config` variants.
 pub fn parse_library_type<T: std::str::FromStr>(s: &str) -> Result<T, String>
 where
@@ -236,7 +236,7 @@ pub enum ZoteroApiError {
 
 #[cfg(test)]
 mod tests {
-    use crate::integrations::zotero_web::types;
+    use crate::zotero::generated::zotero_web::types;
 
     use super::{
         LAST_MODIFIED_VERSION_HEADER, TOTAL_RESULTS_HEADER, extract_total_results, extract_version, parse_library_type,

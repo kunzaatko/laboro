@@ -29,8 +29,8 @@
 #![cfg(test)]
 
 use crate::integrations::ZoteroConfig;
-use crate::integrations::zotero_web;
-use crate::zotero_driver::{DriverError, TransportEnablement, ZoteroDriver};
+use crate::zotero::driver::{DriverError, TransportEnablement, ZoteroDriver};
+use crate::zotero::generated::zotero_web;
 
 /// A config with both local and web URLs and a valid API key.
 fn config_with_key() -> ZoteroConfig {

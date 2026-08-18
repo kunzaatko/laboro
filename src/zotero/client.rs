@@ -28,7 +28,7 @@ use governor::{Quota, RateLimiter};
 use rand::RngExt;
 use tokio::sync::Mutex;
 
-use crate::integrations::zotero_web;
+use crate::zotero::generated::zotero_web;
 
 /// The transport that a [`Client`] targets. Drives a few policy distinctions
 /// (e.g. Zotero `Backoff` pause handling is remote-only) and source tagging.
@@ -564,7 +564,7 @@ mod tests {
     use tokio::time::Instant;
 
     use crate::integrations::LAST_MODIFIED_VERSION_HEADER;
-    use crate::integrations::zotero_web::types;
+    use crate::zotero::generated::zotero_web::types;
 
     use super::{Client, ClientPolicy, RequestClass, RetryPolicy, Source, local_policy, remote_policy};
 

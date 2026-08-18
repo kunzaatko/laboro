@@ -88,7 +88,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // registrations.
     let mut mock_generator = Generator::new(&settings);
     let mock_tokens = mock_generator
-        .httpmock(&spec, "crate::integrations::zotero_web")
+        .httpmock(&spec, "crate::zotero::generated::zotero_web")
         .map_err(|e| format!("failed to generate httpmock helpers: {e}"))?;
     let mock_syntax = syn::parse2(mock_tokens).map_err(|e| format!("failed to parse httpmock tokens: {e}"))?;
     let mock_code = prettyplease::unparse(&mock_syntax);

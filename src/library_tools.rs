@@ -38,11 +38,11 @@ use rmcp::{ErrorData as McpError, handler::server::wrapper::Parameters, model::*
 
 use crate::integrations::ZoteroApiError;
 use crate::integrations::ZoteroConfig;
-use crate::zotero_client::ClientPolicies;
-use crate::zotero_driver::TransportEnablement;
-use crate::zotero_driver::ZoteroDriver;
-use crate::zotero_read_service::ReadError;
-use crate::zotero_write_service::WriteError;
+use crate::zotero::ReadError;
+use crate::zotero::WriteError;
+use crate::zotero::client::ClientPolicies;
+use crate::zotero::driver::TransportEnablement;
+use crate::zotero::driver::ZoteroDriver;
 
 // =========================================================================
 // v1 structured output envelope types
@@ -74,7 +74,7 @@ pub(crate) struct ToolContext {
 /// Re-exported from the shared driver so the MCP result envelopes and the
 /// driver's client/selection layer share one canonical type (serialized with
 /// the `type`/`id` wire shape).
-pub(crate) use crate::zotero_driver::LibraryIdentity;
+pub(crate) use crate::zotero::driver::LibraryIdentity;
 
 /// Pagination metadata for paginated read results.
 #[derive(Debug, Clone, serde::Serialize, schemars::JsonSchema)]
@@ -86,15 +86,10 @@ pub(crate) struct PageInfo {
 }
 
 /// A partial failure for a single item or operation.
-#[derive(Debug, Clone, serde::Serialize, schemars::JsonSchema)]
-pub(crate) struct PartialFailure {
-    /// The target identifier (item key, collection key, etc.).
-    pub target: String,
-    /// Human-readable error message.
-    pub message: String,
-    /// Whether the caller may retry this operation.
-    pub retryable: bool,
-}
+///
+/// Domain contract owned by [`crate::zotero::contracts`]; re-exported for the
+/// MCP result envelopes.
+pub(crate) use crate::zotero::PartialFailure;
 
 /// Common envelope for write tool results.
 ///
@@ -153,7 +148,7 @@ pub(crate) struct ConflictDetail {
 pub(crate) struct SearchItemsResult {
     pub summary: String,
     pub context: ToolContext,
-    pub items: Vec<crate::integrations::zotero_web::types::Item>,
+    pub items: Vec<crate::zotero::Item>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub page: Option<PageInfo>,
     pub warnings: Vec<String>,
@@ -162,23 +157,9 @@ pub(crate) struct SearchItemsResult {
 
 /// An item with optional expansions (notes, attachments, fulltext).
 ///
-/// The base item is always present. Expansion fields are populated only when
-/// the corresponding `include` flag was set in the request.
-#[derive(Debug, Clone, serde::Serialize, schemars::JsonSchema)]
-pub(crate) struct ItemBundle {
-    /// The base Zotero item.
-    #[serde(flatten)]
-    pub item: crate::integrations::zotero_web::types::Item,
-    /// Child notes, if `include.notes` was set.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub notes: Option<Vec<crate::integrations::zotero_web::types::Item>>,
-    /// Child attachments, if `include.attachments` was set.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub attachments: Option<Vec<crate::integrations::zotero_web::types::Item>>,
-    /// Full-text content, if `include.fulltext` was set.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub fulltext: Option<crate::integrations::zotero_web::types::FulltextContent>,
-}
+/// Domain contract owned by [`crate::zotero::contracts`]; re-exported for the
+/// MCP result envelopes.
+pub(crate) use crate::zotero::ItemBundle;
 
 /// Result for `zotero_get_items`.
 #[derive(Debug, Clone, serde::Serialize, schemars::JsonSchema)]
@@ -195,7 +176,7 @@ pub(crate) struct GetItemsResult {
 pub(crate) struct ListCollectionsResult {
     pub summary: String,
     pub context: ToolContext,
-    pub collections: Vec<crate::integrations::zotero_web::types::Collection>,
+    pub collections: Vec<crate::zotero::Collection>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub page: Option<PageInfo>,
     pub warnings: Vec<String>,
@@ -207,7 +188,7 @@ pub(crate) struct ListCollectionsResult {
 pub(crate) struct ListTagsResult {
     pub summary: String,
     pub context: ToolContext,
-    pub tags: Vec<crate::integrations::zotero_web::types::Tag>,
+    pub tags: Vec<crate::zotero::Tag>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub page: Option<PageInfo>,
     pub warnings: Vec<String>,
@@ -223,7 +204,7 @@ pub(crate) struct ListTagsResult {
 pub(crate) enum AttachmentResult {
     /// Attachment metadata (the attachment item itself).
     Metadata {
-        item: crate::integrations::zotero_web::types::Item,
+        item: crate::zotero::Item,
     },
     /// Full-text content extracted from the attachment.
     Fulltext {
@@ -239,7 +220,7 @@ pub(crate) enum AttachmentResult {
     },
     /// File reference info (the attachment item containing file metadata).
     FileReference {
-        item: crate::integrations::zotero_web::types::Item,
+        item: crate::zotero::Item,
     },
     /// Page-scoped text extraction (not yet supported in v1).
     PageText {
@@ -436,19 +417,9 @@ pub(crate) struct SearchItemsParams {
 
 /// Full-text retrieval mode for `zotero_get_items`.
 ///
-/// Controls how much full-text content is returned when `include.fulltext`
-/// is set to a non-`none` value.
-#[derive(Debug, Clone, Default, serde::Deserialize, schemars::JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum FulltextMode {
-    /// Skip full-text retrieval (default).
-    #[default]
-    None,
-    /// Return a short excerpt (first 500 chars) of the full text.
-    Excerpt,
-    /// Return the complete full-text content.
-    Full,
-}
+/// Domain contract owned by [`crate::zotero::contracts`]; re-exported so the
+/// MCP tool input schema and the Zotero service share one type.
+pub(crate) use crate::zotero::FulltextMode;
 
 /// Include expansions for `zotero_get_items`.
 #[derive(Debug, Clone, Default, serde::Deserialize, schemars::JsonSchema)]
@@ -589,15 +560,10 @@ pub(crate) enum AttachmentTargetKind {
 }
 
 /// How to select an attachment when targeting via parent item.
-#[derive(Debug, Clone, Default, serde::Deserialize, schemars::JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum AttachmentSelectionMode {
-    /// First attachment (default).
-    #[default]
-    FirstAttachment,
-    /// First PDF attachment.
-    FirstPdf,
-}
+///
+/// Domain contract owned by [`crate::zotero::contracts`]; re-exported so the
+/// MCP tool input schema and the Zotero service share one type.
+pub(crate) use crate::zotero::AttachmentSelectionMode;
 
 /// The attachment to resolve.
 #[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
@@ -651,95 +617,14 @@ pub(crate) struct GetAttachmentContentParams {
 }
 
 // --- Write tool params ---
+//
+// The discriminated batch operation types and their shared sub-structs
+// (`WriteOptions`, `Relation`, `PatchChanges`, `ItemOperation`,
+// `CollectionOperation`, `AttachmentOperation`) are domain contracts owned by
+// [`crate::zotero::contracts`]. They are re-exported here so the MCP tool input
+// schemas and the Zotero service share one canonical set of types.
 
-/// Common write options for batch operations.
-#[allow(dead_code)]
-#[derive(Debug, Clone, Default, serde::Deserialize, schemars::JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct WriteOptions {
-    /// If true, stop on first error and discard remaining operations.
-    ///
-    /// The Zotero web API does not support multi-object transactions, so true
-    /// atomicity (all-or-nothing rollback) is impossible. `atomic` is the
-    /// practical equivalent: stop on first error so the caller knows exactly
-    /// which operations were applied and which were not attempted.
-    #[serde(default)]
-    pub atomic: bool,
-    /// If true, validate operations but do not execute them.
-    #[serde(default)]
-    pub dry_run: bool,
-    /// Forward this library version as `If-Unmodified-Since-Version` for
-    /// library-wide optimistic concurrency on create operations.
-    pub expected_library_version: Option<i64>,
-}
-
-/// A relation reference for write operations.
-#[allow(dead_code)]
-#[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct Relation {
-    pub predicate: String,
-    pub target: String,
-}
-
-/// Field-level patch changes for items.
-#[allow(dead_code)]
-#[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct PatchChanges {
-    /// JSON merge patch applied to the item.
-    pub fields: serde_json::Value,
-}
-
-// --- Write items operations ---
-
-/// Discriminated batch operation for `zotero_write_items`.
-#[allow(dead_code)]
-#[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
-#[serde(tag = "op", rename_all = "snake_case")]
-pub(crate) enum ItemOperation {
-    CreateItem {
-        item: serde_json::Value,
-    },
-    PatchItem {
-        item_key: String,
-        expected_version: i64,
-        changes: PatchChanges,
-    },
-    TrashItem {
-        item_key: String,
-        expected_version: i64,
-    },
-    CreateNote {
-        parent_item_key: String,
-        note_html: String,
-    },
-    PatchNote {
-        note_key: String,
-        expected_version: i64,
-        note_html: String,
-    },
-    UpdateTags {
-        item_key: String,
-        expected_version: i64,
-        add: Option<Vec<String>>,
-        remove: Option<Vec<String>>,
-        set: Option<Vec<String>>,
-    },
-    UpdateRelations {
-        item_key: String,
-        expected_version: i64,
-        add: Option<Vec<Relation>>,
-        remove: Option<Vec<Relation>>,
-    },
-    UpdateCollections {
-        item_key: String,
-        expected_version: i64,
-        add: Option<Vec<String>>,
-        remove: Option<Vec<String>>,
-        set: Option<Vec<String>>,
-    },
-}
+pub(crate) use crate::zotero::{AttachmentOperation, CollectionOperation, ItemOperation, Relation, WriteOptions};
 
 /// Parameters for `zotero_write_items`.
 #[allow(dead_code)]
@@ -752,32 +637,6 @@ pub(crate) struct WriteItemsParams {
 
 // --- Write collections operations ---
 
-/// Discriminated batch operation for `zotero_write_collections`.
-#[allow(dead_code)]
-#[allow(clippy::enum_variant_names)]
-#[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
-#[serde(tag = "op", rename_all = "snake_case")]
-pub(crate) enum CollectionOperation {
-    CreateCollection {
-        name: String,
-        parent_collection_key: Option<String>,
-    },
-    RenameCollection {
-        collection_key: String,
-        expected_version: i64,
-        name: String,
-    },
-    ReparentCollection {
-        collection_key: String,
-        expected_version: i64,
-        parent_collection_key: Option<String>,
-    },
-    TrashCollection {
-        collection_key: String,
-        expected_version: i64,
-    },
-}
-
 /// Parameters for `zotero_write_collections`.
 #[allow(dead_code)]
 #[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
@@ -788,30 +647,6 @@ pub(crate) struct WriteCollectionsParams {
 }
 
 // --- Write attachments operations ---
-
-/// Discriminated batch operation for `zotero_write_attachments`.
-#[allow(dead_code)]
-#[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
-#[serde(tag = "op", rename_all = "snake_case")]
-pub(crate) enum AttachmentOperation {
-    AttachFile {
-        parent_item_key: String,
-        /// Host-local absolute path to the file to upload.
-        file_path: String,
-        #[serde(default)]
-        title: Option<String>,
-    },
-    ReplaceFile {
-        attachment_key: String,
-        expected_version: i64,
-        /// Host-local absolute path to the replacement file.
-        file_path: String,
-    },
-    TrashAttachment {
-        attachment_key: String,
-        expected_version: i64,
-    },
-}
 
 /// Parameters for `zotero_write_attachments`.
 #[allow(dead_code)]
@@ -931,18 +766,13 @@ impl ZoteroLibraryTools {
 
     /// Returns the selected read service (local-first, remote fallback), or an
     /// MCP error when no usable read backend exists.
-    fn read_service(&self) -> Result<crate::zotero_driver::SelectedReadService<'_>, McpError> {
+    fn read_service(&self) -> Result<crate::zotero::driver::SelectedReadService<'_>, McpError> {
         self.driver()?.read_service().map_err(|e| McpError::internal_error(e.to_string(), None))
     }
 
-    /// Returns the remote write-capable service, or an MCP error when no
-    /// authenticated remote backend is available.
-    fn write_service(
-        &self,
-    ) -> Result<
-        &crate::zotero_service::ZoteroService<crate::zotero_driver::RemoteClient<crate::zotero_driver::Authenticated>>,
-        McpError,
-    > {
+    /// Returns the remote write facade, or an MCP error when no authenticated
+    /// remote backend is available.
+    fn write_service(&self) -> Result<crate::zotero::driver::SelectedWriteService<'_>, McpError> {
         self.driver()?.write_service().map_err(|e| McpError::internal_error(e.to_string(), None))
     }
 
@@ -999,7 +829,7 @@ impl ZoteroLibraryTools {
             SortDirection::Desc => "desc",
         });
 
-        let search_params = crate::zotero_read_service::SearchParams {
+        let search_params = crate::zotero::SearchParams {
             query: &params.query.text,
             qmode: qmode_str,
             collection_keys: &params.filters.collection_keys,
@@ -1110,7 +940,7 @@ impl ZoteroLibraryTools {
         }
 
         let scope = params.scope.as_ref();
-        let list_params = crate::zotero_read_service::CollectionListParams {
+        let list_params = crate::zotero::CollectionListParams {
             root_collection_key: None,
             include_trashed: scope.map(|s| s.include_trashed).unwrap_or(false),
             limit: params.page.as_ref().and_then(|p| p.limit),
@@ -1151,7 +981,7 @@ impl ZoteroLibraryTools {
         Parameters(params): Parameters<ListTagsParams>,
     ) -> Result<CallToolResult, McpError> {
         let filters = params.filters.as_ref();
-        let list_params = crate::zotero_read_service::TagListParams {
+        let list_params = crate::zotero::TagListParams {
             prefix: filters.and_then(|f| f.prefix.as_deref()),
             collection_key: filters.and_then(|f| f.collection_key.as_deref()),
             item_type: filters.and_then(|f| f.item_type.as_deref()),
@@ -1251,10 +1081,10 @@ impl ZoteroLibraryTools {
             }
             AttachmentContentKind::Fulltext => {
                 let resp = svc.get_item_fulltext(&attachment_key).await.map_err(map_read_error)?;
-                let ft = resp.data;
+                let ft: &crate::zotero::generated::zotero_web::types::FulltextContent = &resp.data;
                 (
                     AttachmentResult::Fulltext {
-                        content: ft.content,
+                        content: ft.content.clone(),
                         indexed_chars: ft.indexed_chars,
                         indexed_pages: ft.indexed_pages,
                         total_chars: ft.total_chars,
@@ -1412,11 +1242,11 @@ fn compute_next_cursor(
     let next_offset = current_offset + limit as u64;
     if let Some(total) = total_results {
         if next_offset < total {
-            return Some(crate::zotero_read_service::encode_cursor(next_offset));
+            return Some(crate::zotero::encode_cursor(next_offset));
         }
     } else if returned >= limit {
         // No Total-Results header — assume more if we got a full page.
-        return Some(crate::zotero_read_service::encode_cursor(next_offset));
+        return Some(crate::zotero::encode_cursor(next_offset));
     }
     None
 }
@@ -1426,8 +1256,7 @@ fn compute_next_cursor(
 /// Invalid cursors are reported as MCP invalid-params errors instead of
 /// silently defaulting to page 0.
 fn decode_page_cursor(cursor: Option<&str>) -> Result<u64, McpError> {
-    crate::zotero_read_service::decode_cursor(cursor)
-        .map_err(|e| McpError::invalid_params(format!("invalid cursor: {e}"), None))
+    crate::zotero::decode_cursor(cursor).map_err(|e| McpError::invalid_params(format!("invalid cursor: {e}"), None))
 }
 
 /// Wraps a [`WriteResultEnvelope`] into a successful [`CallToolResult`] with
@@ -1477,7 +1306,7 @@ fn validate_set_vs_incremental(op: &ItemOperation) -> Result<(), McpError> {
 /// determines the highest new version for the context.
 fn build_write_envelope(
     server: &ZoteroLibraryTools,
-    outcomes: &[crate::zotero_write_service::WriteOutcome],
+    outcomes: &[crate::zotero::WriteOutcome],
     options: &WriteOptions,
     tool_name: &str,
 ) -> Result<WriteResultEnvelope, McpError> {
@@ -1488,8 +1317,8 @@ fn build_write_envelope(
 
     for outcome in outcomes {
         let (status_str, conflict) = match &outcome.status {
-            crate::zotero_write_service::WriteOutcomeStatus::Success => ("success", None),
-            crate::zotero_write_service::WriteOutcomeStatus::Conflict => {
+            crate::zotero::WriteOutcomeStatus::Success => ("success", None),
+            crate::zotero::WriteOutcomeStatus::Conflict => {
                 let conflict = outcome.conflict.as_ref().map(|c| ConflictDetail {
                     expected_version: c.expected_version,
                     server_version: c.server_version,
@@ -1498,24 +1327,24 @@ fn build_write_envelope(
                 });
                 ("conflict", conflict)
             }
-            crate::zotero_write_service::WriteOutcomeStatus::Error => ("error", None),
+            crate::zotero::WriteOutcomeStatus::Error => ("error", None),
         };
 
         if let Some(v) = outcome.new_version {
             latest_version = Some(latest_version.map_or(v, |prev: i64| prev.max(v)));
         }
 
-        if matches!(outcome.status, crate::zotero_write_service::WriteOutcomeStatus::Error)
+        if matches!(outcome.status, crate::zotero::WriteOutcomeStatus::Error)
             && let Some(msg) = &outcome.error_message
         {
             partial_failures.push(PartialFailure {
                 target: outcome.target_key.clone().unwrap_or_default(),
                 message: msg.clone(),
-                retryable: !matches!(outcome.status, crate::zotero_write_service::WriteOutcomeStatus::Error),
+                retryable: !matches!(outcome.status, crate::zotero::WriteOutcomeStatus::Error),
             });
         }
 
-        if matches!(outcome.status, crate::zotero_write_service::WriteOutcomeStatus::Conflict)
+        if matches!(outcome.status, crate::zotero::WriteOutcomeStatus::Conflict)
             && let Some(conf) = &outcome.conflict
         {
             partial_failures.push(PartialFailure {
@@ -1713,8 +1542,9 @@ mod tests {
     }
 
     use super::*;
-    use crate::integrations::{LAST_MODIFIED_VERSION_HEADER, zotero_web::types};
-    use crate::zotero_driver::TransportEnablement;
+    use crate::integrations::LAST_MODIFIED_VERSION_HEADER;
+    use crate::zotero::driver::TransportEnablement;
+    use crate::zotero::generated::zotero_web::types;
 
     mod generated {
         #![expect(dead_code, clippy::all, reason = "Progenitor-generated httpmock helpers")]

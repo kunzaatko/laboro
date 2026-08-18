@@ -4,15 +4,14 @@ use base64::Engine as _;
 use progenitor_client::{Error as ProgenitorError, ResponseValue};
 use std::num::NonZeroU64;
 
-use crate::integrations::{
-    ZoteroApiError, ZoteroConfig, extract_total_results, extract_version, parse_library_type,
-    zotero_web::{self, types},
+use crate::integrations::{ZoteroApiError, ZoteroConfig, extract_total_results, extract_version, parse_library_type};
+use crate::zotero::client::RequestClass;
+use crate::zotero::contracts::{
+    AttachmentSelectionMode, FulltextMode, ItemBundle, ReadError, VersionedResponse, WriteError, WriteOutcome,
+    WriteOutcomeStatus, WriteResult,
 };
-use crate::mcp_server::{AttachmentSelectionMode, FulltextMode, ItemBundle};
-use crate::zotero_client::RequestClass;
-use crate::zotero_driver::{ReadCapable, TransportClient, WriteCapable};
-use crate::zotero_read_service::{ReadError, VersionedResponse};
-use crate::zotero_write_service::{WriteError, WriteOutcome, WriteOutcomeStatus, WriteResult};
+use crate::zotero::driver::{ReadCapable, TransportClient, WriteCapable};
+use crate::zotero::generated::zotero_web::{self, types};
 
 /// Default page size when the caller does not specify a limit.
 pub(crate) const DEFAULT_PAGE_SIZE: usize = 50;
@@ -20,66 +19,12 @@ pub(crate) const DEFAULT_PAGE_SIZE: usize = 50;
 /// Maximum page size allowed by the Zotero API.
 pub(crate) const MAX_PAGE_SIZE: usize = 100;
 
-/// Parameters for an advanced item search.
-pub(crate) struct SearchParams<'a> {
-    /// Free-text search query (Zotero `q` parameter).
-    pub query: &'a str,
-    /// Query mode (`titleCreatorYear`, `everything`, etc.) when `query` is set.
-    pub qmode: Option<&'a str>,
-    /// Restrict results to items in these collections (uses the first, if any,
-    /// as the collection-scoped endpoint).
-    pub collection_keys: &'a [String],
-    /// Tags that must ALL be present on a result.
-    pub tags_all: &'a [String],
-    /// Tags where ANY one present on a result qualifies it.
-    pub tags_any: &'a [String],
-    /// Restrict results to these item types.
-    pub item_types: &'a [String],
-    /// Include trashed items in the results.
-    pub include_trashed: bool,
-    /// Sort field for results.
-    pub sort_field: Option<&'a str>,
-    /// Sort direction (`asc` or `desc`) for results.
-    pub sort_direction: Option<&'a str>,
-    /// Maximum number of results to return (clamped to the API page-size
-    /// bounds).
-    pub limit: Option<usize>,
-    /// Opaque cursor to resume a previous page (base64-encoded offset).
-    pub cursor: Option<&'a str>,
-}
-
-/// Parameters for a paginated collection listing.
-#[allow(dead_code)]
-pub(crate) struct CollectionListParams<'a> {
-    /// List only the sub-collections of this collection, when set.
-    pub root_collection_key: Option<&'a str>,
-    /// Include trashed collections in the results.
-    pub include_trashed: bool,
-    /// Maximum number of results to return.
-    pub limit: Option<usize>,
-    /// Opaque cursor to resume a previous page.
-    pub cursor: Option<&'a str>,
-}
-
-/// Parameters for a paginated tag listing.
-#[allow(dead_code)]
-pub(crate) struct TagListParams<'a> {
-    /// Prefix filter applied to tag names (Zotero `q` parameter).
-    pub prefix: Option<&'a str>,
-    /// List only the tags of this collection, when set.
-    pub collection_key: Option<&'a str>,
-    /// Restrict to tags used by this item type, when set.
-    pub item_type: Option<&'a str>,
-    /// Maximum number of results to return.
-    pub limit: Option<usize>,
-    /// Opaque cursor to resume a previous page.
-    pub cursor: Option<&'a str>,
-}
+use crate::zotero::contracts::{CollectionListParams, SearchParams, TagListParams};
 
 /// A generic Zotero service backed by a typed transport client.
 ///
-/// `TClient` is a [`LocalClient<Validated>`][crate::zotero_driver::LocalClient]
-/// or [`RemoteClient<Authenticated>`][crate::zotero_driver::RemoteClient],
+/// `TClient` is a [`LocalClient<Validated>`][crate::zotero::driver::LocalClient]
+/// or [`RemoteClient<Authenticated>`][crate::zotero::driver::RemoteClient],
 /// whose capability traits bound which methods are visible on this instance.
 #[derive(Clone)]
 pub struct ZoteroService<TClient> {
@@ -123,7 +68,7 @@ where
     TClient: TransportClient,
 {
     /// The shared execution-gateway client for this service's transport.
-    fn gateway(&self) -> &crate::zotero_client::Client {
+    fn gateway(&self) -> &crate::zotero::client::Client {
         self.client.inner()
     }
 
@@ -181,7 +126,7 @@ where
     pub(crate) async fn get_items(
         &self,
         item_keys: &[String],
-    ) -> Result<(Vec<types::Item>, Vec<crate::mcp_server::PartialFailure>, Option<i64>), ReadError> {
+    ) -> Result<(Vec<types::Item>, Vec<crate::zotero::contracts::PartialFailure>, Option<i64>), ReadError> {
         let mut items = Vec::with_capacity(item_keys.len());
         let mut failures = Vec::new();
         let mut library_version: Option<i64> = None;
@@ -202,7 +147,7 @@ where
                             ..
                         }
                     );
-                    failures.push(crate::mcp_server::PartialFailure {
+                    failures.push(crate::zotero::contracts::PartialFailure {
                         target: key.clone(),
                         message: format!("{e}"),
                         retryable,
@@ -229,7 +174,8 @@ where
         include_notes: bool,
         include_attachments: bool,
         fulltext_mode: FulltextMode,
-    ) -> Result<(Vec<ItemBundle>, Vec<crate::mcp_server::PartialFailure>, Vec<String>, Option<i64>), ReadError> {
+    ) -> Result<(Vec<ItemBundle>, Vec<crate::zotero::contracts::PartialFailure>, Vec<String>, Option<i64>), ReadError>
+    {
         let (items, failures, library_version) = self.get_items(item_keys).await?;
 
         let mut bundles: Vec<ItemBundle> = Vec::with_capacity(items.len());
@@ -240,7 +186,7 @@ where
 
             let notes = if include_notes {
                 match self.get_item_children_filtered(&item_key, Some("note")).await {
-                    Ok(resp) => Some(resp.data),
+                    Ok(resp) => Some(resp.data.into_iter().map(crate::zotero::contracts::Item::from).collect()),
                     Err(e) => {
                         warnings.push(format!("Failed to fetch notes for {item_key}: {e}"));
                         None
@@ -252,7 +198,7 @@ where
 
             let attachments = if include_attachments {
                 match self.get_item_children_filtered(&item_key, Some("attachment")).await {
-                    Ok(resp) => Some(resp.data),
+                    Ok(resp) => Some(resp.data.into_iter().map(crate::zotero::contracts::Item::from).collect()),
                     Err(e) => {
                         warnings.push(format!("Failed to fetch attachments for {item_key}: {e}"));
                         None
@@ -272,9 +218,9 @@ where
                             if ft.content.len() > 500 {
                                 ft.content = ft.content.chars().take(500).collect::<String>() + "…";
                             }
-                            Some(ft)
+                            Some(crate::zotero::contracts::FulltextContent::from(ft))
                         } else {
-                            Some(resp.data)
+                            Some(crate::zotero::contracts::FulltextContent::from(resp.data))
                         }
                     }
                     Err(e) => {
@@ -285,7 +231,7 @@ where
             };
 
             bundles.push(ItemBundle {
-                item,
+                item: crate::zotero::contracts::Item::from(item),
                 notes,
                 attachments,
                 fulltext,
@@ -1067,8 +1013,8 @@ where
     /// When `dry_run` is true, operations are validated but not executed.
     pub(crate) async fn execute_item_operations(
         &self,
-        operations: &[crate::mcp_server::ItemOperation],
-        options: &crate::mcp_server::WriteOptions,
+        operations: &[crate::zotero::contracts::ItemOperation],
+        options: &crate::zotero::contracts::WriteOptions,
     ) -> Vec<WriteOutcome> {
         let mut results = Vec::with_capacity(operations.len());
         for op in operations {
@@ -1085,11 +1031,11 @@ where
     /// Executes a single item operation.
     async fn execute_item_operation(
         &self,
-        op: &crate::mcp_server::ItemOperation,
-        options: &crate::mcp_server::WriteOptions,
+        op: &crate::zotero::contracts::ItemOperation,
+        options: &crate::zotero::contracts::WriteOptions,
     ) -> WriteOutcome {
         match op {
-            crate::mcp_server::ItemOperation::CreateItem {
+            crate::zotero::contracts::ItemOperation::CreateItem {
                 item,
             } => {
                 if options.dry_run {
@@ -1102,7 +1048,7 @@ where
                     Err(e) => WriteOutcome::conflict("create_item", "new-item", &e),
                 }
             }
-            crate::mcp_server::ItemOperation::PatchItem {
+            crate::zotero::contracts::ItemOperation::PatchItem {
                 item_key,
                 expected_version,
                 changes,
@@ -1115,7 +1061,7 @@ where
                     Err(e) => WriteOutcome::conflict("patch_item", item_key, &e),
                 }
             }
-            crate::mcp_server::ItemOperation::TrashItem {
+            crate::zotero::contracts::ItemOperation::TrashItem {
                 item_key,
                 expected_version,
             } => {
@@ -1127,7 +1073,7 @@ where
                     Err(e) => WriteOutcome::conflict("trash_item", item_key, &e),
                 }
             }
-            crate::mcp_server::ItemOperation::CreateNote {
+            crate::zotero::contracts::ItemOperation::CreateNote {
                 parent_item_key,
                 note_html,
             } => {
@@ -1139,7 +1085,7 @@ where
                     Err(e) => WriteOutcome::conflict("create_note", parent_item_key, &e),
                 }
             }
-            crate::mcp_server::ItemOperation::PatchNote {
+            crate::zotero::contracts::ItemOperation::PatchNote {
                 note_key,
                 expected_version,
                 note_html,
@@ -1152,7 +1098,7 @@ where
                     Err(e) => WriteOutcome::conflict("patch_note", note_key, &e),
                 }
             }
-            crate::mcp_server::ItemOperation::UpdateTags {
+            crate::zotero::contracts::ItemOperation::UpdateTags {
                 item_key,
                 expected_version,
                 add,
@@ -1170,7 +1116,7 @@ where
                     Err(e) => WriteOutcome::conflict("update_tags", item_key, &e),
                 }
             }
-            crate::mcp_server::ItemOperation::UpdateRelations {
+            crate::zotero::contracts::ItemOperation::UpdateRelations {
                 item_key,
                 expected_version,
                 add,
@@ -1184,7 +1130,7 @@ where
                     Err(e) => WriteOutcome::conflict("update_relations", item_key, &e),
                 }
             }
-            crate::mcp_server::ItemOperation::UpdateCollections {
+            crate::zotero::contracts::ItemOperation::UpdateCollections {
                 item_key,
                 expected_version,
                 add,
@@ -1208,8 +1154,8 @@ where
     /// Executes a batch of collection operations, returning per-operation outcomes.
     pub(crate) async fn execute_collection_operations(
         &self,
-        operations: &[crate::mcp_server::CollectionOperation],
-        options: &crate::mcp_server::WriteOptions,
+        operations: &[crate::zotero::contracts::CollectionOperation],
+        options: &crate::zotero::contracts::WriteOptions,
     ) -> Vec<WriteOutcome> {
         let mut results = Vec::with_capacity(operations.len());
         for op in operations {
@@ -1226,11 +1172,11 @@ where
     /// Executes a single collection operation.
     async fn execute_collection_operation(
         &self,
-        op: &crate::mcp_server::CollectionOperation,
-        options: &crate::mcp_server::WriteOptions,
+        op: &crate::zotero::contracts::CollectionOperation,
+        options: &crate::zotero::contracts::WriteOptions,
     ) -> WriteOutcome {
         match op {
-            crate::mcp_server::CollectionOperation::CreateCollection {
+            crate::zotero::contracts::CollectionOperation::CreateCollection {
                 name,
                 parent_collection_key,
             } => {
@@ -1245,7 +1191,7 @@ where
                     Err(e) => WriteOutcome::conflict("create_collection", "new-collection", &e),
                 }
             }
-            crate::mcp_server::CollectionOperation::RenameCollection {
+            crate::zotero::contracts::CollectionOperation::RenameCollection {
                 collection_key,
                 expected_version,
                 name,
@@ -1258,7 +1204,7 @@ where
                     Err(e) => WriteOutcome::conflict("rename_collection", collection_key, &e),
                 }
             }
-            crate::mcp_server::CollectionOperation::ReparentCollection {
+            crate::zotero::contracts::CollectionOperation::ReparentCollection {
                 collection_key,
                 expected_version,
                 parent_collection_key,
@@ -1274,7 +1220,7 @@ where
                     Err(e) => WriteOutcome::conflict("reparent_collection", collection_key, &e),
                 }
             }
-            crate::mcp_server::CollectionOperation::TrashCollection {
+            crate::zotero::contracts::CollectionOperation::TrashCollection {
                 collection_key,
                 expected_version,
             } => {
@@ -1292,8 +1238,8 @@ where
     /// Executes a batch of attachment operations, returning per-operation outcomes.
     pub(crate) async fn execute_attachment_operations(
         &self,
-        operations: &[crate::mcp_server::AttachmentOperation],
-        options: &crate::mcp_server::WriteOptions,
+        operations: &[crate::zotero::contracts::AttachmentOperation],
+        options: &crate::zotero::contracts::WriteOptions,
     ) -> Vec<WriteOutcome> {
         let mut results = Vec::with_capacity(operations.len());
         for op in operations {
@@ -1310,11 +1256,11 @@ where
     /// Executes a single attachment operation.
     async fn execute_attachment_operation(
         &self,
-        op: &crate::mcp_server::AttachmentOperation,
-        options: &crate::mcp_server::WriteOptions,
+        op: &crate::zotero::contracts::AttachmentOperation,
+        options: &crate::zotero::contracts::WriteOptions,
     ) -> WriteOutcome {
         match op {
-            crate::mcp_server::AttachmentOperation::AttachFile {
+            crate::zotero::contracts::AttachmentOperation::AttachFile {
                 parent_item_key,
                 file_path,
                 title,
@@ -1330,7 +1276,7 @@ where
                     Err(e) => WriteOutcome::conflict("attach_file", parent_item_key, &e),
                 }
             }
-            crate::mcp_server::AttachmentOperation::ReplaceFile {
+            crate::zotero::contracts::AttachmentOperation::ReplaceFile {
                 attachment_key,
                 expected_version,
                 file_path,
@@ -1343,7 +1289,7 @@ where
                     Err(e) => WriteOutcome::conflict("replace_file", attachment_key, &e),
                 }
             }
-            crate::mcp_server::AttachmentOperation::TrashAttachment {
+            crate::zotero::contracts::AttachmentOperation::TrashAttachment {
                 attachment_key,
                 expected_version,
             } => {
@@ -1480,8 +1426,8 @@ where
         &self,
         item_key: &str,
         expected_version: i64,
-        add: Option<&[crate::mcp_server::Relation]>,
-        remove: Option<&[crate::mcp_server::Relation]>,
+        add: Option<&[crate::zotero::contracts::Relation]>,
+        remove: Option<&[crate::zotero::contracts::Relation]>,
     ) -> Result<WriteResult, WriteError> {
         let current = self.get_item_web(item_key).await?;
         let mut relations: std::collections::HashMap<String, String> =
@@ -2469,7 +2415,8 @@ pub(crate) fn generate_write_token() -> String {
 
 #[cfg(test)]
 mod helper_tests {
-    use crate::integrations::{LAST_MODIFIED_VERSION_HEADER, ZoteroApiError, parse_library_type, zotero_web::types};
+    use crate::integrations::{LAST_MODIFIED_VERSION_HEADER, ZoteroApiError, parse_library_type};
+    use crate::zotero::generated::zotero_web::types;
 
     use super::{
         build_item_type_query, build_tag_query, compute_md5_hex, extract_created_key, extract_error_version,
@@ -2547,7 +2494,7 @@ mod helper_tests {
         );
         let err = extract_created_key(&response).expect_err("failure index should error");
         match err {
-            crate::zotero_write_service::WriteError::Api {
+            crate::zotero::contracts::WriteError::Api {
                 status,
                 message,
             } => {
@@ -2563,7 +2510,7 @@ mod helper_tests {
         let response = types::MultiWriteResponse::default();
         let err = extract_created_key(&response).expect_err("missing key should error");
         match err {
-            crate::zotero_write_service::WriteError::Api {
+            crate::zotero::contracts::WriteError::Api {
                 status,
                 message,
             } => {
@@ -2579,7 +2526,7 @@ mod helper_tests {
         let mut response = types::MultiWriteResponse::default();
         response.success.insert("1".into(), "WRONGKEY".into());
         let err = extract_created_key(&response).expect_err("index 1 should not be accepted");
-        assert!(matches!(err, crate::zotero_write_service::WriteError::Api { .. }));
+        assert!(matches!(err, crate::zotero::contracts::WriteError::Api { .. }));
     }
 
     #[test]
@@ -2595,7 +2542,7 @@ mod helper_tests {
             },
         );
         let err = extract_created_key(&response).expect_err("failed[0] should win");
-        assert!(matches!(err, crate::zotero_write_service::WriteError::Api { .. }));
+        assert!(matches!(err, crate::zotero::contracts::WriteError::Api { .. }));
     }
 
     #[test]
@@ -2604,7 +2551,7 @@ mod helper_tests {
         let mapped = map_write_progenitor_error(e);
         assert!(matches!(
             mapped,
-            crate::zotero_write_service::WriteError::Config(ref msg) if msg.contains("bad request")
+            crate::zotero::contracts::WriteError::Config(ref msg) if msg.contains("bad request")
         ));
     }
 
@@ -2614,7 +2561,7 @@ mod helper_tests {
         let mapped = map_write_progenitor_error(e);
         assert!(matches!(
             mapped,
-            crate::zotero_write_service::WriteError::Config(ref msg) if msg.contains("custom error")
+            crate::zotero::contracts::WriteError::Config(ref msg) if msg.contains("custom error")
         ));
     }
 
@@ -2623,7 +2570,7 @@ mod helper_tests {
         let e: ProgenitorError<()> = ProgenitorError::InvalidRequest("no status".into());
         let mapped = map_write_error(e, "ITEMKEY", 5);
         match mapped {
-            crate::zotero_write_service::WriteError::Config(msg) => {
+            crate::zotero::contracts::WriteError::Config(msg) => {
                 assert!(msg.contains("no status"));
             }
             other => panic!("expected WriteError::Config for status-less error, got {other:?}"),
@@ -2716,13 +2663,14 @@ mod tests {
     use std::sync::Arc;
     use std::time::{Duration, Instant};
 
-    use crate::integrations::{LAST_MODIFIED_VERSION_HEADER, ZoteroConfig, zotero_web::types};
-    use crate::mcp_server::{ItemOperation, WriteOptions};
-    use crate::zotero_client::{Client, ClientPolicy, RetryPolicy, Source, remote_policy};
-    use crate::zotero_driver::{
+    use crate::integrations::{LAST_MODIFIED_VERSION_HEADER, ZoteroConfig};
+    use crate::zotero::client::{Client, ClientPolicy, RetryPolicy, Source, remote_policy};
+    use crate::zotero::contracts::WriteOutcomeStatus;
+    use crate::zotero::contracts::{ItemOperation, WriteOptions};
+    use crate::zotero::driver::{
         Authenticated, LocalClient, RemoteClient, SelectedReadService, TransportEnablement, Validated, ZoteroDriver,
     };
-    use crate::zotero_write_service::WriteOutcomeStatus;
+    use crate::zotero::generated::zotero_web::types;
     use httpmock::Method::{DELETE, GET, PATCH, POST};
     use tokio::sync::Barrier;
 
