@@ -156,6 +156,9 @@ comfy-table = { version = "7", features = ["custom_styling"] }
 # Terminal-width detection so the `list_tools` example can size and center its
 # table, with a graceful fallback when output is piped or headless.
 terminal_size = "0.4"
+# Captures tracing output in tests via `#[traced_test]` and `logs_contain(...)`
+# so driver verification log-level/field contracts can be asserted.
+tracing-test = "0.2"
 
 [package.metadata.dist]
 dist = true

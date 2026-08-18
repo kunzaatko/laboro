@@ -23,11 +23,11 @@
 
 ## 4. Verification
 
-- [ ] 4.1 Add unit tests proving every service request uses the generated SDK through the execution gateway, plus targeted tests for regenerated operations/fields that replace current custom raw HTTP calls.
-- [ ] 4.2 Add unit tests for exact remote/local policy defaults and isolation, Zotero `Backoff` pauses after successful remote responses, `Retry-After` pauses after 429 responses, retries for GET/HEAD and version-preconditioned PUT/PATCH/DELETE on transport/408/429/5xx failures, and no automatic retries for POST, unprotected mutations, item creates, or attachment uploads.
-- [ ] 4.3 Add unit tests for typed client construction: local health-check success/failure, remote key-validation success/failure, configured-library access success/failure, and invalid-state rejection.
-- [ ] 4.4 Add unit tests for independently enabled/disabled transports and for `ZoteroDriver` read-service selection: validated-local preference, remote fallback after local validation failure, validated local retained after remote verification failure, and no-backend failure.
-- [ ] 4.5 Add tests that capture required verification logs: enabled local failure is an error, enabled remote failure is a warning, and neither includes the API key.
-- [ ] 4.6 Add unit tests for remote-only write-service selection and error behavior when authenticated enabled remote access is unavailable.
-- [ ] 4.7 Update MCP/router-level tests to cover `library_tools` routing, correct `context.source` values for local and remote-backed reads, no internal-error envelope when no backend is usable, and no alternate-backend retry after a selected operation error.
-- [ ] 4.8 Run the project quality gates required by the repository once implementation is complete.
+- [x] 4.1 Add unit tests proving every service request uses the generated SDK through the execution gateway, plus targeted tests for regenerated operations/fields that replace current custom raw HTTP calls.
+- [x] 4.2 Add unit tests for exact remote/local policy defaults and isolation, Zotero `Backoff` pauses after successful remote responses, `Retry-After` pauses after 429 responses, retries for GET/HEAD and version-preconditioned PUT/PATCH/DELETE on transport/408/429/5xx failures, and no automatic retries for POST, unprotected mutations, item creates, or attachment uploads.
+- [x] 4.3 Add unit tests for typed client construction: local health-check success/failure, remote key-validation success/failure, configured-library access success/failure, and invalid-state rejection.
+- [x] 4.4 Add unit tests for independently enabled/disabled transports and for `ZoteroDriver` read-service selection: validated-local preference, remote fallback after local validation failure, validated local retained after remote verification failure, and no-backend failure.
+- [x] 4.5 Add tests that capture required verification logs: enabled local failure is an error, enabled remote failure is a warning, and neither includes the API key.
+- [x] 4.6 Add unit tests for remote-only write-service selection and error behavior when authenticated enabled remote access is unavailable.
+- [x] 4.7 Update MCP/router-level tests to cover `library_tools` routing, correct `context.source` values for local and remote-backed reads, no internal-error envelope when no backend is usable, and no alternate-backend retry after a selected operation error.
+- [x] 4.8 Run the project quality gates required by the repository once implementation is complete.

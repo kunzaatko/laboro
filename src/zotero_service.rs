@@ -2466,3 +2466,946 @@ pub(crate) fn generate_write_token() -> String {
 
     format!("{part1:016x}{part2:016x}")
 }
+
+#[cfg(test)]
+mod helper_tests {
+    use crate::integrations::{LAST_MODIFIED_VERSION_HEADER, ZoteroApiError, parse_library_type, zotero_web::types};
+
+    use super::{
+        build_item_type_query, build_tag_query, compute_md5_hex, extract_created_key, extract_error_version,
+        map_progenitor_error, map_write_error, map_write_progenitor_error, mime_type_from_extension,
+    };
+    use progenitor_client::Error as ProgenitorError;
+
+    #[test]
+    fn map_progenitor_error_invalid_request_maps_to_config() {
+        let e: ProgenitorError<()> = ProgenitorError::InvalidRequest("bad request".into());
+        let mapped = map_progenitor_error(e);
+        assert!(matches!(mapped, ZoteroApiError::Config(ref msg) if msg.contains("bad request")));
+    }
+
+    #[test]
+    fn map_progenitor_error_custom_maps_to_config() {
+        let e: ProgenitorError<()> = ProgenitorError::Custom("custom error".into());
+        let mapped = map_progenitor_error(e);
+        assert!(matches!(mapped, ZoteroApiError::Config(ref msg) if msg.contains("custom error")));
+    }
+
+    #[test]
+    fn build_tag_query_empty() {
+        assert_eq!(build_tag_query(&[], &[]), "");
+    }
+
+    #[test]
+    fn build_tag_query_all_only() {
+        let tags = vec!["foo".to_string(), "bar".to_string()];
+        assert_eq!(build_tag_query(&tags, &[]), "foo & bar");
+    }
+
+    #[test]
+    fn build_tag_query_any_only() {
+        let tags = vec!["baz".to_string(), "qux".to_string()];
+        assert_eq!(build_tag_query(&[], &tags), "baz || qux");
+    }
+
+    #[test]
+    fn build_tag_query_both() {
+        let all = vec!["foo".to_string()];
+        let any = vec!["bar".to_string(), "baz".to_string()];
+        assert_eq!(build_tag_query(&all, &any), "foo & bar || baz");
+    }
+
+    #[test]
+    fn build_item_type_query_empty() {
+        assert_eq!(build_item_type_query(&[]), "");
+    }
+
+    #[test]
+    fn build_item_type_query_multiple() {
+        let types = vec!["book".to_string(), "journalArticle".to_string()];
+        assert_eq!(build_item_type_query(&types), "book || journalArticle");
+    }
+
+    #[test]
+    fn extract_created_key_success_returns_key() {
+        let mut response = types::MultiWriteResponse::default();
+        response.success.insert("0".into(), "ABCD1234".into());
+        let key = extract_created_key(&response).expect("should extract key from success");
+        assert_eq!(key, "ABCD1234");
+    }
+
+    #[test]
+    fn extract_created_key_failure_returns_api_error() {
+        let mut response = types::MultiWriteResponse::default();
+        response.failed.insert(
+            "0".into(),
+            types::MultiWriteFailure {
+                key: None,
+                code: Some(409),
+                message: Some("item already exists".into()),
+            },
+        );
+        let err = extract_created_key(&response).expect_err("failure index should error");
+        match err {
+            crate::zotero_write_service::WriteError::Api {
+                status,
+                message,
+            } => {
+                assert_eq!(status, 200);
+                assert!(message.contains("item already exists"), "message should include failure detail: {message}");
+            }
+            other => panic!("expected WriteError::Api for failed create, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn extract_created_key_missing_key_returns_api_error() {
+        let response = types::MultiWriteResponse::default();
+        let err = extract_created_key(&response).expect_err("missing key should error");
+        match err {
+            crate::zotero_write_service::WriteError::Api {
+                status,
+                message,
+            } => {
+                assert_eq!(status, 200);
+                assert!(message.contains("Missing item key"), "message should indicate missing key: {message}");
+            }
+            other => panic!("expected WriteError::Api for missing key, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn extract_created_key_ignores_non_zero_indices() {
+        let mut response = types::MultiWriteResponse::default();
+        response.success.insert("1".into(), "WRONGKEY".into());
+        let err = extract_created_key(&response).expect_err("index 1 should not be accepted");
+        assert!(matches!(err, crate::zotero_write_service::WriteError::Api { .. }));
+    }
+
+    #[test]
+    fn extract_created_key_failure_takes_precedence_over_success() {
+        let mut response = types::MultiWriteResponse::default();
+        response.success.insert("0".into(), "ABCD1234".into());
+        response.failed.insert(
+            "0".into(),
+            types::MultiWriteFailure {
+                key: None,
+                code: Some(500),
+                message: Some("server error".into()),
+            },
+        );
+        let err = extract_created_key(&response).expect_err("failed[0] should win");
+        assert!(matches!(err, crate::zotero_write_service::WriteError::Api { .. }));
+    }
+
+    #[test]
+    fn map_write_progenitor_error_invalid_request_maps_to_config() {
+        let e: ProgenitorError<()> = ProgenitorError::InvalidRequest("bad request".into());
+        let mapped = map_write_progenitor_error(e);
+        assert!(matches!(
+            mapped,
+            crate::zotero_write_service::WriteError::Config(ref msg) if msg.contains("bad request")
+        ));
+    }
+
+    #[test]
+    fn map_write_progenitor_error_custom_maps_to_config() {
+        let e: ProgenitorError<()> = ProgenitorError::Custom("custom error".into());
+        let mapped = map_write_progenitor_error(e);
+        assert!(matches!(
+            mapped,
+            crate::zotero_write_service::WriteError::Config(ref msg) if msg.contains("custom error")
+        ));
+    }
+
+    #[test]
+    fn map_write_error_without_status_falls_through_to_config() {
+        let e: ProgenitorError<()> = ProgenitorError::InvalidRequest("no status".into());
+        let mapped = map_write_error(e, "ITEMKEY", 5);
+        match mapped {
+            crate::zotero_write_service::WriteError::Config(msg) => {
+                assert!(msg.contains("no status"));
+            }
+            other => panic!("expected WriteError::Config for status-less error, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn extract_error_version_for_non_response_errors_is_none() {
+        let e: ProgenitorError<()> = ProgenitorError::InvalidRequest("no headers".into());
+        assert_eq!(extract_error_version(&e), None);
+    }
+
+    #[test]
+    fn compute_md5_hex_known_value() {
+        let result = compute_md5_hex(b"hello");
+        assert_eq!(result, "5d41402abc4b2a76b9719d911017c592");
+    }
+
+    #[test]
+    fn compute_md5_hex_empty_input() {
+        let result = compute_md5_hex(b"");
+        assert_eq!(result, "d41d8cd98f00b204e9800998ecf8427e");
+    }
+
+    #[test]
+    fn compute_md5_hex_is_lowercase() {
+        let result = compute_md5_hex(b"test");
+        assert_eq!(result.len(), 32);
+        assert!(result.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit()));
+    }
+
+    #[test]
+    fn mime_type_pdf() {
+        assert_eq!(mime_type_from_extension("paper.pdf"), "application/pdf");
+    }
+
+    #[test]
+    fn mime_type_html() {
+        assert_eq!(mime_type_from_extension("page.html"), "text/html");
+        assert_eq!(mime_type_from_extension("page.htm"), "text/html");
+    }
+
+    #[test]
+    fn mime_type_unknown_falls_back_to_octet_stream() {
+        assert_eq!(mime_type_from_extension("file.xyz"), "application/octet-stream");
+    }
+
+    #[test]
+    fn mime_type_case_insensitive() {
+        assert_eq!(mime_type_from_extension("FILE.PDF"), "application/pdf");
+    }
+
+    #[test]
+    fn mime_type_no_extension() {
+        assert_eq!(mime_type_from_extension("noextension"), "application/octet-stream");
+    }
+
+    #[test]
+    fn parse_library_type_patch_valid() {
+        let r: types::PatchItemLibraryType = parse_library_type("users").expect("users should parse");
+        assert!(matches!(r, types::PatchItemLibraryType::Users));
+        let r: types::PatchItemLibraryType = parse_library_type("groups").expect("groups should parse");
+        assert!(matches!(r, types::PatchItemLibraryType::Groups));
+    }
+
+    #[test]
+    fn parse_library_type_patch_invalid() {
+        let r: Result<types::PatchItemLibraryType, String> = parse_library_type("invalid");
+        assert!(r.is_err());
+    }
+
+    #[test]
+    fn extract_version_unparseable_value() {
+        let mut headers = reqwest::header::HeaderMap::new();
+        headers.insert(LAST_MODIFIED_VERSION_HEADER, reqwest::header::HeaderValue::from_static("not-a-number"));
+        assert_eq!(crate::integrations::extract_version(&headers), None);
+    }
+
+    #[test]
+    fn extract_version_negative_number() {
+        let mut headers = reqwest::header::HeaderMap::new();
+        headers.insert(LAST_MODIFIED_VERSION_HEADER, reqwest::header::HeaderValue::from_static("-1"));
+        assert_eq!(crate::integrations::extract_version(&headers), Some(-1));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::num::{NonZeroU32, NonZeroU64};
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    use crate::integrations::{LAST_MODIFIED_VERSION_HEADER, ZoteroConfig, zotero_web::types};
+    use crate::mcp_server::{ItemOperation, WriteOptions};
+    use crate::zotero_client::{Client, ClientPolicy, RetryPolicy, Source, remote_policy};
+    use crate::zotero_driver::{
+        Authenticated, LocalClient, RemoteClient, SelectedReadService, TransportEnablement, Validated, ZoteroDriver,
+    };
+    use crate::zotero_write_service::WriteOutcomeStatus;
+    use httpmock::Method::{DELETE, GET, PATCH, POST};
+    use tokio::sync::Barrier;
+
+    use super::{SearchParams, ZoteroService};
+
+    mod generated {
+        #![expect(dead_code, clippy::all, reason = "Progenitor-generated httpmock helpers")]
+        include!(concat!(env!("OUT_DIR"), "/httpmock.rs"));
+    }
+    use generated::MockServerExt;
+
+    fn config_at(url: &str, api_key: Option<&str>) -> ZoteroConfig {
+        ZoteroConfig {
+            local_base_url: url.to_owned(),
+            web_base_url: url.to_owned(),
+            api_key: api_key.map(str::to_owned),
+            library_id: "0".to_owned(),
+            library_type: "users".to_owned(),
+        }
+    }
+
+    fn item_data(item_type: &str, title: &str) -> types::ItemData {
+        types::ItemData {
+            collections: Vec::new(),
+            creators: Vec::new(),
+            date_added: None,
+            date_modified: None,
+            item_type: item_type.into(),
+            key: None,
+            parent_item: None,
+            relations: None,
+            tags: Vec::new(),
+            title: Some(title.into()),
+            version: None,
+            note: None,
+            link_mode: None,
+            content_type: None,
+            filename: None,
+            md5: None,
+            mtime: None,
+        }
+    }
+
+    fn item(key: &str, version: i64, item_type: &str, title: &str) -> types::Item {
+        types::Item {
+            data: item_data(item_type, title),
+            key: key.into(),
+            library: None,
+            links: None,
+            meta: None,
+            version,
+        }
+    }
+
+    fn mock_local_health(server: &httpmock::MockServer) {
+        server.list_top_items(|when, then| {
+            when.library_type(types::ListTopItemsLibraryType::Users)
+                .library_id(0)
+                .limit(NonZeroU64::new(1).expect("1 is non-zero"))
+                .format(types::ListTopItemsFormat::Versions)
+                .zotero_api_version(3);
+            let empty: Vec<types::Item> = Vec::new();
+            then.ok(&empty).into_inner().header(LAST_MODIFIED_VERSION_HEADER, "1");
+        });
+    }
+
+    fn mock_remote_auth(server: &httpmock::MockServer, api_key: &str) {
+        server.get_current_key(|when, then| {
+            when.zotero_api_key(api_key).zotero_api_version(3);
+            let key_info = types::KeyInfo {
+                access: None,
+                key: Some(api_key.to_owned()),
+                user_id: 0,
+                username: "test-user".to_owned(),
+            };
+            then.ok(&key_info);
+        });
+        server.list_top_items(|when, then| {
+            when.library_type(types::ListTopItemsLibraryType::Users)
+                .library_id(0)
+                .limit(NonZeroU64::new(1).expect("1 is non-zero"))
+                .format(types::ListTopItemsFormat::Versions)
+                .zotero_api_key(api_key)
+                .zotero_api_version(3);
+            let empty: Vec<types::Item> = Vec::new();
+            then.ok(&empty).into_inner().header(LAST_MODIFIED_VERSION_HEADER, "1");
+        });
+    }
+
+    fn fast_remote_policy_for_tests() -> ClientPolicy {
+        let mut policy = remote_policy();
+        policy.retry = RetryPolicy {
+            total_attempts: NonZeroU32::new(3).expect("3 is non-zero"),
+            base_delay: Duration::from_millis(20),
+            multiplier: 2,
+            cap: Duration::from_millis(80),
+        };
+        // Shared-client tests exercise concurrency/retry/pause behavior without the
+        // default 1 req/s pacing quota.
+        policy.general_quota = None;
+        policy
+    }
+
+    fn one_attempt_remote_policy_for_tests() -> ClientPolicy {
+        let mut policy = remote_policy();
+        policy.retry = RetryPolicy {
+            total_attempts: NonZeroU32::new(1).expect("1 is non-zero"),
+            base_delay: Duration::from_millis(20),
+            multiplier: 2,
+            cap: Duration::from_millis(80),
+        };
+        policy.general_quota = None;
+        policy
+    }
+
+    /// Builds two typed service wrappers over ONE shared remote-policy client.
+    ///
+    /// These tests assert shared gateway state (retry/pause/quota) across callers,
+    /// not local-vs-remote transport isolation.
+    fn shared_services_over_shared_remote_client_with_policy(
+        server: &httpmock::MockServer,
+        api_key: &str,
+        policy: &ClientPolicy,
+    ) -> (ZoteroService<LocalClient<Validated>>, ZoteroService<RemoteClient<Authenticated>>) {
+        let shared_client = Client::new(Source::Remote, &server.base_url(), policy);
+        let cfg = config_at(&server.base_url(), Some(api_key));
+        let local = ZoteroService::new(LocalClient::from_shared_client_for_tests(shared_client.clone()), &cfg, 0);
+        let remote = ZoteroService::new(RemoteClient::from_shared_client_for_tests(shared_client), &cfg, 0);
+        (local, remote)
+    }
+
+    #[tokio::test]
+    async fn read_methods_route_through_gateway_and_return_expected_shapes() {
+        let server = httpmock::MockServer::start();
+        mock_local_health(&server);
+
+        let get_item_response = item("JTEMAB23", 10, "book", "Gateway Item");
+        server.get_item(|when, then| {
+            when.library_type(types::GetItemLibraryType::Users)
+                .library_id(0)
+                .item_key(&"JTEMAB23".parse().expect("valid key"))
+                .zotero_api_version(3);
+            then.ok(&get_item_response).into_inner().header(LAST_MODIFIED_VERSION_HEADER, "10");
+        });
+
+        let search_response = vec![item("SRCHAB23", 11, "book", "Search Hit")];
+        server.list_items(|when, then| {
+            when.library_type(types::ListItemsLibraryType::Users)
+                .library_id(0)
+                .q("gateway")
+                .limit(NonZeroU64::new(10).expect("10 is non-zero"))
+                .start(0)
+                .zotero_api_version(3);
+            then.ok(&search_response).into_inner().header(LAST_MODIFIED_VERSION_HEADER, "11");
+        });
+
+        let children_response = vec![item("CHLDAB23", 12, "note", "Child")];
+        server.list_item_children(|when, then| {
+            when.library_type(types::ListItemChildrenLibraryType::Users)
+                .library_id(0)
+                .item_key(&"JTEMAB23".parse().expect("valid key"))
+                .zotero_api_version(3);
+            then.ok(&children_response).into_inner().header(LAST_MODIFIED_VERSION_HEADER, "12");
+        });
+
+        let collection_items_response = vec![item("COLLAB23", 13, "book", "Collection Item")];
+        server.list_collection_items(|when, then| {
+            when.library_type(types::ListCollectionItemsLibraryType::Users)
+                .library_id(0)
+                .collection_key(&"CLKKEY23".parse().expect("valid key"))
+                .zotero_api_version(3);
+            then.ok(&collection_items_response).into_inner().header(LAST_MODIFIED_VERSION_HEADER, "13");
+        });
+
+        let tags_response: Vec<types::Tag> = Vec::new();
+        server.list_tags(|when, then| {
+            when.library_type(types::ListTagsLibraryType::Users).library_id(0).zotero_api_version(3);
+            then.ok(&tags_response).into_inner().header(LAST_MODIFIED_VERSION_HEADER, "14");
+        });
+
+        let fulltext_response = types::FulltextContent {
+            content: "Fulltext content".to_owned(),
+            indexed_chars: Some(16),
+            total_chars: Some(16),
+            indexed_pages: None,
+            total_pages: None,
+        };
+        server.get_item_fulltext(|when, then| {
+            when.library_type(types::GetItemFulltextLibraryType::Users)
+                .library_id(0)
+                .item_key(&"JTEMAB23".parse().expect("valid key"))
+                .zotero_api_key("")
+                .zotero_api_version(3);
+            then.ok(&fulltext_response).into_inner().header(LAST_MODIFIED_VERSION_HEADER, "15");
+        });
+
+        let driver = ZoteroDriver::new(
+            &config_at(&server.base_url(), None),
+            TransportEnablement {
+                local: true,
+                remote: false,
+            },
+        )
+        .await
+        .expect("driver should construct");
+
+        let service = match driver.read_service().expect("local read service should be available") {
+            SelectedReadService::Local(service) => service.clone(),
+            SelectedReadService::Remote(_) => panic!("expected local read backend"),
+        };
+
+        let got_item = service.get_item("JTEMAB23").await.expect("get_item should succeed");
+        assert_eq!(got_item.data.key, "JTEMAB23");
+        assert_eq!(got_item.library_version, Some(10));
+
+        let search_params = SearchParams {
+            query: "gateway",
+            qmode: None,
+            collection_keys: &[],
+            tags_all: &[],
+            tags_any: &[],
+            item_types: &[],
+            include_trashed: false,
+            sort_field: None,
+            sort_direction: None,
+            limit: Some(10),
+            cursor: None,
+        };
+        let search = service.search_items_advanced(&search_params).await.expect("search_items_advanced should succeed");
+        assert_eq!(search.data.len(), 1);
+        assert_eq!(search.data[0].key, "SRCHAB23");
+
+        let children = service.get_item_children("JTEMAB23").await.expect("get_item_children should succeed");
+        assert_eq!(children.data.len(), 1);
+        assert_eq!(children.data[0].key, "CHLDAB23");
+
+        let collection_items =
+            service.get_collection_items("CLKKEY23").await.expect("get_collection_items should succeed");
+        assert_eq!(collection_items.data.len(), 1);
+        assert_eq!(collection_items.data[0].key, "COLLAB23");
+
+        let tags = service.list_tags().await.expect("list_tags should succeed");
+        assert!(tags.data.is_empty());
+
+        let fulltext = service.get_item_fulltext("JTEMAB23").await.expect("get_item_fulltext should succeed");
+        assert_eq!(fulltext.data.content, "Fulltext content");
+    }
+
+    #[tokio::test]
+    async fn write_methods_and_batch_execution_use_gateway() {
+        let api_key = "test-key";
+        let server = httpmock::MockServer::start();
+        mock_remote_auth(&server, api_key);
+
+        let patch = types::ItemPatch {
+            title: Some("Updated via gateway".to_owned()),
+            ..Default::default()
+        };
+        server.patch_item(|when, then| {
+            when.library_type(types::PatchItemLibraryType::Users)
+                .library_id(0)
+                .item_key(&"PATCHAB2".parse().expect("valid key"))
+                .if_unmodified_since_version(3)
+                .zotero_api_key(api_key)
+                .zotero_api_version(3)
+                .body(&patch);
+            then.no_content().into_inner().header(LAST_MODIFIED_VERSION_HEADER, "4");
+        });
+
+        server.delete_item(|when, then| {
+            when.library_type(types::DeleteItemLibraryType::Users)
+                .library_id(0)
+                .item_key(&"DELETAB2".parse().expect("valid key"))
+                .if_unmodified_since_version(7)
+                .zotero_api_key(api_key)
+                .zotero_api_version(3);
+            then.no_content().into_inner().header(LAST_MODIFIED_VERSION_HEADER, "8");
+        });
+
+        let mut create_resp = types::MultiWriteResponse::default();
+        create_resp.success.insert("0".to_owned(), "NOTE0001".to_owned());
+        server.create_items(|when, then| {
+            when.library_type(types::CreateItemsLibraryType::Users)
+                .library_id(0)
+                .zotero_api_key(api_key)
+                .zotero_api_version(3);
+            then.ok(&create_resp).into_inner().header(LAST_MODIFIED_VERSION_HEADER, "9");
+        });
+
+        let driver = ZoteroDriver::new(
+            &config_at(&server.base_url(), Some(api_key)),
+            TransportEnablement {
+                local: false,
+                remote: true,
+            },
+        )
+        .await
+        .expect("driver should construct");
+        let service = driver.write_service().expect("remote write service should be available");
+
+        let patched = service.patch_item("PATCHAB2", 3, patch.clone()).await.expect("patch_item should succeed");
+        assert_eq!(patched.item_key, "PATCHAB2");
+        assert_eq!(patched.new_version, 4);
+
+        let deleted = service.delete_item("DELETAB2", 7).await.expect("delete_item should succeed");
+        assert_eq!(deleted.item_key, "DELETAB2");
+        assert_eq!(deleted.new_version, 8);
+
+        let created_note =
+            service.create_note("PARENT01", "<p>Gateway note</p>", None).await.expect("create_note should succeed");
+        assert_eq!(created_note.item_key, "NOTE0001");
+        assert_eq!(created_note.new_version, 9);
+
+        let outcomes = service
+            .execute_item_operations(
+                &[ItemOperation::CreateNote {
+                    parent_item_key: "PARENT02".to_owned(),
+                    note_html: "<p>Batch note</p>".to_owned(),
+                }],
+                &WriteOptions::default(),
+            )
+            .await;
+        assert_eq!(outcomes.len(), 1);
+        assert_eq!(outcomes[0].status, WriteOutcomeStatus::Success);
+        assert_eq!(outcomes[0].op, "create_note");
+        assert_eq!(outcomes[0].target_key.as_deref(), Some("NOTE0001"));
+    }
+
+    #[tokio::test]
+    async fn shared_single_client_throttles_many_distinct_service_callers_concurrently() {
+        let api_key = "test-key";
+        let server = httpmock::MockServer::start();
+        let delay = Duration::from_millis(90);
+
+        let item_a = item("ABCD2345", 10, "book", "Shared A");
+        server.get_item(|when, then| {
+            when.library_type(types::GetItemLibraryType::Users)
+                .library_id(0)
+                .item_key(&"ABCD2345".parse().expect("valid key"))
+                .zotero_api_version(3);
+            then.ok(&item_a).into_inner().header(LAST_MODIFIED_VERSION_HEADER, "10").delay(delay);
+        });
+
+        let item_b = item("EFGH2345", 11, "book", "Shared B");
+        server.get_item(|when, then| {
+            when.library_type(types::GetItemLibraryType::Users)
+                .library_id(0)
+                .item_key(&"EFGH2345".parse().expect("valid key"))
+                .zotero_api_version(3);
+            then.ok(&item_b).into_inner().header(LAST_MODIFIED_VERSION_HEADER, "11").delay(delay);
+        });
+
+        let search_a = vec![item("SRCHA001", 12, "book", "Search A")];
+        server.list_items(|when, then| {
+            when.library_type(types::ListItemsLibraryType::Users).library_id(0).q("shared-a").zotero_api_version(3);
+            then.ok(&search_a).into_inner().header(LAST_MODIFIED_VERSION_HEADER, "12").delay(delay);
+        });
+
+        let search_b = vec![item("SRCHB001", 13, "book", "Search B")];
+        server.list_items(|when, then| {
+            when.library_type(types::ListItemsLibraryType::Users).library_id(0).q("shared-b").zotero_api_version(3);
+            then.ok(&search_b).into_inner().header(LAST_MODIFIED_VERSION_HEADER, "13").delay(delay);
+        });
+
+        let children_a = vec![item("CHLDA001", 14, "note", "Child A")];
+        server.list_item_children(|when, then| {
+            when.library_type(types::ListItemChildrenLibraryType::Users)
+                .library_id(0)
+                .item_key(&"JKLM2345".parse().expect("valid key"))
+                .zotero_api_version(3);
+            then.ok(&children_a).into_inner().header(LAST_MODIFIED_VERSION_HEADER, "14").delay(delay);
+        });
+
+        let children_b = vec![item("CHLDB001", 15, "note", "Child B")];
+        server.list_item_children(|when, then| {
+            when.library_type(types::ListItemChildrenLibraryType::Users)
+                .library_id(0)
+                .item_key(&"NPQR2345".parse().expect("valid key"))
+                .zotero_api_version(3);
+            then.ok(&children_b).into_inner().header(LAST_MODIFIED_VERSION_HEADER, "15").delay(delay);
+        });
+
+        let collection_items = vec![item("COLLA001", 16, "book", "Collection item")];
+        server.list_collection_items(|when, then| {
+            when.library_type(types::ListCollectionItemsLibraryType::Users)
+                .library_id(0)
+                .collection_key(&"STUV2345".parse().expect("valid key"))
+                .zotero_api_version(3);
+            then.ok(&collection_items).into_inner().header(LAST_MODIFIED_VERSION_HEADER, "16").delay(delay);
+        });
+
+        let tags: Vec<types::Tag> = Vec::new();
+        server.list_tags(|when, then| {
+            when.library_type(types::ListTagsLibraryType::Users).library_id(0).zotero_api_version(3);
+            then.ok(&tags).into_inner().header(LAST_MODIFIED_VERSION_HEADER, "17").delay(delay);
+        });
+
+        let fulltext = types::FulltextContent {
+            content: "shared fulltext".to_owned(),
+            indexed_chars: Some(14),
+            total_chars: Some(14),
+            indexed_pages: None,
+            total_pages: None,
+        };
+        server.get_item_fulltext(|when, then| {
+            when.library_type(types::GetItemFulltextLibraryType::Users)
+                .library_id(0)
+                .item_key(&"WXYZ2345".parse().expect("valid key"))
+                .zotero_api_key(api_key)
+                .zotero_api_version(3);
+            then.ok(&fulltext).into_inner().header(LAST_MODIFIED_VERSION_HEADER, "18").delay(delay);
+        });
+
+        let patch = types::ItemPatch {
+            title: Some("Updated in shared test".to_owned()),
+            ..Default::default()
+        };
+        server.patch_item(|when, then| {
+            when.library_type(types::PatchItemLibraryType::Users)
+                .library_id(0)
+                .item_key(&"ABCD6789".parse().expect("valid key"))
+                .if_unmodified_since_version(1)
+                .zotero_api_key(api_key)
+                .zotero_api_version(3)
+                .body(&patch);
+            then.no_content().into_inner().header(LAST_MODIFIED_VERSION_HEADER, "19").delay(delay);
+        });
+
+        server.delete_item(|when, then| {
+            when.library_type(types::DeleteItemLibraryType::Users)
+                .library_id(0)
+                .item_key(&"EFGH6789".parse().expect("valid key"))
+                .if_unmodified_since_version(1)
+                .zotero_api_key(api_key)
+                .zotero_api_version(3);
+            then.no_content().into_inner().header(LAST_MODIFIED_VERSION_HEADER, "20").delay(delay);
+        });
+
+        let mut create_resp = types::MultiWriteResponse::default();
+        create_resp.success.insert("0".to_owned(), "NEW00001".to_owned());
+        server.create_items(|when, then| {
+            when.library_type(types::CreateItemsLibraryType::Users)
+                .library_id(0)
+                .if_unmodified_since_version(1)
+                .zotero_api_key(api_key)
+                .zotero_api_version(3);
+            then.ok(&create_resp).into_inner().header(LAST_MODIFIED_VERSION_HEADER, "21").delay(delay);
+        });
+
+        let (local, remote) =
+            shared_services_over_shared_remote_client_with_policy(&server, api_key, &fast_remote_policy_for_tests());
+        let barrier = Arc::new(Barrier::new(12));
+        let started = Instant::now();
+        let mut joins = Vec::new();
+
+        {
+            let barrier = Arc::clone(&barrier);
+            let local = local.clone();
+            joins.push(tokio::spawn(async move {
+                barrier.wait().await;
+                local.get_item("ABCD2345").await.map(|_| ()).map_err(|e| e.to_string())
+            }));
+        }
+        {
+            let barrier = Arc::clone(&barrier);
+            let local = local.clone();
+            joins.push(tokio::spawn(async move {
+                barrier.wait().await;
+                local.search_items("shared-a").await.map(|_| ()).map_err(|e| e.to_string())
+            }));
+        }
+        {
+            let barrier = Arc::clone(&barrier);
+            let local = local.clone();
+            joins.push(tokio::spawn(async move {
+                barrier.wait().await;
+                local.get_item_children("JKLM2345").await.map(|_| ()).map_err(|e| e.to_string())
+            }));
+        }
+        {
+            let barrier = Arc::clone(&barrier);
+            let local = local.clone();
+            joins.push(tokio::spawn(async move {
+                barrier.wait().await;
+                local.get_collection_items("STUV2345").await.map(|_| ()).map_err(|e| e.to_string())
+            }));
+        }
+        {
+            let barrier = Arc::clone(&barrier);
+            let local = local.clone();
+            joins.push(tokio::spawn(async move {
+                barrier.wait().await;
+                local.list_tags().await.map(|_| ()).map_err(|e| e.to_string())
+            }));
+        }
+        {
+            let barrier = Arc::clone(&barrier);
+            let local = local.clone();
+            joins.push(tokio::spawn(async move {
+                barrier.wait().await;
+                local.get_item_fulltext("WXYZ2345").await.map(|_| ()).map_err(|e| e.to_string())
+            }));
+        }
+        {
+            let barrier = Arc::clone(&barrier);
+            let remote = remote.clone();
+            joins.push(tokio::spawn(async move {
+                barrier.wait().await;
+                remote.get_item("EFGH2345").await.map(|_| ()).map_err(|e| e.to_string())
+            }));
+        }
+        {
+            let barrier = Arc::clone(&barrier);
+            let remote = remote.clone();
+            joins.push(tokio::spawn(async move {
+                barrier.wait().await;
+                remote.search_items("shared-b").await.map(|_| ()).map_err(|e| e.to_string())
+            }));
+        }
+        {
+            let barrier = Arc::clone(&barrier);
+            let remote = remote.clone();
+            joins.push(tokio::spawn(async move {
+                barrier.wait().await;
+                remote.get_item_children("NPQR2345").await.map(|_| ()).map_err(|e| e.to_string())
+            }));
+        }
+        {
+            let barrier = Arc::clone(&barrier);
+            let remote = remote.clone();
+            let patch = patch.clone();
+            joins.push(tokio::spawn(async move {
+                barrier.wait().await;
+                remote.patch_item("ABCD6789", 1, patch).await.map(|_| ()).map_err(|e| e.to_string())
+            }));
+        }
+        {
+            let barrier = Arc::clone(&barrier);
+            let remote = remote.clone();
+            joins.push(tokio::spawn(async move {
+                barrier.wait().await;
+                remote.delete_item("EFGH6789", 1).await.map(|_| ()).map_err(|e| e.to_string())
+            }));
+        }
+        {
+            let barrier = Arc::clone(&barrier);
+            let remote = remote.clone();
+            joins.push(tokio::spawn(async move {
+                barrier.wait().await;
+                remote
+                    .create_item(item_data("book", "Created via shared client"), Some(1))
+                    .await
+                    .map(|_| ())
+                    .map_err(|e| e.to_string())
+            }));
+        }
+
+        for join in joins {
+            join.await.expect("task should join").expect("shared-client caller should succeed");
+        }
+
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed >= Duration::from_millis(220),
+            "shared remote policy gate should throttle 12 delayed callers through <=4 in-flight batches; elapsed={elapsed:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn shared_single_client_retries_retryable_service_methods_but_not_post() {
+        let api_key = "test-key";
+        let server = httpmock::MockServer::start();
+
+        let get_item_retry = server.mock(|when, then| {
+            when.method(GET).path("/users/0/items/STUV6789");
+            then.status(500);
+        });
+        let patch_retry = server.mock(|when, then| {
+            when.method(PATCH)
+                .path("/users/0/items/WXYZ6789")
+                .header("if-unmodified-since-version", "1")
+                .header("zotero-api-key", api_key);
+            then.status(500);
+        });
+        let delete_retry = server.mock(|when, then| {
+            when.method(DELETE)
+                .path("/users/0/items/QRST6789")
+                .header("if-unmodified-since-version", "1")
+                .header("zotero-api-key", api_key);
+            then.status(500);
+        });
+        let create_post = server.mock(|when, then| {
+            when.method(POST)
+                .path("/users/0/items")
+                .header("if-unmodified-since-version", "1")
+                .header("zotero-api-key", api_key);
+            then.status(500);
+        });
+
+        let (local, remote) =
+            shared_services_over_shared_remote_client_with_policy(&server, api_key, &fast_remote_policy_for_tests());
+
+        assert!(local.get_item("STUV6789").await.is_err());
+        let patch = types::ItemPatch {
+            title: Some("retry patch".to_owned()),
+            ..Default::default()
+        };
+        assert!(remote.patch_item("WXYZ6789", 1, patch).await.is_err());
+        assert!(remote.delete_item("QRST6789", 1).await.is_err());
+        assert!(remote.create_item(item_data("book", "retry create"), Some(1)).await.is_err());
+
+        assert_eq!(get_item_retry.calls_async().await, 3);
+        assert_eq!(patch_retry.calls_async().await, 3);
+        assert_eq!(delete_retry.calls_async().await, 3);
+        assert_eq!(create_post.calls_async().await, 1);
+    }
+
+    #[tokio::test]
+    async fn shared_single_client_retry_after_pause_blocks_follow_up_other_caller() {
+        let api_key = "test-key";
+        let server = httpmock::MockServer::start();
+
+        server.list_items(|when, then| {
+            when.library_type(types::ListItemsLibraryType::Users).library_id(0).q("rate-limited").zotero_api_version(3);
+            then.into_inner().status(429).header(reqwest::header::RETRY_AFTER.as_str(), "1");
+        });
+
+        let patch = types::ItemPatch {
+            title: Some("after retry-after".to_owned()),
+            ..Default::default()
+        };
+        server.patch_item(|when, then| {
+            when.library_type(types::PatchItemLibraryType::Users)
+                .library_id(0)
+                .item_key(&"JKLM6789".parse().expect("valid key"))
+                .if_unmodified_since_version(1)
+                .zotero_api_key(api_key)
+                .zotero_api_version(3)
+                .body(&patch);
+            then.no_content().into_inner().header(LAST_MODIFIED_VERSION_HEADER, "22");
+        });
+
+        let (local, remote) = shared_services_over_shared_remote_client_with_policy(
+            &server,
+            api_key,
+            &one_attempt_remote_policy_for_tests(),
+        );
+        let _ = local.search_items("rate-limited").await;
+
+        let start = Instant::now();
+        remote.patch_item("JKLM6789", 1, patch).await.expect("follow-up caller should succeed after pause");
+        assert!(start.elapsed() >= Duration::from_millis(700));
+    }
+
+    #[tokio::test]
+    async fn shared_single_client_backoff_pause_blocks_follow_up_other_caller() {
+        let api_key = "test-key";
+        let server = httpmock::MockServer::start();
+
+        let first = item("NPQR6789", 30, "book", "Backoff trigger");
+        server.get_item(|when, then| {
+            when.library_type(types::GetItemLibraryType::Users)
+                .library_id(0)
+                .item_key(&"NPQR6789".parse().expect("valid key"))
+                .zotero_api_version(3);
+            then.ok(&first).into_inner().header(LAST_MODIFIED_VERSION_HEADER, "30").header("Backoff", "1");
+        });
+
+        let tags: Vec<types::Tag> = Vec::new();
+        server.list_tags(|when, then| {
+            when.library_type(types::ListTagsLibraryType::Users).library_id(0).zotero_api_version(3);
+            then.ok(&tags).into_inner().header(LAST_MODIFIED_VERSION_HEADER, "31");
+        });
+
+        let (local, remote) = shared_services_over_shared_remote_client_with_policy(
+            &server,
+            api_key,
+            &one_attempt_remote_policy_for_tests(),
+        );
+        remote.get_item("NPQR6789").await.expect("backoff trigger caller should succeed");
+
+        let start = Instant::now();
+        local.list_tags().await.expect("follow-up caller should succeed after backoff pause");
+        assert!(start.elapsed() >= Duration::from_millis(700));
+    }
+}

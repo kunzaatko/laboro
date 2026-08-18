@@ -33,12 +33,13 @@
 //! panic-safety fallback. See the design.md decision "Use a hybrid
 //! explicit-cleanup plus RAII cleanup model for write tests".
 
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, OnceLock};
+
 use anyhow::{Context, Result};
-use zotero_mcp::test_support::ZoteroConfig;
 use zotero_mcp::test_support::parse_library_type;
-use zotero_mcp::test_support::zotero_web::Client as WebClient;
 use zotero_mcp::test_support::zotero_web::types;
-use zotero_mcp::test_support::{WriteError, WriteResult};
+use zotero_mcp::test_support::{Client, RequestClass, Source, WriteError, WriteResult, ZoteroConfig, remote_policy};
 
 /// Name of the seeded read test collection.
 ///
@@ -56,14 +57,44 @@ pub const READ_TEST_ITEM_TITLES: &[&str] = &[
     "ZoteroMCP Read Test: Optimistic Concurrency Patterns",
 ];
 
-/// A Zotero web API client configured for fixture management.
+static SHARED_REMOTE_GATEWAY: AtomicUsize = AtomicUsize::new(0);
+static SHARED_REMOTE_CLIENT: OnceLock<Arc<Client>> = OnceLock::new();
+
+/// Number of times callers have resolved the shared remote gateway (an
+/// observability counter: 0 before first use, >=1 after init, rising with each
+/// reuse). Lets tests deterministically prove all callers route through one
+/// shared instance without relying on cross-test log capture.
+pub fn shared_remote_gateway_uses() -> usize {
+    SHARED_REMOTE_GATEWAY.load(Ordering::SeqCst)
+}
+
+/// Returns the process-wide shared remote gateway `Client`.
 ///
-/// Wraps the progenitor-generated [`WebClient`] with the API key and library
-/// identity needed for write operations. All fixture management goes through
-/// the **web API** (architecture invariant #3: writes → web API only).
+/// This is the SINGLE `Client` instance all write/remote integration callers
+/// route through, so the gateway's rate limiter, retry policy, and
+/// `Backoff`/`Retry-After` pause gates are genuinely shared. `tracing::trace!`
+/// on every access + the Arc strong-count let a run verify (via logs or a
+/// `tracing-test` capture) that reuse is happening on one instance.
+fn shared_remote_gateway(config: &ZoteroConfig) -> Arc<Client> {
+    let client = SHARED_REMOTE_CLIENT
+        .get_or_init(|| {
+            tracing::debug!("shared remote gateway initialized once (process-wide single client)");
+            Arc::new(Client::new(Source::Remote, &config.web_base_url, &remote_policy()))
+        })
+        .clone();
+    let uses = SHARED_REMOTE_GATEWAY.fetch_add(1, Ordering::SeqCst) + 1;
+    tracing::trace!(uses, strong_count = Arc::strong_count(&client), "shared remote gateway reused by a caller");
+    client
+}
+
+pub fn shared_remote_client() -> Arc<Client> {
+    let config = ZoteroConfig::from_env();
+    shared_remote_gateway(&config)
+}
+
 #[derive(Clone)]
 pub struct FixtureClient {
-    client: WebClient,
+    client: Arc<Client>,
     api_key: String,
     library_type: String,
     library_id: i64,
@@ -74,11 +105,14 @@ impl FixtureClient {
     ///
     /// Requires an API key — returns an error if not configured.
     pub fn new(config: &ZoteroConfig) -> Result<Self> {
+        Self::from_shared_client(config, shared_remote_gateway(config))
+    }
+
+    pub fn from_shared_client(config: &ZoteroConfig, client: Arc<Client>) -> Result<Self> {
         let api_key = config
             .api_key()
             .ok_or_else(|| anyhow::anyhow!("ZOTERO_API_KEY is required for fixture management (web API writes)"))?
             .to_owned();
-        let client = config.web_client().map_err(|e| anyhow::anyhow!("{e}"))?;
         let library_id: i64 =
             config.library_id.parse().with_context(|| format!("invalid ZOTERO_LIBRARY_ID: {}", config.library_id))?;
         Ok(Self {
@@ -96,14 +130,24 @@ impl FixtureClient {
     pub async fn list_collections(&self) -> Result<Vec<types::Collection>> {
         let lt: types::ListCollectionsLibraryType =
             parse_library_type(&self.library_type).map_err(|e| anyhow::anyhow!(e))?;
+        let sdk = self.client.sdk().clone();
+        let api_key = self.api_key.clone();
+        let library_id = self.library_id;
         let rv = self
             .client
-            .list_collections()
-            .library_type(lt)
-            .library_id(self.library_id)
-            .zotero_api_key(&self.api_key)
-            .zotero_api_version(3)
-            .send()
+            .execute(RequestClass::get(), move || {
+                let sdk = sdk.clone();
+                let api_key = api_key.clone();
+                async move {
+                    sdk.list_collections()
+                        .library_type(lt)
+                        .library_id(library_id)
+                        .zotero_api_key(&api_key)
+                        .zotero_api_version(3)
+                        .send()
+                        .await
+                }
+            })
             .await
             .map_err(|e| anyhow::anyhow!("Failed to list collections: {e}"))?;
         Ok(rv.into_inner())
@@ -148,15 +192,26 @@ impl FixtureClient {
         };
         let lt: types::CreateCollectionsLibraryType =
             parse_library_type(&self.library_type).map_err(|e| anyhow::anyhow!(e))?;
+        let sdk = self.client.sdk().clone();
+        let api_key = self.api_key.clone();
+        let library_id = self.library_id;
         let rv = self
             .client
-            .create_collections()
-            .library_type(lt)
-            .library_id(self.library_id)
-            .zotero_api_key(&self.api_key)
-            .zotero_api_version(3)
-            .body(vec![collection_data])
-            .send()
+            .execute(RequestClass::post(), move || {
+                let sdk = sdk.clone();
+                let api_key = api_key.clone();
+                let body = vec![collection_data.clone()];
+                async move {
+                    sdk.create_collections()
+                        .library_type(lt)
+                        .library_id(library_id)
+                        .zotero_api_key(&api_key)
+                        .zotero_api_version(3)
+                        .body(body)
+                        .send()
+                        .await
+                }
+            })
             .await
             .map_err(|e| anyhow::anyhow!("Failed to create collection '{name}': {e}"))?;
 
@@ -196,15 +251,26 @@ impl FixtureClient {
         };
         let lt: types::CreateItemsLibraryType =
             parse_library_type(&self.library_type).map_err(|e| anyhow::anyhow!(e))?;
+        let sdk = self.client.sdk().clone();
+        let api_key = self.api_key.clone();
+        let library_id = self.library_id;
         let rv = self
             .client
-            .create_items()
-            .library_type(lt)
-            .library_id(self.library_id)
-            .zotero_api_key(&self.api_key)
-            .zotero_api_version(3)
-            .body(vec![item])
-            .send()
+            .execute(RequestClass::post(), move || {
+                let sdk = sdk.clone();
+                let api_key = api_key.clone();
+                let body = vec![item.clone()];
+                async move {
+                    sdk.create_items()
+                        .library_type(lt)
+                        .library_id(library_id)
+                        .zotero_api_key(&api_key)
+                        .zotero_api_version(3)
+                        .body(body)
+                        .send()
+                        .await
+                }
+            })
             .await
             .map_err(|e| anyhow::anyhow!("Failed to create item '{title}': {e}"))?;
 
@@ -228,15 +294,27 @@ impl FixtureClient {
             parse_library_type(&self.library_type).map_err(|e| anyhow::anyhow!(e))?;
         let ck: types::GetCollectionCollectionKey =
             collection_key.try_into().map_err(|_| anyhow::anyhow!("invalid collection key: {collection_key}"))?;
+
+        let sdk = self.client.sdk().clone();
+        let api_key = self.api_key.clone();
+        let library_id = self.library_id;
         let rv = self
             .client
-            .get_collection()
-            .library_type(lt)
-            .library_id(self.library_id)
-            .collection_key(ck)
-            .zotero_api_key(&self.api_key)
-            .zotero_api_version(3)
-            .send()
+            .execute(RequestClass::get(), move || {
+                let sdk = sdk.clone();
+                let api_key = api_key.clone();
+                let ck = ck.clone();
+                async move {
+                    sdk.get_collection()
+                        .library_type(lt)
+                        .library_id(library_id)
+                        .collection_key(ck)
+                        .zotero_api_key(&api_key)
+                        .zotero_api_version(3)
+                        .send()
+                        .await
+                }
+            })
             .await
             .map_err(|e| anyhow::anyhow!("Failed to get collection {collection_key}: {e}"))?;
         Ok(rv.into_inner())
@@ -254,15 +332,26 @@ impl FixtureClient {
             parse_library_type(&self.library_type).map_err(|e| anyhow::anyhow!(e))?;
         let ck: types::DeleteCollectionCollectionKey =
             collection_key.try_into().map_err(|_| anyhow::anyhow!("invalid collection key: {collection_key}"))?;
+        let sdk = self.client.sdk().clone();
+        let api_key = self.api_key.clone();
+        let library_id = self.library_id;
         self.client
-            .delete_collection()
-            .library_type(lt)
-            .library_id(self.library_id)
-            .collection_key(ck)
-            .if_unmodified_since_version(version)
-            .zotero_api_key(&self.api_key)
-            .zotero_api_version(3)
-            .send()
+            .execute(RequestClass::delete(true), move || {
+                let sdk = sdk.clone();
+                let api_key = api_key.clone();
+                let ck = ck.clone();
+                async move {
+                    sdk.delete_collection()
+                        .library_type(lt)
+                        .library_id(library_id)
+                        .collection_key(ck)
+                        .if_unmodified_since_version(version)
+                        .zotero_api_key(&api_key)
+                        .zotero_api_version(3)
+                        .send()
+                        .await
+                }
+            })
             .await
             .map_err(|e| anyhow::anyhow!("Failed to delete collection {collection_key}: {e}"))?;
         Ok(())
@@ -276,15 +365,26 @@ impl FixtureClient {
             parse_library_type(&self.library_type).map_err(|e| anyhow::anyhow!(e))?;
         let ck: types::ListCollectionItemsCollectionKey =
             collection_key.try_into().map_err(|_| anyhow::anyhow!("invalid collection key: {collection_key}"))?;
+        let sdk = self.client.sdk().clone();
+        let api_key = self.api_key.clone();
+        let library_id = self.library_id;
         let rv = self
             .client
-            .list_collection_items()
-            .library_type(lt)
-            .library_id(self.library_id)
-            .collection_key(ck)
-            .zotero_api_key(&self.api_key)
-            .zotero_api_version(3)
-            .send()
+            .execute(RequestClass::get(), move || {
+                let sdk = sdk.clone();
+                let api_key = api_key.clone();
+                let ck = ck.clone();
+                async move {
+                    sdk.list_collection_items()
+                        .library_type(lt)
+                        .library_id(library_id)
+                        .collection_key(ck)
+                        .zotero_api_key(&api_key)
+                        .zotero_api_version(3)
+                        .send()
+                        .await
+                }
+            })
             .await
             .map_err(|e| anyhow::anyhow!("Failed to list items in collection {collection_key}: {e}"))?;
         Ok(rv.into_inner())
@@ -302,15 +402,26 @@ impl FixtureClient {
             parse_library_type(&self.library_type).map_err(|e| anyhow::anyhow!(e))?;
         let ik: types::DeleteItemItemKey =
             item_key.try_into().map_err(|_| anyhow::anyhow!("invalid item key: {item_key}"))?;
+        let sdk = self.client.sdk().clone();
+        let api_key = self.api_key.clone();
+        let library_id = self.library_id;
         self.client
-            .delete_item()
-            .library_type(lt)
-            .library_id(self.library_id)
-            .item_key(ik)
-            .if_unmodified_since_version(version)
-            .zotero_api_key(&self.api_key)
-            .zotero_api_version(3)
-            .send()
+            .execute(RequestClass::delete(true), move || {
+                let sdk = sdk.clone();
+                let api_key = api_key.clone();
+                let ik = ik.clone();
+                async move {
+                    sdk.delete_item()
+                        .library_type(lt)
+                        .library_id(library_id)
+                        .item_key(ik)
+                        .if_unmodified_since_version(version)
+                        .zotero_api_key(&api_key)
+                        .zotero_api_version(3)
+                        .send()
+                        .await
+                }
+            })
             .await
             .map_err(|e| anyhow::anyhow!("Failed to delete item {item_key}: {e}"))?;
         Ok(())
@@ -325,15 +436,26 @@ impl FixtureClient {
         let lt: types::GetItemLibraryType = parse_library_type(&self.library_type).map_err(|e| anyhow::anyhow!(e))?;
         let ik: types::GetItemItemKey =
             item_key.try_into().map_err(|_| anyhow::anyhow!("invalid item key: {item_key}"))?;
+        let sdk = self.client.sdk().clone();
+        let api_key = self.api_key.clone();
+        let library_id = self.library_id;
         let rv = self
             .client
-            .get_item()
-            .library_type(lt)
-            .library_id(self.library_id)
-            .item_key(ik)
-            .zotero_api_key(&self.api_key)
-            .zotero_api_version(3)
-            .send()
+            .execute(RequestClass::get(), move || {
+                let sdk = sdk.clone();
+                let api_key = api_key.clone();
+                let ik = ik.clone();
+                async move {
+                    sdk.get_item()
+                        .library_type(lt)
+                        .library_id(library_id)
+                        .item_key(ik)
+                        .zotero_api_key(&api_key)
+                        .zotero_api_version(3)
+                        .send()
+                        .await
+                }
+            })
             .await
             .map_err(|e| anyhow::anyhow!("Failed to get item {item_key}: {e}"))?;
         Ok(rv.into_inner())
@@ -351,17 +473,29 @@ impl FixtureClient {
         let ik: types::PatchItemItemKey =
             item_key.try_into().map_err(|_| WriteError::Config(format!("invalid item key: {item_key}")))?;
 
+        let sdk = self.client.sdk().clone();
+        let api_key = self.api_key.clone();
+        let library_id = self.library_id;
         let rv = self
             .client
-            .patch_item()
-            .library_type(lt)
-            .library_id(self.library_id)
-            .item_key(ik)
-            .if_unmodified_since_version(expected_version)
-            .zotero_api_key(&self.api_key)
-            .zotero_api_version(3)
-            .body(patch)
-            .send()
+            .execute(RequestClass::patch(true), move || {
+                let sdk = sdk.clone();
+                let api_key = api_key.clone();
+                let ik = ik.clone();
+                let patch = patch.clone();
+                async move {
+                    sdk.patch_item()
+                        .library_type(lt)
+                        .library_id(library_id)
+                        .item_key(ik)
+                        .if_unmodified_since_version(expected_version)
+                        .zotero_api_key(&api_key)
+                        .zotero_api_version(3)
+                        .body(patch)
+                        .send()
+                        .await
+                }
+            })
             .await
             .map_err(|e| {
                 if let Some(status) = e.status() {

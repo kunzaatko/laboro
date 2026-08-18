@@ -38,6 +38,7 @@ use rmcp::{ErrorData as McpError, handler::server::wrapper::Parameters, model::*
 
 use crate::integrations::ZoteroApiError;
 use crate::integrations::ZoteroConfig;
+use crate::zotero_client::ClientPolicies;
 use crate::zotero_driver::TransportEnablement;
 use crate::zotero_driver::ZoteroDriver;
 use crate::zotero_read_service::ReadError;
@@ -893,11 +894,27 @@ impl ZoteroLibraryTools {
     /// remote transports while preserving [`configure`](Self::configure) as the
     /// default-all behavior.
     pub async fn configure_with_enablement(
-        mut self,
+        self,
         config: &ZoteroConfig,
         enablement: TransportEnablement,
     ) -> anyhow::Result<Self> {
-        let driver = ZoteroDriver::new(config, enablement)
+        let policies = ClientPolicies::default();
+        self.configure_with_policies(config, enablement, &policies).await
+    }
+
+    /// Configures the server with explicit transport enablement and client
+    /// execution policies.
+    ///
+    /// This exposes the policy-injection seam from the MCP router boundary so
+    /// future app configuration can wire non-default transport policies without
+    /// bypassing this adapter layer.
+    pub async fn configure_with_policies(
+        mut self,
+        config: &ZoteroConfig,
+        enablement: TransportEnablement,
+        policies: &ClientPolicies,
+    ) -> anyhow::Result<Self> {
+        let driver = ZoteroDriver::new_with_policies(config, enablement, policies)
             .await
             .map_err(|e| anyhow::anyhow!("failed to configure Zotero driver: {e}"))?;
         self.driver = Some(driver);
@@ -1615,7 +1632,104 @@ pub(crate) async fn serve() -> anyhow::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use std::num::NonZeroU64;
+
     use super::*;
+    use crate::integrations::{LAST_MODIFIED_VERSION_HEADER, zotero_web::types};
+    use crate::zotero_driver::TransportEnablement;
+
+    mod generated {
+        #![expect(dead_code, clippy::all, reason = "Progenitor-generated httpmock helpers")]
+        include!(concat!(env!("OUT_DIR"), "/httpmock.rs"));
+    }
+    use generated::MockServerExt;
+
+    fn config_at_urls(local_url: &str, web_url: &str, api_key: Option<&str>) -> ZoteroConfig {
+        ZoteroConfig {
+            local_base_url: local_url.to_owned(),
+            web_base_url: web_url.to_owned(),
+            api_key: api_key.map(str::to_owned),
+            library_id: "0".to_owned(),
+            library_type: "users".to_owned(),
+        }
+    }
+
+    fn mock_local_versions_ok(server: &httpmock::MockServer) {
+        server.list_top_items(|when, then| {
+            when.library_type(types::ListTopItemsLibraryType::Users)
+                .library_id(0)
+                .limit(NonZeroU64::new(1).expect("1 is non-zero"))
+                .format(types::ListTopItemsFormat::Versions)
+                .zotero_api_version(3);
+            let empty: Vec<types::Item> = Vec::new();
+            then.ok(&empty).into_inner().header(LAST_MODIFIED_VERSION_HEADER, "1");
+        });
+    }
+
+    fn mock_remote_auth_ok(server: &httpmock::MockServer, api_key: &str) {
+        server.get_current_key(|when, then| {
+            when.zotero_api_key(api_key).zotero_api_version(3);
+            then.ok(&types::KeyInfo {
+                access: None,
+                key: Some(api_key.to_owned()),
+                user_id: 0,
+                username: "test-user".to_owned(),
+            });
+        });
+    }
+
+    fn mock_remote_versions_ok(server: &httpmock::MockServer, api_key: &str) {
+        server.list_top_items(|when, then| {
+            when.library_type(types::ListTopItemsLibraryType::Users)
+                .library_id(0)
+                .limit(NonZeroU64::new(1).expect("1 is non-zero"))
+                .format(types::ListTopItemsFormat::Versions)
+                .zotero_api_key(api_key)
+                .zotero_api_version(3);
+            let empty: Vec<types::Item> = Vec::new();
+            then.ok(&empty).into_inner().header(LAST_MODIFIED_VERSION_HEADER, "1");
+        });
+    }
+
+    fn item_data(item_type: &str, title: &str) -> types::ItemData {
+        types::ItemData {
+            collections: Vec::new(),
+            creators: Vec::new(),
+            date_added: None,
+            date_modified: None,
+            item_type: item_type.into(),
+            key: None,
+            parent_item: None,
+            relations: None,
+            tags: Vec::new(),
+            title: Some(title.into()),
+            version: None,
+            note: None,
+            link_mode: None,
+            content_type: None,
+            filename: None,
+            md5: None,
+            mtime: None,
+        }
+    }
+
+    fn item(key: &str, version: i64, item_type: &str, title: &str) -> types::Item {
+        types::Item {
+            data: item_data(item_type, title),
+            key: key.into(),
+            library: None,
+            links: None,
+            meta: None,
+            version,
+        }
+    }
+
+    fn structured_json(result: &CallToolResult) -> serde_json::Value {
+        match &result.content[1] {
+            ContentBlock::Text(tc) => serde_json::from_str(&tc.text).expect("structured content must be valid JSON"),
+            other => panic!("expected JSON text content block, got {other:?}"),
+        }
+    }
 
     // --- validate_set_vs_incremental ---
 
@@ -2071,5 +2185,293 @@ mod tests {
         // Semantic-search state must not be introduced here.
         let server = ZoteroMcpServer::new().configure(&test_config()).await.expect("configure should succeed");
         assert!(server.driver.is_some(), "driver must exist and be configured");
+    }
+
+    #[tokio::test]
+    async fn router_handlers_dispatch_to_driver_services() {
+        let api_key = "test-key";
+        let mock_server = httpmock::MockServer::start();
+        mock_local_versions_ok(&mock_server);
+        mock_remote_auth_ok(&mock_server, api_key);
+        mock_remote_versions_ok(&mock_server, api_key);
+
+        let items = vec![item("ABCD2345", 11, "book", "Router Search Hit")];
+        let search_mock = mock_server.list_items(|when, then| {
+            when.library_type(types::ListItemsLibraryType::Users).library_id(0).q("router").zotero_api_version(3);
+            then.ok(&items).into_inner().header(LAST_MODIFIED_VERSION_HEADER, "11");
+        });
+
+        let collections = vec![types::Collection {
+            data: types::CollectionData {
+                key: Some("COLL1234".into()),
+                name: "Router Collection".into(),
+                parent_collection: None,
+                relations: None,
+                version: Some(4),
+            },
+            key: "COLL1234".into(),
+            library: None,
+            links: None,
+            meta: None,
+            version: 4,
+        }];
+        let collections_mock = mock_server.list_collections(|when, then| {
+            when.library_type(types::ListCollectionsLibraryType::Users).library_id(0).zotero_api_version(3);
+            then.ok(&collections).into_inner().header(LAST_MODIFIED_VERSION_HEADER, "4");
+        });
+
+        let get_item_mock = mock_server.get_item(|when, then| {
+            when.library_type(types::GetItemLibraryType::Users)
+                .library_id(0)
+                .item_key(&"ABCD2345".parse().expect("valid key"))
+                .zotero_api_version(3);
+            then.ok(&item("ABCD2345", 11, "book", "Router Search Hit"))
+                .into_inner()
+                .header(LAST_MODIFIED_VERSION_HEADER, "11");
+        });
+
+        let write_item_mock = mock_server.create_items(|when, then| {
+            when.library_type(types::CreateItemsLibraryType::Users)
+                .library_id(0)
+                .zotero_api_key(api_key)
+                .zotero_api_version(3);
+            let mut response = types::MultiWriteResponse::default();
+            response.success.insert("0".into(), "NEWITEM1".into());
+            then.ok(&response).into_inner().header(LAST_MODIFIED_VERSION_HEADER, "12");
+        });
+
+        let write_attachment_mock = mock_server.delete_item(|when, then| {
+            when.library_type(types::DeleteItemLibraryType::Users)
+                .library_id(0)
+                .item_key(&"ATTACH99".parse().expect("valid key"))
+                .if_unmodified_since_version(5)
+                .zotero_api_key(api_key)
+                .zotero_api_version(3);
+            then.no_content().into_inner().header(LAST_MODIFIED_VERSION_HEADER, "13");
+        });
+
+        let server = ZoteroMcpServer::new()
+            .configure_with_enablement(
+                &config_at_urls(&mock_server.base_url(), &mock_server.base_url(), Some(api_key)),
+                TransportEnablement::all(),
+            )
+            .await
+            .expect("configure should succeed");
+
+        let search_result = server
+            .zotero_search_items(Parameters(SearchItemsParams {
+                query: SearchQuery {
+                    text: "router".into(),
+                    mode: SearchMode::TitleCreatorYear,
+                },
+                filters: SearchFilters::default(),
+                sort: None,
+                page: None,
+                include: SearchInclude::default(),
+            }))
+            .await
+            .expect("search handler should succeed");
+        assert_eq!(search_result.content.len(), 2);
+
+        let list_collections_result = server
+            .zotero_list_collections(Parameters(ListCollectionsParams {
+                scope: None,
+                page: None,
+                include: CollectionInclude::default(),
+            }))
+            .await
+            .expect("list_collections handler should succeed");
+        assert_eq!(list_collections_result.content.len(), 2);
+
+        let get_items_result = server
+            .zotero_get_items(Parameters(GetItemsParams {
+                item_keys: vec!["ABCD2345".into()],
+                include: GetItemsInclude::default(),
+            }))
+            .await
+            .expect("get_items handler should succeed");
+        assert_eq!(get_items_result.content.len(), 2);
+
+        let write_items_result = server
+            .zotero_write_items(Parameters(WriteItemsParams {
+                operations: vec![ItemOperation::CreateItem {
+                    item: serde_json::json!({"itemType": "book", "title": "Created by router test"}),
+                }],
+                options: None,
+            }))
+            .await
+            .expect("write_items handler should succeed");
+        assert_eq!(write_items_result.content.len(), 2);
+
+        let write_attachments_result = server
+            .zotero_write_attachments(Parameters(WriteAttachmentsParams {
+                operations: vec![AttachmentOperation::TrashAttachment {
+                    attachment_key: "ATTACH99".into(),
+                    expected_version: 5,
+                }],
+                options: None,
+            }))
+            .await
+            .expect("write_attachments handler should succeed");
+        assert_eq!(write_attachments_result.content.len(), 2);
+
+        assert_eq!(search_mock.calls(), 1, "search handler must dispatch to list_items");
+        assert_eq!(collections_mock.calls(), 1, "list_collections handler must dispatch to list_collections");
+        assert_eq!(get_item_mock.calls(), 1, "get_items handler must dispatch to get_item");
+        assert_eq!(write_item_mock.calls(), 1, "write_items handler must dispatch to create_items");
+        assert_eq!(write_attachment_mock.calls(), 1, "write_attachments handler must dispatch to delete_item");
+    }
+
+    #[tokio::test]
+    async fn read_handlers_report_local_and_remote_context_sources() {
+        let api_key = "test-key";
+
+        let local_server = httpmock::MockServer::start();
+        mock_local_versions_ok(&local_server);
+        let local_search = local_server.list_items(|when, then| {
+            when.library_type(types::ListItemsLibraryType::Users).library_id(0).q("local").zotero_api_version(3);
+            let empty: Vec<types::Item> = Vec::new();
+            then.ok(&empty).into_inner().header(LAST_MODIFIED_VERSION_HEADER, "21");
+        });
+
+        let local_router = ZoteroMcpServer::new()
+            .configure_with_enablement(
+                &config_at_urls(&local_server.base_url(), &local_server.base_url(), Some(api_key)),
+                TransportEnablement {
+                    local: true,
+                    remote: false,
+                },
+            )
+            .await
+            .expect("local-only configure should succeed");
+
+        let local_result = local_router
+            .zotero_search_items(Parameters(SearchItemsParams {
+                query: SearchQuery {
+                    text: "local".into(),
+                    mode: SearchMode::TitleCreatorYear,
+                },
+                filters: SearchFilters::default(),
+                sort: None,
+                page: None,
+                include: SearchInclude::default(),
+            }))
+            .await
+            .expect("local read should succeed");
+        let local_json = structured_json(&local_result);
+        assert_eq!(local_json["context"]["source"], "local-api");
+        assert_eq!(local_search.calls(), 1);
+
+        let remote_server = httpmock::MockServer::start();
+        mock_remote_auth_ok(&remote_server, api_key);
+        mock_remote_versions_ok(&remote_server, api_key);
+        let remote_search = remote_server.list_items(|when, then| {
+            when.library_type(types::ListItemsLibraryType::Users).library_id(0).q("remote").zotero_api_version(3);
+            let empty: Vec<types::Item> = Vec::new();
+            then.ok(&empty).into_inner().header(LAST_MODIFIED_VERSION_HEADER, "31");
+        });
+
+        let remote_router = ZoteroMcpServer::new()
+            .configure_with_enablement(
+                &config_at_urls(&remote_server.base_url(), &remote_server.base_url(), Some(api_key)),
+                TransportEnablement {
+                    local: false,
+                    remote: true,
+                },
+            )
+            .await
+            .expect("remote-only configure should succeed");
+
+        let remote_result = remote_router
+            .zotero_search_items(Parameters(SearchItemsParams {
+                query: SearchQuery {
+                    text: "remote".into(),
+                    mode: SearchMode::TitleCreatorYear,
+                },
+                filters: SearchFilters::default(),
+                sort: None,
+                page: None,
+                include: SearchInclude::default(),
+            }))
+            .await
+            .expect("remote read should succeed");
+        let remote_json = structured_json(&remote_result);
+        assert_eq!(remote_json["context"]["source"], "web-api");
+        assert_eq!(remote_search.calls(), 1);
+    }
+
+    #[tokio::test]
+    async fn read_handler_returns_error_when_no_backend_is_usable() {
+        let router = ZoteroMcpServer::new()
+            .configure_with_enablement(
+                &config_at_urls("http://127.0.0.1:1", "http://127.0.0.1:2", None),
+                TransportEnablement {
+                    local: false,
+                    remote: false,
+                },
+            )
+            .await
+            .expect("configure should succeed with transports disabled");
+
+        let result = router
+            .zotero_search_items(Parameters(SearchItemsParams {
+                query: SearchQuery {
+                    text: "none".into(),
+                    mode: SearchMode::TitleCreatorYear,
+                },
+                filters: SearchFilters::default(),
+                sort: None,
+                page: None,
+                include: SearchInclude::default(),
+            }))
+            .await;
+
+        assert!(result.is_err(), "read handler must return an MCP error when no read backend is available");
+    }
+
+    #[tokio::test]
+    async fn read_error_from_selected_local_backend_does_not_retry_remote() {
+        let api_key = "test-key";
+
+        let local_server = httpmock::MockServer::start();
+        mock_local_versions_ok(&local_server);
+        let local_search_fail = local_server.list_items(|when, then| {
+            when.library_type(types::ListItemsLibraryType::Users).library_id(0).q("boom").zotero_api_version(3);
+            then.into_inner().status(500);
+        });
+
+        let remote_server = httpmock::MockServer::start();
+        mock_remote_auth_ok(&remote_server, api_key);
+        mock_remote_versions_ok(&remote_server, api_key);
+        let remote_search = remote_server.list_items(|when, then| {
+            when.library_type(types::ListItemsLibraryType::Users).library_id(0).q("boom").zotero_api_version(3);
+            let empty: Vec<types::Item> = Vec::new();
+            then.ok(&empty).into_inner().header(LAST_MODIFIED_VERSION_HEADER, "40");
+        });
+
+        let router = ZoteroMcpServer::new()
+            .configure_with_enablement(
+                &config_at_urls(&local_server.base_url(), &remote_server.base_url(), Some(api_key)),
+                TransportEnablement::all(),
+            )
+            .await
+            .expect("configure should succeed");
+
+        let result = router
+            .zotero_search_items(Parameters(SearchItemsParams {
+                query: SearchQuery {
+                    text: "boom".into(),
+                    mode: SearchMode::TitleCreatorYear,
+                },
+                filters: SearchFilters::default(),
+                sort: None,
+                page: None,
+                include: SearchInclude::default(),
+            }))
+            .await;
+
+        assert!(result.is_err(), "selected local read errors must surface as MCP errors");
+        assert!(local_search_fail.calls() >= 1, "selected local backend must be used for the failing operation");
+        assert_eq!(remote_search.calls(), 0, "handler must not retry the operation through remote backend");
     }
 }

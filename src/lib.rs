@@ -53,6 +53,14 @@ pub mod test_support {
     pub use crate::integrations::ZoteroConfig;
     pub use crate::integrations::parse_library_type;
     pub use crate::integrations::zotero_web;
+    pub use crate::zotero_client::{
+        Client, ClientPolicies, ClientPolicy, RequestClass, Source, local_policy, remote_policy,
+    };
+    pub use crate::zotero_driver::{
+        Authenticated, LocalClient, ReadCapable, RemoteClient, SelectedReadService, TransportEnablement, WriteCapable,
+        ZoteroDriver,
+    };
     pub use crate::zotero_read_service::{ReadError, VersionedResponse};
+    pub use crate::zotero_service::ZoteroService;
     pub use crate::zotero_write_service::{WriteError, WriteOutcome, WriteResult};
 }

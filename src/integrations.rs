@@ -209,3 +209,59 @@ pub enum ZoteroApiError {
     #[error("Configuration error: {0}")]
     Config(String),
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::integrations::zotero_web::types;
+
+    use super::{
+        LAST_MODIFIED_VERSION_HEADER, TOTAL_RESULTS_HEADER, extract_total_results, extract_version, parse_library_type,
+    };
+
+    #[test]
+    fn extract_version_from_headers() {
+        let mut headers = reqwest::header::HeaderMap::new();
+        headers.insert(LAST_MODIFIED_VERSION_HEADER, reqwest::header::HeaderValue::from_static("42"));
+        assert_eq!(extract_version(&headers), Some(42));
+    }
+
+    #[test]
+    fn extract_version_missing_header() {
+        let headers = reqwest::header::HeaderMap::new();
+        assert_eq!(extract_version(&headers), None);
+    }
+
+    #[test]
+    fn extract_version_unparseable() {
+        let mut headers = reqwest::header::HeaderMap::new();
+        headers.insert(LAST_MODIFIED_VERSION_HEADER, reqwest::header::HeaderValue::from_static("not-a-number"));
+        assert_eq!(extract_version(&headers), None);
+    }
+
+    #[test]
+    fn extract_total_results_from_headers() {
+        let mut headers = reqwest::header::HeaderMap::new();
+        headers.insert(TOTAL_RESULTS_HEADER, reqwest::header::HeaderValue::from_static("123"));
+        assert_eq!(extract_total_results(&headers), Some(123));
+    }
+
+    #[test]
+    fn extract_total_results_missing() {
+        let headers = reqwest::header::HeaderMap::new();
+        assert_eq!(extract_total_results(&headers), None);
+    }
+
+    #[test]
+    fn parse_library_type_patch_valid() {
+        let r: types::PatchItemLibraryType = parse_library_type("users").expect("users should parse");
+        assert!(matches!(r, types::PatchItemLibraryType::Users));
+        let r: types::PatchItemLibraryType = parse_library_type("groups").expect("groups should parse");
+        assert!(matches!(r, types::PatchItemLibraryType::Groups));
+    }
+
+    #[test]
+    fn parse_library_type_patch_invalid() {
+        let r: Result<types::PatchItemLibraryType, String> = parse_library_type("invalid");
+        assert!(r.is_err());
+    }
+}

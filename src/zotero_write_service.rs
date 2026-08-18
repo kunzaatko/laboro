@@ -1,4 +1,4 @@
-//! Shared Zotero write service — routes metadata edits through the web API.
+//! Shared write-domain contracts for Zotero write operations.
 //!
 //! ## Visibility
 //!
@@ -14,16 +14,9 @@
 //! See `ARCHITECTURE.md` invariant #3 and the [`integrations`][super::integrations]
 //! module docs for the full routing boundary.
 //!
-//! ## Role in the Layering (transitional)
-//!
-//! This module now provides shared write-domain contracts (`WriteError`,
-//! `WriteResult`, `WriteOutcome`) and helper shims over the generic
-//! [`ZoteroService`][super::zotero_service::ZoteroService] substrate, whose
-//! write-capable methods enforce gateway-routed, remote-only write behavior.
-//! MCP handlers select writes through [`ZoteroDriver::write_service`]
-//! [super::zotero_driver::ZoteroDriver::write_service], while this module keeps
-//! write result/error types stable for internal callers and `test_support`
-//! re-exports.
+//! This module defines stable write-facing result/error contracts used by the
+//! MCP layer and re-exported by `test_support` (`WriteError`, `WriteResult`,
+//! `WriteOutcome` and related types).
 //!
 //! ## Write Semantics
 //!
@@ -36,15 +29,8 @@
 //! - **Version surfacing**: on success, the `Last-Modified-Version` response
 //!   header is extracted and returned in [`WriteResult`] so callers know the
 //!   new object version without an extra GET.
-//! - **Idempotency**: `Zotero-Write-Token` (32-char) is supported for
-//!   unversioned writes to prevent duplicate writes from retries. It is
-//!   redundant with versioned writes — see [`ZoteroWriteService::create_item`].
-
-use crate::integrations::zotero_web::types;
-use progenitor_client::Error as ProgenitorError;
-
-#[cfg(test)]
-use crate::integrations::{extract_version, parse_library_type};
+//! - **Idempotency**: the service substrate may use `Zotero-Write-Token` for
+//!   unversioned writes to prevent duplicates on retries.
 
 // =========================================================================
 // Batch operation outcome types (service layer)
@@ -214,60 +200,10 @@ pub struct WriteResult {
     pub new_version: i64,
 }
 
-#[allow(dead_code)]
-async fn read_file_blocking(file_path: &str) -> Result<Vec<u8>, WriteError> {
-    crate::zotero_service::read_file_blocking(file_path).await
-}
-
-#[allow(dead_code)]
-fn filename_from_path(file_path: &str) -> Result<&str, WriteError> {
-    crate::zotero_service::filename_from_path(file_path)
-}
-
-#[allow(dead_code)]
-fn current_mtime_millis() -> i64 {
-    crate::zotero_service::current_mtime_millis()
-}
-
-#[allow(dead_code)]
-fn compute_md5_hex(data: &[u8]) -> String {
-    crate::zotero_service::compute_md5_hex(data)
-}
-
-#[allow(dead_code)]
-fn mime_type_from_extension(filename: &str) -> &'static str {
-    crate::zotero_service::mime_type_from_extension(filename)
-}
-
-#[allow(dead_code)]
-fn extract_created_key(response: &types::MultiWriteResponse) -> Result<String, WriteError> {
-    crate::zotero_service::extract_created_key(response)
-}
-
-#[allow(dead_code)]
-fn map_write_error<T>(e: ProgenitorError<T>, item_key: &str, expected_version: i64) -> WriteError {
-    crate::zotero_service::map_write_error(e, item_key, expected_version)
-}
-
-#[allow(dead_code)]
-fn extract_error_version<T>(e: &ProgenitorError<T>) -> Option<i64> {
-    crate::zotero_service::extract_error_version(e)
-}
-
-#[allow(dead_code)]
-fn map_progenitor_error<T>(e: ProgenitorError<T>) -> WriteError {
-    crate::zotero_service::map_write_progenitor_error(e)
-}
-
-#[allow(dead_code)]
-fn generate_write_token() -> String {
-    crate::zotero_service::generate_write_token()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::integrations::LAST_MODIFIED_VERSION_HEADER;
+    use crate::zotero_service::generate_write_token;
 
     #[test]
     fn write_token_is_32_chars() {
@@ -283,33 +219,6 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_nanos(100));
         let t2 = generate_write_token();
         assert_ne!(t1, t2, "consecutive write tokens should differ");
-    }
-
-    #[test]
-    fn parse_library_type_patch_valid() {
-        let r: types::PatchItemLibraryType = parse_library_type("users").unwrap();
-        assert!(matches!(r, types::PatchItemLibraryType::Users));
-        let r: types::PatchItemLibraryType = parse_library_type("groups").unwrap();
-        assert!(matches!(r, types::PatchItemLibraryType::Groups));
-    }
-
-    #[test]
-    fn parse_library_type_patch_invalid() {
-        let r: Result<types::PatchItemLibraryType, String> = parse_library_type("invalid");
-        assert!(r.is_err());
-    }
-
-    #[test]
-    fn extract_version_from_headers() {
-        let mut headers = reqwest::header::HeaderMap::new();
-        headers.insert(LAST_MODIFIED_VERSION_HEADER, reqwest::header::HeaderValue::from_static("42"));
-        assert_eq!(extract_version(&headers), Some(42));
-    }
-
-    #[test]
-    fn extract_version_missing_header() {
-        let headers = reqwest::header::HeaderMap::new();
-        assert_eq!(extract_version(&headers), None);
     }
 
     #[test]
@@ -423,197 +332,6 @@ mod tests {
         let cloned = result.clone();
         assert_eq!(cloned.item_key, result.item_key);
         assert_eq!(cloned.new_version, result.new_version);
-    }
-
-    // --- extract_version edge cases ---
-
-    #[test]
-    fn extract_version_unparseable_value() {
-        let mut headers = reqwest::header::HeaderMap::new();
-        headers.insert(LAST_MODIFIED_VERSION_HEADER, reqwest::header::HeaderValue::from_static("not-a-number"));
-        assert_eq!(extract_version(&headers), None);
-    }
-
-    #[test]
-    fn extract_version_negative_number() {
-        let mut headers = reqwest::header::HeaderMap::new();
-        headers.insert(LAST_MODIFIED_VERSION_HEADER, reqwest::header::HeaderValue::from_static("-1"));
-        // i64 can be negative; the Zotero API won't send negative versions,
-        // but extract_version should still parse it.
-        assert_eq!(extract_version(&headers), Some(-1));
-    }
-
-    // --- extract_created_key (partial-update / create semantics) ---
-
-    #[test]
-    fn extract_created_key_success_returns_key() {
-        let mut response = types::MultiWriteResponse::default();
-        response.success.insert("0".into(), "ABCD1234".into());
-        let key = extract_created_key(&response).expect("should extract key from success");
-        assert_eq!(key, "ABCD1234");
-    }
-
-    #[test]
-    fn extract_created_key_failure_returns_api_error() {
-        let mut response = types::MultiWriteResponse::default();
-        response.failed.insert(
-            "0".into(),
-            types::MultiWriteFailure {
-                key: None,
-                code: Some(409),
-                message: Some("item already exists".into()),
-            },
-        );
-        let err = extract_created_key(&response).unwrap_err();
-        match err {
-            WriteError::Api {
-                status,
-                message,
-            } => {
-                assert_eq!(status, 200);
-                assert!(message.contains("item already exists"), "message should include failure detail: {message}");
-            }
-            _ => panic!("expected WriteError::Api for failed create, got {err:?}"),
-        }
-    }
-
-    #[test]
-    fn extract_created_key_missing_key_returns_api_error() {
-        let response = types::MultiWriteResponse::default();
-        let err = extract_created_key(&response).unwrap_err();
-        match err {
-            WriteError::Api {
-                status,
-                message,
-            } => {
-                assert_eq!(status, 200);
-                assert!(message.contains("Missing item key"), "message should indicate missing key: {message}");
-            }
-            _ => panic!("expected WriteError::Api for missing key, got {err:?}"),
-        }
-    }
-
-    #[test]
-    fn extract_created_key_ignores_non_zero_indices() {
-        // We always send exactly one item (index "0"). A success at index "1"
-        // should not be returned.
-        let mut response = types::MultiWriteResponse::default();
-        response.success.insert("1".into(), "WRONGKEY".into());
-        let err = extract_created_key(&response).unwrap_err();
-        assert!(matches!(err, WriteError::Api { .. }));
-    }
-
-    #[test]
-    fn extract_created_key_failure_takes_precedence_over_success() {
-        // If both success and failed have index "0", the failure check runs first.
-        let mut response = types::MultiWriteResponse::default();
-        response.success.insert("0".into(), "ABCD1234".into());
-        response.failed.insert(
-            "0".into(),
-            types::MultiWriteFailure {
-                key: None,
-                code: Some(500),
-                message: Some("server error".into()),
-            },
-        );
-        let err = extract_created_key(&response).unwrap_err();
-        assert!(matches!(err, WriteError::Api { .. }));
-    }
-
-    // --- map_progenitor_error (error mapping without HTTP status) ---
-
-    #[test]
-    fn map_progenitor_error_invalid_request_maps_to_config() {
-        let e: ProgenitorError<()> = ProgenitorError::InvalidRequest("bad request".into());
-        let mapped = map_progenitor_error(e);
-        assert!(matches!(mapped, WriteError::Config(ref msg) if msg.contains("bad request")));
-    }
-
-    #[test]
-    fn map_progenitor_error_custom_maps_to_config() {
-        let e: ProgenitorError<()> = ProgenitorError::Custom("custom error".into());
-        let mapped = map_progenitor_error(e);
-        assert!(matches!(mapped, WriteError::Config(ref msg) if msg.contains("custom error")));
-    }
-
-    #[test]
-    fn map_write_error_without_status_falls_through_to_config() {
-        // ProgenitorError::InvalidRequest has no HTTP status, so map_write_error
-        // falls through to map_progenitor_error → WriteError::Config.
-        let e: ProgenitorError<()> = ProgenitorError::InvalidRequest("no status".into());
-        let mapped = map_write_error(e, "ITEMKEY", 5);
-        match mapped {
-            WriteError::Config(msg) => {
-                assert!(msg.contains("no status"));
-            }
-            _ => panic!("expected WriteError::Config for status-less error, got {mapped:?}"),
-        }
-    }
-
-    // --- Note on 412 → Conflict mapping ---
-    //
-    // The `map_write_error` function maps HTTP 412 to `WriteError::Conflict`.
-    // Testing this directly requires constructing a `ProgenitorError::ErrorResponse`
-    // which wraps a `ResponseValue<T>` containing a real `reqwest::Response`.
-    // `reqwest::Response` cannot be constructed without a live HTTP exchange,
-    // so the 412 → Conflict path is verified by:
-    //   1. The `WriteError::Conflict` structure tests above (fields + matching).
-    //   2. The `extract_error_version` logic (shared with `extract_version`, tested above).
-    //   3. Integration tests against a real Zotero instance (tasks 4.4).
-    //
-    // The mapping logic itself is a 3-line conditional in `map_write_error`:
-    //   if status == 412 → WriteError::Conflict { ... }
-    // The structure and matching of the resulting Conflict variant is fully tested.
-
-    // --- MD5 computation ---
-
-    #[test]
-    fn compute_md5_hex_known_value() {
-        // MD5 of "hello" is 5d41402abc4b2a76b9719d911017c592
-        let result = compute_md5_hex(b"hello");
-        assert_eq!(result, "5d41402abc4b2a76b9719d911017c592");
-    }
-
-    #[test]
-    fn compute_md5_hex_empty_input() {
-        // MD5 of empty input is d41d8cd98f00b204e9800998ecf8427e
-        let result = compute_md5_hex(b"");
-        assert_eq!(result, "d41d8cd98f00b204e9800998ecf8427e");
-    }
-
-    #[test]
-    fn compute_md5_hex_is_lowercase() {
-        let result = compute_md5_hex(b"test");
-        assert_eq!(result.len(), 32);
-        assert!(result.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit()));
-    }
-
-    // --- MIME type detection ---
-
-    #[test]
-    fn mime_type_pdf() {
-        assert_eq!(mime_type_from_extension("paper.pdf"), "application/pdf");
-    }
-
-    #[test]
-    fn mime_type_html() {
-        assert_eq!(mime_type_from_extension("page.html"), "text/html");
-        assert_eq!(mime_type_from_extension("page.htm"), "text/html");
-    }
-
-    #[test]
-    fn mime_type_unknown_falls_back_to_octet_stream() {
-        assert_eq!(mime_type_from_extension("file.xyz"), "application/octet-stream");
-    }
-
-    #[test]
-    fn mime_type_case_insensitive() {
-        assert_eq!(mime_type_from_extension("FILE.PDF"), "application/pdf");
-    }
-
-    #[test]
-    fn mime_type_no_extension() {
-        assert_eq!(mime_type_from_extension("noextension"), "application/octet-stream");
     }
 
     // --- WriteOutcome construction ---

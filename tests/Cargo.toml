@@ -20,3 +20,8 @@ anyhow = "1.0"
 tokio = { version = "1.52", features = ["macros", "rt-multi-thread"] }
 # HTTP client — used directly by support.rs for the local API availability probe.
 reqwest = { version = "0.13", features = ["json"] }
+# Structured tracing for the shared-client integration harness: lets the test
+# suite emit debug/trace spans proving all callers reuse ONE shared gateway
+# `Client` (initialized once, reused; Arc strong-count evidence), and makes the
+# gateway's backoff/retry/Retry-After/pause behavior observable via RUST_LOG.
+tracing = "0.1"

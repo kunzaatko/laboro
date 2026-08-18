@@ -29,21 +29,21 @@ use crate::zotero_service::{CollectionListParams, SearchParams, TagListParams, Z
 
 /// Marker for a validated local client (passed the local health check).
 #[derive(Debug, Clone)]
-pub(crate) struct Validated;
+pub struct Validated;
 
 /// Marker for an authenticated remote client (API key validated + library
 /// access verified).
 #[derive(Debug, Clone)]
-pub(crate) struct Authenticated;
+pub struct Authenticated;
 
 /// Read-capable transport. Implemented for validated local and authenticated
 /// remote clients.
-pub(crate) trait ReadCapable: TransportClient {}
+pub trait ReadCapable: TransportClient {}
 /// Write-capable transport. Implemented for authenticated remote clients only.
-pub(crate) trait WriteCapable: TransportClient {}
+pub trait WriteCapable: TransportClient {}
 
 /// A typed transport client exposing the shared execution-gateway `Client`.
-pub(crate) trait TransportClient {
+pub trait TransportClient {
     /// Returns the shared execution-gateway client.
     fn inner(&self) -> &Client;
     /// The transport source (local or remote).
@@ -54,13 +54,13 @@ pub(crate) trait TransportClient {
 
 /// Typed local transport wrapper. Only `Validated` states are usable.
 #[derive(Clone)]
-pub(crate) struct LocalClient<State = Validated> {
+pub struct LocalClient<State = Validated> {
     inner: Client,
     _state: PhantomData<State>,
 }
 
 /// An un-validated local client (constructed but not yet health-checked).
-pub(crate) type LocalClientUnvalidated = LocalClient<()>;
+pub type LocalClientUnvalidated = LocalClient<()>;
 
 impl LocalClient<()> {
     /// Runs the local library-version health check and, on success, returns a
@@ -118,15 +118,27 @@ impl TransportClient for LocalClient<()> {
 }
 impl ReadCapable for LocalClient<Validated> {}
 
+#[cfg(test)]
+impl LocalClient<Validated> {
+    /// Constructs a validated local typed client around an already-built shared
+    /// gateway client for test-only cross-service wiring.
+    pub(crate) fn from_shared_client_for_tests(inner: Client) -> Self {
+        Self {
+            inner,
+            _state: PhantomData,
+        }
+    }
+}
+
 /// Typed remote transport wrapper. Only `Authenticated` states are usable.
 #[derive(Clone)]
-pub(crate) struct RemoteClient<State = Authenticated> {
+pub struct RemoteClient<State = Authenticated> {
     inner: Client,
     _state: PhantomData<State>,
 }
 
 /// An un-authenticated remote client (constructed but not yet verified).
-pub(crate) type RemoteClientUnauthenticated = RemoteClient<()>;
+pub type RemoteClientUnauthenticated = RemoteClient<()>;
 
 impl RemoteClient<()> {
     /// Validates the API key and configured-library access and, on success,
@@ -208,6 +220,18 @@ impl TransportClient for RemoteClient<()> {
 impl ReadCapable for RemoteClient<Authenticated> {}
 impl WriteCapable for RemoteClient<Authenticated> {}
 
+#[cfg(test)]
+impl RemoteClient<Authenticated> {
+    /// Constructs an authenticated remote typed client around an already-built
+    /// shared gateway client for test-only cross-service wiring.
+    pub(crate) fn from_shared_client_for_tests(inner: Client) -> Self {
+        Self {
+            inner,
+            _state: PhantomData,
+        }
+    }
+}
+
 /// Whether a transport is enabled. Both local and remote are independently
 /// configurable.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -238,7 +262,7 @@ impl TransportEnablement {
 /// another backend). Policy selection across local and remote is a transport
 /// routing concern owned by the driver, which delegates the actual construction
 /// to [`Client::new`].
-pub(crate) fn build_client(source: Source, base_url: &str, policies: &ClientPolicies) -> Client {
+pub fn build_client(source: Source, base_url: &str, policies: &ClientPolicies) -> Client {
     let policy = match source {
         Source::Local => &policies.local,
         Source::Remote => &policies.remote,
@@ -252,7 +276,7 @@ pub(crate) fn build_client(source: Source, base_url: &str, policies: &ClientPoli
 /// service whose callers (MCP handlers, tool modules) match specific variants
 /// to map to tool surfaces.
 #[derive(Debug, thiserror::Error)]
-pub(crate) enum DriverError {
+pub enum DriverError {
     /// No usable read backend exists: neither a validated enabled local client
     /// nor an authenticated enabled remote client is available.
     #[error("no usable Zotero read backend is configured or available")]
@@ -274,7 +298,7 @@ pub(crate) enum DriverError {
 /// envelopes; serialized with the `type`/`id` wire shape required by the
 /// `context` contract.
 #[derive(Debug, Clone, serde::Serialize, schemars::JsonSchema)]
-pub(crate) struct LibraryIdentity {
+pub struct LibraryIdentity {
     /// Library type: `"users"` or `"groups"`.
     #[serde(rename = "type")]
     pub library_type: String,
@@ -288,7 +312,7 @@ pub(crate) struct LibraryIdentity {
 /// `ZoteroService<_>` because Rust cannot directly return either
 /// `ZoteroService<LocalClient<Validated>>` or `ZoteroService<RemoteClient<...>>`
 /// from a single method without an enum facade.
-pub(crate) enum SelectedReadService<'a> {
+pub enum SelectedReadService<'a> {
     /// A local-API-backed read service.
     Local(&'a ZoteroService<LocalClient<Validated>>),
     /// A web-API-backed read service (fallback).
@@ -297,7 +321,7 @@ pub(crate) enum SelectedReadService<'a> {
 
 impl<'a> SelectedReadService<'a> {
     /// The `context.source` label for the selected backend.
-    pub(crate) const fn source_label(&self) -> &'static str {
+    pub const fn source_label(&self) -> &'static str {
         match self {
             SelectedReadService::Local(_) => "local-api",
             SelectedReadService::Remote(_) => "web-api",
@@ -464,7 +488,7 @@ impl<'a> SelectedReadService<'a> {
 /// `read_service()` / `write_service()` selection used by the MCP layer and
 /// future Zotero-backed tool modules.
 #[derive(Clone)]
-pub(crate) struct ZoteroDriver {
+pub struct ZoteroDriver {
     /// Validated local read service, when the local transport is enabled and
     /// health-checked.
     local: Option<ZoteroService<LocalClient<Validated>>>,
@@ -486,7 +510,7 @@ pub(crate) struct ZoteroDriver {
 /// transport configuration; library identity is derived from it (see
 /// [`DriverContext::library_identity`]).
 #[derive(Debug, Clone)]
-pub(crate) struct DriverContext {
+pub struct DriverContext {
     /// Local API base URL.
     pub local_base_url: String,
     /// Web API base URL.
@@ -499,7 +523,7 @@ pub(crate) struct DriverContext {
 
 impl DriverContext {
     /// The active library identity, derived from this retained context.
-    pub(crate) fn library_identity(&self) -> LibraryIdentity {
+    pub fn library_identity(&self) -> LibraryIdentity {
         LibraryIdentity {
             library_type: self.library_type.clone(),
             id: self.library_id.clone(),
@@ -520,14 +544,14 @@ impl ZoteroDriver {
     /// Returns a [`DriverError::Config`] when the active library ID is not a
     /// parseable integer; a malformed configuration must not silently become a
     /// different (e.g. library `0`) target.
-    pub(crate) async fn new(config: &ZoteroConfig, enablement: TransportEnablement) -> Result<Self, DriverError> {
+    pub async fn new(config: &ZoteroConfig, enablement: TransportEnablement) -> Result<Self, DriverError> {
         Self::new_with_policies(config, enablement, &ClientPolicies::default()).await
     }
 
     /// Constructs the driver with an explicit per-transport policy
     /// configuration, injected from a future application configuration system;
     /// defaults are supplied by [`ClientPolicies::default`].
-    pub(crate) async fn new_with_policies(
+    pub async fn new_with_policies(
         config: &ZoteroConfig,
         enablement: TransportEnablement,
         policies: &ClientPolicies,
@@ -601,18 +625,18 @@ impl ZoteroDriver {
     }
 
     /// Returns the retained non-secret interaction configuration.
-    pub(crate) fn context(&self) -> &DriverContext {
+    pub fn context(&self) -> &DriverContext {
         &self.context
     }
 
     /// Returns the transport enablement this driver was constructed with.
-    pub(crate) fn enablement(&self) -> &TransportEnablement {
+    pub fn enablement(&self) -> &TransportEnablement {
         &self.enablement
     }
 
     /// Returns the active library identity for tool-result `context`, derived
     /// from the retained driver context.
-    pub(crate) fn library_identity(&self) -> LibraryIdentity {
+    pub fn library_identity(&self) -> LibraryIdentity {
         self.context.library_identity()
     }
 
@@ -622,7 +646,7 @@ impl ZoteroDriver {
     /// Selection occurs once per call. If neither usable read path exists, a
     /// no-usable-read-backend error is returned (the MCP layer maps it to an
     /// actionable internal error without a successful envelope).
-    pub(crate) fn read_service(&self) -> Result<SelectedReadService<'_>, DriverError> {
+    pub fn read_service(&self) -> Result<SelectedReadService<'_>, DriverError> {
         if let Some(local) = &self.local {
             return Ok(SelectedReadService::Local(local));
         }
@@ -635,7 +659,423 @@ impl ZoteroDriver {
     /// Returns the remote write-capable service.
     ///
     /// Local availability never changes write routing; writes are remote-only.
-    pub(crate) fn write_service(&self) -> Result<&ZoteroService<RemoteClient<Authenticated>>, DriverError> {
+    pub fn write_service(&self) -> Result<&ZoteroService<RemoteClient<Authenticated>>, DriverError> {
         self.remote.as_ref().ok_or(DriverError::NoWriteBackend)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::marker::PhantomData;
+    use std::num::NonZeroU64;
+
+    use crate::integrations::{LAST_MODIFIED_VERSION_HEADER, ZoteroConfig, zotero_web::types};
+
+    use crate::zotero_client::ClientPolicies;
+    use tracing_test::traced_test;
+
+    use super::{
+        DriverError, LocalClient, RemoteClient, SelectedReadService, Source, TransportEnablement, ZoteroDriver,
+        build_client,
+    };
+
+    mod generated {
+        #![expect(dead_code, clippy::all, reason = "Progenitor-generated httpmock helpers")]
+        include!(concat!(env!("OUT_DIR"), "/httpmock.rs"));
+    }
+    use generated::MockServerExt;
+
+    fn config_at(url: &str, api_key: Option<&str>) -> ZoteroConfig {
+        config_at_urls(url, url, api_key)
+    }
+
+    fn config_at_urls(local_url: &str, web_url: &str, api_key: Option<&str>) -> ZoteroConfig {
+        ZoteroConfig {
+            local_base_url: local_url.to_owned(),
+            web_base_url: web_url.to_owned(),
+            api_key: api_key.map(str::to_owned),
+            library_id: "0".to_owned(),
+            library_type: "users".to_owned(),
+        }
+    }
+
+    fn mock_versions_ok_local(server: &httpmock::MockServer) {
+        let limit = NonZeroU64::new(1).expect("1 is non-zero");
+        server.list_top_items(|when, then| {
+            when.library_type(types::ListTopItemsLibraryType::Users)
+                .library_id(0)
+                .limit(limit)
+                .format(types::ListTopItemsFormat::Versions)
+                .zotero_api_version(3);
+            let empty: Vec<types::Item> = Vec::new();
+            then.ok(&empty).into_inner().header(LAST_MODIFIED_VERSION_HEADER, "1");
+        });
+    }
+
+    fn mock_versions_ok_remote(server: &httpmock::MockServer, api_key: &str) {
+        let limit = NonZeroU64::new(1).expect("1 is non-zero");
+        server.list_top_items(|when, then| {
+            when.library_type(types::ListTopItemsLibraryType::Users)
+                .library_id(0)
+                .limit(limit)
+                .format(types::ListTopItemsFormat::Versions)
+                .zotero_api_key(api_key)
+                .zotero_api_version(3);
+            let empty: Vec<types::Item> = Vec::new();
+            then.ok(&empty).into_inner().header(LAST_MODIFIED_VERSION_HEADER, "1");
+        });
+    }
+
+    fn mock_get_current_key_ok(server: &httpmock::MockServer, api_key: &str) {
+        server.get_current_key(|when, then| {
+            when.zotero_api_key(api_key).zotero_api_version(3);
+            let key_info = types::KeyInfo {
+                access: None,
+                key: Some(api_key.to_owned()),
+                user_id: 0,
+                username: "test-user".to_owned(),
+            };
+            then.ok(&key_info);
+        });
+    }
+
+    #[tokio::test]
+    async fn typed_local_client_validate_success_and_failure_paths() {
+        let ok_server = httpmock::MockServer::start();
+        mock_versions_ok_local(&ok_server);
+        let local_unvalidated = LocalClient::<()> {
+            inner: build_client(Source::Local, &ok_server.base_url(), &ClientPolicies::default()),
+            _state: PhantomData,
+        };
+        local_unvalidated
+            .validate("users", 0)
+            .await
+            .expect("local validation should succeed with 200 + version header");
+
+        let missing_header_server = httpmock::MockServer::start();
+        let limit = NonZeroU64::new(1).expect("1 is non-zero");
+        missing_header_server.list_top_items(|when, then| {
+            when.library_type(types::ListTopItemsLibraryType::Users)
+                .library_id(0)
+                .limit(limit)
+                .format(types::ListTopItemsFormat::Versions)
+                .zotero_api_version(3);
+            let empty: Vec<types::Item> = Vec::new();
+            then.ok(&empty);
+        });
+        let missing_header_client = LocalClient::<()> {
+            inner: build_client(Source::Local, &missing_header_server.base_url(), &ClientPolicies::default()),
+            _state: PhantomData,
+        };
+        let missing_header_err = match missing_header_client.validate("users", 0).await {
+            Ok(_) => panic!("missing Last-Modified-Version must fail local validation"),
+            Err(err) => err,
+        };
+        assert!(missing_header_err.to_string().contains("Last-Modified-Version"));
+
+        let status_fail_server = httpmock::MockServer::start();
+        status_fail_server.list_top_items(|when, then| {
+            when.library_type(types::ListTopItemsLibraryType::Users)
+                .library_id(0)
+                .limit(limit)
+                .format(types::ListTopItemsFormat::Versions)
+                .zotero_api_version(3);
+            then.into_inner().status(500);
+        });
+        let status_fail_client = LocalClient::<()> {
+            inner: build_client(Source::Local, &status_fail_server.base_url(), &ClientPolicies::default()),
+            _state: PhantomData,
+        };
+        assert!(status_fail_client.validate("users", 0).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn typed_remote_authenticate_success_and_failure_paths() {
+        let api_key = "test-key";
+
+        let ok_server = httpmock::MockServer::start();
+        mock_get_current_key_ok(&ok_server, api_key);
+        mock_versions_ok_remote(&ok_server, api_key);
+        let remote_unauthed = RemoteClient::<()> {
+            inner: build_client(Source::Remote, &ok_server.base_url(), &ClientPolicies::default()),
+            _state: PhantomData,
+        };
+        remote_unauthed
+            .authenticate(api_key, "users", 0)
+            .await
+            .expect("remote auth should succeed with key check and versions check");
+
+        let key_fail_server = httpmock::MockServer::start();
+        key_fail_server.get_current_key(|when, then| {
+            when.zotero_api_key(api_key).zotero_api_version(3);
+            then.into_inner().status(401);
+        });
+        let key_fail_client = RemoteClient::<()> {
+            inner: build_client(Source::Remote, &key_fail_server.base_url(), &ClientPolicies::default()),
+            _state: PhantomData,
+        };
+        assert!(key_fail_client.authenticate(api_key, "users", 0).await.is_err());
+
+        let library_fail_server = httpmock::MockServer::start();
+        mock_get_current_key_ok(&library_fail_server, api_key);
+        library_fail_server.list_top_items(|when, then| {
+            when.library_type(types::ListTopItemsLibraryType::Users)
+                .library_id(0)
+                .limit(NonZeroU64::new(1).expect("1 is non-zero"))
+                .format(types::ListTopItemsFormat::Versions)
+                .zotero_api_key(api_key)
+                .zotero_api_version(3);
+            then.into_inner().status(500);
+        });
+        let library_fail_client = RemoteClient::<()> {
+            inner: build_client(Source::Remote, &library_fail_server.base_url(), &ClientPolicies::default()),
+            _state: PhantomData,
+        };
+        assert!(library_fail_client.authenticate(api_key, "users", 0).await.is_err());
+
+        let missing_header_server = httpmock::MockServer::start();
+        mock_get_current_key_ok(&missing_header_server, api_key);
+        missing_header_server.list_top_items(|when, then| {
+            when.library_type(types::ListTopItemsLibraryType::Users)
+                .library_id(0)
+                .limit(NonZeroU64::new(1).expect("1 is non-zero"))
+                .format(types::ListTopItemsFormat::Versions)
+                .zotero_api_key(api_key)
+                .zotero_api_version(3);
+            let empty: Vec<types::Item> = Vec::new();
+            then.ok(&empty);
+        });
+        let missing_header_client = RemoteClient::<()> {
+            inner: build_client(Source::Remote, &missing_header_server.base_url(), &ClientPolicies::default()),
+            _state: PhantomData,
+        };
+        let err = match missing_header_client.authenticate(api_key, "users", 0).await {
+            Ok(_) => panic!("missing Last-Modified-Version must fail remote auth"),
+            Err(err) => err,
+        };
+        assert!(err.to_string().contains("Last-Modified-Version"));
+    }
+
+    #[tokio::test]
+    async fn read_service_selection_honors_enablement_and_fallback_rules() {
+        let api_key = "test-key";
+
+        let local_only_server = httpmock::MockServer::start();
+        mock_versions_ok_local(&local_only_server);
+        let local_only = ZoteroDriver::new(
+            &config_at(&local_only_server.base_url(), Some(api_key)),
+            TransportEnablement {
+                local: true,
+                remote: false,
+            },
+        )
+        .await
+        .expect("driver should construct");
+        match local_only.read_service().expect("local backend should be available") {
+            SelectedReadService::Local(_) => {}
+            SelectedReadService::Remote(_) => panic!("local-only enablement must select local read backend"),
+        }
+
+        let remote_only_server = httpmock::MockServer::start();
+        mock_get_current_key_ok(&remote_only_server, api_key);
+        mock_versions_ok_remote(&remote_only_server, api_key);
+        let remote_only = ZoteroDriver::new(
+            &config_at(&remote_only_server.base_url(), Some(api_key)),
+            TransportEnablement {
+                local: false,
+                remote: true,
+            },
+        )
+        .await
+        .expect("driver should construct");
+        match remote_only.read_service().expect("remote backend should be available") {
+            SelectedReadService::Remote(_) => {}
+            SelectedReadService::Local(_) => panic!("remote-only enablement must select remote read backend"),
+        }
+
+        let disabled = ZoteroDriver::new(
+            &config_at("http://127.0.0.1:1", Some(api_key)),
+            TransportEnablement {
+                local: false,
+                remote: false,
+            },
+        )
+        .await
+        .expect("driver should construct even with both transports disabled");
+        assert!(matches!(disabled.read_service(), Err(DriverError::NoReadBackend)));
+
+        let local_fail_server = httpmock::MockServer::start();
+        local_fail_server.list_top_items(|when, then| {
+            when.library_type(types::ListTopItemsLibraryType::Users)
+                .library_id(0)
+                .limit(NonZeroU64::new(1).expect("1 is non-zero"))
+                .format(types::ListTopItemsFormat::Versions)
+                .zotero_api_version(3);
+            then.into_inner().status(500);
+        });
+        let remote_ok_server = httpmock::MockServer::start();
+        mock_get_current_key_ok(&remote_ok_server, api_key);
+        mock_versions_ok_remote(&remote_ok_server, api_key);
+        let local_fail_remote_ok = ZoteroDriver::new(
+            &config_at_urls(&local_fail_server.base_url(), &remote_ok_server.base_url(), Some(api_key)),
+            TransportEnablement::all(),
+        )
+        .await
+        .expect("driver should construct");
+        match local_fail_remote_ok.read_service().expect("remote fallback should be selected") {
+            SelectedReadService::Remote(_) => {}
+            SelectedReadService::Local(_) => panic!("local failure should fall back to authenticated remote"),
+        }
+
+        let local_ok_server = httpmock::MockServer::start();
+        mock_versions_ok_local(&local_ok_server);
+        let remote_fail_server = httpmock::MockServer::start();
+        remote_fail_server.get_current_key(|when, then| {
+            when.zotero_api_key(api_key).zotero_api_version(3);
+            then.into_inner().status(401);
+        });
+        let local_ok_remote_fail = ZoteroDriver::new(
+            &config_at_urls(&local_ok_server.base_url(), &remote_fail_server.base_url(), Some(api_key)),
+            TransportEnablement::all(),
+        )
+        .await
+        .expect("driver should construct");
+        match local_ok_remote_fail.read_service().expect("validated local should be retained") {
+            SelectedReadService::Local(_) => {}
+            SelectedReadService::Remote(_) => panic!("remote auth failure must retain validated local backend"),
+        }
+    }
+
+    #[tokio::test]
+    async fn write_service_is_remote_only_and_errors_without_authenticated_remote() {
+        let api_key = "test-key";
+
+        let ok_server = httpmock::MockServer::start();
+        mock_versions_ok_local(&ok_server);
+        mock_get_current_key_ok(&ok_server, api_key);
+        mock_versions_ok_remote(&ok_server, api_key);
+        let with_remote =
+            ZoteroDriver::new(&config_at(&ok_server.base_url(), Some(api_key)), TransportEnablement::all())
+                .await
+                .expect("driver should construct");
+        with_remote.write_service().expect("authenticated remote should enable writes");
+
+        let no_remote = ZoteroDriver::new(
+            &config_at(&ok_server.base_url(), Some(api_key)),
+            TransportEnablement {
+                local: true,
+                remote: false,
+            },
+        )
+        .await
+        .expect("driver should construct");
+        assert!(matches!(no_remote.write_service(), Err(DriverError::NoWriteBackend)));
+
+        let auth_fail_server = httpmock::MockServer::start();
+        mock_versions_ok_local(&auth_fail_server);
+        auth_fail_server.get_current_key(|when, then| {
+            when.zotero_api_key(api_key).zotero_api_version(3);
+            then.into_inner().status(401);
+        });
+        let auth_fail =
+            ZoteroDriver::new(&config_at(&auth_fail_server.base_url(), Some(api_key)), TransportEnablement::all())
+                .await
+                .expect("driver should construct");
+        assert!(matches!(auth_fail.write_service(), Err(DriverError::NoWriteBackend)));
+    }
+
+    #[traced_test]
+    #[tokio::test]
+    async fn verification_failures_log_expected_levels_and_never_include_api_key() {
+        let secret = "super-secret-api-key";
+        let logs_contain_field = |field: &str, value: &str| {
+            logs_contain(&format!("{field}={value}")) || logs_contain(&format!("{field}=\"{value}\""))
+        };
+
+        let local_fail_server = httpmock::MockServer::start();
+        local_fail_server.list_top_items(|when, then| {
+            when.library_type(types::ListTopItemsLibraryType::Users)
+                .library_id(0)
+                .limit(NonZeroU64::new(1).expect("1 is non-zero"))
+                .format(types::ListTopItemsFormat::Versions)
+                .zotero_api_version(3);
+            then.into_inner().status(500);
+        });
+
+        let _ = ZoteroDriver::new(
+            &config_at(&local_fail_server.base_url(), Some(secret)),
+            TransportEnablement {
+                local: true,
+                remote: false,
+            },
+        )
+        .await
+        .expect("driver should construct when local verification fails");
+
+        let remote_fail_server = httpmock::MockServer::start();
+        remote_fail_server.get_current_key(|when, then| {
+            when.zotero_api_key(secret).zotero_api_version(3);
+            then.into_inner().status(401);
+        });
+
+        let _ = ZoteroDriver::new(
+            &config_at(&remote_fail_server.base_url(), Some(secret)),
+            TransportEnablement {
+                local: false,
+                remote: true,
+            },
+        )
+        .await
+        .expect("driver should construct when remote verification fails");
+
+        assert!(logs_contain("ERROR"), "local verification failure should log at ERROR level");
+        assert!(logs_contain("WARN"), "remote verification failure should log at WARN level");
+        assert!(logs_contain("local Zotero transport validation failed"), "expected local validation failure message");
+        assert!(logs_contain_field("source", "local"), "expected source=local field");
+        assert!(logs_contain_field("stage", "validation"), "expected stage=validation field");
+        assert!(
+            logs_contain("remote Zotero transport verification failed"),
+            "expected remote verification failure message"
+        );
+        assert!(logs_contain_field("source", "remote"), "expected source=remote field");
+        assert!(logs_contain_field("stage", "verification"), "expected stage=verification field");
+        assert!(!logs_contain(secret), "logs must not contain API key material");
+    }
+
+    #[tokio::test]
+    async fn verification_failures_do_not_surface_api_key_in_error_strings() {
+        let secret = "super-secret-api-key";
+        let server = httpmock::MockServer::start();
+
+        server.list_top_items(|when, then| {
+            when.library_type(types::ListTopItemsLibraryType::Users)
+                .library_id(0)
+                .limit(NonZeroU64::new(1).expect("1 is non-zero"))
+                .format(types::ListTopItemsFormat::Versions)
+                .zotero_api_version(3);
+            then.into_inner().status(500);
+        });
+        server.get_current_key(|when, then| {
+            when.zotero_api_key(secret).zotero_api_version(3);
+            then.into_inner().status(401);
+        });
+
+        let driver = ZoteroDriver::new(&config_at(&server.base_url(), Some(secret)), TransportEnablement::all())
+            .await
+            .expect("driver should construct even when verification fails");
+
+        let read_err = match driver.read_service() {
+            Ok(_) => panic!("both verifications failed, no read backend expected"),
+            Err(err) => err,
+        };
+        let write_err = match driver.write_service() {
+            Ok(_) => panic!("no authenticated remote means no write backend"),
+            Err(err) => err,
+        };
+
+        let read_msg = read_err.to_string();
+        let write_msg = write_err.to_string();
+        assert!(!read_msg.contains(secret));
+        assert!(!write_msg.contains(secret));
     }
 }
