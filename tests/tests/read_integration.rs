@@ -23,9 +23,10 @@
 //! cargo nextest run --workspace --no-fail-fast
 //! ```
 
-use zotero_mcp::test_support::ZoteroApiError;
 use zotero_mcp::test_support::ZoteroConfig;
-use zotero_mcp::test_support::ZoteroReadService;
+use zotero_mcp::test_support::parse_library_type;
+use zotero_mcp::test_support::zotero_web::Client as WebClient;
+use zotero_mcp::test_support::zotero_web::Error as WebError;
 use zotero_mcp::test_support::zotero_web::types;
 use zotero_mcp_tests::harness::READ_TEST_COLLECTION_NAME;
 use zotero_mcp_tests::harness::READ_TEST_ITEM_TITLES;
@@ -47,9 +48,23 @@ async fn require_local_api() -> Result<(), String> {
 ///
 /// Uses `ZoteroConfig::from_env()` with the local API base URL. The library
 /// type and ID default to `users` and `0` (the locally logged-in user).
-fn read_service() -> Result<ZoteroReadService, String> {
+fn read_client() -> Result<(WebClient, types::ListCollectionsLibraryType, i64), String> {
     let config = ZoteroConfig::from_env();
-    ZoteroReadService::new(&config).map_err(|e| format!("Failed to create read service: {e}"))
+    let library_type = parse_library_type(&config.library_type).map_err(|e| format!("Invalid library type: {e}"))?;
+    let library_id =
+        config.library_id.parse::<i64>().map_err(|e| format!("Invalid library ID '{}': {e}", config.library_id))?;
+    Ok((WebClient::new(&config.local_base_url), library_type, library_id))
+}
+
+/// Parses the configured library type into the generated enum required by a
+/// specific operation.
+fn configured_library_type<T>() -> Result<T, String>
+where
+    T: std::str::FromStr,
+    T::Err: std::fmt::Display,
+{
+    let config = ZoteroConfig::from_env();
+    parse_library_type::<T>(&config.library_type).map_err(|e| format!("Invalid library type: {e}"))
 }
 
 /// Finds the seeded read test collection in the local API.
@@ -57,12 +72,22 @@ fn read_service() -> Result<ZoteroReadService, String> {
 /// Returns the collection if found, or an error with the bootstrap-missing
 /// message if the collection is not visible (either not bootstrapped or not
 /// synced yet).
-async fn find_read_test_collection(service: &ZoteroReadService) -> Result<types::Collection, String> {
-    let resp =
-        service.list_collections().await.map_err(|e| format!("Failed to list collections from local API: {e}"))?;
+async fn find_read_test_collection(
+    client: &WebClient,
+    library_type: types::ListCollectionsLibraryType,
+    library_id: i64,
+) -> Result<types::Collection, String> {
+    let resp = client
+        .list_collections()
+        .library_type(library_type)
+        .library_id(library_id)
+        .zotero_api_version(3)
+        .send()
+        .await
+        .map_err(|e| format!("Failed to list collections from local API: {e}"))?
+        .into_inner();
 
-    resp.data
-        .into_iter()
+    resp.into_iter()
         .find(|c| c.data.name == READ_TEST_COLLECTION_NAME)
         .ok_or_else(|| support::BOOTSTRAP_MISSING_MESSAGE.to_string())
 }
@@ -71,9 +96,13 @@ async fn find_read_test_collection(service: &ZoteroReadService) -> Result<types:
 ///
 /// This is the common prerequisite for most read integration tests. If the
 /// collection is not found, the test fails with the bootstrap-missing message.
-async fn require_seeded_collection(service: &ZoteroReadService) -> Result<types::Collection, String> {
+async fn require_seeded_collection(
+    client: &WebClient,
+    library_type: types::ListCollectionsLibraryType,
+    library_id: i64,
+) -> Result<types::Collection, String> {
     require_local_api().await?;
-    find_read_test_collection(service).await
+    find_read_test_collection(client, library_type, library_id).await
 }
 
 // --- Tests ---
@@ -88,9 +117,10 @@ async fn read_integration_local_api_is_available() {
 
 #[tokio::test]
 async fn read_integration_seeded_collection_is_visible() {
-    let service = read_service().expect("Failed to create read service");
-    let collection =
-        require_seeded_collection(&service).await.expect("Seeded read test collection not found via local API");
+    let (client, library_type, library_id) = read_client().expect("Failed to create read client");
+    let collection = require_seeded_collection(&client, library_type, library_id)
+        .await
+        .expect("Seeded read test collection not found via local API");
 
     // Verify the collection has the expected name.
     assert_eq!(collection.data.name, READ_TEST_COLLECTION_NAME, "Collection name should match the seeded name");
@@ -98,15 +128,28 @@ async fn read_integration_seeded_collection_is_visible() {
 
 #[tokio::test]
 async fn read_integration_seeded_items_are_visible() {
-    let service = read_service().expect("Failed to create read service");
-    let collection =
-        require_seeded_collection(&service).await.expect("Seeded read test collection not found via local API");
+    let (client, library_type, library_id) = read_client().expect("Failed to create read client");
+    let collection = require_seeded_collection(&client, library_type, library_id)
+        .await
+        .expect("Seeded read test collection not found via local API");
 
-    let resp =
-        service.get_collection_items(&collection.key).await.expect("Failed to list collection items from local API");
+    let collection_key: types::ListCollectionItemsCollectionKey =
+        collection.key.as_str().try_into().expect("collection key from API should be valid");
+    let list_lt = configured_library_type::<types::ListCollectionItemsLibraryType>()
+        .expect("Failed to parse list-collection-items library type");
+    let resp = client
+        .list_collection_items()
+        .library_type(list_lt)
+        .library_id(library_id)
+        .collection_key(collection_key)
+        .zotero_api_version(3)
+        .send()
+        .await
+        .expect("Failed to list collection items from local API")
+        .into_inner();
 
     // Verify that all seeded item titles are present.
-    let titles: Vec<String> = resp.data.iter().filter_map(|item| item.data.title.clone()).collect();
+    let titles: Vec<String> = resp.iter().filter_map(|item| item.data.title.clone()).collect();
 
     for expected_title in READ_TEST_ITEM_TITLES {
         let found = titles.iter().any(|t| t == expected_title);
@@ -120,14 +163,28 @@ async fn read_integration_seeded_items_are_visible() {
 
 #[tokio::test]
 async fn read_integration_search_finds_seeded_items() {
-    let service = read_service().expect("Failed to create read service");
+    let (client, library_type, library_id) = read_client().expect("Failed to create read client");
     // Ensure fixtures are seeded before searching.
-    require_seeded_collection(&service).await.expect("Seeded read test collection not found via local API");
+    require_seeded_collection(&client, library_type, library_id)
+        .await
+        .expect("Seeded read test collection not found via local API");
 
-    let resp = service.search_items("ZoteroMCP Read Test").await.expect("Failed to search items from local API");
+    let list_lt =
+        configured_library_type::<types::ListItemsLibraryType>().expect("Failed to parse list-items library type");
+
+    let resp = client
+        .list_items()
+        .library_type(list_lt)
+        .library_id(library_id)
+        .q("ZoteroMCP Read Test")
+        .zotero_api_version(3)
+        .send()
+        .await
+        .expect("Failed to search items from local API")
+        .into_inner();
 
     // Verify that at least one seeded item is found.
-    let found_titles: Vec<String> = resp.data.iter().filter_map(|item| item.data.title.clone()).collect();
+    let found_titles: Vec<String> = resp.iter().filter_map(|item| item.data.title.clone()).collect();
 
     let any_match = READ_TEST_ITEM_TITLES.iter().any(|expected| found_titles.iter().any(|found| found == expected));
 
@@ -140,65 +197,100 @@ async fn read_integration_search_finds_seeded_items() {
 
 #[tokio::test]
 async fn read_integration_get_item_by_key() {
-    let service = read_service().expect("Failed to create read service");
-    let collection =
-        require_seeded_collection(&service).await.expect("Seeded read test collection not found via local API");
+    let (client, library_type, library_id) = read_client().expect("Failed to create read client");
+    let collection = require_seeded_collection(&client, library_type, library_id)
+        .await
+        .expect("Seeded read test collection not found via local API");
 
     // Get items in the collection to find a key to test get_item.
-    let items_resp =
-        service.get_collection_items(&collection.key).await.expect("Failed to list collection items from local API");
+    let collection_key: types::ListCollectionItemsCollectionKey =
+        collection.key.as_str().try_into().expect("collection key from API should be valid");
+    let list_collection_lt = configured_library_type::<types::ListCollectionItemsLibraryType>()
+        .expect("Failed to parse list-collection-items type");
+    let items_resp = client
+        .list_collection_items()
+        .library_type(list_collection_lt)
+        .library_id(library_id)
+        .collection_key(collection_key)
+        .zotero_api_version(3)
+        .send()
+        .await
+        .expect("Failed to list collection items from local API")
+        .into_inner();
 
-    let first_item = items_resp.data.first().expect("Collection should have at least one seeded item");
+    let first_item = items_resp.first().expect("Collection should have at least one seeded item");
 
     // Now retrieve that item by key.
-    let resp = service.get_item(&first_item.key).await.expect("Failed to get item by key from local API");
+    let get_item_key: types::GetItemItemKey =
+        first_item.key.as_str().try_into().expect("item key from API should be valid");
+    let get_item_lt =
+        configured_library_type::<types::GetItemLibraryType>().expect("Failed to parse get-item library type");
+    let resp = client
+        .get_item()
+        .library_type(get_item_lt)
+        .library_id(library_id)
+        .item_key(get_item_key)
+        .zotero_api_version(3)
+        .send()
+        .await
+        .expect("Failed to get item by key from local API")
+        .into_inner();
 
-    assert_eq!(resp.data.key, first_item.key, "Retrieved item key should match the requested key");
+    assert_eq!(resp.key, first_item.key, "Retrieved item key should match the requested key");
 }
 
 #[tokio::test]
 async fn read_integration_version_context_is_preserved() {
-    let service = read_service().expect("Failed to create read service");
-    require_seeded_collection(&service).await.expect("Seeded read test collection not found via local API");
+    let (client, library_type, library_id) = read_client().expect("Failed to create read client");
+    require_seeded_collection(&client, library_type, library_id)
+        .await
+        .expect("Seeded read test collection not found via local API");
 
-    // List collections — the response should include library_version.
-    let resp = service.list_collections().await.expect("Failed to list collections from local API");
+    // List collections — the response headers should include Last-Modified-Version.
+    let rv = client
+        .list_collections()
+        .library_type(library_type)
+        .library_id(library_id)
+        .zotero_api_version(3)
+        .send()
+        .await
+        .expect("Failed to list collections from local API");
 
     // The local API should return a Last-Modified-Version header.
     // This is the version context that downstream write flows forward as
     // If-Unmodified-Since-Version (spec requirement: "Read responses SHALL
     // preserve Zotero version context").
-    assert!(
-        resp.library_version.is_some(),
-        "Read response should include library_version from Last-Modified-Version header"
-    );
+    let header = rv.headers().get("Last-Modified-Version").and_then(|v| v.to_str().ok());
+    assert!(header.is_some(), "Read response should include Last-Modified-Version header");
 }
 
 #[tokio::test]
 async fn read_integration_get_nonexistent_item_returns_error() {
     require_local_api().await.expect("Local API prerequisite check failed");
 
-    let service = read_service().expect("Failed to create read service");
+    let (client, _library_type, library_id) = read_client().expect("Failed to create read client");
+    let get_item_lt =
+        configured_library_type::<types::GetItemLibraryType>().expect("Failed to parse get-item library type");
+    let item_key: types::GetItemItemKey = "ZZZZZZZZ".try_into().expect("static test key should parse");
 
     // Try to retrieve an item that doesn't exist.
     // Item keys are 8-character alphanumeric strings — use a valid-format key
     // that is extremely unlikely to exist.
-    let result = service.get_item("ZZZZZZZZ").await;
+    let result = client
+        .get_item()
+        .library_type(get_item_lt)
+        .library_id(library_id)
+        .item_key(item_key)
+        .zotero_api_version(3)
+        .send()
+        .await;
 
     assert!(result.is_err(), "Retrieving a nonexistent item should return an error, not succeed");
 
     // Verify the error is an API error (404 Not Found).
     let err = result.unwrap_err();
-    let inner = err.inner();
-    match inner {
-        ZoteroApiError::Api {
-            status,
-            ..
-        } => {
-            assert_eq!(*status, 404, "Nonexistent item should return 404 Not Found");
-        }
-        other => panic!("Expected Api error for nonexistent item, got: {other:?}"),
-    }
+    assert_eq!(err.status().map(|s| s.as_u16()), Some(404), "Nonexistent item should return 404 Not Found");
+    assert!(matches!(err, WebError::ErrorResponse(_)), "Expected HTTP error response for nonexistent item: {err:?}");
 }
 
 // --- V1 tool contract stubs (Task 5.2) ---

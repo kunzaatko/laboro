@@ -3,6 +3,7 @@ mod cli;
 mod indexer;
 mod ingest;
 mod integrations;
+mod library_tools;
 mod mcp_server;
 mod ocr;
 mod retrieval;

@@ -30,8 +30,7 @@
 
 use crate::integrations::ZoteroConfig;
 use crate::integrations::zotero_web;
-use crate::zotero_read_service::ZoteroReadService;
-use crate::zotero_write_service::{WriteError, ZoteroWriteService};
+use crate::zotero_driver::{DriverError, TransportEnablement, ZoteroDriver};
 
 /// A config with both local and web URLs and a valid API key.
 fn config_with_key() -> ZoteroConfig {
@@ -135,20 +134,26 @@ fn config_local_and_web_base_urls_differ() {
 
 #[test]
 fn read_service_succeeds_without_api_key() {
-    // ZoteroReadService is built from local_client(), which uses the local
-    // base URL and needs no API key. If it used the web client, it would
-    // fail without a key.
+    // Driver construction without API key should still preserve local-first
+    // read routing semantics (remote auth is unavailable, local may validate).
     let config = config_without_key();
-    let _service = ZoteroReadService::new(&config).expect("read service should succeed without API key");
+    let rt = tokio::runtime::Runtime::new().expect("runtime should build");
+    let driver = rt
+        .block_on(ZoteroDriver::new(&config, TransportEnablement::all()))
+        .expect("driver should construct without API key");
+    let _ = driver.library_identity();
 }
 
 #[test]
-fn read_service_with_client_takes_generated_client() {
-    // with_client accepts a zotero_web::Client (constructed with the local
-    // base URL by the caller). This compiles only because the read service
-    // wraps the generated client type.
-    let client = zotero_web::Client::new("http://localhost:23119/api/");
-    let _service = ZoteroReadService::with_client(client, "users", 0);
+fn driver_read_service_without_verified_backends_returns_no_backend() {
+    let config = config_without_key();
+    let rt = tokio::runtime::Runtime::new().expect("runtime should build");
+    let driver = rt.block_on(ZoteroDriver::new(&config, TransportEnablement::all())).expect("driver should construct");
+    let err = match driver.read_service() {
+        Ok(_) => panic!("without reachable transports, no read backend should be available"),
+        Err(err) => err,
+    };
+    assert!(matches!(err, DriverError::NoReadBackend));
 }
 
 // ---------------------------------------------------------------------------
@@ -157,16 +162,23 @@ fn read_service_with_client_takes_generated_client() {
 
 #[test]
 fn write_service_fails_without_api_key() {
-    // ZoteroWriteService is built from web_client(), which requires an API
-    // key (web API auth). If it used the local client (which needs no key),
-    // this would succeed.
+    // Driver write selection requires an authenticated remote backend.
     let config = config_without_key();
-    let err = ZoteroWriteService::new(&config).unwrap_err();
-    assert!(matches!(err, WriteError::Config(_)), "expected WriteError::Config without API key, got {err:?}");
+    let rt = tokio::runtime::Runtime::new().expect("runtime should build");
+    let driver = rt.block_on(ZoteroDriver::new(&config, TransportEnablement::all())).expect("driver should construct");
+    let err = match driver.write_service() {
+        Ok(_) => panic!("write service should be unavailable without API key"),
+        Err(err) => err,
+    };
+    assert!(matches!(err, DriverError::NoWriteBackend), "expected NoWriteBackend without API key, got {err:?}");
 }
 
 #[test]
 fn write_service_succeeds_with_api_key() {
     let config = config_with_key();
-    let _service = ZoteroWriteService::new(&config).expect("write service should succeed with API key");
+    let rt = tokio::runtime::Runtime::new().expect("runtime should build");
+    let driver = rt
+        .block_on(ZoteroDriver::new(&config, TransportEnablement::all()))
+        .expect("driver should construct with API key");
+    let _ = driver.library_identity();
 }

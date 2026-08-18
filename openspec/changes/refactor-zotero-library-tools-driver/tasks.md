@@ -17,9 +17,9 @@
 
 ## 3. MCP routing consolidation
 
-- [ ] 3.1 Refactor `ZoteroMcpServer` to own a `ZoteroDriver` instead of direct read/write service fields.
-- [ ] 3.2 Create the `library_tools` module and move the eight baseline Zotero MCP tools behind one concrete rmcp router boundary.
-- [ ] 3.3 Update tool handlers to delegate through `ZoteroDriver` and preserve the existing structured result envelopes and source tagging.
+- [x] 3.1 Refactor `ZoteroMcpServer` to own a `ZoteroDriver` instead of direct read/write service fields.
+- [x] 3.2 Create the `library_tools` module and move the eight baseline Zotero MCP tools behind one concrete rmcp router boundary.
+- [x] 3.3 Update tool handlers to delegate through `ZoteroDriver` and preserve the existing structured result envelopes and source tagging.
 
 ## 4. Verification
 

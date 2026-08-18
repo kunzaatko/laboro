@@ -15,6 +15,7 @@
 //! re-exported through [`test_support`] for the `zotero-mcp-tests` member.
 
 mod integrations;
+mod library_tools;
 pub mod mcp_server;
 mod zotero_client;
 mod zotero_driver;
@@ -41,10 +42,10 @@ mod httpmock_client_tests;
 /// - [`ZoteroApiError`] — integration-layer error type
 /// - [`zotero_web`] — progenitor-generated web client and types
 /// - [`parse_library_type`] — shared library-type parsing helper
-/// - [`ZoteroReadService`] — shared read service (local API)
+/// - [`ZoteroDriver`] / [`SelectedReadService`] — shared driver + selected read facade
 /// - [`ReadError`] — read service error type
 /// - [`VersionedResponse`] — read response with version context
-/// - [`ZoteroWriteService`] — shared write service (web API)
+/// - [`ZoteroService`] / [`RemoteClient`] — shared write-capable service substrate
 /// - [`WriteError`] — write service error type (includes `Conflict` variant)
 /// - [`WriteResult`] — write response with updated version
 pub mod test_support {
@@ -52,6 +53,6 @@ pub mod test_support {
     pub use crate::integrations::ZoteroConfig;
     pub use crate::integrations::parse_library_type;
     pub use crate::integrations::zotero_web;
-    pub use crate::zotero_read_service::{ReadError, VersionedResponse, ZoteroReadService};
-    pub use crate::zotero_write_service::{WriteError, WriteResult, ZoteroWriteService};
+    pub use crate::zotero_read_service::{ReadError, VersionedResponse};
+    pub use crate::zotero_write_service::{WriteError, WriteOutcome, WriteResult};
 }

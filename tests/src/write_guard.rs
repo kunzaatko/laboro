@@ -16,7 +16,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use anyhow::{Context, Result};
 use zotero_mcp::test_support::ZoteroConfig;
-use zotero_mcp::test_support::ZoteroWriteService;
 use zotero_mcp::test_support::zotero_web::types;
 
 use crate::harness::FixtureClient;
@@ -59,8 +58,6 @@ fn unique_prefix() -> String {
 pub struct WriteFixtureGuard {
     /// The fixture client used for web API access.
     client: FixtureClient,
-    /// The write service for partial-update and conflict tests.
-    write_service: ZoteroWriteService,
     /// Keys of items created by this guard (for cleanup).
     item_keys: Vec<String>,
     /// Key of the collection created by this guard (for cleanup).
@@ -90,9 +87,6 @@ impl WriteFixtureGuard {
     /// non-default environment variables).
     pub async fn from_config(config: &ZoteroConfig) -> Result<Self> {
         let client = FixtureClient::new(config)?;
-        let write_service =
-            ZoteroWriteService::new(config).map_err(|e| anyhow::anyhow!("Failed to create write service: {e}"))?;
-
         let prefix = unique_prefix();
         let collection_name = format!("{prefix} collection");
         let collection_key = client
@@ -102,7 +96,6 @@ impl WriteFixtureGuard {
 
         Ok(Self {
             client,
-            write_service,
             item_keys: Vec::new(),
             collection_key: Some(collection_key),
             prefix,
@@ -133,7 +126,7 @@ impl WriteFixtureGuard {
         version: i64,
         patch: types::ItemPatch,
     ) -> Result<zotero_mcp::test_support::WriteResult, zotero_mcp::test_support::WriteError> {
-        self.write_service.patch_item(item_key, version, patch).await
+        self.client.patch_item_versioned(item_key, version, patch).await
     }
 
     /// Retrieves an item by key via the web API (for verifying updates).

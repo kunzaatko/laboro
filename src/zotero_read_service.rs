@@ -11,13 +11,13 @@
 //!
 //! ## Role in the Layering (transitional)
 //!
-//! In Phase 2 of the `refactor-zotero-library-tools-driver` change this type
-//! became a **thin transitional wrapper** over the shared generic substrate,
-//! [`ZoteroService`][super::zotero_service::ZoteroService]. Its methods delegate
-//! to the corresponding capability-bounded methods on that substrate, which own
-//! the gateway-routed request execution. Phase 3 rewires `ZoteroMcpServer` to
-//! own a `ZoteroDriver` directly and this wrapper (with its synchronous,
-//! unverified construction) is retired.
+//! This module now provides shared read-domain contracts (`ReadError`,
+//! `VersionedResponse`) and compatibility shims over the generic
+//! [`ZoteroService`][super::zotero_service::ZoteroService] substrate.
+//! MCP handlers route reads through [`ZoteroDriver::read_service`]
+//! [super::zotero_driver::ZoteroDriver::read_service], while this module keeps
+//! read helpers and error/context types stable for internal callers and
+//! `test_support` re-exports.
 //!
 //! ## Generated Client Reuse
 //!
@@ -51,12 +51,6 @@
 //! merged.
 
 use crate::integrations::ZoteroApiError;
-use crate::integrations::ZoteroConfig;
-use crate::integrations::zotero_web::types;
-use crate::mcp_server::AttachmentSelectionMode;
-use crate::mcp_server::FulltextMode;
-use crate::mcp_server::ItemBundle;
-use crate::zotero_client::{Client as ZoteroClient, Source, local_policy};
 use progenitor_client::Error as ProgenitorError;
 
 #[cfg(test)]
@@ -111,209 +105,6 @@ impl ReadError {
 }
 
 pub(crate) use crate::zotero_service::{CollectionListParams, SearchParams, TagListParams};
-
-#[derive(Clone)]
-/// Legacy read-service wrapper over the shared generic substrate.
-///
-/// # Transitional
-///
-/// This wrapper exists so the MCP server keeps compiling and testing during
-/// Phase 2. It wraps a [`ZoteroService`][crate::zotero_service::ZoteroService]
-/// over a local transport and delegates all behavior to it. Phase 3 rewires
-/// `ZoteroMcpServer` to own a `ZoteroDriver` and selects read services via
-/// [`ZoteroDriver::read_service`][crate::zotero_driver::ZoteroDriver::read_service];
-/// this wrapper (and its synchronous, unverified construction) is then retired.
-pub struct ZoteroReadService {
-    inner: crate::zotero_service::ZoteroService<crate::zotero_driver::LocalClient<crate::zotero_driver::Validated>>,
-}
-
-impl std::fmt::Debug for ZoteroReadService {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ZoteroReadService")
-            .field("library_type", &self.inner.library_type)
-            .field("library_id", &self.inner.library_id)
-            .field("has_api_key", &self.inner.api_key.is_some())
-            .finish()
-    }
-}
-
-#[expect(
-    dead_code,
-    reason = "transitional wrapper impl; removed once the MCP server is rewired to ZoteroDriver in Phase 3"
-)]
-impl ZoteroReadService {
-    /// Constructs the transitional read wrapper for the active configuration.
-    ///
-    /// Builds a local transport gateway and wraps it as validated WITHOUT
-    /// running the network health check (legacy synchronous path; the driver's
-    /// async `validate` is the canonical verification flow). Phase 3 replaces
-    /// this with `ZoteroDriver`-selected read services.
-    pub fn new(config: &ZoteroConfig) -> Result<Self, ReadError> {
-        let gateway = ZoteroClient::new(Source::Local, &config.local_base_url, &local_policy());
-        let library_id = parse_library_id(&config.library_id).map_err(ReadError::from)?;
-        let client = crate::zotero_driver::LocalClient::presumed_validated(gateway);
-        Ok(Self {
-            inner: crate::zotero_service::ZoteroService::new(client, config, library_id),
-        })
-    }
-
-    /// Constructs the transitional read wrapper from an existing local gateway
-    /// client and explicit library identity (test-support path).
-    pub fn with_client(client: crate::integrations::zotero_web::Client, library_type: &str, library_id: i64) -> Self {
-        let gateway = ZoteroClient::new(Source::Local, &client.baseurl, &local_policy());
-        let client = crate::zotero_driver::LocalClient::presumed_validated(gateway);
-        Self {
-            inner: crate::zotero_service::ZoteroService {
-                client,
-                library_type: library_type.to_owned(),
-                library_id,
-                api_key: None,
-            },
-        }
-    }
-
-    /// Retrieves a single item by key from the local API.
-    ///
-    /// Delegates to the shared read-capable substrate.
-    pub async fn get_item(&self, item_key: &str) -> Result<VersionedResponse<types::Item>, ReadError> {
-        self.inner.get_item(item_key).await
-    }
-
-    /// Retrieves multiple items by key, collecting partial failures for keys
-    /// that could not be resolved.
-    ///
-    /// Delegates to the shared read-capable substrate.
-    pub(crate) async fn get_items(
-        &self,
-        item_keys: &[String],
-    ) -> Result<(Vec<types::Item>, Vec<crate::mcp_server::PartialFailure>, Option<i64>), ReadError> {
-        self.inner.get_items(item_keys).await
-    }
-
-    /// Retrieves multiple items with optional notes/attachments/fulltext
-    /// expansions, returning item bundles, partial failures, warnings, and the
-    /// most recent library version.
-    ///
-    /// Delegates to the shared read-capable substrate.
-    pub(crate) async fn get_items_with_expansions(
-        &self,
-        item_keys: &[String],
-        include_notes: bool,
-        include_attachments: bool,
-        fulltext_mode: FulltextMode,
-    ) -> Result<(Vec<ItemBundle>, Vec<crate::mcp_server::PartialFailure>, Vec<String>, Option<i64>), ReadError> {
-        self.inner.get_items_with_expansions(item_keys, include_notes, include_attachments, fulltext_mode).await
-    }
-
-    /// Resolves the attachment target item key for a parent item based on the
-    /// selection mode.
-    ///
-    /// Delegates to the shared read-capable substrate.
-    pub(crate) async fn resolve_attachment_target(
-        &self,
-        parent_item_key: &str,
-        selection_mode: AttachmentSelectionMode,
-    ) -> Result<String, ReadError> {
-        self.inner.resolve_attachment_target(parent_item_key, selection_mode).await
-    }
-
-    /// Retrieves the child items of the given item by key.
-    ///
-    /// Delegates to the shared read-capable substrate.
-    #[allow(dead_code)]
-    pub async fn get_item_children(&self, item_key: &str) -> Result<VersionedResponse<Vec<types::Item>>, ReadError> {
-        self.inner.get_item_children(item_key).await
-    }
-
-    /// Retrieves child items of the given item, optionally filtered by item
-    /// type.
-    ///
-    /// Delegates to the shared read-capable substrate.
-    pub(crate) async fn get_item_children_filtered(
-        &self,
-        item_key: &str,
-        item_type_filter: Option<&str>,
-    ) -> Result<VersionedResponse<Vec<types::Item>>, ReadError> {
-        self.inner.get_item_children_filtered(item_key, item_type_filter).await
-    }
-
-    /// Performs a Zotero-native metadata search by free-text query (`q`).
-    ///
-    /// Delegates to the shared read-capable substrate.
-    #[allow(dead_code)]
-    pub async fn search_items(&self, query: &str) -> Result<VersionedResponse<Vec<types::Item>>, ReadError> {
-        self.inner.search_items(query).await
-    }
-
-    /// Performs an advanced, paginated item search with filters, sort, and
-    /// cursor pagination.
-    ///
-    /// Delegates to the shared read-capable substrate.
-    pub(crate) async fn search_items_advanced(
-        &self,
-        params: &SearchParams<'_>,
-    ) -> Result<VersionedResponse<Vec<types::Item>>, ReadError> {
-        self.inner.search_items_advanced(params).await
-    }
-
-    /// Lists all collections in the active library.
-    ///
-    /// Delegates to the shared read-capable substrate.
-    #[allow(dead_code)]
-    pub async fn list_collections(&self) -> Result<VersionedResponse<Vec<types::Collection>>, ReadError> {
-        self.inner.list_collections().await
-    }
-
-    /// Lists collections with pagination, optionally scoped to a root
-    /// collection.
-    ///
-    /// Delegates to the shared read-capable substrate.
-    pub(crate) async fn list_collections_paged(
-        &self,
-        params: &CollectionListParams<'_>,
-    ) -> Result<VersionedResponse<Vec<types::Collection>>, ReadError> {
-        self.inner.list_collections_paged(params).await
-    }
-
-    /// Retrieves the items belonging to a collection by its key.
-    ///
-    /// Delegates to the shared read-capable substrate.
-    #[allow(dead_code)]
-    pub async fn get_collection_items(
-        &self,
-        collection_key: &str,
-    ) -> Result<VersionedResponse<Vec<types::Item>>, ReadError> {
-        self.inner.get_collection_items(collection_key).await
-    }
-
-    /// Lists all tags in the active library.
-    ///
-    /// Delegates to the shared read-capable substrate.
-    #[allow(dead_code)]
-    pub async fn list_tags(&self) -> Result<VersionedResponse<Vec<types::Tag>>, ReadError> {
-        self.inner.list_tags().await
-    }
-
-    /// Lists tags with pagination and optional filters.
-    ///
-    /// Delegates to the shared read-capable substrate.
-    pub(crate) async fn list_tags_paged(
-        &self,
-        params: &TagListParams<'_>,
-    ) -> Result<VersionedResponse<Vec<types::Tag>>, ReadError> {
-        self.inner.list_tags_paged(params).await
-    }
-
-    /// Retrieves the full-text content of an item by key.
-    ///
-    /// Delegates to the shared read-capable substrate.
-    pub(crate) async fn get_item_fulltext(
-        &self,
-        item_key: &str,
-    ) -> Result<VersionedResponse<types::FulltextContent>, ReadError> {
-        self.inner.get_item_fulltext(item_key).await
-    }
-}
 
 /// Encodes a pagination offset as an opaque base64 cursor.
 ///

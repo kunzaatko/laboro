@@ -30,10 +30,9 @@
 
 use crate::integrations::LAST_MODIFIED_VERSION_HEADER;
 use crate::integrations::ZoteroConfig;
-use crate::integrations::zotero_web;
 use crate::integrations::zotero_web::types;
-use crate::zotero_read_service::ZoteroReadService;
-use crate::zotero_write_service::{WriteError, ZoteroWriteService};
+use crate::zotero_driver::{TransportEnablement, ZoteroDriver};
+use crate::zotero_write_service::WriteError;
 
 // The Progenitor-generated httpmock helpers produce many unused methods
 // (one per OpenAPI operation) and use patterns clippy flags. These are
@@ -49,22 +48,42 @@ mod generated {
 }
 use generated::MockServerExt;
 
-/// Builds a `ZoteroReadService` pointing at the given mock server URL.
-fn read_service_at(url: &str) -> ZoteroReadService {
-    let client = zotero_web::Client::new(url);
-    ZoteroReadService::with_client(client, "users", 0)
+fn mock_health_check(server: &httpmock::MockServer) {
+    let limit = std::num::NonZeroU64::new(1).expect("1 is non-zero");
+    server.list_top_items(|when, then| {
+        when.library_type(types::ListTopItemsLibraryType::Users)
+            .library_id(0)
+            .limit(limit)
+            .format(types::ListTopItemsFormat::Versions)
+            .zotero_api_version(3);
+        let empty: Vec<types::Item> = Vec::new();
+        then.ok(&empty).into_inner().header(LAST_MODIFIED_VERSION_HEADER, "1");
+    });
 }
 
-/// Builds a `ZoteroWriteService` pointing at the given mock server URL.
-fn write_service_at(url: &str) -> ZoteroWriteService {
+fn mock_remote_auth(server: &httpmock::MockServer) {
+    server.get_current_key(|when, then| {
+        when.zotero_api_key("test-key").zotero_api_version(3);
+        let key_info = types::KeyInfo {
+            access: None,
+            key: Some("test-key".into()),
+            user_id: 0,
+            username: "test-user".into(),
+        };
+        then.ok(&key_info);
+    });
+}
+
+/// Builds a `ZoteroDriver` pointing at the given mock server URL.
+async fn driver_at(url: &str, with_api_key: bool) -> ZoteroDriver {
     let config = ZoteroConfig {
         local_base_url: url.into(),
         web_base_url: url.into(),
-        api_key: Some("test-key".into()),
+        api_key: with_api_key.then_some("test-key".into()),
         library_id: "0".into(),
         library_type: "users".into(),
     };
-    ZoteroWriteService::new(&config).expect("write service should construct with API key")
+    ZoteroDriver::new(&config, TransportEnablement::all()).await.expect("driver should construct")
 }
 
 /// Constructs a minimal `ItemData` with the given item type and title.
@@ -112,6 +131,7 @@ fn item(key: &str, version: i64, item_type: &str, title: &str) -> types::Item {
 #[tokio::test]
 async fn read_get_item_parses_response_and_version() {
     let server = httpmock::MockServer::start();
+    mock_health_check(&server);
 
     let item = item("ABCD2345", 42, "book", "The Pragmatic Programmer");
 
@@ -123,7 +143,8 @@ async fn read_get_item_parses_response_and_version() {
         then.ok(&item).into_inner().header(LAST_MODIFIED_VERSION_HEADER, "42");
     });
 
-    let service = read_service_at(&server.base_url());
+    let driver = driver_at(&server.base_url(), false).await;
+    let service = driver.read_service().expect("read service should be available");
     let result = service.get_item("ABCD2345").await.expect("get_item should succeed");
 
     assert_eq!(result.data.key, "ABCD2345");
@@ -134,6 +155,7 @@ async fn read_get_item_parses_response_and_version() {
 #[tokio::test]
 async fn read_get_item_maps_404_to_api_error() {
     let server = httpmock::MockServer::start();
+    mock_health_check(&server);
 
     server.get_item(|when, then| {
         when.library_type(types::GetItemLibraryType::Users)
@@ -142,7 +164,8 @@ async fn read_get_item_maps_404_to_api_error() {
         then.not_found();
     });
 
-    let service = read_service_at(&server.base_url());
+    let driver = driver_at(&server.base_url(), false).await;
+    let service = driver.read_service().expect("read service should be available");
     let err = service.get_item("NTFND9XY").await.unwrap_err();
     let inner = err.inner();
     match inner {
@@ -159,6 +182,7 @@ async fn read_get_item_maps_404_to_api_error() {
 #[tokio::test]
 async fn read_search_items_returns_versioned_list() {
     let server = httpmock::MockServer::start();
+    mock_health_check(&server);
 
     let items =
         vec![item("KEY2345A", 10, "journalArticle", "Rust Safety"), item("KEY2345B", 11, "book", "Async Patterns")];
@@ -168,7 +192,8 @@ async fn read_search_items_returns_versioned_list() {
         then.ok(&items).into_inner().header(LAST_MODIFIED_VERSION_HEADER, "100");
     });
 
-    let service = read_service_at(&server.base_url());
+    let driver = driver_at(&server.base_url(), false).await;
+    let service = driver.read_service().expect("read service should be available");
     let result = service.search_items("rust").await.expect("search_items should succeed");
 
     assert_eq!(result.data.len(), 2);
@@ -184,6 +209,8 @@ async fn read_search_items_returns_versioned_list() {
 #[tokio::test]
 async fn write_patch_item_returns_new_version() {
     let server = httpmock::MockServer::start();
+    mock_health_check(&server);
+    mock_remote_auth(&server);
 
     let patch = types::ItemPatch {
         title: Some("Updated Title".into()),
@@ -201,7 +228,8 @@ async fn write_patch_item_returns_new_version() {
         then.no_content().into_inner().header(LAST_MODIFIED_VERSION_HEADER, "11");
     });
 
-    let service = write_service_at(&server.base_url());
+    let driver = driver_at(&server.base_url(), true).await;
+    let service = driver.write_service().expect("write service should be available");
     let result = service.patch_item("ABCD2345", 10, patch).await.expect("patch_item should succeed");
 
     assert_eq!(result.item_key, "ABCD2345");
@@ -211,6 +239,8 @@ async fn write_patch_item_returns_new_version() {
 #[tokio::test]
 async fn write_patch_item_412_maps_to_conflict() {
     let server = httpmock::MockServer::start();
+    mock_health_check(&server);
+    mock_remote_auth(&server);
 
     let patch = types::ItemPatch {
         title: Some("Conflicting Update".into()),
@@ -229,7 +259,8 @@ async fn write_patch_item_412_maps_to_conflict() {
         then.precondition_failed().into_inner().header(LAST_MODIFIED_VERSION_HEADER, "15");
     });
 
-    let service = write_service_at(&server.base_url());
+    let driver = driver_at(&server.base_url(), true).await;
+    let service = driver.write_service().expect("write service should be available");
     let err = service.patch_item("ABCD2345", 10, patch).await.unwrap_err();
 
     match err {
@@ -249,6 +280,8 @@ async fn write_patch_item_412_maps_to_conflict() {
 #[tokio::test]
 async fn write_delete_item_returns_new_version() {
     let server = httpmock::MockServer::start();
+    mock_health_check(&server);
+    mock_remote_auth(&server);
 
     server.delete_item(|when, then| {
         when.library_type(types::DeleteItemLibraryType::Users)
@@ -260,7 +293,8 @@ async fn write_delete_item_returns_new_version() {
         then.no_content().into_inner().header(LAST_MODIFIED_VERSION_HEADER, "6");
     });
 
-    let service = write_service_at(&server.base_url());
+    let driver = driver_at(&server.base_url(), true).await;
+    let service = driver.write_service().expect("write service should be available");
     let result = service.delete_item("DEL2345X", 5).await.expect("delete_item should succeed");
 
     assert_eq!(result.item_key, "DEL2345X");
@@ -270,6 +304,8 @@ async fn write_delete_item_returns_new_version() {
 #[tokio::test]
 async fn write_delete_item_412_maps_to_conflict() {
     let server = httpmock::MockServer::start();
+    mock_health_check(&server);
+    mock_remote_auth(&server);
 
     server.delete_item(|when, then| {
         when.library_type(types::DeleteItemLibraryType::Users)
@@ -281,7 +317,8 @@ async fn write_delete_item_412_maps_to_conflict() {
         then.precondition_failed();
     });
 
-    let service = write_service_at(&server.base_url());
+    let driver = driver_at(&server.base_url(), true).await;
+    let service = driver.write_service().expect("write service should be available");
     let err = service.delete_item("DEL2345X", 5).await.unwrap_err();
 
     match err {
@@ -302,6 +339,8 @@ async fn write_delete_item_412_maps_to_conflict() {
 #[tokio::test]
 async fn write_create_item_returns_key_and_version() {
     let server = httpmock::MockServer::start();
+    mock_health_check(&server);
+    mock_remote_auth(&server);
 
     let item = item_data("book", "New Book");
 
@@ -316,7 +355,8 @@ async fn write_create_item_returns_key_and_version() {
         then.ok(&response).into_inner().header(LAST_MODIFIED_VERSION_HEADER, "1");
     });
 
-    let service = write_service_at(&server.base_url());
+    let driver = driver_at(&server.base_url(), true).await;
+    let service = driver.write_service().expect("write service should be available");
     let result = service.create_item(item, None).await.expect("create_item should succeed");
 
     assert_eq!(result.item_key, "NEWKEY9X");
@@ -326,6 +366,8 @@ async fn write_create_item_returns_key_and_version() {
 #[tokio::test]
 async fn write_create_item_412_maps_to_conflict() {
     let server = httpmock::MockServer::start();
+    mock_health_check(&server);
+    mock_remote_auth(&server);
 
     let item = item_data("book", "Conflicting Create");
 
@@ -338,7 +380,8 @@ async fn write_create_item_412_maps_to_conflict() {
         then.precondition_failed().into_inner().header(LAST_MODIFIED_VERSION_HEADER, "5");
     });
 
-    let service = write_service_at(&server.base_url());
+    let driver = driver_at(&server.base_url(), true).await;
+    let service = driver.write_service().expect("write service should be available");
     let err = service.create_item(item, Some(3)).await.unwrap_err();
 
     match err {
@@ -358,6 +401,8 @@ async fn write_create_item_412_maps_to_conflict() {
 #[tokio::test]
 async fn write_patch_item_400_maps_to_api_error() {
     let server = httpmock::MockServer::start();
+    mock_health_check(&server);
+    mock_remote_auth(&server);
 
     let patch = types::ItemPatch {
         title: Some("Bad Request".into()),
@@ -375,7 +420,8 @@ async fn write_patch_item_400_maps_to_api_error() {
         then.bad_request();
     });
 
-    let service = write_service_at(&server.base_url());
+    let driver = driver_at(&server.base_url(), true).await;
+    let service = driver.write_service().expect("write service should be available");
     let err = service.patch_item("BADRQS9X", 1, patch).await.unwrap_err();
 
     match err {

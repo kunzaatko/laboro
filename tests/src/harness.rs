@@ -38,6 +38,7 @@ use zotero_mcp::test_support::ZoteroConfig;
 use zotero_mcp::test_support::parse_library_type;
 use zotero_mcp::test_support::zotero_web::Client as WebClient;
 use zotero_mcp::test_support::zotero_web::types;
+use zotero_mcp::test_support::{WriteError, WriteResult};
 
 /// Name of the seeded read test collection.
 ///
@@ -336,6 +337,63 @@ impl FixtureClient {
             .await
             .map_err(|e| anyhow::anyhow!("Failed to get item {item_key}: {e}"))?;
         Ok(rv.into_inner())
+    }
+
+    /// Patches an item with optimistic-concurrency version forwarding.
+    pub async fn patch_item_versioned(
+        &self,
+        item_key: &str,
+        expected_version: i64,
+        patch: types::ItemPatch,
+    ) -> Result<WriteResult, WriteError> {
+        let lt: types::PatchItemLibraryType =
+            parse_library_type(&self.library_type).map_err(|e| WriteError::Config(e.to_string()))?;
+        let ik: types::PatchItemItemKey =
+            item_key.try_into().map_err(|_| WriteError::Config(format!("invalid item key: {item_key}")))?;
+
+        let rv = self
+            .client
+            .patch_item()
+            .library_type(lt)
+            .library_id(self.library_id)
+            .item_key(ik)
+            .if_unmodified_since_version(expected_version)
+            .zotero_api_key(&self.api_key)
+            .zotero_api_version(3)
+            .body(patch)
+            .send()
+            .await
+            .map_err(|e| {
+                if let Some(status) = e.status() {
+                    if status.as_u16() == 412 {
+                        return WriteError::Conflict {
+                            item_key: item_key.to_string(),
+                            expected_version,
+                            server_version: None,
+                        };
+                    }
+                    return WriteError::Api {
+                        status: status.as_u16(),
+                        message: format!("Zotero API returned {status}"),
+                    };
+                }
+                WriteError::Config(e.to_string())
+            })?;
+
+        let new_version = rv
+            .headers()
+            .get("Last-Modified-Version")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.parse::<i64>().ok())
+            .ok_or_else(|| WriteError::Api {
+                status: 200,
+                message: "Missing Last-Modified-Version header on successful patch".to_string(),
+            })?;
+
+        Ok(WriteResult {
+            item_key: item_key.to_string(),
+            new_version,
+        })
     }
 
     /// Returns the library type string (`"users"` or `"groups"`).

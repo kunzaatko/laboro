@@ -9,7 +9,7 @@ use crate::integrations::{
     zotero_web::{self, types},
 };
 use crate::mcp_server::{AttachmentSelectionMode, FulltextMode, ItemBundle};
-use crate::zotero_client::{RequestClass, Source};
+use crate::zotero_client::RequestClass;
 use crate::zotero_driver::{ReadCapable, TransportClient, WriteCapable};
 use crate::zotero_read_service::{ReadError, VersionedResponse};
 use crate::zotero_write_service::{WriteError, WriteOutcome, WriteOutcomeStatus, WriteResult};
@@ -125,21 +125,6 @@ where
     /// The shared execution-gateway client for this service's transport.
     fn gateway(&self) -> &crate::zotero_client::Client {
         self.client.inner()
-    }
-
-    /// The transport source (local or remote) backing this service.
-    #[expect(dead_code, reason = "Used by driver-selected read-service facade during staged migration")]
-    pub(crate) fn source(&self) -> Source {
-        self.client.inner().source()
-    }
-
-    /// The `context.source` label for this service's backend.
-    #[expect(dead_code, reason = "Used by driver-selected read-service facade during staged migration")]
-    pub(crate) fn source_label(&self) -> &'static str {
-        match self.source() {
-            Source::Local => "local-api",
-            Source::Remote => "web-api",
-        }
     }
 
     /// Returns the API key, or an empty string when the transport needs none.
@@ -2298,14 +2283,6 @@ pub(crate) fn map_progenitor_error(e: ProgenitorError<()>) -> ZoteroApiError {
         }
         ProgenitorError::InvalidResponsePayload(_, _) => ZoteroApiError::Config("invalid response payload".into()),
     }
-}
-
-/// Parses a library ID string into an `i64`.
-///
-/// The config stores `library_id` as a string (from environment variables);
-/// this helper converts it at service construction time.
-pub(crate) fn parse_library_id_str(s: &str) -> Result<i64, String> {
-    s.parse::<i64>().map_err(|_| format!("invalid library ID (not a number): {s}"))
 }
 
 /// Reads a file's contents into a `Vec<u8>`, using `spawn_blocking` to avoid

@@ -16,13 +16,14 @@
 //!
 //! ## Role in the Layering (transitional)
 //!
-//! In Phase 2 of the `refactor-zotero-library-tools-driver` change this type
-//! became a **thin transitional wrapper** over the shared generic substrate,
-//! [`ZoteroService`][super::zotero_service::ZoteroService], whose write-capable
-//! methods own the gateway-routed, remote-only write behavior. Its methods
-//! delegate to that substrate. Phase 3 rewires `ZoteroMcpServer` to own a
-//! `ZoteroDriver` (selecting writes via `ZoteroDriver::write_service`) and this
-//! wrapper (with its synchronous, unverified construction) is retired.
+//! This module now provides shared write-domain contracts (`WriteError`,
+//! `WriteResult`, `WriteOutcome`) and helper shims over the generic
+//! [`ZoteroService`][super::zotero_service::ZoteroService] substrate, whose
+//! write-capable methods enforce gateway-routed, remote-only write behavior.
+//! MCP handlers select writes through [`ZoteroDriver::write_service`]
+//! [super::zotero_driver::ZoteroDriver::write_service], while this module keeps
+//! write result/error types stable for internal callers and `test_support`
+//! re-exports.
 //!
 //! ## Write Semantics
 //!
@@ -39,9 +40,7 @@
 //!   unversioned writes to prevent duplicate writes from retries. It is
 //!   redundant with versioned writes — see [`ZoteroWriteService::create_item`].
 
-use crate::integrations::ZoteroConfig;
 use crate::integrations::zotero_web::types;
-use crate::zotero_client::{Client as ZoteroClient, Source, remote_policy};
 use progenitor_client::Error as ProgenitorError;
 
 #[cfg(test)]
@@ -213,263 +212,6 @@ pub struct WriteResult {
     pub item_key: String,
     /// The new version from the `Last-Modified-Version` response header.
     pub new_version: i64,
-}
-
-#[derive(Clone)]
-/// Legacy write-service wrapper over the shared generic substrate.
-///
-/// # Transitional
-///
-/// This wrapper exists so the MCP server keeps compiling and testing during
-/// Phase 2. It wraps a [`ZoteroService`][crate::zotero_service::ZoteroService]
-/// over an authenticated remote transport and delegates all behavior to it
-/// (remote-only writes, optimistic concurrency, per-operation outcomes). Phase
-/// 3 rewires `ZoteroMcpServer` to own a `ZoteroDriver` and selects write
-/// services via `ZoteroDriver::write_service`; this wrapper (and its
-/// synchronous, unverified construction) is then retired.
-pub struct ZoteroWriteService {
-    inner:
-        crate::zotero_service::ZoteroService<crate::zotero_driver::RemoteClient<crate::zotero_driver::Authenticated>>,
-}
-
-impl std::fmt::Debug for ZoteroWriteService {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ZoteroWriteService")
-            .field("library_type", &self.inner.library_type)
-            .field("library_id", &self.inner.library_id)
-            .field("has_api_key", &self.inner.api_key.is_some())
-            .finish()
-    }
-}
-
-#[expect(
-    dead_code,
-    reason = "transitional wrapper impl; removed once the MCP server is rewired to ZoteroDriver in Phase 3"
-)]
-impl ZoteroWriteService {
-    /// Constructs the transitional write wrapper for the active configuration.
-    ///
-    /// Requires an API key and builds a remote transport gateway, wrapping it
-    /// as authenticated WITHOUT running the network checks (legacy synchronous
-    /// path; the driver's async `authenticate` is the canonical verification
-    /// flow). Writes remain remote-only. Phase 3 replaces this with
-    /// `ZoteroDriver`-selected write services.
-    pub fn new(config: &ZoteroConfig) -> Result<Self, WriteError> {
-        config.api_key().ok_or_else(|| WriteError::Config("API key required for web API write access".into()))?;
-        let library_id = parse_library_id(&config.library_id).map_err(WriteError::Config)?;
-        let gateway = ZoteroClient::new(Source::Remote, &config.web_base_url, &remote_policy());
-        let client = crate::zotero_driver::RemoteClient::presumed_authenticated(gateway);
-        Ok(Self {
-            inner: crate::zotero_service::ZoteroService::new(client, config, library_id),
-        })
-    }
-
-    /// Partially updates an item via the web API with a version precondition.
-    ///
-    /// Delegates to the shared write-capable substrate.
-    pub async fn patch_item(
-        &self,
-        item_key: &str,
-        version: i64,
-        patch: types::ItemPatch,
-    ) -> Result<WriteResult, WriteError> {
-        self.inner.patch_item(item_key, version, patch).await
-    }
-
-    /// Creates a new item via the web API.
-    ///
-    /// Delegates to the shared write-capable substrate.
-    pub async fn create_item(
-        &self,
-        item: types::ItemData,
-        library_version: Option<i64>,
-    ) -> Result<WriteResult, WriteError> {
-        self.inner.create_item(item, library_version).await
-    }
-
-    /// Deletes an item via the web API with a version precondition.
-    ///
-    /// Delegates to the shared write-capable substrate.
-    pub async fn delete_item(&self, item_key: &str, version: i64) -> Result<WriteResult, WriteError> {
-        self.inner.delete_item(item_key, version).await
-    }
-
-    /// Executes a batch of item operations, returning per-operation outcomes.
-    ///
-    /// Delegates to the shared write-capable substrate.
-    pub(crate) async fn execute_item_operations(
-        &self,
-        operations: &[crate::mcp_server::ItemOperation],
-        options: &crate::mcp_server::WriteOptions,
-    ) -> Vec<WriteOutcome> {
-        self.inner.execute_item_operations(operations, options).await
-    }
-
-    /// Executes a batch of collection operations, returning per-operation
-    /// outcomes.
-    ///
-    /// Delegates to the shared write-capable substrate.
-    pub(crate) async fn execute_collection_operations(
-        &self,
-        operations: &[crate::mcp_server::CollectionOperation],
-        options: &crate::mcp_server::WriteOptions,
-    ) -> Vec<WriteOutcome> {
-        self.inner.execute_collection_operations(operations, options).await
-    }
-
-    /// Executes a batch of attachment operations, returning per-operation
-    /// outcomes.
-    ///
-    /// Delegates to the shared write-capable substrate.
-    pub(crate) async fn execute_attachment_operations(
-        &self,
-        operations: &[crate::mcp_server::AttachmentOperation],
-        options: &crate::mcp_server::WriteOptions,
-    ) -> Vec<WriteOutcome> {
-        self.inner.execute_attachment_operations(operations, options).await
-    }
-
-    /// Creates a note item as a child of the specified parent via the web API.
-    ///
-    /// Delegates to the shared write-capable substrate.
-    pub async fn create_note(
-        &self,
-        parent_item_key: &str,
-        note_html: &str,
-        library_version: Option<i64>,
-    ) -> Result<WriteResult, WriteError> {
-        self.inner.create_note(parent_item_key, note_html, library_version).await
-    }
-
-    /// Patches a note's HTML content via the web API.
-    ///
-    /// Delegates to the shared write-capable substrate.
-    pub async fn patch_note(
-        &self,
-        note_key: &str,
-        expected_version: i64,
-        note_html: &str,
-    ) -> Result<WriteResult, WriteError> {
-        self.inner.patch_note(note_key, expected_version, note_html).await
-    }
-
-    /// Updates tags on an item (set, add, or remove) via the web API.
-    ///
-    /// Delegates to the shared write-capable substrate.
-    pub async fn update_tags(
-        &self,
-        item_key: &str,
-        expected_version: i64,
-        add: Option<&[String]>,
-        remove: Option<&[String]>,
-        set: Option<&[String]>,
-    ) -> Result<WriteResult, WriteError> {
-        self.inner.update_tags(item_key, expected_version, add, remove, set).await
-    }
-
-    /// Updates relations on an item (add/remove) via the web API.
-    ///
-    /// Delegates to the shared write-capable substrate.
-    pub(crate) async fn update_relations(
-        &self,
-        item_key: &str,
-        expected_version: i64,
-        add: Option<&[crate::mcp_server::Relation]>,
-        remove: Option<&[crate::mcp_server::Relation]>,
-    ) -> Result<WriteResult, WriteError> {
-        self.inner.update_relations(item_key, expected_version, add, remove).await
-    }
-
-    /// Updates the collections an item belongs to (set, add, or remove) via
-    /// the web API.
-    ///
-    /// Delegates to the shared write-capable substrate.
-    pub async fn update_collections(
-        &self,
-        item_key: &str,
-        expected_version: i64,
-        add: Option<&[String]>,
-        remove: Option<&[String]>,
-        set: Option<&[String]>,
-    ) -> Result<WriteResult, WriteError> {
-        self.inner.update_collections(item_key, expected_version, add, remove, set).await
-    }
-
-    /// Creates a collection via the web API.
-    ///
-    /// Delegates to the shared write-capable substrate.
-    pub async fn create_collection(
-        &self,
-        name: &str,
-        parent_collection_key: Option<&str>,
-        library_version: Option<i64>,
-    ) -> Result<WriteResult, WriteError> {
-        self.inner.create_collection(name, parent_collection_key, library_version).await
-    }
-
-    /// Renames a collection via the web API.
-    ///
-    /// Delegates to the shared write-capable substrate.
-    pub async fn rename_collection(
-        &self,
-        collection_key: &str,
-        expected_version: i64,
-        name: &str,
-    ) -> Result<WriteResult, WriteError> {
-        self.inner.rename_collection(collection_key, expected_version, name).await
-    }
-
-    /// Reparents a collection via the web API.
-    ///
-    /// Delegates to the shared write-capable substrate.
-    pub async fn reparent_collection(
-        &self,
-        collection_key: &str,
-        expected_version: i64,
-        parent_collection_key: Option<&str>,
-    ) -> Result<WriteResult, WriteError> {
-        self.inner.reparent_collection(collection_key, expected_version, parent_collection_key).await
-    }
-
-    /// Trashes a collection via the web API.
-    ///
-    /// Delegates to the shared write-capable substrate.
-    pub async fn trash_collection(
-        &self,
-        collection_key: &str,
-        expected_version: i64,
-    ) -> Result<WriteResult, WriteError> {
-        self.inner.trash_collection(collection_key, expected_version).await
-    }
-
-    /// Attaches a file to a parent item via the web API upload flow.
-    ///
-    /// Delegates to the shared write-capable substrate.
-    pub async fn attach_file(
-        &self,
-        parent_item_key: &str,
-        file_path: &str,
-        title: Option<&str>,
-        library_version: Option<i64>,
-    ) -> Result<WriteResult, WriteError> {
-        self.inner.attach_file(parent_item_key, file_path, title, library_version).await
-    }
-
-    /// Replaces an attachment's file via the web API upload flow.
-    ///
-    /// Delegates to the shared write-capable substrate.
-    pub async fn replace_file(
-        &self,
-        attachment_key: &str,
-        expected_version: i64,
-        file_path: &str,
-    ) -> Result<WriteResult, WriteError> {
-        self.inner.replace_file(attachment_key, expected_version, file_path).await
-    }
-}
-
-fn parse_library_id(s: &str) -> Result<i64, String> {
-    crate::zotero_service::parse_library_id_str(s)
 }
 
 #[allow(dead_code)]

@@ -29,21 +29,21 @@ use crate::zotero_service::{CollectionListParams, SearchParams, TagListParams, Z
 
 /// Marker for a validated local client (passed the local health check).
 #[derive(Debug, Clone)]
-pub struct Validated;
+pub(crate) struct Validated;
 
 /// Marker for an authenticated remote client (API key validated + library
 /// access verified).
 #[derive(Debug, Clone)]
-pub struct Authenticated;
+pub(crate) struct Authenticated;
 
 /// Read-capable transport. Implemented for validated local and authenticated
 /// remote clients.
-pub trait ReadCapable: TransportClient {}
+pub(crate) trait ReadCapable: TransportClient {}
 /// Write-capable transport. Implemented for authenticated remote clients only.
-pub trait WriteCapable: TransportClient {}
+pub(crate) trait WriteCapable: TransportClient {}
 
 /// A typed transport client exposing the shared execution-gateway `Client`.
-pub trait TransportClient {
+pub(crate) trait TransportClient {
     /// Returns the shared execution-gateway client.
     fn inner(&self) -> &Client;
     /// The transport source (local or remote).
@@ -54,13 +54,13 @@ pub trait TransportClient {
 
 /// Typed local transport wrapper. Only `Validated` states are usable.
 #[derive(Clone)]
-pub struct LocalClient<State = Validated> {
+pub(crate) struct LocalClient<State = Validated> {
     inner: Client,
     _state: PhantomData<State>,
 }
 
 /// An un-validated local client (constructed but not yet health-checked).
-pub type LocalClientUnvalidated = LocalClient<()>;
+pub(crate) type LocalClientUnvalidated = LocalClient<()>;
 
 impl LocalClient<()> {
     /// Runs the local library-version health check and, on success, returns a
@@ -111,27 +111,6 @@ impl TransportClient for LocalClient<Validated> {
     }
 }
 
-impl LocalClient<Validated> {
-    /// Wraps an existing gateway as validated WITHOUT running the network
-    /// health check.
-    ///
-    /// # Transitional — do not use for production driver construction
-    ///
-    /// This exists ONLY so the legacy synchronous `ZoteroReadService` wrapper
-    /// keeps compiling and testing during Phase 2, before the MCP server is
-    /// rewired to the driver. It **bypasses the OpenSpec verification
-    /// invariant** that only clients that passed the local health check are
-    /// `Validated`. The `ZoteroDriver` uses the verifying async
-    /// [`validate`](Self::validate) path and MUST NOT use this constructor; it
-    /// must be removed once the legacy wrapper is retired in Phase 3.
-    pub(crate) fn presumed_validated(inner: Client) -> Self {
-        Self {
-            inner,
-            _state: PhantomData,
-        }
-    }
-}
-
 impl TransportClient for LocalClient<()> {
     fn inner(&self) -> &Client {
         &self.inner
@@ -141,13 +120,13 @@ impl ReadCapable for LocalClient<Validated> {}
 
 /// Typed remote transport wrapper. Only `Authenticated` states are usable.
 #[derive(Clone)]
-pub struct RemoteClient<State = Authenticated> {
+pub(crate) struct RemoteClient<State = Authenticated> {
     inner: Client,
     _state: PhantomData<State>,
 }
 
 /// An un-authenticated remote client (constructed but not yet verified).
-pub type RemoteClientUnauthenticated = RemoteClient<()>;
+pub(crate) type RemoteClientUnauthenticated = RemoteClient<()>;
 
 impl RemoteClient<()> {
     /// Validates the API key and configured-library access and, on success,
@@ -219,28 +198,6 @@ impl TransportClient for RemoteClient<Authenticated> {
     }
 }
 
-impl RemoteClient<Authenticated> {
-    /// Wraps an existing gateway as authenticated WITHOUT running the network
-    /// checks.
-    ///
-    /// # Transitional — do not use for production driver construction
-    ///
-    /// This exists ONLY so the legacy synchronous `ZoteroWriteService` wrapper
-    /// keeps compiling and testing during Phase 2, before the MCP server is
-    /// rewired to the driver. It **bypasses the OpenSpec verification
-    /// invariant** (it does not run `GET /keys/current` nor the library
-    /// versions check). The `ZoteroDriver` uses the verifying async
-    /// [`authenticate`](Self::authenticate) path and MUST NOT use this
-    /// constructor; it must be removed once the legacy wrapper is retired in
-    /// Phase 3.
-    pub(crate) fn presumed_authenticated(inner: Client) -> Self {
-        Self {
-            inner,
-            _state: PhantomData,
-        }
-    }
-}
-
 impl TransportClient for RemoteClient<()> {
     fn inner(&self) -> &Client {
         &self.inner
@@ -295,7 +252,7 @@ pub(crate) fn build_client(source: Source, base_url: &str, policies: &ClientPoli
 /// service whose callers (MCP handlers, tool modules) match specific variants
 /// to map to tool surfaces.
 #[derive(Debug, thiserror::Error)]
-pub enum DriverError {
+pub(crate) enum DriverError {
     /// No usable read backend exists: neither a validated enabled local client
     /// nor an authenticated enabled remote client is available.
     #[error("no usable Zotero read backend is configured or available")]
@@ -312,9 +269,14 @@ pub enum DriverError {
 }
 
 /// Active Zotero library identity for tool-result `context`.
-#[derive(Debug, Clone)]
-pub struct LibraryIdentity {
+///
+/// Canonical library identity shared by the driver and the MCP result
+/// envelopes; serialized with the `type`/`id` wire shape required by the
+/// `context` contract.
+#[derive(Debug, Clone, serde::Serialize, schemars::JsonSchema)]
+pub(crate) struct LibraryIdentity {
     /// Library type: `"users"` or `"groups"`.
+    #[serde(rename = "type")]
     pub library_type: String,
     /// Library ID (numeric user ID or group ID).
     pub id: String,
@@ -326,7 +288,7 @@ pub struct LibraryIdentity {
 /// `ZoteroService<_>` because Rust cannot directly return either
 /// `ZoteroService<LocalClient<Validated>>` or `ZoteroService<RemoteClient<...>>`
 /// from a single method without an enum facade.
-pub enum SelectedReadService<'a> {
+pub(crate) enum SelectedReadService<'a> {
     /// A local-API-backed read service.
     Local(&'a ZoteroService<LocalClient<Validated>>),
     /// A web-API-backed read service (fallback).
@@ -502,7 +464,7 @@ impl<'a> SelectedReadService<'a> {
 /// `read_service()` / `write_service()` selection used by the MCP layer and
 /// future Zotero-backed tool modules.
 #[derive(Clone)]
-pub struct ZoteroDriver {
+pub(crate) struct ZoteroDriver {
     /// Validated local read service, when the local transport is enabled and
     /// health-checked.
     local: Option<ZoteroService<LocalClient<Validated>>>,
@@ -524,7 +486,7 @@ pub struct ZoteroDriver {
 /// transport configuration; library identity is derived from it (see
 /// [`DriverContext::library_identity`]).
 #[derive(Debug, Clone)]
-pub struct DriverContext {
+pub(crate) struct DriverContext {
     /// Local API base URL.
     pub local_base_url: String,
     /// Web API base URL.
@@ -537,7 +499,7 @@ pub struct DriverContext {
 
 impl DriverContext {
     /// The active library identity, derived from this retained context.
-    pub fn library_identity(&self) -> LibraryIdentity {
+    pub(crate) fn library_identity(&self) -> LibraryIdentity {
         LibraryIdentity {
             library_type: self.library_type.clone(),
             id: self.library_id.clone(),
@@ -558,7 +520,7 @@ impl ZoteroDriver {
     /// Returns a [`DriverError::Config`] when the active library ID is not a
     /// parseable integer; a malformed configuration must not silently become a
     /// different (e.g. library `0`) target.
-    pub async fn new(config: &ZoteroConfig, enablement: TransportEnablement) -> Result<Self, DriverError> {
+    pub(crate) async fn new(config: &ZoteroConfig, enablement: TransportEnablement) -> Result<Self, DriverError> {
         Self::new_with_policies(config, enablement, &ClientPolicies::default()).await
     }
 
@@ -639,18 +601,18 @@ impl ZoteroDriver {
     }
 
     /// Returns the retained non-secret interaction configuration.
-    pub fn context(&self) -> &DriverContext {
+    pub(crate) fn context(&self) -> &DriverContext {
         &self.context
     }
 
     /// Returns the transport enablement this driver was constructed with.
-    pub fn enablement(&self) -> &TransportEnablement {
+    pub(crate) fn enablement(&self) -> &TransportEnablement {
         &self.enablement
     }
 
     /// Returns the active library identity for tool-result `context`, derived
     /// from the retained driver context.
-    pub fn library_identity(&self) -> LibraryIdentity {
+    pub(crate) fn library_identity(&self) -> LibraryIdentity {
         self.context.library_identity()
     }
 
@@ -660,7 +622,7 @@ impl ZoteroDriver {
     /// Selection occurs once per call. If neither usable read path exists, a
     /// no-usable-read-backend error is returned (the MCP layer maps it to an
     /// actionable internal error without a successful envelope).
-    pub fn read_service(&self) -> Result<SelectedReadService<'_>, DriverError> {
+    pub(crate) fn read_service(&self) -> Result<SelectedReadService<'_>, DriverError> {
         if let Some(local) = &self.local {
             return Ok(SelectedReadService::Local(local));
         }
@@ -673,7 +635,7 @@ impl ZoteroDriver {
     /// Returns the remote write-capable service.
     ///
     /// Local availability never changes write routing; writes are remote-only.
-    pub fn write_service(&self) -> Result<&ZoteroService<RemoteClient<Authenticated>>, DriverError> {
+    pub(crate) fn write_service(&self) -> Result<&ZoteroService<RemoteClient<Authenticated>>, DriverError> {
         self.remote.as_ref().ok_or(DriverError::NoWriteBackend)
     }
 }
