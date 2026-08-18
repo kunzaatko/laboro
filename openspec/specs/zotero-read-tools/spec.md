@@ -1,4 +1,12 @@
-## MODIFIED Requirements
+# Zotero Read Tools Specification
+
+## Purpose
+
+Define the MCP read tools for Zotero-native retrieval and search that use the local Zotero API, and the integration-test infrastructure that validates end-to-end read behavior against a seeded Zotero read test collection.
+
+This capability is distinct from semantic retrieval (Qdrant-backed search); the two search modes are not merged.
+
+## Requirements
 
 ### Requirement: MCP SHALL expose Zotero-native read tools
 The system SHALL expose exactly five core Zotero-native read tools for the active configured Zotero library: `zotero_search_items`, `zotero_get_items`, `zotero_list_collections`, `zotero_list_tags`, and `zotero_get_attachment_content`.
@@ -49,8 +57,6 @@ At minimum, read-tool outputs SHALL include:
 #### Scenario: Read result is paginated or truncated
 - **WHEN** a search or list operation cannot return the entire logical result in one response
 - **THEN** the MCP returns pagination or truncation metadata and does not silently omit the extra results
-
-## ADDED Requirements
 
 ### Requirement: Read-tool inputs SHALL use explicit domain-shaped request objects
 The system SHALL define read-tool input schemas as explicit domain-shaped objects rather than flat endpoint-mirroring parameter bags.

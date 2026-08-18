@@ -1,4 +1,10 @@
-## MODIFIED Requirements
+# Zotero Write Tools Specification
+
+## Purpose
+
+Define the MCP write tools for Zotero mutations using the web API: `zotero_write_items`, `zotero_write_collections`, and `zotero_write_attachments`, for the active configured Zotero library. Write operations route through the Zotero web API (never the local API), support optimistic concurrency via expected-version preconditions, first-class partial updates, discriminated batch operation objects, and per-operation outcome and conflict reporting.
+
+## Requirements
 
 ### Requirement: Metadata edits SHALL use the Zotero web API
 The system SHALL route metadata-edit operations through the Zotero web API rather than the local Zotero API.
@@ -52,8 +58,6 @@ The system SHALL provide a partial metadata update flow that modifies only the f
 #### Scenario: Partial collection update changes only hierarchy
 - **WHEN** a caller requests a collection reparenting or rename operation
 - **THEN** the MCP changes only that targeted collection state rather than replacing the full collection record
-
-## ADDED Requirements
 
 ### Requirement: Write-tool inputs SHALL use discriminated batch operation objects
 The system SHALL define write-tool input schemas as batches of explicit discriminated operations rather than as endpoint-shaped request bodies.
