@@ -43,7 +43,7 @@ serde_json = "1.0"
 # Base64 encoding for opaque pagination cursors. Already present in the
 # transitive dependency tree (via reqwest/httpmock); adding as a direct
 # dependency for cursor encode/decode in the read service.
-base64 = "0.22"
+base64 = "0.23"
 
 # HTTP client for Zotero web API and other REST integrations.
 # The `query` and `stream` features are required by progenitor's generated
@@ -93,7 +93,7 @@ rusqlite = { version = "0.40", features = ["bundled"] }
 # Justified: the Zotero web API requires an MD5 hash of file content for the
 # attachment upload authorization step. Hand-writing MD5 would be error-prone;
 # this crate is small, focused, and well-maintained.
-md-5 = "0.10"
+md-5 = "0.11"
 
 # Per-client rate limiting for the Zotero API execution gateway.
 # Justified by the OpenSpec change (zotero-library-driver/spec.md): the remote
@@ -113,7 +113,7 @@ governor = "0.10"
 # jitter picks a delay uniformly in [0, backoff_cap], which avoids thundering-
 # herd retry storms. `rand` provides the CSPRNG-backed uniform sampling needed
 # for this; hand-rolling a PRNG would be unverified.
-rand = "0.9"
+rand = "0.10"
 
 # Structured logging for driver verification and integration events.
 # Justified by the OpenSpec change (zotero-library-driver/spec.md): enabled
@@ -131,7 +131,11 @@ tracing = "0.1"
 # stderr via `with_writer`. `env-filter` honours `RUST_LOG` for level
 # filtering. Already vendored in Cargo.lock (via tracing-test), so this adds
 # no new transitive crate.
-tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt", "registry"] }
+tracing-subscriber = { version = "0.3", features = [
+  "env-filter",
+  "fmt",
+  "registry",
+] }
 
 [features]
 test-support = []

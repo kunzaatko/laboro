@@ -25,7 +25,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use governor::{Quota, RateLimiter};
-use rand::Rng;
+use rand::RngExt;
 use tokio::sync::Mutex;
 
 use crate::integrations::zotero_web;
