@@ -51,10 +51,10 @@ use generated::MockServerExt;
 fn mock_health_check(server: &httpmock::MockServer) {
     let limit = std::num::NonZeroU64::new(1).expect("1 is non-zero");
     server.list_top_items(|when, then| {
-        when.library_type(types::ListTopItemsLibraryType::Users)
+        when.library_type(types::LibraryType::Users)
             .library_id(0)
             .limit(limit)
-            .format(types::ListTopItemsFormat::Json)
+            .format(types::OutputFormat::Json)
             .zotero_api_version(3);
         let empty: Vec<types::Item> = Vec::new();
         then.ok(&empty).into_inner().header(LAST_MODIFIED_VERSION_HEADER, "1");
@@ -136,7 +136,7 @@ async fn read_get_item_parses_response_and_version() {
     let item = item("ABCD2345", 42, "book", "The Pragmatic Programmer");
 
     server.get_item(|when, then| {
-        when.library_type(types::GetItemLibraryType::Users)
+        when.library_type(types::LibraryType::Users)
             .library_id(0)
             .item_key(&"ABCD2345".parse().expect("valid key"))
             .zotero_api_version(3);
@@ -158,9 +158,7 @@ async fn read_get_item_maps_404_to_api_error() {
     mock_health_check(&server);
 
     server.get_item(|when, then| {
-        when.library_type(types::GetItemLibraryType::Users)
-            .library_id(0)
-            .item_key(&"NTFND9XY".parse().expect("valid key"));
+        when.library_type(types::LibraryType::Users).library_id(0).item_key(&"NTFND9XY".parse().expect("valid key"));
         then.not_found();
     });
 
@@ -179,6 +177,59 @@ async fn read_get_item_maps_404_to_api_error() {
     }
 }
 
+/// Regression test for the `deduplicate-zotero-generated-schema-types` change.
+///
+/// A single canonical `types::LibraryType` (and `types::OutputFormat`) value is
+/// shared across multiple generated operation builders. Before the change each
+/// operation generated its own nominal `*LibraryType` / `*Format` enum, so the
+/// same value had to be typed/parsed per operation. This binds one value and
+/// reuses it across distinct builders to prove the shared types are drop-in.
+#[tokio::test]
+async fn canonical_types_reuse_across_operation_builders() {
+    let server = httpmock::MockServer::start();
+
+    // A single value of each canonical enum, parsed once from the wire string.
+    let library_type: types::LibraryType = "users".parse().expect("canonical users parses");
+    let output_format: types::OutputFormat = "json".parse().expect("canonical json parses");
+
+    // Inline the driver health check so the same parsed `output_format` value is
+    // passed to the `list_top_items` builder (proves the canonical type is
+    // consumed by a builder, not just parsed). Also reuses `library_type`.
+    server.list_top_items(|when, then| {
+        when.library_type(library_type)
+            .library_id(0)
+            .limit(std::num::NonZeroU64::new(1).expect("1 is non-zero"))
+            .format(output_format)
+            .zotero_api_version(3);
+        let empty: Vec<types::Item> = Vec::new();
+        then.ok(&empty).into_inner().header(LAST_MODIFIED_VERSION_HEADER, "1");
+    });
+
+    let item = item("ABCD2345", 42, "book", "The Pragmatic Programmer");
+
+    // Same canonical `library_type` value shared by the get and list builders.
+    server.get_item(|when, then| {
+        when.library_type(library_type).library_id(0).item_key(&"ABCD2345".parse().expect("key"));
+        then.ok(&item).into_inner().header(LAST_MODIFIED_VERSION_HEADER, "42");
+    });
+    server.list_items(|when, then| {
+        when.library_type(library_type).library_id(0).q("rust").zotero_api_version(3);
+        then.ok(&vec![item.clone()]).into_inner().header(LAST_MODIFIED_VERSION_HEADER, "100");
+    });
+
+    let driver = driver_at(&server.base_url(), false).await;
+    let service = driver.read_service().expect("read service should be available");
+
+    // Drive both operations through the same canonical type.
+    let got = service.get_item("ABCD2345").await.expect("get_item should succeed");
+    assert_eq!(got.data.key, "ABCD2345");
+    assert_eq!(got.library_version, Some(42));
+
+    let listed = service.search_items("rust").await.expect("search_items should succeed");
+    assert_eq!(listed.data.len(), 1);
+    assert_eq!(listed.data[0].key, "ABCD2345");
+}
+
 #[tokio::test]
 async fn read_search_items_returns_versioned_list() {
     let server = httpmock::MockServer::start();
@@ -188,7 +239,7 @@ async fn read_search_items_returns_versioned_list() {
         vec![item("KEY2345A", 10, "journalArticle", "Rust Safety"), item("KEY2345B", 11, "book", "Async Patterns")];
 
     server.list_items(|when, then| {
-        when.library_type(types::ListItemsLibraryType::Users).library_id(0).q("rust").zotero_api_version(3);
+        when.library_type(types::LibraryType::Users).library_id(0).q("rust").zotero_api_version(3);
         then.ok(&items).into_inner().header(LAST_MODIFIED_VERSION_HEADER, "100");
     });
 
@@ -218,7 +269,7 @@ async fn write_patch_item_returns_new_version() {
     };
 
     server.patch_item(|when, then| {
-        when.library_type(types::PatchItemLibraryType::Users)
+        when.library_type(types::LibraryType::Users)
             .library_id(0)
             .item_key(&"ABCD2345".parse().expect("valid key"))
             .if_unmodified_since_version(10)
@@ -248,7 +299,7 @@ async fn write_patch_item_412_maps_to_conflict() {
     };
 
     server.patch_item(|when, then| {
-        when.library_type(types::PatchItemLibraryType::Users)
+        when.library_type(types::LibraryType::Users)
             .library_id(0)
             .item_key(&"ABCD2345".parse().expect("valid key"))
             .if_unmodified_since_version(10)
@@ -284,7 +335,7 @@ async fn write_delete_item_returns_new_version() {
     mock_remote_auth(&server);
 
     server.delete_item(|when, then| {
-        when.library_type(types::DeleteItemLibraryType::Users)
+        when.library_type(types::LibraryType::Users)
             .library_id(0)
             .item_key(&"DEL2345X".parse().expect("valid key"))
             .if_unmodified_since_version(5)
@@ -308,7 +359,7 @@ async fn write_delete_item_412_maps_to_conflict() {
     mock_remote_auth(&server);
 
     server.delete_item(|when, then| {
-        when.library_type(types::DeleteItemLibraryType::Users)
+        when.library_type(types::LibraryType::Users)
             .library_id(0)
             .item_key(&"DEL2345X".parse().expect("valid key"))
             .if_unmodified_since_version(5)
@@ -348,10 +399,7 @@ async fn write_create_item_returns_key_and_version() {
     response.success.insert("0".into(), "NEWKEY9X".into());
 
     server.create_items(|when, then| {
-        when.library_type(types::CreateItemsLibraryType::Users)
-            .library_id(0)
-            .zotero_api_key("test-key")
-            .zotero_api_version(3);
+        when.library_type(types::LibraryType::Users).library_id(0).zotero_api_key("test-key").zotero_api_version(3);
         then.ok(&response).into_inner().header(LAST_MODIFIED_VERSION_HEADER, "1");
     });
 
@@ -372,7 +420,7 @@ async fn write_create_item_412_maps_to_conflict() {
     let item = item_data("book", "Conflicting Create");
 
     server.create_items(|when, then| {
-        when.library_type(types::CreateItemsLibraryType::Users)
+        when.library_type(types::LibraryType::Users)
             .library_id(0)
             .if_unmodified_since_version(3)
             .zotero_api_key("test-key")
@@ -410,7 +458,7 @@ async fn write_patch_item_400_maps_to_api_error() {
     };
 
     server.patch_item(|when, then| {
-        when.library_type(types::PatchItemLibraryType::Users)
+        when.library_type(types::LibraryType::Users)
             .library_id(0)
             .item_key(&"BADRQS9X".parse().expect("valid key"))
             .if_unmodified_since_version(1)

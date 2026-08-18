@@ -1317,17 +1317,7 @@
         "description": "Returns all items excluding trashed. Supports search, sort, pagination, format=versions/keys for sync.",
         "parameters": [
           {
-            "name": "libraryType",
-            "in": "path",
-            "required": true,
-            "description": "Whether the library belongs to a user or a group.",
-            "schema": {
-              "type": "string",
-              "enum": [
-                "users",
-                "groups"
-              ]
-            }
+            "$ref": "#/components/parameters/LibraryType"
           },
           {
             "name": "libraryId",
@@ -1359,35 +1349,7 @@
             }
           },
           {
-            "name": "format",
-            "in": "query",
-            "required": false,
-            "description": "Output format. json=JSON array/object, keys=newline keys, versions=key→version map, atom=Atom feed, bib=bibliography XHTML, others=export formats.",
-            "schema": {
-              "type": "string",
-              "enum": [
-                "json",
-                "keys",
-                "versions",
-                "atom",
-                "bib",
-                "bibtex",
-                "biblatex",
-                "bookmarks",
-                "coins",
-                "csljson",
-                "csv",
-                "mods",
-                "refer",
-                "rdf_bibliontology",
-                "rdf_dc",
-                "rdf_zotero",
-                "ris",
-                "tei",
-                "wikipedia"
-              ],
-              "default": "json"
-            }
+            "$ref": "#/components/parameters/Format"
           },
           {
             "name": "include",
@@ -1411,44 +1373,10 @@
             }
           },
           {
-            "name": "sort",
-            "in": "query",
-            "required": false,
-            "description": "Field to sort by. numItems is for tags only.",
-            "schema": {
-              "type": "string",
-              "enum": [
-                "dateAdded",
-                "dateModified",
-                "title",
-                "creator",
-                "itemType",
-                "date",
-                "publisher",
-                "publicationTitle",
-                "journalAbbreviation",
-                "language",
-                "accessDate",
-                "libraryCatalog",
-                "callNumber",
-                "rights",
-                "addedBy",
-                "numItems"
-              ]
-            }
+            "$ref": "#/components/parameters/Sort"
           },
           {
-            "name": "direction",
-            "in": "query",
-            "required": false,
-            "description": "Sort direction.",
-            "schema": {
-              "type": "string",
-              "enum": [
-                "asc",
-                "desc"
-              ]
-            }
+            "$ref": "#/components/parameters/Direction"
           },
           {
             "name": "limit",
@@ -1483,18 +1411,7 @@
             }
           },
           {
-            "name": "qmode",
-            "in": "query",
-            "required": false,
-            "description": "Quick search mode for items. 'everything' includes full-text content.",
-            "schema": {
-              "type": "string",
-              "enum": [
-                "titleCreatorYear",
-                "everything"
-              ],
-              "default": "titleCreatorYear"
-            }
+            "$ref": "#/components/parameters/QModeItems"
           },
           {
             "name": "itemType",
@@ -1524,18 +1441,7 @@
             }
           },
           {
-            "name": "includeTrashed",
-            "in": "query",
-            "required": false,
-            "description": "Include trashed items.",
-            "schema": {
-              "type": "integer",
-              "enum": [
-                0,
-                1
-              ],
-              "default": 0
-            }
+            "$ref": "#/components/parameters/IncludeTrashed"
           },
           {
             "name": "If-Modified-Since-Version",
@@ -1566,18 +1472,7 @@
             }
           },
           {
-            "name": "linkwrap",
-            "in": "query",
-            "required": false,
-            "description": "Set to 1 to wrap URLs/DOIs as links in bib/citation output.",
-            "schema": {
-              "type": "integer",
-              "enum": [
-                0,
-                1
-              ],
-              "default": 0
-            }
+            "$ref": "#/components/parameters/Linkwrap"
           }
         ],
         "responses": {
@@ -1776,17 +1671,7 @@
         "description": "Returns top-level items excluding trashed and child items.",
         "parameters": [
           {
-            "name": "libraryType",
-            "in": "path",
-            "required": true,
-            "description": "Whether the library belongs to a user or a group.",
-            "schema": {
-              "type": "string",
-              "enum": [
-                "users",
-                "groups"
-              ]
-            }
+            "$ref": "#/components/parameters/LibraryType"
           },
           {
             "name": "libraryId",
@@ -1818,35 +1703,7 @@
             }
           },
           {
-            "name": "format",
-            "in": "query",
-            "required": false,
-            "description": "Output format. json=JSON array/object, keys=newline keys, versions=key→version map, atom=Atom feed, bib=bibliography XHTML, others=export formats.",
-            "schema": {
-              "type": "string",
-              "enum": [
-                "json",
-                "keys",
-                "versions",
-                "atom",
-                "bib",
-                "bibtex",
-                "biblatex",
-                "bookmarks",
-                "coins",
-                "csljson",
-                "csv",
-                "mods",
-                "refer",
-                "rdf_bibliontology",
-                "rdf_dc",
-                "rdf_zotero",
-                "ris",
-                "tei",
-                "wikipedia"
-              ],
-              "default": "json"
-            }
+            "$ref": "#/components/parameters/Format"
           },
           {
             "name": "include",
@@ -1870,44 +1727,10 @@
             }
           },
           {
-            "name": "sort",
-            "in": "query",
-            "required": false,
-            "description": "Field to sort by. numItems is for tags only.",
-            "schema": {
-              "type": "string",
-              "enum": [
-                "dateAdded",
-                "dateModified",
-                "title",
-                "creator",
-                "itemType",
-                "date",
-                "publisher",
-                "publicationTitle",
-                "journalAbbreviation",
-                "language",
-                "accessDate",
-                "libraryCatalog",
-                "callNumber",
-                "rights",
-                "addedBy",
-                "numItems"
-              ]
-            }
+            "$ref": "#/components/parameters/Sort"
           },
           {
-            "name": "direction",
-            "in": "query",
-            "required": false,
-            "description": "Sort direction.",
-            "schema": {
-              "type": "string",
-              "enum": [
-                "asc",
-                "desc"
-              ]
-            }
+            "$ref": "#/components/parameters/Direction"
           },
           {
             "name": "limit",
@@ -1942,18 +1765,7 @@
             }
           },
           {
-            "name": "qmode",
-            "in": "query",
-            "required": false,
-            "description": "Quick search mode for items. 'everything' includes full-text content.",
-            "schema": {
-              "type": "string",
-              "enum": [
-                "titleCreatorYear",
-                "everything"
-              ],
-              "default": "titleCreatorYear"
-            }
+            "$ref": "#/components/parameters/QModeItems"
           },
           {
             "name": "itemType",
@@ -1983,18 +1795,7 @@
             }
           },
           {
-            "name": "includeTrashed",
-            "in": "query",
-            "required": false,
-            "description": "Include trashed items.",
-            "schema": {
-              "type": "integer",
-              "enum": [
-                0,
-                1
-              ],
-              "default": 0
-            }
+            "$ref": "#/components/parameters/IncludeTrashed"
           },
           {
             "name": "If-Modified-Since-Version",
@@ -2025,18 +1826,7 @@
             }
           },
           {
-            "name": "linkwrap",
-            "in": "query",
-            "required": false,
-            "description": "Set to 1 to wrap URLs/DOIs as links in bib/citation output.",
-            "schema": {
-              "type": "integer",
-              "enum": [
-                0,
-                1
-              ],
-              "default": 0
-            }
+            "$ref": "#/components/parameters/Linkwrap"
           }
         ],
         "responses": {
@@ -3675,17 +3465,7 @@
         "description": "Returns tags assigned to top-level items.",
         "parameters": [
           {
-            "name": "libraryType",
-            "in": "path",
-            "required": true,
-            "description": "Whether the library belongs to a user or a group.",
-            "schema": {
-              "type": "string",
-              "enum": [
-                "users",
-                "groups"
-              ]
-            }
+            "$ref": "#/components/parameters/LibraryType"
           },
           {
             "name": "libraryId",
@@ -3717,75 +3497,13 @@
             }
           },
           {
-            "name": "format",
-            "in": "query",
-            "required": false,
-            "description": "Output format. json=JSON array/object, keys=newline keys, versions=key→version map, atom=Atom feed, bib=bibliography XHTML, others=export formats.",
-            "schema": {
-              "type": "string",
-              "enum": [
-                "json",
-                "keys",
-                "versions",
-                "atom",
-                "bib",
-                "bibtex",
-                "biblatex",
-                "bookmarks",
-                "coins",
-                "csljson",
-                "csv",
-                "mods",
-                "refer",
-                "rdf_bibliontology",
-                "rdf_dc",
-                "rdf_zotero",
-                "ris",
-                "tei",
-                "wikipedia"
-              ],
-              "default": "json"
-            }
+            "$ref": "#/components/parameters/Format"
           },
           {
-            "name": "sort",
-            "in": "query",
-            "required": false,
-            "description": "Field to sort by. numItems is for tags only.",
-            "schema": {
-              "type": "string",
-              "enum": [
-                "dateAdded",
-                "dateModified",
-                "title",
-                "creator",
-                "itemType",
-                "date",
-                "publisher",
-                "publicationTitle",
-                "journalAbbreviation",
-                "language",
-                "accessDate",
-                "libraryCatalog",
-                "callNumber",
-                "rights",
-                "addedBy",
-                "numItems"
-              ]
-            }
+            "$ref": "#/components/parameters/Sort"
           },
           {
-            "name": "direction",
-            "in": "query",
-            "required": false,
-            "description": "Sort direction.",
-            "schema": {
-              "type": "string",
-              "enum": [
-                "asc",
-                "desc"
-              ]
-            }
+            "$ref": "#/components/parameters/Direction"
           },
           {
             "name": "limit",
@@ -3882,17 +3600,7 @@
         "description": "Returns tags assigned to items in the trash.",
         "parameters": [
           {
-            "name": "libraryType",
-            "in": "path",
-            "required": true,
-            "description": "Whether the library belongs to a user or a group.",
-            "schema": {
-              "type": "string",
-              "enum": [
-                "users",
-                "groups"
-              ]
-            }
+            "$ref": "#/components/parameters/LibraryType"
           },
           {
             "name": "libraryId",
@@ -3924,75 +3632,13 @@
             }
           },
           {
-            "name": "format",
-            "in": "query",
-            "required": false,
-            "description": "Output format. json=JSON array/object, keys=newline keys, versions=key→version map, atom=Atom feed, bib=bibliography XHTML, others=export formats.",
-            "schema": {
-              "type": "string",
-              "enum": [
-                "json",
-                "keys",
-                "versions",
-                "atom",
-                "bib",
-                "bibtex",
-                "biblatex",
-                "bookmarks",
-                "coins",
-                "csljson",
-                "csv",
-                "mods",
-                "refer",
-                "rdf_bibliontology",
-                "rdf_dc",
-                "rdf_zotero",
-                "ris",
-                "tei",
-                "wikipedia"
-              ],
-              "default": "json"
-            }
+            "$ref": "#/components/parameters/Format"
           },
           {
-            "name": "sort",
-            "in": "query",
-            "required": false,
-            "description": "Field to sort by. numItems is for tags only.",
-            "schema": {
-              "type": "string",
-              "enum": [
-                "dateAdded",
-                "dateModified",
-                "title",
-                "creator",
-                "itemType",
-                "date",
-                "publisher",
-                "publicationTitle",
-                "journalAbbreviation",
-                "language",
-                "accessDate",
-                "libraryCatalog",
-                "callNumber",
-                "rights",
-                "addedBy",
-                "numItems"
-              ]
-            }
+            "$ref": "#/components/parameters/Sort"
           },
           {
-            "name": "direction",
-            "in": "query",
-            "required": false,
-            "description": "Sort direction.",
-            "schema": {
-              "type": "string",
-              "enum": [
-                "asc",
-                "desc"
-              ]
-            }
+            "$ref": "#/components/parameters/Direction"
           },
           {
             "name": "limit",
@@ -4277,17 +3923,7 @@
         "description": "Returns tags assigned to items in My Publications.",
         "parameters": [
           {
-            "name": "libraryType",
-            "in": "path",
-            "required": true,
-            "description": "Whether the library belongs to a user or a group.",
-            "schema": {
-              "type": "string",
-              "enum": [
-                "users",
-                "groups"
-              ]
-            }
+            "$ref": "#/components/parameters/LibraryType"
           },
           {
             "name": "libraryId",
@@ -4319,75 +3955,13 @@
             }
           },
           {
-            "name": "format",
-            "in": "query",
-            "required": false,
-            "description": "Output format. json=JSON array/object, keys=newline keys, versions=key→version map, atom=Atom feed, bib=bibliography XHTML, others=export formats.",
-            "schema": {
-              "type": "string",
-              "enum": [
-                "json",
-                "keys",
-                "versions",
-                "atom",
-                "bib",
-                "bibtex",
-                "biblatex",
-                "bookmarks",
-                "coins",
-                "csljson",
-                "csv",
-                "mods",
-                "refer",
-                "rdf_bibliontology",
-                "rdf_dc",
-                "rdf_zotero",
-                "ris",
-                "tei",
-                "wikipedia"
-              ],
-              "default": "json"
-            }
+            "$ref": "#/components/parameters/Format"
           },
           {
-            "name": "sort",
-            "in": "query",
-            "required": false,
-            "description": "Field to sort by. numItems is for tags only.",
-            "schema": {
-              "type": "string",
-              "enum": [
-                "dateAdded",
-                "dateModified",
-                "title",
-                "creator",
-                "itemType",
-                "date",
-                "publisher",
-                "publicationTitle",
-                "journalAbbreviation",
-                "language",
-                "accessDate",
-                "libraryCatalog",
-                "callNumber",
-                "rights",
-                "addedBy",
-                "numItems"
-              ]
-            }
+            "$ref": "#/components/parameters/Sort"
           },
           {
-            "name": "direction",
-            "in": "query",
-            "required": false,
-            "description": "Sort direction.",
-            "schema": {
-              "type": "string",
-              "enum": [
-                "asc",
-                "desc"
-              ]
-            }
+            "$ref": "#/components/parameters/Direction"
           },
           {
             "name": "limit",
@@ -4993,11 +4567,7 @@
         "required": true,
         "description": "Whether the library belongs to a user or a group.",
         "schema": {
-          "type": "string",
-          "enum": [
-            "users",
-            "groups"
-          ]
+          "$ref": "#/components/schemas/LibraryType"
         }
       },
       "LibraryId": {
@@ -5075,29 +4645,7 @@
         "required": false,
         "description": "Output format. json=JSON array/object, keys=newline keys, versions=key→version map, atom=Atom feed, bib=bibliography XHTML, others=export formats.",
         "schema": {
-          "type": "string",
-          "enum": [
-            "json",
-            "keys",
-            "versions",
-            "atom",
-            "bib",
-            "bibtex",
-            "biblatex",
-            "bookmarks",
-            "coins",
-            "csljson",
-            "csv",
-            "mods",
-            "refer",
-            "rdf_bibliontology",
-            "rdf_dc",
-            "rdf_zotero",
-            "ris",
-            "tei",
-            "wikipedia"
-          ],
-          "default": "json"
+          "$ref": "#/components/schemas/OutputFormat"
         }
       },
       "Include": {
@@ -5138,25 +4686,7 @@
         "required": false,
         "description": "Field to sort by. numItems is for tags only.",
         "schema": {
-          "type": "string",
-          "enum": [
-            "dateAdded",
-            "dateModified",
-            "title",
-            "creator",
-            "itemType",
-            "date",
-            "publisher",
-            "publicationTitle",
-            "journalAbbreviation",
-            "language",
-            "accessDate",
-            "libraryCatalog",
-            "callNumber",
-            "rights",
-            "addedBy",
-            "numItems"
-          ]
+          "$ref": "#/components/schemas/SortField"
         }
       },
       "Direction": {
@@ -5165,11 +4695,7 @@
         "required": false,
         "description": "Sort direction.",
         "schema": {
-          "type": "string",
-          "enum": [
-            "asc",
-            "desc"
-          ]
+          "$ref": "#/components/schemas/SortDirection"
         }
       },
       "Limit": {
@@ -5210,12 +4736,7 @@
         "required": false,
         "description": "Quick search mode for items. 'everything' includes full-text content.",
         "schema": {
-          "type": "string",
-          "enum": [
-            "titleCreatorYear",
-            "everything"
-          ],
-          "default": "titleCreatorYear"
+          "$ref": "#/components/schemas/ItemSearchMode"
         }
       },
       "QModeTags": {
@@ -5292,12 +4813,7 @@
         "required": false,
         "description": "Include trashed items.",
         "schema": {
-          "type": "integer",
-          "enum": [
-            0,
-            1
-          ],
-          "default": 0
+          "$ref": "#/components/schemas/IncludeTrashed"
         }
       },
       "IfUnmodifiedSinceVersion": {
@@ -5362,12 +4878,7 @@
         "required": false,
         "description": "Set to 1 to wrap URLs/DOIs as links in bib/citation output.",
         "schema": {
-          "type": "integer",
-          "enum": [
-            0,
-            1
-          ],
-          "default": 0
+          "$ref": "#/components/schemas/Linkwrap"
         }
       },
       "ItemQ": {
@@ -5481,11 +4992,7 @@
         "description": "Library that the object belongs to.",
         "properties": {
           "type": {
-            "type": "string",
-            "enum": [
-              "user",
-              "group"
-            ]
+            "$ref": "#/components/schemas/LibraryObjectType"
           },
           "id": {
             "type": "integer",
@@ -6232,12 +5739,16 @@
         "properties": {
           "success": {
             "type": "object",
-            "additionalProperties": { "type": "string" },
+            "additionalProperties": {
+              "type": "string"
+            },
             "description": "index → created item key (string)."
           },
           "unchanged": {
             "type": "object",
-            "additionalProperties": { "type": "string" },
+            "additionalProperties": {
+              "type": "string"
+            },
             "description": "index → object key (unchanged)."
           },
           "failed": {
@@ -6423,6 +5934,97 @@
             "type": "string"
           }
         }
+      },
+      "LibraryType": {
+        "type": "string",
+        "enum": [
+          "users",
+          "groups"
+        ]
+      },
+      "LibraryObjectType": {
+        "type": "string",
+        "enum": [
+          "user",
+          "group"
+        ]
+      },
+      "OutputFormat": {
+        "type": "string",
+        "enum": [
+          "json",
+          "keys",
+          "versions",
+          "atom",
+          "bib",
+          "bibtex",
+          "biblatex",
+          "bookmarks",
+          "coins",
+          "csljson",
+          "csv",
+          "mods",
+          "refer",
+          "rdf_bibliontology",
+          "rdf_dc",
+          "rdf_zotero",
+          "ris",
+          "tei",
+          "wikipedia"
+        ],
+        "default": "json"
+      },
+      "SortField": {
+        "type": "string",
+        "enum": [
+          "dateAdded",
+          "dateModified",
+          "title",
+          "creator",
+          "itemType",
+          "date",
+          "publisher",
+          "publicationTitle",
+          "journalAbbreviation",
+          "language",
+          "accessDate",
+          "libraryCatalog",
+          "callNumber",
+          "rights",
+          "addedBy",
+          "numItems"
+        ]
+      },
+      "SortDirection": {
+        "type": "string",
+        "enum": [
+          "asc",
+          "desc"
+        ]
+      },
+      "ItemSearchMode": {
+        "type": "string",
+        "enum": [
+          "titleCreatorYear",
+          "everything"
+        ],
+        "default": "titleCreatorYear"
+      },
+      "IncludeTrashed": {
+        "type": "integer",
+        "enum": [
+          0,
+          1
+        ],
+        "default": 0
+      },
+      "Linkwrap": {
+        "type": "integer",
+        "enum": [
+          0,
+          1
+        ],
+        "default": 0
       }
     }
   }

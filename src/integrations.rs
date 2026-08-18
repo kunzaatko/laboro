@@ -194,13 +194,14 @@ pub fn extract_total_results(headers: &reqwest::header::HeaderMap) -> Option<u64
     headers.get(TOTAL_RESULTS_HEADER).and_then(|v| v.to_str().ok()).and_then(|s| s.parse::<u64>().ok())
 }
 
-/// Parses a library type string into a progenitor-generated enum.
+/// Parses a library type string into the progenitor-generated canonical
+/// [`LibraryType`] enum.
 ///
-/// Each generated operation has its own `LibraryType` enum (e.g.
-/// `GetItemLibraryType`, `PatchItemLibraryType`). These are structurally
-/// identical (variants `Users` and `Groups`) but are distinct types. This
-/// generic helper reuses the `FromStr` impl that progenitor generates for each
-/// enum, avoiding per-operation parser duplication.
+/// All operations that take the `libraryType` path parameter reference the
+/// canonical `LibraryType` schema (`users`/`groups`), so every generated
+/// builder consumes the same `types::LibraryType` type. The helper stays
+/// generic over `FromStr` so callers (read and write services) can share one
+/// parsing pathway and the test-support surface can reuse it.
 ///
 /// The error string is formatted for `ZoteroApiError::Config` but returned as
 /// a generic `String` so both [`ReadError`][crate::zotero::contracts::ReadError]
@@ -276,16 +277,16 @@ mod tests {
     }
 
     #[test]
-    fn parse_library_type_patch_valid() {
-        let r: types::PatchItemLibraryType = parse_library_type("users").expect("users should parse");
-        assert!(matches!(r, types::PatchItemLibraryType::Users));
-        let r: types::PatchItemLibraryType = parse_library_type("groups").expect("groups should parse");
-        assert!(matches!(r, types::PatchItemLibraryType::Groups));
+    fn parse_library_type_canonical_valid() {
+        let r: types::LibraryType = parse_library_type("users").expect("users should parse");
+        assert!(matches!(r, types::LibraryType::Users));
+        let r: types::LibraryType = parse_library_type("groups").expect("groups should parse");
+        assert!(matches!(r, types::LibraryType::Groups));
     }
 
     #[test]
-    fn parse_library_type_patch_invalid() {
-        let r: Result<types::PatchItemLibraryType, String> = parse_library_type("invalid");
+    fn parse_library_type_canonical_invalid() {
+        let r: Result<types::LibraryType, String> = parse_library_type("invalid");
         assert!(r.is_err());
     }
 }

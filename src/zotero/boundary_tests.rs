@@ -243,17 +243,17 @@ async fn indexing_can_use_read_capability_without_client_access() {
     let limit = std::num::NonZeroU64::new(1).expect("1 is non-zero");
     // Local health check (read path validated).
     server.list_top_items(|when, then| {
-        when.library_type(types::ListTopItemsLibraryType::Users)
+        when.library_type(types::LibraryType::Users)
             .library_id(0)
             .limit(limit)
-            .format(types::ListTopItemsFormat::Json)
+            .format(types::OutputFormat::Json)
             .zotero_api_version(3);
         let empty: Vec<types::Item> = Vec::new();
         then.ok(&empty).into_inner().header("Last-Modified-Version", "1");
     });
     // Advance search returning one item.
     server.list_items(|when, then| {
-        when.library_type(types::ListItemsLibraryType::Users).library_id(0).q("rust").zotero_api_version(3);
+        when.library_type(types::LibraryType::Users).library_id(0).q("rust").zotero_api_version(3);
         let items = vec![sdk_item("INGST1", 5, "Rust in Practice")];
         then.ok(&items).into_inner().header("Last-Modified-Version", "5");
     });

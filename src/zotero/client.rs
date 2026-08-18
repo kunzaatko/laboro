@@ -667,10 +667,10 @@ mod tests {
         let server = httpmock::MockServer::start();
         let limit = NonZeroU64::new(1).expect("1 is non-zero");
         server.list_top_items(|when, then| {
-            when.library_type(types::ListTopItemsLibraryType::Users)
+            when.library_type(types::LibraryType::Users)
                 .library_id(0)
                 .limit(limit)
-                .format(types::ListTopItemsFormat::Versions)
+                .format(types::OutputFormat::Versions)
                 .zotero_api_version(3);
             let empty: Vec<types::Item> = Vec::new();
             then.ok(&empty).into_inner().header(LAST_MODIFIED_VERSION_HEADER, "1").delay(Duration::from_millis(60));
@@ -700,10 +700,10 @@ mod tests {
                             peak.fetch_max(current, Ordering::SeqCst);
                             let result = sdk
                                 .list_top_items()
-                                .library_type(types::ListTopItemsLibraryType::Users)
+                                .library_type(types::LibraryType::Users)
                                 .library_id(0)
                                 .limit(limit)
-                                .format(types::ListTopItemsFormat::Versions)
+                                .format(types::OutputFormat::Versions)
                                 .zotero_api_version(3)
                                 .send()
                                 .await;
@@ -728,7 +728,7 @@ mod tests {
         let server = httpmock::MockServer::start();
 
         server.get_item(|when, then| {
-            when.library_type(types::GetItemLibraryType::Users)
+            when.library_type(types::LibraryType::Users)
                 .library_id(0)
                 .item_key(&"ABCD2345".parse().expect("valid key"))
                 .zotero_api_version(3);
@@ -736,7 +736,7 @@ mod tests {
         });
         let ok_item = item("EFGH6789", 7, "book", "Recovered");
         server.get_item(|when, then| {
-            when.library_type(types::GetItemLibraryType::Users)
+            when.library_type(types::LibraryType::Users)
                 .library_id(0)
                 .item_key(&"EFGH6789".parse().expect("valid key"))
                 .zotero_api_version(3);
@@ -760,7 +760,7 @@ mod tests {
                             "EFGH6789"
                         };
                         sdk.get_item()
-                            .library_type(types::GetItemLibraryType::Users)
+                            .library_type(types::LibraryType::Users)
                             .library_id(0)
                             .item_key(key)
                             .zotero_api_version(3)
@@ -780,7 +780,7 @@ mod tests {
     async fn retries_get_on_408_and_429_retry_after() {
         let server_408 = httpmock::MockServer::start();
         server_408.get_item(|when, then| {
-            when.library_type(types::GetItemLibraryType::Users)
+            when.library_type(types::LibraryType::Users)
                 .library_id(0)
                 .item_key(&"JKLM2345".parse().expect("valid key"))
                 .zotero_api_version(3);
@@ -788,7 +788,7 @@ mod tests {
         });
         let ok_after_408 = item("NPQR6789", 8, "book", "After 408");
         server_408.get_item(|when, then| {
-            when.library_type(types::GetItemLibraryType::Users)
+            when.library_type(types::LibraryType::Users)
                 .library_id(0)
                 .item_key(&"NPQR6789".parse().expect("valid key"))
                 .zotero_api_version(3);
@@ -813,7 +813,7 @@ mod tests {
                         };
                         sdk_408
                             .get_item()
-                            .library_type(types::GetItemLibraryType::Users)
+                            .library_type(types::LibraryType::Users)
                             .library_id(0)
                             .item_key(key)
                             .zotero_api_version(3)
@@ -828,12 +828,12 @@ mod tests {
 
         let server_429 = httpmock::MockServer::start();
         server_429.list_items(|when, then| {
-            when.library_type(types::ListItemsLibraryType::Users).library_id(0).q("first429").zotero_api_version(3);
+            when.library_type(types::LibraryType::Users).library_id(0).q("first429").zotero_api_version(3);
             then.into_inner().status(429).header(reqwest::header::RETRY_AFTER.as_str(), "1");
         });
         let ok_after_429 = vec![item("WXYZ6789", 9, "book", "After 429")];
         server_429.list_items(|when, then| {
-            when.library_type(types::ListItemsLibraryType::Users).library_id(0).q("after429").zotero_api_version(3);
+            when.library_type(types::LibraryType::Users).library_id(0).q("after429").zotero_api_version(3);
             then.ok(&ok_after_429).into_inner().header(LAST_MODIFIED_VERSION_HEADER, "9");
         });
 
@@ -859,7 +859,7 @@ mod tests {
                         };
                         sdk_429
                             .list_items()
-                            .library_type(types::ListItemsLibraryType::Users)
+                            .library_type(types::LibraryType::Users)
                             .library_id(0)
                             .q(query)
                             .zotero_api_version(3)
@@ -887,14 +887,14 @@ mod tests {
         let server = httpmock::MockServer::start();
 
         server.list_items(|when, then| {
-            when.library_type(types::ListItemsLibraryType::Users).library_id(0).q("first429").zotero_api_version(3);
+            when.library_type(types::LibraryType::Users).library_id(0).q("first429").zotero_api_version(3);
             then.into_inner().status(429).header(reqwest::header::RETRY_AFTER.as_str(), "1");
         });
 
         let item_after_pause = item("ABYZ2345", 12, "book", "After retry-after");
         let items_after_pause = vec![item_after_pause];
         server.list_items(|when, then| {
-            when.library_type(types::ListItemsLibraryType::Users).library_id(0).q("after").zotero_api_version(3);
+            when.library_type(types::LibraryType::Users).library_id(0).q("after").zotero_api_version(3);
             then.ok(&items_after_pause).into_inner().header(LAST_MODIFIED_VERSION_HEADER, "12");
         });
 
@@ -906,7 +906,7 @@ mod tests {
                 let sdk = sdk.clone();
                 async move {
                     sdk.list_items()
-                        .library_type(types::ListItemsLibraryType::Users)
+                        .library_type(types::LibraryType::Users)
                         .library_id(0)
                         .q("first429")
                         .zotero_api_version(3)
@@ -923,7 +923,7 @@ mod tests {
                 let sdk = sdk.clone();
                 async move {
                     sdk.list_items()
-                        .library_type(types::ListItemsLibraryType::Users)
+                        .library_type(types::LibraryType::Users)
                         .library_id(0)
                         .q("after")
                         .zotero_api_version(3)
@@ -946,7 +946,7 @@ mod tests {
 
         let first = item("BCDE2345", 10, "book", "First");
         server.get_item(|when, then| {
-            when.library_type(types::GetItemLibraryType::Users)
+            when.library_type(types::LibraryType::Users)
                 .library_id(0)
                 .item_key(&"BCDE2345".parse().expect("valid key"))
                 .zotero_api_version(3);
@@ -954,7 +954,7 @@ mod tests {
         });
         let second = item("FGHK6789", 11, "book", "Second");
         server.get_item(|when, then| {
-            when.library_type(types::GetItemLibraryType::Users)
+            when.library_type(types::LibraryType::Users)
                 .library_id(0)
                 .item_key(&"FGHK6789".parse().expect("valid key"))
                 .zotero_api_version(3);
@@ -968,7 +968,7 @@ mod tests {
                 let sdk = sdk.clone();
                 async move {
                     sdk.get_item()
-                        .library_type(types::GetItemLibraryType::Users)
+                        .library_type(types::LibraryType::Users)
                         .library_id(0)
                         .item_key("BCDE2345")
                         .zotero_api_version(3)
@@ -986,7 +986,7 @@ mod tests {
                 let sdk = sdk.clone();
                 async move {
                     sdk.get_item()
-                        .library_type(types::GetItemLibraryType::Users)
+                        .library_type(types::LibraryType::Users)
                         .library_id(0)
                         .item_key("FGHK6789")
                         .zotero_api_version(3)
@@ -1009,16 +1009,13 @@ mod tests {
 
         // POST: never retried.
         server.create_items(|when, then| {
-            when.library_type(types::CreateItemsLibraryType::Users)
-                .library_id(0)
-                .zotero_api_key("test-key")
-                .zotero_api_version(3);
+            when.library_type(types::LibraryType::Users).library_id(0).zotero_api_key("test-key").zotero_api_version(3);
             then.into_inner().status(500);
         });
 
         // PATCH with version precondition: retryable.
         server.patch_item(|when, then| {
-            when.library_type(types::PatchItemLibraryType::Users)
+            when.library_type(types::LibraryType::Users)
                 .library_id(0)
                 .item_key(&"QRST2345".parse().expect("valid key"))
                 .if_unmodified_since_version(1)
@@ -1027,7 +1024,7 @@ mod tests {
             then.into_inner().status(500);
         });
         server.patch_item(|when, then| {
-            when.library_type(types::PatchItemLibraryType::Users)
+            when.library_type(types::LibraryType::Users)
                 .library_id(0)
                 .item_key(&"UVWX6789".parse().expect("valid key"))
                 .if_unmodified_since_version(1)
@@ -1038,7 +1035,7 @@ mod tests {
 
         // DELETE with version precondition: retryable.
         server.delete_item(|when, then| {
-            when.library_type(types::DeleteItemLibraryType::Users)
+            when.library_type(types::LibraryType::Users)
                 .library_id(0)
                 .item_key(&"YZAB2345".parse().expect("valid key"))
                 .if_unmodified_since_version(3)
@@ -1047,7 +1044,7 @@ mod tests {
             then.into_inner().status(500);
         });
         server.delete_item(|when, then| {
-            when.library_type(types::DeleteItemLibraryType::Users)
+            when.library_type(types::LibraryType::Users)
                 .library_id(0)
                 .item_key(&"CDEF6789".parse().expect("valid key"))
                 .if_unmodified_since_version(3)
@@ -1058,7 +1055,7 @@ mod tests {
 
         // Unprotected PATCH would be retried if allowed; it must not retry.
         server.patch_item(|when, then| {
-            when.library_type(types::PatchItemLibraryType::Users)
+            when.library_type(types::LibraryType::Users)
                 .library_id(0)
                 .item_key(&"GHJK2345".parse().expect("valid key"))
                 .zotero_api_key("test-key")
@@ -1066,7 +1063,7 @@ mod tests {
             then.into_inner().status(500);
         });
         server.patch_item(|when, then| {
-            when.library_type(types::PatchItemLibraryType::Users)
+            when.library_type(types::LibraryType::Users)
                 .library_id(0)
                 .item_key(&"LMNP6789".parse().expect("valid key"))
                 .zotero_api_key("test-key")
@@ -1076,7 +1073,7 @@ mod tests {
 
         // Unprotected DELETE would be retried if allowed; it must not retry.
         server.delete_item(|when, then| {
-            when.library_type(types::DeleteItemLibraryType::Users)
+            when.library_type(types::LibraryType::Users)
                 .library_id(0)
                 .item_key(&"QRST6789".parse().expect("valid key"))
                 .zotero_api_key("test-key")
@@ -1084,7 +1081,7 @@ mod tests {
             then.into_inner().status(500);
         });
         server.delete_item(|when, then| {
-            when.library_type(types::DeleteItemLibraryType::Users)
+            when.library_type(types::LibraryType::Users)
                 .library_id(0)
                 .item_key(&"UVWX2345".parse().expect("valid key"))
                 .zotero_api_key("test-key")
@@ -1106,7 +1103,7 @@ mod tests {
                     async move {
                         post_attempts.fetch_add(1, Ordering::SeqCst);
                         sdk.create_items()
-                            .library_type(types::CreateItemsLibraryType::Users)
+                            .library_type(types::LibraryType::Users)
                             .library_id(0)
                             .zotero_api_key("test-key")
                             .zotero_api_version(3)
@@ -1141,7 +1138,7 @@ mod tests {
                             "UVWX6789"
                         };
                         sdk.patch_item()
-                            .library_type(types::PatchItemLibraryType::Users)
+                            .library_type(types::LibraryType::Users)
                             .library_id(0)
                             .item_key(key)
                             .if_unmodified_since_version(1)
@@ -1173,7 +1170,7 @@ mod tests {
                             "CDEF6789"
                         };
                         sdk.delete_item()
-                            .library_type(types::DeleteItemLibraryType::Users)
+                            .library_type(types::LibraryType::Users)
                             .library_id(0)
                             .item_key(key)
                             .if_unmodified_since_version(3)
@@ -1209,7 +1206,7 @@ mod tests {
                             "LMNP6789"
                         };
                         sdk.patch_item()
-                            .library_type(types::PatchItemLibraryType::Users)
+                            .library_type(types::LibraryType::Users)
                             .library_id(0)
                             .item_key(key)
                             .zotero_api_key("test-key")
@@ -1240,7 +1237,7 @@ mod tests {
                             "UVWX2345"
                         };
                         sdk.delete_item()
-                            .library_type(types::DeleteItemLibraryType::Users)
+                            .library_type(types::LibraryType::Users)
                             .library_id(0)
                             .item_key(key)
                             .zotero_api_key("test-key")
@@ -1262,7 +1259,7 @@ mod tests {
 
         let remote_item = item("REMT2345", 1, "book", "Remote");
         remote_server.get_item(|when, then| {
-            when.library_type(types::GetItemLibraryType::Users)
+            when.library_type(types::LibraryType::Users)
                 .library_id(0)
                 .item_key(&"REMT2345".parse().expect("valid key"))
                 .zotero_api_version(3);
@@ -1271,7 +1268,7 @@ mod tests {
 
         let local_item = item("LCAL6789", 1, "book", "Local");
         local_server.get_item(|when, then| {
-            when.library_type(types::GetItemLibraryType::Users)
+            when.library_type(types::LibraryType::Users)
                 .library_id(0)
                 .item_key(&"LCAL6789".parse().expect("valid key"))
                 .zotero_api_version(3);
@@ -1287,7 +1284,7 @@ mod tests {
                 let sdk = sdk.clone();
                 async move {
                     sdk.get_item()
-                        .library_type(types::GetItemLibraryType::Users)
+                        .library_type(types::LibraryType::Users)
                         .library_id(0)
                         .item_key("REMT2345")
                         .zotero_api_version(3)
@@ -1305,7 +1302,7 @@ mod tests {
                 let sdk = sdk.clone();
                 async move {
                     sdk.get_item()
-                        .library_type(types::GetItemLibraryType::Users)
+                        .library_type(types::LibraryType::Users)
                         .library_id(0)
                         .item_key("LCAL6789")
                         .zotero_api_version(3)

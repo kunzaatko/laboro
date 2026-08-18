@@ -1564,10 +1564,10 @@ mod tests {
 
     fn mock_local_versions_ok(server: &httpmock::MockServer) {
         server.list_top_items(|when, then| {
-            when.library_type(types::ListTopItemsLibraryType::Users)
+            when.library_type(types::LibraryType::Users)
                 .library_id(0)
                 .limit(NonZeroU64::new(1).expect("1 is non-zero"))
-                .format(types::ListTopItemsFormat::Json)
+                .format(types::OutputFormat::Json)
                 .zotero_api_version(3);
             let empty: Vec<types::Item> = Vec::new();
             then.ok(&empty).into_inner().header(LAST_MODIFIED_VERSION_HEADER, "1");
@@ -1588,10 +1588,10 @@ mod tests {
 
     fn mock_remote_versions_ok(server: &httpmock::MockServer, api_key: &str) {
         server.list_top_items(|when, then| {
-            when.library_type(types::ListTopItemsLibraryType::Users)
+            when.library_type(types::LibraryType::Users)
                 .library_id(0)
                 .limit(NonZeroU64::new(1).expect("1 is non-zero"))
-                .format(types::ListTopItemsFormat::Json)
+                .format(types::OutputFormat::Json)
                 .zotero_api_key(api_key)
                 .zotero_api_version(3);
             let empty: Vec<types::Item> = Vec::new();
@@ -2105,7 +2105,7 @@ mod tests {
 
         let items = vec![item("ABCD2345", 11, "book", "Router Search Hit")];
         let search_mock = mock_server.list_items(|when, then| {
-            when.library_type(types::ListItemsLibraryType::Users).library_id(0).q("router").zotero_api_version(3);
+            when.library_type(types::LibraryType::Users).library_id(0).q("router").zotero_api_version(3);
             then.ok(&items).into_inner().header(LAST_MODIFIED_VERSION_HEADER, "11");
         });
 
@@ -2124,12 +2124,12 @@ mod tests {
             version: 4,
         }];
         let collections_mock = mock_server.list_collections(|when, then| {
-            when.library_type(types::ListCollectionsLibraryType::Users).library_id(0).zotero_api_version(3);
+            when.library_type(types::LibraryType::Users).library_id(0).zotero_api_version(3);
             then.ok(&collections).into_inner().header(LAST_MODIFIED_VERSION_HEADER, "4");
         });
 
         let get_item_mock = mock_server.get_item(|when, then| {
-            when.library_type(types::GetItemLibraryType::Users)
+            when.library_type(types::LibraryType::Users)
                 .library_id(0)
                 .item_key(&"ABCD2345".parse().expect("valid key"))
                 .zotero_api_version(3);
@@ -2139,17 +2139,14 @@ mod tests {
         });
 
         let write_item_mock = mock_server.create_items(|when, then| {
-            when.library_type(types::CreateItemsLibraryType::Users)
-                .library_id(0)
-                .zotero_api_key(api_key)
-                .zotero_api_version(3);
+            when.library_type(types::LibraryType::Users).library_id(0).zotero_api_key(api_key).zotero_api_version(3);
             let mut response = types::MultiWriteResponse::default();
             response.success.insert("0".into(), "NEWITEM1".into());
             then.ok(&response).into_inner().header(LAST_MODIFIED_VERSION_HEADER, "12");
         });
 
         let write_attachment_mock = mock_server.delete_item(|when, then| {
-            when.library_type(types::DeleteItemLibraryType::Users)
+            when.library_type(types::LibraryType::Users)
                 .library_id(0)
                 .item_key(&"ATTACH99".parse().expect("valid key"))
                 .if_unmodified_since_version(5)
@@ -2237,7 +2234,7 @@ mod tests {
         let local_server = httpmock::MockServer::start();
         mock_local_versions_ok(&local_server);
         let local_search = local_server.list_items(|when, then| {
-            when.library_type(types::ListItemsLibraryType::Users).library_id(0).q("local").zotero_api_version(3);
+            when.library_type(types::LibraryType::Users).library_id(0).q("local").zotero_api_version(3);
             let empty: Vec<types::Item> = Vec::new();
             then.ok(&empty).into_inner().header(LAST_MODIFIED_VERSION_HEADER, "21");
         });
@@ -2274,7 +2271,7 @@ mod tests {
         mock_remote_auth_ok(&remote_server, api_key);
         mock_remote_versions_ok(&remote_server, api_key);
         let remote_search = remote_server.list_items(|when, then| {
-            when.library_type(types::ListItemsLibraryType::Users).library_id(0).q("remote").zotero_api_version(3);
+            when.library_type(types::LibraryType::Users).library_id(0).q("remote").zotero_api_version(3);
             let empty: Vec<types::Item> = Vec::new();
             then.ok(&empty).into_inner().header(LAST_MODIFIED_VERSION_HEADER, "31");
         });
@@ -2344,7 +2341,7 @@ mod tests {
         let local_server = httpmock::MockServer::start();
         mock_local_versions_ok(&local_server);
         let local_search_fail = local_server.list_items(|when, then| {
-            when.library_type(types::ListItemsLibraryType::Users).library_id(0).q("boom").zotero_api_version(3);
+            when.library_type(types::LibraryType::Users).library_id(0).q("boom").zotero_api_version(3);
             then.into_inner().status(500);
         });
 
@@ -2352,7 +2349,7 @@ mod tests {
         mock_remote_auth_ok(&remote_server, api_key);
         mock_remote_versions_ok(&remote_server, api_key);
         let remote_search = remote_server.list_items(|when, then| {
-            when.library_type(types::ListItemsLibraryType::Users).library_id(0).q("boom").zotero_api_version(3);
+            when.library_type(types::LibraryType::Users).library_id(0).q("boom").zotero_api_version(3);
             let empty: Vec<types::Item> = Vec::new();
             then.ok(&empty).into_inner().header(LAST_MODIFIED_VERSION_HEADER, "40");
         });

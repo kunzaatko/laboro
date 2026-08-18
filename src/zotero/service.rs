@@ -87,7 +87,7 @@ where
     ///
     /// Uses the active library identity stored in the service.
     pub async fn get_item(&self, item_key: &str) -> Result<VersionedResponse<types::Item>, ReadError> {
-        let lt = parse_library_type::<types::GetItemLibraryType>(&self.library_type).map_err(ZoteroApiError::Config)?;
+        let lt = parse_library_type::<types::LibraryType>(&self.library_type).map_err(ZoteroApiError::Config)?;
         let ik: types::GetItemItemKey =
             item_key.try_into().map_err(|_| ZoteroApiError::Config(format!("invalid item key: {item_key}")))?;
 
@@ -293,8 +293,7 @@ where
     /// `zotero_get_attachment_content` for parent-item targeting.
     #[allow(dead_code)]
     pub async fn get_item_children(&self, item_key: &str) -> Result<VersionedResponse<Vec<types::Item>>, ReadError> {
-        let lt = parse_library_type::<types::ListItemChildrenLibraryType>(&self.library_type)
-            .map_err(ZoteroApiError::Config)?;
+        let lt = parse_library_type::<types::LibraryType>(&self.library_type).map_err(ZoteroApiError::Config)?;
         let ik: types::ListItemChildrenItemKey =
             item_key.try_into().map_err(|_| ZoteroApiError::Config(format!("invalid item key: {item_key}")))?;
 
@@ -330,8 +329,7 @@ where
         item_key: &str,
         item_type_filter: Option<&str>,
     ) -> Result<VersionedResponse<Vec<types::Item>>, ReadError> {
-        let lt = parse_library_type::<types::ListItemChildrenLibraryType>(&self.library_type)
-            .map_err(ZoteroApiError::Config)?;
+        let lt = parse_library_type::<types::LibraryType>(&self.library_type).map_err(ZoteroApiError::Config)?;
         let ik: types::ListItemChildrenItemKey =
             item_key.try_into().map_err(|_| ZoteroApiError::Config(format!("invalid item key: {item_key}")))?;
 
@@ -368,8 +366,7 @@ where
     /// Uses the active library identity stored in the service.
     #[allow(dead_code)]
     pub async fn search_items(&self, query: &str) -> Result<VersionedResponse<Vec<types::Item>>, ReadError> {
-        let lt =
-            parse_library_type::<types::ListItemsLibraryType>(&self.library_type).map_err(ZoteroApiError::Config)?;
+        let lt = parse_library_type::<types::LibraryType>(&self.library_type).map_err(ZoteroApiError::Config)?;
 
         let sdk = self.gateway().sdk().clone();
         let rv = self
@@ -418,8 +415,7 @@ where
         // Route through collection-scoped endpoint if at least one collection key is given.
         if !params.collection_keys.is_empty() {
             let ck = &params.collection_keys[0];
-            let lt = parse_library_type::<types::ListCollectionItemsLibraryType>(&self.library_type)
-                .map_err(ZoteroApiError::Config)?;
+            let lt = parse_library_type::<types::LibraryType>(&self.library_type).map_err(ZoteroApiError::Config)?;
             let ck_enum: types::ListCollectionItemsCollectionKey =
                 ck.try_into().map_err(|_| ZoteroApiError::Config(format!("invalid collection key: {ck}")))?;
 
@@ -474,8 +470,7 @@ where
         }
 
         // Default: use the /items endpoint (no collection filter).
-        let lt =
-            parse_library_type::<types::ListItemsLibraryType>(&self.library_type).map_err(ZoteroApiError::Config)?;
+        let lt = parse_library_type::<types::LibraryType>(&self.library_type).map_err(ZoteroApiError::Config)?;
 
         let page_limit = NonZeroU64::new(limit as u64).unwrap_or(NonZeroU64::MIN);
         let qmode = params.qmode;
@@ -533,8 +528,7 @@ where
     /// Uses the active library identity stored in the service.
     #[allow(dead_code)]
     pub async fn list_collections(&self) -> Result<VersionedResponse<Vec<types::Collection>>, ReadError> {
-        let lt = parse_library_type::<types::ListCollectionsLibraryType>(&self.library_type)
-            .map_err(ZoteroApiError::Config)?;
+        let lt = parse_library_type::<types::LibraryType>(&self.library_type).map_err(ZoteroApiError::Config)?;
 
         let sdk = self.gateway().sdk().clone();
         let rv = self
@@ -568,8 +562,7 @@ where
         let limit = params.limit.unwrap_or(DEFAULT_PAGE_SIZE).min(MAX_PAGE_SIZE);
         let start = decode_cursor(params.cursor)?;
 
-        let lt = parse_library_type::<types::ListCollectionsLibraryType>(&self.library_type)
-            .map_err(ZoteroApiError::Config)?;
+        let lt = parse_library_type::<types::LibraryType>(&self.library_type).map_err(ZoteroApiError::Config)?;
 
         let page_limit = NonZeroU64::new(limit as u64).unwrap_or(NonZeroU64::MIN);
 
@@ -610,8 +603,7 @@ where
         &self,
         collection_key: &str,
     ) -> Result<VersionedResponse<Vec<types::Item>>, ReadError> {
-        let lt = parse_library_type::<types::ListCollectionItemsLibraryType>(&self.library_type)
-            .map_err(ZoteroApiError::Config)?;
+        let lt = parse_library_type::<types::LibraryType>(&self.library_type).map_err(ZoteroApiError::Config)?;
         let ck: types::ListCollectionItemsCollectionKey = collection_key
             .try_into()
             .map_err(|_| ZoteroApiError::Config(format!("invalid collection key: {collection_key}")))?;
@@ -644,8 +636,7 @@ where
     /// Uses the active library identity stored in the service.
     #[allow(dead_code)]
     pub async fn list_tags(&self) -> Result<VersionedResponse<Vec<types::Tag>>, ReadError> {
-        let lt =
-            parse_library_type::<types::ListTagsLibraryType>(&self.library_type).map_err(ZoteroApiError::Config)?;
+        let lt = parse_library_type::<types::LibraryType>(&self.library_type).map_err(ZoteroApiError::Config)?;
 
         let sdk = self.gateway().sdk().clone();
         let rv = self
@@ -677,8 +668,7 @@ where
 
         // Route through collection-scoped endpoint if a collection key is given.
         if let Some(ck) = params.collection_key {
-            let lt = parse_library_type::<types::ListCollectionTagsLibraryType>(&self.library_type)
-                .map_err(ZoteroApiError::Config)?;
+            let lt = parse_library_type::<types::LibraryType>(&self.library_type).map_err(ZoteroApiError::Config)?;
             let ck_enum: types::ListCollectionTagsCollectionKey =
                 ck.try_into().map_err(|_| ZoteroApiError::Config(format!("invalid collection key: {ck}")))?;
 
@@ -712,8 +702,7 @@ where
         }
 
         // Default: use the /tags endpoint.
-        let lt =
-            parse_library_type::<types::ListTagsLibraryType>(&self.library_type).map_err(ZoteroApiError::Config)?;
+        let lt = parse_library_type::<types::LibraryType>(&self.library_type).map_err(ZoteroApiError::Config)?;
 
         let page_limit = NonZeroU64::new(limit as u64).unwrap_or(NonZeroU64::MIN);
         let prefix = params.prefix;
@@ -753,8 +742,7 @@ where
         &self,
         item_key: &str,
     ) -> Result<VersionedResponse<types::FulltextContent>, ReadError> {
-        let lt = parse_library_type::<types::GetItemFulltextLibraryType>(&self.library_type)
-            .map_err(ZoteroApiError::Config)?;
+        let lt = parse_library_type::<types::LibraryType>(&self.library_type).map_err(ZoteroApiError::Config)?;
         let ik: types::GetItemFulltextItemKey =
             item_key.try_into().map_err(|_| ZoteroApiError::Config(format!("invalid item key: {item_key}")))?;
 
@@ -807,7 +795,7 @@ where
         version: i64,
         patch: types::ItemPatch,
     ) -> Result<WriteResult, WriteError> {
-        let lt = parse_library_type::<types::PatchItemLibraryType>(&self.library_type).map_err(WriteError::Config)?;
+        let lt = parse_library_type::<types::LibraryType>(&self.library_type).map_err(WriteError::Config)?;
         let ik: types::PatchItemItemKey =
             item_key.try_into().map_err(|_| WriteError::Config(format!("invalid item key: {item_key}")))?;
 
@@ -856,7 +844,7 @@ where
         item: types::ItemData,
         library_version: Option<i64>,
     ) -> Result<WriteResult, WriteError> {
-        let lt = parse_library_type::<types::CreateItemsLibraryType>(&self.library_type).map_err(WriteError::Config)?;
+        let lt = parse_library_type::<types::LibraryType>(&self.library_type).map_err(WriteError::Config)?;
         let items = vec![item];
 
         // Generate a write token for unversioned creates to prevent duplicates.
@@ -909,7 +897,7 @@ where
     ///
     /// Uses the active library identity stored in the service.
     pub async fn delete_item(&self, item_key: &str, version: i64) -> Result<WriteResult, WriteError> {
-        let lt = parse_library_type::<types::DeleteItemLibraryType>(&self.library_type).map_err(WriteError::Config)?;
+        let lt = parse_library_type::<types::LibraryType>(&self.library_type).map_err(WriteError::Config)?;
         let ik: types::DeleteItemItemKey =
             item_key.try_into().map_err(|_| WriteError::Config(format!("invalid item key: {item_key}")))?;
 
@@ -1504,8 +1492,7 @@ where
         parent_collection_key: Option<&str>,
         library_version: Option<i64>,
     ) -> Result<WriteResult, WriteError> {
-        let lt = parse_library_type::<types::CreateCollectionsLibraryType>(&self.library_type)
-            .map_err(WriteError::Config)?;
+        let lt = parse_library_type::<types::LibraryType>(&self.library_type).map_err(WriteError::Config)?;
 
         let parent = parent_collection_key.map(|s| types::CollectionDataParentCollection::String(s.to_owned()));
         let collection = types::CollectionData {
@@ -1594,8 +1581,7 @@ where
         collection_key: &str,
         expected_version: i64,
     ) -> Result<WriteResult, WriteError> {
-        let lt =
-            parse_library_type::<types::DeleteCollectionLibraryType>(&self.library_type).map_err(WriteError::Config)?;
+        let lt = parse_library_type::<types::LibraryType>(&self.library_type).map_err(WriteError::Config)?;
         let ck: types::DeleteCollectionCollectionKey = collection_key
             .try_into()
             .map_err(|_| WriteError::Config(format!("invalid collection key: {collection_key}")))?;
@@ -1634,8 +1620,7 @@ where
         expected_version: i64,
         patch: types::CollectionPatch,
     ) -> Result<WriteResult, WriteError> {
-        let lt =
-            parse_library_type::<types::PatchCollectionLibraryType>(&self.library_type).map_err(WriteError::Config)?;
+        let lt = parse_library_type::<types::LibraryType>(&self.library_type).map_err(WriteError::Config)?;
         let ck: types::PatchCollectionCollectionKey = collection_key
             .try_into()
             .map_err(|_| WriteError::Config(format!("invalid collection key: {collection_key}")))?;
@@ -1820,7 +1805,7 @@ where
     ///
     /// The `expected_version` is used only for conflict reporting metadata.
     async fn get_attachment_md5(&self, item_key: &str, expected_version: i64) -> Result<Option<String>, WriteError> {
-        let lt = parse_library_type::<types::GetItemLibraryType>(&self.library_type).map_err(WriteError::Config)?;
+        let lt = parse_library_type::<types::LibraryType>(&self.library_type).map_err(WriteError::Config)?;
         let ik: types::GetItemItemKey =
             item_key.try_into().map_err(|_| WriteError::Config(format!("invalid item key: {item_key}")))?;
 
@@ -1871,7 +1856,7 @@ where
     /// to fetch the current item state before computing incremental changes.
     /// Reads through the web API (not local) because this is part of a write flow.
     async fn get_item_web(&self, item_key: &str) -> Result<types::Item, WriteError> {
-        let lt = parse_library_type::<types::GetItemLibraryType>(&self.library_type).map_err(WriteError::Config)?;
+        let lt = parse_library_type::<types::LibraryType>(&self.library_type).map_err(WriteError::Config)?;
         let ik: types::GetItemItemKey =
             item_key.try_into().map_err(|_| WriteError::Config(format!("invalid item key: {item_key}")))?;
 
@@ -1909,7 +1894,7 @@ where
         items: &[types::ItemData],
         library_version: Option<i64>,
     ) -> Result<WriteResult, WriteError> {
-        let lt = parse_library_type::<types::CreateItemsLibraryType>(&self.library_type).map_err(WriteError::Config)?;
+        let lt = parse_library_type::<types::LibraryType>(&self.library_type).map_err(WriteError::Config)?;
         let write_token = if library_version.is_none() {
             Some(generate_write_token())
         } else {
@@ -1957,7 +1942,7 @@ where
         expected_version: i64,
         patch: &serde_json::Value,
     ) -> Result<WriteResult, WriteError> {
-        let lt = parse_library_type::<types::PatchItemLibraryType>(&self.library_type).map_err(WriteError::Config)?;
+        let lt = parse_library_type::<types::LibraryType>(&self.library_type).map_err(WriteError::Config)?;
         let ik: types::PatchItemItemKey =
             item_key.try_into().map_err(|_| WriteError::Config(format!("invalid item key: {item_key}")))?;
         let patch_body = serde_json::from_value::<types::ItemPatch>(patch.clone())
@@ -2006,8 +1991,7 @@ where
         mtime: i64,
         existing_md5: Option<&str>,
     ) -> Result<types::FileUploadAuthResponse, WriteError> {
-        let lt = parse_library_type::<types::AuthorizeFileUploadLibraryType>(&self.library_type)
-            .map_err(WriteError::Config)?;
+        let lt = parse_library_type::<types::LibraryType>(&self.library_type).map_err(WriteError::Config)?;
         let ik: types::AuthorizeFileUploadItemKey =
             item_key.try_into().map_err(|_| WriteError::Config(format!("invalid item key: {item_key}")))?;
 
@@ -2100,8 +2084,7 @@ where
     ///
     /// Returns the `Last-Modified-Version` header from the response, when present.
     async fn register_upload(&self, item_key: &str, upload_key: &str) -> Result<Option<i64>, WriteError> {
-        let lt = parse_library_type::<types::AuthorizeFileUploadLibraryType>(&self.library_type)
-            .map_err(WriteError::Config)?;
+        let lt = parse_library_type::<types::LibraryType>(&self.library_type).map_err(WriteError::Config)?;
         let ik: types::AuthorizeFileUploadItemKey =
             item_key.try_into().map_err(|_| WriteError::Config(format!("invalid item key: {item_key}")))?;
 
@@ -2629,16 +2612,16 @@ mod helper_tests {
     }
 
     #[test]
-    fn parse_library_type_patch_valid() {
-        let r: types::PatchItemLibraryType = parse_library_type("users").expect("users should parse");
-        assert!(matches!(r, types::PatchItemLibraryType::Users));
-        let r: types::PatchItemLibraryType = parse_library_type("groups").expect("groups should parse");
-        assert!(matches!(r, types::PatchItemLibraryType::Groups));
+    fn parse_library_type_canonical_valid() {
+        let r: types::LibraryType = parse_library_type("users").expect("users should parse");
+        assert!(matches!(r, types::LibraryType::Users));
+        let r: types::LibraryType = parse_library_type("groups").expect("groups should parse");
+        assert!(matches!(r, types::LibraryType::Groups));
     }
 
     #[test]
-    fn parse_library_type_patch_invalid() {
-        let r: Result<types::PatchItemLibraryType, String> = parse_library_type("invalid");
+    fn parse_library_type_canonical_invalid() {
+        let r: Result<types::LibraryType, String> = parse_library_type("invalid");
         assert!(r.is_err());
     }
 
@@ -2727,10 +2710,10 @@ mod tests {
 
     fn mock_local_health(server: &httpmock::MockServer) {
         server.list_top_items(|when, then| {
-            when.library_type(types::ListTopItemsLibraryType::Users)
+            when.library_type(types::LibraryType::Users)
                 .library_id(0)
                 .limit(NonZeroU64::new(1).expect("1 is non-zero"))
-                .format(types::ListTopItemsFormat::Json)
+                .format(types::OutputFormat::Json)
                 .zotero_api_version(3);
             let empty: Vec<types::Item> = Vec::new();
             then.ok(&empty).into_inner().header(LAST_MODIFIED_VERSION_HEADER, "1");
@@ -2749,10 +2732,10 @@ mod tests {
             then.ok(&key_info);
         });
         server.list_top_items(|when, then| {
-            when.library_type(types::ListTopItemsLibraryType::Users)
+            when.library_type(types::LibraryType::Users)
                 .library_id(0)
                 .limit(NonZeroU64::new(1).expect("1 is non-zero"))
-                .format(types::ListTopItemsFormat::Json)
+                .format(types::OutputFormat::Json)
                 .zotero_api_key(api_key)
                 .zotero_api_version(3);
             let empty: Vec<types::Item> = Vec::new();
@@ -2809,7 +2792,7 @@ mod tests {
 
         let get_item_response = item("JTEMAB23", 10, "book", "Gateway Item");
         server.get_item(|when, then| {
-            when.library_type(types::GetItemLibraryType::Users)
+            when.library_type(types::LibraryType::Users)
                 .library_id(0)
                 .item_key(&"JTEMAB23".parse().expect("valid key"))
                 .zotero_api_version(3);
@@ -2818,7 +2801,7 @@ mod tests {
 
         let search_response = vec![item("SRCHAB23", 11, "book", "Search Hit")];
         server.list_items(|when, then| {
-            when.library_type(types::ListItemsLibraryType::Users)
+            when.library_type(types::LibraryType::Users)
                 .library_id(0)
                 .q("gateway")
                 .limit(NonZeroU64::new(10).expect("10 is non-zero"))
@@ -2829,7 +2812,7 @@ mod tests {
 
         let children_response = vec![item("CHLDAB23", 12, "note", "Child")];
         server.list_item_children(|when, then| {
-            when.library_type(types::ListItemChildrenLibraryType::Users)
+            when.library_type(types::LibraryType::Users)
                 .library_id(0)
                 .item_key(&"JTEMAB23".parse().expect("valid key"))
                 .zotero_api_version(3);
@@ -2838,7 +2821,7 @@ mod tests {
 
         let collection_items_response = vec![item("COLLAB23", 13, "book", "Collection Item")];
         server.list_collection_items(|when, then| {
-            when.library_type(types::ListCollectionItemsLibraryType::Users)
+            when.library_type(types::LibraryType::Users)
                 .library_id(0)
                 .collection_key(&"CLKKEY23".parse().expect("valid key"))
                 .zotero_api_version(3);
@@ -2847,7 +2830,7 @@ mod tests {
 
         let tags_response: Vec<types::Tag> = Vec::new();
         server.list_tags(|when, then| {
-            when.library_type(types::ListTagsLibraryType::Users).library_id(0).zotero_api_version(3);
+            when.library_type(types::LibraryType::Users).library_id(0).zotero_api_version(3);
             then.ok(&tags_response).into_inner().header(LAST_MODIFIED_VERSION_HEADER, "14");
         });
 
@@ -2859,7 +2842,7 @@ mod tests {
             total_pages: None,
         };
         server.get_item_fulltext(|when, then| {
-            when.library_type(types::GetItemFulltextLibraryType::Users)
+            when.library_type(types::LibraryType::Users)
                 .library_id(0)
                 .item_key(&"JTEMAB23".parse().expect("valid key"))
                 .zotero_api_key("")
@@ -2930,7 +2913,7 @@ mod tests {
             ..Default::default()
         };
         server.patch_item(|when, then| {
-            when.library_type(types::PatchItemLibraryType::Users)
+            when.library_type(types::LibraryType::Users)
                 .library_id(0)
                 .item_key(&"PATCHAB2".parse().expect("valid key"))
                 .if_unmodified_since_version(3)
@@ -2941,7 +2924,7 @@ mod tests {
         });
 
         server.delete_item(|when, then| {
-            when.library_type(types::DeleteItemLibraryType::Users)
+            when.library_type(types::LibraryType::Users)
                 .library_id(0)
                 .item_key(&"DELETAB2".parse().expect("valid key"))
                 .if_unmodified_since_version(7)
@@ -2953,10 +2936,7 @@ mod tests {
         let mut create_resp = types::MultiWriteResponse::default();
         create_resp.success.insert("0".to_owned(), "NOTE0001".to_owned());
         server.create_items(|when, then| {
-            when.library_type(types::CreateItemsLibraryType::Users)
-                .library_id(0)
-                .zotero_api_key(api_key)
-                .zotero_api_version(3);
+            when.library_type(types::LibraryType::Users).library_id(0).zotero_api_key(api_key).zotero_api_version(3);
             then.ok(&create_resp).into_inner().header(LAST_MODIFIED_VERSION_HEADER, "9");
         });
 
@@ -3007,7 +2987,7 @@ mod tests {
 
         let item_a = item("ABCD2345", 10, "book", "Shared A");
         server.get_item(|when, then| {
-            when.library_type(types::GetItemLibraryType::Users)
+            when.library_type(types::LibraryType::Users)
                 .library_id(0)
                 .item_key(&"ABCD2345".parse().expect("valid key"))
                 .zotero_api_version(3);
@@ -3016,7 +2996,7 @@ mod tests {
 
         let item_b = item("EFGH2345", 11, "book", "Shared B");
         server.get_item(|when, then| {
-            when.library_type(types::GetItemLibraryType::Users)
+            when.library_type(types::LibraryType::Users)
                 .library_id(0)
                 .item_key(&"EFGH2345".parse().expect("valid key"))
                 .zotero_api_version(3);
@@ -3025,19 +3005,19 @@ mod tests {
 
         let search_a = vec![item("SRCHA001", 12, "book", "Search A")];
         server.list_items(|when, then| {
-            when.library_type(types::ListItemsLibraryType::Users).library_id(0).q("shared-a").zotero_api_version(3);
+            when.library_type(types::LibraryType::Users).library_id(0).q("shared-a").zotero_api_version(3);
             then.ok(&search_a).into_inner().header(LAST_MODIFIED_VERSION_HEADER, "12").delay(delay);
         });
 
         let search_b = vec![item("SRCHB001", 13, "book", "Search B")];
         server.list_items(|when, then| {
-            when.library_type(types::ListItemsLibraryType::Users).library_id(0).q("shared-b").zotero_api_version(3);
+            when.library_type(types::LibraryType::Users).library_id(0).q("shared-b").zotero_api_version(3);
             then.ok(&search_b).into_inner().header(LAST_MODIFIED_VERSION_HEADER, "13").delay(delay);
         });
 
         let children_a = vec![item("CHLDA001", 14, "note", "Child A")];
         server.list_item_children(|when, then| {
-            when.library_type(types::ListItemChildrenLibraryType::Users)
+            when.library_type(types::LibraryType::Users)
                 .library_id(0)
                 .item_key(&"JKLM2345".parse().expect("valid key"))
                 .zotero_api_version(3);
@@ -3046,7 +3026,7 @@ mod tests {
 
         let children_b = vec![item("CHLDB001", 15, "note", "Child B")];
         server.list_item_children(|when, then| {
-            when.library_type(types::ListItemChildrenLibraryType::Users)
+            when.library_type(types::LibraryType::Users)
                 .library_id(0)
                 .item_key(&"NPQR2345".parse().expect("valid key"))
                 .zotero_api_version(3);
@@ -3055,7 +3035,7 @@ mod tests {
 
         let collection_items = vec![item("COLLA001", 16, "book", "Collection item")];
         server.list_collection_items(|when, then| {
-            when.library_type(types::ListCollectionItemsLibraryType::Users)
+            when.library_type(types::LibraryType::Users)
                 .library_id(0)
                 .collection_key(&"STUV2345".parse().expect("valid key"))
                 .zotero_api_version(3);
@@ -3064,7 +3044,7 @@ mod tests {
 
         let tags: Vec<types::Tag> = Vec::new();
         server.list_tags(|when, then| {
-            when.library_type(types::ListTagsLibraryType::Users).library_id(0).zotero_api_version(3);
+            when.library_type(types::LibraryType::Users).library_id(0).zotero_api_version(3);
             then.ok(&tags).into_inner().header(LAST_MODIFIED_VERSION_HEADER, "17").delay(delay);
         });
 
@@ -3076,7 +3056,7 @@ mod tests {
             total_pages: None,
         };
         server.get_item_fulltext(|when, then| {
-            when.library_type(types::GetItemFulltextLibraryType::Users)
+            when.library_type(types::LibraryType::Users)
                 .library_id(0)
                 .item_key(&"WXYZ2345".parse().expect("valid key"))
                 .zotero_api_key(api_key)
@@ -3089,7 +3069,7 @@ mod tests {
             ..Default::default()
         };
         server.patch_item(|when, then| {
-            when.library_type(types::PatchItemLibraryType::Users)
+            when.library_type(types::LibraryType::Users)
                 .library_id(0)
                 .item_key(&"ABCD6789".parse().expect("valid key"))
                 .if_unmodified_since_version(1)
@@ -3100,7 +3080,7 @@ mod tests {
         });
 
         server.delete_item(|when, then| {
-            when.library_type(types::DeleteItemLibraryType::Users)
+            when.library_type(types::LibraryType::Users)
                 .library_id(0)
                 .item_key(&"EFGH6789".parse().expect("valid key"))
                 .if_unmodified_since_version(1)
@@ -3112,7 +3092,7 @@ mod tests {
         let mut create_resp = types::MultiWriteResponse::default();
         create_resp.success.insert("0".to_owned(), "NEW00001".to_owned());
         server.create_items(|when, then| {
-            when.library_type(types::CreateItemsLibraryType::Users)
+            when.library_type(types::LibraryType::Users)
                 .library_id(0)
                 .if_unmodified_since_version(1)
                 .zotero_api_key(api_key)
@@ -3294,7 +3274,7 @@ mod tests {
         let server = httpmock::MockServer::start();
 
         server.list_items(|when, then| {
-            when.library_type(types::ListItemsLibraryType::Users).library_id(0).q("rate-limited").zotero_api_version(3);
+            when.library_type(types::LibraryType::Users).library_id(0).q("rate-limited").zotero_api_version(3);
             then.into_inner().status(429).header(reqwest::header::RETRY_AFTER.as_str(), "1");
         });
 
@@ -3303,7 +3283,7 @@ mod tests {
             ..Default::default()
         };
         server.patch_item(|when, then| {
-            when.library_type(types::PatchItemLibraryType::Users)
+            when.library_type(types::LibraryType::Users)
                 .library_id(0)
                 .item_key(&"JKLM6789".parse().expect("valid key"))
                 .if_unmodified_since_version(1)
@@ -3332,7 +3312,7 @@ mod tests {
 
         let first = item("NPQR6789", 30, "book", "Backoff trigger");
         server.get_item(|when, then| {
-            when.library_type(types::GetItemLibraryType::Users)
+            when.library_type(types::LibraryType::Users)
                 .library_id(0)
                 .item_key(&"NPQR6789".parse().expect("valid key"))
                 .zotero_api_version(3);
@@ -3341,7 +3321,7 @@ mod tests {
 
         let tags: Vec<types::Tag> = Vec::new();
         server.list_tags(|when, then| {
-            when.library_type(types::ListTagsLibraryType::Users).library_id(0).zotero_api_version(3);
+            when.library_type(types::LibraryType::Users).library_id(0).zotero_api_version(3);
             then.ok(&tags).into_inner().header(LAST_MODIFIED_VERSION_HEADER, "31");
         });
 
