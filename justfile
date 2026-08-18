@@ -85,20 +85,34 @@ test-examples:
     cargo run --example list_tools > /dev/null
     echo "{{ ok }} Examples ran successfully." >&2
 
+[doc("Run the MCP tool-surface snapshot tests; on failure, open the insta review automatically")]
+[group("test")]
+[script("bash")]
+test-snapshots:
+    set -euo pipefail
+    echo "{{ progress }} Running snapshot tests..." >&2
+    if ! cargo nextest run --package zotero-mcp -E 'test(mcp_tool_surface_snapshot)' --no-fail-fast; then
+        echo "{{ warn }} Snapshot tests failed — opening snapshot review..." >&2
+        cargo insta review
+        echo "{{ progress }} Re-running snapshot tests after review..." >&2
+        cargo nextest run --package zotero-mcp -E 'test(mcp_tool_surface_snapshot)' --no-fail-fast
+    fi
+    echo "{{ ok }} Snapshot tests passed." >&2
+
 [doc("Test all the project targets")]
 [group("test")]
 [script("bash")]
-test: test-examples
+test: test-examples test-snapshots
     set -euo pipefail
     echo "{{ progress }} Running all tests..." >&2
     cargo nextest run --workspace --no-fail-fast
 
-[doc("Run unit tests (main crate only, no integration)")]
+[doc("Run unit tests (main crate only, no integration; excludes snapshot tests)")]
 [group("test")]
 [script("bash")]
 test-unit:
     echo "{{ progress }} Running unit tests..." >&2
-    cargo nextest run --package zotero-mcp --no-fail-fast
+    cargo nextest run --package zotero-mcp -E 'not test(mcp_tool_surface_snapshot)' --no-fail-fast
 
 [doc("Bootstrap read integration tests")]
 [group("test")]
