@@ -1,0 +1,12 @@
+---
+source: src/library_tools.rs
+expression: definition
+---
+{
+  "name": "ping",
+  "description": "Health check returning 'pong'.",
+  "inputSchema": {
+    "properties": {},
+    "type": "object"
+  }
+}

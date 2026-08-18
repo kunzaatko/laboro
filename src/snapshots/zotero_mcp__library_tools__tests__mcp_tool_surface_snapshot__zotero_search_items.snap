@@ -1,0 +1,224 @@
+---
+source: src/library_tools.rs
+expression: definition
+---
+{
+  "name": "zotero_search_items",
+  "description": "Search Zotero items by query with filters, sort, and pagination.",
+  "inputSchema": {
+    "$defs": {
+      "Page": {
+        "additionalProperties": false,
+        "description": "Generic pagination request.",
+        "properties": {
+          "cursor": {
+            "description": "Opaque cursor from a previous response's `page.next_cursor`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "limit": {
+            "description": "Maximum number of results to return.",
+            "format": "uint",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "SearchFilters": {
+        "additionalProperties": false,
+        "description": "Filters for item search.",
+        "properties": {
+          "collection_keys": {
+            "default": [],
+            "description": "Restrict to items in these collections.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "has_attachments": {
+            "default": null,
+            "description": "Only items with attachments. Not yet implemented in v1.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "include_trashed": {
+            "default": false,
+            "description": "Include trashed items.",
+            "type": "boolean"
+          },
+          "item_types": {
+            "default": [],
+            "description": "Restrict to these item types.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "tags_all": {
+            "default": [],
+            "description": "Items must have ALL of these tags.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "tags_any": {
+            "default": [],
+            "description": "Items must have at least one of these tags.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
+      "SearchInclude": {
+        "additionalProperties": false,
+        "description": "Include expansions for search results.\n\nAll fields are accepted but not yet implemented in v1 — they will be\nused when snippet extraction and child-count aggregation are added.",
+        "properties": {
+          "child_counts": {
+            "default": false,
+            "type": "boolean"
+          },
+          "collections": {
+            "default": false,
+            "type": "boolean"
+          },
+          "snippet": {
+            "default": false,
+            "type": "boolean"
+          },
+          "tags": {
+            "default": false,
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
+      "SearchMode": {
+        "description": "Zotero search mode.",
+        "enum": [
+          "title_creator_year",
+          "everything"
+        ],
+        "type": "string"
+      },
+      "SearchQuery": {
+        "additionalProperties": false,
+        "description": "Search query text and mode.",
+        "properties": {
+          "mode": {
+            "$ref": "#/$defs/SearchMode",
+            "description": "Search mode. `\"title_creator_year\"` (default) or `\"everything\"`."
+          },
+          "text": {
+            "description": "Search text.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "text"
+        ],
+        "type": "object"
+      },
+      "Sort": {
+        "description": "Sort specification.",
+        "properties": {
+          "direction": {
+            "$ref": "#/$defs/SortDirection",
+            "description": "Sort direction."
+          },
+          "field": {
+            "$ref": "#/$defs/SortField",
+            "description": "Field to sort by."
+          }
+        },
+        "required": [
+          "field",
+          "direction"
+        ],
+        "type": "object"
+      },
+      "SortDirection": {
+        "description": "Sort direction.",
+        "enum": [
+          "asc",
+          "desc"
+        ],
+        "type": "string"
+      },
+      "SortField": {
+        "description": "Sort field for item search results.\n\nMaps to the Zotero API `sort` parameter values.",
+        "enum": [
+          "date_added",
+          "date_modified",
+          "title",
+          "creator",
+          "item_type",
+          "date",
+          "publisher",
+          "publication_title",
+          "journal_abbreviation",
+          "language",
+          "rights",
+          "date_added_asc",
+          "date_modified_asc",
+          "library_catalog",
+          "call_number",
+          "access_date",
+          "dateAdded",
+          "dateModified"
+        ],
+        "type": "string"
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "properties": {
+      "filters": {
+        "$ref": "#/$defs/SearchFilters"
+      },
+      "include": {
+        "$ref": "#/$defs/SearchInclude",
+        "description": "Accepted but not yet implemented in v1."
+      },
+      "page": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/Page"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "query": {
+        "$ref": "#/$defs/SearchQuery"
+      },
+      "sort": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/Sort"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      }
+    },
+    "required": [
+      "query"
+    ],
+    "type": "object"
+  }
+}

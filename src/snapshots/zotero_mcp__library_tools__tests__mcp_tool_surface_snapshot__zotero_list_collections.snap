@@ -1,0 +1,125 @@
+---
+source: src/library_tools.rs
+expression: definition
+---
+{
+  "name": "zotero_list_collections",
+  "description": "List Zotero collections with scope and pagination.",
+  "inputSchema": {
+    "$defs": {
+      "CollectionInclude": {
+        "additionalProperties": false,
+        "description": "Include expansions for collection listing.\n\nAll fields are accepted but not yet implemented in v1.",
+        "properties": {
+          "child_counts": {
+            "default": false,
+            "type": "boolean"
+          },
+          "item_counts": {
+            "default": false,
+            "type": "boolean"
+          },
+          "path": {
+            "default": false,
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
+      "CollectionScope": {
+        "additionalProperties": false,
+        "description": "Scope for listing collections.",
+        "properties": {
+          "include_trashed": {
+            "default": false,
+            "description": "Include trashed collections.",
+            "type": "boolean"
+          },
+          "mode": {
+            "$ref": "#/$defs/CollectionScopeMode",
+            "description": "Scope mode. Accepted but not yet implemented in v1."
+          },
+          "root_collection_key": {
+            "description": "Restrict to children of this collection key.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "CollectionScopeMode": {
+        "description": "Scope mode for listing collections.",
+        "oneOf": [
+          {
+            "const": "all",
+            "description": "All collections (default).",
+            "type": "string"
+          },
+          {
+            "const": "top_level",
+            "description": "Only top-level collections (no parent).",
+            "type": "string"
+          },
+          {
+            "const": "flat",
+            "description": "Flat list under the root collection.",
+            "type": "string"
+          }
+        ]
+      },
+      "Page": {
+        "additionalProperties": false,
+        "description": "Generic pagination request.",
+        "properties": {
+          "cursor": {
+            "description": "Opaque cursor from a previous response's `page.next_cursor`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "limit": {
+            "description": "Maximum number of results to return.",
+            "format": "uint",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "properties": {
+      "include": {
+        "$ref": "#/$defs/CollectionInclude"
+      },
+      "page": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/Page"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "scope": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/CollectionScope"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      }
+    },
+    "type": "object"
+  }
+}

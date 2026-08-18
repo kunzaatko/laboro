@@ -1,0 +1,102 @@
+---
+source: src/library_tools.rs
+expression: definition
+---
+{
+  "name": "zotero_list_tags",
+  "description": "List Zotero tags with filters and pagination.",
+  "inputSchema": {
+    "$defs": {
+      "Page": {
+        "additionalProperties": false,
+        "description": "Generic pagination request.",
+        "properties": {
+          "cursor": {
+            "description": "Opaque cursor from a previous response's `page.next_cursor`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "limit": {
+            "description": "Maximum number of results to return.",
+            "format": "uint",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "TagFilters": {
+        "additionalProperties": false,
+        "description": "Filters for tag listing.",
+        "properties": {
+          "collection_key": {
+            "description": "Filter to tags used in this collection.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "item_type": {
+            "description": "Filter to tags used on this item type.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "prefix": {
+            "description": "Filter by tag prefix.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "TagInclude": {
+        "additionalProperties": false,
+        "description": "Include expansions for tag listing.",
+        "properties": {
+          "counts": {
+            "default": false,
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "properties": {
+      "filters": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/TagFilters"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "include": {
+        "$ref": "#/$defs/TagInclude"
+      },
+      "page": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/Page"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      }
+    },
+    "type": "object"
+  }
+}

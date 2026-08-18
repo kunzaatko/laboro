@@ -1,0 +1,84 @@
+---
+source: src/library_tools.rs
+expression: definition
+---
+{
+  "name": "zotero_get_items",
+  "description": "Get one or more Zotero items by key with optional expansions.",
+  "inputSchema": {
+    "$defs": {
+      "FulltextMode": {
+        "description": "Full-text retrieval mode for `zotero_get_items`.\n\nControls how much full-text content is returned when `include.fulltext`\nis set to a non-`none` value.",
+        "oneOf": [
+          {
+            "const": "none",
+            "description": "Skip full-text retrieval (default).",
+            "type": "string"
+          },
+          {
+            "const": "excerpt",
+            "description": "Return a short excerpt (first 500 chars) of the full text.",
+            "type": "string"
+          },
+          {
+            "const": "full",
+            "description": "Return the complete full-text content.",
+            "type": "string"
+          }
+        ]
+      },
+      "GetItemsInclude": {
+        "additionalProperties": false,
+        "description": "Include expansions for `zotero_get_items`.",
+        "properties": {
+          "attachments": {
+            "default": false,
+            "type": "boolean"
+          },
+          "collections": {
+            "default": false,
+            "description": "Accepted but always satisfied — collections are embedded in item data.",
+            "type": "boolean"
+          },
+          "fulltext": {
+            "$ref": "#/$defs/FulltextMode",
+            "description": "Full-text retrieval mode: `none` (default), `excerpt`, or `full`."
+          },
+          "notes": {
+            "default": false,
+            "type": "boolean"
+          },
+          "relations": {
+            "default": false,
+            "description": "Accepted but always satisfied — relations are embedded in item data.",
+            "type": "boolean"
+          },
+          "tags": {
+            "default": false,
+            "description": "Accepted but always satisfied — tags are embedded in item data.",
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "properties": {
+      "include": {
+        "$ref": "#/$defs/GetItemsInclude"
+      },
+      "item_keys": {
+        "description": "One or more Zotero item keys (e.g. `ABCD2345`).",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "item_keys"
+    ],
+    "type": "object"
+  }
+}
