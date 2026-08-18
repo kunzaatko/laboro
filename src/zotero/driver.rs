@@ -826,7 +826,7 @@ mod tests {
     use crate::integrations::{LAST_MODIFIED_VERSION_HEADER, ZoteroConfig};
     use crate::zotero::generated::zotero_web::types;
 
-    use crate::zotero::client::ClientPolicies;
+    use crate::zotero::client::no_throttle_no_backoff_policies;
     use tracing_test::traced_test;
 
     use super::{
@@ -922,7 +922,7 @@ mod tests {
         });
 
         let local = LocalClient::<()> {
-            inner: build_client(Source::Local, &server.base_url(), &ClientPolicies::default()),
+            inner: build_client(Source::Local, &server.base_url(), &no_throttle_no_backoff_policies()),
             _state: PhantomData,
         };
         let _ = local
@@ -936,7 +936,7 @@ mod tests {
         let ok_server = httpmock::MockServer::start();
         mock_versions_ok_local(&ok_server);
         let local_unvalidated = LocalClient::<()> {
-            inner: build_client(Source::Local, &ok_server.base_url(), &ClientPolicies::default()),
+            inner: build_client(Source::Local, &ok_server.base_url(), &no_throttle_no_backoff_policies()),
             _state: PhantomData,
         };
         local_unvalidated
@@ -956,7 +956,7 @@ mod tests {
             then.ok(&empty);
         });
         let missing_header_client = LocalClient::<()> {
-            inner: build_client(Source::Local, &missing_header_server.base_url(), &ClientPolicies::default()),
+            inner: build_client(Source::Local, &missing_header_server.base_url(), &no_throttle_no_backoff_policies()),
             _state: PhantomData,
         };
         let missing_header_err = match missing_header_client.validate("users", 0).await {
@@ -975,7 +975,7 @@ mod tests {
             then.into_inner().status(500);
         });
         let status_fail_client = LocalClient::<()> {
-            inner: build_client(Source::Local, &status_fail_server.base_url(), &ClientPolicies::default()),
+            inner: build_client(Source::Local, &status_fail_server.base_url(), &no_throttle_no_backoff_policies()),
             _state: PhantomData,
         };
         assert!(status_fail_client.validate("users", 0).await.is_err());
@@ -989,7 +989,7 @@ mod tests {
         mock_get_current_key_ok(&ok_server, api_key);
         mock_versions_ok_remote(&ok_server, api_key);
         let remote_unauthed = RemoteClient::<()> {
-            inner: build_client(Source::Remote, &ok_server.base_url(), &ClientPolicies::default()),
+            inner: build_client(Source::Remote, &ok_server.base_url(), &no_throttle_no_backoff_policies()),
             _state: PhantomData,
         };
         remote_unauthed
@@ -1003,7 +1003,7 @@ mod tests {
             then.into_inner().status(401);
         });
         let key_fail_client = RemoteClient::<()> {
-            inner: build_client(Source::Remote, &key_fail_server.base_url(), &ClientPolicies::default()),
+            inner: build_client(Source::Remote, &key_fail_server.base_url(), &no_throttle_no_backoff_policies()),
             _state: PhantomData,
         };
         assert!(key_fail_client.authenticate(api_key, "users", 0).await.is_err());
@@ -1020,7 +1020,7 @@ mod tests {
             then.into_inner().status(500);
         });
         let library_fail_client = RemoteClient::<()> {
-            inner: build_client(Source::Remote, &library_fail_server.base_url(), &ClientPolicies::default()),
+            inner: build_client(Source::Remote, &library_fail_server.base_url(), &no_throttle_no_backoff_policies()),
             _state: PhantomData,
         };
         assert!(library_fail_client.authenticate(api_key, "users", 0).await.is_err());
@@ -1038,7 +1038,7 @@ mod tests {
             then.ok(&empty);
         });
         let missing_header_client = RemoteClient::<()> {
-            inner: build_client(Source::Remote, &missing_header_server.base_url(), &ClientPolicies::default()),
+            inner: build_client(Source::Remote, &missing_header_server.base_url(), &no_throttle_no_backoff_policies()),
             _state: PhantomData,
         };
         let err = match missing_header_client.authenticate(api_key, "users", 0).await {

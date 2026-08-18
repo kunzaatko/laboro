@@ -30,6 +30,7 @@
 
 use crate::integrations::LAST_MODIFIED_VERSION_HEADER;
 use crate::integrations::ZoteroConfig;
+use crate::zotero::client::no_throttle_no_backoff_policies;
 use crate::zotero::contracts::WriteError;
 use crate::zotero::driver::{TransportEnablement, ZoteroDriver};
 use crate::zotero::generated::zotero_web::types;
@@ -74,7 +75,12 @@ fn mock_remote_auth(server: &httpmock::MockServer) {
     });
 }
 
-/// Builds a `ZoteroDriver` pointing at the given mock server URL.
+/// Builds a `ZoteroDriver` pointing at the given mock server URL, using
+/// throttling- and backoff-free policies so the tests stay fast and
+/// deterministic. These unit tests exercise request construction, response
+/// parsing, error mapping, and version surfacing — not rate limiting or retry
+/// behavior — so they must not be slowed by the production default local/remote
+/// policies.
 async fn driver_at(url: &str, with_api_key: bool) -> ZoteroDriver {
     let config = ZoteroConfig {
         local_base_url: url.into(),
@@ -83,7 +89,10 @@ async fn driver_at(url: &str, with_api_key: bool) -> ZoteroDriver {
         library_id: "0".into(),
         library_type: "users".into(),
     };
-    ZoteroDriver::new(&config, TransportEnablement::all()).await.expect("driver should construct")
+    let policies = no_throttle_no_backoff_policies();
+    ZoteroDriver::new_with_policies(&config, TransportEnablement::all(), &policies)
+        .await
+        .expect("driver should construct")
 }
 
 /// Constructs a minimal `ItemData` with the given item type and title.

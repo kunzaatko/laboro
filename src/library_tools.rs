@@ -1543,6 +1543,7 @@ mod tests {
 
     use super::*;
     use crate::integrations::LAST_MODIFIED_VERSION_HEADER;
+    use crate::zotero::client::no_throttle_no_backoff_policies;
     use crate::zotero::driver::TransportEnablement;
     use crate::zotero::generated::zotero_web::types;
 
@@ -2155,10 +2156,13 @@ mod tests {
             then.no_content().into_inner().header(LAST_MODIFIED_VERSION_HEADER, "13");
         });
 
+        // Mock-server tests must not inherit the production throttle/backoff
+        // policies — they exercise routing/dispatch, not rate limiting.
         let server = ZoteroMcpServer::new()
-            .configure_with_enablement(
+            .configure_with_policies(
                 &config_at_urls(&mock_server.base_url(), &mock_server.base_url(), Some(api_key)),
                 TransportEnablement::all(),
+                &no_throttle_no_backoff_policies(),
             )
             .await
             .expect("configure should succeed");
@@ -2240,12 +2244,13 @@ mod tests {
         });
 
         let local_router = ZoteroMcpServer::new()
-            .configure_with_enablement(
+            .configure_with_policies(
                 &config_at_urls(&local_server.base_url(), &local_server.base_url(), Some(api_key)),
                 TransportEnablement {
                     local: true,
                     remote: false,
                 },
+                &no_throttle_no_backoff_policies(),
             )
             .await
             .expect("local-only configure should succeed");
@@ -2277,12 +2282,13 @@ mod tests {
         });
 
         let remote_router = ZoteroMcpServer::new()
-            .configure_with_enablement(
+            .configure_with_policies(
                 &config_at_urls(&remote_server.base_url(), &remote_server.base_url(), Some(api_key)),
                 TransportEnablement {
                     local: false,
                     remote: true,
                 },
+                &no_throttle_no_backoff_policies(),
             )
             .await
             .expect("remote-only configure should succeed");
@@ -2308,12 +2314,13 @@ mod tests {
     #[tokio::test]
     async fn read_handler_returns_error_when_no_backend_is_usable() {
         let router = ZoteroMcpServer::new()
-            .configure_with_enablement(
+            .configure_with_policies(
                 &config_at_urls("http://127.0.0.1:1", "http://127.0.0.1:2", None),
                 TransportEnablement {
                     local: false,
                     remote: false,
                 },
+                &no_throttle_no_backoff_policies(),
             )
             .await
             .expect("configure should succeed with transports disabled");
@@ -2355,9 +2362,10 @@ mod tests {
         });
 
         let router = ZoteroMcpServer::new()
-            .configure_with_enablement(
+            .configure_with_policies(
                 &config_at_urls(&local_server.base_url(), &remote_server.base_url(), Some(api_key)),
                 TransportEnablement::all(),
+                &no_throttle_no_backoff_policies(),
             )
             .await
             .expect("configure should succeed");

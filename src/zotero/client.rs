@@ -269,6 +269,35 @@ impl Default for ClientPolicies {
     }
 }
 
+/// A `ClientPolicies` with no retry backoff, no concurrency gate, no general
+/// quota, and no dialog quota for BOTH transports.
+///
+/// Mock-server unit tests use this so they exercise request construction,
+/// response parsing, error mapping, and version surfacing without the
+/// production local/remote throttling and backoff defaults, which would only
+/// slow the tests down and are never the behavior under test. Tests that
+/// specifically assert throttling/retry semantics build their own policies
+/// (e.g. [`crate::zotero::service`]'s `fast_remote_policy_for_tests`).
+#[cfg(test)]
+pub(crate) fn no_throttle_no_backoff_policies() -> ClientPolicies {
+    let policy = ClientPolicy {
+        // A single attempt means the retry/backoff path is never taken.
+        retry: RetryPolicy {
+            total_attempts: NonZeroU32::new(1).expect("1 is non-zero"),
+            base_delay: Duration::ZERO,
+            multiplier: 2,
+            cap: Duration::ZERO,
+        },
+        concurrency: None,
+        general_quota: None,
+        dialog_quota: None,
+    };
+    ClientPolicies {
+        local: policy,
+        remote: policy,
+    }
+}
+
 /// A direct (unkeyed) `governor` rate limiter with the in-memory state and
 /// default clock.
 type DirectRateLimiter =
