@@ -82,7 +82,7 @@ pub(crate) struct TagListParams<'a> {
 /// or [`RemoteClient<Authenticated>`][crate::zotero_driver::RemoteClient],
 /// whose capability traits bound which methods are visible on this instance.
 #[derive(Clone)]
-pub(crate) struct ZoteroService<TClient> {
+pub struct ZoteroService<TClient> {
     /// The typed transport client through which all requests execute.
     pub(crate) client: TClient,
     /// Active library type (`"users"` or `"groups"`).
