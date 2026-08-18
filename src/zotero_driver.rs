@@ -67,8 +67,13 @@ impl LocalClient<()> {
     /// validated [`LocalClient`].
     ///
     /// The check succeeds only when `GET /{library_type}/{library_id}/items/top
-    /// ?limit=1&format=versions` against the local API returns HTTP 200 with a
+    /// ?limit=1&format=json` against the local API returns HTTP 200 with a
     /// parseable `Last-Modified-Version` header.
+    ///
+    /// `format=json` (the Zotero default) is required, not incidental: the
+    /// generated SDK types this request as `Vec<Item>`, so a `versions` body
+    /// (a key→version map) would fail to deserialize and break the check. The
+    /// header is the only signal used here.
     pub async fn validate(self, library_type: &str, library_id: i64) -> Result<LocalClient<Validated>, ReadError> {
         let lt = crate::integrations::parse_library_type::<zotero_web::types::ListTopItemsLibraryType>(library_type)
             .map_err(crate::integrations::ZoteroApiError::Config)?;
@@ -84,7 +89,7 @@ impl LocalClient<()> {
                         .library_type(lt)
                         .library_id(library_id)
                         .limit(limit)
-                        .format(zotero_web::types::ListTopItemsFormat::Versions)
+                        .format(zotero_web::types::ListTopItemsFormat::Json)
                         .zotero_api_version(3)
                         .send()
                         .await
@@ -167,6 +172,9 @@ impl RemoteClient<()> {
             .map_err(crate::zotero_read_service::map_progenitor_error)?;
 
         // 2) Prove access to the configured library via its versions request.
+        //    `format=json` rather than `versions`: the SDK types this as
+        //    `Vec<Item>`, so a `versions` body (key→version map) would fail to
+        //    deserialize and spuriously fail the check.
         let lt = crate::integrations::parse_library_type::<zotero_web::types::ListTopItemsLibraryType>(library_type)
             .map_err(crate::integrations::ZoteroApiError::Config)?;
         let limit = std::num::NonZeroU64::new(1)
@@ -182,7 +190,7 @@ impl RemoteClient<()> {
                         .library_type(lt)
                         .library_id(library_id)
                         .limit(limit)
-                        .format(zotero_web::types::ListTopItemsFormat::Versions)
+                        .format(zotero_web::types::ListTopItemsFormat::Json)
                         .zotero_api_version(3)
                         .zotero_api_key(api_key)
                         .send()
@@ -747,7 +755,7 @@ mod tests {
             when.library_type(types::ListTopItemsLibraryType::Users)
                 .library_id(0)
                 .limit(limit)
-                .format(types::ListTopItemsFormat::Versions)
+                .format(types::ListTopItemsFormat::Json)
                 .zotero_api_version(3);
             let empty: Vec<types::Item> = Vec::new();
             then.ok(&empty).into_inner().header(LAST_MODIFIED_VERSION_HEADER, "1");
@@ -760,7 +768,7 @@ mod tests {
             when.library_type(types::ListTopItemsLibraryType::Users)
                 .library_id(0)
                 .limit(limit)
-                .format(types::ListTopItemsFormat::Versions)
+                .format(types::ListTopItemsFormat::Json)
                 .zotero_api_key(api_key)
                 .zotero_api_version(3);
             let empty: Vec<types::Item> = Vec::new();
@@ -782,6 +790,43 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn local_health_check_uses_json_format_and_deserializes_populated_array() {
+        // Regression for the local read-backend failure: the health check used
+        // `format=versions`, which returns a key→version JSON *object* that the
+        // generated SDK (typed as `Vec<Item>`) cannot deserialize, surfacing as
+        // `invalid response payload`. The check must use `format=json` so the
+        // body is an array of `Item`s.
+        //
+        // Serve a realistic populated `format=json` array (the real Zotero
+        // shape), not an empty array, so actual Item deserialization runs.
+        let server = httpmock::MockServer::start();
+        let limit = NonZeroU64::new(1).expect("1 is non-zero");
+        server.list_top_items(|when, then| {
+            when.library_type(types::ListTopItemsLibraryType::Users)
+                .library_id(0)
+                .limit(limit)
+                .format(types::ListTopItemsFormat::Json)
+                .zotero_api_version(3);
+            then.into_inner()
+                .json_body(serde_json::json!([{
+                    "key": "FRT5DEPM",
+                    "version": 9510,
+                    "data": { "itemType": "journalArticle", "title": "Test" }
+                }]))
+                .header(LAST_MODIFIED_VERSION_HEADER, "9634");
+        });
+
+        let local = LocalClient::<()> {
+            inner: build_client(Source::Local, &server.base_url(), &ClientPolicies::default()),
+            _state: PhantomData,
+        };
+        let _ = local
+            .validate("users", 0)
+            .await
+            .expect("local health check must succeed against a populated format=json array");
+    }
+
+    #[tokio::test]
     async fn typed_local_client_validate_success_and_failure_paths() {
         let ok_server = httpmock::MockServer::start();
         mock_versions_ok_local(&ok_server);
@@ -800,7 +845,7 @@ mod tests {
             when.library_type(types::ListTopItemsLibraryType::Users)
                 .library_id(0)
                 .limit(limit)
-                .format(types::ListTopItemsFormat::Versions)
+                .format(types::ListTopItemsFormat::Json)
                 .zotero_api_version(3);
             let empty: Vec<types::Item> = Vec::new();
             then.ok(&empty);
@@ -820,7 +865,7 @@ mod tests {
             when.library_type(types::ListTopItemsLibraryType::Users)
                 .library_id(0)
                 .limit(limit)
-                .format(types::ListTopItemsFormat::Versions)
+                .format(types::ListTopItemsFormat::Json)
                 .zotero_api_version(3);
             then.into_inner().status(500);
         });
@@ -864,7 +909,7 @@ mod tests {
             when.library_type(types::ListTopItemsLibraryType::Users)
                 .library_id(0)
                 .limit(NonZeroU64::new(1).expect("1 is non-zero"))
-                .format(types::ListTopItemsFormat::Versions)
+                .format(types::ListTopItemsFormat::Json)
                 .zotero_api_key(api_key)
                 .zotero_api_version(3);
             then.into_inner().status(500);
@@ -881,7 +926,7 @@ mod tests {
             when.library_type(types::ListTopItemsLibraryType::Users)
                 .library_id(0)
                 .limit(NonZeroU64::new(1).expect("1 is non-zero"))
-                .format(types::ListTopItemsFormat::Versions)
+                .format(types::ListTopItemsFormat::Json)
                 .zotero_api_key(api_key)
                 .zotero_api_version(3);
             let empty: Vec<types::Item> = Vec::new();
@@ -951,7 +996,7 @@ mod tests {
             when.library_type(types::ListTopItemsLibraryType::Users)
                 .library_id(0)
                 .limit(NonZeroU64::new(1).expect("1 is non-zero"))
-                .format(types::ListTopItemsFormat::Versions)
+                .format(types::ListTopItemsFormat::Json)
                 .zotero_api_version(3);
             then.into_inner().status(500);
         });
@@ -1039,7 +1084,7 @@ mod tests {
             when.library_type(types::ListTopItemsLibraryType::Users)
                 .library_id(0)
                 .limit(NonZeroU64::new(1).expect("1 is non-zero"))
-                .format(types::ListTopItemsFormat::Versions)
+                .format(types::ListTopItemsFormat::Json)
                 .zotero_api_version(3);
             then.into_inner().status(500);
         });
@@ -1093,7 +1138,7 @@ mod tests {
             when.library_type(types::ListTopItemsLibraryType::Users)
                 .library_id(0)
                 .limit(NonZeroU64::new(1).expect("1 is non-zero"))
-                .format(types::ListTopItemsFormat::Versions)
+                .format(types::ListTopItemsFormat::Json)
                 .zotero_api_version(3);
             then.into_inner().status(500);
         });

@@ -1688,7 +1688,7 @@ mod tests {
             when.library_type(types::ListTopItemsLibraryType::Users)
                 .library_id(0)
                 .limit(NonZeroU64::new(1).expect("1 is non-zero"))
-                .format(types::ListTopItemsFormat::Versions)
+                .format(types::ListTopItemsFormat::Json)
                 .zotero_api_version(3);
             let empty: Vec<types::Item> = Vec::new();
             then.ok(&empty).into_inner().header(LAST_MODIFIED_VERSION_HEADER, "1");
@@ -1712,7 +1712,7 @@ mod tests {
             when.library_type(types::ListTopItemsLibraryType::Users)
                 .library_id(0)
                 .limit(NonZeroU64::new(1).expect("1 is non-zero"))
-                .format(types::ListTopItemsFormat::Versions)
+                .format(types::ListTopItemsFormat::Json)
                 .zotero_api_key(api_key)
                 .zotero_api_version(3);
             let empty: Vec<types::Item> = Vec::new();

@@ -54,7 +54,7 @@ fn mock_health_check(server: &httpmock::MockServer) {
         when.library_type(types::ListTopItemsLibraryType::Users)
             .library_id(0)
             .limit(limit)
-            .format(types::ListTopItemsFormat::Versions)
+            .format(types::ListTopItemsFormat::Json)
             .zotero_api_version(3);
         let empty: Vec<types::Item> = Vec::new();
         then.ok(&empty).into_inner().header(LAST_MODIFIED_VERSION_HEADER, "1");

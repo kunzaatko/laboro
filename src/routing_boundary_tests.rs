@@ -146,7 +146,18 @@ fn read_service_succeeds_without_api_key() {
 
 #[test]
 fn driver_read_service_without_verified_backends_returns_no_backend() {
-    let config = config_without_key();
+    // Use genuinely unreachable transports so this is independent of whether a
+    // live local Zotero is running on the host. Pointing the local URL at the
+    // real localhost:23119 would validate successfully now that the local
+    // health check uses `format=json`, which would make this test's premise
+    // (no reachable transport) false.
+    let config = ZoteroConfig {
+        local_base_url: "http://127.0.0.1:1/api/".into(),
+        web_base_url: "https://api.zotero.org".into(),
+        api_key: None,
+        library_id: "0".into(),
+        library_type: "users".into(),
+    };
     let rt = tokio::runtime::Runtime::new().expect("runtime should build");
     let driver = rt.block_on(ZoteroDriver::new(&config, TransportEnablement::all())).expect("driver should construct");
     let err = match driver.read_service() {
