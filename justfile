@@ -240,6 +240,20 @@ release level="patch" dry-run="false": _gh-authenticated
 @doc open="false":
     cargo doc {{ if open == "true" { "--open" } else { "" } }}
 
+# NOTE: Unused argument is intentional. If one needs to supply a glob with a '('...')' path this would try to substitute
+# and fail
+[doc("Generate a JSON schema from sample JSON files using `quicktype`.")]
+[group("schema")]
+[script("fish")]
+gen-schema output +files:
+    echo "{{ progress }} Generating schema {{ output }} from" (count {{ files }}) "sample file(s)..." >&2
+    quicktype -o "{{ output }}" --src-lang json --lang schema {{ files }}
+    if test $status -eq 0
+        echo "{{ ok }} Schema written to {{ output }}" >&2
+    else
+        echo "{{ fail }} Schema generation failed." >&2
+    end
+
 [doc("Run clippy")]
 [group("dev")]
 @lint:
