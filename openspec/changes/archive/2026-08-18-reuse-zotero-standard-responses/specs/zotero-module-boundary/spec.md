@@ -7,7 +7,9 @@ failures, conflicts, and domain errors. SDK types SHALL be mapped inside
 `zotero` and SHALL NOT appear in MCP schemas, indexing contracts, or Qdrant
 payload contracts. Internally, generated-client calls that require an approved
 shared Zotero parameter concept SHALL use that concept's canonical generated
-schema type rather than operation-specific duplicate types.
+schema type rather than operation-specific duplicate types. Changes to
+generated standard-response representations SHALL be adapted within `zotero`
+without changing consumer-visible domain error contracts.
 
 #### Scenario: A library tool serializes a Zotero result
 - **WHEN** a library tool produces a result envelope
@@ -19,3 +21,9 @@ schema type rather than operation-specific duplicate types.
   parameter concept to more than one generated operation
 - **THEN** it uses the canonical generated schema type while keeping that type
   internal to the Zotero module
+
+#### Scenario: A standard response component is regenerated
+- **WHEN** generated-client response representations change because an operation
+  reuses a standard OpenAPI response component
+- **THEN** Zotero consumers continue to receive the same concrete domain error
+  and conflict contracts
