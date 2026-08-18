@@ -16,59 +16,56 @@ required_vars := ""
 
 [doc("Verify environment variables required for backend")]
 [private]
-[script("bash")]
+[script("fish")]
 _check-env:
-    set -euo pipefail
-    if [ ! -f .env ]; then
+    if not test -f .env
         echo "{{ warn }} .env file not found" >&2;
         echo "" >&2;
         echo "{{ hint }} Run 'just setup' to configure your environment." >&2;
         exit 1;
-    fi
+    end
 
-    MISSING=()
+    set MISSING
 
-    for var in {{ required_vars }}; do
-        if [[ -z "${!var:-}" ]]; then
-            MISSING+=("$var")
-        fi
-    done
+    for var in {{ required_vars }}
+        if not set -q $var
+            set -a MISSING "$var"
+        end
+    end
 
-    if [[ ${#MISSING[@]} -gt 0 ]]; then
+    if test (count $MISSING) -gt 0
         echo "{{ fail }} Missing required environment variables:" >&2;
-        for var in "${MISSING[@]}"; do
+        for var in $MISSING
             echo " - $var" >&2;
-        done
+        end
         echo "" >&2;
         echo "{{ hint }} Run 'just setup' to configure your environment." >&2;
-        exit 1
-    fi
-
-    echo "{{ ok }} All required environment variables are set."
+    else
+        echo "{{ ok }} All required environment variables are set."
+    end
 
 [doc("Set up local environment from example")]
 [group("dev")]
 [private]
-[script("bash")]
+[script("fish")]
 _setup-env:
-    if [ -f .env ]; then
+    if test -f .env
         echo "{{ ok }} .env already exists." >&2
         echo "{{ hint }} Remove it first if you want a new setup." >&2
     else
         cp .env.example .env
         echo "{{ progress }} Created .env from .env.example" >&2
         echo "{{ hint }} Please open .env and fill in the mandatory variables" >&2
-    fi
+    end
 
 [doc("Install pre-commit hooks")]
 [group("dev")]
 [private]
-[script("bash")]
+[script("fish")]
 _install-hooks:
-    set -uo pipefail
-    if ! command -v pre-commit &> /dev/null; then
+    if not type -q pre-commit
         uv tool install pre-commit || { echo "{{ warn }} uv tool install pre-commit failed" >&2; exit 1; }
-    fi
+    end
     pre-commit install-hooks || true
     echo "{{ ok }} Pre-commit hooks installed and enabled." >&2
 
@@ -78,73 +75,74 @@ setup-dev: _setup-env _install-hooks
 
 [doc("Run example binaries and verify they exit without error")]
 [group("test")]
-[script("bash")]
+[script("fish")]
 test-examples:
-    set -euo pipefail
     echo "{{ progress }} Running example binaries..." >&2
     cargo run --example list_tools > /dev/null
-    echo "{{ ok }} Examples ran successfully." >&2
+    if test $status -eq 0
+        echo "{{ ok }} Examples ran successfully." >&2
+    end
 
 [doc("Run the MCP tool-surface snapshot tests; on failure, open the insta review automatically")]
 [group("test")]
-[script("bash")]
+[script("fish")]
 test-snapshots:
-    set -euo pipefail
     echo "{{ progress }} Running snapshot tests..." >&2
-    if ! cargo nextest run --package zotero-mcp -E 'test(mcp_tool_surface_snapshot)' --no-fail-fast; then
+    if not cargo nextest run --package zotero-mcp -E 'test(mcp_tool_surface_snapshot)' --no-fail-fast
         echo "{{ warn }} Snapshot tests failed — opening snapshot review..." >&2
         cargo insta review
         echo "{{ progress }} Re-running snapshot tests after review..." >&2
         cargo nextest run --package zotero-mcp -E 'test(mcp_tool_surface_snapshot)' --no-fail-fast
-    fi
-    echo "{{ ok }} Snapshot tests passed." >&2
+    end
+    if test $status -eq 0
+        echo "{{ ok }} Snapshot tests passed." >&2
+    end
 
 [doc("Test all the project targets")]
 [group("test")]
-[script("bash")]
+[script("fish")]
 test: test-examples test-snapshots
-    set -euo pipefail
     echo "{{ progress }} Running all tests..." >&2
     cargo nextest run --workspace --no-fail-fast
 
 [doc("Run unit tests (main crate only, no integration; excludes snapshot tests)")]
 [group("test")]
-[script("bash")]
+[script("fish")]
 test-unit:
     echo "{{ progress }} Running unit tests..." >&2
     cargo nextest run --package zotero-mcp -E 'not test(mcp_tool_surface_snapshot)' --no-fail-fast
 
 [doc("Bootstrap read integration tests")]
 [group("test")]
-[script("bash")]
+[script("fish")]
 test-integration-read-bootstrap:
     echo "{{ progress }} Running read integration tests bootstrap..." >&2
     cargo run --package zotero-mcp-tests --bin zotero-mcp-test-helper -- read-tests-bootstrap
 
 [doc("Cleanup read integration tests")]
 [group("test")]
-[script("bash")]
+[script("fish")]
 test-integration-read-cleanup:
     echo "{{ progress }} Running read integration tests cleanup..." >&2
     cargo run --package zotero-mcp-tests --bin zotero-mcp-test-helper -- read-tests-cleanup
 
 [doc("Run read integration tests")]
 [group("test")]
-[script("bash")]
+[script("fish")]
 test-integration-read:
     echo "{{ progress }} Running read integration tests..." >&2
     cargo nextest run --workspace -E 'package(zotero-mcp-tests) & test(read_integration)' --no-fail-fast
 
 [doc("Run write integration tests")]
 [group("test")]
-[script("bash")]
+[script("fish")]
 test-integration-write:
     echo "{{ progress }} Running write integration tests..." >&2
     cargo nextest run --workspace -E 'package(zotero-mcp-tests) & test(write_integration)' --no-fail-fast
 
 [doc("Run all integration tests (read + write)")]
 [group("test")]
-[script("bash")]
+[script("fish")]
 test-integration:
     echo "{{ progress }} Running all integration tests..." >&2
     cargo nextest run --package zotero-mcp-tests --no-fail-fast
@@ -157,57 +155,61 @@ Priority:
 """)]
 [group("release")]
 [private]
-[script("bash")]
+[script("fish")]
 _gh-authenticated:
-    set -euo pipefail
-    if ! command -v gh &>/dev/null; then
+    if not type -q gh
         echo "{{ fail }} GITHUB_TOKEN is not set and gh CLI is not installed." >&2
         echo "{{ hint }} Install gh and run: gh auth login" >&2
         exit 1
-    fi
-    if ! gh auth status &>/dev/null; then
+    end
+    if not gh auth status &>/dev/null
         echo "{{ fail }} gh CLI is not authenticated. Run: gh auth login" >&2
         exit 1
-    fi
+    end
 
 [doc("Regenerate CHANGELOG.md with enriched GitHub metadata.")]
 [group("release")]
-[script("bash")]
+[script("fish")]
 changelog: _gh-authenticated
-    set -euo pipefail
-    if [ -z "${GITHUB_TOKEN:-}" ]; then export GITHUB_TOKEN="$(gh auth token)"; fi
+    if not set -q GITHUB_TOKEN
+        set -gx GITHUB_TOKEN (gh auth token)
+    end
     git-cliff -o CHANGELOG.md
-    echo "{{ ok }} CHANGELOG.md generated." >&2
-    echo "{{ hint }} Review the changes, then stage and commit if needed." >&2
+    if test $status -eq 0
+        echo "{{ ok }} CHANGELOG.md generated." >&2
+        echo "{{ hint }} Review the changes, then stage and commit if needed." >&2
+    else
+        echo "{{ fail }} CHANGELOG.md generation failed." >&2
+    end
 
 [arg('level', pattern='patch|minor|major', help="Release level")]
 [arg('dry-run', long='dry-run', value="true", help="Dry-run mode")]
 [doc("Release a new version (patch, minor, or major).")]
 [group("release")]
-[script("bash")]
+[script("fish")]
 release level="patch" dry-run="false": _gh-authenticated
-    set -euo pipefail
-    if ! command -v cargo-release &> /dev/null; then
+    if not type -q cargo-release
         echo "{{ fail }} cargo-release is not installed." >&2
         echo "{{ hint }} Install it with: cargo install cargo-release" >&2
         exit 1
-    fi
+    end
 
-    RELEASE_STASHED=0
-    if ! git diff-index --quiet HEAD --; then
+    set -l RELEASE_STASHED 0
+    if not git diff-index --quiet HEAD --
         echo "{{ progress }} Stashing unstaged changes before release..." >&2 && git stash push -u -m "just-release-autostash" &> /dev/null && echo "{{ ok }} Stashed" >&2
-        RELEASE_STASHED=1
-    fi
+        set RELEASE_STASHED 1
+    end
 
-    cleanup() {
-        if [ "$RELEASE_STASHED" -eq 1 ]; then
-            echo -n "{{ progress }} Restoring stashed changes..." >&2 && git stash pop --quiet || true && echo "{{ ok }} Restored" >&2
-        fi
-    }
-    trap cleanup EXIT
+    function cleanup
+        if test $RELEASE_STASHED -eq 1
+            echo -n "{{ progress }} Restoring stashed changes..." >&2 && git stash pop --quiet or true && echo "{{ ok }} Restored" >&2
+        end
+    end
 
-    if [ -z "${GITHUB_TOKEN:-}" ]; then export GITHUB_TOKEN="$(gh auth token)"; fi
-    SKIP=lockfile-check cargo release -p zotero-mcp-server --no-publish --push-remote origin {{ level }} {{ if dry-run == "false" { "--execute" } else { "" } }}
+    if not set -q GITHUB_TOKEN 
+        set -gx GITHUB_TOKEN (gh auth token)
+    end
+    SKIP=lockfile-check cargo release -p zotero-mcp --no-publish --push-remote origin {{ level }} {{ if dry-run == "false" { "--execute" } else { "" } }}
 
     {{ if dry-run == "true" { 'echo "' + progress + ' Restoring CHANGELOG.md..." >&2 && git restore CHANGELOG.md &&
     echo "' + ok + ' Restored" >&2' } else { 'echo "' + ok + ' Released: $(git describe --tags)" >&2' } }}
