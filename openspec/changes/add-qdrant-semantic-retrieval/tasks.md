@@ -5,7 +5,9 @@
 
 ## 2. Payload and filtering model
 
-- [ ] 2.1 Define the Rust data model for semantic result payloads, including filterable fields, chunk provenance, and preserved Zotero-native metadata.
+- [ ] 2.1 Define the Rust data model for semantic result payloads, including
+  filterable fields, chunk provenance, and preserved Zotero-native metadata
+  from canonical domain contracts; do not embed generated SDK or MCP types.
 - [ ] 2.2 Create the Qdrant payload indexes required for the initial item, collection, attachment, and provenance filters.
 
 ## 3. Semantic query path
@@ -19,3 +21,5 @@
 - [ ] 4.2 Document the migration path for later sparse or hybrid retrieval without changing the first dense-only contract unexpectedly.
 - [ ] 4.3 Add integration tests against a real or compose-managed Qdrant instance that verify filtered dense semantic queries return the expected chunk text, metadata, and provenance.
 - [ ] 4.4 Add integration tests that deliberately create an incompatible collection contract and verify both query and ingestion paths fail with structured compatibility errors.
+- [ ] 4.5 Add boundary tests proving retrieval and payload code do not depend on
+  Zotero transport/client types, generated SDK types, or MCP schemas.

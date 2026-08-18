@@ -9,6 +9,9 @@ The project needs a semantic retrieval layer that better fits a Rust query path,
 - Add a semantic search capability that is separate from Zotero-native metadata/full-text search.
 - Define dense-query behavior for Rust and collection compatibility requirements shared by Rust indexing and Rust querying.
 - Reserve a forward path for sparse and hybrid retrieval without making it mandatory for the first implementation.
+- Consume canonical Zotero-derived metadata and provenance values from the
+  prerequisite bounded Zotero/indexing contracts rather than generated SDK or
+  MCP schema types.
 
 ## Capabilities
 
@@ -24,3 +27,6 @@ None.
 - Affects the vector storage backend and the Rust-owned indexing and query paths.
 - Depends on Qdrant collection contracts, Rust-side embedding generation, and a shared payload/data-model contract.
 - Creates the semantic retrieval plane that complements, but does not replace, Zotero-native search.
+- Depends on `add-zotero-bounded-context` and
+  `add-rust-ocr-chunking-pipeline` for concrete Zotero-derived indexing values;
+  Qdrant code does not own or access Zotero transport/client behavior.

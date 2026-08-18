@@ -1,17 +1,23 @@
 ## ADDED Requirements
 
-### Requirement: Indexing SHALL prefer structured OCR-derived Markdown
-The system SHALL prefer MinerU-derived Markdown as the source text for indexing when that representation is available and valid.
+### Requirement: Indexing SHALL prefer rich extraction-derived documents
+The system SHALL prefer a valid RichDocument mapped from a document-extraction provider as the source for chunking and embedding when that representation is available.
 
-#### Scenario: MinerU Markdown is available
-- **WHEN** the Rust indexing pipeline has valid MinerU-derived Markdown for a document
-- **THEN** it uses that Markdown as the primary source for chunking and embedding
+#### Scenario: MinerU structured output is available
+- **WHEN** the Rust indexing pipeline has valid MinerU structured artifacts for a document
+- **THEN** it maps `content_list_v2` into RichDocument and uses that RichDocument as the primary source for chunking and embedding
 
 ### Requirement: Indexing SHALL fall back through defined source tiers
-The system SHALL use a deterministic fallback order of Zotero full-text and then metadata-only content when preferred structured Markdown is unavailable.
+The system SHALL use a deterministic fallback order of Zotero full-text and then metadata-only content when preferred rich extraction is unavailable.
 
-#### Scenario: OCR-derived Markdown is unavailable
-- **WHEN** MinerU output is missing or unusable
+When the pipeline needs Zotero full-text or metadata-only content, it SHALL
+obtain concrete domain values through the curated Zotero read capability
+defined by the prerequisite `zotero-module-boundary` capability. It SHALL NOT
+depend on MCP schemas, generated SDK types, raw clients, or local/remote
+backend-selection internals.
+
+#### Scenario: Rich extraction is unavailable
+- **WHEN** provider output is missing, unusable, or cannot be mapped into RichDocument
 - **THEN** the indexing pipeline attempts indexing from Zotero full-text before considering a metadata-only fallback
 
 #### Scenario: Text extraction is unavailable
@@ -20,6 +26,10 @@ The system SHALL use a deterministic fallback order of Zotero full-text and then
 
 ### Requirement: Stored provenance SHALL identify the source tier used
 The system SHALL store which source tier produced each indexed chunk or metadata-only record.
+
+The recorded source tier SHALL distinguish rich provider extraction, Zotero full-text,
+and metadata-only content. It SHALL NOT change meaning based solely on whether
+the curated Zotero read capability selected the local or remote backend.
 
 #### Scenario: Query returns a semantically indexed chunk
 - **WHEN** a downstream consumer inspects the result payload

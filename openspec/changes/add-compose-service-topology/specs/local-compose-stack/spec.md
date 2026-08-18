@@ -21,6 +21,11 @@ The system SHALL define persistent storage and service-readiness expectations fo
 ### Requirement: The local stack SHALL centralize shared environment contracts
 The system SHALL define shared configuration values for service endpoints, collection names, and embedding-related settings in one compose-aligned environment contract.
 
+Zotero-related values supplied by this contract SHALL configure the Rust
+service's bounded Zotero capability only. The compose topology SHALL NOT own or
+duplicate Zotero client construction, verification, local/remote backend
+selection, retry/rate-limit policy, or generated SDK access.
+
 #### Scenario: Shared configuration is updated
 - **WHEN** a collection name or service endpoint changes for the stack
 - **THEN** the compose-managed services consume the updated shared contract instead of relying on per-service hidden defaults

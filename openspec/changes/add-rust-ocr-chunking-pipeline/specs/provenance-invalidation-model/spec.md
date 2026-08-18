@@ -3,20 +3,24 @@
 ### Requirement: Provenance SHALL serve invalidation and synchronization decisions
 The canonical provenance model SHALL exist to support invalidation, cache reuse, and synchronization decisions rather than to duplicate full Zotero metadata or generic chunk-location data.
 
+Zotero transport selection is not a provenance dimension: choosing a validated
+local or authenticated remote backend through the curated read capability SHALL
+NOT by itself change content or OCR provenance semantics.
+
 #### Scenario: Determine whether a semantic record is stale
 - **WHEN** the application evaluates whether a semantic record must be refreshed or reindexed
 - **THEN** it uses the provenance model to compare source-content and OCR-processing dependencies relevant to invalidation
 
 ### Requirement: Provenance SHALL be a nested model
-The canonical provenance model SHALL be nested and SHALL distinguish content provenance from OCR provenance.
+The canonical provenance model SHALL be nested and SHALL distinguish content provenance from extraction provenance.
 
 #### Scenario: Record content provenance
 - **WHEN** the system records provenance for a chunk or indexed record
 - **THEN** the content-provenance portion identifies which Zotero item, attachment, and relevant source version the record depends on
 
-#### Scenario: Record OCR provenance
+#### Scenario: Record extraction provenance
 - **WHEN** the system records provenance for a chunk or indexed record
-- **THEN** the OCR-provenance portion identifies which OCR pipeline implementation and OCR-processing identity produced the source text surface
+- **THEN** the extraction-provenance portion identifies provider kind, provider runtime/version, processing configuration, and mapper schema that produced the RichDocument
 
 ### Requirement: Provenance SHALL exclude chunk-location and artifact-bundle fields
 The canonical provenance model SHALL NOT be the primary container for chunk-location values or artifact-bundle references.
@@ -28,3 +32,10 @@ The canonical provenance model SHALL NOT be the primary container for chunk-loca
 #### Scenario: Cached artifact bundle is needed for OCR reuse
 - **WHEN** the application needs to locate the cached OCR artifact bundle
 - **THEN** it obtains that information from cache/state records rather than from the provenance model itself
+
+### Requirement: Provenance SHALL distinguish source-tier semantics from provider runtime mode
+The source tier SHALL identify whether indexed content came from rich provider extraction, Zotero full text, or metadata-only fallback. The provider runtime mode, such as managed `uvx` or external HTTP, SHALL be recorded for diagnostics but SHALL NOT change semantic provenance when the extraction-processing identity is equivalent.
+
+#### Scenario: Equivalent MinerU output uses a different runtime mode
+- **WHEN** an equivalent pinned MinerU provider run is served by managed `uvx` rather than an external endpoint
+- **THEN** unchanged extraction-processing identity and RichDocument content remain eligible for equivalent downstream reuse

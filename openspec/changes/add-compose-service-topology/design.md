@@ -1,5 +1,11 @@
 ## Context
 
+The compose topology follows the prerequisite bounded Zotero module. Compose
+provides the Rust service with configuration values, but the service retains
+ownership of Zotero validation, local-first read selection, authenticated
+remote fallback, remote-only write selection, and request-execution policy.
+No compose service or topology helper recreates those client responsibilities.
+
 The planned application spans multiple cooperating services: a Rust MCP/indexing service, Qdrant, and MinerU. Manual service startup would be fragile and make review and testing difficult. The project also wants the Rust MCP to support HTTP transport in the eventual deployed topology, while keeping the local development stack reproducible with Podman Compose.
 
 The current architecture decision is that the Rust application is one binary with separate `mcp` and `index` subcommands. The compose topology therefore needs to support running that shared binary in different operational roles without implying that they are separate applications.

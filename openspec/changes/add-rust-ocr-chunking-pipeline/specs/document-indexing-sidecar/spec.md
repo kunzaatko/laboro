@@ -22,41 +22,56 @@ The system SHALL generate a Rust client for the MinerU API from `openapi/miner-u
 - **WHEN** the generated client receives a successful MinerU response whose schema is not typed in the OpenAPI
 - **THEN** the indexing pipeline parses that response through explicit domain-layer handling instead of assuming typed generated models
 
-### Requirement: The first OCR integration slice SHALL retrieve final Markdown directly
-The first MinerU-backed indexing slice SHALL request final Markdown output directly from the served API rather than relying on client-side reconstruction from intermediate OCR artifacts.
+### Requirement: The first extraction integration slice SHALL map rich MinerU output
+The first MinerU-backed indexing slice SHALL retain the provider artifact bundle and map `content_list_v2` into RichDocument before chunking. Markdown SHALL be a deterministic retrieval rendering, not the primary chunking input.
 
-#### Scenario: Phase-1 MinerU parse request
-- **WHEN** the Rust indexing pipeline requests OCR output from MinerU in the initial implementation slice
-- **THEN** it uses the direct Markdown flow for the synchronous parse endpoint with client-side output generation disabled
+#### Scenario: Initial MinerU extraction request
+- **WHEN** the Rust indexing pipeline requests MinerU output in the initial implementation slice
+- **THEN** it obtains the structured artifacts required to map `content_list_v2` and retains the canonical ZIP bundle when supplied
 
-### Requirement: The OCR integration SHALL support both synchronous and asynchronous MinerU transport modes
-The indexing pipeline SHALL define OCR transport behavior that can use both the synchronous parse flow and the asynchronous task-based flow.
+### Requirement: The extraction integration SHALL support both synchronous and asynchronous MinerU transport modes
+The indexing pipeline SHALL define extraction transport behavior that can use both synchronous and asynchronous MinerU flows.
 
 #### Scenario: Short document uses direct parse
 - **WHEN** the indexing pipeline performs a phase-1 OCR request suitable for the synchronous MinerU endpoint
-- **THEN** it can obtain final Markdown through the synchronous flow without routing through the task API
+- **THEN** it can obtain structured extraction artifacts through the synchronous flow without routing through the task API
 
 #### Scenario: Long-running or artifact-oriented OCR request uses task flow
 - **WHEN** the indexing pipeline needs to use a long-running or ZIP-oriented OCR request
-- **THEN** it can submit, poll, and retrieve results through the asynchronous MinerU task endpoints without changing downstream chunking abstractions
+- **THEN** it can submit, poll, and retrieve structured results through asynchronous task endpoints without changing downstream RichDocument or chunking abstractions
 
-### Requirement: The indexing pipeline SHALL cache MinerU OCR artifacts locally
-The indexing pipeline SHALL persist cacheable MinerU OCR artifacts on local disk so repeated processing does not require re-requesting equivalent OCR output.
+### Requirement: The application SHALL support a managed `uvx` MinerU runtime
+The application SHALL support a default local MinerU runtime mode in which a Tokio supervisor starts a pinned `uvx` command as a child process, waits for a defined readiness probe, captures diagnostic output, and terminates and reaps the process at indexing-session shutdown. The system SHALL retain an external HTTP mode as an operational alternative.
 
-#### Scenario: Completed OCR result includes ZIP artifacts
-- **WHEN** the OCR pipeline receives a completed MinerU result that includes a ZIP artifact bundle
+#### Scenario: Managed MinerU startup succeeds
+- **WHEN** an indexing session uses managed MinerU mode
+- **THEN** the supervisor starts a loopback-bound pinned `uvx` command, verifies readiness before dispatching requests, and exposes the resulting endpoint only to the integration adapter
+
+#### Scenario: Managed MinerU stops unexpectedly
+- **WHEN** the managed child exits unexpectedly
+- **THEN** the supervisor reports a structured failure and may apply the configured bounded restart policy without exposing process-specific details to domain chunking code
+
+#### Scenario: Indexing session ends
+- **WHEN** the indexing session is cancelled or completes
+- **THEN** the supervisor performs bounded shutdown, kills if necessary, and waits for child termination so no orphan process remains
+
+### Requirement: The indexing pipeline SHALL cache MinerU extraction artifacts locally
+The indexing pipeline SHALL persist cacheable MinerU provider artifact bundles on local disk so repeated processing does not require re-requesting equivalent extraction output.
+
+#### Scenario: Completed extraction result includes ZIP artifacts
+- **WHEN** the extraction pipeline receives a completed MinerU result that includes a ZIP artifact bundle
 - **THEN** it persists that artifact bundle in the local OCR cache for later reuse
 
 #### Scenario: Cached OCR artifact remains valid
 - **WHEN** a later indexing attempt resolves to the same OCR cache identity
 - **THEN** the pipeline may reuse the local cached artifact instead of calling MinerU again
 
-### Requirement: Indexed chunks SHALL carry full metadata and provenance
-The system SHALL attach full Zotero-native metadata and explicit provenance fields to every indexed chunk.
+### Requirement: Indexed chunks SHALL carry full metadata, provenance, and semantic location
+The system SHALL attach full Zotero-native metadata, explicit provenance, and semantic node/location references to every indexed chunk.
 
 #### Scenario: Retrieve an indexed chunk later
 - **WHEN** a semantic query returns a previously indexed chunk
-- **THEN** the stored payload includes the chunk provenance and the full Zotero metadata required for later Rust-side deserialization
+- **THEN** the stored payload includes chunk provenance, semantic location, and full Zotero metadata required for later Rust-side deserialization and on-demand rendering
 
 ### Requirement: Indexing SHALL be idempotent for the same source content
 The system SHALL support stable chunk identity so repeated indexing of unchanged content does not create duplicate logical records.

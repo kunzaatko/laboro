@@ -1,5 +1,18 @@
 ## ADDED Requirements
 
+### Requirement: Qdrant payload contracts SHALL use canonical domain values
+The system SHALL construct Qdrant payloads from concrete indexing and
+Zotero-domain contracts supplied through the prerequisite bounded Zotero
+capability surface. Payload contracts SHALL NOT embed generated Zotero SDK
+types, MCP response schema types, raw request builders, or local/remote client
+implementation types.
+
+#### Scenario: Indexing prepares a chunk payload
+- **WHEN** indexing prepares a Qdrant payload for a chunk or metadata-only
+  record
+- **THEN** it uses canonical Zotero-derived metadata and provenance domain
+  values without depending on Zotero transport implementation details
+
 ### Requirement: The Qdrant collection SHALL define a shared vector contract
 The system SHALL define a named-vector contract shared by Rust query code and Rust ingestion code.
 
@@ -22,8 +35,8 @@ The initial semantic collection contract SHALL assume that dense embeddings are 
 - **WHEN** the Rust MCP performs a dense semantic query
 - **THEN** it provides an application-generated query vector that matches the same embedding contract used for indexed points
 
-### Requirement: The Qdrant payload SHALL preserve filterable Zotero fields, native metadata, and invalidation provenance
-The system SHALL store filterable Zotero identity fields in a stable queryable form, SHALL preserve the full Zotero-native metadata object needed for later deserialization, and SHALL carry the canonical provenance model needed for invalidation and synchronization.
+### Requirement: The Qdrant payload SHALL preserve filterable Zotero fields, native metadata, invalidation provenance, and semantic location
+The system SHALL store filterable Zotero identity fields in a stable queryable form, SHALL preserve the full Zotero-native metadata object needed for later deserialization, SHALL carry the canonical provenance model needed for invalidation and synchronization, and SHALL carry typed semantic node/location references required to ground a chunk and render document content on demand.
 
 #### Scenario: Filter on indexed Zotero fields
 - **WHEN** a query constrains results by item, collection, or attachment fields
@@ -36,6 +49,10 @@ The system SHALL store filterable Zotero identity fields in a stable queryable f
 #### Scenario: Evaluate semantic-record invalidation after retrieval
 - **WHEN** Rust needs to compare a semantic record against current source or OCR state
 - **THEN** it can deserialize the canonical provenance model carried in the payload
+
+#### Scenario: Ground a retrieved chunk in its document structure
+- **WHEN** Rust retrieves a semantic result and needs source-local context or an on-demand rendering
+- **THEN** it can deserialize the chunk's semantic path, node references, page anchors, and available bounding boxes without interpreting provider-native artifact types
 
 ### Requirement: The collection contract SHALL be versioned
 The system SHALL version the semantic collection contract so model, payload, or schema changes can be detected and migrated safely.
@@ -59,5 +76,5 @@ The system SHALL derive collection-compatibility checks from a normalized intern
 When only Zotero metadata changes, the semantic update path SHALL refresh the payload for the existing deterministic point IDs rather than creating replacement points with new identities.
 
 #### Scenario: Metadata-only item update is synchronized to Qdrant
-- **WHEN** the attachment-content identity and OCR-processing identity remain valid but the Zotero metadata has changed
+- **WHEN** the attachment-content, extraction-processing, RichDocument mapping, and chunk identities remain valid but the Zotero metadata has changed
 - **THEN** the application overwrites the payload for the existing point IDs associated with the unchanged chunk identities

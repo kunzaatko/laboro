@@ -14,8 +14,8 @@ The SQLite ledger SHALL record, at minimum, the Zotero version that was indexed 
 - **WHEN** the application compares current Zotero state to the locally recorded indexing ledger
 - **THEN** it can determine whether metadata has changed since the last indexed Zotero version and whether a vector-payload metadata sync is needed
 
-### Requirement: The SQLite ledger SHALL distinguish source-content state from vector-sync state
-The SQLite ledger SHALL track source-content identity separately from vector-sync completion so attachment-content changes, metadata-only changes, and pipeline-version changes can be handled independently.
+### Requirement: The SQLite ledger SHALL distinguish materialization stages
+The SQLite ledger SHALL track source-content identity, extraction-processing identity, RichDocument mapping identity, chunk materialization identity, rendering materialization identity when cached, and vector-sync completion separately so changes can be handled independently.
 
 #### Scenario: Metadata changes but attachment bytes do not
 - **WHEN** the Zotero version changes while the attachment-content identity remains unchanged
@@ -24,6 +24,10 @@ The SQLite ledger SHALL track source-content identity separately from vector-syn
 #### Scenario: Attachment bytes change
 - **WHEN** the attachment-content identity changes for an indexed target
 - **THEN** the ledger identifies that prior OCR and chunking results are no longer valid for reuse
+
+#### Scenario: Chunker changes but extraction does not
+- **WHEN** the attachment-content, extraction-processing, and RichDocument mapping identities remain unchanged but the chunker identity changes
+- **THEN** the ledger identifies that the RichDocument may be reused while chunks and vector payloads must be rematerialized
 
 ### Requirement: The SQLite ledger SHALL store the canonical invalidation provenance model
 The SQLite ledger SHALL store the canonical provenance model used for invalidation and synchronization decisions.

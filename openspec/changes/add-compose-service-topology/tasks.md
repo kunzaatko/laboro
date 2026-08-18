@@ -1,7 +1,10 @@
 ## 1. Compose contract
 
 - [ ] 1.1 Define the compose service inventory for Qdrant, the Rust MCP/indexing service, and the MinerU OCR service layer.
-- [ ] 1.2 Define the shared environment variables for endpoints, collection names, embedding configuration, and service-specific startup settings.
+- [ ] 1.2 Define the shared environment variables for endpoints, collection
+  names, embedding configuration, service-specific startup settings, and
+  Zotero configuration inputs passed to the Rust service without duplicating
+  its bounded client-routing policy.
 
 ## 2. Persistence and readiness
 
@@ -19,3 +22,6 @@
 - [ ] 4.2 Define optional future profiles or follow-up tasks for heavier OCR service variants, broader exposure, or stronger network hardening.
 - [ ] 4.3 Add compose smoke tests or scripted verification that confirm Qdrant, MinerU, and MCP HTTP readiness and shared environment alignment after stack startup.
 - [ ] 4.4 Add a smoke-validation entry point, such as a `just` recipe, that runs the compose-level health and reachability checks for the current phase.
+- [ ] 4.5 Verify the compose topology passes Zotero configuration only to the
+  Rust service and does not introduce an alternate client, routing, or raw HTTP
+  implementation outside the bounded Zotero module.
