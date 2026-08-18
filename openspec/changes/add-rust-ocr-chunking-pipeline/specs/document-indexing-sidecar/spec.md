@@ -11,23 +11,27 @@ The system SHALL provide a Rust indexing pipeline that receives indexing inputs,
 - **WHEN** the Rust indexing pipeline detects that the target collection is incompatible with the expected contract
 - **THEN** it fails the indexing job with a structured compatibility error instead of writing inconsistent points
 
-### Requirement: The indexing pipeline SHALL use a generated MinerU service client
-The system SHALL generate a Rust client for the MinerU API from `openapi/miner-u-api.json` and SHALL wrap it with domain logic suitable for indexing workflows.
+### Requirement: The indexing pipeline SHALL use a manual bounded MinerU HTTP client
+The system SHALL implement a small manual Rust HTTP client below `semantic::extraction::mineru` for exactly `POST /file_parse`, `POST /tasks`, `GET /tasks/{task_id}`, and `GET /tasks/{task_id}/result`. It SHALL use the shared HTTP execution facilities but SHALL NOT generate a client from `openapi/miner-u-api.json`.
 
-#### Scenario: MinerU request models are needed
+#### Scenario: MinerU request is constructed
 - **WHEN** the Rust indexing pipeline constructs a MinerU API request
-- **THEN** it uses the generated client and request types rather than duplicating endpoint contracts by hand
+- **THEN** it uses the explicit provider-local request and response handling for one of the four supported endpoints
 
-#### Scenario: MinerU response bodies remain untyped in the OpenAPI
-- **WHEN** the generated client receives a successful MinerU response whose schema is not typed in the OpenAPI
-- **THEN** the indexing pipeline parses that response through explicit domain-layer handling instead of assuming typed generated models
+#### Scenario: MinerU response bodies are received
+- **WHEN** the manual client receives a successful MinerU response
+- **THEN** it validates the provider response and routes typed document-artifact parsing to the MinerU submodule instead of relying on the incomplete OpenAPI success schema
 
-### Requirement: The first extraction integration slice SHALL map rich MinerU output
-The first MinerU-backed indexing slice SHALL retain the provider artifact bundle and map `content_list_v2` into RichDocument before chunking. Markdown SHALL be a deterministic retrieval rendering, not the primary chunking input.
+### Requirement: The first extraction integration slice SHALL bootstrap the MinerU ContentProvider
+The first MinerU-backed indexing slice SHALL generate concrete Rust parsing types with Typify from version-controlled JSON Schemas for supported `content_list_v2` and `middle.json` structures, retain the provider artifact bundle, and construct MinerUDocument. It SHALL provide a versioned fallible Document projection for generic chunkers and MinerU-native chunker implementations within `semantic::extraction::mineru` for structure-aware chunking.
 
 #### Scenario: Initial MinerU extraction request
 - **WHEN** the Rust indexing pipeline requests MinerU output in the initial implementation slice
-- **THEN** it obtains the structured artifacts required to map `content_list_v2` and retains the canonical ZIP bundle when supplied
+- **THEN** it obtains structured artifacts required to construct MinerUDocument, validates the supported schema/version, and retains the canonical ZIP bundle when supplied
+
+#### Scenario: Generated MinerU types are compiled
+- **WHEN** the build processes the supported MinerU JSON Schemas
+- **THEN** Typify emits Rust types into `OUT_DIR`, the MinerU submodule includes them privately, and the build reruns when either source schema changes
 
 ### Requirement: The extraction integration SHALL support both synchronous and asynchronous MinerU transport modes
 The indexing pipeline SHALL define extraction transport behavior that can use both synchronous and asynchronous MinerU flows.
@@ -38,7 +42,7 @@ The indexing pipeline SHALL define extraction transport behavior that can use bo
 
 #### Scenario: Long-running or artifact-oriented OCR request uses task flow
 - **WHEN** the indexing pipeline needs to use a long-running or ZIP-oriented OCR request
-- **THEN** it can submit, poll, and retrieve structured results through asynchronous task endpoints without changing downstream RichDocument or chunking abstractions
+- **THEN** it can submit, poll, and retrieve structured results through asynchronous task endpoints without changing downstream Document, MinerUDocument, or chunk materialization contracts
 
 ### Requirement: The application SHALL support a managed `uvx` MinerU runtime
 The application SHALL support a default local MinerU runtime mode in which a Tokio supervisor starts a pinned `uvx` command as a child process, waits for a defined readiness probe, captures diagnostic output, and terminates and reaps the process at indexing-session shutdown. The system SHALL retain an external HTTP mode as an operational alternative.
@@ -66,12 +70,12 @@ The indexing pipeline SHALL persist cacheable MinerU provider artifact bundles o
 - **WHEN** a later indexing attempt resolves to the same OCR cache identity
 - **THEN** the pipeline may reuse the local cached artifact instead of calling MinerU again
 
-### Requirement: Indexed chunks SHALL carry full metadata, provenance, and semantic location
-The system SHALL attach full Zotero-native metadata, explicit provenance, and semantic node/location references to every indexed chunk.
+### Requirement: Indexed chunks SHALL carry canonical and provider-specific metadata
+The system SHALL materialize every specialized chunk into IndexChunk with full Zotero-native metadata, explicit provenance, canonical location, and validated namespaced chunk metadata that may be filtered in Qdrant.
 
 #### Scenario: Retrieve an indexed chunk later
 - **WHEN** a semantic query returns a previously indexed chunk
-- **THEN** the stored payload includes chunk provenance, semantic location, and full Zotero metadata required for later Rust-side deserialization and on-demand rendering
+- **THEN** the stored payload includes chunk provenance, canonical location, namespaced chunk metadata, and full Zotero metadata required for later Rust-side deserialization, filtering, and on-demand rendering
 
 ### Requirement: Indexing SHALL be idempotent for the same source content
 The system SHALL support stable chunk identity so repeated indexing of unchanged content does not create duplicate logical records.

@@ -5,10 +5,11 @@ The project intends to keep the indexing and semantic-ingestion control plane in
 ## What Changes
 
 - Repurpose the previously planned sidecar scope into a Rust-owned document indexing pipeline.
-- Add a Progenitor-generated Rust SDK for the MinerU service API and a Tokio-supervised local `uvx` runtime mode, eliminating Docker as a normal MinerU deployment requirement.
-- Define a provider-neutral `RichDocument` semantic representation mapped initially from MinerU `content_list_v2`, while retaining lossless provider-native artifact bundles such as `middle.json` and ZIP outputs.
-- Define deterministic renderers for Markdown, text, HTML, and structured retrieval views; renderings are retrieval surfaces, not the primary chunking input.
-- Define extensible document-extraction-provider, chunker, and renderer seams so later providers such as Docling can be compared without redesigning the indexing contract.
+- Define a small handwritten MinerU HTTP client for the four served endpoints (`POST /file_parse`, `POST /tasks`, `GET /tasks/{task_id}`, and `GET /tasks/{task_id}/result`) and a Tokio-supervised local `uvx` runtime mode, eliminating Docker as a normal MinerU deployment requirement.
+- Establish `semantic` as the root library module for semantic indexing and retrieval, including document contracts, extraction, chunking, state, Qdrant payloads, and orchestration.
+- Define a minimal portable `Document` for ordered text-only content alongside concrete provider-native documents such as `MinerUDocument`, while retaining lossless provider artifact bundles such as `middle.json` and ZIP outputs.
+- Define shared Chunker, specialized-chunk, canonical IndexChunk, renderer, and retainable-artifact contracts; provider-specific chunker and artifact implementations live with their ContentProvider so later providers such as Docling can be compared.
+- Define a versioned, namespaced provider/chunker metadata map that is preserved and eligible for Qdrant filtering alongside canonical IndexChunk values.
 - Define a local extraction-artifact cache and a durable SQLite indexing-state ledger that survive application restarts.
 - Define a cache-key and invalidation model that separates attachment-content, extraction processing, semantic-mapping, chunking, rendering, and vector-sync changes.
 - Preserve full Zotero metadata plus chunk provenance on every indexed chunk and keep the established source-priority fallback behavior.
@@ -21,10 +22,10 @@ The project intends to keep the indexing and semantic-ingestion control plane in
 
 ### New Capabilities
 - `document-indexing-pipeline`: Ingest documents and metadata into Qdrant from Rust using document-extraction providers with clear job, process, and failure semantics.
-- `ocr-chunking-abstractions`: Define reusable Rust contracts for rich semantic documents, lossless provider artifacts, chunkers, renderers, and chunk payloads.
+- `ocr-chunking-abstractions`: Define reusable Rust contracts under `semantic` for minimal Documents, concrete provider documents, lossless artifacts, typed chunkers, canonical IndexChunks, renderers, and chunk payload metadata.
 - `sqlite-index-state-contract`: Define the durable local SQLite ledger that tracks indexing state independently of Qdrant.
 - `ocr-cache-key-invalidation`: Define how cached OCR artifacts are keyed, invalidated, and reused across runs.
-- `document-source-priority`: Prefer rich extraction-derived content for indexing while supporting Zotero full-text and metadata-only fallback modes.
+- `document-source-priority`: Prefer ContentProvider extraction while supporting Zotero full-text Document and metadata-only fallback modes.
 
 ### Modified Capabilities
 - `document-source-priority`: Zotero fallback content is acquired through the
@@ -34,7 +35,7 @@ The project intends to keep the indexing and semantic-ingestion control plane in
 ## Impact
 
 - Shifts indexing orchestration from a Python sidecar concept into the Rust application boundary.
-- Depends on MinerU service integration and local process supervision, Progenitor request-client generation, RichDocument mapping, structure-aware chunking, deterministic rendering, embedding generation, local cache/state storage, and the shared Qdrant collection contract.
+- Depends on MinerU service integration and local process supervision, Typify-generated provider-document types, a small manual HTTP client, generic and native chunking, IndexChunk materialization, deterministic rendering, embedding generation, local cache/state storage, and the shared Qdrant collection contract.
 - Supplies the semantic corpus that later semantic-search tools query while keeping extraction providers behind integration boundaries.
 - Depends on `add-zotero-bounded-context`, which follows the completed
   `refactor-zotero-library-tools-driver` change and establishes the only

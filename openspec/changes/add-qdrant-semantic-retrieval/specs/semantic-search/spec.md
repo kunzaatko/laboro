@@ -11,8 +11,8 @@ The system SHALL execute semantic search against Qdrant and SHALL keep that beha
 - **WHEN** a caller requests a Zotero-native metadata or full-text search
 - **THEN** the MCP does not route that request through the semantic-search capability
 
-### Requirement: Semantic search SHALL support metadata filters
-The system SHALL allow semantic queries to be constrained by filterable metadata such as Zotero item identity, collection membership, attachment identity, and provenance fields.
+### Requirement: Semantic search SHALL support canonical and chunk-metadata filters
+The system SHALL allow semantic queries to be constrained by filterable metadata such as Zotero item identity, collection membership, attachment identity, provenance fields, and configured namespaced chunk-metadata fields.
 
 The semantic retrieval plane SHALL use stored canonical payload contracts. It
 SHALL NOT depend on MCP schemas, generated Zotero SDK types, raw Zotero
@@ -25,6 +25,10 @@ clients, or Zotero backend-selection behavior to execute a query.
 #### Scenario: Filter by collection membership
 - **WHEN** a semantic query includes a collection filter
 - **THEN** the MCP limits retrieval to chunks whose stored metadata matches that collection membership
+
+#### Scenario: Narrow broad results by chunk metadata
+- **WHEN** an initial unfiltered semantic query returns results that are too broad
+- **THEN** the caller may issue a subsequent semantic query constrained by available configured chunk-metadata filters without requiring a separate retrieval plane
 
 ### Requirement: Semantic search results SHALL preserve chunk provenance
 The system SHALL return semantic search results with chunk text, retrieval score, parent linkage, and sufficient provenance to identify the source document and Zotero item.

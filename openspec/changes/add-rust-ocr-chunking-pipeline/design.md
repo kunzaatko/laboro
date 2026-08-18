@@ -3,11 +3,11 @@
 The design direction has shifted from a Python indexing sidecar to a Rust-owned ingestion pipeline. Recent exploration showed three important things:
 
 1. MinerU can be treated as an external HTTP service and can also be run locally as a Tokio-supervised `uvx` child process.
-2. The local MinerU OpenAPI file is good enough to generate request-side Rust client scaffolding with Progenitor, but it leaves all success response bodies untyped (`schema: {}`), so response parsing must be wrapped manually.
+2. The local MinerU OpenAPI describes only four useful endpoints and leaves all success response bodies untyped (`schema: {}`), so a small manual provider-local HTTP client is clearer and safer than generated client scaffolding.
 3. MinerU structured outputs retain substantially more than Markdown: reading order, semantic block types, page indices, bounding boxes, captions, tables, figures, equations, and deep layout structure.
 4. Local-source review shows that `content_list_v2` is a practical ordered, layout-aware mapping input, while ZIP bundles retain deeper artifacts such as `middle.json`, `model.json`, rendered Markdown, and derived files.
 
-The result is a cohesive target architecture: Rust owns indexing orchestration; document-extraction providers remain integration boundaries; chunkers consume a provider-neutral rich semantic document; and Markdown is a deterministic retrieval rendering.
+The result is a cohesive target architecture: Rust owns indexing orchestration; document-extraction providers remain integration boundaries; generic chunkers consume a minimal portable Document; provider-native chunkers consume their concrete provider document; and Markdown is a deterministic retrieval rendering.
 
 The intended Rust implementation shape is now more explicit: the application will be a single Rust binary that exposes separate `mcp` and `index` subcommands. Those subcommands will share internal service layers and contracts rather than calling one another through the MCP tool surface.
 
@@ -15,9 +15,9 @@ The intended Rust implementation shape is now more explicit: the application wil
 
 **Goals:**
 - Define the Rust indexing pipeline and its responsibilities.
-- Define the first MinerU integration slice around artifact retention and mapping `content_list_v2` into RichDocument.
+- Define the first MinerU integration slice around Typify-generated output types, artifact retention, MinerUDocument construction, and a fallible Document projection.
 - Capture source-priority rules for rich provider extraction, Zotero full-text, and metadata-only fallback.
-- Define extensible document-extraction-provider, rich-document, chunking, and rendering abstractions that allow new providers later.
+- Define shared chunk contracts, provider-local chunker implementations, provider-agnostic artifact-retention contracts, and rendering abstractions that allow new providers later.
 - Define managed `uvx` MinerU process supervision with external HTTP as an alternative runtime mode.
 - Define where OCR artifacts and restart-safe indexing state live on disk.
 - Define how cached OCR artifacts are keyed and invalidated.
@@ -89,18 +89,25 @@ Alternatives considered:
 - Docker-required deployment: rejected as the default because it adds an avoidable operator dependency.
 - One `uvx` process per attachment: rejected because repeated startup and environment resolution are inefficient.
 
-### Decision: Generate the MinerU SDK with Progenitor and wrap responses in a domain layer
-The MinerU client layer will be generated from `openapi/miner-u-api.json` using Progenitor, but the Rust integration will add manual response parsing on top of the generated client because the OpenAPI response schemas are untyped.
+### Decision: Implement a bounded manual MinerU HTTP client
+The MinerU client will be a provider-local manual client for exactly `POST /file_parse`, `POST /tasks`, `GET /tasks/{task_id}`, and `GET /tasks/{task_id}/result`. It will use the shared HTTP execution facilities and explicitly validate response envelopes before handing artifacts to the MinerU document parser.
 
 Rationale:
-- Progenitor still gives consistent request modeling, endpoint wiring, and future schema-alignment benefits.
-- The schema currently describes multipart request bodies well but leaves success responses as generic objects.
+- The OpenAPI exposes only a small endpoint surface and leaves successful responses as generic objects.
+- Explicit request construction and response validation keep the provider boundary understandable and avoid code generation for incomplete contracts.
 
 Alternatives considered:
-- Fully handwritten MinerU client: rejected because it duplicates what Progenitor can already generate reliably from the request-side schema.
+- Progenitor-generated client: rejected because its request-generation benefit does not outweigh opaque success-response handling for four endpoints.
+
+### Decision: Generate MinerU output types with Typify
+The MinerU submodule will use Typify in `build.rs` to generate private Rust types from version-controlled JSON Schemas for supported `content_list_v2` and `middle.json` output structures. The build SHALL write generated code to `OUT_DIR`, include it privately from `semantic::extraction::mineru`, and rerun when either schema changes.
+
+Rationale:
+- The MinerU output schemas are large and structured: `content_list_v2` includes typed elements, content, bbox, and subtype fields, while `middle.json` includes backend metadata and page/block/line/span structures.
+- Typify generation keeps the MinerU-native document contract tied to reviewed schemas without manually duplicating that detail.
 
 ### Decision: Use shared internal services beneath CLI and MCP adapters
-The Rust implementation will define shared internal service layers for Zotero access, OCR orchestration, indexing state, and semantic retrieval. The CLI subcommands and MCP tool handlers will act as thin adapters over those services.
+The Rust implementation will define shared internal service layers for Zotero access, extraction orchestration, indexing state, and semantic retrieval. The CLI subcommands and MCP tool handlers will act as thin adapters over those services.
 
 Rationale:
 - This avoids duplicated business logic between the `mcp` and `index` entry points.
@@ -136,8 +143,8 @@ Rationale:
 - The indexing concern is operationally distinct from serving MCP requests.
 - The selector model gives a usable first indexing surface without committing yet to every future operational subcommand.
 
-### Decision: Phase 1 maps MinerU rich structured output before chunking
-The first implementation slice will retain the MinerU artifact bundle and map `content_list_v2` into a provider-neutral RichDocument. Chunking will consume RichDocument; Markdown will be derived by a deterministic renderer for retrieval and display.
+### Decision: Phase 1 constructs MinerUDocument before chunking
+The first implementation slice will retain the MinerU artifact bundle, construct MinerUDocument from Typify-generated types for `content_list_v2` and `middle.json`, and select either a MinerU-native chunker or a fallible Document projection for generic chunking. Markdown will be derived by a deterministic renderer for retrieval and display.
 
 Rationale:
 - `content_list_v2` supplies an ordered, page-aware, bbox-bearing representation suitable for initial structure-aware chunking.
@@ -147,7 +154,7 @@ Alternatives considered:
 - Markdown-first chunking: rejected because it creates a lossy and throwaway initial contract.
 
 ### Decision: Extraction transport abstraction supports sync and async MinerU flows
-The extraction integration layer will support synchronous parse requests and asynchronous task-based requests, both normalizing to the same ExtractionResult and RichDocument domain contracts.
+The extraction integration layer will support synchronous parse requests and asynchronous task-based requests, both normalizing to the same ExtractionResult and concrete provider-document domain contracts.
 
 Rationale:
 - The live service exposes both `/file_parse` and `/tasks/.../result` as meaningful transport modes.
@@ -158,7 +165,7 @@ Alternatives considered:
 - Sync-only abstraction: rejected because it would make later ZIP-oriented or long-running OCR flows awkward.
 
 ### Decision: Use traits selectively at runtime seams and concrete types for shared data contracts
-The Rust architecture will use trait-based abstractions for runtime-selectable behaviors such as OCR transport backends, chunkers, and storage adapters, but it will use concrete shared structs and enums for persisted or serialized contracts such as provenance, normalized OCR outputs, SQLite records, and Qdrant payloads.
+The Rust architecture will use trait-based abstractions for ContentProviders, shared chunk contracts, and provider artifact retention/retrieval. It will use concrete shared structs and enums for persisted or serialized contracts such as Document, IndexChunk, provenance, SQLite records, and Qdrant payloads.
 
 Rationale:
 - External research indicates that pervasive trait-object use is a poor fit for schema-bearing data and persistence boundaries.
@@ -168,22 +175,28 @@ Rationale:
 Alternatives considered:
 - Use trait objects broadly for most cross-layer contracts: rejected because it hides schema, complicates serialization, and increases object-safety friction.
 
-### Decision: Introduce rich document, rendering, and chunking abstractions from the start
-The Rust indexing pipeline will define a provider-neutral RichDocument and lossless provider-native artifact bundle. It will preserve later extension paths without forcing other document-extraction providers to match MinerU-specific types.
+### Decision: Place semantic functionality under one root module
+The root library SHALL expose one private `semantic` module for semantic indexing and retrieval functionality. It SHALL own shared document contracts, `extraction`, `chunking`, `storage`, `retrieval`, and `indexer` concerns. MinerU SHALL be implemented below `semantic::extraction::mineru`; generic modules SHALL not depend on MinerU types.
+
+### Decision: Introduce minimal Document, native provider document, rendering, and chunking abstractions
+The Rust indexing pipeline will define a minimal provider-neutral Document, concrete provider-native document types, and lossless provider-native artifact bundles. It will preserve later extension paths without forcing other document-extraction providers to match MinerU-specific types or to provide layout information.
 
 Planned abstraction boundaries:
-- An extraction integration layer that produces an `ExtractionResult` with artifact-bundle reference and extraction identity.
-- A concrete `RichDocument` with ordered semantic nodes, hierarchy/relations, page anchors, and optional layout provenance.
-- A `Chunker` runtime seam that synchronously accepts RichDocument and returns chunks with typed semantic locations.
-- A `DocumentRenderer` runtime seam that synchronously derives Markdown, text, HTML, or structured views from RichDocument.
-- Lossless `ProviderArtifactBundle` retention that preserves native files without embedding provider-specific types in RichDocument.
+- An extraction integration layer that produces an `ExtractionResult` with artifact-bundle reference, extraction identity, and a concrete provider document.
+- A concrete Document with deterministic ordered text segments and optional location enrichment; page, bbox, hierarchy, and semantic kind are never required.
+- Concrete provider documents such as MinerUDocument, which may retain typed structure beyond Document and support native chunkers.
+- Shared `Chunker<Input, Output>` and specialized-chunk contracts in one semantic chunk-contract module; provider-specific implementations live inside their ContentProvider submodule.
+- A validated materialization boundary from specialized chunk output to owned canonical IndexChunk.
+- A synchronous `DocumentRenderer` seam that derives Markdown, text, HTML, or structured views from Document.
+- Shared retention/retrieval traits owned by semantic storage; provider-specific artifact-bundle implementations live inside their ContentProvider submodule. Storage uses trait-bounded helpers and enum dispatch without deserializing provider-native types.
 
 Rationale:
 - The user wants later OCR strategies to be pluggable without reworking downstream chunking and indexing flows.
 - Metadata propagation must happen at the chunk boundary, not as an afterthought.
 
 Initial location model:
-- deterministic semantic paths and ordered node references, page anchors, and available bounding boxes mapped from MinerU `content_list_v2`.
+- deterministic ordered-text ordinal and range values for every chunk.
+- optional semantic paths, node references, page anchors, and bounding boxes when a ContentProvider supplies them.
 
 Future evolution:
 - richer variants may add table-cell grids, confidence values, provider-specific subtypes, or deep-layout identifiers without changing the role of `Chunk` itself.
@@ -191,17 +204,17 @@ Future evolution:
 Alternatives considered:
 - Hard-code MinerU Markdown straight into one indexing function: rejected because it loses structure and makes later provider substitutions costly.
 
-### Decision: Cache provider-native artifacts and derive RichDocument and renderings
-The system will treat the MinerU ZIP output as the canonical cached provider artifact bundle. RichDocument mapping and deterministic renderings are derived materializations.
+### Decision: Cache provider-native artifacts and derive Document and renderings
+The system will treat the MinerU ZIP output as the canonical cached provider artifact bundle. Concrete provider-document parsing, Document projection, and deterministic renderings are derived materializations.
 
 Rationale:
 - Native artifacts preserve complete information for remapping, debugging, and advanced provider-specific processing.
-- RichDocument preserves portable semantic structure for all generic chunkers.
+- Document preserves the minimal portable ordered-text structure required by generic chunkers.
 - Renderings remain independently versionable without changing chunk identities.
 
 Implementation note:
 - The ZIP is the canonical cached provider artifact.
-- Materialized RichDocument and renderer outputs are derivable from that canonical artifact and do not need to be treated as primary artifact identities.
+- Materialized provider documents, Document projections, and renderer outputs are derivable from that canonical artifact and do not need to be treated as primary artifact identities.
 
 Alternatives considered:
 - Cache Markdown only: rejected because it discards useful derived artifacts returned by the service.
@@ -218,7 +231,7 @@ Alternatives considered:
 - Put both cache and state in the data directory: simpler, but it collapses two different durability classes.
 
 ### Decision: Artifact cache keys include source bytes and extraction-processing identity
-The artifact cache key will include attachment content identity together with provider kind, provider version, extraction options, and RichDocument mapper schema version.
+The artifact cache key will include attachment content identity together with provider kind, provider version, extraction options, and provider-document parser schema version.
 
 Rationale:
 - The same bytes may yield different extraction output under different providers or parsing options.
@@ -246,7 +259,7 @@ Purpose of the provenance model:
 
 Nested provenance shape:
 - `content_provenance`: which Zotero item/attachment/version or equivalent source identity the record depends on
-- `extraction_provenance`: which provider, provider processing identity, and mapper schema produced the RichDocument
+- `extraction_provenance`: which provider, provider processing identity, and parser/projection schema produced the provider document and any Document projection
 
 Not part of provenance:
 - artifact bundle references
@@ -262,14 +275,14 @@ Rationale:
 
 Chunk identity basis:
 - attachment-content identity
-- extraction-processing and RichDocument mapping identities
+- extraction-processing and provider-document/Document-projection identities
 - chunker identity, version, and configuration fingerprint
-- deterministic semantic location based on node path/order, page anchors, and available bounding boxes
+- deterministic canonical location based on ordered text, plus optional node/page/bbox enrichment
 
 Renderer identity SHALL NOT alter chunk identity; it applies only to rendering-cache reuse.
 
 ### Decision: Treat metadata-only Zotero changes as payload-resync events
-When Zotero metadata changes without invalidating attachment-content, extraction-processing, RichDocument mapping, or chunking identity, the system will refresh Qdrant payload metadata without rerunning extraction or changing chunk identities.
+When Zotero metadata changes without invalidating attachment-content, extraction-processing, provider-document/Document-projection, or chunking identity, the system will refresh Qdrant payload metadata without rerunning extraction or changing chunk identities.
 
 Rationale:
 - This preserves expensive OCR work and stable semantic identities.
@@ -287,15 +300,16 @@ Implementation note:
 - [Attachment metadata can change without attachment bytes changing] → Separate extraction cache invalidation from vector-metadata resync decisions in the SQLite ledger.
 - [Too much runtime polymorphism could obscure persisted schema] → Restrict trait-based abstraction to runtime behavior seams and keep stored/shared data concrete.
 - [Full metadata duplication increases storage usage] → Separate filterable indexed fields from preserved nested metadata.
-- [Rich semantic model may be too broad] → Keep the portable core focused on pages, ordered semantic nodes, relations, and layout anchors; retain provider-native details losslessly in adjacent artifacts.
+- [Provider metadata may drift or become oversized] → Materialize specialized chunks into IndexChunk through a schema-versioned, namespaced JSON-object map with reserved-key, shape, size, and nesting validation.
+- [Mixed provider metadata needs filtering] → Preserve valid metadata in Qdrant and create payload indexes for configured provider/chunker metadata paths so a broad search can be refined by a follow-up metadata-filtered search.
 - [Managed process lifecycle may leak children] → Require readiness, bounded restart, explicit shutdown, kill-if-needed, and child reaping in the supervisor contract.
 
 ## Migration Plan
 
 1. Replace the sidecar assumption with a Rust ingestion module and MinerU client integration.
 2. Generate the MinerU request client from the OpenAPI and add domain-level response parsing.
-3. Implement managed `uvx` MinerU supervision and external HTTP mode, then retain artifacts and map `content_list_v2` into RichDocument.
-4. Add structure-aware chunking, deterministic renderers, local artifact caching, and SQLite indexing-state tracking.
+3. Implement the semantic module contracts, managed `uvx` MinerU supervision and external HTTP mode, generated MinerU types, and MinerUDocument construction.
+4. Add generic Document and MinerU-native chunking, IndexChunk materialization, deterministic renderers, local artifact caching, and SQLite indexing-state tracking.
 5. Upsert chunks into Qdrant using the shared collection contract.
 6. Add asynchronous MinerU task orchestration or alternative document-extraction providers in later changes if needed.
 
@@ -303,5 +317,6 @@ Rollback is achieved by disabling indexing jobs without affecting the Rust MCP q
 
 ## Open Questions
 
-- Which portable semantic node kinds and relations are mandatory in the initial RichDocument mapper versus represented only through provider-native artifacts?
+- Which MinerU `content_list_v2` and `middle.json` schema versions and fields are supported by the initial generated/maintained Rust types?
+- Which provider/chunker metadata paths should receive Qdrant indexes by default versus be enabled explicitly by configuration?
 - What exact MinerU `uvx` command, readiness probe, and pinned package/version constitute the supported managed runtime contract?

@@ -1,19 +1,17 @@
 ## 1. Collection contract
 
-- [ ] 1.1 Define the initial Qdrant collection name, named dense vector contract, payload version fields, and index candidate list in shared configuration.
+- [ ] 1.1 Define the initial Qdrant collection name, named dense vector contract, IndexChunk payload version fields, and configurable canonical plus namespaced chunk-metadata payload-index paths in shared semantic configuration.
 - [ ] 1.2 Implement collection creation and validation logic that fails cleanly on contract mismatches.
 
 ## 2. Payload and filtering model
 
-- [ ] 2.1 Define the Rust data model for semantic result payloads, including
-  filterable fields, chunk provenance, and preserved Zotero-native metadata
-  from canonical domain contracts; do not embed generated SDK or MCP types.
-- [ ] 2.2 Create the Qdrant payload indexes required for the initial item, collection, attachment, and provenance filters.
+- [ ] 2.1 Define the Rust data model for semantic result payloads from canonical IndexChunk values, including filterable fields, canonical location, chunk provenance, namespaced chunk metadata, and preserved Zotero-native metadata; do not embed generated SDK or MCP types.
+- [ ] 2.2 Create Qdrant payload indexes required for initial item, collection, attachment, provenance, and configured namespaced chunk-metadata filters.
 
 ## 3. Semantic query path
 
 - [ ] 3.1 Implement dense query embedding in Rust and issue filtered semantic queries against Qdrant.
-- [ ] 3.2 Return semantic results with chunk text, scores, parent linkage, and fully deserializable metadata payloads.
+- [ ] 3.2 Return semantic results with chunk text, scores, parent linkage, canonical location, and fully deserializable canonical and namespaced metadata payloads.
 
 ## 4. Forward-compatibility and validation
 
@@ -23,3 +21,4 @@
 - [ ] 4.4 Add integration tests that deliberately create an incompatible collection contract and verify both query and ingestion paths fail with structured compatibility errors.
 - [ ] 4.5 Add boundary tests proving retrieval and payload code do not depend on
   Zotero transport/client types, generated SDK types, or MCP schemas.
+- [ ] 4.6 Add integration tests proving broad semantic results can be narrowed by configured mixed-provider/chunker metadata filters.

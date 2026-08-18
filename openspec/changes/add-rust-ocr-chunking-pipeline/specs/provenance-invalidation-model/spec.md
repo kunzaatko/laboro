@@ -9,7 +9,7 @@ NOT by itself change content or OCR provenance semantics.
 
 #### Scenario: Determine whether a semantic record is stale
 - **WHEN** the application evaluates whether a semantic record must be refreshed or reindexed
-- **THEN** it uses the provenance model to compare source-content and OCR-processing dependencies relevant to invalidation
+- **THEN** it uses the provenance model to compare source-content and extraction-processing dependencies relevant to invalidation
 
 ### Requirement: Provenance SHALL be a nested model
 The canonical provenance model SHALL be nested and SHALL distinguish content provenance from extraction provenance.
@@ -20,7 +20,7 @@ The canonical provenance model SHALL be nested and SHALL distinguish content pro
 
 #### Scenario: Record extraction provenance
 - **WHEN** the system records provenance for a chunk or indexed record
-- **THEN** the extraction-provenance portion identifies provider kind, provider runtime/version, processing configuration, and mapper schema that produced the RichDocument
+- **THEN** the extraction-provenance portion identifies provider kind, provider runtime/version, processing configuration, and parser/projection schema that produced the provider document and any Document projection
 
 ### Requirement: Provenance SHALL exclude chunk-location and artifact-bundle fields
 The canonical provenance model SHALL NOT be the primary container for chunk-location values or artifact-bundle references.
@@ -38,4 +38,4 @@ The source tier SHALL identify whether indexed content came from rich provider e
 
 #### Scenario: Equivalent MinerU output uses a different runtime mode
 - **WHEN** an equivalent pinned MinerU provider run is served by managed `uvx` rather than an external endpoint
-- **THEN** unchanged extraction-processing identity and RichDocument content remain eligible for equivalent downstream reuse
+- **THEN** unchanged extraction-processing identity and equivalent provider-document or Document-projection content remain eligible for equivalent downstream reuse

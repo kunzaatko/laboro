@@ -1,14 +1,14 @@
 ## ADDED Requirements
 
 ### Requirement: Extraction artifact cache keys SHALL include attachment content identity and extraction processing identity
-The extraction artifact cache key SHALL incorporate attachment bytes identity together with provider kind, provider version, extraction configuration, and semantic-mapper schema version.
+The extraction artifact cache key SHALL incorporate attachment bytes identity together with provider kind, provider version, extraction configuration, and provider-document parser schema version.
 
 #### Scenario: Same attachment, same OCR configuration
-- **WHEN** the same attachment bytes are processed with the same provider version, equivalent options, and mapper schema
+- **WHEN** the same attachment bytes are processed with the same provider version, equivalent options, and provider-document parser schema
 - **THEN** the pipeline resolves the same extraction-artifact cache key and may reuse the existing cached artifact
 
 #### Scenario: Same attachment, different OCR configuration
-- **WHEN** the same attachment bytes are processed with a different provider, options, provider version, or mapper schema
+- **WHEN** the same attachment bytes are processed with a different provider, options, provider version, or provider-document parser schema
 - **THEN** the pipeline resolves a different cache key and does not treat the previous extraction artifact as equivalent
 
 ### Requirement: Extraction cache invalidation SHALL be distinct from metadata-only invalidation
@@ -30,10 +30,10 @@ The system SHALL store regenerable extraction artifact bundles in the OS cache d
 - **THEN** it stores that bundle under the configured application cache directory
 
 ### Requirement: The provider artifact bundle SHALL be the canonical cached extraction artifact
-The cache model SHALL treat the MinerU ZIP bundle as the canonical provider artifact bundle and SHALL treat mapped RichDocument values and materialized renderings as derivable outputs.
+The cache model SHALL treat the MinerU ZIP bundle as the canonical provider artifact bundle and SHALL treat parsed provider documents, projected Documents, and materialized renderings as derivable outputs.
 
-#### Scenario: Rich document or Markdown is needed after a ZIP artifact was cached
-- **WHEN** the indexing pipeline needs a RichDocument, Markdown, or another derived output from a cached ZIP artifact
+#### Scenario: Provider document, Document, or Markdown is needed after a ZIP artifact was cached
+- **WHEN** the indexing pipeline needs a parsed provider document, projected Document, Markdown, or another derived output from a cached ZIP artifact
 - **THEN** it may map or render that output from the canonical ZIP artifact rather than treating a materialized path as the primary cached identity
 
 ### Requirement: Extraction cache identity SHALL support deterministic cleanup and debugging
@@ -41,11 +41,11 @@ The cache model SHALL preserve enough identity information to explain why a cach
 
 #### Scenario: Investigate a cache miss
 - **WHEN** the application needs to explain why an OCR artifact was not reused
-- **THEN** the cache model can identify whether the mismatch came from attachment-content identity, provider identity/configuration/version, or mapper schema differences
+- **THEN** the cache model can identify whether the mismatch came from attachment-content identity, provider identity/configuration/version, or provider-document parser schema differences
 
 ### Requirement: Rendering cache identity SHALL remain independent of chunk identity
 The system MAY cache deterministic document renderings, but rendering cache identity SHALL include renderer identity, version, and policy and SHALL NOT invalidate extraction artifacts or chunks by itself.
 
 #### Scenario: Markdown renderer policy changes
 - **WHEN** only the Markdown renderer version or policy changes
-- **THEN** the system may regenerate the Markdown view while reusing the RichDocument and existing chunks
+- **THEN** the system may regenerate the Markdown view while reusing the Document and existing chunks

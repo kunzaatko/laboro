@@ -38,16 +38,16 @@ Rationale:
 Alternatives considered:
 - Unnamed dense vectors: simpler initially, but harder to evolve cleanly.
 
-### Decision: Split payload into indexed fields plus preserved native metadata
-The payload contract will include queryable top-level or predictably nested filter fields and a preserved Zotero-native metadata object.
+### Decision: Preserve canonical IndexChunk fields and filterable namespaced metadata
+The payload contract will include queryable canonical IndexChunk fields, a preserved Zotero-native metadata object, and provider/chunker-specific metadata under versioned namespaced paths. Valid namespaced metadata is eligible for filtering by default; collection configuration determines which paths receive Qdrant payload indexes.
 
 Rationale:
-- Qdrant filters need stable indexed keys.
-- Post-processing tools need the full metadata object, not a lossy flattened projection.
+- Users can begin with broad semantic search and refine results through provider/chunker metadata filters when needed.
+- Post-processing tools need full canonical and source-specific metadata, not a lossy flattened projection.
 
 Alternatives considered:
 - Flat payload only: easier to query, but too lossy and brittle.
-- Entirely nested object only: better fidelity, but weaker operational clarity for indexing and filtering.
+- Unvalidated arbitrary metadata: rejected because collisions, schema drift, and unbounded payloads would make filtering unsafe and inconsistent.
 
 ### Decision: Use one concrete shared payload and provenance model across ingestion, query, and local state
 The semantic payload contract will be expressed as concrete shared Rust data structures that can be reused across Qdrant upsert/query code and local SQLite-backed indexing state, rather than as store-specific ad hoc shapes.
@@ -98,7 +98,7 @@ Rationale:
 ## Risks / Trade-offs
 
 - [Embedding contract drift between Rust indexing and Rust querying paths] → Store and validate embedding metadata in the collection contract and indexed payload.
-- [Duplicating full item metadata on each chunk increases storage size] → Index only the fields used for filtering while preserving the full nested payload for fidelity.
+- [Duplicating full item and chunk metadata increases storage size] → Preserve canonical and valid namespaced payloads, and make payload-index paths configurable so deployment can tune indexing cost.
 - [Hybrid retrieval may force collection evolution later] → Reserve vector naming and payload conventions now so the collection can grow without redesign.
 - [A compatibility fingerprint may be too coarse if derived inconsistently] → Define the fingerprint inputs centrally in the shared contract module and reuse them for both indexing and query validation.
 

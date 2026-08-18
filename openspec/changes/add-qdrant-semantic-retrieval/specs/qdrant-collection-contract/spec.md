@@ -35,8 +35,8 @@ The initial semantic collection contract SHALL assume that dense embeddings are 
 - **WHEN** the Rust MCP performs a dense semantic query
 - **THEN** it provides an application-generated query vector that matches the same embedding contract used for indexed points
 
-### Requirement: The Qdrant payload SHALL preserve filterable Zotero fields, native metadata, invalidation provenance, and semantic location
-The system SHALL store filterable Zotero identity fields in a stable queryable form, SHALL preserve the full Zotero-native metadata object needed for later deserialization, SHALL carry the canonical provenance model needed for invalidation and synchronization, and SHALL carry typed semantic node/location references required to ground a chunk and render document content on demand.
+### Requirement: The Qdrant payload SHALL preserve canonical IndexChunk values and filterable chunk metadata
+The system SHALL construct payloads from canonical IndexChunk values. It SHALL store filterable Zotero identity fields, full Zotero-native metadata, invalidation provenance, canonical location, and a versioned namespaced chunk-metadata map. Provider- and chunker-specific metadata SHALL be eligible for payload filtering by default; payload indexes SHALL be created for configured metadata paths.
 
 #### Scenario: Filter on indexed Zotero fields
 - **WHEN** a query constrains results by item, collection, or attachment fields
@@ -53,6 +53,10 @@ The system SHALL store filterable Zotero identity fields in a stable queryable f
 #### Scenario: Ground a retrieved chunk in its document structure
 - **WHEN** Rust retrieves a semantic result and needs source-local context or an on-demand rendering
 - **THEN** it can deserialize the chunk's semantic path, node references, page anchors, and available bounding boxes without interpreting provider-native artifact types
+
+#### Scenario: Filter by MinerU chunk metadata
+- **WHEN** a semantic query filters by configured MinerU metadata such as content kind, page span, table, equation, code, or footnote presence
+- **THEN** Qdrant evaluates the filter against the namespaced chunk-metadata payload path without changing the canonical query or chunk contracts
 
 ### Requirement: The collection contract SHALL be versioned
 The system SHALL version the semantic collection contract so model, payload, or schema changes can be detected and migrated safely.
@@ -76,5 +80,5 @@ The system SHALL derive collection-compatibility checks from a normalized intern
 When only Zotero metadata changes, the semantic update path SHALL refresh the payload for the existing deterministic point IDs rather than creating replacement points with new identities.
 
 #### Scenario: Metadata-only item update is synchronized to Qdrant
-- **WHEN** the attachment-content, extraction-processing, RichDocument mapping, and chunk identities remain valid but the Zotero metadata has changed
+- **WHEN** the attachment-content, extraction-processing, provider-document or Document-projection, and chunk identities remain valid but the Zotero metadata has changed
 - **THEN** the application overwrites the payload for the existing point IDs associated with the unchanged chunk identities

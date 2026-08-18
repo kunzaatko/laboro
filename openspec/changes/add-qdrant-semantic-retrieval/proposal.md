@@ -5,7 +5,7 @@ The project needs a semantic retrieval layer that better fits a Rust query path,
 ## What Changes
 
 - Introduce Qdrant as the vector database for semantic retrieval.
-- Define the shared collection contract for vectors, payload structure, filterable fields, and migration/versioning expectations.
+- Define the shared collection contract for vectors, canonical IndexChunk payload structure, filterable fields including configured provider/chunker metadata, and migration/versioning expectations.
 - Add a semantic search capability that is separate from Zotero-native metadata/full-text search.
 - Define dense-query behavior for Rust and collection compatibility requirements shared by Rust indexing and Rust querying.
 - Reserve a forward path for sparse and hybrid retrieval without making it mandatory for the first implementation.
@@ -25,7 +25,7 @@ None.
 ## Impact
 
 - Affects the vector storage backend and the Rust-owned indexing and query paths.
-- Depends on Qdrant collection contracts, Rust-side embedding generation, and a shared payload/data-model contract.
+- Depends on Qdrant collection contracts, Rust-side embedding generation, and shared semantic-module IndexChunk/payload contracts.
 - Creates the semantic retrieval plane that complements, but does not replace, Zotero-native search.
 - Depends on `add-zotero-bounded-context` and
   `add-rust-ocr-chunking-pipeline` for concrete Zotero-derived indexing values;
