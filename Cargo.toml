@@ -167,6 +167,13 @@ terminal_size = "0.4"
 # Captures tracing output in tests via `#[traced_test]` and `logs_contain(...)`
 # so driver verification log-level/field contracts can be asserted.
 tracing-test = "0.2"
+# Snapshot testing for stable serialized outputs on the MCP tool surface.
+# Justified by AGENTS.md testing strategy ("Use snapshots (`insta`) for stable
+# serialized outputs") and the tool-surface versioning tests added here: locking
+# down the static tool metadata (names, descriptions, parameter schemas) lets
+# contract changes be reviewed via `cargo insta review` instead of silently
+# drifting.
+insta = "1.48"
 
 [package.metadata.dist]
 dist = true

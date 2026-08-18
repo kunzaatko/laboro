@@ -1634,6 +1634,35 @@ pub(crate) async fn serve() -> anyhow::Result<()> {
 mod tests {
     use std::num::NonZeroU64;
 
+    /// Locks the versioned contract of the MCP tool surface.
+    ///
+    /// The `#[tool_router]` macro compiles the static tool metadata (names,
+    /// descriptions, parameter JSON schemas) at build time, so this needs no
+    /// server instance, env vars, or network — mirroring `examples/list_tools.rs`.
+    ///
+    /// Serializing the full tool list and asserting against a snapshot means any
+    /// change to the exposed tool contract (a renamed/added/removed tool, an
+    /// altered description, a shifted parameter schema) fails here and is
+    /// deliberately reviewed via `cargo insta review` before being accepted.
+    ///
+    /// See ARCHITECTURE.md §V1 MCP Tool Catalog for the intended tool set.
+    #[cfg(test)]
+    mod mcp_tool_surface_snapshot {
+        use super::super::ZoteroMcpServer;
+
+        /// Snapshot each MCP tool's full definition exactly as handed to a client.
+        #[test]
+        fn tools_match_their_contracts() {
+            let tools = ZoteroMcpServer::tool_router().list_all();
+            assert!(!tools.is_empty(), "server must expose at least one tool");
+            for tool in tools {
+                let name = tool.name.to_string();
+                let definition = serde_json::to_string_pretty(&tool).expect("tool definition serializes");
+                insta::assert_snapshot!(format!("tool_{name}"), definition);
+            }
+        }
+    }
+
     use super::*;
     use crate::integrations::{LAST_MODIFIED_VERSION_HEADER, zotero_web::types};
     use crate::zotero_driver::TransportEnablement;
