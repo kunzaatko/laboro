@@ -125,6 +125,14 @@ rand = "0.9"
 # the crate macros are no-ops without one, which is safe for library reuse.
 tracing = "0.1"
 
+# Subscriber wiring for the binary boundary so `tracing` macros surface
+# (they are no-ops without one). Justified by the MCP start-up observability
+# fix: the MCP server speaks JSON-RPC over stdout, so logs are routed to
+# stderr via `with_writer`. `env-filter` honours `RUST_LOG` for level
+# filtering. Already vendored in Cargo.lock (via tracing-test), so this adds
+# no new transitive crate.
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt", "registry"] }
+
 [features]
 test-support = []
 

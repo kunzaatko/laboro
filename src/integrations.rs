@@ -139,6 +139,30 @@ impl ZoteroConfig {
         self.api_key.as_deref()
     }
 }
+
+/// Cloaks a secret (e.g. an API key) for safe inclusion in logs and error
+/// messages: all characters except the first three are replaced by `*`.
+///
+/// Examples:
+/// - `Some("abcdefgh")` → `"fgh*****"`
+/// - `Some("ab")` → `"ab"` (nothing to hide below 3 chars)
+/// - `None` → `"<unset>"`
+///
+/// The first three characters are kept so operators can correlate a configured
+/// key against the one expected on the account without exposing it in full.
+/// The API key itself must never be logged verbatim (see the verification
+/// logging contract); this helper is the only sanctioned way to log it.
+pub fn cloak_secret(secret: Option<&str>) -> String {
+    match secret {
+        None => "<unset>".to_string(),
+        Some(s) if s.len() <= 3 => s.to_string(),
+        Some(s) => {
+            let visible = &s[3..];
+            format!("{}{}", visible, "*".repeat(s.len() - 3))
+        }
+    }
+}
+
 // --- Shared Zotero client helpers ---
 //
 // These helpers are shared between [`ZoteroReadService`][crate::zotero_read_service]

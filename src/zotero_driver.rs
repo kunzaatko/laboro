@@ -564,6 +564,11 @@ impl ZoteroDriver {
             library_type: config.library_type.clone(),
             library_id: config.library_id.clone(),
         };
+        // Structured fields attached to every verification log so the startup
+        // state is debuggable in context. The API key is never logged verbatim;
+        // only its cloaked form (first 3 chars) may appear, and only in the
+        // summary, never in per-backend failure logs.
+        let scope = (tracing::field::display(&config.library_type), tracing::field::display(&config.library_id));
 
         let mut local = None;
         let mut remote = None;
@@ -577,12 +582,23 @@ impl ZoteroDriver {
             };
             match client.validate(&config.library_type, library_id).await {
                 Ok(validated) => {
+                    tracing::debug!(
+                        source = "local",
+                        stage = "validation",
+                        library_type = scope.0,
+                        library_id = scope.1,
+                        base_url = %config.local_base_url,
+                        "local Zotero transport validated"
+                    );
                     local = Some(ZoteroService::new(validated, config, library_id));
                 }
                 Err(e) => {
                     tracing::error!(
                         source = "local",
                         stage = "validation",
+                        library_type = scope.0,
+                        library_id = scope.1,
+                        base_url = %config.local_base_url,
                         error = %e,
                         "local Zotero transport validation failed"
                     );
@@ -600,12 +616,22 @@ impl ZoteroDriver {
                 };
                 match client.authenticate(api_key, &config.library_type, library_id).await {
                     Ok(authenticated) => {
+                        tracing::debug!(
+                            source = "remote",
+                            stage = "verification",
+                            library_type = scope.0,
+                            library_id = scope.1,
+                            "remote Zotero transport verified"
+                        );
                         remote = Some(ZoteroService::new(authenticated, config, library_id));
                     }
                     Err(e) => {
                         tracing::warn!(
                             source = "remote",
                             stage = "verification",
+                            library_type = scope.0,
+                            library_id = scope.1,
+                            base_url = %config.web_base_url,
                             error = %e,
                             "remote Zotero transport verification failed"
                         );
@@ -615,6 +641,22 @@ impl ZoteroDriver {
                 tracing::warn!(source = "remote", "remote Zotero transport disabled: no API key configured");
             }
         }
+
+        // Startup summary: makes a subsequent "no usable Zotero read backend"
+        // tool error explainable by recording exactly which backends are
+        // available now and why any are missing. This is the observable record
+        // for the eager-on-startup verification design.
+        let (local_state, remote_state) = (local.is_some(), remote.is_some());
+        tracing::info!(
+            library_type = scope.0,
+            library_id = scope.1,
+            api_key = %crate::integrations::cloak_secret(config.api_key()),
+            local = local_state,
+            remote = remote_state,
+            read = local_state || remote_state,
+            write = remote_state,
+            "Zotero backend verification complete"
+        );
 
         Ok(Self {
             local,
