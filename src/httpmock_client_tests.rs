@@ -411,6 +411,138 @@ async fn write_create_item_returns_key_and_version() {
     assert_eq!(result.new_version, 1);
 }
 
+// ---------------------------------------------------------------------------
+// Standard response-component reuse (regression for the
+// `reuse-zotero-standard-responses` change)
+//
+// These operations now reference `#/components/responses/{Forbidden,Conflict,
+// PreconditionRequired,TooManyRequests}` instead of equivalent inline objects.
+// The tests prove the regenerated Progenitor client still surfaces the same
+// status code through the shared response components, i.e. the component reuse
+// changed the OpenAPI input, not the observable error mapping.
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn write_patch_item_403_maps_to_api_error() {
+    let server = httpmock::MockServer::start();
+    mock_health_check(&server);
+    mock_remote_auth(&server);
+
+    let patch = types::ItemPatch {
+        title: Some("Forbidden Update".into()),
+        ..Default::default()
+    };
+
+    server.patch_item(|when, then| {
+        when.library_type(types::LibraryType::Users)
+            .library_id(0)
+            .item_key(&"2345678A".parse().expect("valid key"))
+            .if_unmodified_since_version(2)
+            .zotero_api_key("test-key")
+            .zotero_api_version(3)
+            .body(&patch);
+        // Forbidden (403) is now a `#/components/responses/Forbidden` reference.
+        then.forbidden();
+    });
+
+    let driver = driver_at(&server.base_url(), true).await;
+    let service = driver.write_service().expect("write service should be available");
+    let err = service.patch_item("2345678A", 2, patch).await.unwrap_err();
+
+    match err {
+        WriteError::Api {
+            status,
+            ..
+        } => assert_eq!(status, 403),
+        other => panic!("expected WriteError::Api for 403, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn write_delete_item_409_maps_to_api_error() {
+    let server = httpmock::MockServer::start();
+    mock_health_check(&server);
+    mock_remote_auth(&server);
+
+    server.delete_item(|when, then| {
+        when.library_type(types::LibraryType::Users)
+            .library_id(0)
+            .item_key(&"3456789B".parse().expect("valid key"))
+            .if_unmodified_since_version(3)
+            .zotero_api_key("test-key")
+            .zotero_api_version(3);
+        // Conflict (409) is now a `#/components/responses/Conflict` reference.
+        then.conflict();
+    });
+
+    let driver = driver_at(&server.base_url(), true).await;
+    let service = driver.write_service().expect("write service should be available");
+    let err = service.delete_item("3456789B", 3).await.unwrap_err();
+
+    match err {
+        WriteError::Api {
+            status,
+            ..
+        } => assert_eq!(status, 409),
+        other => panic!("expected WriteError::Api for 409, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn write_delete_item_428_maps_to_api_error() {
+    let server = httpmock::MockServer::start();
+    mock_health_check(&server);
+    mock_remote_auth(&server);
+
+    server.delete_item(|when, then| {
+        when.library_type(types::LibraryType::Users)
+            .library_id(0)
+            .item_key(&"456789AC".parse().expect("valid key"))
+            .if_unmodified_since_version(1)
+            .zotero_api_key("test-key")
+            .zotero_api_version(3);
+        // Precondition Required (428) is now a
+        // `#/components/responses/PreconditionRequired` reference.
+        then.precondition_required();
+    });
+
+    let driver = driver_at(&server.base_url(), true).await;
+    let service = driver.write_service().expect("write service should be available");
+    let err = service.delete_item("456789AC", 1).await.unwrap_err();
+
+    match err {
+        WriteError::Api {
+            status,
+            ..
+        } => assert_eq!(status, 428),
+        other => panic!("expected WriteError::Api for 428, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn read_get_item_forbidden_maps_to_api_error() {
+    let server = httpmock::MockServer::start();
+    mock_health_check(&server);
+
+    server.get_item(|when, then| {
+        when.library_type(types::LibraryType::Users).library_id(0).item_key(&"56789ABD".parse().expect("valid key"));
+        // Forbidden (403) component reference on the read path.
+        then.forbidden();
+    });
+
+    let driver = driver_at(&server.base_url(), false).await;
+    let service = driver.read_service().expect("read service should be available");
+    let err = service.get_item("56789ABD").await.unwrap_err();
+    let inner = err.inner();
+    match inner {
+        crate::integrations::ZoteroApiError::Api {
+            status,
+            ..
+        } => assert_eq!(*status, 403),
+        other => panic!("expected Api error for 403 on read, got {other:?}"),
+    }
+}
+
 #[tokio::test]
 async fn write_create_item_412_maps_to_conflict() {
     let server = httpmock::MockServer::start();

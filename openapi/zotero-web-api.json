@@ -99,10 +99,10 @@
             }
           },
           "304": {
-            "description": "Not Modified."
+            "$ref": "#/components/responses/NotModified"
           },
           "400": {
-            "description": "Bad Request. Invalid parameter, type/field, or unparseable JSON."
+            "$ref": "#/components/responses/BadRequest"
           }
         }
       }
@@ -144,10 +144,10 @@
             }
           },
           "304": {
-            "description": "Not Modified."
+            "$ref": "#/components/responses/NotModified"
           },
           "400": {
-            "description": "Bad Request. Invalid parameter, type/field, or unparseable JSON."
+            "$ref": "#/components/responses/BadRequest"
           }
         }
       }
@@ -198,10 +198,10 @@
             }
           },
           "304": {
-            "description": "Not Modified."
+            "$ref": "#/components/responses/NotModified"
           },
           "400": {
-            "description": "Bad Request. Invalid parameter, type/field, or unparseable JSON."
+            "$ref": "#/components/responses/BadRequest"
           }
         }
       }
@@ -252,10 +252,10 @@
             }
           },
           "304": {
-            "description": "Not Modified."
+            "$ref": "#/components/responses/NotModified"
           },
           "400": {
-            "description": "Bad Request. Invalid parameter, type/field, or unparseable JSON."
+            "$ref": "#/components/responses/BadRequest"
           }
         }
       }
@@ -297,10 +297,10 @@
             }
           },
           "304": {
-            "description": "Not Modified."
+            "$ref": "#/components/responses/NotModified"
           },
           "400": {
-            "description": "Bad Request. Invalid parameter, type/field, or unparseable JSON."
+            "$ref": "#/components/responses/BadRequest"
           }
         }
       }
@@ -346,10 +346,10 @@
             }
           },
           "304": {
-            "description": "Not Modified."
+            "$ref": "#/components/responses/NotModified"
           },
           "400": {
-            "description": "Bad Request. Invalid parameter, type/field, or unparseable JSON."
+            "$ref": "#/components/responses/BadRequest"
           }
         }
       }
@@ -415,7 +415,7 @@
             }
           },
           "403": {
-            "description": "Forbidden. Invalid API key, insufficient privileges."
+            "$ref": "#/components/responses/Forbidden"
           }
         }
       }
@@ -449,7 +449,7 @@
             }
           },
           "403": {
-            "description": "Forbidden. Invalid API key, insufficient privileges."
+            "$ref": "#/components/responses/Forbidden"
           }
         }
       },
@@ -473,7 +473,7 @@
             "description": "Key deleted."
           },
           "403": {
-            "description": "Forbidden. Invalid API key, insufficient privileges."
+            "$ref": "#/components/responses/Forbidden"
           }
         }
       }
@@ -552,10 +552,10 @@
             }
           },
           "403": {
-            "description": "Forbidden. Invalid API key, insufficient privileges."
+            "$ref": "#/components/responses/Forbidden"
           },
           "404": {
-            "description": "Not Found."
+            "$ref": "#/components/responses/NotFound"
           }
         }
       }
@@ -600,10 +600,10 @@
             }
           },
           "403": {
-            "description": "Forbidden. Invalid API key, insufficient privileges."
+            "$ref": "#/components/responses/Forbidden"
           },
           "404": {
-            "description": "Not Found."
+            "$ref": "#/components/responses/NotFound"
           }
         }
       }
@@ -703,16 +703,16 @@
             }
           },
           "304": {
-            "description": "Not Modified."
+            "$ref": "#/components/responses/NotModified"
           },
           "400": {
-            "description": "Bad Request. Invalid parameter, type/field, or unparseable JSON."
+            "$ref": "#/components/responses/BadRequest"
           },
           "403": {
-            "description": "Forbidden. Invalid API key, insufficient privileges."
+            "$ref": "#/components/responses/Forbidden"
           },
           "404": {
-            "description": "Not Found."
+            "$ref": "#/components/responses/NotFound"
           }
         }
       },
@@ -778,19 +778,19 @@
             }
           },
           "400": {
-            "description": "Bad Request. Invalid parameter, type/field, or unparseable JSON."
+            "$ref": "#/components/responses/BadRequest"
           },
           "403": {
-            "description": "Forbidden. Invalid API key, insufficient privileges."
+            "$ref": "#/components/responses/Forbidden"
           },
           "409": {
-            "description": "Conflict. Library is locked."
+            "$ref": "#/components/responses/Conflict"
           },
           "412": {
-            "description": "Precondition Failed. Version mismatch or duplicate write token."
+            "$ref": "#/components/responses/PreconditionFailed"
           },
           "413": {
-            "description": "Request Entity Too Large. Too many items or quota exceeded."
+            "$ref": "#/components/responses/PayloadTooLarge"
           }
         }
       },
@@ -835,16 +835,16 @@
             }
           },
           "403": {
-            "description": "Forbidden. Invalid API key, insufficient privileges."
+            "$ref": "#/components/responses/Forbidden"
           },
           "409": {
-            "description": "Conflict. Library is locked."
+            "$ref": "#/components/responses/Conflict"
           },
           "412": {
-            "description": "Precondition Failed. Version mismatch or duplicate write token."
+            "$ref": "#/components/responses/PreconditionFailed"
           },
           "428": {
-            "description": "Precondition Required. If-Unmodified-Since-Version missing."
+            "$ref": "#/components/responses/PreconditionRequired"
           }
         }
       }
@@ -935,16 +935,16 @@
             }
           },
           "304": {
-            "description": "Not Modified."
+            "$ref": "#/components/responses/NotModified"
           },
           "400": {
-            "description": "Bad Request. Invalid parameter, type/field, or unparseable JSON."
+            "$ref": "#/components/responses/BadRequest"
           },
           "403": {
-            "description": "Forbidden. Invalid API key, insufficient privileges."
+            "$ref": "#/components/responses/Forbidden"
           },
           "404": {
-            "description": "Not Found."
+            "$ref": "#/components/responses/NotFound"
           }
         }
       }
@@ -1007,13 +1007,13 @@
             }
           },
           "304": {
-            "description": "Not Modified."
+            "$ref": "#/components/responses/NotModified"
           },
           "403": {
-            "description": "Forbidden. Invalid API key, insufficient privileges."
+            "$ref": "#/components/responses/Forbidden"
           },
           "404": {
-            "description": "Not Found."
+            "$ref": "#/components/responses/NotFound"
           }
         }
       },
@@ -1075,16 +1075,16 @@
             }
           },
           "400": {
-            "description": "Bad Request. Invalid parameter, type/field, or unparseable JSON."
+            "$ref": "#/components/responses/BadRequest"
           },
           "403": {
-            "description": "Forbidden. Invalid API key, insufficient privileges."
+            "$ref": "#/components/responses/Forbidden"
           },
           "409": {
-            "description": "Conflict. Library is locked."
+            "$ref": "#/components/responses/Conflict"
           },
           "412": {
-            "description": "Precondition Failed. Version mismatch or duplicate write token."
+            "$ref": "#/components/responses/PreconditionFailed"
           }
         }
       },
@@ -1139,16 +1139,16 @@
             }
           },
           "400": {
-            "description": "Bad Request. Invalid parameter, type/field, or unparseable JSON."
+            "$ref": "#/components/responses/BadRequest"
           },
           "403": {
-            "description": "Forbidden. Invalid API key, insufficient privileges."
+            "$ref": "#/components/responses/Forbidden"
           },
           "409": {
-            "description": "Conflict. Library is locked."
+            "$ref": "#/components/responses/Conflict"
           },
           "412": {
-            "description": "Precondition Failed. Version mismatch or duplicate write token."
+            "$ref": "#/components/responses/PreconditionFailed"
           }
         }
       },
@@ -1193,16 +1193,16 @@
             }
           },
           "403": {
-            "description": "Forbidden. Invalid API key, insufficient privileges."
+            "$ref": "#/components/responses/Forbidden"
           },
           "409": {
-            "description": "Conflict. Library is locked."
+            "$ref": "#/components/responses/Conflict"
           },
           "412": {
-            "description": "Precondition Failed. Version mismatch or duplicate write token."
+            "$ref": "#/components/responses/PreconditionFailed"
           },
           "428": {
-            "description": "Precondition Required. If-Unmodified-Since-Version missing."
+            "$ref": "#/components/responses/PreconditionRequired"
           }
         }
       }
@@ -1293,16 +1293,16 @@
             }
           },
           "304": {
-            "description": "Not Modified."
+            "$ref": "#/components/responses/NotModified"
           },
           "400": {
-            "description": "Bad Request. Invalid parameter, type/field, or unparseable JSON."
+            "$ref": "#/components/responses/BadRequest"
           },
           "403": {
-            "description": "Forbidden. Invalid API key, insufficient privileges."
+            "$ref": "#/components/responses/Forbidden"
           },
           "404": {
-            "description": "Not Found."
+            "$ref": "#/components/responses/NotFound"
           }
         }
       }
@@ -1382,7 +1382,7 @@
             "name": "limit",
             "in": "query",
             "required": false,
-            "description": "Max results (1–100 Web API). Required for export formats.",
+            "description": "Max results (1\u2013100 Web API). Required for export formats.",
             "schema": {
               "type": "integer",
               "minimum": 1,
@@ -1512,19 +1512,19 @@
             }
           },
           "304": {
-            "description": "Not Modified."
+            "$ref": "#/components/responses/NotModified"
           },
           "400": {
-            "description": "Bad Request. Invalid parameter, type/field, or unparseable JSON."
+            "$ref": "#/components/responses/BadRequest"
           },
           "403": {
-            "description": "Forbidden. Invalid API key, insufficient privileges."
+            "$ref": "#/components/responses/Forbidden"
           },
           "404": {
-            "description": "Not Found."
+            "$ref": "#/components/responses/NotFound"
           },
           "429": {
-            "description": "Too Many Requests. Rate limited; honor Retry-After."
+            "$ref": "#/components/responses/TooManyRequests"
           }
         }
       },
@@ -1590,19 +1590,19 @@
             }
           },
           "400": {
-            "description": "Bad Request. Invalid parameter, type/field, or unparseable JSON."
+            "$ref": "#/components/responses/BadRequest"
           },
           "403": {
-            "description": "Forbidden. Invalid API key, insufficient privileges."
+            "$ref": "#/components/responses/Forbidden"
           },
           "409": {
-            "description": "Conflict. Library is locked."
+            "$ref": "#/components/responses/Conflict"
           },
           "412": {
-            "description": "Precondition Failed. Version mismatch or duplicate write token."
+            "$ref": "#/components/responses/PreconditionFailed"
           },
           "413": {
-            "description": "Request Entity Too Large. Too many items or quota exceeded."
+            "$ref": "#/components/responses/PayloadTooLarge"
           }
         }
       },
@@ -1647,16 +1647,16 @@
             }
           },
           "403": {
-            "description": "Forbidden. Invalid API key, insufficient privileges."
+            "$ref": "#/components/responses/Forbidden"
           },
           "409": {
-            "description": "Conflict. Library is locked."
+            "$ref": "#/components/responses/Conflict"
           },
           "412": {
-            "description": "Precondition Failed. Version mismatch or duplicate write token."
+            "$ref": "#/components/responses/PreconditionFailed"
           },
           "428": {
-            "description": "Precondition Required. If-Unmodified-Since-Version missing."
+            "$ref": "#/components/responses/PreconditionRequired"
           }
         }
       }
@@ -1736,7 +1736,7 @@
             "name": "limit",
             "in": "query",
             "required": false,
-            "description": "Max results (1–100 Web API). Required for export formats.",
+            "description": "Max results (1\u2013100 Web API). Required for export formats.",
             "schema": {
               "type": "integer",
               "minimum": 1,
@@ -1866,16 +1866,16 @@
             }
           },
           "304": {
-            "description": "Not Modified."
+            "$ref": "#/components/responses/NotModified"
           },
           "400": {
-            "description": "Bad Request. Invalid parameter, type/field, or unparseable JSON."
+            "$ref": "#/components/responses/BadRequest"
           },
           "403": {
-            "description": "Forbidden. Invalid API key, insufficient privileges."
+            "$ref": "#/components/responses/Forbidden"
           },
           "404": {
-            "description": "Not Found."
+            "$ref": "#/components/responses/NotFound"
           }
         }
       }
@@ -1963,16 +1963,16 @@
             }
           },
           "304": {
-            "description": "Not Modified."
+            "$ref": "#/components/responses/NotModified"
           },
           "400": {
-            "description": "Bad Request. Invalid parameter, type/field, or unparseable JSON."
+            "$ref": "#/components/responses/BadRequest"
           },
           "403": {
-            "description": "Forbidden. Invalid API key, insufficient privileges."
+            "$ref": "#/components/responses/Forbidden"
           },
           "404": {
-            "description": "Not Found."
+            "$ref": "#/components/responses/NotFound"
           }
         }
       }
@@ -2035,13 +2035,13 @@
             }
           },
           "304": {
-            "description": "Not Modified."
+            "$ref": "#/components/responses/NotModified"
           },
           "403": {
-            "description": "Forbidden. Invalid API key, insufficient privileges."
+            "$ref": "#/components/responses/Forbidden"
           },
           "404": {
-            "description": "Not Found."
+            "$ref": "#/components/responses/NotFound"
           }
         }
       },
@@ -2096,16 +2096,16 @@
             }
           },
           "400": {
-            "description": "Bad Request. Invalid parameter, type/field, or unparseable JSON."
+            "$ref": "#/components/responses/BadRequest"
           },
           "403": {
-            "description": "Forbidden. Invalid API key, insufficient privileges."
+            "$ref": "#/components/responses/Forbidden"
           },
           "409": {
-            "description": "Conflict. Library is locked."
+            "$ref": "#/components/responses/Conflict"
           },
           "412": {
-            "description": "Precondition Failed. Version mismatch or duplicate write token."
+            "$ref": "#/components/responses/PreconditionFailed"
           }
         }
       },
@@ -2160,16 +2160,16 @@
             }
           },
           "400": {
-            "description": "Bad Request. Invalid parameter, type/field, or unparseable JSON."
+            "$ref": "#/components/responses/BadRequest"
           },
           "403": {
-            "description": "Forbidden. Invalid API key, insufficient privileges."
+            "$ref": "#/components/responses/Forbidden"
           },
           "409": {
-            "description": "Conflict. Library is locked."
+            "$ref": "#/components/responses/Conflict"
           },
           "412": {
-            "description": "Precondition Failed. Version mismatch or duplicate write token."
+            "$ref": "#/components/responses/PreconditionFailed"
           }
         }
       },
@@ -2214,16 +2214,16 @@
             }
           },
           "403": {
-            "description": "Forbidden. Invalid API key, insufficient privileges."
+            "$ref": "#/components/responses/Forbidden"
           },
           "409": {
-            "description": "Conflict. Library is locked."
+            "$ref": "#/components/responses/Conflict"
           },
           "412": {
-            "description": "Precondition Failed. Version mismatch or duplicate write token."
+            "$ref": "#/components/responses/PreconditionFailed"
           },
           "428": {
-            "description": "Precondition Required. If-Unmodified-Since-Version missing."
+            "$ref": "#/components/responses/PreconditionRequired"
           }
         }
       }
@@ -2323,16 +2323,16 @@
             }
           },
           "304": {
-            "description": "Not Modified."
+            "$ref": "#/components/responses/NotModified"
           },
           "400": {
-            "description": "Bad Request. Invalid parameter, type/field, or unparseable JSON."
+            "$ref": "#/components/responses/BadRequest"
           },
           "403": {
-            "description": "Forbidden. Invalid API key, insufficient privileges."
+            "$ref": "#/components/responses/Forbidden"
           },
           "404": {
-            "description": "Not Found."
+            "$ref": "#/components/responses/NotFound"
           }
         }
       }
@@ -2447,16 +2447,16 @@
             }
           },
           "304": {
-            "description": "Not Modified."
+            "$ref": "#/components/responses/NotModified"
           },
           "400": {
-            "description": "Bad Request. Invalid parameter, type/field, or unparseable JSON."
+            "$ref": "#/components/responses/BadRequest"
           },
           "403": {
-            "description": "Forbidden. Invalid API key, insufficient privileges."
+            "$ref": "#/components/responses/Forbidden"
           },
           "404": {
-            "description": "Not Found."
+            "$ref": "#/components/responses/NotFound"
           }
         }
       }
@@ -2562,16 +2562,16 @@
             }
           },
           "304": {
-            "description": "Not Modified."
+            "$ref": "#/components/responses/NotModified"
           },
           "400": {
-            "description": "Bad Request. Invalid parameter, type/field, or unparseable JSON."
+            "$ref": "#/components/responses/BadRequest"
           },
           "403": {
-            "description": "Forbidden. Invalid API key, insufficient privileges."
+            "$ref": "#/components/responses/Forbidden"
           },
           "404": {
-            "description": "Not Found."
+            "$ref": "#/components/responses/NotFound"
           }
         }
       }
@@ -2659,16 +2659,16 @@
             }
           },
           "304": {
-            "description": "Not Modified."
+            "$ref": "#/components/responses/NotModified"
           },
           "400": {
-            "description": "Bad Request. Invalid parameter, type/field, or unparseable JSON."
+            "$ref": "#/components/responses/BadRequest"
           },
           "403": {
-            "description": "Forbidden. Invalid API key, insufficient privileges."
+            "$ref": "#/components/responses/Forbidden"
           },
           "404": {
-            "description": "Not Found."
+            "$ref": "#/components/responses/NotFound"
           }
         }
       }
@@ -2747,16 +2747,16 @@
             }
           },
           "304": {
-            "description": "Not Modified."
+            "$ref": "#/components/responses/NotModified"
           },
           "400": {
-            "description": "Bad Request. Invalid parameter, type/field, or unparseable JSON."
+            "$ref": "#/components/responses/BadRequest"
           },
           "403": {
-            "description": "Forbidden. Invalid API key, insufficient privileges."
+            "$ref": "#/components/responses/Forbidden"
           },
           "404": {
-            "description": "Not Found."
+            "$ref": "#/components/responses/NotFound"
           }
         }
       },
@@ -2822,19 +2822,19 @@
             }
           },
           "400": {
-            "description": "Bad Request. Invalid parameter, type/field, or unparseable JSON."
+            "$ref": "#/components/responses/BadRequest"
           },
           "403": {
-            "description": "Forbidden. Invalid API key, insufficient privileges."
+            "$ref": "#/components/responses/Forbidden"
           },
           "409": {
-            "description": "Conflict. Library is locked."
+            "$ref": "#/components/responses/Conflict"
           },
           "412": {
-            "description": "Precondition Failed. Version mismatch or duplicate write token."
+            "$ref": "#/components/responses/PreconditionFailed"
           },
           "413": {
-            "description": "Request Entity Too Large. Too many items or quota exceeded."
+            "$ref": "#/components/responses/PayloadTooLarge"
           }
         }
       },
@@ -2879,16 +2879,16 @@
             }
           },
           "403": {
-            "description": "Forbidden. Invalid API key, insufficient privileges."
+            "$ref": "#/components/responses/Forbidden"
           },
           "409": {
-            "description": "Conflict. Library is locked."
+            "$ref": "#/components/responses/Conflict"
           },
           "412": {
-            "description": "Precondition Failed. Version mismatch or duplicate write token."
+            "$ref": "#/components/responses/PreconditionFailed"
           },
           "428": {
-            "description": "Precondition Required. If-Unmodified-Since-Version missing."
+            "$ref": "#/components/responses/PreconditionRequired"
           }
         }
       }
@@ -2939,13 +2939,13 @@
             }
           },
           "304": {
-            "description": "Not Modified."
+            "$ref": "#/components/responses/NotModified"
           },
           "403": {
-            "description": "Forbidden. Invalid API key, insufficient privileges."
+            "$ref": "#/components/responses/Forbidden"
           },
           "404": {
-            "description": "Not Found."
+            "$ref": "#/components/responses/NotFound"
           }
         }
       },
@@ -2990,16 +2990,16 @@
             }
           },
           "403": {
-            "description": "Forbidden. Invalid API key, insufficient privileges."
+            "$ref": "#/components/responses/Forbidden"
           },
           "409": {
-            "description": "Conflict. Library is locked."
+            "$ref": "#/components/responses/Conflict"
           },
           "412": {
-            "description": "Precondition Failed. Version mismatch or duplicate write token."
+            "$ref": "#/components/responses/PreconditionFailed"
           },
           "428": {
-            "description": "Precondition Required. If-Unmodified-Since-Version missing."
+            "$ref": "#/components/responses/PreconditionRequired"
           }
         }
       }
@@ -3090,16 +3090,16 @@
             }
           },
           "304": {
-            "description": "Not Modified."
+            "$ref": "#/components/responses/NotModified"
           },
           "400": {
-            "description": "Bad Request. Invalid parameter, type/field, or unparseable JSON."
+            "$ref": "#/components/responses/BadRequest"
           },
           "403": {
-            "description": "Forbidden. Invalid API key, insufficient privileges."
+            "$ref": "#/components/responses/Forbidden"
           },
           "404": {
-            "description": "Not Found."
+            "$ref": "#/components/responses/NotFound"
           }
         }
       },
@@ -3144,16 +3144,16 @@
             }
           },
           "403": {
-            "description": "Forbidden. Invalid API key, insufficient privileges."
+            "$ref": "#/components/responses/Forbidden"
           },
           "409": {
-            "description": "Conflict. Library is locked."
+            "$ref": "#/components/responses/Conflict"
           },
           "412": {
-            "description": "Precondition Failed. Version mismatch or duplicate write token."
+            "$ref": "#/components/responses/PreconditionFailed"
           },
           "428": {
-            "description": "Precondition Required. If-Unmodified-Since-Version missing."
+            "$ref": "#/components/responses/PreconditionRequired"
           }
         }
       }
@@ -3238,16 +3238,16 @@
             }
           },
           "304": {
-            "description": "Not Modified."
+            "$ref": "#/components/responses/NotModified"
           },
           "400": {
-            "description": "Bad Request. Invalid parameter, type/field, or unparseable JSON."
+            "$ref": "#/components/responses/BadRequest"
           },
           "403": {
-            "description": "Forbidden. Invalid API key, insufficient privileges."
+            "$ref": "#/components/responses/Forbidden"
           },
           "404": {
-            "description": "Not Found."
+            "$ref": "#/components/responses/NotFound"
           }
         }
       }
@@ -3332,16 +3332,16 @@
             }
           },
           "304": {
-            "description": "Not Modified."
+            "$ref": "#/components/responses/NotModified"
           },
           "400": {
-            "description": "Bad Request. Invalid parameter, type/field, or unparseable JSON."
+            "$ref": "#/components/responses/BadRequest"
           },
           "403": {
-            "description": "Forbidden. Invalid API key, insufficient privileges."
+            "$ref": "#/components/responses/Forbidden"
           },
           "404": {
-            "description": "Not Found."
+            "$ref": "#/components/responses/NotFound"
           }
         }
       }
@@ -3441,16 +3441,16 @@
             }
           },
           "304": {
-            "description": "Not Modified."
+            "$ref": "#/components/responses/NotModified"
           },
           "400": {
-            "description": "Bad Request. Invalid parameter, type/field, or unparseable JSON."
+            "$ref": "#/components/responses/BadRequest"
           },
           "403": {
-            "description": "Forbidden. Invalid API key, insufficient privileges."
+            "$ref": "#/components/responses/Forbidden"
           },
           "404": {
-            "description": "Not Found."
+            "$ref": "#/components/responses/NotFound"
           }
         }
       }
@@ -3509,7 +3509,7 @@
             "name": "limit",
             "in": "query",
             "required": false,
-            "description": "Max results (1–100 Web API). Required for export formats.",
+            "description": "Max results (1\u2013100 Web API). Required for export formats.",
             "schema": {
               "type": "integer",
               "minimum": 1,
@@ -3576,16 +3576,16 @@
             }
           },
           "304": {
-            "description": "Not Modified."
+            "$ref": "#/components/responses/NotModified"
           },
           "400": {
-            "description": "Bad Request. Invalid parameter, type/field, or unparseable JSON."
+            "$ref": "#/components/responses/BadRequest"
           },
           "403": {
-            "description": "Forbidden. Invalid API key, insufficient privileges."
+            "$ref": "#/components/responses/Forbidden"
           },
           "404": {
-            "description": "Not Found."
+            "$ref": "#/components/responses/NotFound"
           }
         }
       }
@@ -3644,7 +3644,7 @@
             "name": "limit",
             "in": "query",
             "required": false,
-            "description": "Max results (1–100 Web API). Required for export formats.",
+            "description": "Max results (1\u2013100 Web API). Required for export formats.",
             "schema": {
               "type": "integer",
               "minimum": 1,
@@ -3711,16 +3711,16 @@
             }
           },
           "304": {
-            "description": "Not Modified."
+            "$ref": "#/components/responses/NotModified"
           },
           "400": {
-            "description": "Bad Request. Invalid parameter, type/field, or unparseable JSON."
+            "$ref": "#/components/responses/BadRequest"
           },
           "403": {
-            "description": "Forbidden. Invalid API key, insufficient privileges."
+            "$ref": "#/components/responses/Forbidden"
           },
           "404": {
-            "description": "Not Found."
+            "$ref": "#/components/responses/NotFound"
           }
         }
       }
@@ -3805,16 +3805,16 @@
             }
           },
           "304": {
-            "description": "Not Modified."
+            "$ref": "#/components/responses/NotModified"
           },
           "400": {
-            "description": "Bad Request. Invalid parameter, type/field, or unparseable JSON."
+            "$ref": "#/components/responses/BadRequest"
           },
           "403": {
-            "description": "Forbidden. Invalid API key, insufficient privileges."
+            "$ref": "#/components/responses/Forbidden"
           },
           "404": {
-            "description": "Not Found."
+            "$ref": "#/components/responses/NotFound"
           }
         }
       }
@@ -3899,16 +3899,16 @@
             }
           },
           "304": {
-            "description": "Not Modified."
+            "$ref": "#/components/responses/NotModified"
           },
           "400": {
-            "description": "Bad Request. Invalid parameter, type/field, or unparseable JSON."
+            "$ref": "#/components/responses/BadRequest"
           },
           "403": {
-            "description": "Forbidden. Invalid API key, insufficient privileges."
+            "$ref": "#/components/responses/Forbidden"
           },
           "404": {
-            "description": "Not Found."
+            "$ref": "#/components/responses/NotFound"
           }
         }
       }
@@ -3967,7 +3967,7 @@
             "name": "limit",
             "in": "query",
             "required": false,
-            "description": "Max results (1–100 Web API). Required for export formats.",
+            "description": "Max results (1\u2013100 Web API). Required for export formats.",
             "schema": {
               "type": "integer",
               "minimum": 1,
@@ -4034,16 +4034,16 @@
             }
           },
           "304": {
-            "description": "Not Modified."
+            "$ref": "#/components/responses/NotModified"
           },
           "400": {
-            "description": "Bad Request. Invalid parameter, type/field, or unparseable JSON."
+            "$ref": "#/components/responses/BadRequest"
           },
           "403": {
-            "description": "Forbidden. Invalid API key, insufficient privileges."
+            "$ref": "#/components/responses/Forbidden"
           },
           "404": {
-            "description": "Not Found."
+            "$ref": "#/components/responses/NotFound"
           }
         }
       }
@@ -4094,13 +4094,13 @@
             }
           },
           "400": {
-            "description": "Bad Request. Invalid parameter, type/field, or unparseable JSON."
+            "$ref": "#/components/responses/BadRequest"
           },
           "403": {
-            "description": "Forbidden. Invalid API key, insufficient privileges."
+            "$ref": "#/components/responses/Forbidden"
           },
           "404": {
-            "description": "Not Found."
+            "$ref": "#/components/responses/NotFound"
           }
         }
       }
@@ -4112,7 +4112,7 @@
         ],
         "operationId": "listFulltextVersions",
         "summary": "Get full-text content versions",
-        "description": "Returns a map of item key → full-text content version for items modified since 'since'.",
+        "description": "Returns a map of item key \u2192 full-text content version for items modified since 'since'.",
         "parameters": [
           {
             "$ref": "#/components/parameters/LibraryType"
@@ -4132,7 +4132,7 @@
         ],
         "responses": {
           "200": {
-            "description": "Map of item key → version.",
+            "description": "Map of item key \u2192 version.",
             "headers": {
               "Last-Modified-Version": {
                 "description": "Current library (multi-object) or object (single-object) version.",
@@ -4151,13 +4151,13 @@
             }
           },
           "400": {
-            "description": "Bad Request. Invalid parameter, type/field, or unparseable JSON."
+            "$ref": "#/components/responses/BadRequest"
           },
           "403": {
-            "description": "Forbidden. Invalid API key, insufficient privileges."
+            "$ref": "#/components/responses/Forbidden"
           },
           "404": {
-            "description": "Not Found."
+            "$ref": "#/components/responses/NotFound"
           }
         }
       }
@@ -4208,10 +4208,10 @@
             }
           },
           "403": {
-            "description": "Forbidden. Invalid API key, insufficient privileges."
+            "$ref": "#/components/responses/Forbidden"
           },
           "404": {
-            "description": "Not Found."
+            "$ref": "#/components/responses/NotFound"
           }
         }
       },
@@ -4263,13 +4263,13 @@
             }
           },
           "400": {
-            "description": "Bad Request. Invalid parameter, type/field, or unparseable JSON."
+            "$ref": "#/components/responses/BadRequest"
           },
           "403": {
-            "description": "Forbidden. Invalid API key, insufficient privileges."
+            "$ref": "#/components/responses/Forbidden"
           },
           "404": {
-            "description": "Not Found."
+            "$ref": "#/components/responses/NotFound"
           }
         }
       }
@@ -4333,13 +4333,13 @@
             }
           },
           "403": {
-            "description": "Forbidden. Invalid API key, insufficient privileges."
+            "$ref": "#/components/responses/Forbidden"
           },
           "404": {
-            "description": "Not Found."
+            "$ref": "#/components/responses/NotFound"
           },
           "429": {
-            "description": "Too Many Requests. Rate limited; honor Retry-After."
+            "$ref": "#/components/responses/TooManyRequests"
           }
         }
       },
@@ -4397,7 +4397,7 @@
         },
         "responses": {
           "200": {
-            "description": "Upload authorization or exists confirmation. When called as a registration step (upload=...), the server returns 204 No Content; the generated client treats non-200 responses as errors — callers should catch the error and inspect the status code to distinguish registration success from 204.",
+            "description": "Upload authorization or exists confirmation. When called as a registration step (upload=...), the server returns 204 No Content; the generated client treats non-200 responses as errors \u2014 callers should catch the error and inspect the status code to distinguish registration success from 204.",
             "headers": {
               "Last-Modified-Version": {
                 "description": "Current library (multi-object) or object (single-object) version.",
@@ -4416,22 +4416,22 @@
             }
           },
           "403": {
-            "description": "Forbidden. Invalid API key, insufficient privileges."
+            "$ref": "#/components/responses/Forbidden"
           },
           "409": {
-            "description": "Conflict. Library is locked."
+            "$ref": "#/components/responses/Conflict"
           },
           "412": {
-            "description": "Precondition Failed. Version mismatch or duplicate write token."
+            "$ref": "#/components/responses/PreconditionFailed"
           },
           "413": {
-            "description": "Request Entity Too Large. Too many items or quota exceeded."
+            "$ref": "#/components/responses/PayloadTooLarge"
           },
           "428": {
-            "description": "Precondition Required. If-Unmodified-Since-Version missing."
+            "$ref": "#/components/responses/PreconditionRequired"
           },
           "429": {
-            "description": "Too Many Requests. Rate limited; honor Retry-After."
+            "$ref": "#/components/responses/TooManyRequests"
           }
         }
       },
@@ -4516,16 +4516,16 @@
             }
           },
           "403": {
-            "description": "Forbidden. Invalid API key, insufficient privileges."
+            "$ref": "#/components/responses/Forbidden"
           },
           "409": {
-            "description": "Conflict. Library is locked."
+            "$ref": "#/components/responses/Conflict"
           },
           "428": {
-            "description": "Precondition Required. If-Unmodified-Since-Version missing."
+            "$ref": "#/components/responses/PreconditionRequired"
           },
           "429": {
-            "description": "Too Many Requests. Rate limited; honor Retry-After."
+            "$ref": "#/components/responses/TooManyRequests"
           }
         }
       }
@@ -4643,7 +4643,7 @@
         "name": "format",
         "in": "query",
         "required": false,
-        "description": "Output format. json=JSON array/object, keys=newline keys, versions=key→version map, atom=Atom feed, bib=bibliography XHTML, others=export formats.",
+        "description": "Output format. json=JSON array/object, keys=newline keys, versions=key\u2192version map, atom=Atom feed, bib=bibliography XHTML, others=export formats.",
         "schema": {
           "$ref": "#/components/schemas/OutputFormat"
         }
@@ -4702,7 +4702,7 @@
         "name": "limit",
         "in": "query",
         "required": false,
-        "description": "Max results (1–100 Web API). Required for export formats.",
+        "description": "Max results (1\u2013100 Web API). Required for export formats.",
         "schema": {
           "type": "integer",
           "minimum": 1,
@@ -5128,7 +5128,7 @@
       },
       "Relations": {
         "type": "object",
-        "description": "Predicate→URI relations (owl:sameAs, dc:relation, etc.).",
+        "description": "Predicate\u2192URI relations (owl:sameAs, dc:relation, etc.).",
         "additionalProperties": {
           "type": "string"
         }
@@ -5742,21 +5742,21 @@
             "additionalProperties": {
               "type": "string"
             },
-            "description": "index → created item key (string)."
+            "description": "index \u2192 created item key (string)."
           },
           "unchanged": {
             "type": "object",
             "additionalProperties": {
               "type": "string"
             },
-            "description": "index → object key (unchanged)."
+            "description": "index \u2192 object key (unchanged)."
           },
           "failed": {
             "type": "object",
             "additionalProperties": {
               "$ref": "#/components/schemas/MultiWriteFailure"
             },
-            "description": "index → failure details."
+            "description": "index \u2192 failure details."
           }
         }
       },
@@ -5807,7 +5807,7 @@
       },
       "FulltextVersionsMap": {
         "type": "object",
-        "description": "Map of item key → full-text content version.",
+        "description": "Map of item key \u2192 full-text content version.",
         "additionalProperties": {
           "type": "integer",
           "format": "int64"
