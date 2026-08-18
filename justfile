@@ -244,10 +244,11 @@ release level="patch" dry-run="false": _gh-authenticated
 # and fail
 [doc("Generate a JSON schema from sample JSON files using `quicktype`.")]
 [group("schema")]
+[positional-arguments]
 [script("fish")]
 gen-schema output +files:
-    echo "{{ progress }} Generating schema {{ output }} from" (count {{ files }}) "sample file(s)..." >&2
-    quicktype -o "{{ output }}" --src-lang json --lang schema {{ files }}
+    echo "{{ progress }} Generating schema {{ output }} from $(count $argv[2..]) sample file(s)..." >&2
+    quicktype -o "{{ output }}" --src-lang json --lang schema $argv[2..] 
     if test $status -eq 0
         echo "{{ ok }} Schema written to {{ output }}" >&2
     else
