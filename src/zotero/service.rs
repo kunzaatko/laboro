@@ -2260,6 +2260,7 @@ pub(crate) fn compute_md5_hex(data: &[u8]) -> String {
     })
 }
 
+// FIX: I should use some external dependency for this!!! <19-08-2026>
 /// Determines a MIME content type from a filename extension.
 ///
 /// A simple match on common file types — no new dependency needed for this.
