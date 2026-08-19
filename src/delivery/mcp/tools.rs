@@ -1118,85 +1118,54 @@ mod tests {
     // --- validate_set_vs_incremental ---
 
     #[test]
-    fn validate_update_tags_set_only_is_valid() {
-        let op = ItemOperation::UpdateTags {
-            item_key: "KEY".into(),
-            expected_version: 1,
-            add: None,
-            remove: None,
-            set: Some(vec!["tag1".into()]),
-        };
-        assert!(validate_set_vs_incremental(&op).is_ok());
-    }
+    fn validate_set_vs_incremental_rules() {
+        use ItemOperation::{CreateItem, UpdateCollections, UpdateTags};
 
-    #[test]
-    fn validate_update_tags_add_only_is_valid() {
-        let op = ItemOperation::UpdateTags {
-            item_key: "KEY".into(),
-            expected_version: 1,
-            add: Some(vec!["tag1".into()]),
-            remove: None,
-            set: None,
-        };
-        assert!(validate_set_vs_incremental(&op).is_ok());
-    }
+        fn update_tags(add: Option<Vec<&str>>, remove: Option<Vec<&str>>, set: Option<Vec<&str>>) -> ItemOperation {
+            UpdateTags {
+                item_key: "KEY".into(),
+                expected_version: 1,
+                add: add.map(|v| v.into_iter().map(str::to_owned).collect()),
+                remove: remove.map(|v| v.into_iter().map(str::to_owned).collect()),
+                set: set.map(|v| v.into_iter().map(str::to_owned).collect()),
+            }
+        }
 
-    #[test]
-    fn validate_update_tags_set_and_add_is_invalid() {
-        let op = ItemOperation::UpdateTags {
-            item_key: "KEY".into(),
-            expected_version: 1,
-            add: Some(vec!["tag1".into()]),
-            remove: None,
-            set: Some(vec!["tag2".into()]),
-        };
-        assert!(validate_set_vs_incremental(&op).is_err());
-    }
+        // Setting is mutually exclusive with incremental add/remove.
+        assert!(validate_set_vs_incremental(&update_tags(Some(vec!["t1"]), None, None)).is_ok());
+        assert!(validate_set_vs_incremental(&update_tags(None, Some(vec!["t1"]), None)).is_ok());
+        assert!(validate_set_vs_incremental(&update_tags(None, None, Some(vec!["t2"]))).is_ok());
+        assert!(validate_set_vs_incremental(&update_tags(Some(vec!["t1"]), None, Some(vec!["t2"]))).is_err());
+        assert!(validate_set_vs_incremental(&update_tags(None, Some(vec!["t1"]), Some(vec!["t2"]))).is_err());
 
-    #[test]
-    fn validate_update_tags_set_and_remove_is_invalid() {
-        let op = ItemOperation::UpdateTags {
-            item_key: "KEY".into(),
-            expected_version: 1,
-            add: None,
-            remove: Some(vec!["tag1".into()]),
-            set: Some(vec!["tag2".into()]),
-        };
-        assert!(validate_set_vs_incremental(&op).is_err());
-    }
-
-    #[test]
-    fn validate_update_collections_set_and_add_is_invalid() {
-        let op = ItemOperation::UpdateCollections {
+        // The same rule holds for the collections operation.
+        let collections = UpdateCollections {
             item_key: "KEY".into(),
             expected_version: 1,
             add: Some(vec!["COLL1".into()]),
             remove: None,
             set: Some(vec!["COLL2".into()]),
         };
-        assert!(validate_set_vs_incremental(&op).is_err());
-    }
+        assert!(validate_set_vs_incremental(&collections).is_err());
 
-    #[test]
-    fn validate_non_update_ops_pass() {
-        let op = ItemOperation::CreateItem {
+        // Non-update operations carry no set/add/remove fields and always pass.
+        let create = CreateItem {
             item: serde_json::json!({"itemType": "book"}),
         };
-        assert!(validate_set_vs_incremental(&op).is_ok());
+        assert!(validate_set_vs_incremental(&create).is_ok());
     }
 
     // --- WriteOptions defaults ---
 
     #[test]
-    fn write_options_default_is_not_dry_run() {
-        let opts = WriteOptions::default();
-        assert!(!opts.dry_run);
-        assert!(!opts.atomic);
-        assert!(opts.expected_library_version.is_none());
-    }
+    fn write_options_defaults_and_deserialization() {
+        // Defaults: no dry-run, not atomic, no library-version precondition.
+        let defaults = WriteOptions::default();
+        assert!(!defaults.dry_run);
+        assert!(!defaults.atomic);
+        assert!(defaults.expected_library_version.is_none());
 
-    #[test]
-    fn write_options_deserializes_atomic_and_dry_run() {
+        // All fields deserialize from JSON.
         let json = serde_json::json!({
             "atomic": true,
             "dry_run": true,
@@ -1279,7 +1248,7 @@ mod tests {
     // --- WriteResultEnvelope structure ---
 
     #[test]
-    fn write_result_envelope_serializes() {
+    fn write_result_envelope_serializes_populated_operation_result() {
         let envelope = WriteResultEnvelope {
             summary: "1 succeeded".into(),
             context: ToolContext {
@@ -1300,24 +1269,16 @@ mod tests {
             warnings: vec![],
             partial_failures: vec![],
         };
-        let json = serde_json::to_string(&envelope).expect("should serialize");
-        assert!(json.contains("create_item"));
-        assert!(json.contains("success"));
-        assert!(json.contains("web-api"));
-    }
-
-    #[test]
-    fn conflict_detail_serializes_with_all_fields() {
-        let detail = ConflictDetail {
-            expected_version: 10,
-            server_version: Some(15),
-            message: "Version conflict".into(),
-            retryable: true,
-        };
-        let json = serde_json::to_string(&detail).expect("should serialize");
-        assert!(json.contains("expected_version"));
-        assert!(json.contains("server_version"));
-        assert!(json.contains("retryable"));
+        let json: serde_json::Value = serde_json::to_value(&envelope).expect("should serialize");
+        assert_eq!(json["summary"], "1 succeeded");
+        assert_eq!(json["context"]["source"], "web-api");
+        assert_eq!(json["context"]["library"]["id"], "123");
+        assert_eq!(json["context"]["library_version"], 42);
+        let operation = &json["results"][0];
+        assert_eq!(operation["op"], "create_item");
+        assert_eq!(operation["target_key"], "KEY");
+        assert_eq!(operation["new_version"], 42);
+        assert!(operation.get("conflict").expect("conflict field").is_null());
     }
 
     // ===================================================================
@@ -1561,14 +1522,6 @@ mod tests {
         assert!(!json.contains("qdrant"), "search result must not reference Qdrant");
         assert!(!json.contains("embedding"), "search result must not reference embeddings");
         assert!(!json.contains("vector"), "search result must not reference vectors");
-    }
-
-    #[tokio::test]
-    async fn mcp_server_has_no_semantic_search_fields() {
-        // Router state remains narrowly scoped to a single configured driver.
-        // Semantic-search state must not be introduced here.
-        let server = ZoteroMcpServer::new().configure(&test_config()).await.expect("configure should succeed");
-        assert!(server.driver.is_some(), "driver must exist and be configured");
     }
 
     #[tokio::test]

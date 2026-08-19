@@ -244,36 +244,40 @@ mod tests {
     };
 
     #[test]
-    fn extract_version_from_headers() {
-        let mut headers = reqwest::header::HeaderMap::new();
-        headers.insert(LAST_MODIFIED_VERSION_HEADER, reqwest::header::HeaderValue::from_static("42"));
-        assert_eq!(extract_version(&headers), Some(42));
+    fn extract_version_table() {
+        fn headers_for(value: Option<&str>) -> reqwest::header::HeaderMap {
+            let mut headers = reqwest::header::HeaderMap::new();
+            if let Some(v) = value {
+                headers.insert(LAST_MODIFIED_VERSION_HEADER, reqwest::header::HeaderValue::from_str(v).unwrap());
+            }
+            headers
+        }
+
+        // (raw header value, expected parsed version)
+        let cases: &[(&str, Option<i64>)] =
+            &[("42", Some(42)), ("0", Some(0)), ("-1", Some(-1)), ("not-a-number", None)];
+        for (raw, expected) in cases {
+            let headers = headers_for(Some(raw));
+            assert_eq!(extract_version(&headers), *expected, "raw header value {raw:?}");
+        }
+
+        // Missing header also yields None.
+        assert_eq!(extract_version(&headers_for(None)), None);
     }
 
     #[test]
-    fn extract_version_missing_header() {
-        let headers = reqwest::header::HeaderMap::new();
-        assert_eq!(extract_version(&headers), None);
-    }
+    fn extract_total_results_table() {
+        fn headers_for(value: Option<&str>) -> reqwest::header::HeaderMap {
+            let mut headers = reqwest::header::HeaderMap::new();
+            if let Some(v) = value {
+                headers.insert(TOTAL_RESULTS_HEADER, reqwest::header::HeaderValue::from_str(v).unwrap());
+            }
+            headers
+        }
 
-    #[test]
-    fn extract_version_unparseable() {
-        let mut headers = reqwest::header::HeaderMap::new();
-        headers.insert(LAST_MODIFIED_VERSION_HEADER, reqwest::header::HeaderValue::from_static("not-a-number"));
-        assert_eq!(extract_version(&headers), None);
-    }
-
-    #[test]
-    fn extract_total_results_from_headers() {
-        let mut headers = reqwest::header::HeaderMap::new();
-        headers.insert(TOTAL_RESULTS_HEADER, reqwest::header::HeaderValue::from_static("123"));
-        assert_eq!(extract_total_results(&headers), Some(123));
-    }
-
-    #[test]
-    fn extract_total_results_missing() {
-        let headers = reqwest::header::HeaderMap::new();
-        assert_eq!(extract_total_results(&headers), None);
+        assert_eq!(extract_total_results(&headers_for(Some("123"))), Some(123));
+        assert_eq!(extract_total_results(&headers_for(Some("0"))), Some(0));
+        assert_eq!(extract_total_results(&headers_for(None)), None);
     }
 
     #[test]

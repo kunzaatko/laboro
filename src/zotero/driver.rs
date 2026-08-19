@@ -529,7 +529,7 @@ impl<'a> SelectedWriteService<'a> {
     }
 
     /// Executes a batch of item operations.
-    pub(crate) async fn execute_item_operations(
+    pub async fn execute_item_operations(
         &self,
         operations: &[crate::zotero::contracts::ItemOperation],
         options: &crate::zotero::contracts::WriteOptions,
@@ -538,7 +538,7 @@ impl<'a> SelectedWriteService<'a> {
     }
 
     /// Executes a batch of collection operations.
-    pub(crate) async fn execute_collection_operations(
+    pub async fn execute_collection_operations(
         &self,
         operations: &[crate::zotero::contracts::CollectionOperation],
         options: &crate::zotero::contracts::WriteOptions,
@@ -547,7 +547,7 @@ impl<'a> SelectedWriteService<'a> {
     }
 
     /// Executes a batch of attachment operations.
-    pub(crate) async fn execute_attachment_operations(
+    pub async fn execute_attachment_operations(
         &self,
         operations: &[crate::zotero::contracts::AttachmentOperation],
         options: &crate::zotero::contracts::WriteOptions,
@@ -556,7 +556,7 @@ impl<'a> SelectedWriteService<'a> {
     }
 
     /// Patches an item (used by lower-level write tests).
-    pub(crate) async fn patch_item(
+    pub async fn patch_item(
         &self,
         item_key: &str,
         version: i64,
@@ -566,7 +566,7 @@ impl<'a> SelectedWriteService<'a> {
     }
 
     /// Creates a new item (used by lower-level write tests).
-    pub(crate) async fn create_item(
+    pub async fn create_item(
         &self,
         item: zotero_web::types::ItemData,
         library_version: Option<i64>,
@@ -575,12 +575,12 @@ impl<'a> SelectedWriteService<'a> {
     }
 
     /// Deletes an item (used by lower-level write tests).
-    pub(crate) async fn delete_item(&self, item_key: &str, version: i64) -> Result<WriteResult, WriteError> {
+    pub async fn delete_item(&self, item_key: &str, version: i64) -> Result<WriteResult, WriteError> {
         self.0.delete_item(item_key, version).await
     }
 
     /// Creates a note item (used by lower-level write tests).
-    pub(crate) async fn create_note(
+    pub async fn create_note(
         &self,
         parent_item_key: &str,
         note_html: &str,

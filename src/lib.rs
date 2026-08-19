@@ -60,12 +60,16 @@ pub mod test_support {
     pub use crate::zotero::client::{
         Client, ClientPolicies, ClientPolicy, RequestClass, Source, local_policy, remote_policy,
     };
+    pub use crate::zotero::contracts::{
+        AttachmentOperation, CollectionOperation, ItemOperation, WriteError, WriteOptions, WriteOutcome,
+        WriteOutcomeStatus, WriteResult,
+    };
     pub use crate::zotero::contracts::{ReadError, VersionedResponse};
-    pub use crate::zotero::contracts::{WriteError, WriteOutcome, WriteResult};
     pub use crate::zotero::driver::{
-        Authenticated, LocalClient, ReadCapable, RemoteClient, SelectedReadService, TransportEnablement, WriteCapable,
-        ZoteroDriver,
+        Authenticated, LocalClient, ReadCapable, RemoteClient, SelectedReadService, SelectedWriteService,
+        TransportEnablement, WriteCapable, ZoteroDriver,
     };
     pub use crate::zotero::generated::zotero_web;
     pub use crate::zotero::service::ZoteroService;
+    pub use serde_json;
 }

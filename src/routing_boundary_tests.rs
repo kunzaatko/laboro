@@ -30,7 +30,6 @@
 
 use crate::integrations::ZoteroConfig;
 use crate::zotero::driver::{DriverError, TransportEnablement, ZoteroDriver};
-use crate::zotero::generated::zotero_web;
 
 /// A config with both local and web URLs and a valid API key.
 fn config_with_key() -> ZoteroConfig {
@@ -55,22 +54,11 @@ fn config_without_key() -> ZoteroConfig {
 // Config routing: local_client and web_client both return zotero_web::Client,
 // distinguished by the base URL they are constructed with.
 // ---------------------------------------------------------------------------
-
-#[test]
-fn config_local_client_produces_generated_client() {
-    let config = config_with_key();
-    let client = config.local_client().expect("local_client() should succeed");
-    // Both paths return the same generated Client type; the routing boundary
-    // is the base URL, not the type.
-    let _: zotero_web::Client = client;
-}
-
-#[test]
-fn config_web_client_produces_generated_client() {
-    let config = config_with_key();
-    let client = config.web_client().expect("web_client() should succeed with API key");
-    let _: zotero_web::Client = client;
-}
+// NOTE: there is deliberately no runtime test that "local_client() returns a
+// zotero_web::Client" — that is enforced by the function signatures themselves
+// (both return Result<zotero_web::Client, _>), so any signature drift breaks
+// compilation at every call site without needing a test. The behavioral
+// assertions that matter (auth requirements, base-URL targeting) are below.
 
 #[test]
 fn config_web_client_fails_without_api_key() {

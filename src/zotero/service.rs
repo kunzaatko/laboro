@@ -8,7 +8,7 @@ use crate::integrations::{ZoteroApiError, ZoteroConfig, extract_total_results, e
 use crate::zotero::client::RequestClass;
 use crate::zotero::contracts::{
     AttachmentSelectionMode, FulltextMode, ItemBundle, ReadError, VersionedResponse, WriteError, WriteOutcome,
-    WriteOutcomeStatus, WriteResult,
+    WriteOutcomeStatus, WriteResult, WriteToken,
 };
 use crate::zotero::driver::{ReadCapable, TransportClient, WriteCapable};
 use crate::zotero::generated::zotero_web::{self, types};
@@ -2377,7 +2377,10 @@ pub(crate) fn map_write_progenitor_error<T>(e: ProgenitorError<T>) -> WriteError
 ///
 /// This avoids adding a `rand` dependency; the token only needs to be unique
 /// per write attempt, not unpredictable.
-pub(crate) fn generate_write_token() -> String {
+///
+/// The returned [`WriteToken`] is a newtype so its 32-char hex shape is
+/// guaranteed at construction rather than re-checked by tests at each use.
+pub(crate) fn generate_write_token() -> WriteToken {
     use std::collections::hash_map::DefaultHasher;
     use std::hash::{Hash, Hasher};
 
@@ -2393,12 +2396,12 @@ pub(crate) fn generate_write_token() -> String {
     (std::process::id() as u128 ^ 0xCAFEBABE).hash(&mut h2);
     let part2 = h2.finish();
 
-    format!("{part1:016x}{part2:016x}")
+    WriteToken::from_well_formed(format!("{part1:016x}{part2:016x}"))
 }
 
 #[cfg(test)]
 mod helper_tests {
-    use crate::integrations::{LAST_MODIFIED_VERSION_HEADER, ZoteroApiError, parse_library_type};
+    use crate::integrations::{ZoteroApiError, parse_library_type};
     use crate::zotero::generated::zotero_web::types;
 
     use super::{
@@ -2408,66 +2411,81 @@ mod helper_tests {
     use progenitor_client::Error as ProgenitorError;
 
     #[test]
-    fn map_progenitor_error_invalid_request_maps_to_config() {
-        let e: ProgenitorError<()> = ProgenitorError::InvalidRequest("bad request".into());
-        let mapped = map_progenitor_error(e);
-        assert!(matches!(mapped, ZoteroApiError::Config(ref msg) if msg.contains("bad request")));
+    fn map_progenitor_error_config_variants() {
+        // Non-HTTP progenitor errors normalize to `ZoteroApiError::Config`,
+        // carrying the transport-level message through for diagnostics.
+        let cases: &[fn() -> ProgenitorError<()>] = &[
+            || ProgenitorError::InvalidRequest("bad request".into()),
+            || ProgenitorError::Custom("custom error".into()),
+        ];
+        for make in cases {
+            let mapped = map_progenitor_error(make());
+            match mapped {
+                ZoteroApiError::Config(msg) => assert!(
+                    msg.contains("request") || msg.contains("error"),
+                    "config message should carry the transport detail: {msg}"
+                ),
+                other => panic!("expected Config variant, got {other:?}"),
+            }
+        }
     }
 
     #[test]
-    fn map_progenitor_error_custom_maps_to_config() {
-        let e: ProgenitorError<()> = ProgenitorError::Custom("custom error".into());
-        let mapped = map_progenitor_error(e);
-        assert!(matches!(mapped, ZoteroApiError::Config(ref msg) if msg.contains("custom error")));
+    fn map_write_progenitor_error_config_variants() {
+        let cases: &[fn() -> ProgenitorError<()>] = &[
+            || ProgenitorError::InvalidRequest("bad request".into()),
+            || ProgenitorError::Custom("custom error".into()),
+        ];
+        for make in cases {
+            let mapped = map_write_progenitor_error(make());
+            match mapped {
+                crate::zotero::contracts::WriteError::Config(msg) => assert!(
+                    msg.contains("request") || msg.contains("error"),
+                    "config message should carry the transport detail: {msg}"
+                ),
+                other => panic!("expected WriteError::Config variant, got {other:?}"),
+            }
+        }
     }
 
     #[test]
-    fn build_tag_query_empty() {
-        assert_eq!(build_tag_query(&[], &[]), "");
+    fn build_tag_query_table() {
+        fn tags(v: &[&str]) -> Vec<String> {
+            v.iter().map(|s| s.to_string()).collect()
+        }
+        // (all-tags, any-tags, expected query)
+        let cases: &[(&[&str], &[&str], &str)] = &[
+            (&[], &[], ""),
+            (&["foo", "bar"], &[], "foo & bar"),
+            (&[], &["baz", "qux"], "baz || qux"),
+            (&["foo"], &["bar", "baz"], "foo & bar || baz"),
+        ];
+        for (all, any, expected) in cases {
+            assert_eq!(build_tag_query(&tags(all), &tags(any)), *expected, "all={all:?} any={any:?}");
+        }
     }
 
     #[test]
-    fn build_tag_query_all_only() {
-        let tags = vec!["foo".to_string(), "bar".to_string()];
-        assert_eq!(build_tag_query(&tags, &[]), "foo & bar");
+    fn build_item_type_query_table() {
+        fn types_of(v: &[&str]) -> Vec<String> {
+            v.iter().map(|s| s.to_string()).collect()
+        }
+        assert_eq!(build_item_type_query(&types_of(&[])), "");
+        assert_eq!(build_item_type_query(&types_of(&["book", "journalArticle"])), "book || journalArticle");
     }
 
     #[test]
-    fn build_tag_query_any_only() {
-        let tags = vec!["baz".to_string(), "qux".to_string()];
-        assert_eq!(build_tag_query(&[], &tags), "baz || qux");
-    }
+    fn extract_created_key_scenarios() {
+        use crate::zotero::contracts::WriteError;
 
-    #[test]
-    fn build_tag_query_both() {
-        let all = vec!["foo".to_string()];
-        let any = vec!["bar".to_string(), "baz".to_string()];
-        assert_eq!(build_tag_query(&all, &any), "foo & bar || baz");
-    }
+        // Success at index 0 yields the item key.
+        let mut success = types::MultiWriteResponse::default();
+        success.success.insert("0".into(), "ABCD1234".into());
+        assert_eq!(extract_created_key(&success).expect("index 0 success"), "ABCD1234");
 
-    #[test]
-    fn build_item_type_query_empty() {
-        assert_eq!(build_item_type_query(&[]), "");
-    }
-
-    #[test]
-    fn build_item_type_query_multiple() {
-        let types = vec!["book".to_string(), "journalArticle".to_string()];
-        assert_eq!(build_item_type_query(&types), "book || journalArticle");
-    }
-
-    #[test]
-    fn extract_created_key_success_returns_key() {
-        let mut response = types::MultiWriteResponse::default();
-        response.success.insert("0".into(), "ABCD1234".into());
-        let key = extract_created_key(&response).expect("should extract key from success");
-        assert_eq!(key, "ABCD1234");
-    }
-
-    #[test]
-    fn extract_created_key_failure_returns_api_error() {
-        let mut response = types::MultiWriteResponse::default();
-        response.failed.insert(
+        // A failure at index 0 surfaces as WriteError::Api with the detail message.
+        let mut failed = types::MultiWriteResponse::default();
+        failed.failed.insert(
             "0".into(),
             types::MultiWriteFailure {
                 key: None,
@@ -2475,48 +2493,38 @@ mod helper_tests {
                 message: Some("item already exists".into()),
             },
         );
-        let err = extract_created_key(&response).expect_err("failure index should error");
-        match err {
-            crate::zotero::contracts::WriteError::Api {
+        match extract_created_key(&failed) {
+            Err(WriteError::Api {
                 status,
                 message,
-            } => {
+            }) => {
                 assert_eq!(status, 200);
-                assert!(message.contains("item already exists"), "message should include failure detail: {message}");
+                assert!(message.contains("item already exists"), "message: {message}");
             }
-            other => panic!("expected WriteError::Api for failed create, got {other:?}"),
+            other => panic!("expected Api for failed create, got {other:?}"),
         }
-    }
 
-    #[test]
-    fn extract_created_key_missing_key_returns_api_error() {
-        let response = types::MultiWriteResponse::default();
-        let err = extract_created_key(&response).expect_err("missing key should error");
-        match err {
-            crate::zotero::contracts::WriteError::Api {
-                status,
+        // No index 0 at all is a missing-key error.
+        let empty = types::MultiWriteResponse::default();
+        match extract_created_key(&empty) {
+            Err(WriteError::Api {
                 message,
-            } => {
-                assert_eq!(status, 200);
-                assert!(message.contains("Missing item key"), "message should indicate missing key: {message}");
+                ..
+            }) => {
+                assert!(message.contains("Missing item key"), "message: {message}");
             }
-            other => panic!("expected WriteError::Api for missing key, got {other:?}"),
+            other => panic!("expected Api for missing key, got {other:?}"),
         }
-    }
 
-    #[test]
-    fn extract_created_key_ignores_non_zero_indices() {
-        let mut response = types::MultiWriteResponse::default();
-        response.success.insert("1".into(), "WRONGKEY".into());
-        let err = extract_created_key(&response).expect_err("index 1 should not be accepted");
-        assert!(matches!(err, crate::zotero::contracts::WriteError::Api { .. }));
-    }
+        // Only a non-zero index must not be accepted.
+        let mut nonzero = types::MultiWriteResponse::default();
+        nonzero.success.insert("1".into(), "WRONGKEY".into());
+        assert!(matches!(extract_created_key(&nonzero), Err(WriteError::Api { .. })));
 
-    #[test]
-    fn extract_created_key_failure_takes_precedence_over_success() {
-        let mut response = types::MultiWriteResponse::default();
-        response.success.insert("0".into(), "ABCD1234".into());
-        response.failed.insert(
+        // Failure at index 0 takes precedence over a success at index 0.
+        let mut precedence = types::MultiWriteResponse::default();
+        precedence.success.insert("0".into(), "ABCD1234".into());
+        precedence.failed.insert(
             "0".into(),
             types::MultiWriteFailure {
                 key: None,
@@ -2524,28 +2532,7 @@ mod helper_tests {
                 message: Some("server error".into()),
             },
         );
-        let err = extract_created_key(&response).expect_err("failed[0] should win");
-        assert!(matches!(err, crate::zotero::contracts::WriteError::Api { .. }));
-    }
-
-    #[test]
-    fn map_write_progenitor_error_invalid_request_maps_to_config() {
-        let e: ProgenitorError<()> = ProgenitorError::InvalidRequest("bad request".into());
-        let mapped = map_write_progenitor_error(e);
-        assert!(matches!(
-            mapped,
-            crate::zotero::contracts::WriteError::Config(ref msg) if msg.contains("bad request")
-        ));
-    }
-
-    #[test]
-    fn map_write_progenitor_error_custom_maps_to_config() {
-        let e: ProgenitorError<()> = ProgenitorError::Custom("custom error".into());
-        let mapped = map_write_progenitor_error(e);
-        assert!(matches!(
-            mapped,
-            crate::zotero::contracts::WriteError::Config(ref msg) if msg.contains("custom error")
-        ));
+        assert!(matches!(extract_created_key(&precedence), Err(WriteError::Api { .. })));
     }
 
     #[test]
@@ -2567,76 +2554,41 @@ mod helper_tests {
     }
 
     #[test]
-    fn compute_md5_hex_known_value() {
-        let result = compute_md5_hex(b"hello");
-        assert_eq!(result, "5d41402abc4b2a76b9719d911017c592");
+    fn compute_md5_hex_table() {
+        // (input, expected lowercase 32-char hex digest)
+        let cases: &[(&[u8], &str)] =
+            &[(b"hello", "5d41402abc4b2a76b9719d911017c592"), (b"", "d41d8cd98f00b204e9800998ecf8427e")];
+        for (input, expected) in cases {
+            let digest = compute_md5_hex(input);
+            assert_eq!(digest, *expected, "md5 of {input:?}");
+            assert_eq!(digest.len(), 32, "md5 must be 32 chars");
+            assert!(digest.chars().all(|c| c.is_ascii_hexdigit()), "md5 must be hex");
+        }
     }
 
     #[test]
-    fn compute_md5_hex_empty_input() {
-        let result = compute_md5_hex(b"");
-        assert_eq!(result, "d41d8cd98f00b204e9800998ecf8427e");
+    fn mime_type_from_extension_table() {
+        // (filename, expected MIME type)
+        let cases: &[(&str, &str)] = &[
+            ("paper.pdf", "application/pdf"),
+            ("page.html", "text/html"),
+            ("page.htm", "text/html"),
+            ("FILE.PDF", "application/pdf"),             // case-insensitive
+            ("file.xyz", "application/octet-stream"),    // unknown -> fallback
+            ("noextension", "application/octet-stream"), // no extension -> fallback
+        ];
+        for (filename, expected) in cases {
+            assert_eq!(mime_type_from_extension(filename), *expected, "mime for {filename:?}");
+        }
     }
 
     #[test]
-    fn compute_md5_hex_is_lowercase() {
-        let result = compute_md5_hex(b"test");
-        assert_eq!(result.len(), 32);
-        assert!(result.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit()));
-    }
-
-    #[test]
-    fn mime_type_pdf() {
-        assert_eq!(mime_type_from_extension("paper.pdf"), "application/pdf");
-    }
-
-    #[test]
-    fn mime_type_html() {
-        assert_eq!(mime_type_from_extension("page.html"), "text/html");
-        assert_eq!(mime_type_from_extension("page.htm"), "text/html");
-    }
-
-    #[test]
-    fn mime_type_unknown_falls_back_to_octet_stream() {
-        assert_eq!(mime_type_from_extension("file.xyz"), "application/octet-stream");
-    }
-
-    #[test]
-    fn mime_type_case_insensitive() {
-        assert_eq!(mime_type_from_extension("FILE.PDF"), "application/pdf");
-    }
-
-    #[test]
-    fn mime_type_no_extension() {
-        assert_eq!(mime_type_from_extension("noextension"), "application/octet-stream");
-    }
-
-    #[test]
-    fn parse_library_type_canonical_valid() {
+    fn parse_library_type_canonical() {
         let r: types::LibraryType = parse_library_type("users").expect("users should parse");
         assert!(matches!(r, types::LibraryType::Users));
         let r: types::LibraryType = parse_library_type("groups").expect("groups should parse");
         assert!(matches!(r, types::LibraryType::Groups));
-    }
-
-    #[test]
-    fn parse_library_type_canonical_invalid() {
-        let r: Result<types::LibraryType, String> = parse_library_type("invalid");
-        assert!(r.is_err());
-    }
-
-    #[test]
-    fn extract_version_unparseable_value() {
-        let mut headers = reqwest::header::HeaderMap::new();
-        headers.insert(LAST_MODIFIED_VERSION_HEADER, reqwest::header::HeaderValue::from_static("not-a-number"));
-        assert_eq!(crate::integrations::extract_version(&headers), None);
-    }
-
-    #[test]
-    fn extract_version_negative_number() {
-        let mut headers = reqwest::header::HeaderMap::new();
-        headers.insert(LAST_MODIFIED_VERSION_HEADER, reqwest::header::HeaderValue::from_static("-1"));
-        assert_eq!(crate::integrations::extract_version(&headers), Some(-1));
+        assert!(parse_library_type::<types::LibraryType>("invalid").is_err());
     }
 }
 

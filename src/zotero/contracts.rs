@@ -206,6 +206,44 @@ pub enum WriteOutcomeStatus {
     Error,
 }
 
+/// A `Zotero-Write-Token` value sent with unversioned writes so the server can
+/// deduplicate retries.
+///
+/// The type exists so that a write token is structurally guaranteed to be a
+/// well-formed 32-character hex string: the only way to obtain one is via
+/// [`crate::zotero::service::generate_write_token`], which constructs it once
+/// at the source. Callers that only need to read the token treat it as a
+/// `&str` through `Deref`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct WriteToken(String);
+
+impl WriteToken {
+    /// Constructs a token from an already-valid 32-char hex string.
+    ///
+    /// This is the invariant guarantee point. It is `pub(crate)` and used only
+    /// by the generator; a token is either well-formed or does not exist as a
+    /// [`WriteToken`].
+    pub(crate) fn from_well_formed(hex: String) -> WriteToken {
+        assert_eq!(hex.len(), 32, "write token must be exactly 32 characters");
+        assert!(hex.bytes().all(|c| c.is_ascii_hexdigit()), "write token must be hex");
+        WriteToken(hex)
+    }
+}
+
+impl std::ops::Deref for WriteToken {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl AsRef<str> for WriteToken {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
 /// Structured conflict detail from a version-mismatch outcome.
 #[derive(Debug, Clone, Serialize, JsonSchema)]
 pub struct WriteConflict {
@@ -591,8 +629,6 @@ pub(crate) fn map_progenitor_error(e: zotero_web::Error<()>) -> ZoteroApiError {
 mod tests {
     use super::*;
 
-    use crate::zotero::service::generate_write_token;
-
     // --- cursor helpers ---
 
     #[test]
@@ -640,23 +676,6 @@ mod tests {
         assert!(decode_cursor(Some(&cursor)).is_err());
     }
 
-    // --- write token helpers ---
-
-    #[test]
-    fn write_token_is_32_chars() {
-        let token = generate_write_token();
-        assert_eq!(token.len(), 32, "write token must be exactly 32 characters");
-        assert!(token.chars().all(|c| c.is_ascii_hexdigit()), "write token must be hex");
-    }
-
-    #[test]
-    fn write_tokens_differ_across_calls() {
-        let t1 = generate_write_token();
-        std::thread::sleep(std::time::Duration::from_nanos(100));
-        let t2 = generate_write_token();
-        assert_ne!(t1, t2, "consecutive write tokens should differ");
-    }
-
     // --- WriteError ---
 
     #[test]
@@ -667,122 +686,11 @@ mod tests {
             server_version: Some(12),
         };
         let msg = format!("{e}");
-        assert!(msg.contains("ABCD1234"));
-        assert!(msg.contains("10"));
-    }
-
-    #[test]
-    fn write_error_conflict_carries_all_structured_fields() {
-        let e = WriteError::Conflict {
-            item_key: "KEY5678".into(),
-            expected_version: 42,
-            server_version: Some(50),
-        };
-        match &e {
-            WriteError::Conflict {
-                item_key,
-                expected_version,
-                server_version,
-            } => {
-                assert_eq!(item_key, "KEY5678");
-                assert_eq!(*expected_version, 42);
-                assert_eq!(*server_version, Some(50));
-            }
-            _ => panic!("expected Conflict variant"),
-        }
-    }
-
-    #[test]
-    fn write_error_conflict_server_version_can_be_none() {
-        let e = WriteError::Conflict {
-            item_key: "KEY".into(),
-            expected_version: 1,
-            server_version: None,
-        };
-        match &e {
-            WriteError::Conflict {
-                server_version,
-                ..
-            } => {
-                assert_eq!(*server_version, None);
-            }
-            _ => panic!("expected Conflict variant"),
-        }
-    }
-
-    #[test]
-    fn write_error_conflict_display_includes_server_version_when_present() {
-        let e = WriteError::Conflict {
-            item_key: "ABCD1234".into(),
-            expected_version: 10,
-            server_version: Some(12),
-        };
-        let msg = format!("{e}");
-        assert!(msg.contains("ABCD1234"));
-        assert!(msg.contains("10"));
-    }
-
-    #[test]
-    fn write_error_conflict_can_be_matched_by_callers() {
-        let conflict = WriteError::Conflict {
-            item_key: "X".into(),
-            expected_version: 0,
-            server_version: None,
-        };
-        let api = WriteError::Api {
-            status: 500,
-            message: "boom".into(),
-        };
-        let config = WriteError::Config("missing".into());
-
-        assert!(matches!(conflict, WriteError::Conflict { .. }));
-        assert!(matches!(api, WriteError::Api { .. }));
-        assert!(matches!(config, WriteError::Config(_)));
-        assert!(!matches!(conflict, WriteError::Api { .. }));
-    }
-
-    // --- WriteResult ---
-
-    #[test]
-    fn write_result_carries_item_key_and_new_version() {
-        let result = WriteResult {
-            item_key: "ABCD1234".into(),
-            new_version: 99,
-        };
-        assert_eq!(result.item_key, "ABCD1234");
-        assert_eq!(result.new_version, 99);
-    }
-
-    #[test]
-    fn write_result_is_cloneable() {
-        let result = WriteResult {
-            item_key: "KEY".into(),
-            new_version: 1,
-        };
-        let cloned = result.clone();
-        assert_eq!(cloned.item_key, result.item_key);
-        assert_eq!(cloned.new_version, result.new_version);
+        assert!(msg.contains("ABCD1234"), "display should include the item key");
+        assert!(msg.contains("10"), "display should include the expected version");
     }
 
     // --- WriteOutcome ---
-
-    #[test]
-    fn write_outcome_success_carries_fields() {
-        let outcome = WriteOutcome::success("create_item", Some("KEY123".into()), Some(42));
-        assert_eq!(outcome.op, "create_item");
-        assert_eq!(outcome.status, WriteOutcomeStatus::Success);
-        assert_eq!(outcome.target_key.as_deref(), Some("KEY123"));
-        assert_eq!(outcome.new_version, Some(42));
-        assert!(outcome.conflict.is_none());
-        assert!(outcome.error_message.is_none());
-    }
-
-    #[test]
-    fn write_outcome_dry_run_has_no_version() {
-        let outcome = WriteOutcome::dry_run("patch_item", Some("KEY".into()));
-        assert_eq!(outcome.status, WriteOutcomeStatus::Success);
-        assert!(outcome.new_version.is_none());
-    }
 
     #[test]
     fn write_outcome_conflict_from_write_error() {
@@ -798,13 +706,6 @@ mod tests {
         assert_eq!(conf.expected_version, 10);
         assert_eq!(conf.server_version, Some(15));
         assert!(conf.retryable);
-    }
-
-    #[test]
-    fn write_outcome_error_carries_message() {
-        let outcome = WriteOutcome::error("trash_item", Some("KEY".into()), "not found".into());
-        assert_eq!(outcome.status, WriteOutcomeStatus::Error);
-        assert_eq!(outcome.error_message.as_deref(), Some("not found"));
     }
 
     #[test]

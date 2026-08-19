@@ -269,25 +269,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn unique_prefix_includes_process_id_and_timestamp() {
-        let prefix = unique_prefix();
-        assert!(prefix.starts_with("zotero-mcp-write-test-"), "prefix should start with expected prefix: {prefix}");
-        assert!(prefix.contains(&std::process::id().to_string()), "prefix should contain PID");
-    }
-
-    #[test]
-    fn unique_prefix_is_unique_across_calls() {
+    fn unique_prefix_scheme() {
+        // The prefix scheme must be collision-resistant across parallel runs and
+        // within a single process: it embeds the process id, increments a
+        // monotonic counter, and is unique across consecutive calls.
+        let before = COUNTER.load(Ordering::Relaxed);
         let p1 = unique_prefix();
+        let after = COUNTER.load(Ordering::Relaxed);
+
+        assert!(p1.starts_with("zotero-mcp-write-test-"), "prefix should start with expected prefix: {p1}");
+        assert!(p1.contains(&std::process::id().to_string()), "prefix should contain PID");
+        assert_eq!(after, before + 1, "counter should increment by 1 per call");
+
         let p2 = unique_prefix();
         assert_ne!(p1, p2, "consecutive unique_prefix calls should differ");
-    }
-
-    #[test]
-    fn counter_is_monotonic() {
-        let before = COUNTER.load(Ordering::Relaxed);
-        let _ = unique_prefix();
-        let after = COUNTER.load(Ordering::Relaxed);
-        assert_eq!(after, before + 1, "counter should increment by 1 per call");
     }
 
     // --- Cleanup contract tests ---
@@ -309,17 +304,9 @@ mod tests {
     // The cleanup flag is a private field, so we test it through the public
     // API: calling `cleanup()` twice should be a no-op on the second call
     // (verified by the integration test calling cleanup and then dropping).
-
-    /// Verifies that `rai_cleanup` is an async function that returns `Result`.
-    ///
-    /// This is a compile-time check — it ensures the function signature is
-    /// correct and can be called from the Drop impl's spawned thread.
-    #[test]
-    fn rai_cleanup_is_async_result_returning() {
-        // The function `rai_cleanup` takes `&FixtureClient`, `Vec<String>`,
-        // and `Option<String>`, and returns `impl Future<Output = Result<()>>`.
-        // This is verified by the Drop impl which calls it via
-        // `runtime.block_on(rai_cleanup(...))`.
-        // If the signature were wrong, the Drop impl would not compile.
-    }
+    //
+    // Note: `rai_cleanup`'s signature (an async fn returning `Result`) is not
+    // unit-tested here — it is guaranteed at compile time by the Drop impl
+    // calling `runtime.block_on(rai_cleanup(...))`; a wrong signature would
+    // not compile, so no empty runtime test is needed.
 }
