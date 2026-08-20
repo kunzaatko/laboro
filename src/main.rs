@@ -1,9 +1,7 @@
-mod chunking;
 mod delivery;
 mod indexer;
 mod ingest;
 mod integrations;
-mod ocr;
 mod retrieval;
 mod storage;
 mod zotero;
