@@ -3,11 +3,14 @@ mod indexer;
 mod ingest;
 mod integrations;
 mod retrieval;
+mod semantic;
 mod storage;
 mod zotero;
 
 #[cfg(test)]
 mod routing_boundary_tests;
+#[cfg(test)]
+mod semantic_boundary_tests;
 
 use anyhow::Result;
 use clap::Parser;

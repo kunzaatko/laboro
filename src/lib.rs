@@ -16,6 +16,7 @@
 
 mod delivery;
 mod integrations;
+mod semantic;
 mod zotero;
 
 /// Narrow public facade for the MCP server surface.

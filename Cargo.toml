@@ -95,6 +95,28 @@ rusqlite = { version = "0.40", features = ["bundled"] }
 # this crate is small, focused, and well-maintained.
 md-5 = "0.11"
 
+# SHA-256 for deterministic chunker-configuration and chunk identities.
+# Justified: chunk configuration identity and canonical `derive_chunk_id` sit at
+# the persistence/idempotence boundary, where a stable, collision-resistant hash
+# across processes and toolchains is required (the std `Hash` trait output is
+# explicitly not portable; MD5 has known collision weaknesses unsuitable for
+# durable identities). `sha2` is a focused, pure-Rust, widely-audited
+# implementation; hand-rolling SHA-256 would be error-prone.
+sha2 = "0.10"
+
+# Postcard: compact, explicitly-ordered, stable serde wire format used to
+# canonically encode the chunk-identity basis before hashing, so the identity
+# doesn't rely on a hand-written length-prefixed encoder or JSON key ordering.
+# Justified: a generic, stable serde encoding of heterogeneous identity inputs
+# (strings, ints, options, tuples) is a solved problem; postcard has a stable
+# since-1.0 wire format and reuses the already-present serde model.
+postcard = { version = "1.1", features = ["alloc"] }
+
+# Hex encoding for the ConfigHash display/wire form (lowercase hex).
+# Justified: formatting/parsing 64-hex digests is routine and error-prone to
+# hand-roll alongside serde; `hex::serde` serializes `[u8; 32]` as hex without
+# a custom serde impl.
+hex = { version = "0.4.3", features = ["serde"] }
 # Per-client rate limiting for the Zotero API execution gateway.
 # Justified by the OpenSpec change (zotero-library-driver/spec.md): the remote
 # transport enforces Zotero's four-request concurrency guideline and the local

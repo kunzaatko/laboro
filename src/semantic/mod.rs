@@ -1,0 +1,63 @@
+//! Semantic indexing and retrieval contracts.
+//!
+//! This is the root library module for all semantic indexing functionality. It
+//! owns the shared chunk, location, materialization, and provenance contracts,
+//! the extraction provider boundary, and (in later phases) storage, retrieval,
+//! and orchestration.
+//!
+//! ## Ownership
+//!
+//! - [`chunking`] — the common semantic chunk-contract module: canonical
+//!   [`Location`], [`IndexChunk`], the [`Chunker`] trait, specialized-chunk
+//!   materialization, and the chunk-metadata envelope.
+//! - [`provenance`] — the nested provenance model: shared content provenance,
+//!   extraction provenance, provider-local `ChunkProvenance<T>` composition, and
+//!   the closed persisted provider-provenance union.
+//! - [`extraction`] — the extraction integration boundary: [`ExtractionResult`],
+//!   the [`ProviderArtifactBundle`] retention contract, and concrete providers
+//!   (each owning its document, chunker, and provenance).
+//!
+//! ## Provider isolation (ARCHITECTURAL INVARIANT)
+//!
+//! Generic semantic modules **must not** depend on provider-specific types.
+//! MinerU, the first provider, lives below [`extraction::mineru`] and never
+//! leaks its types into [`chunking`] or future storage/retrieval modules. Each
+//! provider owns its concrete document, chunker, rendering, and provenance
+//! model; shared contracts exist only where all providers converge before
+//! persistence and retrieval. The single deliberate exception is the closed
+//! [`PersistedProviderProvenance`] union in [`provenance`], which must enumerate
+//! every built-in provider.
+//!
+//! ## V1 has no shared provider-neutral Document
+//!
+//! Per `ocr-chunking-abstractions`/spec.md, V1 SHALL NOT require a shared
+//! provider-neutral `Document` projection. Each ContentProvider owns its
+//! concrete content type and chunker; there is no compatibility matrix and no
+//! generic shared renderer seam.
+//!
+//! ## Dependency rule (from the `zotero` bounded module)
+//!
+//! Semantic/ingestion code depends only on the curated `zotero` capability
+//! surface (concrete contracts + selected read/write facades), never on
+//! generated SDK types, raw clients, request builders, or local/remote
+//! transport types. See [`crate::zotero`].
+
+pub(crate) mod chunking;
+pub(crate) mod extraction;
+pub(crate) mod provenance;
+
+// Curated `pub(crate)` re-exports for consumers within the crate. Provider
+// types are intentionally NOT re-exported here — they live under `extraction`
+// for consumers that select a specific provider.
+#[allow(unused_imports)]
+pub(crate) use chunking::{
+    Chunk, ChunkIdInputs, ChunkMetadata, Chunker, ChunkerIdentity, IndexChunk, Location, MaterializationContext,
+    MaterializationError, Materializer, RESERVED_CANONICAL_KEYS, derive_chunk_id, validate_chunk_metadata,
+};
+#[allow(unused_imports)]
+pub(crate) use extraction::{ExtractionId, ExtractionResult, ProviderArtifactBundle};
+#[allow(unused_imports)]
+pub(crate) use provenance::{
+    CanonicalProvenance, ChunkProvenance, ContentProvenance, ExtractionProvenance, PersistedProviderProvenance,
+    ProviderProvenance, SourceTier,
+};
