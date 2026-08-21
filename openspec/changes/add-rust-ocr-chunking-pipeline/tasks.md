@@ -7,18 +7,19 @@
 - [ ] 1.5 Define target-aware local path selection for extraction artifact cache and SQLite state, using the state directory when available and a local data directory fallback on targets that do not expose state directories.
 - [ ] 1.6 Define the phase-1 CLI surface for `mcp`, `index add`, and `index sync`, including selector handling for `--collection`, `--item`, and `--all`.
 
-## 2. Semantic document, extraction, chunking, and rendering contracts
+## 2. Semantic extraction, chunking, provenance, and rendering contracts
 
-- [ ] 2.1 Define concrete ExtractionResult, ProviderArtifactBundle, minimal Document, optional canonical location enrichment, concrete MinerUDocument, specialized chunks, IndexChunk, and typed chunk-metadata envelope contracts.
-- [ ] 2.2 Define shared Chunker<Input, Output>, specialized-chunk materialization, IndexChunk, canonical location, chunk metadata, and DocumentRenderer contracts in one common semantic chunk-contract module; use enum-selected built-in configuration rather than a plugin system.
-- [ ] 2.3 Define provider-agnostic storage helpers over `impl RetainableArtifactBundle` and related trait bounds; make storage own configuration-enum dispatch to provider-specific bundle methods without deserializing provider-native types.
-- [ ] 2.4 Implement the MinerU bootstrap: construct MinerUDocument from Typify-generated `content_list_v2`/`middle.json` parsing, provide versioned fallible Document projection, implement MinerU-native chunkers and artifact retention traits under the MinerU submodule, and retain all native artifacts.
-- [ ] 2.5 Implement generic Document chunking; materialize generic and MinerU-native specialized outputs into validated IndexChunks with stable identities and optional layout enrichment.
-- [ ] 2.6 Implement deterministic Markdown and text renderers from Document for retrieval on demand.
-- [ ] 2.7 Define the extraction transport abstraction so synchronous and asynchronous MinerU flows yield the same ExtractionResult and provider-document domain types.
-- [ ] 2.8 Define the managed `uvx` process-supervisor contract: pinned argv, loopback endpoint, readiness, diagnostics, bounded restart, shutdown, and child reaping; retain external HTTP mode.
-- [ ] 2.9 Define the canonical nested provenance model and ensure its purpose is limited to invalidation and synchronization decisions.
-- [ ] 2.10 Define namespaced, versioned, validated chunk metadata maps and configurable Qdrant payload-index paths for provider/chunker metadata; derive the initial MinerU metadata schema and filterable fields from Typify-generated provider types.
+- [ ] 2.1 Remove the V1 provider-neutral Document contracts and associated tests; define concrete provider-owned document/content contracts for MinerU and text-only Zotero full text, with canonical optional location enrichment only at specialized-chunk materialization.
+- [ ] 2.2 Remove ProviderKind, ChunkerKind, ChunkerSelection, compatibility resolution, and incompatible-pair errors; retain the typed Chunker<Input, Output> behavior seam and make runtime dispatch select complete provider-owned pipelines rather than provider/chunker combinations.
+- [ ] 2.3 Define generic `ProviderProvenance` behavior and `ChunkProvenance<T>` composition for typed provider-local chunks; define the one explicitly tagged concrete provider-provenance union used by IndexChunk, SQLite, Qdrant, and retrieval.
+- [ ] 2.4 Define provider-agnostic storage helpers over `impl RetainableArtifactBundle` and related trait bounds; make storage own provider dispatch to bundle operations without deserializing provider-native types.
+- [ ] 2.5 Implement the MinerU bootstrap: construct MinerUDocument from Typify-generated `content_list_v2`/`middle.json` parsing, implement its native chunker, typed provenance conversion, artifact retention traits, and optional deterministic renderings under the MinerU submodule, and retain all native artifacts.
+- [ ] 2.6 Implement a text-only provider-owned content model and chunker for Zotero full text; materialize text-only and MinerU-native specialized outputs into validated IndexChunks with stable identities and optional layout enrichment.
+- [ ] 2.7 Implement deterministic provider-owned Markdown and text renderers for retrieval on demand where the provider supports them.
+- [ ] 2.8 Define the extraction transport abstraction so synchronous and asynchronous MinerU flows yield the same ExtractionResult and provider-document domain types.
+- [ ] 2.9 Define the managed `uvx` process-supervisor contract: pinned argv, loopback endpoint, readiness, diagnostics, bounded restart, shutdown, and child reaping; retain external HTTP mode.
+- [ ] 2.10 Define the canonical nested provenance model and ensure its purpose is limited to invalidation and synchronization decisions.
+- [ ] 2.11 Define namespaced, versioned, validated chunk metadata maps and configurable Qdrant payload-index paths for provider/chunker metadata; derive the initial MinerU metadata schema and filterable fields from Typify-generated provider types.
 
 ## 3. Ingestion pipeline
 
@@ -34,17 +35,18 @@
 
 ## 4. Verification
 
-- [ ] 4.1 Add tests or fixtures for each source tier: MinerU provider extraction, Zotero full-text Document fallback, and metadata-only fallback.
+- [ ] 4.1 Add tests or fixtures for each source tier: MinerU provider extraction, provider-owned Zotero full-text fallback, and metadata-only fallback.
 - [ ] 4.1a Add boundary tests proving ingestion does not import MCP schemas,
   generated Zotero SDK types, raw clients, or local/remote routing types.
 - [ ] 4.2 Add build-generation and golden tests that prove Typify-generated MinerU document types deserialize supported schema fixtures, and manual four-endpoint client request/response handling works against controlled responses.
 - [ ] 4.3 Add schema/type and golden parsing tests proving supported `content_list_v2` and `middle.json` structures construct MinerUDocument deterministically and retain native artifacts separately.
-- [ ] 4.4 Add tests for generic Document and MinerU-native chunking, canonical locations with and without layout, specialized-chunk materialization, chunk identity stability, and renderer changes that do not alter chunk IDs.
+- [ ] 4.4 Add tests proving MinerU and text-only providers chunk their own native content without a shared Document or compatibility matrix; test canonical locations with and without layout, specialized-chunk materialization, chunk identity stability, and renderer changes that do not alter chunk IDs.
+- [ ] 4.4a Add serde round-trip and invalidation tests for `ChunkProvenance<T>` provider-local composition and the concrete tagged persisted provenance union, including heterogeneous provider records and explicit unknown-provider-tag failure.
 - [ ] 4.5 Add supervisor tests for `uvx` readiness, diagnostics, bounded failure/restart behavior, cancellation, shutdown, and child reaping.
-- [ ] 4.6 Add tests that prove cache reuse and invalidation behave correctly across attachment-byte, provider-option, provider-version, provider-document schema, Document projection, chunker, and renderer changes.
+- [ ] 4.6 Add tests that prove cache reuse and invalidation behave correctly across attachment-byte, provider-option, provider-version, provider-document schema, chunker, and renderer changes.
 - [ ] 4.7 Add tests that prove the SQLite ledger preserves enough state to detect metadata-only resyncs separately from extraction/chunk invalidation.
 - [ ] 4.8 Add tests that prove metadata-only changes trigger full payload overwrite against existing point IDs without rerunning extraction.
-- [ ] 4.9 Add idempotency tests that prove reindexing unchanged provider-document or Document content reuses logical chunk identities instead of creating duplicates while different provider representations remain distinct.
+- [ ] 4.9 Add idempotency tests that prove reindexing unchanged provider-document content reuses logical chunk identities instead of creating duplicates while different provider representations remain distinct.
 - [ ] 4.10 Add tests that prove phase-1 CLI selectors behave correctly for `index add --collection`, `index add --item`, `index add --all`, and default `index sync` behavior.
 - [ ] 4.11 Add integration tests or scripted CLI verification that exercise `index add` and `index sync` end-to-end against controlled fixtures, SQLite state, managed MinerU, and Qdrant.
 - [ ] 4.12 Add comparison-harness tests that run selected provider/chunker profiles against a fixed corpus and report structural retention, chunk counts, latency, cache reuse, provenance completeness, and deterministic stability.

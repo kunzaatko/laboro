@@ -5,7 +5,7 @@
 
 ## 2. Payload and filtering model
 
-- [ ] 2.1 Define the Rust data model for semantic result payloads from canonical IndexChunk values, including filterable fields, canonical location, chunk provenance, namespaced chunk metadata, and preserved Zotero-native metadata; do not embed generated SDK or MCP types.
+- [ ] 2.1 Define the Rust data model for semantic result payloads from canonical IndexChunk values, including filterable fields, canonical location, the concrete tagged provider-provenance union, namespaced chunk metadata, and preserved Zotero-native metadata; do not embed generated SDK, MCP types, or provider-local generic provenance types.
 - [ ] 2.2 Create Qdrant payload indexes required for initial item, collection, attachment, provenance, and configured namespaced chunk-metadata filters.
 
 ## 3. Semantic query path
@@ -22,3 +22,4 @@
 - [ ] 4.5 Add boundary tests proving retrieval and payload code do not depend on
   Zotero transport/client types, generated SDK types, or MCP schemas.
 - [ ] 4.6 Add integration tests proving broad semantic results can be narrowed by configured mixed-provider/chunker metadata filters.
+- [ ] 4.7 Add payload round-trip tests for heterogeneous persisted provider-provenance variants and structured rejection of unknown provenance discriminators.

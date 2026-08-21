@@ -12,7 +12,7 @@ NOT by itself change content or OCR provenance semantics.
 - **THEN** it uses the provenance model to compare source-content and extraction-processing dependencies relevant to invalidation
 
 ### Requirement: Provenance SHALL be a nested model
-The canonical provenance model SHALL be nested and SHALL distinguish content provenance from extraction provenance.
+The canonical provenance model SHALL be nested and SHALL distinguish shared content provenance from extraction provenance and provider-specific provenance.
 
 #### Scenario: Record content provenance
 - **WHEN** the system records provenance for a chunk or indexed record
@@ -20,7 +20,18 @@ The canonical provenance model SHALL be nested and SHALL distinguish content pro
 
 #### Scenario: Record extraction provenance
 - **WHEN** the system records provenance for a chunk or indexed record
-- **THEN** the extraction-provenance portion identifies provider kind, provider runtime/version, processing configuration, and parser/projection schema that produced the provider document and any Document projection
+- **THEN** the extraction-provenance portion identifies provider kind, provider runtime/version, processing configuration, and parser schema that produced the provider document
+
+### Requirement: Provenance SHALL have typed provider-local and concrete persisted forms
+Provider-local processing SHALL represent common and provider-specific provenance through a generic `ChunkProvenance<T>` composition, where `T` supplies the common provider-provenance behavior. The SQLite and Qdrant contract SHALL persist one concrete explicitly tagged provider-provenance union rather than a trait object, untagged JSON, or a generic type whose parameter is unknown at deserialization.
+
+#### Scenario: Persist heterogeneous provider records
+- **WHEN** SQLite or Qdrant stores chunks from more than one built-in provider
+- **THEN** each record carries an explicit provider discriminator and deserializes through the shared concrete provenance contract
+
+#### Scenario: Common invalidation logic examines provider provenance
+- **WHEN** invalidation logic needs provider-independent facts
+- **THEN** it obtains them through the common provenance interface without interpreting provider-specific fields
 
 ### Requirement: Provenance SHALL exclude chunk-location and artifact-bundle fields
 The canonical provenance model SHALL NOT be the primary container for chunk-location values or artifact-bundle references.
@@ -38,4 +49,4 @@ The source tier SHALL identify whether indexed content came from rich provider e
 
 #### Scenario: Equivalent MinerU output uses a different runtime mode
 - **WHEN** an equivalent pinned MinerU provider run is served by managed `uvx` rather than an external endpoint
-- **THEN** unchanged extraction-processing identity and equivalent provider-document or Document-projection content remain eligible for equivalent downstream reuse
+- **THEN** unchanged extraction-processing identity and equivalent provider-document content remain eligible for equivalent downstream reuse

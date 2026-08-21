@@ -1,14 +1,14 @@
 ## ADDED Requirements
 
 ### Requirement: Semantic indexing contracts SHALL live under one root semantic module
-The Rust library SHALL place semantic indexing and retrieval contracts beneath a root `semantic` module. Its internal module structure SHALL separate shared document and chunk contracts, extraction providers, storage state, Qdrant retrieval, and orchestration without exposing provider-specific types across unrelated boundaries.
+The Rust library SHALL place semantic indexing and retrieval contracts beneath a root `semantic` module. Its internal module structure SHALL separate shared chunk, provenance, location, storage-state, Qdrant-retrieval, and orchestration contracts from extraction providers without exposing provider-specific types across unrelated boundaries.
 
 #### Scenario: MinerU extraction is implemented
 - **WHEN** the first MinerU implementation is added
-- **THEN** its provider-specific types, artifact implementation, and MinerU-specific chunker implementations live below `semantic::extraction::mineru`, while shared chunk contracts, index materialization, and retrieval code depend only on canonical semantic contracts
+- **THEN** its provider-specific document, chunker, provenance, and artifact implementations live below `semantic::extraction::mineru`, while shared materialization, storage, and retrieval code depend only on canonical semantic contracts
 
-### Requirement: Content providers SHALL produce concrete provider documents
-The indexing pipeline SHALL model a document-extraction system as a `ContentProvider`. A provider SHALL yield a concrete provider-document type and a lossless provider artifact bundle. An OCR engine is only one possible capability of a ContentProvider.
+### Requirement: Content providers SHALL own concrete document and chunking models
+The indexing pipeline SHALL model a document-extraction system as a `ContentProvider`. A provider SHALL yield a concrete provider-document type, a lossless provider artifact bundle, and chunker implementations that accept that provider's document type. An OCR engine is only one possible capability of a ContentProvider.
 
 #### Scenario: MinerU is the first ContentProvider
 - **WHEN** MinerU processing completes
@@ -16,47 +16,43 @@ The indexing pipeline SHALL model a document-extraction system as a `ContentProv
 
 #### Scenario: A later ContentProvider is introduced
 - **WHEN** a future change adds a provider such as Docling or a text-only parser
-- **THEN** it may define its own concrete provider document without changing the canonical indexing or Qdrant payload contracts
+- **THEN** it may define its own concrete provider document, chunker, and specialized chunk types without changing the canonical indexing or Qdrant payload contracts
 
-### Requirement: Document SHALL be a minimal portable projection
-The semantic module SHALL define a concrete provider-neutral `Document` as a minimal ordered-text projection. Document SHALL require deterministic document identity and ordered text segments; it SHALL NOT require page identities, bounding boxes, hierarchy, or provider semantic kinds.
+### Requirement: V1 SHALL NOT require a provider-neutral Document projection
+The V1 semantic model SHALL NOT require a shared provider-neutral Document type or force a ContentProvider to project its native document before chunking. A text-only source SHALL define its own concrete content type and provider-owned chunker. A later change MAY introduce a shared projection only when a concrete provider-neutral consumer requires it.
 
-#### Scenario: Zotero full text is indexed
+#### Scenario: Text-only Zotero content is indexed
 - **WHEN** the source tier supplies raw Zotero full text without page information
-- **THEN** the pipeline represents it as a Document with ordered text and ordinal or text-range locations without inventing page or layout values
+- **THEN** its text-content provider and chunker produce deterministic chunks and flat locations without inventing page or layout values
 
-#### Scenario: A rich provider document is projected
-- **WHEN** a generic chunker is selected for MinerU output
-- **THEN** the pipeline may perform a versioned, fallible projection from `MinerUDocument` to Document while preserving native artifacts separately
+#### Scenario: Rich provider content is indexed
+- **WHEN** MinerU structured output is available
+- **THEN** `MineruChunker` consumes `MineruDocument` directly without a required intermediate shared document projection
 
 ### Requirement: Canonical locations SHALL support flat and layout-aware content
 The canonical location contract SHALL always support deterministic ordered-text grounding and MAY include page anchors, bounding boxes, semantic paths, node references, or other enrichment when a provider can supply them.
 
 #### Scenario: A text-only source creates a chunk
-- **WHEN** a generic text chunker creates a chunk from a Document with no page identity
+- **WHEN** a text-only provider chunker creates a chunk from content with no page identity
 - **THEN** the chunk carries a deterministic ordinal and/or text range and leaves layout-specific fields absent
 
 #### Scenario: A MinerU-native chunker creates a chunk
 - **WHEN** a MinerU-native chunker creates a chunk from MinerUDocument
 - **THEN** the chunk may carry page, bbox, block, and semantic-location enrichment in addition to deterministic ordered-text grounding
 
-### Requirement: Chunkers SHALL support typed inputs and outputs
+### Requirement: Chunkers SHALL support typed provider-owned inputs and outputs
 The internal Chunker runtime seam SHALL use associated `Input` and `Output` types and borrow its input. Each chunker SHALL expose a stable identity, version, and configuration fingerprint. The associated input type SHALL NOT be named `Source`, which is reserved elsewhere for unrelated transport and provenance concepts.
-
-#### Scenario: Generic Document chunker is configured
-- **WHEN** a built-in generic chunker is selected
-- **THEN** its input type is Document and its output type is its concrete specialized chunk type
 
 #### Scenario: MinerU-native chunker is configured
 - **WHEN** a built-in MinerU layout-aware chunker is selected
 - **THEN** its input type is MinerUDocument and its output type may retain MinerU-specific chunk information
 
-### Requirement: Built-in chunker selection SHALL use enum dispatch
-The runtime composition boundary SHALL select a finite built-in set of ContentProviders and chunkers through configuration enums and explicit dispatch. The pipeline SHALL NOT require a third-party plugin registry or heterogeneous `dyn Chunker` collection.
+### Requirement: Provider selection SHALL select whole provider pipelines
+The runtime composition boundary SHALL select a finite built-in set of ContentProviders through explicit dispatch. It SHALL select a provider-owned chunking pipeline as a unit and SHALL NOT maintain an independently configurable provider/chunker compatibility matrix, require a third-party plugin registry, or use a heterogeneous `dyn Chunker` collection.
 
-#### Scenario: A configured chunker does not accept the selected provider document
-- **WHEN** the configured chunker input type is incompatible with the selected provider result
-- **THEN** orchestration either selects a defined Document projection path or fails with a structured incompatible-provider-and-chunker error
+#### Scenario: A built-in provider is selected
+- **WHEN** orchestration selects MinerU
+- **THEN** it invokes the MinerU-owned document-to-specialized-chunk pipeline without resolving a separately configured generic chunker
 
 ### Requirement: Shared chunk contracts SHALL be separate from provider-specific implementations
 The shared Chunker trait, specialized-chunk materialization contract, IndexChunk, canonical location, and chunk-metadata envelope SHALL live in one common semantic chunk-contract module. A ContentProvider-specific Chunker implementation SHALL live within that provider's extraction submodule and SHALL implement the shared contracts.
@@ -71,6 +67,17 @@ Every chunker output SHALL convert through a validated boundary into one concret
 #### Scenario: MinerU-specific chunk is indexed
 - **WHEN** a MinerU-native chunker emits a specialized chunk
 - **THEN** the materialization boundary validates and converts it to IndexChunk without requiring retrieval or storage code to interpret MinerU types
+
+### Requirement: Provider-specific provenance SHALL use typed local composition and a concrete durable union
+Provider-local specialized chunks SHALL use `ChunkProvenance<T>` where `T` implements the common `ProviderProvenance` behavior and serialization contract. Before SQLite state, Qdrant payload construction, or retrieval consumes a chunk, materialization SHALL convert that provider-local value to the one concrete, explicitly tagged persisted provider-provenance union. The canonical provenance contract SHALL remain fully serializable and deserializable without trait-object registries.
+
+#### Scenario: MinerU chunk provenance is materialized
+- **WHEN** a MinerU-native chunk is materialized
+- **THEN** its typed MinerU provenance supplies common provenance behavior during materialization and is represented by the tagged MinerU variant in the persisted IndexChunk
+
+#### Scenario: A later built-in provider is introduced
+- **WHEN** a future provider is added to the application
+- **THEN** it defines its provider-local provenance type and an explicit variant in the persisted union before its chunks can be stored or retrieved
 
 ### Requirement: Chunk metadata SHALL be a versioned namespaced indexable map
 IndexChunk SHALL contain a typed chunk-metadata envelope with a schema identifier and a namespaced JSON-object map. ContentProvider- and chunker-specific metadata SHALL be eligible for Qdrant payload filtering by default, subject to collection payload-index creation and configured validation limits.
@@ -91,10 +98,10 @@ The materialization boundary SHALL validate metadata schema ID, allowed key name
 - **THEN** materialization rejects the chunk before SQLite state or Qdrant payload construction
 
 ### Requirement: Chunk identity SHALL distinguish provider representations
-Chunk identity SHALL derive from attachment-content identity, provider/extraction identity, provider-document or Document-projection identity, chunker identity and configuration fingerprint, canonical location, and normalized chunk text. Equivalent attachment bytes processed by providers that produce different content or segmentation SHALL NOT be presumed to share chunk identities.
+Chunk identity SHALL derive from attachment-content identity, provider/extraction identity, provider-document identity, chunker identity and configuration fingerprint, canonical location, and normalized chunk text. Equivalent attachment bytes processed by providers that produce different content or segmentation SHALL NOT be presumed to share chunk identities.
 
 #### Scenario: Same provider representation is reindexed
-- **WHEN** the same provider document or Document projection is chunked with unchanged chunker configuration
+- **WHEN** the same provider document is chunked with unchanged chunker configuration
 - **THEN** IndexChunk identities remain stable
 
 #### Scenario: Different providers produce different text
@@ -115,9 +122,9 @@ The semantic storage module SHALL own enum-driven runtime dispatch from configur
 - **WHEN** the configured provider kind is MinerU
 - **THEN** storage dispatch selects the MinerU artifact implementation and invokes the common trait-bounded retention helper without exposing MinerU bundle internals to other storage code
 
-### Requirement: Renderers SHALL derive portable retrieval views from Document
-The pipeline SHALL define a synchronous DocumentRenderer seam that derives Markdown, text, HTML, or structured views from Document. Renderer identity, version, and policy SHALL be part of a rendering-cache identity but SHALL NOT change IndexChunk identity.
+### Requirement: Provider-owned renderers SHALL not affect chunk identity
+A ContentProvider MAY expose deterministic renderers or derived views for its native document. Renderer identity, version, and policy SHALL be part of rendering-cache identity only and SHALL NOT change IndexChunk identity.
 
-#### Scenario: Retrieval needs a text view for a text-only source
-- **WHEN** a retrieval or MCP response needs a textual representation of a flat Document
-- **THEN** it obtains a deterministic rendering without requiring provider layout metadata
+#### Scenario: Retrieval needs a provider text view
+- **WHEN** a retrieval or MCP response needs a textual representation of provider content
+- **THEN** it obtains a deterministic provider-owned rendering without requiring a shared Document projection

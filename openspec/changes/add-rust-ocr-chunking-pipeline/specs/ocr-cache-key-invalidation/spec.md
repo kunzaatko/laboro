@@ -30,10 +30,10 @@ The system SHALL store regenerable extraction artifact bundles in the OS cache d
 - **THEN** it stores that bundle under the configured application cache directory
 
 ### Requirement: The provider artifact bundle SHALL be the canonical cached extraction artifact
-The cache model SHALL treat the MinerU ZIP bundle as the canonical provider artifact bundle and SHALL treat parsed provider documents, projected Documents, and materialized renderings as derivable outputs.
+The cache model SHALL treat the MinerU ZIP bundle as the canonical provider artifact bundle and SHALL treat parsed provider documents and materialized provider renderings as derivable outputs.
 
-#### Scenario: Provider document, Document, or Markdown is needed after a ZIP artifact was cached
-- **WHEN** the indexing pipeline needs a parsed provider document, projected Document, Markdown, or another derived output from a cached ZIP artifact
+#### Scenario: Provider document or Markdown is needed after a ZIP artifact was cached
+- **WHEN** the indexing pipeline needs a parsed provider document, Markdown, or another derived output from a cached ZIP artifact
 - **THEN** it may map or render that output from the canonical ZIP artifact rather than treating a materialized path as the primary cached identity
 
 ### Requirement: Extraction cache identity SHALL support deterministic cleanup and debugging
@@ -48,4 +48,4 @@ The system MAY cache deterministic document renderings, but rendering cache iden
 
 #### Scenario: Markdown renderer policy changes
 - **WHEN** only the Markdown renderer version or policy changes
-- **THEN** the system may regenerate the Markdown view while reusing the Document and existing chunks
+- **THEN** the system may regenerate the Markdown view while reusing the provider document and existing chunks

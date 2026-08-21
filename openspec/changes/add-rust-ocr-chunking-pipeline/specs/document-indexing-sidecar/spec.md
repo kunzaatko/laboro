@@ -23,7 +23,7 @@ The system SHALL implement a small manual Rust HTTP client below `semantic::extr
 - **THEN** it validates the provider response and routes typed document-artifact parsing to the MinerU submodule instead of relying on the incomplete OpenAPI success schema
 
 ### Requirement: The first extraction integration slice SHALL bootstrap the MinerU ContentProvider
-The first MinerU-backed indexing slice SHALL generate concrete Rust parsing types with Typify from version-controlled JSON Schemas for supported `content_list_v2` and `middle.json` structures, retain the provider artifact bundle, and construct MinerUDocument. It SHALL provide a versioned fallible Document projection for generic chunkers and MinerU-native chunker implementations within `semantic::extraction::mineru` for structure-aware chunking.
+The first MinerU-backed indexing slice SHALL generate concrete Rust parsing types with Typify from version-controlled JSON Schemas for supported `content_list_v2` and `middle.json` structures, retain the provider artifact bundle, construct MinerUDocument, and use MinerU-native chunker implementations within `semantic::extraction::mineru` for structure-aware chunking.
 
 #### Scenario: Initial MinerU extraction request
 - **WHEN** the Rust indexing pipeline requests MinerU output in the initial implementation slice
@@ -42,7 +42,7 @@ The indexing pipeline SHALL define extraction transport behavior that can use bo
 
 #### Scenario: Long-running or artifact-oriented OCR request uses task flow
 - **WHEN** the indexing pipeline needs to use a long-running or ZIP-oriented OCR request
-- **THEN** it can submit, poll, and retrieve structured results through asynchronous task endpoints without changing downstream Document, MinerUDocument, or chunk materialization contracts
+- **THEN** it can submit, poll, and retrieve structured results through asynchronous task endpoints without changing downstream MinerUDocument or chunk materialization contracts
 
 ### Requirement: The application SHALL support a managed `uvx` MinerU runtime
 The application SHALL support a default local MinerU runtime mode in which a Tokio supervisor starts a pinned `uvx` command as a child process, waits for a defined readiness probe, captures diagnostic output, and terminates and reaps the process at indexing-session shutdown. The system SHALL retain an external HTTP mode as an operational alternative.

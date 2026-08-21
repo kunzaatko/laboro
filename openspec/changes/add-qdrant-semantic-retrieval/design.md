@@ -50,11 +50,11 @@ Alternatives considered:
 - Unvalidated arbitrary metadata: rejected because collisions, schema drift, and unbounded payloads would make filtering unsafe and inconsistent.
 
 ### Decision: Use one concrete shared payload and provenance model across ingestion, query, and local state
-The semantic payload contract will be expressed as concrete shared Rust data structures that can be reused across Qdrant upsert/query code and local SQLite-backed indexing state, rather than as store-specific ad hoc shapes.
+The semantic payload contract will be expressed as concrete shared Rust data structures that can be reused across Qdrant upsert/query code and local SQLite-backed indexing state, rather than as store-specific ad hoc shapes. Provider-local processing may use generic `ChunkProvenance<T>` where `T: ProviderProvenance`, but the Qdrant payload SHALL use the concrete explicitly tagged provider-provenance union produced during materialization.
 
 Rationale:
 - The same provenance and item-identity semantics must survive serialization, filtering, and local state reconciliation.
-- Concrete data contracts are easier to version, hash, and test than trait-erased schema objects.
+- Concrete data contracts are easier to version, hash, deserialize, and test than trait-erased schema objects.
 
 ### Decision: Make point identity deterministic from chunk identity
 Qdrant point IDs will be derived deterministically from the canonical chunk identity.

@@ -1,11 +1,11 @@
 ## ADDED Requirements
 
 ### Requirement: Indexing SHALL prefer ContentProvider extraction results
-The system SHALL prefer a valid ContentProvider result as the source for chunking and embedding when available. It SHALL select a compatible provider-native chunker or a versioned Document projection path.
+The system SHALL prefer a valid ContentProvider result as the source for chunking and embedding when available. It SHALL invoke that provider's native chunking pipeline.
 
 #### Scenario: MinerU structured output is available
 - **WHEN** the Rust indexing pipeline has valid MinerU structured artifacts for a document
-- **THEN** it constructs MinerUDocument and uses either a compatible MinerU-native chunker or its Document projection as the primary source for chunking and embedding
+- **THEN** it constructs MinerUDocument and uses its MinerU-native chunker as the primary source for chunking and embedding
 
 ### Requirement: Indexing SHALL fall back through defined source tiers
 The system SHALL use a deterministic fallback order of Zotero full-text and then metadata-only content when preferred rich extraction is unavailable.
@@ -17,7 +17,7 @@ depend on MCP schemas, generated SDK types, raw clients, or local/remote
 backend-selection internals.
 
 #### Scenario: Rich extraction is unavailable
-- **WHEN** provider output is missing, unusable, or cannot construct the selected compatible provider document or Document projection
+- **WHEN** provider output is missing, unusable, or cannot construct the selected provider document
 - **THEN** the indexing pipeline attempts indexing from Zotero full-text before considering a metadata-only fallback
 
 #### Scenario: Text extraction is unavailable

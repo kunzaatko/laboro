@@ -15,7 +15,7 @@ The SQLite ledger SHALL record, at minimum, the Zotero version that was indexed 
 - **THEN** it can determine whether metadata has changed since the last indexed Zotero version and whether a vector-payload metadata sync is needed
 
 ### Requirement: The SQLite ledger SHALL distinguish materialization stages
-The SQLite ledger SHALL track source-content identity, extraction-processing identity, provider-document parser identity, Document projection identity when present, chunk materialization identity, rendering materialization identity when cached, and vector-sync completion separately so changes can be handled independently.
+The SQLite ledger SHALL track source-content identity, extraction-processing identity, provider-document parser identity, chunk materialization identity, rendering materialization identity when cached, and vector-sync completion separately so changes can be handled independently.
 
 #### Scenario: Metadata changes but attachment bytes do not
 - **WHEN** the Zotero version changes while the attachment-content identity remains unchanged
@@ -26,8 +26,8 @@ The SQLite ledger SHALL track source-content identity, extraction-processing ide
 - **THEN** the ledger identifies that prior OCR and chunking results are no longer valid for reuse
 
 #### Scenario: Chunker changes but extraction does not
-- **WHEN** the attachment-content, extraction-processing, and applicable provider-document or Document-projection identities remain unchanged but the chunker identity changes
-- **THEN** the ledger identifies that the existing provider document or Document may be reused while chunks and vector payloads must be rematerialized
+- **WHEN** the attachment-content, extraction-processing, and provider-document identities remain unchanged but the chunker identity changes
+- **THEN** the ledger identifies that the existing provider document may be reused while chunks and vector payloads must be rematerialized
 
 ### Requirement: The SQLite ledger SHALL store the canonical invalidation provenance model
 The SQLite ledger SHALL store the canonical provenance model used for invalidation and synchronization decisions.
