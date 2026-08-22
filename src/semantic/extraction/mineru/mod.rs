@@ -43,14 +43,14 @@ use crate::semantic::provenance::{
     ChunkProvenance, ContentProvenance, ExtractionProvenance, PersistedProviderProvenance, ProviderProvenance,
 };
 
-use generated::ContentListV2SchemaElement as MineruElement;
+use generated::ContentListV2SchemaElement as Element;
 
 /// A concrete MinerU document.
 ///
 /// MinerU owns its concrete document type; the provider chunker consumes it
 /// directly without requiring a shared projection (spec: "V1 SHALL NOT require a
 /// provider-neutral Document projection"). Built from the Typify-generated,
-/// discriminated `MineruElement` (a `oneOf` union over per-type variants) parsed
+/// discriminated `Element` (a `oneOf` union over per-type variants) parsed
 /// from `content_list_v2` (task 1.3d / 2.5).
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub(crate) struct MineruDocument {
@@ -58,7 +58,7 @@ pub(crate) struct MineruDocument {
     pub(crate) id: String,
     /// Typed layout elements in reading order (page-aware, bbox-bearing),
     /// parsed from `content_list_v2`.
-    pub(crate) elements: Vec<MineruElement>,
+    pub(crate) elements: Vec<Element>,
     /// Provider backend metadata (schema version, fonts, etc.).
     pub(crate) metadata: BTreeMap<String, serde_json::Value>,
 }
@@ -71,11 +71,11 @@ impl MineruDocument {
 
     /// Build a document from a `content_list_v2` payload (pages of elements).
     ///
-    /// `content_list_v2` is an array of pages, each an array of `MineruElement`s
+    /// `content_list_v2` is an array of pages, each an array of `Element`s
     /// in reading order; the document flattens them into a single ordered element
     /// list while retaining the page grouping boundary is unnecessary for the
     /// chunker (each element carries its own layout).
-    pub(crate) fn from_content_list(id: impl Into<String>, pages: Vec<Vec<MineruElement>>) -> Self {
+    pub(crate) fn from_content_list(id: impl Into<String>, pages: Vec<Vec<Element>>) -> Self {
         let mut elements = Vec::new();
         for page in pages {
             elements.extend(page);
@@ -238,8 +238,8 @@ mod tests {
         )
     }
 
-    fn para(text: &str, bbox: Vec<i64>) -> MineruElement {
-        MineruElement::Paragraph {
+    fn para(text: &str, bbox: Vec<i64>) -> Element {
+        Element::Paragraph {
             bbox,
             content: generated::ParagraphContent {
                 paragraph_content: vec![generated::ParagraphParagraphContent {
@@ -250,8 +250,8 @@ mod tests {
         }
     }
 
-    fn title(text: &str, bbox: Vec<i64>) -> MineruElement {
-        MineruElement::Title {
+    fn title(text: &str, bbox: Vec<i64>) -> Element {
+        Element::Title {
             bbox,
             content: generated::TitleContent {
                 level: 1,
@@ -315,7 +315,6 @@ mod tests {
             })
         );
     }
-
     #[test]
     fn generated_types_deserialize_supported_content_list_fixture() {
         // Task 4.2/4.3: the Typify-generated types deserialize a supported
@@ -324,7 +323,7 @@ mod tests {
             { "type": "title", "bbox": [0, 0, 300, 40], "content": { "level": 1, "title_content": [{ "type": "text", "content": "Chapter One" }] } },
             { "type": "paragraph", "bbox": [0, 40, 300, 80], "content": { "paragraph_content": [{ "type": "text", "content": "Hello world." }] } }
         ]]);
-        let pages: Vec<Vec<MineruElement>> =
+        let pages: Vec<Vec<Element>> =
             serde_json::from_value(fixture).expect("generated types must deserialize the content_list_v2 fixture");
         assert_eq!(pages.len(), 1);
         assert_eq!(pages[0].len(), 2);
