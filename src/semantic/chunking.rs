@@ -395,6 +395,48 @@ pub(crate) fn derive_chunk_id(inputs: &ChunkIdInputs<'_>) -> Result<String, Mate
     Ok(hex::encode(digest))
 }
 
+/// Error produced by an invalid [`SchemaId`].
+#[derive(Debug, thiserror::Error, PartialEq, Eq, Clone)]
+pub(crate) enum SchemaIdError {
+    /// The schema identifier was empty or whitespace-only after trimming.
+    #[error("schema id must not be empty")]
+    Empty,
+}
+
+/// A validated schema identifier (namespace) for chunk metadata.
+///
+/// Guarantees a non-empty, trimmed identifier by construction: every `SchemaId`
+/// instance is created through [`SchemaId::new`], which rejects empty/
+/// whitespace identifiers and trims the value, so callers and the materialization
+/// boundary can rely on validity without re-checking. It is serialized
+/// transparently as a JSON string; construction is always internal, so no
+/// validating deserializer is needed.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(transparent)]
+pub(crate) struct SchemaId(String);
+
+impl SchemaId {
+    /// Create a validated schema id, rejecting an empty/whitespace identifier.
+    pub(crate) fn new(id: impl Into<String>) -> Result<Self, SchemaIdError> {
+        let trimmed = id.into().trim().to_string();
+        if trimmed.is_empty() {
+            return Err(SchemaIdError::Empty);
+        }
+        Ok(Self(trimmed))
+    }
+
+    /// Borrow the validated schema id string.
+    pub(crate) fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Display for SchemaId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
 /// A versioned, namespaced chunk-metadata envelope.
 ///
 /// Provider- and chunker-specific metadata is preserved here as a namespaced
@@ -404,8 +446,8 @@ pub(crate) fn derive_chunk_id(inputs: &ChunkIdInputs<'_>) -> Result<String, Mate
 /// `IndexChunk` fields (identity, text, location, provenance, Zotero metadata).
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct ChunkMetadata {
-    /// Schema identifier for this metadata namespacing.
-    pub(crate) schema_id: String,
+    /// Validated schema identifier for this metadata namespacing.
+    pub(crate) schema_id: SchemaId,
     /// Namespaced JSON-object map of provider/chunker metadata. Values must be
     /// JSON objects (not primitive scalars at the top level).
     pub(crate) values: BTreeMap<String, serde_json::Value>,
@@ -417,17 +459,11 @@ pub(crate) const RESERVED_CANONICAL_KEYS: [&str; 6] =
 
 /// Validates a [`ChunkMetadata`] envelope against the materialization boundary.
 ///
-/// Rejects metadata that attempts to overwrite a canonical field (reserved
-/// keys), whose `schema_id` is empty, or whose values are not JSON objects (the
-/// envelope only stores object-valued namespaces). The allowed-key-namespace
-/// check and byte-size/nesting limits are configurable provider-specific
-/// concerns that become meaningful once providers populate metadata (task 2.11 /
-/// Phase 2) and are deliberately deferred rather than applied against an empty
-/// provider namespace today.
+/// `schema_id` validity is guaranteed by the [`SchemaId`] newtype (non-empty,
+/// trimmed) at construction; this rejects metadata that attempts to overwrite a
+/// canonical field (reserved keys) or whose values are not JSON objects (the
+/// envelope only stores object-valued namespaces).
 pub(crate) fn validate_chunk_metadata(metadata: &ChunkMetadata) -> Result<(), MaterializationError> {
-    if metadata.schema_id.trim().is_empty() {
-        return Err(MaterializationError::InvalidMetadata("schema_id must not be empty".into()));
-    }
     for key in metadata.values.keys() {
         if RESERVED_CANONICAL_KEYS.contains(&key.as_str()) {
             return Err(MaterializationError::ReservedField(key.clone()));
@@ -617,7 +653,7 @@ mod tests {
         let mut values = BTreeMap::new();
         values.insert("chunk_id".to_string(), serde_json::json!({ "x": 1 }));
         let md = ChunkMetadata {
-            schema_id: "mineru".to_string(),
+            schema_id: SchemaId::new("mineru").unwrap(),
             values,
         };
         assert!(matches!(validate_chunk_metadata(&md), Err(MaterializationError::ReservedField(f)) if f == "chunk_id"));
@@ -628,10 +664,29 @@ mod tests {
         let mut values = BTreeMap::new();
         values.insert("kind".to_string(), serde_json::json!("text"));
         let md = ChunkMetadata {
-            schema_id: "mineru".to_string(),
+            schema_id: SchemaId::new("mineru").unwrap(),
             values,
         };
         assert!(matches!(validate_chunk_metadata(&md), Err(MaterializationError::InvalidMetadata(_))));
+    }
+
+    #[test]
+    fn schema_id_newtype_enforces_validity_on_construction() {
+        // Empty / whitespace-only identifiers are rejected at construction.
+        assert!(matches!(SchemaId::new(""), Err(SchemaIdError::Empty)));
+        assert!(matches!(SchemaId::new("   "), Err(SchemaIdError::Empty)));
+        // Valid identifiers are trimmed and retained.
+        let id = SchemaId::new("  mineru/layout  ").unwrap();
+        assert_eq!(id.as_str(), "mineru/layout");
+        // Serializes transparently as the JSON string.
+        assert_eq!(serde_json::to_string(&id).unwrap(), "\"mineru/layout\"");
+    }
+
+    #[test]
+    fn payload_index_path_for_key_formats_path() {
+        let p = PayloadIndexPath::for_key(SchemaId::new("mineru/layout").unwrap(), "page_span");
+        assert_eq!(p.schema_id.as_str(), "mineru/layout");
+        assert_eq!(p.path, "page_span");
     }
 
     #[test]
@@ -826,7 +881,7 @@ mod tests {
                 },
             },
             metadata: Some(ChunkMetadata {
-                schema_id: "mineru".to_string(),
+                schema_id: SchemaId::new("mineru").unwrap(),
                 values,
             }),
         };
