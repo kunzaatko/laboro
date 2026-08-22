@@ -22,9 +22,9 @@
 //! Generic semantic modules **must not** depend on provider-specific types.
 //! MinerU, the first provider, lives below [`extraction::mineru`] and never
 //! leaks its types into [`chunking`] or future storage/retrieval modules. Each
-//! provider owns its concrete document, chunker, rendering, and provenance
-//! model; shared contracts exist only where all providers converge before
-//! persistence and retrieval. The single deliberate exception is the closed
+//! provider owns its concrete document, chunker, and provenance model; shared
+//! contracts exist only where all providers converge before persistence and
+//! retrieval. The single deliberate exception is the closed
 //! [`PersistedProviderProvenance`] union in [`provenance`], which must enumerate
 //! every built-in provider.
 //!
@@ -42,6 +42,7 @@
 //! generated SDK types, raw clients, request builders, or local/remote
 //! transport types. See [`crate::zotero`].
 
+pub(crate) mod cache;
 pub(crate) mod chunking;
 pub(crate) mod extraction;
 pub(crate) mod provenance;
