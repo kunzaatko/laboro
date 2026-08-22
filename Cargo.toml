@@ -186,6 +186,14 @@ typify = { version = "0.7", default-features = false }
 # version paired with typify 0.x (independent of the runtime schemars 0.1x used by
 # progenitor).
 schemars = { version = "0.8", default-features = false, features = ["derive"] }
+# RFC 6902 JSON Patch for composing the discriminated MinerU `content_list_v2` schema
+# in build.rs (task 1.3c): dynamically replace `MineruElement` with a `oneOf` of
+# per-type variants before Typify. Justified by the mineru-schema-generation spec:
+# applying the established patch standard atomically to an owned `serde_json::Value`
+# in Rust avoids a Python build-time dependency and hand-rolling a patch engine.
+# json-patch is the canonical JSON Patch implementation (RFC 6902) and is already
+# depended on elsewhere in the ecosystem.
+json-patch = "4.2.0"
 
 [dev-dependencies]
 # HTTP mock server for unit testing the progenitor-generated Zotero client.
