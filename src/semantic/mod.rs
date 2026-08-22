@@ -46,6 +46,7 @@ pub(crate) mod cache;
 pub(crate) mod chunking;
 pub(crate) mod extraction;
 pub(crate) mod provenance;
+pub(crate) mod storage;
 
 // Curated `pub(crate)` re-exports for consumers within the crate. Provider
 // types are intentionally NOT re-exported here — they live under `extraction`
@@ -53,7 +54,8 @@ pub(crate) mod provenance;
 #[allow(unused_imports)]
 pub(crate) use chunking::{
     Chunk, ChunkIdInputs, ChunkMetadata, Chunker, ChunkerIdentity, IndexChunk, Location, MaterializationContext,
-    MaterializationError, Materializer, RESERVED_CANONICAL_KEYS, derive_chunk_id, validate_chunk_metadata,
+    MaterializationError, Materializer, PayloadIndexPath, RESERVED_CANONICAL_KEYS, SchemaId, SchemaIdError,
+    derive_chunk_id, validate_chunk_metadata,
 };
 #[allow(unused_imports)]
 pub(crate) use extraction::{ExtractionId, ExtractionResult, ProviderArtifactBundle};

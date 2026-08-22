@@ -93,8 +93,12 @@ regress = "0.11"
 # SQLite access for the indexing-state ledger; bundled avoids system lib deps.
 rusqlite = { version = "0.40", features = ["bundled"] }
 
-# ZIP archive handling for canonical OCR cache artifacts.
-# zip = "8.6" # Stub for later implementation
+# ZIP archive handling for canonical OCR cache artifacts (task 3.3).
+# Justified: the cache stores provider ZIP artifact bundles as canonical cached
+# artifacts and rehydrates named entries from ZIPs; the `zip` crate is the
+# standard, pure-Rust archive reader/writer for this. Hand-rolling Zip is
+# infeasible.
+zip = { version = "8.6", default-features = false, features = ["deflate"] }
 
 # MD5 hashing for Zotero file upload protocol (authorization requires file MD5).
 # Justified: the Zotero web API requires an MD5 hash of file content for the
