@@ -44,3 +44,4 @@ TODO.md
 /MinerU/
 .ignore
 .beads.gate.lock
+.beads/interactions.jsonl
