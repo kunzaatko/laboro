@@ -1,0 +1,84 @@
+{
+    "$schema": "http://json-schema.org/draft-06/schema#",
+    "type": "array",
+    "items": {
+        "$ref": "#/definitions/ParagraphSchemaElement"
+    },
+    "definitions": {
+        "ParagraphSchemaElement": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+                "type": {
+                    "$ref": "#/definitions/ParagraphSchemaType"
+                },
+                "content": {
+                    "$ref": "#/definitions/Content"
+                },
+                "bbox": {
+                    "type": "array",
+                    "items": {
+                        "type": "integer"
+                    }
+                }
+            },
+            "required": [
+                "bbox",
+                "content",
+                "type"
+            ],
+            "title": "ParagraphSchemaElement"
+        },
+        "Content": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+                "paragraph_content": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/ParagraphContent"
+                    }
+                }
+            },
+            "required": [
+                "paragraph_content"
+            ],
+            "title": "Content"
+        },
+        "ParagraphContent": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+                "type": {
+                    "$ref": "#/definitions/ParagraphContentType"
+                },
+                "content": {
+                    "type": "string",
+                    "qt-uri-protocols": [
+                        "https"
+                    ]
+                }
+            },
+            "required": [
+                "content",
+                "type"
+            ],
+            "title": "ParagraphContent"
+        },
+        "ParagraphContentType": {
+            "type": "string",
+            "enum": [
+                "text",
+                "equation_inline"
+            ],
+            "title": "ParagraphContentType"
+        },
+        "ParagraphSchemaType": {
+            "type": "string",
+            "enum": [
+                "paragraph"
+            ],
+            "title": "ParagraphSchemaType"
+        }
+    }
+}

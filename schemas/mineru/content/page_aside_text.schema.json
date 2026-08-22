@@ -1,0 +1,80 @@
+{
+    "$schema": "http://json-schema.org/draft-06/schema#",
+    "type": "array",
+    "items": {
+        "$ref": "#/definitions/PageAsideTextSchemaElement"
+    },
+    "definitions": {
+        "PageAsideTextSchemaElement": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+                "type": {
+                    "$ref": "#/definitions/PageAsideTextSchemaType"
+                },
+                "content": {
+                    "$ref": "#/definitions/Content"
+                },
+                "bbox": {
+                    "type": "array",
+                    "items": {
+                        "type": "integer"
+                    }
+                }
+            },
+            "required": [
+                "bbox",
+                "content",
+                "type"
+            ],
+            "title": "PageAsideTextSchemaElement"
+        },
+        "Content": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+                "page_aside_text_content": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/PageAsideTextContent"
+                    }
+                }
+            },
+            "required": [
+                "page_aside_text_content"
+            ],
+            "title": "Content"
+        },
+        "PageAsideTextContent": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+                "type": {
+                    "$ref": "#/definitions/PageAsideTextContentType"
+                },
+                "content": {
+                    "type": "string"
+                }
+            },
+            "required": [
+                "content",
+                "type"
+            ],
+            "title": "PageAsideTextContent"
+        },
+        "PageAsideTextContentType": {
+            "type": "string",
+            "enum": [
+                "text"
+            ],
+            "title": "PageAsideTextContentType"
+        },
+        "PageAsideTextSchemaType": {
+            "type": "string",
+            "enum": [
+                "page_aside_text"
+            ],
+            "title": "PageAsideTextSchemaType"
+        }
+    }
+}

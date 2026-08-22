@@ -1,0 +1,102 @@
+{
+    "$schema": "http://json-schema.org/draft-06/schema#",
+    "type": "array",
+    "items": {
+        "$ref": "#/definitions/CodeSchemaElement"
+    },
+    "definitions": {
+        "CodeSchemaElement": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+                "type": {
+                    "$ref": "#/definitions/CodeSchemaType"
+                },
+                "content": {
+                    "$ref": "#/definitions/Content"
+                },
+                "bbox": {
+                    "type": "array",
+                    "items": {
+                        "type": "integer"
+                    }
+                }
+            },
+            "required": [
+                "bbox",
+                "content",
+                "type"
+            ],
+            "title": "CodeSchemaElement"
+        },
+        "Content": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+                "code_caption": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/CodeC"
+                    }
+                },
+                "code_content": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/CodeC"
+                    }
+                },
+                "code_language": {
+                    "$ref": "#/definitions/CodeLanguage"
+                }
+            },
+            "required": [
+                "code_caption",
+                "code_content",
+                "code_language"
+            ],
+            "title": "Content"
+        },
+        "CodeC": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+                "type": {
+                    "$ref": "#/definitions/CodeCaptionType"
+                },
+                "content": {
+                    "type": "string"
+                }
+            },
+            "required": [
+                "content",
+                "type"
+            ],
+            "title": "CodeC"
+        },
+        "CodeCaptionType": {
+            "type": "string",
+            "enum": [
+                "text"
+            ],
+            "title": "CodeCaptionType"
+        },
+        "CodeLanguage": {
+            "type": "string",
+            "enum": [
+                "txt",
+                "r",
+                "javascript",
+                "matlab",
+                "c"
+            ],
+            "title": "CodeLanguage"
+        },
+        "CodeSchemaType": {
+            "type": "string",
+            "enum": [
+                "code"
+            ],
+            "title": "CodeSchemaType"
+        }
+    }
+}

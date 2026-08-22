@@ -1,0 +1,81 @@
+{
+    "$schema": "http://json-schema.org/draft-06/schema#",
+    "type": "array",
+    "items": {
+        "$ref": "#/definitions/EquationInterlineSchemaElement"
+    },
+    "definitions": {
+        "EquationInterlineSchemaElement": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+                "type": {
+                    "$ref": "#/definitions/Type"
+                },
+                "content": {
+                    "$ref": "#/definitions/Content"
+                },
+                "bbox": {
+                    "type": "array",
+                    "items": {
+                        "type": "integer"
+                    }
+                }
+            },
+            "required": [
+                "bbox",
+                "content",
+                "type"
+            ],
+            "title": "EquationInterlineSchemaElement"
+        },
+        "Content": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+                "math_content": {
+                    "type": "string"
+                },
+                "math_type": {
+                    "$ref": "#/definitions/MathType"
+                },
+                "image_source": {
+                    "$ref": "#/definitions/ImageSource"
+                }
+            },
+            "required": [
+                "image_source",
+                "math_content",
+                "math_type"
+            ],
+            "title": "Content"
+        },
+        "ImageSource": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+                "path": {
+                    "type": "string"
+                }
+            },
+            "required": [
+                "path"
+            ],
+            "title": "ImageSource"
+        },
+        "MathType": {
+            "type": "string",
+            "enum": [
+                "latex"
+            ],
+            "title": "MathType"
+        },
+        "Type": {
+            "type": "string",
+            "enum": [
+                "equation_interline"
+            ],
+            "title": "Type"
+        }
+    }
+}

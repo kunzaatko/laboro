@@ -1,0 +1,80 @@
+{
+    "$schema": "http://json-schema.org/draft-06/schema#",
+    "type": "array",
+    "items": {
+        "$ref": "#/definitions/PageNumberSchemaElement"
+    },
+    "definitions": {
+        "PageNumberSchemaElement": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+                "type": {
+                    "$ref": "#/definitions/PageNumberSchemaType"
+                },
+                "content": {
+                    "$ref": "#/definitions/Content"
+                },
+                "bbox": {
+                    "type": "array",
+                    "items": {
+                        "type": "integer"
+                    }
+                }
+            },
+            "required": [
+                "bbox",
+                "content",
+                "type"
+            ],
+            "title": "PageNumberSchemaElement"
+        },
+        "Content": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+                "page_number_content": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/PageNumberContent"
+                    }
+                }
+            },
+            "required": [
+                "page_number_content"
+            ],
+            "title": "Content"
+        },
+        "PageNumberContent": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+                "type": {
+                    "$ref": "#/definitions/PageNumberContentType"
+                },
+                "content": {
+                    "type": "string"
+                }
+            },
+            "required": [
+                "content",
+                "type"
+            ],
+            "title": "PageNumberContent"
+        },
+        "PageNumberContentType": {
+            "type": "string",
+            "enum": [
+                "text"
+            ],
+            "title": "PageNumberContentType"
+        },
+        "PageNumberSchemaType": {
+            "type": "string",
+            "enum": [
+                "page_number"
+            ],
+            "title": "PageNumberSchemaType"
+        }
+    }
+}

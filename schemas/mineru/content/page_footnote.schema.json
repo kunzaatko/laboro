@@ -1,0 +1,81 @@
+{
+    "$schema": "http://json-schema.org/draft-06/schema#",
+    "type": "array",
+    "items": {
+        "$ref": "#/definitions/PageFootnoteSchemaElement"
+    },
+    "definitions": {
+        "PageFootnoteSchemaElement": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+                "type": {
+                    "$ref": "#/definitions/PageFootnoteSchemaType"
+                },
+                "content": {
+                    "$ref": "#/definitions/Content"
+                },
+                "bbox": {
+                    "type": "array",
+                    "items": {
+                        "type": "integer"
+                    }
+                }
+            },
+            "required": [
+                "bbox",
+                "content",
+                "type"
+            ],
+            "title": "PageFootnoteSchemaElement"
+        },
+        "Content": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+                "page_footnote_content": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/PageFootnoteContent"
+                    }
+                }
+            },
+            "required": [
+                "page_footnote_content"
+            ],
+            "title": "Content"
+        },
+        "PageFootnoteContent": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+                "type": {
+                    "$ref": "#/definitions/PageFootnoteContentType"
+                },
+                "content": {
+                    "type": "string"
+                }
+            },
+            "required": [
+                "content",
+                "type"
+            ],
+            "title": "PageFootnoteContent"
+        },
+        "PageFootnoteContentType": {
+            "type": "string",
+            "enum": [
+                "text",
+                "equation_inline"
+            ],
+            "title": "PageFootnoteContentType"
+        },
+        "PageFootnoteSchemaType": {
+            "type": "string",
+            "enum": [
+                "page_footnote"
+            ],
+            "title": "PageFootnoteSchemaType"
+        }
+    }
+}
