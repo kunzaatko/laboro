@@ -17,15 +17,14 @@
 use std::fs;
 use std::path::PathBuf;
 
-/// Symbols that may never appear in the semantic module as imports or references.
-const FORBIDDEN: &[(&str, &str)] = &[
+/// Symbols that may never appear in ANY semantic module file (MCP tool surface,
+/// generated Zotero SDK types, and Zotero local/remote routing types).
+const FORBIDDEN_ALL: &[(&str, &str)] = &[
     // MCP tool surface / delivery layer.
     ("delivery", "MCP tool surface (delivery)"),
     ("mcp_server", "MCP server facade"),
     // Generated Zotero SDK types.
     ("zotero_web", "generated Zotero SDK types"),
-    // Raw HTTP / transport.
-    ("reqwest", "raw HTTP transport"),
     // Local/remote routing client types.
     ("LocalClient", "local routing client type"),
     ("RemoteClient", "remote routing client type"),
@@ -34,6 +33,20 @@ const FORBIDDEN: &[(&str, &str)] = &[
     // SDK client execution gateway internals.
     ("ClientPolicies", "client policy internals"),
 ];
+
+/// Symbols forbidden in the DOMAIN-CORE semantic files (chunking/provenance and
+/// the extraction contract), which must stay synchronous and transport-free.
+/// The MinerU provider's integration submodules (client/supervisor/transport)
+/// are the HTTP/process integration boundary and legitimately use these.
+const FORBIDDEN_DOMAIN: &[(&str, &str)] =
+    &[("reqwest", "raw HTTP transport in domain core"), ("tokio::process", "child-process supervision in domain core")];
+
+/// Returns true for the MineU provider's integration-boundary files, which may
+/// use HTTP/process facilities that the domain core must not.
+fn is_mineru_integration(rel: &str) -> bool {
+    let rel = rel.replace('\\', "/");
+    rel.contains("/mineru/client.rs") || rel.contains("/mineru/supervisor.rs") || rel.contains("/mineru/transport.rs")
+}
 
 /// Locate an absolute path relative to the crate root.
 fn crate_root() -> PathBuf {
@@ -60,7 +73,10 @@ fn semantic_source_files() -> Vec<PathBuf> {
     out
 }
 
-/// Assert no `semantic` source file references a forbidden symbol.
+/// Assert no `semantic` source file references a symbol that couples it to the
+/// MCP surface, Zotero SDK, or routing types; and that domain-core files stay
+/// free of raw HTTP/process facilities (the MinerU provider integration boundary
+/// may use them).
 #[test]
 fn semantic_module_never_imports_mcp_or_transport_symbols() {
     let files = semantic_source_files();
@@ -68,10 +84,18 @@ fn semantic_module_never_imports_mcp_or_transport_symbols() {
     let mut violations: Vec<String> = Vec::new();
     for file in &files {
         let rel = file.strip_prefix(crate_root()).expect("strip prefix").display().to_string();
+        let rel = rel.replace('\\', "/");
         let src = fs::read_to_string(file).expect("read source");
-        for (symbol, why) in FORBIDDEN {
+        for (symbol, why) in FORBIDDEN_ALL {
             if src.contains(symbol) {
                 violations.push(format!("{rel} references `{symbol}` ({why})"));
+            }
+        }
+        if !is_mineru_integration(&rel) {
+            for (symbol, why) in FORBIDDEN_DOMAIN {
+                if src.contains(symbol) {
+                    violations.push(format!("{rel} references `{symbol}` ({why})"));
+                }
             }
         }
     }
@@ -82,11 +106,17 @@ fn semantic_module_never_imports_mcp_or_transport_symbols() {
 /// submodules (so the scan is not vacuously passing on an empty module).
 #[test]
 fn semantic_module_contains_expected_contracts() {
-    let files: Vec<String> =
-        semantic_source_files().iter().map(|p| p.file_name().unwrap().to_string_lossy().into_owned()).collect();
-    assert!(files.iter().any(|f| f == "chunking.rs"), "expected semantic/chunking.rs");
-    assert!(files.iter().any(|f| f == "provenance.rs"), "expected semantic/provenance.rs");
-    assert!(files.iter().any(|f| f == "mineru.rs"), "expected semantic/extraction/mineru.rs");
+    let paths: Vec<String> = semantic_source_files()
+        .iter()
+        .map(|p| p.strip_prefix(crate_root()).unwrap_or(p).display().to_string().replace('\\', "/"))
+        .collect();
+    assert!(paths.iter().any(|p| p.ends_with("/chunking.rs")), "expected semantic/chunking.rs");
+    assert!(paths.iter().any(|p| p.ends_with("/provenance.rs")), "expected semantic/provenance.rs");
+    assert!(paths.iter().any(|p| p.contains("/mineru/")), "expected semantic/extraction/mineru/ module");
+    assert!(
+        paths.iter().any(|p| p.ends_with("/generated.rs") && p.contains("/mineru/")),
+        "expected semantic/extraction/mineru/generated.rs"
+    );
 }
 
 /// Assert V1 has NO shared provider-neutral Document and NO provider/chunker

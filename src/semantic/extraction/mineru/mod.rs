@@ -2,14 +2,20 @@
 //!
 //! MinerU is treated as an external document-extraction/understanding service
 //! behind a Rust integration layer. All MinerU-specific types, the artifact
-//! bundle implementation, the native chunker, and the provider-local
-//! provenance live here and must NOT leak into other [`crate::semantic`]
-//! modules.
+//! bundle, the native chunker, typed provenance, the manual HTTP client, and
+//! the `uvx` runtime supervisor live here and must NOT leak into other
+//! [`crate::semantic`] modules.
 //!
 //! ## Structure
 //!
 //! - [`generated`] — Typify-generated Rust types from version-controlled JSON
 //!   Schemas (task 1.3).
+//! - [`MineruDocument`] — the concrete provider document, built from
+//!   `content_list_v2` parsing (task 2.5).
+//! - [`MineruChunker`] — the provider-native chunker over [`MineruDocument`],
+//!   producing the unified [`Chunk<MineruProvenance>`] seam.
+//! - [`MineruProvenance`] — provider-local typed provenance.
+//! - [`MineruArtifactBundle`] — the retention/retrieval artifact bundle.
 //!
 //! ## Provider isolation
 //!
@@ -23,7 +29,11 @@
 
 use std::collections::BTreeMap;
 
+pub(crate) mod client;
 pub(crate) mod generated;
+pub(crate) mod supervisor;
+pub(crate) mod transport;
+
 use crate::semantic::chunking::{BBox, Chunk, Chunker, ChunkerIdentity, ConfigHash, Location};
 use crate::semantic::extraction::ProviderArtifactBundle;
 use crate::semantic::provenance::{
@@ -473,6 +483,10 @@ fn element_text(element: &MineruElement) -> String {
     }
     parts.into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" ")
 }
+
+#[cfg(test)]
+mod schema_tests;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -570,5 +584,29 @@ mod tests {
                 kind: Some("paragraph".to_string())
             })
         );
+    }
+
+    #[test]
+    fn generated_types_deserialize_supported_content_list_fixture() {
+        // Task 4.2/4.3: the Typify-generated types deserialize a supported
+        // `content_list_v2` fixture and construct a MineruDocument deterministically.
+        let fixture = serde_json::json!([[
+            { "type": "title", "bbox": [0, 0, 300, 40], "content": { "level": 1, "title_content": [{ "type": "text", "content": "Chapter One" }] } },
+            { "type": "paragraph", "bbox": [0, 40, 300, 80], "content": { "paragraph_content": [{ "type": "text", "content": "Hello world." }] } }
+        ]]);
+        let pages: Vec<Vec<MineruElement>> =
+            serde_json::from_value(fixture).expect("generated types must deserialize the content_list_v2 fixture");
+        assert_eq!(pages.len(), 1);
+        assert_eq!(pages[0].len(), 2);
+        let doc = MineruDocument::from_content_list("doc-golden", pages);
+        assert_eq!(doc.elements.len(), 2);
+        assert_eq!(doc.elements[0].kind(), "title");
+        assert_eq!(doc.elements[1].kind(), "paragraph");
+        // The chunker derives deterministic text + location from the parsed doc.
+        let (content, extraction) = run_provenance();
+        let chunker = MineruChunker::new(content, extraction, "cfg");
+        let chunks = chunker.chunk(&doc);
+        assert_eq!(chunks.len(), 2);
+        assert_eq!(chunks[1].text, "Hello world.");
     }
 }

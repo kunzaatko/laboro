@@ -34,7 +34,14 @@ anyhow = "1.0"
 thiserror = "2.0"
 
 # Async runtime used by MCP transport and external service integrations.
-tokio = { version = "1.52", features = ["macros", "rt-multi-thread"] }
+tokio = { version = "1.52", features = [
+  "macros",
+  "rt-multi-thread",
+  "process",
+  "io-util",
+  "sync",
+  "time",
+] }
 
 # Serialization for MCP models, payloads, and configuration.
 serde = { version = "1.0", features = ["derive"] }
