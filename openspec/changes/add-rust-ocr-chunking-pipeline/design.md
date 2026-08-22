@@ -100,11 +100,34 @@ Alternatives considered:
 - Progenitor-generated client: rejected because its request-generation benefit does not outweigh opaque success-response handling for four endpoints.
 
 ### Decision: Generate MinerU output types with Typify
-The MinerU submodule will use Typify in `build.rs` to generate private Rust types from version-controlled JSON Schemas for supported `content_list_v2` and `middle.json` output structures. The build SHALL write generated code to `OUT_DIR`, include it privately from `semantic::extraction::mineru`, and rerun when either schema changes.
+The MinerU submodule will use Typify in `build.rs` to generate private Rust types from version-controlled JSON Schemas for supported `content_list_v2` and `middle.json` output structures. The build SHALL write generated code to `OUT_DIR`, include it privately from `semantic::extraction::mineru`, and rerun when any consumed schema artifact changes.
 
 Rationale:
 - The MinerU output schemas are large and structured: `content_list_v2` includes typed elements, content, bbox, and subtype fields, while `middle.json` includes backend metadata and page/block/line/span structures.
 - Typify generation keeps the MinerU-native document contract tied to reviewed schemas without manually duplicating that detail.
+
+### Decision: Derive the `content_list_v2` schema from examples and compose its element union before Typify
+The checked-in MinerU `content_list_v2` examples are the evidence source for schema regeneration. A dedicated deterministic developer workflow SHALL:
+
+1. run the existing quicktype JSON-to-schema behavior over the complete example corpus to regenerate the base output schema;
+2. use `jq` to enumerate the sorted distinct top-level `MineruElement.type` values and to materialize a valid JSON array of matching blocks for each value;
+3. run the same quicktype behavior independently for every filtered block array, producing one schema artifact per observed element type; and
+4. retain the base and per-type schema artifacts under version control for review.
+
+The actual discriminator is the top-level `MineruElement.type`; the observed `content` objects do not contain a `type` property. During `build.rs` generation, the project SHALL load the base schema and all per-type schemas, construct an RFC 6902 patch dynamically from those artifacts, and apply it using the Rust `json-patch` crate before passing the composed schema to Typify. The patch SHALL replace the base `MineruElement` definition with a `oneOf` whose variants retain common element fields and reference a type-specific content schema. Every variant SHALL require `type` and constrain it with a single-value string `enum`, which is compatible with the draft-06 source schema and Typify 0.7's internally tagged-enum recognition.
+
+The composed schema is an in-memory build artifact. The committed base and per-type schemas remain the reviewable products of the deterministic example-generation workflow.
+
+Rationale:
+- Generic sample-to-schema inference merges different object shapes and therefore loses the semantic partition represented by `MineruElement.type`.
+- Per-type inference derives content-field allocation from the corpus rather than requiring handwritten Rust types or a manually maintained field map.
+- Keeping the RFC 6902 assembly in Rust avoids a Python build-time dependency and applies the established patch standard atomically to an owned `serde_json::Value`.
+- Keeping generated schema inputs version-controlled makes provider-contract changes reviewable and prevents a build from silently depending on untracked local examples.
+
+Alternatives considered:
+- Replace quicktype with another sample-to-schema generator: rejected because no established generator reliably infers discriminated object unions from mixed JSON examples without an explicit discriminator rule.
+- Hand-author a `oneOf` patch with every variant field: rejected because it duplicates field allocation already present in the examples and would drift as MinerU output changes.
+- Generate Rust enums directly from handwritten types: rejected because the required source-of-truth direction is examples → schema → Rust types.
 
 ### Decision: Use shared internal services beneath CLI and MCP adapters
 The Rust implementation will define shared internal service layers for Zotero access, extraction orchestration, indexing state, and semantic retrieval. The CLI subcommands and MCP tool handlers will act as thin adapters over those services.
@@ -305,6 +328,9 @@ Implementation note:
 - [Generic provenance cannot deserialize unknown provider types] → Use generic `ChunkProvenance<T>` only inside statically typed provider paths and a concrete explicitly tagged provider-provenance union at all durable boundaries.
 - [Mixed provider metadata needs filtering] → Preserve valid metadata in Qdrant and create payload indexes for configured provider/chunker metadata paths so a broad search can be refined by a follow-up metadata-filtered search.
 - [Managed process lifecycle may leak children] → Require readiness, bounded restart, explicit shutdown, kill-if-needed, and child reaping in the supervisor contract.
+- [The example corpus may omit a valid MinerU element type or optional field] → Treat the committed corpus as the supported contract, validate every corpus example during generation, and require an intentional corpus/schema update when new provider output is accepted.
+- [A failed composition patch could produce partial or invalid generated input] → Use `json_patch::patch` on an owned schema value, propagate its error before code generation, and test a failing patch leaves the source value unchanged.
+- [Generated per-type schemas can drift from the base schema or be nondeterministic] → Sort discovered type values, generate valid JSON arrays rather than JSONL, canonicalize outputs, and verify regeneration is byte-stable.
 
 ## Migration Plan
 

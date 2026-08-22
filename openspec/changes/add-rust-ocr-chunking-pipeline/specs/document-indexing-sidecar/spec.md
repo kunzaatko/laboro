@@ -23,7 +23,7 @@ The system SHALL implement a small manual Rust HTTP client below `semantic::extr
 - **THEN** it validates the provider response and routes typed document-artifact parsing to the MinerU submodule instead of relying on the incomplete OpenAPI success schema
 
 ### Requirement: The first extraction integration slice SHALL bootstrap the MinerU ContentProvider
-The first MinerU-backed indexing slice SHALL generate concrete Rust parsing types with Typify from version-controlled JSON Schemas for supported `content_list_v2` and `middle.json` structures, retain the provider artifact bundle, construct MinerUDocument, and use MinerU-native chunker implementations within `semantic::extraction::mineru` for structure-aware chunking.
+The first MinerU-backed indexing slice SHALL generate concrete Rust parsing types with Typify from version-controlled JSON Schemas for supported `content_list_v2` and `middle.json` structures. The `content_list_v2` input SHALL be composed from a base schema and schemas derived per observed top-level element type so that the generated parser preserves variant-specific content shapes. The slice SHALL retain the provider artifact bundle, construct MinerUDocument, and use MinerU-native chunker implementations within `semantic::extraction::mineru` for structure-aware chunking.
 
 #### Scenario: Initial MinerU extraction request
 - **WHEN** the Rust indexing pipeline requests MinerU output in the initial implementation slice
@@ -31,7 +31,7 @@ The first MinerU-backed indexing slice SHALL generate concrete Rust parsing type
 
 #### Scenario: Generated MinerU types are compiled
 - **WHEN** the build processes the supported MinerU JSON Schemas
-- **THEN** Typify emits Rust types into `OUT_DIR`, the MinerU submodule includes them privately, and the build reruns when either source schema changes
+- **THEN** it composes the supported `content_list_v2` schema into type-discriminated variants before Typify emits Rust types into `OUT_DIR`, the MinerU submodule includes them privately, and the build reruns when a consumed schema artifact changes
 
 ### Requirement: The extraction integration SHALL support both synchronous and asynchronous MinerU transport modes
 The indexing pipeline SHALL define extraction transport behavior that can use both synchronous and asynchronous MinerU flows.

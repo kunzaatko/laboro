@@ -11,6 +11,7 @@ The project intends to keep the indexing and semantic-ingestion control plane in
 - Define shared Chunker, generic `ChunkProvenance<T>`, canonical IndexChunk, and retainable-artifact contracts. Provider-specific chunker and provenance implementations live with their ContentProvider; a concrete tagged provenance union is used at the SQLite/Qdrant boundary.
 - Define a versioned, namespaced provider/chunker metadata map that is preserved and eligible for Qdrant filtering alongside canonical IndexChunk values.
 - Define a local extraction-artifact cache and a durable SQLite indexing-state ledger that survive application restarts.
+- Generate the MinerU `content_list_v2` schema reproducibly from checked-in output examples, preserving per-element-type content shapes as a discriminated union before Rust type generation.
 - Define a cache-key and invalidation model that separates attachment-content, extraction processing, semantic-mapping, chunking, rendering, and vector-sync changes.
 - Preserve full Zotero metadata plus chunk provenance on every indexed chunk and keep the established source-priority fallback behavior.
 - Consume Zotero item, attachment, full-text, and metadata values through the
@@ -26,16 +27,19 @@ The project intends to keep the indexing and semantic-ingestion control plane in
 - `sqlite-index-state-contract`: Define the durable local SQLite ledger that tracks indexing state independently of Qdrant.
 - `ocr-cache-key-invalidation`: Define how cached OCR artifacts are keyed, invalidated, and reused across runs.
 - `document-source-priority`: Prefer ContentProvider extraction while supporting provider-owned Zotero full-text and metadata-only fallback modes.
+- `mineru-schema-generation`: Derive and compose the supported MinerU `content_list_v2` JSON Schema from representative provider-output examples.
 
 ### Modified Capabilities
 - `document-source-priority`: Zotero fallback content is acquired through the
   bounded Zotero read capability while source-tier provenance remains distinct
   from local/web backend selection.
+- `document-indexing-sidecar`: The initial MinerU type-generation contract gains
+  an example-derived discriminated schema for `content_list_v2`.
 
 ## Impact
 
 - Shifts indexing orchestration from a Python sidecar concept into the Rust application boundary.
-- Depends on MinerU service integration and local process supervision, Typify-generated provider-document types, a small manual HTTP client, generic and native chunking, IndexChunk materialization, deterministic rendering, embedding generation, local cache/state storage, and the shared Qdrant collection contract.
+- Depends on MinerU service integration and local process supervision, reproducible example-derived provider schemas, Typify-generated provider-document types, a small manual HTTP client, generic and native chunking, IndexChunk materialization, deterministic rendering, embedding generation, local cache/state storage, and the shared Qdrant collection contract.
 - Supplies the semantic corpus that later semantic-search tools query while keeping extraction providers behind integration boundaries.
 - Depends on `add-zotero-bounded-context`, which follows the completed
   `refactor-zotero-library-tools-driver` change and establishes the only
