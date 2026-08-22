@@ -477,6 +477,30 @@ pub(crate) fn validate_chunk_metadata(metadata: &ChunkMetadata) -> Result<(), Ma
     Ok(())
 }
 
+/// A configured Qdrant payload-index path for filterable chunk metadata.
+///
+/// Identifies which namespaced metadata field is indexed for payload filtering
+/// together with the schema it belongs to (task 2.11 / `ocr-chunking-abstractions`
+/// "configurable Qdrant payload-index paths").
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PayloadIndexPath {
+    /// The validated schema id of the metadata namespace being indexed.
+    pub(crate) schema_id: SchemaId,
+    /// The dot-delimited JSON pointer into the payload metadata (e.g.
+    /// `"provider/mineru/page_span"`).
+    pub(crate) path: String,
+}
+
+impl PayloadIndexPath {
+    /// Construct an index path for a namespaced metadata key.
+    pub(crate) fn for_key(schema_id: SchemaId, key: &str) -> Self {
+        Self {
+            schema_id,
+            path: key.to_string(),
+        }
+    }
+}
+
 /// The unified materialization boundary: converts any provider's
 /// [`Chunk<T>`] into a canonical [`IndexChunk`].
 ///

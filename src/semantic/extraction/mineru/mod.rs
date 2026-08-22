@@ -143,6 +143,22 @@ impl ProviderArtifactBundle for MineruArtifactBundle {
     }
 }
 
+/// Provider-owned rehydrator reconstructing a [`MineruArtifactBundle`] from
+/// stored raw named artifacts (task 2.4 storage dispatch). Registered with the
+/// storage route table so generic storage never sees MinerU internals.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct MineruRehydrator;
+
+impl crate::semantic::storage::BundleRehydrator for MineruRehydrator {
+    fn rehydrate(
+        &self,
+        identity: &str,
+        artifacts: std::collections::BTreeMap<String, Vec<u8>>,
+    ) -> crate::semantic::storage::RouteResult<Box<dyn ProviderArtifactBundle>> {
+        Ok(Box::new(MineruArtifactBundle::new(identity, artifacts)))
+    }
+}
+
 /// The MinerU-native layout-aware chunker.
 ///
 /// A chunker instance is scoped to one extraction run and carries the run's

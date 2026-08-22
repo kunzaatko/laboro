@@ -165,6 +165,8 @@ impl<T: ProviderProvenance> ChunkProvenance<T> {
 pub(crate) enum PersistedProviderProvenance {
     /// MinerU provider-local provenance.
     Mineru(MineruProvenance),
+    /// Text-only (Zotero full-text) provider-local provenance.
+    TextOnly(crate::semantic::extraction::text_only::TextOnlyProvenance),
 }
 
 /// The canonical nested provenance contract shared by SQLite and Qdrant.
