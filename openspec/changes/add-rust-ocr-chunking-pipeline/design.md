@@ -107,22 +107,22 @@ Rationale:
 - Typify generation keeps the MinerU-native document contract tied to reviewed schemas without manually duplicating that detail.
 
 ### Decision: Derive the `content_list_v2` schema from examples and compose its element union before Typify
-The checked-in MinerU `content_list_v2` examples are the evidence source for schema regeneration. A dedicated deterministic developer workflow SHALL:
+Developer-local MinerU `content_list_v2` output examples are the evidence source for schema regeneration; the example corpus itself is NOT version-controlled (it lives in git-ignored working output such as `MinerU/test-pdfs-out/`). A dedicated deterministic developer workflow SHALL:
 
-1. run the existing quicktype JSON-to-schema behavior over the complete example corpus to regenerate the base output schema;
+1. run the existing quicktype JSON-to-schema behavior over the complete local example corpus to regenerate the base output schema;
 2. use `jq` to enumerate the sorted distinct top-level `MineruElement.type` values and to materialize a valid JSON array of matching blocks for each value;
 3. run the same quicktype behavior independently for every filtered block array, producing one schema artifact per observed element type; and
-4. retain the base and per-type schema artifacts under version control for review.
+4. retain ONLY the regenerated base ("global") schema and the per-type ("content part") schema artifacts under version control for review — the source examples are not committed.
 
 The actual discriminator is the top-level `MineruElement.type`; the observed `content` objects do not contain a `type` property. During `build.rs` generation, the project SHALL load the base schema and all per-type schemas, construct an RFC 6902 patch dynamically from those artifacts, and apply it using the Rust `json-patch` crate before passing the composed schema to Typify. The patch SHALL replace the base `MineruElement` definition with a `oneOf` whose variants retain common element fields and reference a type-specific content schema. Every variant SHALL require `type` and constrain it with a single-value string `enum`, which is compatible with the draft-06 source schema and Typify 0.7's internally tagged-enum recognition.
 
-The composed schema is an in-memory build artifact. The committed base and per-type schemas remain the reviewable products of the deterministic example-generation workflow.
+The composed schema is an in-memory build artifact. The committed base and per-type schemas remain the reviewable products of the deterministic example-generation workflow; source examples stay developer-local.
 
 Rationale:
 - Generic sample-to-schema inference merges different object shapes and therefore loses the semantic partition represented by `MineruElement.type`.
 - Per-type inference derives content-field allocation from the corpus rather than requiring handwritten Rust types or a manually maintained field map.
 - Keeping the RFC 6902 assembly in Rust avoids a Python build-time dependency and applies the established patch standard atomically to an owned `serde_json::Value`.
-- Keeping generated schema inputs version-controlled makes provider-contract changes reviewable and prevents a build from silently depending on untracked local examples.
+- Keeping generated schema inputs version-controlled makes provider-contract changes reviewable while keeping the bulky source examples git-ignored (the build depends only on the reviewed schema artifacts, not on untracked local examples).
 
 Alternatives considered:
 - Replace quicktype with another sample-to-schema generator: rejected because no established generator reliably infers discriminated object unions from mixed JSON examples without an explicit discriminator rule.

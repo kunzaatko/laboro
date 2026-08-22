@@ -11,7 +11,7 @@ The project intends to keep the indexing and semantic-ingestion control plane in
 - Define shared Chunker, generic `ChunkProvenance<T>`, canonical IndexChunk, and retainable-artifact contracts. Provider-specific chunker and provenance implementations live with their ContentProvider; a concrete tagged provenance union is used at the SQLite/Qdrant boundary.
 - Define a versioned, namespaced provider/chunker metadata map that is preserved and eligible for Qdrant filtering alongside canonical IndexChunk values.
 - Define a local extraction-artifact cache and a durable SQLite indexing-state ledger that survive application restarts.
-- Generate the MinerU `content_list_v2` schema reproducibly from checked-in output examples, preserving per-element-type content shapes as a discriminated union before Rust type generation.
+- Generate the MinerU `content_list_v2` base ("global") and per-type ("content part") schemas reproducibly from developer-local output examples, preserving per-element-type content shapes as a discriminated union before Rust type generation; only the derived schemas are version-controlled (not the example corpus).
 - Define a cache-key and invalidation model that separates attachment-content, extraction processing, semantic-mapping, chunking, rendering, and vector-sync changes.
 - Preserve full Zotero metadata plus chunk provenance on every indexed chunk and keep the established source-priority fallback behavior.
 - Consume Zotero item, attachment, full-text, and metadata values through the
@@ -27,7 +27,7 @@ The project intends to keep the indexing and semantic-ingestion control plane in
 - `sqlite-index-state-contract`: Define the durable local SQLite ledger that tracks indexing state independently of Qdrant.
 - `ocr-cache-key-invalidation`: Define how cached OCR artifacts are keyed, invalidated, and reused across runs.
 - `document-source-priority`: Prefer ContentProvider extraction while supporting provider-owned Zotero full-text and metadata-only fallback modes.
-- `mineru-schema-generation`: Derive and compose the supported MinerU `content_list_v2` JSON Schema from representative provider-output examples.
+- `mineru-schema-generation`: Derive and compose the supported MinerU `content_list_v2` JSON Schema from representative developer-local provider-output examples; version-control only the regenerated base and per-type schema artifacts.
 
 ### Modified Capabilities
 - `document-source-priority`: Zotero fallback content is acquired through the
