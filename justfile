@@ -283,7 +283,7 @@ gen-mineru-content-list corpus:
         echo "{{ fail }} No content_list_v2.json files found under {{ corpus }}" >&2
         exit 1
     end
-    echo "{{ progress }} Regenerating MinerU content_list_v2 schemas from (count $corpus_files) corpus file(s)..." >&2
+    echo "{{ progress }} Regenerating MinerU content_list_v2 schemas from $(count $corpus_files) corpus file(s)..." >&2
 
     # 1. Base / global schema from the complete corpus.
     quicktype -o $SCHEMA_DIR/content_list_v2.schema.json --src-lang json --lang schema $corpus_files
@@ -322,7 +322,7 @@ gen-mineru-content-list corpus:
     end
     rm -rf $TMP
 
-    echo "{{ ok }} Regenerated base and (count $types) per-type schemas under $SCHEMA_DIR" >&2
+    echo "{{ ok }} Regenerated base and $(count $types) per-type schemas under $SCHEMA_DIR" >&2
 
 [doc("Run clippy")]
 [group("dev")]
