@@ -31,11 +31,11 @@
 
 use std::collections::BTreeMap;
 
-pub(crate) mod client;
-pub(crate) mod elements;
-pub(crate) mod generated;
-pub(crate) mod supervisor;
-pub(crate) mod transport;
+mod client;
+mod elements;
+mod generated;
+mod supervisor;
+mod transport;
 
 use crate::semantic::chunking::{BBox, Chunk, Chunker, ChunkerIdentity, ConfigHash, Location};
 use crate::semantic::extraction::ProviderArtifactBundle;
