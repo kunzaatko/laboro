@@ -96,5 +96,52 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     fs::write(&mock_dest, &mock_code).map_err(|e| format!("failed to write httpmock helpers: {e}"))?;
     eprintln!("[INFO] Wrote {} ({} chars)", mock_dest.display(), mock_code.len());
 
+    generate_mineru_types()?;
+
+    Ok(())
+}
+
+/// Generate private MinerU parsing types with Typify from version-controlled
+/// JSON Schemas (task 1.3).
+///
+/// Each supported schema (`content_list_v2`, and later `middle.json`) is turned
+/// into a private Rust module written to `OUT_DIR` and included from the
+/// `semantic::extraction::mineru` submodule. Generation reruns when the schema
+/// file or this build script changes.
+fn generate_mineru_types() -> Result<(), Box<dyn std::error::Error>> {
+    use schemars::schema::RootSchema;
+    use typify::{TypeSpace, TypeSpaceSettings};
+
+    const SCHEMA_DIR: &str = "schemas/mineru";
+    let manifest_dir = std::env::var("CARGO_MANIFEST_DIR").map_err(|e| format!("CARGO_MANIFEST_DIR not set: {e}"))?;
+    let out_dir = std::env::var("OUT_DIR").map_err(|e| format!("OUT_DIR not set: {e}"))?;
+
+    // (schema file name, output module name, source name for diagnostics).
+    let targets: &[(&str, &str)] = &[("content_list_v2.schema.json", "content_list_v2.rs")];
+
+    for (schema_file, out_file) in targets {
+        let schema_path = PathBuf::from(&manifest_dir).join(SCHEMA_DIR).join(schema_file);
+        println!("cargo:rerun-if-changed={}", schema_path.display());
+
+        let schema_source =
+            fs::read_to_string(&schema_path).map_err(|e| format!("failed to read {}: {e}", schema_path.display()))?;
+        let root: RootSchema = serde_json::from_str(&schema_source)
+            .map_err(|e| format!("invalid JSON Schema {}: {e}", schema_path.display()))?;
+
+        let settings = TypeSpaceSettings::default();
+        let mut types = TypeSpace::new(&settings);
+        types
+            .add_root_schema(root)
+            .map_err(|e| format!("failed to generate types from {}: {e}", schema_path.display()))?;
+
+        let code = prettyplease::unparse(
+            &syn::parse2::<syn::File>(types.to_stream()).map_err(|e| format!("Typify generated invalid Rust: {e}"))?,
+        );
+
+        let dest = PathBuf::from(&out_dir).join(out_file);
+        fs::write(&dest, &code).map_err(|e| format!("failed to write {}: {e}", dest.display()))?;
+        eprintln!("[INFO] Typify wrote {} ({} chars)", dest.display(), code.len());
+    }
+
     Ok(())
 }

@@ -24,10 +24,11 @@
 //! Consumers select MinerU via whole-provider-pipeline dispatch, not a
 //! compatibility matrix.
 
-#![expect(dead_code, reason = "Phase-1 MinerU provider contract consumed by later phases")]
+#![expect(dead_code, reason = "Phase-2 MinerU provider contract consumed by later phases")]
 
 use std::collections::BTreeMap;
 
+pub(crate) mod generated;
 use crate::semantic::chunking::{BBox, Chunk, Chunker, ChunkerIdentity, ConfigHash, Location};
 use crate::semantic::extraction::ProviderArtifactBundle;
 use crate::semantic::provenance::{
