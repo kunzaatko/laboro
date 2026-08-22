@@ -21,6 +21,7 @@
 #![expect(dead_code, reason = "Phase-1 semantic extraction contracts consumed by later pipeline phases")]
 
 pub(crate) mod mineru;
+pub(crate) mod text_only;
 
 use std::fmt;
 
