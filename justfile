@@ -255,6 +255,75 @@ gen-schema output +files:
         echo "{{ fail }} Schema generation failed." >&2
     end
 
+# Deterministically regenerate the MinerU `content_list_v2` base ("global") and
+# per-type ("content part") schemas from a developer-local corpus of
+# `content_list_v2.json` output files. Only the derived schemas (base + per-type
+# in schemas/mineru/content/) are version-controlled; the source corpus is NOT.
+#
+# Steps (conduct, docstring): (1) run quicktype over the complete corpus to
+# produce the base schema; (2) use jq to enumerate the sorted distinct top-level
+# `type` values (never from `content.type`); (3) for each type write a single
+# JSON block-array sample and run quicktype again to produce one per-type schema;
+# (4) write the base + per-type schemas to the version-controlled location.
+#
+# Fails loudly when the corpus is malformed, a block lacks `type`, the discovered
+# type set is empty, or a type group has no blocks.
+[doc("Regenerate the MinerU content_list_v2 base + per-type schemas from a local corpus directory")]
+[group("schema")]
+[positional-arguments]
+[script("fish")]
+gen-mineru-content-list corpus:
+    set -l SCHEMA_DIR schemas/mineru
+    set -l CONTENT_DIR $SCHEMA_DIR/content
+    mkdir -p $CONTENT_DIR
+
+    # Collect corpus files (all *content_list_v2.json under the corpus dir).
+    set -l corpus_files (find "{{ corpus }}" -type f -name "*content_list_v2.json" | sort)
+    if test (count $corpus_files) -eq 0
+        echo "{{ fail }} No content_list_v2.json files found under {{ corpus }}" >&2
+        exit 1
+    end
+    echo "{{ progress }} Regenerating MinerU content_list_v2 schemas from (count $corpus_files) corpus file(s)..." >&2
+
+    # 1. Base / global schema from the complete corpus.
+    quicktype -o $SCHEMA_DIR/content_list_v2.schema.json --src-lang json --lang schema $corpus_files
+    or exit 1
+
+    # 2. Discover the sorted distinct top-level `type` values across the whole
+    #    corpus (slurp all files, then file->page->block, collect `.type`).
+    set -l types (jq -s -r '[.[][][].type] | unique | sort[]' $corpus_files | string match -r '.+')
+    if test (count $types) -eq 0
+        echo "{{ fail }} No top-level type values discovered; is the corpus well-formed page/block arrays?" >&2
+        exit 1
+    end
+    echo "{{ progress }} Discovered types: $types" >&2
+
+    # 3. One schema per type.
+    set -l TMP (mktemp -d)
+    for t in $types
+        # Filter the matching blocks (flatten all files/pages) into one JSON array.
+        jq -s -c "[.[][][] | select(.type == \"$t\")]" $corpus_files > $TMP/$t.json
+        or begin
+            echo "{{ fail }} Invalid block array for type $t" >&2
+            rm -rf $TMP
+            exit 1
+        end
+        if test (jq length $TMP/$t.json) -eq 0
+            echo "{{ fail }} Type group $t inferred no blocks (missing discriminator or empty group)" >&2
+            rm -rf $TMP
+            exit 1
+        end
+        quicktype -o $CONTENT_DIR/$t.schema.json --src-lang json --lang schema $TMP/$t.json
+        or begin
+            echo "{{ fail }} quicktype failed for type $t" >&2
+            rm -rf $TMP
+            exit 1
+        end
+    end
+    rm -rf $TMP
+
+    echo "{{ ok }} Regenerated base and (count $types) per-type schemas under $SCHEMA_DIR" >&2
+
 [doc("Run clippy")]
 [group("dev")]
 @lint:
