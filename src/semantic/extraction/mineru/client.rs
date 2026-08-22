@@ -170,7 +170,7 @@ mod tests {
         let client = test_client(&server);
         let data = client.file_parse(&serde_json::json!({ "pdf": "bytes" })).await.unwrap();
         assert_eq!(data.len(), 1);
-        assert_eq!(data[0][0].kind(), "paragraph");
+        assert_eq!(data[0][0].parts().1.kind(), "paragraph");
     }
 
     #[tokio::test]

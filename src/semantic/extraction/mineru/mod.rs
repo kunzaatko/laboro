@@ -10,6 +10,8 @@
 //!
 //! - [`generated`] — Typify-generated Rust types from version-controlled JSON
 //!   Schemas (task 1.3).
+//! - [`elements`] — the [`MineruElement`] element seam (kind/bbox/text) over the
+//!   generated discriminated element enum.
 //! - [`MineruDocument`] — the concrete provider document, built from
 //!   `content_list_v2` parsing (task 2.5).
 //! - [`MineruChunker`] — the provider-native chunker over [`MineruDocument`],
@@ -30,6 +32,7 @@
 use std::collections::BTreeMap;
 
 pub(crate) mod client;
+pub(crate) mod elements;
 pub(crate) mod generated;
 pub(crate) mod supervisor;
 pub(crate) mod transport;
@@ -82,132 +85,6 @@ impl MineruDocument {
             elements,
             metadata: BTreeMap::new(),
         }
-    }
-}
-
-impl MineruElement {
-    /// The element's discriminator tag (its top-level `type` value).
-    pub(crate) fn kind(&self) -> &'static str {
-        match self {
-            MineruElement::Algorithm {
-                ..
-            } => "algorithm",
-            MineruElement::Chart {
-                ..
-            } => "chart",
-            MineruElement::Code {
-                ..
-            } => "code",
-            MineruElement::EquationInterline {
-                ..
-            } => "equation_interline",
-            MineruElement::Image {
-                ..
-            } => "image",
-            MineruElement::List {
-                ..
-            } => "list",
-            MineruElement::PageAsideText {
-                ..
-            } => "page_aside_text",
-            MineruElement::PageFooter {
-                ..
-            } => "page_footer",
-            MineruElement::PageFootnote {
-                ..
-            } => "page_footnote",
-            MineruElement::PageHeader {
-                ..
-            } => "page_header",
-            MineruElement::PageNumber {
-                ..
-            } => "page_number",
-            MineruElement::Paragraph {
-                ..
-            } => "paragraph",
-            MineruElement::Table {
-                ..
-            } => "table",
-            MineruElement::Title {
-                ..
-            } => "title",
-        }
-    }
-
-    /// The element's bounding box (`[x0, y0, x1, y1]`, or `None` if fewer than
-    /// four coordinates are present).
-    pub(crate) fn bbox(&self) -> Option<[i32; 4]> {
-        let coords: &Vec<i64> = match self {
-            MineruElement::Algorithm {
-                bbox,
-                ..
-            }
-            | MineruElement::Chart {
-                bbox,
-                ..
-            }
-            | MineruElement::Code {
-                bbox,
-                ..
-            }
-            | MineruElement::EquationInterline {
-                bbox,
-                ..
-            }
-            | MineruElement::Image {
-                bbox,
-                ..
-            }
-            | MineruElement::List {
-                bbox,
-                ..
-            }
-            | MineruElement::PageAsideText {
-                bbox,
-                ..
-            }
-            | MineruElement::PageFooter {
-                bbox,
-                ..
-            }
-            | MineruElement::PageFootnote {
-                bbox,
-                ..
-            }
-            | MineruElement::PageHeader {
-                bbox,
-                ..
-            }
-            | MineruElement::PageNumber {
-                bbox,
-                ..
-            }
-            | MineruElement::Paragraph {
-                bbox,
-                ..
-            }
-            | MineruElement::Table {
-                bbox,
-                ..
-            }
-            | MineruElement::Title {
-                bbox,
-                ..
-            } => bbox,
-        };
-        if coords.len() != 4 {
-            return None;
-        }
-        let mut out = [0i32; 4];
-        for (i, v) in coords.iter().enumerate() {
-            out[i] = i32::try_from(*v).unwrap_or(i32::MAX);
-        }
-        Some(out)
-    }
-
-    /// Deterministically derive this element's plain-text content as chunk text.
-    pub(crate) fn text(&self) -> String {
-        element_text(self)
     }
 }
 
@@ -313,10 +190,11 @@ impl Chunker for MineruChunker {
             .iter()
             .enumerate()
             .map(|(i, element)| {
-                let text = element.text();
+                let (bbox, content) = element.parts();
+                let text = content.text();
                 let ordinal = u32::try_from(i).unwrap_or(u32::MAX);
                 let mut location = Location::flat(ordinal);
-                if let Some(bbox) = element.bbox().map(BBox::new) {
+                if let Some(bbox) = bbox.map(BBox::new) {
                     location.bbox = Some(bbox);
                 }
                 Chunk {
@@ -326,7 +204,7 @@ impl Chunker for MineruChunker {
                         content: self.content.clone(),
                         extraction: self.extraction.clone(),
                         provider: MineruProvenance {
-                            kind: Some(element.kind().to_string()),
+                            kind: Some(content.kind().to_string()),
                         },
                     },
                     metadata: None,
@@ -334,154 +212,6 @@ impl Chunker for MineruChunker {
             })
             .collect()
     }
-}
-
-/// Deterministically derive the plain-text content of a discriminated MinerU
-/// element.
-///
-/// Selective per-variant extraction: pulls the direct string fields and the
-/// text-bearing item vectors (`*_content` items each carry a `.content` string, or
-/// a direct `content`/`math_content`/`html` on the variant) in a fixed order.
-/// Deterministic so that equal elements produce equal chunk text (part of chunk
-/// identity).
-fn element_text(element: &MineruElement) -> String {
-    let mut parts: Vec<String> = Vec::new();
-    // For each variant, extract its text-bearing fields deterministically.
-    match element {
-        MineruElement::Paragraph {
-            content,
-            ..
-        } => {
-            for it in &content.paragraph_content {
-                if !it.content.trim().is_empty() {
-                    parts.push(it.content.trim().to_string());
-                }
-            }
-        }
-        MineruElement::Title {
-            content,
-            ..
-        } => {
-            for it in &content.title_content {
-                if !it.content.trim().is_empty() {
-                    parts.push(it.content.trim().to_string());
-                }
-            }
-        }
-        MineruElement::Code {
-            content,
-            ..
-        } => {
-            for it in &content.code_content {
-                if !it.content.trim().is_empty() {
-                    parts.push(it.content.trim().to_string());
-                }
-            }
-        }
-        MineruElement::Algorithm {
-            content,
-            ..
-        } => {
-            for it in &content.algorithm_content {
-                if !it.content.trim().is_empty() {
-                    parts.push(it.content.trim().to_string());
-                }
-            }
-        }
-        MineruElement::PageAsideText {
-            content,
-            ..
-        } => {
-            for it in &content.page_aside_text_content {
-                if !it.content.trim().is_empty() {
-                    parts.push(it.content.trim().to_string());
-                }
-            }
-        }
-        MineruElement::PageFooter {
-            content,
-            ..
-        } => {
-            for it in &content.page_footer_content {
-                if !it.content.trim().is_empty() {
-                    parts.push(it.content.trim().to_string());
-                }
-            }
-        }
-        MineruElement::PageFootnote {
-            content,
-            ..
-        } => {
-            for it in &content.page_footnote_content {
-                if !it.content.trim().is_empty() {
-                    parts.push(it.content.trim().to_string());
-                }
-            }
-        }
-        MineruElement::PageHeader {
-            content,
-            ..
-        } => {
-            for it in &content.page_header_content {
-                if !it.content.trim().is_empty() {
-                    parts.push(it.content.trim().to_string());
-                }
-            }
-        }
-        MineruElement::PageNumber {
-            content,
-            ..
-        } => {
-            for it in &content.page_number_content {
-                if !it.content.trim().is_empty() {
-                    parts.push(it.content.trim().to_string());
-                }
-            }
-        }
-        MineruElement::List {
-            content,
-            ..
-        } => {
-            for item in &content.list_items {
-                for it in &item.item_content {
-                    if !it.content.trim().is_empty() {
-                        parts.push(it.content.trim().to_string());
-                    }
-                }
-            }
-        }
-        MineruElement::Chart {
-            content,
-            ..
-        } => {
-            if !content.content.trim().is_empty() {
-                parts.push(content.content.trim().to_string());
-            }
-        }
-        MineruElement::Image {
-            content,
-            ..
-        } => {
-            if !content.content.trim().is_empty() {
-                parts.push(content.content.trim().to_string());
-            }
-        }
-        MineruElement::EquationInterline {
-            content,
-            ..
-        } => {
-            if !content.math_content.trim().is_empty() {
-                parts.push(content.math_content.trim().to_string());
-            }
-        }
-        MineruElement::Table {
-            content,
-            ..
-        } => {
-            parts.push(content.html.trim().to_string());
-        }
-    }
-    parts.into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" ")
 }
 
 #[cfg(test)]
@@ -600,8 +330,8 @@ mod tests {
         assert_eq!(pages[0].len(), 2);
         let doc = MineruDocument::from_content_list("doc-golden", pages);
         assert_eq!(doc.elements.len(), 2);
-        assert_eq!(doc.elements[0].kind(), "title");
-        assert_eq!(doc.elements[1].kind(), "paragraph");
+        assert_eq!(doc.elements[0].parts().1.kind(), "title");
+        assert_eq!(doc.elements[1].parts().1.kind(), "paragraph");
         // The chunker derives deterministic text + location from the parsed doc.
         let (content, extraction) = run_provenance();
         let chunker = MineruChunker::new(content, extraction, "cfg");

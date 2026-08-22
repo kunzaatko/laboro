@@ -133,6 +133,6 @@ mod tests {
         let transport = MineruTransport::Task(test_client(&server));
         let result = transport.extract("doc-2", &serde_json::json!({})).await.unwrap();
         assert_eq!(result.document.elements.len(), 1);
-        assert_eq!(result.document.elements[0].kind(), "title");
+        assert_eq!(result.document.elements[0].parts().1.kind(), "title");
     }
 }
