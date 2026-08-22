@@ -1,4 +1,4 @@
-//! MinerU extraction provider (first [`ContentProvider`]).
+//! MinerU extraction provider (first ContentProvider).
 //!
 //! MinerU is treated as an external document-extraction/understanding service
 //! behind a Rust integration layer. All MinerU-specific types, the artifact
@@ -6,15 +6,10 @@
 //! provenance live here and must NOT leak into other [`crate::semantic`]
 //! modules.
 //!
-//! ## Phase-1 scope
+//! ## Structure
 //!
-//! This module establishes the provider structure, the concrete
-//! [`MineruDocument`] type contract, the [`MineruArtifactBundle`] (an
-//! implementation of [`crate::semantic::extraction::ProviderArtifactBundle`]),
-//! the [`MineruProvenance`] type, and the native [`MineruChunker`]. Parsing of
-//! the provider's `content_list_v2` / `middle.json` outputs through generated
-//! Typify types and layout-aware segmentation are Phase-2 bootstrap work
-//! (task 2.5).
+//! - [`generated`] — Typify-generated Rust types from version-controlled JSON
+//!   Schemas (task 1.3).
 //!
 //! ## Provider isolation
 //!
@@ -35,49 +30,174 @@ use crate::semantic::provenance::{
     ChunkProvenance, ContentProvenance, ExtractionProvenance, PersistedProviderProvenance, ProviderProvenance,
 };
 
+use generated::ContentListV2SchemaElement as MineruElement;
+
 /// A concrete MinerU document.
 ///
 /// MinerU owns its concrete document type; the provider chunker consumes it
-/// directly without requiring a shared projection (spec: "V1 SHALL NOT require
-/// a provider-neutral Document projection"). Parsing `content_list_v2` /
-/// `middle.json` into it is Phase-2 bootstrap.
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+/// directly without requiring a shared projection (spec: "V1 SHALL NOT require a
+/// provider-neutral Document projection"). Built from the Typify-generated,
+/// discriminated `MineruElement` (a `oneOf` union over per-type variants) parsed
+/// from `content_list_v2` (task 1.3d / 2.5).
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub(crate) struct MineruDocument {
     /// Deterministic identity of the retained source document.
     pub(crate) id: String,
-    /// Typed layout elements in reading order (page-aware, bbox-bearing).
-    /// Populated by the Phase-2 parser; empty until then.
+    /// Typed layout elements in reading order (page-aware, bbox-bearing),
+    /// parsed from `content_list_v2`.
     pub(crate) elements: Vec<MineruElement>,
     /// Provider backend metadata (schema version, fonts, etc.).
     pub(crate) metadata: BTreeMap<String, serde_json::Value>,
 }
 
-/// A single typed MinerU layout element (from `content_list_v2`).
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
-pub(crate) struct MineruElement {
-    /// Semantic type (`text`, `title`, `table`, `figure`, ...).
-    pub(crate) kind: String,
-    /// Bounding box `[x0, y0, x1, y1]` in provider units.
-    pub(crate) bbox: [i32; 4],
-    /// Raw element content (typed in Phase 2).
-    pub(crate) content: serde_json::Value,
-    /// Optional subtype.
-    pub(crate) sub_type: Option<String>,
-}
-
 impl MineruDocument {
-    /// Create a typed MinerU document with the given identity.
-    pub(crate) fn new(id: impl Into<String>) -> Self {
-        Self {
-            id: id.into(),
-            elements: Vec::new(),
-            metadata: BTreeMap::new(),
-        }
-    }
-
     /// Borrow the document identity.
     pub(crate) fn id(&self) -> &str {
         &self.id
+    }
+
+    /// Build a document from a `content_list_v2` payload (pages of elements).
+    ///
+    /// `content_list_v2` is an array of pages, each an array of `MineruElement`s
+    /// in reading order; the document flattens them into a single ordered element
+    /// list while retaining the page grouping boundary is unnecessary for the
+    /// chunker (each element carries its own layout).
+    pub(crate) fn from_content_list(id: impl Into<String>, pages: Vec<Vec<MineruElement>>) -> Self {
+        let mut elements = Vec::new();
+        for page in pages {
+            elements.extend(page);
+        }
+        Self {
+            id: id.into(),
+            elements,
+            metadata: BTreeMap::new(),
+        }
+    }
+}
+
+impl MineruElement {
+    /// The element's discriminator tag (its top-level `type` value).
+    pub(crate) fn kind(&self) -> &'static str {
+        match self {
+            MineruElement::Algorithm {
+                ..
+            } => "algorithm",
+            MineruElement::Chart {
+                ..
+            } => "chart",
+            MineruElement::Code {
+                ..
+            } => "code",
+            MineruElement::EquationInterline {
+                ..
+            } => "equation_interline",
+            MineruElement::Image {
+                ..
+            } => "image",
+            MineruElement::List {
+                ..
+            } => "list",
+            MineruElement::PageAsideText {
+                ..
+            } => "page_aside_text",
+            MineruElement::PageFooter {
+                ..
+            } => "page_footer",
+            MineruElement::PageFootnote {
+                ..
+            } => "page_footnote",
+            MineruElement::PageHeader {
+                ..
+            } => "page_header",
+            MineruElement::PageNumber {
+                ..
+            } => "page_number",
+            MineruElement::Paragraph {
+                ..
+            } => "paragraph",
+            MineruElement::Table {
+                ..
+            } => "table",
+            MineruElement::Title {
+                ..
+            } => "title",
+        }
+    }
+
+    /// The element's bounding box (`[x0, y0, x1, y1]`, or `None` if fewer than
+    /// four coordinates are present).
+    pub(crate) fn bbox(&self) -> Option<[i32; 4]> {
+        let coords: &Vec<i64> = match self {
+            MineruElement::Algorithm {
+                bbox,
+                ..
+            }
+            | MineruElement::Chart {
+                bbox,
+                ..
+            }
+            | MineruElement::Code {
+                bbox,
+                ..
+            }
+            | MineruElement::EquationInterline {
+                bbox,
+                ..
+            }
+            | MineruElement::Image {
+                bbox,
+                ..
+            }
+            | MineruElement::List {
+                bbox,
+                ..
+            }
+            | MineruElement::PageAsideText {
+                bbox,
+                ..
+            }
+            | MineruElement::PageFooter {
+                bbox,
+                ..
+            }
+            | MineruElement::PageFootnote {
+                bbox,
+                ..
+            }
+            | MineruElement::PageHeader {
+                bbox,
+                ..
+            }
+            | MineruElement::PageNumber {
+                bbox,
+                ..
+            }
+            | MineruElement::Paragraph {
+                bbox,
+                ..
+            }
+            | MineruElement::Table {
+                bbox,
+                ..
+            }
+            | MineruElement::Title {
+                bbox,
+                ..
+            } => bbox,
+        };
+        if coords.len() != 4 {
+            return None;
+        }
+        let mut out = [0i32; 4];
+        for (i, v) in coords.iter().enumerate() {
+            out[i] = i32::try_from(*v).unwrap_or(i32::MAX);
+        }
+        Some(out)
+    }
+
+    /// Deterministically derive this element's plain-text content as chunk text.
+    pub(crate) fn text(&self) -> String {
+        element_text(self)
     }
 }
 
@@ -87,9 +207,9 @@ impl MineruDocument {
 /// union variant during materialization.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct MineruProvenance {
-    /// Optional layout-processing detail (e.g. layout version) for diagnostics;
-    /// kept provider-local and represented by the `mineru` union variant.
-    pub(crate) layout: Option<String>,
+    /// The element's semantic kind (e.g. `"paragraph"`, `"table"`), retained as
+    /// provider-local provenance for filtering/invalidation.
+    pub(crate) kind: Option<String>,
 }
 
 impl ProviderProvenance for MineruProvenance {
@@ -100,10 +220,10 @@ impl ProviderProvenance for MineruProvenance {
 
 /// MinerU artifact bundle: a lossless multi-artifact container.
 ///
-/// The design treats the ZIP as the canonical cached provider artifact. Phase 1
+/// The design treats the ZIP as the canonical cached provider artifact. Phase 2
 /// models the bundle as a set of named byte artifacts (the manifest/retrieval
-/// contract); ZIP and derived-file retention is Phase-2/3 work. This implements
-/// the shared retention trait.
+/// contract); ZIP serialization is Phase-3 work. This implements the shared
+/// retention trait.
 #[derive(Debug, Clone)]
 pub(crate) struct MineruArtifactBundle {
     identity: String,
@@ -142,7 +262,7 @@ impl ProviderArtifactBundle for MineruArtifactBundle {
 /// content + extraction provenance so the produced chunks (the unified
 /// [`Chunk<MineruProvenance>`] seam) carry the composed
 /// [`ChunkProvenance<MineruProvenance>`]; materialization explicitly converts it
-/// to the persisted union (task 2.3).
+/// to the persisted union.
 pub(crate) struct MineruChunker {
     identity: ChunkerIdentity,
     content: ContentProvenance,
@@ -176,21 +296,19 @@ impl Chunker for MineruChunker {
     }
 
     fn chunk<'a>(&self, input: Self::Input<'a>) -> Vec<Self::Output> {
-        // Phase 1: minimal pass-through of typed elements, deriving a canonical
-        // Location (ordinal + bbox enrichment). Layout-aware segmentation is
-        // Phase-2 work (task 2.5).
+        // Emit one specialized chunk per typed element, deriving a canonical
+        // Location (ordinal + bbox) and the provider-local provenance kind.
         input
             .elements
             .iter()
             .enumerate()
             .map(|(i, element)| {
-                let text = match &element.content {
-                    serde_json::Value::String(s) => s.clone(),
-                    other => other.to_string(),
-                };
+                let text = element.text();
                 let ordinal = u32::try_from(i).unwrap_or(u32::MAX);
                 let mut location = Location::flat(ordinal);
-                location.bbox = Some(BBox::new(element.bbox));
+                if let Some(bbox) = element.bbox().map(BBox::new) {
+                    location.bbox = Some(bbox);
+                }
                 Chunk {
                     text,
                     location,
@@ -198,7 +316,7 @@ impl Chunker for MineruChunker {
                         content: self.content.clone(),
                         extraction: self.extraction.clone(),
                         provider: MineruProvenance {
-                            layout: element.kind.clone().into(),
+                            kind: Some(element.kind().to_string()),
                         },
                     },
                     metadata: None,
@@ -208,6 +326,153 @@ impl Chunker for MineruChunker {
     }
 }
 
+/// Deterministically derive the plain-text content of a discriminated MinerU
+/// element.
+///
+/// Selective per-variant extraction: pulls the direct string fields and the
+/// text-bearing item vectors (`*_content` items each carry a `.content` string, or
+/// a direct `content`/`math_content`/`html` on the variant) in a fixed order.
+/// Deterministic so that equal elements produce equal chunk text (part of chunk
+/// identity).
+fn element_text(element: &MineruElement) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    // For each variant, extract its text-bearing fields deterministically.
+    match element {
+        MineruElement::Paragraph {
+            content,
+            ..
+        } => {
+            for it in &content.paragraph_content {
+                if !it.content.trim().is_empty() {
+                    parts.push(it.content.trim().to_string());
+                }
+            }
+        }
+        MineruElement::Title {
+            content,
+            ..
+        } => {
+            for it in &content.title_content {
+                if !it.content.trim().is_empty() {
+                    parts.push(it.content.trim().to_string());
+                }
+            }
+        }
+        MineruElement::Code {
+            content,
+            ..
+        } => {
+            for it in &content.code_content {
+                if !it.content.trim().is_empty() {
+                    parts.push(it.content.trim().to_string());
+                }
+            }
+        }
+        MineruElement::Algorithm {
+            content,
+            ..
+        } => {
+            for it in &content.algorithm_content {
+                if !it.content.trim().is_empty() {
+                    parts.push(it.content.trim().to_string());
+                }
+            }
+        }
+        MineruElement::PageAsideText {
+            content,
+            ..
+        } => {
+            for it in &content.page_aside_text_content {
+                if !it.content.trim().is_empty() {
+                    parts.push(it.content.trim().to_string());
+                }
+            }
+        }
+        MineruElement::PageFooter {
+            content,
+            ..
+        } => {
+            for it in &content.page_footer_content {
+                if !it.content.trim().is_empty() {
+                    parts.push(it.content.trim().to_string());
+                }
+            }
+        }
+        MineruElement::PageFootnote {
+            content,
+            ..
+        } => {
+            for it in &content.page_footnote_content {
+                if !it.content.trim().is_empty() {
+                    parts.push(it.content.trim().to_string());
+                }
+            }
+        }
+        MineruElement::PageHeader {
+            content,
+            ..
+        } => {
+            for it in &content.page_header_content {
+                if !it.content.trim().is_empty() {
+                    parts.push(it.content.trim().to_string());
+                }
+            }
+        }
+        MineruElement::PageNumber {
+            content,
+            ..
+        } => {
+            for it in &content.page_number_content {
+                if !it.content.trim().is_empty() {
+                    parts.push(it.content.trim().to_string());
+                }
+            }
+        }
+        MineruElement::List {
+            content,
+            ..
+        } => {
+            for item in &content.list_items {
+                for it in &item.item_content {
+                    if !it.content.trim().is_empty() {
+                        parts.push(it.content.trim().to_string());
+                    }
+                }
+            }
+        }
+        MineruElement::Chart {
+            content,
+            ..
+        } => {
+            if !content.content.trim().is_empty() {
+                parts.push(content.content.trim().to_string());
+            }
+        }
+        MineruElement::Image {
+            content,
+            ..
+        } => {
+            if !content.content.trim().is_empty() {
+                parts.push(content.content.trim().to_string());
+            }
+        }
+        MineruElement::EquationInterline {
+            content,
+            ..
+        } => {
+            if !content.math_content.trim().is_empty() {
+                parts.push(content.math_content.trim().to_string());
+            }
+        }
+        MineruElement::Table {
+            content,
+            ..
+        } => {
+            parts.push(content.html.trim().to_string());
+        }
+    }
+    parts.into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" ")
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -229,6 +494,31 @@ mod tests {
         )
     }
 
+    fn para(text: &str, bbox: Vec<i64>) -> MineruElement {
+        MineruElement::Paragraph {
+            bbox,
+            content: generated::ParagraphContent {
+                paragraph_content: vec![generated::ParagraphParagraphContent {
+                    content: text.to_string(),
+                    type_: generated::ParagraphParagraphContentType::Text,
+                }],
+            },
+        }
+    }
+
+    fn title(text: &str, bbox: Vec<i64>) -> MineruElement {
+        MineruElement::Title {
+            bbox,
+            content: generated::TitleContent {
+                level: 1,
+                title_content: vec![generated::TitleTitleContent {
+                    content: text.to_string(),
+                    type_: generated::TitleTitleContentType::Text,
+                }],
+            },
+        }
+    }
+
     #[test]
     fn mineru_bundle_implements_retention_contract() {
         let mut artifacts = BTreeMap::new();
@@ -245,20 +535,19 @@ mod tests {
         // MineruChunker consumes MineruDocument directly — no shared Document
         // projection involved (spec: rich provider content chunked natively).
         let (content, extraction) = run_provenance();
-        let mut doc = MineruDocument::new("doc-1");
-        doc.elements.push(MineruElement {
-            kind: "text".to_string(),
-            bbox: [0, 0, 100, 20],
-            content: serde_json::Value::String("hello".to_string()),
-            sub_type: None,
-        });
+        let doc = MineruDocument {
+            id: "doc-1".to_string(),
+            elements: vec![para("hello", vec![0, 0, 100, 20])],
+            metadata: BTreeMap::new(),
+        };
         let chunker = MineruChunker::new(content, extraction, "cfg");
         assert_eq!(chunker.identity().id, "mineru-layout");
         let chunks = chunker.chunk(&doc);
         assert_eq!(chunks.len(), 1);
         assert_eq!(chunks[0].text, "hello");
+        assert_eq!(chunks[0].location.bbox, Some(BBox::new([0, 0, 100, 20])));
         assert_eq!(chunks[0].provenance.content.item_key, "ITEM");
-        assert_eq!(chunks[0].provenance.extraction.provider_kind, "mineru");
+        assert_eq!(chunks[0].provenance.provider.kind.as_deref(), Some("paragraph"));
     }
 
     #[test]
@@ -266,13 +555,11 @@ mod tests {
         // Explicit conversion at materialization: ChunkProvenance<MineruProvenance>
         // -> CanonicalProvenance with the tagged Mineru persisted variant.
         let (content, extraction) = run_provenance();
-        let mut doc = MineruDocument::new("doc-1");
-        doc.elements.push(MineruElement {
-            kind: "text".to_string(),
-            bbox: [0, 0, 100, 20],
-            content: serde_json::Value::String("x".to_string()),
-            sub_type: None,
-        });
+        let doc = MineruDocument {
+            id: "doc-1".to_string(),
+            elements: vec![para("x", vec![])],
+            metadata: BTreeMap::new(),
+        };
         let chunker = MineruChunker::new(content, extraction, "cfg");
         let chunks = chunker.chunk(&doc);
         let canonical = chunks[0].provenance.clone().into_persisted();
@@ -280,7 +567,7 @@ mod tests {
         assert_eq!(
             canonical.provider,
             PersistedProviderProvenance::Mineru(MineruProvenance {
-                layout: Some("text".to_string())
+                kind: Some("paragraph".to_string())
             })
         );
     }

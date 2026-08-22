@@ -248,7 +248,7 @@ mod tests {
             content: content(),
             extraction: extraction(),
             provider: MineruProvenance {
-                layout: Some("v2".to_string()),
+                kind: Some("v2".to_string()),
             },
         };
         let json = serde_json::to_string(&local).unwrap();
@@ -264,7 +264,7 @@ mod tests {
             content: content(),
             extraction: extraction(),
             provider: MineruProvenance {
-                layout: None,
+                kind: None,
             },
         };
         let canonical = local.into_persisted();
@@ -272,7 +272,7 @@ mod tests {
         assert_eq!(
             canonical.provider,
             PersistedProviderProvenance::Mineru(MineruProvenance {
-                layout: None
+                kind: None
             })
         );
     }
@@ -285,7 +285,7 @@ mod tests {
             content: content(),
             extraction: extraction(),
             provider: PersistedProviderProvenance::Mineru(MineruProvenance {
-                layout: Some("v2".to_string()),
+                kind: Some("v2".to_string()),
             }),
         };
         let json = serde_json::to_value(&canonical).unwrap();

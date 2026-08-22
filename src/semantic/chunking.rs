@@ -168,6 +168,28 @@ pub(crate) struct InvalidPageNumber(u32);
 #[serde(transparent)]
 pub(crate) struct BBox([i32; 4]);
 
+/// Error produced when a bounding box cannot be built from a coordinate slice.
+#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+#[error("bbox requires exactly four coordinates, got {0}")]
+pub(crate) struct BBoxLength(usize);
+
+impl TryFrom<&[i64]> for BBox {
+    type Error = BBoxLength;
+
+    fn try_from(coords: &[i64]) -> Result<Self, Self::Error> {
+        if coords.len() != 4 {
+            return Err(BBoxLength(coords.len()));
+        }
+        let mut out = [0i32; 4];
+        for (i, v) in coords.iter().enumerate() {
+            // An out-of-range coordinate is clamped rather than failing; a
+            // provider bbox outside i32 range is treated as the max.
+            out[i] = i32::try_from(*v).unwrap_or(i32::MAX);
+        }
+        Ok(Self(out))
+    }
+}
+
 impl BBox {
     pub(crate) fn new(points: [i32; 4]) -> Self {
         Self(points)
@@ -650,7 +672,7 @@ mod tests {
             config_hash: ConfigHash::from_canonical(b"cfg"),
         };
         let cp = crate::semantic::extraction::mineru::MineruProvenance {
-            layout: Some("text".to_string()),
+            kind: Some("text".to_string()),
         };
         let sc = Chunk {
             text: "hello".to_string(),
@@ -721,7 +743,7 @@ mod tests {
                     parser_schema: "s".to_string(),
                 },
                 provider: crate::semantic::extraction::mineru::MineruProvenance {
-                    layout: None,
+                    kind: None,
                 },
             },
             metadata: None,
@@ -756,7 +778,7 @@ mod tests {
                 parser_schema: "s".to_string(),
             },
             provider: PersistedProviderProvenance::Mineru(crate::semantic::extraction::mineru::MineruProvenance {
-                layout: None,
+                kind: None,
             }),
         };
         let chunk = IndexChunk {
@@ -800,7 +822,7 @@ mod tests {
                     parser_schema: "s".to_string(),
                 },
                 provider: crate::semantic::extraction::mineru::MineruProvenance {
-                    layout: None,
+                    kind: None,
                 },
             },
             metadata: Some(ChunkMetadata {
