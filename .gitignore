@@ -45,3 +45,4 @@ TODO.md
 .ignore
 .beads.gate.lock
 .beads/interactions.jsonl
+schemas/mineru/middle.schema.json
