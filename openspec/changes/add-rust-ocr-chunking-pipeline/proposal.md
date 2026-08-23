@@ -5,12 +5,13 @@ The project intends to keep the indexing and semantic-ingestion control plane in
 ## What Changes
 
 - Repurpose the previously planned sidecar scope into a Rust-owned document indexing pipeline.
-- Replace the planned MinerU HTTP client and application-managed server with a local `uvx`-launched MinerU CLI extraction boundary. Callers can pass supported MinerU CLI flags while the application owns input/output isolation, captures the complete output tree as a bundle, and derives structured documents from that bundle.
+- Replace the planned MinerU HTTP client and application-managed server with a local `uvx`-launched MinerU CLI extraction boundary. User-selected indexing configuration supplies supported MinerU CLI flags while the application owns input/output isolation, captures the complete output tree as a bundle, and derives structured documents from that bundle.
 - Establish `semantic` as the root library module for semantic indexing and retrieval, including document contracts, extraction, chunking, state, Qdrant payloads, and orchestration.
 - Make each ContentProvider own its concrete content/document type and compatible chunker, while retaining lossless provider artifact bundles such as `middle.json` and ZIP outputs. **BREAKING**: the V1 shared `Document` projection and provider/chunker compatibility matrix are removed.
 - Define shared Chunker, generic `ChunkProvenance<T>`, canonical IndexChunk, and retainable-artifact contracts. Provider-specific chunker and provenance implementations live with their ContentProvider; a concrete tagged provenance union is used at the SQLite/Qdrant boundary.
 - Define a versioned, namespaced provider/chunker metadata map that is preserved and eligible for Qdrant filtering alongside canonical IndexChunk values.
 - Define a local extraction-artifact cache and a durable SQLite indexing-state ledger that survive application restarts.
+- Add explicit `index extract`, `index add`, and `index sync` lifecycle planning, including non-mutating dry-run reports that expose resolved work, reusable artifacts, and the selected capability configuration.
 - Generate the MinerU `content_list_v2` base ("global") and per-type ("content part") schemas reproducibly from developer-local output examples, preserving per-element-type content shapes as a discriminated union before Rust type generation; only the derived schemas are version-controlled (not the example corpus).
 - Define a cache-key and invalidation model that separates attachment-content, extraction processing, semantic-mapping, chunking, rendering, and vector-sync changes.
 - Preserve full Zotero metadata plus chunk provenance on every indexed chunk and keep the established source-priority fallback behavior.
@@ -22,7 +23,7 @@ The project intends to keep the indexing and semantic-ingestion control plane in
 ## Capabilities
 
 ### New Capabilities
-- `document-indexing-pipeline`: Ingest documents and metadata into Qdrant from Rust using document-extraction providers with clear job, process, and failure semantics.
+- `document-indexing-pipeline`: Plan and execute Rust-owned extraction and indexing lifecycle stages with clear job, process, dry-run, and failure semantics.
 - `ocr-chunking-abstractions`: Define reusable Rust contracts under `semantic` for provider-owned documents and chunkers, lossless artifacts, typed provenance, canonical IndexChunks, locations, and chunk payload metadata.
 - `sqlite-index-state-contract`: Define the durable local SQLite ledger that tracks indexing state independently of Qdrant.
 - `ocr-cache-key-invalidation`: Define how cached OCR artifacts are keyed, invalidated, and reused across runs.

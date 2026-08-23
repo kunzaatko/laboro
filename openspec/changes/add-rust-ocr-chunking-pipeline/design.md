@@ -91,11 +91,11 @@ Alternatives considered:
 - Application-managed `uvx` server: rejected because readiness, restart, polling, and server lifecycle are unnecessary application complexity for local CLI use.
 - External HTTP endpoint: deferred; a future backend may implement the same extraction contract.
 
-### Decision: Let callers pass through supported MinerU CLI arguments
-The extraction request SHALL carry ordered literal MinerU argument tokens. The backend passes those tokens directly to `mineru`, without a shell. ZoteroMCP owns and supplies the source input and temporary output arguments and rejects caller tokens that attempt to override `-p`/`--path`, `-o`/`--output`, or select `--api-url`.
+### Decision: Keep MinerU arguments and deadlines in the selected extractor configuration
+The user-facing indexing configuration selects an extractor profile. That profile owns ordered literal MinerU argument tokens and an optional deadline; neither is supplied per extraction request. The backend passes the selected tokens directly to `mineru`, without a shell. ZoteroMCP owns and supplies the source input and temporary output arguments and rejects profile tokens that attempt to override `-p`/`--path`, `-o`/`--output`, or select `--api-url`.
 
 Rationale:
-- It keeps the core integration small while preserving the direct-CLI configurability needed for MinerU backends, methods, language, and feature flags.
+- It makes each job reproducible: the selected extractor profile is visible in dry-run output and supplies the effective processing identity used for cache reuse.
 - Application-owned paths preserve single-input isolation and ensure the extractor controls where output is collected.
 
 Alternatives considered:
@@ -128,7 +128,7 @@ Alternatives considered:
 - Retain Markdown only: rejected because it prevents structure-aware document rehydration and chunking.
 
 ### Decision: Make execution deadlines opt-in and preserve cancellation cleanup
-The extraction request carries `Option<Duration>` for an execution deadline, with `None` as the default. Without a deadline, the backend waits for MinerU completion. On explicit cancellation or configured timeout, the backend terminates and reaps the launched child, preserving the private workspace only when diagnostic-retention policy requests it.
+The selected extractor profile carries `Option<Duration>` for an execution deadline, with `None` as the default. Without a deadline, the backend waits for MinerU completion. On explicit cancellation or configured timeout, the backend terminates and reaps the launched child. V1 does not retain private workspaces after completion or failure; bounded process diagnostics are returned in the structured failure only.
 
 ### Decision: Generate MinerU output types with Typify
 The MinerU submodule will use Typify in `build.rs` to generate private Rust types from version-controlled JSON Schemas for supported `content_list_v2` and `middle.json` output structures. The build SHALL write generated code to `OUT_DIR`, include it privately from `semantic::extraction::mineru`, and rerun when any consumed schema artifact changes.
@@ -208,7 +208,7 @@ Alternatives considered:
 - Markdown-first chunking: rejected because it creates a lossy and throwaway initial contract.
 
 ### Decision: Use traits selectively at runtime seams and concrete types for shared data contracts
-The Rust architecture will use trait-based abstractions for ContentProviders, shared chunk contracts, and provider artifact retention/retrieval. It will use concrete shared structs and enums for persisted or serialized contracts such as Document, IndexChunk, provenance, SQLite records, and Qdrant payloads.
+The Rust architecture will use trait-based abstractions for extraction backends, state-store adapters, embedding/vector adapters when introduced, shared chunk contracts, and provider artifact retention/retrieval. It will use concrete shared structs and enums for persisted or serialized contracts such as IndexChunk, provenance, SQLite records, job plans, and Qdrant payloads.
 
 Rationale:
 - External research indicates that pervasive trait-object use is a poor fit for schema-bearing data and persistence boundaries.
@@ -218,14 +218,14 @@ Rationale:
 Alternatives considered:
 - Use trait objects broadly for most cross-layer contracts: rejected because it hides schema, complicates serialization, and increases object-safety friction.
 
-### Decision: Place semantic functionality under one root module
-The root library SHALL expose one private `semantic` module for semantic indexing and retrieval functionality. It SHALL own shared document contracts, `extraction`, `chunking`, `storage`, `retrieval`, and `indexer` concerns. MinerU SHALL be implemented below `semantic::extraction::mineru`; generic modules SHALL not depend on MinerU types.
+### Decision: Place the complete semantic capability bundle under one root module
+The root library SHALL expose one private `semantic` module for semantic indexing and retrieval functionality. It SHALL own shared document contracts, `extraction`, `chunking`, artifact cache/storage, indexing-state storage, retrieval/vector contracts, and indexing orchestration. MinerU SHALL be implemented below `semantic::extraction::mineru`; generic modules SHALL not depend on MinerU types. This is a deliberate V1 cohesion choice; later restructuring into narrower internal modules or crates is deferred until stable capability interaction contracts justify it.
 
-### Decision: Providers own document, chunker, rendering, and typed provenance models
+### Decision: Providers own document, chunker, rendering, and typed document provenance models
 The Rust indexing pipeline will not introduce a shared provider-neutral Document in V1. Each ContentProvider owns its concrete document/content type, chunker, optional rendering model, and typed provider provenance; shared contracts exist only where all providers must converge before persistence and retrieval.
 
 Planned abstraction boundaries:
-- An extraction integration layer that produces an `ExtractionResult` with artifact-bundle reference, extraction identity, and a concrete provider document.
+- An extraction integration layer that produces an `ExtractionResult` with artifact-bundle reference and extraction identity.
 - Concrete provider documents such as MinerUDocument, including a text-only provider document for Zotero full text, each with provider-owned deterministic chunking and optional renderers.
 - Shared `Chunker<Input, Output>` and specialized-chunk contracts in one semantic chunk-contract module; provider-specific implementations live inside their ContentProvider submodule.
 - A validated materialization boundary from specialized chunk output to owned canonical IndexChunk.
@@ -335,6 +335,31 @@ Rationale:
 Implementation note:
 - The initial payload-resync mechanism will use a full payload overwrite for existing point IDs rather than field-level patch semantics.
 
+### Decision: Parent orchestration owns Zotero metadata and content provenance
+Target resolution and orchestration own the Zotero item, attachment, source-version, source-tier, and full metadata inputs. They construct `ContentProvenance` and pass it into the selected provider pipeline. A provider owns only extraction facts and its typed provider-local document provenance. Materialization combines those values into the canonical persisted provenance; providers do not query or reinterpret Zotero transport, item metadata, or source-tier policy.
+
+### Decision: Plan before mutation and expose dry-run output
+Every `index extract`, `index add`, and `index sync` invocation first resolves targets and produces a concrete job plan from the selected configuration, current Zotero domain values, durable ledger records, and local artifact cache. `--dry-run` returns that plan without extraction, cache writes, ledger writes, embedding requests, vector writes, or external vector-database calls.
+
+For `extract`, the plan lists each resolved source path, file size, selected extractor profile, and whether extraction/cache persistence is required. For `add`, it classifies each target as extraction plus later ingestion, chunk/re-embedding from an existing bundle, metadata-only payload refresh, unchanged, or unavailable. When a reusable bundle is locally available, add dry-run derives the provider document and chunks in memory and reports chunk count, embedding request count, and total embedding-text length; it never calls an embedding service. The plan reports selected extractor, chunker, planned embedding, and planned database profiles whenever that stage is relevant.
+
+### Decision: Extraction and indexing state are explicit orchestrator-owned stages
+The orchestrator owns the allowed lifecycle states and transitions. A successful `index extract` persists a validated artifact bundle and records extraction-stage state, but does not chunk, embed, or vector-upsert. `index add` may reuse that state to chunk and plan/perform later ingestion. Ledger state is advanced only after the corresponding stage succeeds; vector-sync completion is committed only after an idempotent vector write succeeds. A retry after an uncertain vector-write outcome repeats deterministic upserts rather than treating Qdrant as the state authority.
+
+Only rich extraction provider tiers participate in artifact-bundle retention in V1. Zotero full text and metadata-only tiers are recreated from the currently resolved curated Zotero domain values, so they record source-tier/content provenance but never require a provider artifact-bundle route.
+
+For a vector-synchronized target, the ledger retains a manifest identity and enumerable prior deterministic point IDs. The manifest identity detects a membership change cheaply; the retained members identify obsolete points when rechunking produces a smaller or otherwise changed set. A hash alone cannot safely support stale-point removal.
+
+### Decision: Use SQLx for the durable indexing-state adapter
+The first durable indexing-state adapter SHALL use SQLx with SQLite. The state-store port remains a small synchronous-domain conversation expressed in concrete records and deterministic transition results; the SQLx adapter performs its database I/O at the integration boundary and owns migrations/transactions. The implementation must not hold a database transaction or borrow across unrelated external awaits.
+
+Rationale:
+- SQLx provides checked query support, migrations, and async SQLite access compatible with the established external-I/O boundary.
+- A state-store port preserves focused in-memory test doubles without abstracting every semantic component.
+
+Alternatives considered:
+- Continue with rusqlite: rejected for this capability because its synchronous access would require additional blocking isolation in the async orchestration path.
+
 ## Risks / Trade-offs
 
 - [MinerU CLI output layout or supported flags can change across releases] → Pin the package version, include its version and effective arguments in extraction identity, and validate required output artifacts for the supported profile.
@@ -349,17 +374,20 @@ Implementation note:
 - [Generic provenance cannot deserialize unknown provider types] → Use generic `ChunkProvenance<T>` only inside statically typed provider paths and a concrete explicitly tagged provider-provenance union at all durable boundaries.
 - [Mixed provider metadata needs filtering] → Preserve valid metadata in Qdrant and create payload indexes for configured provider/chunker metadata paths so a broad search can be refined by a follow-up metadata-filtered search.
 - [CLI process lifecycle may leak children after cancellation] → Explicitly kill and reap a launched child when cancelled or when an opt-in timeout expires.
+- [Dry-run drifts from execution] → Build both dry-run and execution from the same immutable resolved job plan; dry-run suppresses side effects rather than using a separate selection path.
+- [Extraction success is mistaken for indexed success] → Persist explicit orchestrator-owned stage completion and report extraction-only state separately from chunk/vector synchronization.
+- [SQLx migration or transaction failure leaves partial state] → Apply versioned migrations before stateful work and commit each completed stage atomically after its durable side effect succeeds.
 - [The example corpus may omit a valid MinerU element type or optional field] → Treat the committed corpus as the supported contract, validate every corpus example during generation, and require an intentional corpus/schema update when new provider output is accepted.
 - [A failed composition patch could produce partial or invalid generated input] → Use `json_patch::patch` on an owned schema value, propagate its error before code generation, and test a failing patch leaves the source value unchanged.
 - [Generated per-type schemas can drift from the base schema or be nondeterministic] → Sort discovered type values, generate valid JSON arrays rather than JSONL, canonicalize outputs, and verify regeneration is byte-stable.
 
 ## Migration Plan
 
-1. Replace the sidecar assumption with a Rust ingestion module and bundle-first MinerU CLI extraction integration.
+1. Replace the sidecar assumption with a Rust semantic capability bundle and bundle-first MinerU CLI extraction integration.
 2. Implement the semantic extraction contracts, `uvx` CLI execution, complete output-tree retention, generated MinerU types, and bundle-derived MinerUDocument construction.
-4. Add provider-owned text-only and MinerU-native chunking, IndexChunk materialization, deterministic provider renderers, local artifact caching, and SQLite indexing-state tracking.
-5. Upsert chunks into Qdrant using the shared collection contract.
-6. Add a remote MinerU or alternative document-extraction backend in a later change if needed.
+3. Add provider-owned text-only and MinerU-native chunking, IndexChunk materialization, local artifact caching, SQLx indexing-state tracking, and extract/add/sync planning.
+4. Define and implement the shared embedding/vector and Qdrant collection contract in a later planning phase before enabling vector writes.
+5. Add a remote MinerU or alternative document-extraction backend in a later change if needed.
 
 Rollback is achieved by disabling indexing jobs without affecting the Rust MCP query or Zotero core contracts.
 

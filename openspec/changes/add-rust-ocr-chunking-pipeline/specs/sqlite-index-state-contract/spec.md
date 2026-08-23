@@ -14,8 +14,8 @@ The SQLite ledger SHALL record, at minimum, the Zotero version that was indexed 
 - **WHEN** the application compares current Zotero state to the locally recorded indexing ledger
 - **THEN** it can determine whether metadata has changed since the last indexed Zotero version and whether a vector-payload metadata sync is needed
 
-### Requirement: The SQLite ledger SHALL distinguish materialization stages
-The SQLite ledger SHALL track source-content identity, extraction-processing identity, provider-document parser identity, chunk materialization identity, rendering materialization identity when cached, and vector-sync completion separately so changes can be handled independently.
+### Requirement: The SQLite ledger SHALL distinguish orchestrator-owned materialization stages
+The SQLite ledger SHALL track source-content identity, Zotero metadata identity/version, extraction-processing identity, reusable artifact-bundle identity, provider-document parser identity, chunk materialization identity, deterministic chunk/point manifest identity, rendering materialization identity when cached, and vector-sync completion separately so changes can be handled independently. Extraction-stage completion SHALL be distinct from chunk and vector-sync completion.
 
 #### Scenario: Metadata changes but attachment bytes do not
 - **WHEN** the Zotero version changes while the attachment-content identity remains unchanged
@@ -28,6 +28,17 @@ The SQLite ledger SHALL track source-content identity, extraction-processing ide
 #### Scenario: Chunker changes but extraction does not
 - **WHEN** the attachment-content, extraction-processing, and provider-document identities remain unchanged but the chunker identity changes
 - **THEN** the ledger identifies that the existing provider document may be reused while chunks and vector payloads must be rematerialized
+
+### Requirement: The ledger SHALL retain the prior deterministic point membership for a vector-synchronized target
+For every target whose vector synchronization has completed, the ledger SHALL retain or be able to enumerate its prior deterministic point IDs as well as a manifest identity for the complete set. A manifest identity alone SHALL NOT be the sole retained representation of point membership.
+
+#### Scenario: Rechunking produces fewer points
+- **WHEN** a target's prior synchronized point set contains points that are absent from its newly materialized deterministic point set
+- **THEN** the pipeline can enumerate those prior point IDs for removal after successful replacement synchronization without deleting points belonging to another target
+
+#### Scenario: The point set is unchanged
+- **WHEN** the newly materialized deterministic point membership equals the retained prior membership
+- **THEN** the manifest identity permits the pipeline to recognize that no stale-point removal is required
 
 ### Requirement: The SQLite ledger SHALL store the canonical invalidation provenance model
 The SQLite ledger SHALL store the canonical provenance model used for invalidation and synchronization decisions.
@@ -53,3 +64,14 @@ The SQLite ledger SHALL include explicit schema-versioning so database migration
 #### Scenario: Application opens an older local ledger
 - **WHEN** the application detects that the local SQLite schema version is older than the current expected schema version
 - **THEN** it can perform or require a controlled migration before proceeding with stateful indexing work
+
+### Requirement: The ledger SHALL support deterministic plan classifications and atomic stage completion
+The ledger SHALL support classifying a resolved target as unchanged, extraction required, reusable extraction requiring chunk rematerialization, metadata-only payload refresh, or unavailable for the selected configuration. It SHALL record a stage as complete only after that stage's durable side effect succeeds. Vector-sync completion SHALL be recorded only after its idempotent vector write succeeds; an uncertain or failed write SHALL remain retryable through deterministic point identities rather than treating Qdrant as state authority.
+
+#### Scenario: An extract-only job succeeds
+- **WHEN** `index extract` successfully persists a validated artifact bundle
+- **THEN** the ledger records extraction-stage completion and artifact identity but does not record chunk or vector-sync completion
+
+#### Scenario: Vector synchronization fails after planning
+- **WHEN** a later indexing job cannot confirm its vector write
+- **THEN** the ledger does not record vector-sync completion and a retry can repeat deterministic upserts

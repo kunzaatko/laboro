@@ -1,7 +1,14 @@
 ## ADDED Requirements
 
-### Requirement: Indexing SHALL prefer ContentProvider extraction results
-The system SHALL prefer a valid ContentProvider result as the source for chunking and embedding when available. It SHALL invoke that provider's native chunking pipeline.
+### Requirement: Indexing configuration SHALL select a compatible provider-owned capability profile
+The indexing configuration SHALL select an extractor/provider profile and a compatible provider-owned chunking profile. It SHALL NOT expose an independently resolved source-selector component or a global provider/chunker compatibility matrix.
+
+#### Scenario: A MinerU profile is selected
+- **WHEN** the user selects a MinerU indexing profile and supported chunking configuration
+- **THEN** the job plan reports that selected extractor and chunking configuration and uses only the compatible MinerU-native document-to-chunk pipeline
+
+### Requirement: Indexing SHALL prefer a configured ContentProvider result when available
+The system SHALL prefer a valid result from the configured ContentProvider as the source for chunking and later embedding when available. It SHALL invoke that provider's native chunking pipeline.
 
 #### Scenario: MinerU structured output is available
 - **WHEN** the Rust indexing pipeline has valid MinerU structured artifacts for a document

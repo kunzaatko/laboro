@@ -11,8 +11,12 @@ The Rust application SHALL expose an `mcp` subcommand for serving the MCP interf
 - **WHEN** the user invokes the `index` subcommand
 - **THEN** the application runs index-management behavior rather than starting the MCP server
 
-### Requirement: The `index` concern SHALL expose `add` and `sync` workflows
-The phase-1 indexing surface SHALL expose explicit add/upsert behavior and synchronization behavior as separate subcommands.
+### Requirement: The `index` concern SHALL expose `extract`, `add`, and `sync` workflows
+The phase-1 indexing surface SHALL expose explicit extraction, add/upsert planning, and synchronization behavior as separate subcommands.
+
+#### Scenario: Explicit extraction request
+- **WHEN** the user invokes `index extract` for a selected scope
+- **THEN** the application resolves the same targets used by indexing, persists successful extraction artifacts and extraction-stage state, and does not chunk, embed, or vector-upsert solely because of that command
 
 #### Scenario: Explicit indexing request
 - **WHEN** the user invokes `index add`
@@ -46,3 +50,18 @@ When no selectors are provided, `index sync` SHALL synchronize every target curr
 #### Scenario: Sync without selectors
 - **WHEN** the user invokes `index sync` with no collection or item selector
 - **THEN** the application syncs the set of targets currently tracked by the local indexing state ledger
+
+### Requirement: Index workflows SHALL support non-mutating dry-run planning
+Each phase-1 index workflow SHALL accept `--dry-run` and return a structured plan without performing extraction, cache writes, ledger writes, embedding requests, vector writes, or vector-database reads.
+
+#### Scenario: Dry-run extraction
+- **WHEN** the user invokes `index extract` with `--dry-run`
+- **THEN** the application reports each resolved source path, file size, selected extractor configuration, and planned extraction/cache work without changing local state
+
+#### Scenario: Dry-run add with a reusable artifact bundle
+- **WHEN** the user invokes `index add` with `--dry-run` and a locally reusable extraction bundle exists
+- **THEN** the application derives the provider document and chunks in memory and reports the planned chunk count, embedding request count, total embedding-text length, selected chunker configuration, and planned embedding/database configurations without contacting an embedding or vector service
+
+#### Scenario: Dry-run add requires extraction
+- **WHEN** the user invokes `index add` with `--dry-run` for a target without a reusable extraction bundle
+- **THEN** the application reports the planned extraction and later ingestion intent plus the selected extractor, chunker, planned embedding, and planned database configurations without running extraction

@@ -36,6 +36,20 @@ The cache model SHALL treat the complete MinerU CLI output bundle as the canonic
 - **WHEN** the indexing pipeline needs a parsed provider document, Markdown, or another derived output from a cached MinerU CLI output bundle
 - **THEN** it may derive that output from the canonical bundle rather than treating a materialized path as the primary cached identity
 
+### Requirement: Provider parsing SHALL validate reusable artifact bundles
+The cache SHALL retain provider artifacts as opaque named entries. Before a cached bundle is accepted for provider-document reuse, provider-local parsing SHALL validate the required supported artifacts and return a structured parsing failure for missing, ambiguous, or malformed inputs.
+
+#### Scenario: A cached MinerU bundle is malformed
+- **WHEN** a cached MinerU bundle does not contain exactly the required supported structured artifact
+- **THEN** provider-document derivation fails structurally and the bundle is not treated as a valid reusable provider document
+
+### Requirement: Cache reuse SHALL not suppress required downstream rematerialization
+A reusable extraction bundle SHALL not by itself make chunk materialization, planned embedding, or payload synchronization current. A changed chunker identity/configuration SHALL preserve extraction-bundle reuse while requiring new chunk planning and later ingestion.
+
+#### Scenario: Chunker configuration changes after extraction
+- **WHEN** attachment content and extraction processing remain equivalent but the selected chunker configuration changes
+- **THEN** the pipeline reuses the valid extraction bundle and plans chunk rematerialization rather than rerunning extraction
+
 ### Requirement: Extraction cache identity SHALL support deterministic cleanup and debugging
 The cache model SHALL preserve enough identity information to explain why a cached artifact was reused or invalidated.
 

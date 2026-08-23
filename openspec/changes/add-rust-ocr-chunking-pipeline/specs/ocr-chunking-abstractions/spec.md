@@ -58,12 +58,12 @@ The internal Chunker runtime seam SHALL use associated `Input` and `Output` type
 - **WHEN** a built-in MinerU layout-aware chunker is selected
 - **THEN** its input type is MinerUDocument and its output type may retain MinerU-specific chunk information
 
-### Requirement: Provider selection SHALL select whole provider pipelines
-The runtime composition boundary SHALL select a finite built-in set of ContentProviders through explicit dispatch. It SHALL select a provider-owned chunking pipeline as a unit and SHALL NOT maintain an independently configurable provider/chunker compatibility matrix, require a third-party plugin registry, or use a heterogeneous `dyn Chunker` collection.
+### Requirement: Provider profiles SHALL select compatible provider-owned pipelines
+The runtime composition boundary SHALL select a finite built-in set of ContentProvider profiles through explicit dispatch. A profile SHALL include supported provider-owned chunking configuration and select a provider-owned document-to-specialized-chunk pipeline as a unit. It SHALL NOT maintain a global compatibility matrix, require a third-party plugin registry, or use a heterogeneous `dyn Chunker` collection.
 
 #### Scenario: A built-in provider is selected
-- **WHEN** orchestration selects MinerU
-- **THEN** it invokes the MinerU-owned document-to-specialized-chunk pipeline without resolving a separately configured generic chunker
+- **WHEN** orchestration selects a MinerU profile with supported chunking configuration
+- **THEN** it invokes the corresponding MinerU-owned document-to-specialized-chunk pipeline without resolving a generic chunker from another provider
 
 ### Requirement: Shared chunk contracts SHALL be separate from provider-specific implementations
 The shared Chunker trait, specialized-chunk materialization contract, IndexChunk, canonical location, and chunk-metadata envelope SHALL live in one common semantic chunk-contract module. A ContentProvider-specific Chunker implementation SHALL live within that provider's extraction submodule and SHALL implement the shared contracts.
@@ -132,6 +132,17 @@ The semantic storage module SHALL own enum-driven runtime dispatch from configur
 #### Scenario: Configured MinerU artifacts are stored
 - **WHEN** the configured provider kind is MinerU
 - **THEN** storage dispatch selects the MinerU artifact implementation and invokes the common trait-bounded retention helper without exposing MinerU bundle internals to other storage code
+
+### Requirement: Only rich extraction providers SHALL participate in artifact-bundle retention in V1
+V1 artifact-bundle retention SHALL be limited to source tiers produced by a rich extraction provider. Zotero full-text and metadata-only source tiers SHALL be reconstructed from current curated Zotero domain values and SHALL NOT require a retained provider artifact bundle.
+
+#### Scenario: Zotero full text is selected
+- **WHEN** a target is indexed from Zotero full text because rich extraction is unavailable
+- **THEN** the pipeline records its source-tier and content provenance without attempting provider artifact-bundle retention or retrieval
+
+#### Scenario: Metadata-only content is selected
+- **WHEN** a target is indexed from permitted metadata-only content
+- **THEN** the pipeline records its source-tier and content provenance without creating or requiring an artifact bundle
 
 ### Requirement: Provider-owned renderers SHALL not affect chunk identity
 A ContentProvider MAY expose deterministic renderers or derived views for its native document. Renderer identity, version, and policy SHALL be part of rendering-cache identity only and SHALL NOT change IndexChunk identity.

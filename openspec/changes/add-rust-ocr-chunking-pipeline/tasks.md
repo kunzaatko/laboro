@@ -8,8 +8,8 @@
 - [x] 1.3c Add `json-patch` as a justified build dependency and compose the `content_list_v2` schema in `build.rs`: dynamically construct and atomically apply an RFC 6902 replacement of `MineruElement` with a `oneOf` of type-specific variants using required single-value `enum` tags before Typify runs.
 - [x] 1.3d Adapt MinerU parsing and text extraction to the generated discriminated `MineruElement`/content shape without leaking generated provider types outside the MinerU module.
 - [x] 1.4 Implement the manual MinerU HTTP client for only `POST /file_parse`, `POST /tasks`, `GET /tasks/{task_id}`, and `GET /tasks/{task_id}/result`; use shared execution facilities and provider-local response validation rather than Progenitor or the incomplete OpenAPI success schemas.
-- [ ] 1.5 Define target-aware local path selection for extraction artifact cache and SQLite state, using the state directory when available and a local data directory fallback on targets that do not expose state directories.
-- [ ] 1.6 Define the phase-1 CLI surface for `mcp`, `index add`, and `index sync`, including selector handling for `--collection`, `--item`, and `--all`.
+- [ ] 1.5 Define target-aware local path selection for extraction artifact cache and SQLx SQLite state, using the state directory when available and a local data directory fallback on targets that do not expose state directories; verify target-path tests cover both branches.
+- [ ] 1.6 Define the phase-1 CLI surface for `mcp`, `index extract`, `index add`, and `index sync`, including selector handling for `--collection`, `--item`, `--all`, and `--dry-run`; verify CLI parsing and command-plan snapshots.
 
 ## 2. Semantic extraction, chunking, provenance, and rendering contracts
 
@@ -27,15 +27,13 @@
 
 ## 3. Ingestion pipeline
 
-- [ ] 3.1 Implement the source-priority pipeline that prefers ContentProvider extraction,
-  then obtains Zotero full-text and metadata-only fallback values through the
-  curated Zotero read capability.
+- [ ] 3.1 Implement the configuration-selected provider profile and deterministic availability fallback that prefers configured ContentProvider extraction, then obtains Zotero full-text and metadata-only values through the curated Zotero read capability; verify providers never own Zotero-derived metadata or content provenance.
 - [x] 3.2 ~~Implement managed `uvx` MinerU session supervision and external HTTP selection, then obtain structured artifacts through the synchronous flow.~~ SUPERSEDED by task group 5 (see the group-5 header): delivered instead via the bundle-first one-shot CLI extraction.
 - [x] 3.3 Implement local caching of MinerU ZIP artifact bundles with deterministic keys based on attachment bytes, provider/version/configuration, and provider-document parser schema.
-- [ ] 3.4 Define and implement the local SQLite indexing-state ledger so restart-safe indexing decisions do not depend on Qdrant introspection.
-- [ ] 3.5 Materialize IndexChunks into Qdrant payloads with full Zotero-native metadata, explicit provenance, canonical locations, and configured indexable namespaced chunk metadata.
-- [ ] 3.6 Implement metadata-only payload resync as a full payload overwrite for existing deterministic point IDs.
-- [ ] 3.7 Add contract validation so the Rust indexing pipeline refuses to write into an incompatible Qdrant collection.
+- [ ] 3.4 Define and implement the SQLx SQLite indexing-state adapter, versioned migrations, atomic orchestrator-owned extraction/chunk/vector stage records, and enumerable prior point membership for completed vector sync; verify migration, smaller-rechunk stale-point planning, and failed-stage retry behavior.
+- [ ] 3.5 Implement immutable index job planning shared by execution and `--dry-run`, classifying unchanged, extraction-required, reusable-extraction/chunking, metadata-refresh, and unavailable targets; verify dry-run creates no cache, ledger, embedding, vector, or vector-database side effects.
+- [ ] 3.6 Implement `index extract` from the shared resolver and plan, persisting only validated artifact bundles and extraction-stage ledger state; verify extract does not chunk, embed, or vector-upsert.
+- [ ] 3.7 Defer Qdrant payload materialization, metadata-only vector resync, collection compatibility validation, and all embedding/vector execution until the later shared embedding/retrieval contract defines the common client, configuration, and collection schema.
 
 ## 4. Verification
 
@@ -53,11 +51,12 @@
 - [ ] 4.7 Add tests that prove the SQLite ledger preserves enough state to detect metadata-only resyncs separately from extraction/chunk invalidation.
 - [ ] 4.8 Add tests that prove metadata-only changes trigger full payload overwrite against existing point IDs without rerunning extraction.
 - [ ] 4.9 Add idempotency tests that prove reindexing unchanged provider-document content reuses logical chunk identities instead of creating duplicates while different provider representations remain distinct.
-- [ ] 4.10 Add tests that prove phase-1 CLI selectors behave correctly for `index add --collection`, `index add --item`, `index add --all`, and default `index sync` behavior.
-- [ ] 4.11 Add integration tests or scripted CLI verification that exercise `index add` and `index sync` end-to-end against controlled fixtures, SQLite state, managed MinerU, and Qdrant.
+- [ ] 4.10 Add tests that prove phase-1 CLI selectors and `--dry-run` behave correctly for `index extract`, `index add --collection`, `index add --item`, `index add --all`, and default `index sync` behavior.
+- [ ] 4.11 Add integration tests or scripted CLI verification that exercise `index extract`, planning, cache reuse, and SQLx state transitions against controlled fixtures; defer Qdrant verification until its shared contract exists.
 - [ ] 4.12 Add comparison-harness tests that run selected provider/chunker profiles against a fixed corpus and report structural retention, chunk counts, latency, cache reuse, provenance completeness, and deterministic stability.
 - [ ] 4.13 Add metadata contract tests that validate schema namespaces, reserved-key rejection, value/size/nesting limits, configured Qdrant metadata filters, and mixed-provider metadata retrieval.
 - [ ] 4.14 Add artifact-retention tests that prove provider-agnostic storage helpers operate through trait bounds, configuration dispatch selects MinerU correctly, and rehydrated MinerU bundles expose required named artifacts.
+- [ ] 4.15 Add tests proving that full-text and metadata-only source tiers do not request artifact-bundle retention or retrieval while preserving their source-tier/content provenance.
 
 ## 5. MinerU CLI extraction replacement
 

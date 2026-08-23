@@ -22,6 +22,13 @@ The canonical provenance model SHALL be nested and SHALL distinguish shared cont
 - **WHEN** the system records provenance for a chunk or indexed record
 - **THEN** the extraction-provenance portion identifies provider kind, pinned provider package/version, effective processing configuration, and parser schema that produced the provider document
 
+### Requirement: Parent orchestration SHALL own Zotero-derived provenance and metadata
+Target resolution and orchestration SHALL own full Zotero metadata, item identity, attachment identity, source version, and source-tier selection. They SHALL construct the shared content-provenance input for a provider pipeline. Providers SHALL own only extraction facts and typed provider-local document provenance; they SHALL NOT reinterpret Zotero routing, item metadata, or source-tier policy.
+
+#### Scenario: A provider-native chunk is materialized
+- **WHEN** the selected provider produces a specialized chunk
+- **THEN** materialization combines parent-supplied content provenance and Zotero metadata with provider-supplied extraction and provider-local provenance into the canonical persisted record
+
 ### Requirement: Provenance SHALL have typed provider-local and concrete persisted forms
 Provider-local processing SHALL represent common and provider-specific provenance through a generic `ChunkProvenance<T>` composition, where `T` supplies the common provider-provenance behavior. The SQLite and Qdrant contract SHALL persist one concrete explicitly tagged provider-provenance union rather than a trait object, untagged JSON, or a generic type whose parameter is unknown at deserialization.
 
