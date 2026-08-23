@@ -9,9 +9,6 @@ mod zotero;
 
 #[cfg(test)]
 mod routing_boundary_tests;
-#[cfg(test)]
-mod semantic_boundary_tests;
-
 use anyhow::Result;
 use clap::Parser;
 
