@@ -173,9 +173,10 @@ fn compose_mineru_content_list_schema(
     }
 
     let mut variants: Vec<Value> = Vec::new();
-    // Per-type (prefixed) definitions only; the base schema's own merged
+    // Per-type (prefixed) definitions only. The base schema's own merged
     // mixed-shape definitions are discarded to avoid name collisions once the
-    // element is replaced by the discriminated union.
+    // element is replaced by the discriminated union; each per-type schema
+    // carries its own (self-contained) copy of any shared leaf types.
     let mut merged_defs: Map<String, Value> = Map::new();
 
     for file in &type_files {
@@ -254,7 +255,8 @@ fn json_ptr(pointer: &str) -> Result<json_patch::jsonptr::PointerBuf, Box<dyn st
 
 /// Rewrite every `$ref` in `value` whose target is a definition in `per_defs` to a
 /// type-prefixed definition in `out` (BFS over reachable definitions, so a
-/// definition's own nested `$ref`s are also migrated).
+/// definition's own nested `$ref`s are also migrated). Per-type schemas are
+/// self-contained, so this is all the composition needs: no cross-schema dedup.
 fn rewrite_and_collect(
     value: &mut serde_json::Value,
     per_defs: &serde_json::Map<String, serde_json::Value>,

@@ -127,7 +127,7 @@ mod tests {
             when.method(GET).path("/tasks/t1/result");
             then.status(200).json_body(serde_json::json!({
                 "code": 0,
-                "data": { "content_list": [[{ "type": "title", "bbox": [], "content": { "level": 1, "title_content": [] } }]] }
+                "data": { "content_list": [[{ "type": "title", "bbox": [0, 0, 10, 10], "content": { "level": 1, "title_content": [] } }]] }
             }));
         });
         let transport = MineruTransport::Task(test_client(&server));
