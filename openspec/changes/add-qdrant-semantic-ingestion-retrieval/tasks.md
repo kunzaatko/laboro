@@ -1,6 +1,6 @@
 ## 1. Collection contract
 
-- [ ] 1.1 Define the initial Qdrant collection name, named dense vector contract, IndexChunk payload version fields, and configurable canonical plus namespaced chunk-metadata payload-index paths in shared semantic configuration.
+- [ ] 1.1 Define the initial Qdrant collection name, embedding-profile canonical vector-name validation, named dense vector contract, IndexChunk payload version fields, and configurable canonical plus namespaced chunk-metadata payload-index paths in shared semantic configuration.
 - [ ] 1.2 Implement collection creation and validation logic that fails cleanly on contract mismatches.
 
 ## 2. Payload and filtering model
@@ -10,8 +10,9 @@
 
 ## 3. Semantic query path
 
-- [ ] 3.1 Implement dense query embedding in Rust and issue filtered semantic queries against Qdrant.
-- [ ] 3.2 Return semantic results with chunk text, scores, parent linkage, canonical location, and fully deserializable canonical and namespaced metadata payloads.
+- [ ] 3.1 Implement application-managed dense embedding and Qdrant ingestion synchronization: update only the active profile's named vector for existing points, preserve other profile vectors/shared payload, remove stale profile vectors, and delete whole points only when ledger membership is empty; verify lifecycle write completion precedes ledger state updates.
+- [ ] 3.2 Implement dense query embedding in Rust and issue filtered semantic queries against the active embedding profile's named vector.
+- [ ] 3.3 Return semantic results with chunk text, scores, parent linkage, canonical location, and fully deserializable canonical and namespaced metadata payloads.
 
 ## 4. Forward-compatibility and validation
 

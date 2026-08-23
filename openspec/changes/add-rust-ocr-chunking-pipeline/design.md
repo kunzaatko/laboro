@@ -335,20 +335,34 @@ Rationale:
 Implementation note:
 - The initial payload-resync mechanism will use a full payload overwrite for existing point IDs rather than field-level patch semantics.
 
+### Decision: User-selected indexing configuration selects one compatible source mode and capability profile
+The indexing capability receives one explicit configuration describing exactly one selected source mode, the selected extractor profile when needed by that mode, and its compatible provider-owned chunking profile. This configuration is an input to planning and execution, not a second independently resolved source-selector subsystem.
+
+The orchestrator does not infer source quality or select fallbacks. If the selected mode cannot produce valid content for a target, it returns a structured failure to delivery. The user or developer decides whether to correct the selected configuration, source, or provider behavior.
+
+Rationale:
+- The user can see and reproduce the exact source and capability configuration used by a job.
+- A provider may expose supported chunking profiles without permitting arbitrary cross-provider chunker combinations.
+- A source-mode fallback chain: rejected because it imposes an unrequested quality ordering and can hide source/provider failures.
+
+Alternatives considered:
+- Separate SourceSelector runtime seam: rejected because it duplicates orchestration policy without adding a substitution need.
+- Globally configurable provider/chunker matrix: rejected because it permits unsupported combinations and weakens provider ownership.
+
 ### Decision: Parent orchestration owns Zotero metadata and content provenance
 Target resolution and orchestration own the Zotero item, attachment, source-version, source-tier, and full metadata inputs. They construct `ContentProvenance` and pass it into the selected provider pipeline. A provider owns only extraction facts and its typed provider-local document provenance. Materialization combines those values into the canonical persisted provenance; providers do not query or reinterpret Zotero transport, item metadata, or source-tier policy.
 
-### Decision: Plan before mutation and expose dry-run output
-Every `index extract`, `index add`, and `index sync` invocation first resolves targets and produces a concrete job plan from the selected configuration, current Zotero domain values, durable ledger records, and local artifact cache. `--dry-run` returns that plan without extraction, cache writes, ledger writes, embedding requests, vector writes, or external vector-database calls.
+### Decision: Semantic orchestration plans before mutation; delivery owns dry-run output
+Every `index extract`, `index add`, and `index sync` invocation first resolves targets and produces a concrete job plan from the selected configuration, current Zotero domain values, durable ledger records, and local artifact cache. Semantic orchestration exposes this deterministic plan to delivery and execution. The delivery layer owns `--dry-run` command handling and renders the plan without extraction, cache writes, ledger writes, embedding requests, vector writes, or external vector-database calls.
 
-For `extract`, the plan lists each resolved source path, file size, selected extractor profile, and whether extraction/cache persistence is required. For `add`, it classifies each target as extraction plus later ingestion, chunk/re-embedding from an existing bundle, metadata-only payload refresh, unchanged, or unavailable. When a reusable bundle is locally available, add dry-run derives the provider document and chunks in memory and reports chunk count, embedding request count, and total embedding-text length; it never calls an embedding service. The plan reports selected extractor, chunker, planned embedding, and planned database profiles whenever that stage is relevant.
+For `extract`, the plan lists each resolved source path, file size, selected source mode and extractor profile, and whether extraction/cache persistence is required. For `add`, it classifies each target as extraction plus later chunk materialization, chunk rematerialization from an existing bundle, unchanged, or unavailable for the selected mode. When a reusable bundle is locally available, planning derives the provider document and chunks in memory and reports chunk count; it never calls an embedding service. Embedding request counts, text lengths, and Qdrant/database profile reporting are owned by the later `add-qdrant-semantic-ingestion-retrieval` capability.
 
 ### Decision: Extraction and indexing state are explicit orchestrator-owned stages
 The orchestrator owns the allowed lifecycle states and transitions. A successful `index extract` persists a validated artifact bundle and records extraction-stage state, but does not chunk, embed, or vector-upsert. `index add` may reuse that state to chunk and plan/perform later ingestion. Ledger state is advanced only after the corresponding stage succeeds; vector-sync completion is committed only after an idempotent vector write succeeds. A retry after an uncertain vector-write outcome repeats deterministic upserts rather than treating Qdrant as the state authority.
 
 Only rich extraction provider tiers participate in artifact-bundle retention in V1. Zotero full text and metadata-only tiers are recreated from the currently resolved curated Zotero domain values, so they record source-tier/content provenance but never require a provider artifact-bundle route.
 
-For a vector-synchronized target, the ledger retains a manifest identity and enumerable prior deterministic point IDs. The manifest identity detects a membership change cheaply; the retained members identify obsolete points when rechunking produces a smaller or otherwise changed set. A hash alone cannot safely support stale-point removal.
+For a vector-synchronized target, the ledger retains a manifest identity and enumerable prior deterministic point IDs paired with their embedding-profile vector names. The manifest identity detects a membership change cheaply; the retained members identify obsolete profile vectors when rechunking produces a smaller or otherwise changed set. A hash alone cannot safely support stale-point removal. The later Qdrant capability may delete a whole point only once the ledger establishes that no embedding-profile vector memberships remain.
 
 ### Decision: Use SQLx for the durable indexing-state adapter
 The first durable indexing-state adapter SHALL use SQLx with SQLite. The state-store port remains a small synchronous-domain conversation expressed in concrete records and deterministic transition results; the SQLx adapter performs its database I/O at the integration boundary and owns migrations/transactions. The implementation must not hold a database transaction or borrow across unrelated external awaits.
@@ -359,6 +373,9 @@ Rationale:
 
 Alternatives considered:
 - Continue with rusqlite: rejected for this capability because its synchronous access would require additional blocking isolation in the async orchestration path.
+
+### Decision: Defer embedding and vector schema contracts to Qdrant semantic ingestion and retrieval
+This change does not establish embedding-model, multivector, hybrid-search, reranking, Qdrant collection, or vector-write contracts. It stops at deterministic target resolution, extraction, document construction, chunk materialization, and state planning. `add-qdrant-semantic-ingestion-retrieval` owns embedding/Qdrant planning and execution, including any cost reporting based on materialized chunks. Indexing and retrieval must ultimately use one shared Qdrant client, configuration source, and collection-schema contract.
 
 ## Risks / Trade-offs
 

@@ -14,11 +14,15 @@ implementation types.
   values without depending on Zotero transport implementation details
 
 ### Requirement: The Qdrant collection SHALL define a shared vector contract
-The system SHALL define a named-vector contract shared by Rust query code and Rust ingestion code.
+The system SHALL define a named-vector contract shared by Rust query code and Rust ingestion code. Each embedding profile SHALL declare one validated canonical vector name and its provider/model/configuration identity. Rust ingestion SHALL write to, and Rust querying SHALL query, the named vector selected by the active embedding profile.
 
 #### Scenario: Create or validate the semantic collection
 - **WHEN** a component creates or opens the semantic collection
 - **THEN** it uses the agreed collection name, vector names, distance metric, and vector dimensions
+
+#### Scenario: User returns to a prior embedding profile
+- **WHEN** the user reselects an embedding profile whose named vector already exists in the compatible collection
+- **THEN** ingestion and retrieval select that existing named vector without replacing points in another embedding profile's named vector
 
 #### Scenario: Collection contract mismatch is detected
 - **WHEN** a component detects that the existing collection does not match the shared vector contract
@@ -34,6 +38,25 @@ The initial semantic collection contract SHALL assume that dense embeddings are 
 #### Scenario: Semantic query is executed
 - **WHEN** the Rust MCP performs a dense semantic query
 - **THEN** it provides an application-generated query vector that matches the same embedding contract used for indexed points
+
+### Requirement: Qdrant point synchronization SHALL preserve other embedding-profile vectors
+The Qdrant ingestion path SHALL derive a deterministic point ID from each canonical chunk identity. For an existing point, it SHALL update only the active embedding profile's named vector without overwriting other named vectors or the shared payload. It SHALL remove only stale active-profile vectors enumerated by the durable indexing ledger. It SHALL delete a whole point only when the ledger establishes that no embedding-profile vector memberships remain. It SHALL wait for lifecycle writes whose completion is required before the ledger records vector synchronization.
+
+#### Scenario: Rechunking removes a prior chunk
+- **WHEN** the desired membership omits a point ID retained by the ledger for the same target
+- **THEN** ingestion updates the desired active-profile vectors and removes only the retained stale active-profile vector before committing the new synchronized membership
+
+#### Scenario: A stale chunk remains indexed by another profile
+- **WHEN** the active profile no longer needs a chunk point but the ledger records another embedding-profile vector membership for the same deterministic point ID
+- **THEN** ingestion removes only the active profile's named vector and preserves the point, payload, and other profile vector
+
+#### Scenario: No profile memberships remain for a stale chunk
+- **WHEN** the ledger establishes that no embedding-profile vector memberships remain for a stale deterministic point ID
+- **THEN** ingestion deletes the complete Qdrant point and its shared payload
+
+#### Scenario: A write outcome is not confirmed
+- **WHEN** Qdrant cannot confirm a lifecycle write
+- **THEN** ingestion does not report vector synchronization complete to the ledger and a retry can repeat deterministic synchronization
 
 ### Requirement: The Qdrant payload SHALL preserve canonical IndexChunk values and filterable chunk metadata
 The system SHALL construct payloads from canonical IndexChunk values. It SHALL store filterable Zotero identity fields, full Zotero-native metadata, invalidation provenance including the concrete explicitly tagged provider-provenance union, canonical location, and a versioned namespaced chunk-metadata map. Provider- and chunker-specific metadata SHALL be eligible for payload filtering by default; payload indexes SHALL be created for configured metadata paths. The payload SHALL NOT contain trait-erased or provider-local generic provenance values.

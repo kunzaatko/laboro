@@ -28,12 +28,12 @@ Alternatives considered:
 - Chroma: rejected because it fit the long-term service/query shape less well.
 - LanceDB or Qdrant alternatives: interesting, but Qdrant best matched the current self-hosted service and Rust-query priorities.
 
-### Decision: Use named vectors from the start
-The collection contract will use explicit vector names rather than unnamed dense vectors.
+### Decision: Use embedding-profile-named vectors from the start
+The collection contract will use a validated canonical vector name declared by each embedding profile rather than unnamed dense vectors or a static `dense_v1` name. The embedding profile carries its provider/model/configuration identity separately; the selected profile controls which named vector ingestion writes and retrieval queries.
 
 Rationale:
-- Named vectors improve clarity and make later dense+sparse evolution easier.
-- They reduce ambiguity between Rust, Python, and optional LangChain-assisted components.
+- Model/profile-named vectors allow a user to switch models and later switch back without replacing the prior representation.
+- The validated canonical name prevents unsafe or unstable raw model identifiers from becoming collection schema keys.
 
 Alternatives considered:
 - Unnamed dense vectors: simpler initially, but harder to evolve cleanly.
@@ -80,6 +80,13 @@ Rationale:
 Alternatives considered:
 - Treat Qdrant Cloud inference as the baseline: rejected because the current project direction favors self-hosted and compose-managed operation.
 
+### Decision: Qdrant is the concrete semantic database integration
+The application uses Qdrant directly for collection management, point synchronization, and semantic retrieval. This change SHALL NOT introduce a generic multi-database `VectorStore` abstraction. A focused Qdrant integration module may hide Qdrant SDK request/response types from the rest of the semantic domain, but it is not a substitute-backend seam.
+
+Rationale:
+- Qdrant is the selected and only V1 vector database.
+- A generic storage abstraction would add indirection before there is a replacement need.
+
 ### Decision: Track embedding compatibility practically through the collection contract
 The implementation will rely on Qdrant collection settings and a derived compatibility fingerprint of the effective collection and embedding settings, rather than inventing a parallel abstract embedding schema beyond what is needed for validation and migration decisions.
 
@@ -104,8 +111,8 @@ Rationale:
 
 ## Migration Plan
 
-1. Define the canonical Qdrant collection contract and version it.
-2. Create dense-only ingestion and query flows against that contract.
+1. Define the canonical Qdrant collection contract, embedding-profile vector naming, and versioning.
+2. Create dense-only embedding, ingestion synchronization, and query flows against that contract.
 3. Add payload indexes for the chosen filter keys.
 4. Introduce sparse or hybrid retrieval later using named-vector expansion or collection migration as needed.
 

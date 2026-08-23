@@ -29,12 +29,12 @@ The SQLite ledger SHALL track source-content identity, Zotero metadata identity/
 - **WHEN** the attachment-content, extraction-processing, and provider-document identities remain unchanged but the chunker identity changes
 - **THEN** the ledger identifies that the existing provider document may be reused while chunks and vector payloads must be rematerialized
 
-### Requirement: The ledger SHALL retain the prior deterministic point membership for a vector-synchronized target
-For every target whose vector synchronization has completed, the ledger SHALL retain or be able to enumerate its prior deterministic point IDs as well as a manifest identity for the complete set. A manifest identity alone SHALL NOT be the sole retained representation of point membership.
+### Requirement: The ledger SHALL retain the prior deterministic point and embedding-profile membership for a vector-synchronized target
+For every target whose vector synchronization has completed, the ledger SHALL retain or be able to enumerate its prior deterministic point IDs and associated embedding-profile vector names as well as a manifest identity for the complete set. A manifest identity alone SHALL NOT be the sole retained representation of point membership.
 
 #### Scenario: Rechunking produces fewer points
 - **WHEN** a target's prior synchronized point set contains points that are absent from its newly materialized deterministic point set
-- **THEN** the pipeline can enumerate those prior point IDs for removal after successful replacement synchronization without deleting points belonging to another target
+- **THEN** the later Qdrant ingestion capability can enumerate those prior point/profile memberships for profile-specific vector removal or safe whole-point deletion without deleting vectors belonging to another profile or target
 
 #### Scenario: The point set is unchanged
 - **WHEN** the newly materialized deterministic point membership equals the retained prior membership

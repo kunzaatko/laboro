@@ -4,10 +4,10 @@ The project needs a semantic retrieval layer that better fits a Rust query path,
 
 ## What Changes
 
-- Introduce Qdrant as the vector database for semantic retrieval.
-- Define the shared collection contract for vectors, canonical IndexChunk payload structure, filterable fields including configured provider/chunker metadata, and migration/versioning expectations.
+- Introduce Qdrant as the single vector database for semantic ingestion and retrieval.
+- Define the shared embedding lifecycle and Qdrant collection contract for model-named vectors, canonical IndexChunk payload structure, filterable fields including configured provider/chunker metadata, and migration/versioning expectations.
 - Add a semantic search capability that is separate from Zotero-native metadata/full-text search.
-- Define dense-query behavior for Rust and collection compatibility requirements shared by Rust indexing and Rust querying.
+- Define dense embedding, point synchronization, and query behavior for Rust, plus collection compatibility requirements shared by Rust ingestion and Rust querying.
 - Reserve a forward path for sparse and hybrid retrieval without making it mandatory for the first implementation.
 - Consume canonical Zotero-derived metadata and provenance values from the
   prerequisite bounded Zotero/indexing contracts rather than generated SDK or
@@ -16,7 +16,7 @@ The project needs a semantic retrieval layer that better fits a Rust query path,
 ## Capabilities
 
 ### New Capabilities
-- `semantic-search`: Query Qdrant from the Rust MCP using dense semantic retrieval with metadata filters and chunk provenance in results.
+- `semantic-search`: Ingest materialized chunks through application-managed embeddings and query Qdrant from the Rust MCP using dense semantic retrieval with metadata filters and chunk provenance in results.
 - `qdrant-collection-contract`: Define the Qdrant collection, vector naming, payload schema, and indexing rules shared by Rust querying and Rust ingestion.
 
 ### Modified Capabilities
@@ -24,7 +24,7 @@ None.
 
 ## Impact
 
-- Affects the vector storage backend and the Rust-owned indexing and query paths.
+- Affects the Qdrant vector database and the Rust-owned ingestion and query paths.
 - Depends on Qdrant collection contracts, Rust-side embedding generation, and shared semantic-module IndexChunk/payload contracts.
 - Creates the semantic retrieval plane that complements, but does not replace, Zotero-native search.
 - Depends on `add-zotero-bounded-context` and
