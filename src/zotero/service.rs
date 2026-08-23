@@ -2251,13 +2251,10 @@ pub(crate) fn current_mtime_millis() -> i64 {
 /// the MD5 of the file content.
 pub(crate) fn compute_md5_hex(data: &[u8]) -> String {
     use md5::{Digest, Md5};
-    let mut hasher = Md5::new();
-    hasher.update(data);
-    let digest = hasher.finalize();
-    digest.iter().fold(String::with_capacity(32), |mut acc, b| {
-        acc.push_str(&format!("{b:02x}"));
-        acc
-    })
+    // `hex::encode` produces the same lowercase two-digit-per-byte form as a
+    // manual fold, without per-byte String formatting (the `hex` crate is an
+    // existing direct dependency).
+    hex::encode(Md5::digest(data))
 }
 
 // FIX: I should use some external dependency for this!!! <19-08-2026>

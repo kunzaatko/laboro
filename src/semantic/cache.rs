@@ -99,11 +99,15 @@ impl ZipArtifactCache {
     ) -> RouteResult<RetentionReceipt> {
         let identity = bundle.identity().to_string();
         let path = self.path_for(key);
-        let tmp = self.dir.join(format!(".{}.tmp", key.hex()));
-        // Serialize the bundle's named artifacts into a temp ZIP.
+        // Serialize the bundle's named artifacts into a temp ZIP in the same
+        // directory, then atomically persist it under the target name.
+        // `tempfile` gives collision-resistant temp names and removes the temp
+        // file automatically if persistence fails (the `tempfile` crate is an
+        // existing direct dependency).
+        let mut tmp =
+            tempfile::Builder::new().prefix(".").suffix(".tmp").tempfile_in(&self.dir).map_err(StorageError::Io)?;
         {
-            let file = std::fs::File::create(&tmp).map_err(StorageError::Io)?;
-            let mut writer = zip::ZipWriter::new(std::io::BufWriter::new(&file));
+            let mut writer = zip::ZipWriter::new(std::io::BufWriter::new(tmp.as_file_mut()));
             let options = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
             let mut stored = Vec::new();
             for name in bundle.manifest() {
@@ -115,8 +119,8 @@ impl ZipArtifactCache {
             }
             writer.finish().map_err(|e| StorageError::Zip(e.to_string()))?;
         }
-        // Atomic rename into place.
-        std::fs::rename(&tmp, &path).map_err(StorageError::Io)?;
+        // Atomically replace/create the target from the temp file.
+        tmp.persist(&path).map_err(|e| StorageError::Io(std::io::Error::other(e.to_string())))?;
         Ok(RetentionReceipt {
             identity,
             stored: bundle.manifest(),
