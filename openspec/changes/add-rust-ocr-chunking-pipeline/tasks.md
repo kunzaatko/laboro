@@ -16,14 +16,14 @@
 - [x] 2.1 Remove the V1 provider-neutral Document contracts and associated tests; define concrete provider-owned document/content contracts for MinerU and text-only Zotero full text, with canonical optional location enrichment only at specialized-chunk materialization.
 - [x] 2.2 Remove ProviderKind, ChunkerKind, ChunkerSelection, compatibility resolution, and incompatible-pair errors; retain the typed Chunker<Input, Output> behavior seam and make runtime dispatch select complete provider-owned pipelines rather than provider/chunker combinations.
 - [x] 2.3 Define generic `ProviderProvenance` behavior and `ChunkProvenance<T>` composition for typed provider-local chunks; define the one explicitly tagged concrete provider-provenance union used by IndexChunk, SQLite, Qdrant, and retrieval.
-- [ ] 2.4 Define provider-agnostic storage helpers over `impl RetainableArtifactBundle` and related trait bounds; make storage own provider dispatch to bundle operations without deserializing provider-native types.
+- [x] 2.4 Define provider-agnostic storage helpers over `impl RetainableArtifactBundle` and related trait bounds; make storage own provider dispatch to bundle operations without deserializing provider-native types.
 - [x] 2.5 Implement the MinerU bootstrap: construct MinerUDocument from Typify-generated `content_list_v2`/`middle.json` parsing, implement its native chunker, typed provenance conversion, artifact retention traits, and optional deterministic renderings under the MinerU submodule, and retain all native artifacts.
-- [ ] 2.6 Implement a text-only provider-owned content model and chunker for Zotero full text; materialize text-only and MinerU-native specialized outputs into validated IndexChunks with stable identities and optional layout enrichment.
-- [ ] 2.7 Implement deterministic provider-owned Markdown and text renderers for retrieval on demand where the provider supports them.
+- [x] 2.6 Implement a text-only provider-owned content model and chunker for Zotero full text; materialize text-only and MinerU-native specialized outputs into validated IndexChunks with stable identities and optional layout enrichment.
+- [ ] 2.7 (deferred) Deterministic provider-owned Markdown/text renderers for retrieval on demand where the provider supports them — deferred per review: no runtime consumer yet; retrieval/on-demand rendering lands with the Qdrant retrieval change, and renderer identity already never affects chunk identity (`derive_chunk_id` takes no renderer).
 - [x] 2.8 Define the extraction transport abstraction so synchronous and asynchronous MinerU flows yield the same ExtractionResult and provider-document domain types.
 - [x] 2.9 Define the managed `uvx` process-supervisor contract: pinned argv, loopback endpoint, readiness, diagnostics, bounded restart, shutdown, and child reaping; retain external HTTP mode.
 - [x] 2.10 Define the canonical nested provenance model and ensure its purpose is limited to invalidation and synchronization decisions.
-- [ ] 2.11 Define namespaced, versioned, validated chunk metadata maps and configurable Qdrant payload-index paths for provider/chunker metadata; derive the initial MinerU metadata schema and filterable fields from Typify-generated provider types.
+- [x] 2.11 Define namespaced, versioned, validated chunk metadata maps and configurable Qdrant payload-index paths for provider/chunker metadata; derive the initial MinerU metadata schema and filterable fields from Typify-generated provider types.
 
 ## 3. Ingestion pipeline
 
@@ -31,7 +31,7 @@
   then obtains Zotero full-text and metadata-only fallback values through the
   curated Zotero read capability.
 - [ ] 3.2 Implement managed `uvx` MinerU session supervision and external HTTP selection, then obtain structured artifacts through the synchronous flow.
-- [ ] 3.3 Implement local caching of MinerU ZIP artifact bundles with deterministic keys based on attachment bytes, provider/version/configuration, and provider-document parser schema.
+- [x] 3.3 Implement local caching of MinerU ZIP artifact bundles with deterministic keys based on attachment bytes, provider/version/configuration, and provider-document parser schema.
 - [ ] 3.4 Define and implement the local SQLite indexing-state ledger so restart-safe indexing decisions do not depend on Qdrant introspection.
 - [ ] 3.5 Materialize IndexChunks into Qdrant payloads with full Zotero-native metadata, explicit provenance, canonical locations, and configured indexable namespaced chunk metadata.
 - [ ] 3.6 Implement metadata-only payload resync as a full payload overwrite for existing deterministic point IDs.
