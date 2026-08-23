@@ -238,7 +238,7 @@ release level="patch" dry-run="false": _gh-authenticated
 [doc("Build documentation")]
 [group("dev")]
 @doc open="false":
-    cargo doc {{ if open == "true" { "--open" } else { "" } }}
+    cargo doc --document-private-items {{ if open == "true" { "--open" } else { "" } }}
 
 # NOTE: Unused argument is intentional. If one needs to supply a glob with a '('...')' path this would try to substitute
 # and fail
