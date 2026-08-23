@@ -372,6 +372,7 @@ impl Client {
     ///
     /// The gateway never changes the backend: retries and rate-limit waits
     /// remain within this selected client.
+    #[allow(clippy::result_large_err)]
     pub async fn execute<T, Fut, F>(
         &self,
         class: RequestClass,
