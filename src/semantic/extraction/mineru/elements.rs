@@ -190,7 +190,7 @@ impl ContentListV2SchemaElement {
     /// The bounding box is returned separately because it lives on the container
     /// variant, not on the content structs; the chunker attaches it to a chunk
     /// location while `kind`/`text` come from the returned content view.
-    pub(crate) fn parts(&self) -> (Option<[i32; 4]>, &dyn MineruElement) {
+    pub(crate) fn parts(&self) -> ([i32; 4], &dyn MineruElement) {
         match self {
             Self::Algorithm {
                 bbox,
@@ -255,15 +255,16 @@ impl ContentListV2SchemaElement {
 
 /// Convert a bbox coordinate vector to `[x0, y0, x1, y1]`.
 ///
-/// Returns `None` when fewer than four coordinates are present or any
-/// coordinate is out of the `i32` range (rather than silently saturating).
-fn bbox_to_i32(coords: &[i64]) -> Option<[i32; 4]> {
-    if coords.len() != 4 {
-        return None;
-    }
+/// The bbox is a hard 4-element invariant: MinerU guarantees exactly four
+/// coordinates (`x0, y0, x1, y1`), so anything else is a schema/contract
+/// violation. `expect` (rather than `?`) makes a malformed MinerU bbox a hard
+/// failure instead of silently dropping the bounding box.
+fn bbox_to_i32(coords: &[i64]) -> [i32; 4] {
+    let len = coords.len();
+    assert_eq!(len, 4, "MinerU output bbox has 4 elements, got {len}");
     let mut out = [0i32; 4];
     for (i, c) in coords.iter().enumerate() {
-        out[i] = i32::try_from(*c).ok()?;
+        out[i] = i32::try_from(*c).expect("MinerU output bbox has i32-coordinate values");
     }
-    Some(out)
+    out
 }

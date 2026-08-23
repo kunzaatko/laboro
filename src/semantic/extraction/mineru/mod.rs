@@ -210,9 +210,7 @@ impl Chunker for MineruChunker {
                 let text = content.text();
                 let ordinal = u32::try_from(i).unwrap_or(u32::MAX);
                 let mut location = Location::flat(ordinal);
-                if let Some(bbox) = bbox.map(BBox::new) {
-                    location.bbox = Some(bbox);
-                }
+                location.bbox = Some(BBox::new(bbox));
                 Chunk {
                     text,
                     location,
@@ -317,7 +315,7 @@ mod tests {
         let (content, extraction) = run_provenance();
         let doc = MineruDocument {
             id: "doc-1".to_string(),
-            elements: vec![para("x", vec![])],
+            elements: vec![para("x", vec![0, 0, 10, 10])],
             metadata: BTreeMap::new(),
         };
         let chunker = MineruChunker::new(content, extraction, "cfg");
