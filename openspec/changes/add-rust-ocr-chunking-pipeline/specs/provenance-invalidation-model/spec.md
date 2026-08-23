@@ -20,7 +20,7 @@ The canonical provenance model SHALL be nested and SHALL distinguish shared cont
 
 #### Scenario: Record extraction provenance
 - **WHEN** the system records provenance for a chunk or indexed record
-- **THEN** the extraction-provenance portion identifies provider kind, provider runtime/version, processing configuration, and parser schema that produced the provider document
+- **THEN** the extraction-provenance portion identifies provider kind, pinned provider package/version, effective processing configuration, and parser schema that produced the provider document
 
 ### Requirement: Provenance SHALL have typed provider-local and concrete persisted forms
 Provider-local processing SHALL represent common and provider-specific provenance through a generic `ChunkProvenance<T>` composition, where `T` supplies the common provider-provenance behavior. The SQLite and Qdrant contract SHALL persist one concrete explicitly tagged provider-provenance union rather than a trait object, untagged JSON, or a generic type whose parameter is unknown at deserialization.
@@ -44,9 +44,9 @@ The canonical provenance model SHALL NOT be the primary container for chunk-loca
 - **WHEN** the application needs to locate the cached OCR artifact bundle
 - **THEN** it obtains that information from cache/state records rather than from the provenance model itself
 
-### Requirement: Provenance SHALL distinguish source-tier semantics from provider runtime mode
-The source tier SHALL identify whether indexed content came from rich provider extraction, Zotero full text, or metadata-only fallback. The provider runtime mode, such as managed `uvx` or external HTTP, SHALL be recorded for diagnostics but SHALL NOT change semantic provenance when the extraction-processing identity is equivalent.
+### Requirement: Provenance SHALL distinguish source-tier semantics from execution diagnostics
+The source tier SHALL identify whether indexed content came from rich provider extraction, Zotero full text, or metadata-only fallback. Transient execution facts, including temporary workspace paths, process diagnostics, and configured execution deadline, SHALL NOT change semantic provenance when the extraction-processing identity is equivalent.
 
-#### Scenario: Equivalent MinerU output uses a different runtime mode
-- **WHEN** an equivalent pinned MinerU provider run is served by managed `uvx` rather than an external endpoint
+#### Scenario: Equivalent MinerU output has different transient execution details
+- **WHEN** equivalent pinned MinerU CLI runs use different temporary workspaces or produce different process diagnostics
 - **THEN** unchanged extraction-processing identity and equivalent provider-document content remain eligible for equivalent downstream reuse

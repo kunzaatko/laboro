@@ -2,8 +2,8 @@
 
 The design direction has shifted from a Python indexing sidecar to a Rust-owned ingestion pipeline. Recent exploration showed three important things:
 
-1. MinerU can be treated as an external HTTP service and can also be run locally as a Tokio-supervised `uvx` child process.
-2. The local MinerU OpenAPI describes only four useful endpoints and leaves all success response bodies untyped (`schema: {}`), so a small manual provider-local HTTP client is clearer and safer than generated client scaffolding.
+1. MinerU can be invoked locally through its CLI by a `uvx` child process, producing a complete output tree for one source document.
+2. MinerU's CLI owns any internal temporary service orchestration it needs; ZoteroMCP does not need a readiness probe, task polling loop, externally exposed endpoint, or OpenAPI contract to use that CLI.
 3. MinerU structured outputs retain substantially more than Markdown: reading order, semantic block types, page indices, bounding boxes, captions, tables, figures, equations, and deep layout structure.
 4. Local-source review shows that `content_list_v2` is a practical ordered, layout-aware mapping input, while ZIP bundles retain deeper artifacts such as `middle.json`, `model.json`, rendered Markdown, and derived files.
 
@@ -15,10 +15,10 @@ The intended Rust implementation shape is now more explicit: the application wil
 
 **Goals:**
 - Define the Rust indexing pipeline and its responsibilities.
-- Define the first MinerU integration slice around Typify-generated output types, artifact retention, MinerUDocument construction, and MinerU-owned chunking.
+- Define the first MinerU integration slice around `uvx` CLI invocation, complete artifact retention, bundle-derived MinerUDocument construction, and MinerU-owned chunking.
 - Capture source-priority rules for rich provider extraction, text-only content, and metadata-only fallback.
 - Define shared chunk/location/materialization/provenance contracts, provider-local chunker implementations, and provider-agnostic artifact-retention contracts that allow new providers later.
-- Define managed `uvx` MinerU process supervision with external HTTP as an alternative runtime mode.
+- Define one-shot local `uvx` MinerU CLI execution with caller-supplied supported CLI flags.
 - Define where OCR artifacts and restart-safe indexing state live on disk.
 - Define how cached OCR artifacts are keyed and invalidated.
 - Ensure indexing output matches the shared semantic collection contract.
@@ -26,6 +26,8 @@ The intended Rust implementation shape is now more explicit: the application wil
 **Non-Goals:**
 - Define the Rust semantic-query behavior in detail.
 - Bind the architecture permanently to MinerU as the only document-extraction provider.
+- Support a running MinerU server or a remote HTTP extraction backend in this change.
+- Curate, validate, or normalize MinerU's general CLI option surface beyond arguments needed to protect application-owned input/output isolation.
 - Require a third-party plugin system.
 
 ## Decisions
@@ -68,36 +70,65 @@ Alternatives considered:
 - Start as a multi-crate workspace: deferred until there is clear evidence that compile boundaries or reuse justify it.
 
 ### Decision: Treat document extraction as an external integration boundary
-The system will call document-extraction providers over served APIs rather than embedding their implementation in Rust. MinerU is the first provider and is a document-extraction/understanding provider rather than merely an OCR engine.
+The system will invoke document-extraction providers as external processes rather than embedding their implementation in Rust. MinerU is the first provider and is a document-extraction/understanding provider rather than merely an OCR engine.
 
 Rationale:
-- MinerU is already Python-native and exposes a service interface suitable for external orchestration.
+- MinerU is Python-native and its supported CLI provides a simple process-completion and filesystem-output boundary.
 - This preserves provider flexibility without forcing Python orchestration into the core application.
 
 Alternatives considered:
 - Flattening provider output to Markdown before chunking: rejected because it discards quality-critical structure.
 
-### Decision: Support managed `uvx` and external HTTP MinerU runtime modes
-The default local runtime mode SHALL use an async Tokio supervisor to launch a pinned `uvx` MinerU service process. It SHALL construct explicit argv, bind only to loopback, probe readiness, capture diagnostic output, use bounded restart behavior where configured, and kill and reap the child at indexing-session shutdown. An external HTTP endpoint remains an operational alternative.
+### Decision: Invoke the pinned MinerU CLI through uvx for each extraction
+The local extraction backend SHALL invoke a pinned MinerU package through `uvx`, selecting its `mineru` executable for each source document. The invocation owns a newly created private temporary workspace and supplies the source path and output path. It waits for the child process to complete and collects its output tree.
 
 Rationale:
-- It removes Docker as a normal local requirement while retaining a narrow external process boundary.
-- A warm process per indexing session avoids per-attachment startup overhead.
-- The runtime mode remains outside the synchronous domain core.
+- It removes a global MinerU installation and application-owned server lifecycle while retaining a narrow external process boundary.
+- `uvx` can cache its isolated environment while MinerU model/configuration persistence remains MinerU-owned.
+- The process boundary remains async while parsing, provenance construction, and chunking remain synchronous.
 
 Alternatives considered:
-- Docker-required deployment: rejected as the default because it adds an avoidable operator dependency.
-- One `uvx` process per attachment: rejected because repeated startup and environment resolution are inefficient.
+- Application-managed `uvx` server: rejected because readiness, restart, polling, and server lifecycle are unnecessary application complexity for local CLI use.
+- External HTTP endpoint: deferred; a future backend may implement the same extraction contract.
 
-### Decision: Implement a bounded manual MinerU HTTP client
-The MinerU client will be a provider-local manual client for exactly `POST /file_parse`, `POST /tasks`, `GET /tasks/{task_id}`, and `GET /tasks/{task_id}/result`. It will use the shared HTTP execution facilities and explicitly validate response envelopes before handing artifacts to the MinerU document parser.
+### Decision: Let callers pass through supported MinerU CLI arguments
+The extraction request SHALL carry ordered literal MinerU argument tokens. The backend passes those tokens directly to `mineru`, without a shell. ZoteroMCP owns and supplies the source input and temporary output arguments and rejects caller tokens that attempt to override `-p`/`--path`, `-o`/`--output`, or select `--api-url`.
 
 Rationale:
-- The OpenAPI exposes only a small endpoint surface and leaves successful responses as generic objects.
-- Explicit request construction and response validation keep the provider boundary understandable and avoid code generation for incomplete contracts.
+- It keeps the core integration small while preserving the direct-CLI configurability needed for MinerU backends, methods, language, and feature flags.
+- Application-owned paths preserve single-input isolation and ensure the extractor controls where output is collected.
 
 Alternatives considered:
-- Progenitor-generated client: rejected because its request-generation benefit does not outweigh opaque success-response handling for four endpoints.
+- A curated typed flag model: rejected because it would duplicate a rapidly evolving MinerU CLI surface and prevent callers from using supported flags directly.
+- Fully caller-owned argv: rejected because it would allow callers to redirect input/output or bypass the local-CLI boundary.
+
+### Decision: Extraction backends return bundles; providers derive documents from bundles
+`ExtractionBackend` is the runtime behavior seam for extraction. It accepts a source input and extraction request and returns a non-generic `ExtractionResult` containing an extraction identity and a lossless provider artifact bundle. It does not return a parsed provider document.
+
+MinerU-local code parses `content_list_v2` from `MineruArtifactBundle` into `MineruDocument` after extraction or cache rehydration. The existing MinerU-native chunker continues to consume `MineruDocument` directly. No generic document-parser trait is introduced: bundle-to-document parsing is provider-local concrete behavior, while backend selection remains the only runtime seam.
+
+Rationale:
+- The complete bundle is the durable extraction result and can be cached and reprocessed without rerunning MinerU.
+- It separates external extraction from synchronous provider-native document parsing and chunking.
+- It leaves a future local/remote backend able to return the same bundle-first result without changing downstream provider logic.
+
+Alternatives considered:
+- Return a document and bundle from the backend: rejected because it makes the transient extraction call, rather than the retained bundle, the source of the provider document.
+- Introduce a generic bundle-to-document trait: rejected because provider parsing is a concrete provider responsibility, not a currently required polymorphic seam.
+
+### Decision: Retain the complete regular-file output tree as a bundle
+After successful CLI completion, the MinerU backend retains every regular file written below its private output root under a stable relative artifact name. A supported profile must yield one canonical Markdown artifact and one supported `content_list_v2` artifact; output discovery rejects missing or ambiguous required artifacts. The system relies on the private workspace and supported MinerU output contract and does not perform symlink-specific validation.
+
+Rationale:
+- Retaining all outputs preserves future MinerU artifacts without an application-maintained allowlist.
+- Required files make provider-document parsing and canonical text availability testable.
+
+Alternatives considered:
+- Retain only known file names: rejected because it silently discards useful provider output and creates an upgrade-maintenance burden.
+- Retain Markdown only: rejected because it prevents structure-aware document rehydration and chunking.
+
+### Decision: Make execution deadlines opt-in and preserve cancellation cleanup
+The extraction request carries `Option<Duration>` for an execution deadline, with `None` as the default. Without a deadline, the backend waits for MinerU completion. On explicit cancellation or configured timeout, the backend terminates and reaps the launched child, preserving the private workspace only when diagnostic-retention policy requests it.
 
 ### Decision: Generate MinerU output types with Typify
 The MinerU submodule will use Typify in `build.rs` to generate private Rust types from version-controlled JSON Schemas for supported `content_list_v2` and `middle.json` output structures. The build SHALL write generated code to `OUT_DIR`, include it privately from `semantic::extraction::mineru`, and rerun when any consumed schema artifact changes.
@@ -166,26 +197,15 @@ Rationale:
 - The indexing concern is operationally distinct from serving MCP requests.
 - The selector model gives a usable first indexing surface without committing yet to every future operational subcommand.
 
-### Decision: Phase 1 constructs MinerUDocument before provider-owned chunking
-The first implementation slice will retain the MinerU artifact bundle, construct MinerUDocument from Typify-generated types for `content_list_v2` and `middle.json`, and invoke the MinerU-owned native chunker directly. Markdown and other views are optional deterministic provider-owned renderings for retrieval and display.
+### Decision: Phase 1 derives MinerUDocument from the retained output bundle before provider-owned chunking
+The first implementation slice will construct MinerUDocument from the retained bundle's supported `content_list_v2` artifact and invoke the MinerU-owned native chunker directly. Markdown is a required retained artifact; `middle.json`, model output, images, and other CLI artifacts are retained raw unless and until a reviewed parser contract needs them.
 
 Rationale:
 - `content_list_v2` supplies an ordered, page-aware, bbox-bearing representation suitable for initial structure-aware chunking.
-- The artifact bundle preserves `middle.json` and native files for debugging, remapping, and later advanced chunkers without leaking provider types into the domain core.
+- The complete artifact bundle preserves native files for debugging, remapping, and later advanced chunkers without leaking provider types into the domain core.
 
 Alternatives considered:
 - Markdown-first chunking: rejected because it creates a lossy and throwaway initial contract.
-
-### Decision: Extraction transport abstraction supports sync and async MinerU flows
-The extraction integration layer will support synchronous parse requests and asynchronous task-based requests, both normalizing to the same ExtractionResult and concrete provider-document domain contracts.
-
-Rationale:
-- The live service exposes both `/file_parse` and `/tasks/.../result` as meaningful transport modes.
-- Async tasks are a natural fit for larger documents and artifact-oriented retrieval.
-- Supporting both at the abstraction boundary avoids coupling future cache and retry behavior to only one transport style.
-
-Alternatives considered:
-- Sync-only abstraction: rejected because it would make later ZIP-oriented or long-running OCR flows awkward.
 
 ### Decision: Use traits selectively at runtime seams and concrete types for shared data contracts
 The Rust architecture will use trait-based abstractions for ContentProviders, shared chunk contracts, and provider artifact retention/retrieval. It will use concrete shared structs and enums for persisted or serialized contracts such as Document, IndexChunk, provenance, SQLite records, and Qdrant payloads.
@@ -317,7 +337,8 @@ Implementation note:
 
 ## Risks / Trade-offs
 
-- [MinerU OpenAPI success responses are untyped] → Keep generated request models, but define manual response parsers and explicit failure handling in the Rust domain layer.
+- [MinerU CLI output layout or supported flags can change across releases] → Pin the package version, include its version and effective arguments in extraction identity, and validate required output artifacts for the supported profile.
+- [MinerU CLI can run for a long time] → Default to no deadline, expose an opt-in timeout, and kill/reap only for explicit cancellation or configured timeout.
 - [Extraction and parsing can fail or be expensive] → Make the fallback chain explicit and allow metadata-only indexing when necessary.
 - [Cached ZIP artifacts may consume significant disk space] → Treat them as cache data with deterministic keys and eventual cleanup policies.
 - [State/data directory behavior differs by OS] → Make the directory selection target-aware and explicit in the contract.
@@ -327,24 +348,21 @@ Implementation note:
 - [Provider metadata may drift or become oversized] → Materialize specialized chunks into IndexChunk through a schema-versioned, namespaced JSON-object map with reserved-key, shape, size, and nesting validation.
 - [Generic provenance cannot deserialize unknown provider types] → Use generic `ChunkProvenance<T>` only inside statically typed provider paths and a concrete explicitly tagged provider-provenance union at all durable boundaries.
 - [Mixed provider metadata needs filtering] → Preserve valid metadata in Qdrant and create payload indexes for configured provider/chunker metadata paths so a broad search can be refined by a follow-up metadata-filtered search.
-- [Managed process lifecycle may leak children] → Require readiness, bounded restart, explicit shutdown, kill-if-needed, and child reaping in the supervisor contract.
+- [CLI process lifecycle may leak children after cancellation] → Explicitly kill and reap a launched child when cancelled or when an opt-in timeout expires.
 - [The example corpus may omit a valid MinerU element type or optional field] → Treat the committed corpus as the supported contract, validate every corpus example during generation, and require an intentional corpus/schema update when new provider output is accepted.
 - [A failed composition patch could produce partial or invalid generated input] → Use `json_patch::patch` on an owned schema value, propagate its error before code generation, and test a failing patch leaves the source value unchanged.
 - [Generated per-type schemas can drift from the base schema or be nondeterministic] → Sort discovered type values, generate valid JSON arrays rather than JSONL, canonicalize outputs, and verify regeneration is byte-stable.
 
 ## Migration Plan
 
-1. Replace the sidecar assumption with a Rust ingestion module and MinerU client integration.
-2. Generate the MinerU request client from the OpenAPI and add domain-level response parsing.
-3. Implement the semantic module contracts, managed `uvx` MinerU supervision and external HTTP mode, generated MinerU types, and MinerUDocument construction.
+1. Replace the sidecar assumption with a Rust ingestion module and bundle-first MinerU CLI extraction integration.
+2. Implement the semantic extraction contracts, `uvx` CLI execution, complete output-tree retention, generated MinerU types, and bundle-derived MinerUDocument construction.
 4. Add provider-owned text-only and MinerU-native chunking, IndexChunk materialization, deterministic provider renderers, local artifact caching, and SQLite indexing-state tracking.
 5. Upsert chunks into Qdrant using the shared collection contract.
-6. Add asynchronous MinerU task orchestration or alternative document-extraction providers in later changes if needed.
+6. Add a remote MinerU or alternative document-extraction backend in a later change if needed.
 
 Rollback is achieved by disabling indexing jobs without affecting the Rust MCP query or Zotero core contracts.
 
 ## Open Questions
 
-- Which MinerU `content_list_v2` and `middle.json` schema versions and fields are supported by the initial generated/maintained Rust types?
 - Which provider/chunker metadata paths should receive Qdrant indexes by default versus be enabled explicitly by configuration?
-- What exact MinerU `uvx` command, readiness probe, and pinned package/version constitute the supported managed runtime contract?

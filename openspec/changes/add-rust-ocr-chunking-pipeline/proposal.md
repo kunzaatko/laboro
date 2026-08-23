@@ -5,7 +5,7 @@ The project intends to keep the indexing and semantic-ingestion control plane in
 ## What Changes
 
 - Repurpose the previously planned sidecar scope into a Rust-owned document indexing pipeline.
-- Define a small handwritten MinerU HTTP client for the four served endpoints (`POST /file_parse`, `POST /tasks`, `GET /tasks/{task_id}`, and `GET /tasks/{task_id}/result`) and a Tokio-supervised local `uvx` runtime mode, eliminating Docker as a normal MinerU deployment requirement.
+- Replace the planned MinerU HTTP client and application-managed server with a local `uvx`-launched MinerU CLI extraction boundary. Callers can pass supported MinerU CLI flags while the application owns input/output isolation, captures the complete output tree as a bundle, and derives structured documents from that bundle.
 - Establish `semantic` as the root library module for semantic indexing and retrieval, including document contracts, extraction, chunking, state, Qdrant payloads, and orchestration.
 - Make each ContentProvider own its concrete content/document type and compatible chunker, while retaining lossless provider artifact bundles such as `middle.json` and ZIP outputs. **BREAKING**: the V1 shared `Document` projection and provider/chunker compatibility matrix are removed.
 - Define shared Chunker, generic `ChunkProvenance<T>`, canonical IndexChunk, and retainable-artifact contracts. Provider-specific chunker and provenance implementations live with their ContentProvider; a concrete tagged provenance union is used at the SQLite/Qdrant boundary.
@@ -39,7 +39,7 @@ The project intends to keep the indexing and semantic-ingestion control plane in
 ## Impact
 
 - Shifts indexing orchestration from a Python sidecar concept into the Rust application boundary.
-- Depends on MinerU service integration and local process supervision, reproducible example-derived provider schemas, Typify-generated provider-document types, a small manual HTTP client, generic and native chunking, IndexChunk materialization, deterministic rendering, embedding generation, local cache/state storage, and the shared Qdrant collection contract.
+- Depends on `uvx`-launched MinerU CLI extraction, reproducible example-derived provider schemas, Typify-generated provider-document types, generic and native chunking, IndexChunk materialization, deterministic rendering, embedding generation, local cache/state storage, and the shared Qdrant collection contract.
 - Supplies the semantic corpus that later semantic-search tools query while keeping extraction providers behind integration boundaries.
 - Depends on `add-zotero-bounded-context`, which follows the completed
   `refactor-zotero-library-tools-driver` change and establishes the only

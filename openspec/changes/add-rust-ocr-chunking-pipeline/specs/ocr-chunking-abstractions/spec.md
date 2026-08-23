@@ -18,6 +18,17 @@ The indexing pipeline SHALL model a document-extraction system as a `ContentProv
 - **WHEN** a future change adds a provider such as Docling or a text-only parser
 - **THEN** it may define its own concrete provider document, chunker, and specialized chunk types without changing the canonical indexing or Qdrant payload contracts
 
+### Requirement: Extraction backends SHALL return lossless provider artifact bundles
+The extraction integration boundary SHALL define an ExtractionBackend behavior seam that accepts an extraction request and source input and returns an extraction identity with a lossless provider artifact bundle. It SHALL NOT require the backend to return a parsed provider document. Provider-local code SHALL derive its concrete document deterministically from the retained bundle before chunking.
+
+#### Scenario: MinerU extraction completes
+- **WHEN** the MinerU extraction backend completes successfully
+- **THEN** it returns the complete MinerU output bundle and extraction identity, and MinerU-local parsing derives MinerUDocument from that bundle before the MinerU-native chunker runs
+
+#### Scenario: A cached bundle is reused
+- **WHEN** an equivalent provider artifact bundle is rehydrated from cache
+- **THEN** the provider derives the same supported concrete document without contacting the extraction backend again
+
 ### Requirement: V1 SHALL NOT require a provider-neutral Document projection
 The V1 semantic model SHALL NOT require a shared provider-neutral Document type or force a ContentProvider to project its native document before chunking. A text-only source SHALL define its own concrete content type and provider-owned chunker. A later change MAY introduce a shared projection only when a concrete provider-neutral consumer requires it.
 

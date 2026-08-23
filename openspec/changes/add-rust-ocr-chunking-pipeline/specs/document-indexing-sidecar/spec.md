@@ -11,60 +11,67 @@ The system SHALL provide a Rust indexing pipeline that receives indexing inputs,
 - **WHEN** the Rust indexing pipeline detects that the target collection is incompatible with the expected contract
 - **THEN** it fails the indexing job with a structured compatibility error instead of writing inconsistent points
 
-### Requirement: The indexing pipeline SHALL use a manual bounded MinerU HTTP client
-The system SHALL implement a small manual Rust HTTP client below `semantic::extraction::mineru` for exactly `POST /file_parse`, `POST /tasks`, `GET /tasks/{task_id}`, and `GET /tasks/{task_id}/result`. It SHALL use the shared HTTP execution facilities but SHALL NOT generate a client from `openapi/miner-u-api.json`.
+### Requirement: The indexing pipeline SHALL invoke a local MinerU CLI through uvx
+The system SHALL invoke a pinned, supported MinerU CLI package through `uvx` for each local extraction. It SHALL provide one input document and an application-owned temporary output directory, wait for the CLI process to complete, and SHALL NOT run, supervise, poll, or expose a MinerU HTTP service in V1.
 
-#### Scenario: MinerU request is constructed
-- **WHEN** the Rust indexing pipeline constructs a MinerU API request
-- **THEN** it uses the explicit provider-local request and response handling for one of the four supported endpoints
+#### Scenario: MinerU CLI extraction succeeds
+- **WHEN** the Rust indexing pipeline requests rich MinerU extraction for a valid attachment
+- **THEN** it invokes the configured pinned MinerU CLI through `uvx`, waits for successful completion, and obtains the result only from files written beneath its temporary output directory
 
-#### Scenario: MinerU response bodies are received
-- **WHEN** the manual client receives a successful MinerU response
-- **THEN** it validates the provider response and routes typed document-artifact parsing to the MinerU submodule instead of relying on the incomplete OpenAPI success schema
+#### Scenario: MinerU CLI cannot complete
+- **WHEN** the `uvx` command cannot start or the MinerU CLI exits unsuccessfully
+- **THEN** the indexing job receives a structured extraction failure containing the exit status and bounded diagnostic output
 
 ### Requirement: The first extraction integration slice SHALL bootstrap the MinerU ContentProvider
-The first MinerU-backed indexing slice SHALL generate concrete Rust parsing types with Typify from version-controlled JSON Schemas for supported `content_list_v2` and `middle.json` structures. The `content_list_v2` input SHALL be composed from a base schema and schemas derived per observed top-level element type so that the generated parser preserves variant-specific content shapes. The slice SHALL retain the provider artifact bundle, construct MinerUDocument, and use MinerU-native chunker implementations within `semantic::extraction::mineru` for structure-aware chunking.
+The first MinerU-backed indexing slice SHALL generate concrete Rust parsing types with Typify from version-controlled JSON Schemas for supported `content_list_v2` structures. The `content_list_v2` input SHALL be composed from a base schema and schemas derived per observed top-level element type so that the generated parser preserves variant-specific content shapes. The slice SHALL retain the complete MinerU CLI output tree as the provider artifact bundle, derive MinerUDocument from that bundle, and use MinerU-native chunker implementations within `semantic::extraction::mineru` for structure-aware chunking.
 
 #### Scenario: Initial MinerU extraction request
 - **WHEN** the Rust indexing pipeline requests MinerU output in the initial implementation slice
-- **THEN** it obtains structured artifacts required to construct MinerUDocument, validates the supported schema/version, and retains the canonical ZIP bundle when supplied
+- **THEN** it retains every regular file emitted below the private output directory under stable relative names, validates the required supported structured artifact, and derives MinerUDocument locally from the retained bundle
 
 #### Scenario: Generated MinerU types are compiled
 - **WHEN** the build processes the supported MinerU JSON Schemas
 - **THEN** it composes the supported `content_list_v2` schema into type-discriminated variants before Typify emits Rust types into `OUT_DIR`, the MinerU submodule includes them privately, and the build reruns when a consumed schema artifact changes
 
-### Requirement: The extraction integration SHALL support both synchronous and asynchronous MinerU transport modes
-The indexing pipeline SHALL define extraction transport behavior that can use both synchronous and asynchronous MinerU flows.
+### Requirement: MinerU CLI callers SHALL be able to supply supported extraction flags
+The extraction request SHALL accept an ordered list of literal MinerU CLI argument tokens. The system SHALL forward supported tokens without shell interpretation and SHALL own the source-input and output-directory arguments. It SHALL reject caller-supplied arguments that override those application-owned paths or redirect the CLI to a pre-existing MinerU API service.
 
-#### Scenario: Short document uses direct parse
-- **WHEN** the indexing pipeline performs a phase-1 OCR request suitable for the synchronous MinerU endpoint
-- **THEN** it can obtain structured extraction artifacts through the synchronous flow without routing through the task API
+#### Scenario: Caller selects MinerU processing options
+- **WHEN** a caller supplies supported MinerU backend, method, language, or feature flags
+- **THEN** the CLI invocation receives those argument tokens unchanged in their requested order in addition to the application-owned input and output arguments
 
-#### Scenario: Long-running or artifact-oriented OCR request uses task flow
-- **WHEN** the indexing pipeline needs to use a long-running or ZIP-oriented OCR request
-- **THEN** it can submit, poll, and retrieve structured results through asynchronous task endpoints without changing downstream MinerUDocument or chunk materialization contracts
+#### Scenario: Caller attempts to redirect or escape the managed workspace
+- **WHEN** a caller supplies a source-path, output-path, or existing-API argument
+- **THEN** extraction is rejected before a child process is started
 
-### Requirement: The application SHALL support a managed `uvx` MinerU runtime
-The application SHALL support a default local MinerU runtime mode in which a Tokio supervisor starts a pinned `uvx` command as a child process, waits for a defined readiness probe, captures diagnostic output, and terminates and reaps the process at indexing-session shutdown. The system SHALL retain an external HTTP mode as an operational alternative.
+### Requirement: MinerU CLI process lifecycle SHALL support cancellation and optional deadlines
+The extraction request SHALL allow an optional execution timeout that defaults to no deadline. The system SHALL wait without an application-imposed deadline when none is configured. On explicit cancellation or configured timeout, it SHALL terminate and reap the launched CLI child and report a distinct structured failure.
 
-#### Scenario: Managed MinerU startup succeeds
-- **WHEN** an indexing session uses managed MinerU mode
-- **THEN** the supervisor starts a loopback-bound pinned `uvx` command, verifies readiness before dispatching requests, and exposes the resulting endpoint only to the integration adapter
+#### Scenario: No timeout is configured
+- **WHEN** an extraction request omits an execution timeout
+- **THEN** the application waits for the MinerU CLI to complete rather than imposing a default deadline
 
-#### Scenario: Managed MinerU stops unexpectedly
-- **WHEN** the managed child exits unexpectedly
-- **THEN** the supervisor reports a structured failure and may apply the configured bounded restart policy without exposing process-specific details to domain chunking code
+#### Scenario: A deadline or cancellation interrupts extraction
+- **WHEN** an extraction request reaches its configured deadline or is cancelled
+- **THEN** the application terminates and reaps the child process before returning the corresponding failure
 
-#### Scenario: Indexing session ends
-- **WHEN** the indexing session is cancelled or completes
-- **THEN** the supervisor performs bounded shutdown, kills if necessary, and waits for child termination so no orphan process remains
+### Requirement: MinerU CLI outputs SHALL have a deterministic success contract
+For a successful supported MinerU CLI profile, the system SHALL require canonical Markdown and a supported `content_list_v2` artifact in the private output tree. It SHALL reject missing or ambiguous required outputs. Other regular files in the tree SHALL be retained as provider artifacts without requiring a fixed allowlist.
+
+#### Scenario: Required structured output is available
+- **WHEN** MinerU exits successfully and emits one valid supported Markdown artifact and one valid supported `content_list_v2` artifact
+- **THEN** the extraction result contains the complete output bundle and is eligible for provider-document derivation
+
+#### Scenario: The output profile is incompatible
+- **WHEN** MinerU exits successfully but required Markdown or structured output is missing or ambiguous
+- **THEN** extraction fails structurally rather than guessing an output file
 
 ### Requirement: The indexing pipeline SHALL cache MinerU extraction artifacts locally
-The indexing pipeline SHALL persist cacheable MinerU provider artifact bundles on local disk so repeated processing does not require re-requesting equivalent extraction output.
+The indexing pipeline SHALL persist cacheable MinerU provider artifact bundles on local disk so repeated processing does not require rerunning equivalent CLI extraction.
 
-#### Scenario: Completed extraction result includes ZIP artifacts
-- **WHEN** the extraction pipeline receives a completed MinerU result that includes a ZIP artifact bundle
-- **THEN** it persists that artifact bundle in the local OCR cache for later reuse
+#### Scenario: Completed extraction result includes CLI artifacts
+- **WHEN** the extraction pipeline receives a completed MinerU CLI output bundle
+- **THEN** it persists that complete artifact bundle in the local OCR cache for later reuse
 
 #### Scenario: Cached OCR artifact remains valid
 - **WHEN** a later indexing attempt resolves to the same OCR cache identity

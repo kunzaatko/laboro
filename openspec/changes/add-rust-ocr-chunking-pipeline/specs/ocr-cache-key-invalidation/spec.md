@@ -1,14 +1,14 @@
 ## ADDED Requirements
 
 ### Requirement: Extraction artifact cache keys SHALL include attachment content identity and extraction processing identity
-The extraction artifact cache key SHALL incorporate attachment bytes identity together with provider kind, provider version, extraction configuration, and provider-document parser schema version.
+The extraction artifact cache key SHALL incorporate attachment bytes identity together with provider kind, pinned provider package/version, the normalized effective extraction arguments, and provider-document parser schema version. Application-generated source and output workspace paths, execution deadline, and diagnostics SHALL NOT affect the key.
 
 #### Scenario: Same attachment, same OCR configuration
-- **WHEN** the same attachment bytes are processed with the same provider version, equivalent options, and provider-document parser schema
+- **WHEN** the same attachment bytes are processed with the same pinned provider version, equivalent effective arguments, and provider-document parser schema
 - **THEN** the pipeline resolves the same extraction-artifact cache key and may reuse the existing cached artifact
 
 #### Scenario: Same attachment, different OCR configuration
-- **WHEN** the same attachment bytes are processed with a different provider, options, provider version, or provider-document parser schema
+- **WHEN** the same attachment bytes are processed with a different provider, effective arguments, pinned provider version, or provider-document parser schema
 - **THEN** the pipeline resolves a different cache key and does not treat the previous extraction artifact as equivalent
 
 ### Requirement: Extraction cache invalidation SHALL be distinct from metadata-only invalidation
@@ -30,11 +30,11 @@ The system SHALL store regenerable extraction artifact bundles in the OS cache d
 - **THEN** it stores that bundle under the configured application cache directory
 
 ### Requirement: The provider artifact bundle SHALL be the canonical cached extraction artifact
-The cache model SHALL treat the MinerU ZIP bundle as the canonical provider artifact bundle and SHALL treat parsed provider documents and materialized provider renderings as derivable outputs.
+The cache model SHALL treat the complete MinerU CLI output bundle as the canonical provider artifact bundle and SHALL treat parsed provider documents and materialized provider renderings as derivable outputs.
 
-#### Scenario: Provider document or Markdown is needed after a ZIP artifact was cached
-- **WHEN** the indexing pipeline needs a parsed provider document, Markdown, or another derived output from a cached ZIP artifact
-- **THEN** it may map or render that output from the canonical ZIP artifact rather than treating a materialized path as the primary cached identity
+#### Scenario: Provider document or Markdown is needed after an output bundle was cached
+- **WHEN** the indexing pipeline needs a parsed provider document, Markdown, or another derived output from a cached MinerU CLI output bundle
+- **THEN** it may derive that output from the canonical bundle rather than treating a materialized path as the primary cached identity
 
 ### Requirement: Extraction cache identity SHALL support deterministic cleanup and debugging
 The cache model SHALL preserve enough identity information to explain why a cached artifact was reused or invalidated.
