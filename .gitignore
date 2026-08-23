@@ -46,3 +46,7 @@ TODO.md
 .beads.gate.lock
 .beads/interactions.jsonl
 schemas/mineru/middle.schema.json
+.beads/
+.cortexkit/
+opencode.jsonc
+.opencode/
