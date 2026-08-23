@@ -33,11 +33,11 @@ The first MinerU-backed indexing slice SHALL generate concrete Rust parsing type
 - **WHEN** the build processes the supported MinerU JSON Schemas
 - **THEN** it composes the supported `content_list_v2` schema into type-discriminated variants before Typify emits Rust types into `OUT_DIR`, the MinerU submodule includes them privately, and the build reruns when a consumed schema artifact changes
 
-### Requirement: MinerU CLI callers SHALL be able to supply supported extraction flags
-The extraction request SHALL accept an ordered list of literal MinerU CLI argument tokens. The system SHALL forward supported tokens without shell interpretation and SHALL own the source-input and output-directory arguments. It SHALL reject caller-supplied arguments that override those application-owned paths or redirect the CLI to a pre-existing MinerU API service.
+### Requirement: MinerU extractor configuration SHALL carry supported extraction flags
+The mineru extractor SHALL hold an ordered list of literal MinerU CLI argument tokens as extractor configuration (extractor-owned, with a default and overridable at initialization). The system SHALL forward supported tokens without shell interpretation and SHALL own the source-input and output-directory arguments. It SHALL reject configured arguments that override those application-owned paths or redirect the CLI to a pre-existing MinerU API service.
 
-#### Scenario: Caller selects MinerU processing options
-- **WHEN** a caller supplies supported MinerU backend, method, language, or feature flags
+#### Scenario: Configuration selects MinerU processing options
+- **WHEN** the mineru extractor is configured with supported MinerU backend, method, language, or feature flags
 - **THEN** the CLI invocation receives those argument tokens unchanged in their requested order in addition to the application-owned input and output arguments
 
 #### Scenario: Caller attempts to redirect or escape the managed workspace
@@ -45,14 +45,14 @@ The extraction request SHALL accept an ordered list of literal MinerU CLI argume
 - **THEN** extraction is rejected before a child process is started
 
 ### Requirement: MinerU CLI process lifecycle SHALL support cancellation and optional deadlines
-The extraction request SHALL allow an optional execution timeout that defaults to no deadline. The system SHALL wait without an application-imposed deadline when none is configured. On explicit cancellation or configured timeout, it SHALL terminate and reap the launched CLI child and report a distinct structured failure.
+The mineru extractor SHALL allow an optional execution timeout as extractor configuration that defaults to no deadline. The system SHALL wait without an application-imposed deadline when none is configured. On explicit cancellation or configured timeout, it SHALL terminate and reap the launched CLI child and report a distinct structured failure.
 
 #### Scenario: No timeout is configured
-- **WHEN** an extraction request omits an execution timeout
+- **WHEN** the mineru extractor is configured without an execution timeout
 - **THEN** the application waits for the MinerU CLI to complete rather than imposing a default deadline
 
 #### Scenario: A deadline or cancellation interrupts extraction
-- **WHEN** an extraction request reaches its configured deadline or is cancelled
+- **WHEN** the mineru extractor reaches its configured deadline or the extraction is cancelled
 - **THEN** the application terminates and reaps the child process before returning the corresponding failure
 
 ### Requirement: MinerU CLI outputs SHALL have a deterministic success contract

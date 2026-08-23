@@ -19,7 +19,7 @@ The indexing pipeline SHALL model a document-extraction system as a `ContentProv
 - **THEN** it may define its own concrete provider document, chunker, and specialized chunk types without changing the canonical indexing or Qdrant payload contracts
 
 ### Requirement: Extraction backends SHALL return lossless provider artifact bundles
-The extraction integration boundary SHALL define an ExtractionBackend behavior seam that accepts an extraction request and source input and returns an extraction identity with a lossless provider artifact bundle. It SHALL NOT require the backend to return a parsed provider document. Provider-local code SHALL derive its concrete document deterministically from the retained bundle before chunking.
+The extraction integration boundary SHALL define an ExtractionBackend behavior seam that accepts a source input and returns an extraction identity with a lossless provider artifact bundle. It SHALL NOT require the backend to return a parsed provider document. Provider-local code SHALL derive its concrete document deterministically from the retained bundle before chunking.
 
 #### Scenario: MinerU extraction completes
 - **WHEN** the MinerU extraction backend completes successfully
