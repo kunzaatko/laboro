@@ -170,6 +170,22 @@ tracing-subscriber = { version = "0.3", features = [
   "registry",
 ] }
 
+# Unique, auto-deleting private temporary workspace for each MinerU CLI
+# extraction (task 5.3). Justified: the one-shot backend needs an application-
+# owned scratch directory that is uniquely named, safely created, and removed on
+# Drop even on panic; `tempfile::TempDir` is the standard, widely-adopted
+# implementation (already vendored in Cargo.lock) and avoids reimplementing
+# secure unique-name generation and RAII cleanup. Hand-rolling that is
+# error-prone (name-race/symlink issues).
+tempfile = "3.27"
+
+# Cooperative cancellation of a running MinerU CLI child (task 5.4). Justified:
+# `tokio_util::sync::CancellationToken` is the official Tokio-ecosystem
+# cancellation primitive with correct lost-wakeup handling (already vendored in
+# Cargo.lock via the reqwest `stream` feature), replacing a hand-rolled
+# `Notify`+atomic token. `default-features = false` keeps the dependency minimal.
+tokio-util = { version = "0.7.19", default-features = false }
+
 [features]
 test-support = []
 

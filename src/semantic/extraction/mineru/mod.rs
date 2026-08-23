@@ -1,10 +1,10 @@
 //! MinerU extraction provider (first ContentProvider).
 //!
 //! MinerU is treated as an external document-extraction/understanding service
-//! behind a Rust integration layer. All MinerU-specific types, the artifact
-//! bundle, the native chunker, typed provenance, the manual HTTP client, and
-//! the `uvx` runtime supervisor live here and must NOT leak into other
-//! [`crate::semantic`] modules.
+//! behind a Rust integration layer: a local `uvx` CLI invocation (bundle-first,
+//! task group 5). All MinerU-specific types, the artifact bundle, the native
+//! chunker, typed provenance, and the [`cli`] bundle-first backend live here and
+//! must NOT leak into other [`crate::semantic`] modules.
 //!
 //! ## Structure
 //!
@@ -12,12 +12,14 @@
 //!   Schemas (task 1.3).
 //! - [`elements`] — the [`MineruElement`] element seam (kind/bbox/text) over the
 //!   generated discriminated element enum.
-//! - [`MineruDocument`] — the concrete provider document, built from
-//!   `content_list_v2` parsing (task 2.5).
+//! - [`MineruDocument`] — the concrete provider document, derived deterministically
+//!   from the retained `content_list_v2` bundle artifact (task 5.6).
 //! - [`MineruChunker`] — the provider-native chunker over [`MineruDocument`],
 //!   producing the unified [`Chunk<MineruProvenance>`] seam.
 //! - [`MineruProvenance`] — provider-local typed provenance.
 //! - [`MineruArtifactBundle`] — the retention/retrieval artifact bundle.
+//! - [`cli`] — the bundle-first [`ExtractionBackend`] that invokes the pinned
+//!   `uvx --from mineru[all]==<version> mineru` CLI for one source (tasks 5.2–5.5).
 //!
 //! ## Provider isolation
 //!
@@ -31,6 +33,7 @@
 
 use std::collections::BTreeMap;
 
+mod cli;
 mod elements;
 mod generated;
 
@@ -83,6 +86,34 @@ impl MineruDocument {
             metadata: BTreeMap::new(),
         }
     }
+
+    /// Derive a [`MineruDocument`] from a retained bundle's `content_list_v2`
+    /// artifact (task 5.6), without invoking an extractor.
+    ///
+    /// Reads the single unambiguous `content_list_v2` artifact from the bundle,
+    /// parses its page-array JSON into the generated discriminated element type,
+    /// and reconstructs the document deterministically. This is what lets a
+    /// cached bundle rehydrate a `MineruDocument` without rerunning MinerU
+    /// (spec: "A cached bundle is reused → the provider derives the same
+    /// supported concrete document without contacting the extraction backend again").
+    pub(crate) fn from_bundle(id: impl Into<String>, bundle: &MineruArtifactBundle) -> Result<Self, MineruParseError> {
+        let artifact = bundle.content_list_v2_artifact().ok_or(MineruParseError::MissingContentListV2)?;
+        let pages: Vec<Vec<Element>> =
+            serde_json::from_slice(artifact).map_err(|e| MineruParseError::ContentListV2(e.to_string()))?;
+        Ok(Self::from_content_list(id, pages))
+    }
+}
+
+/// A failure while deriving a [`MineruDocument`] from a retained bundle's
+/// `content_list_v2` artifact (task 5.6).
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum MineruParseError {
+    /// The bundle held no unambiguous `content_list_v2` artifact.
+    #[error("bundle has no unambiguous `content_list_v2` artifact")]
+    MissingContentListV2,
+    /// The `content_list_v2` artifact could not be parsed into supported elements.
+    #[error("failed to parse `content_list_v2` artifact: {0}")]
+    ContentListV2(String),
 }
 
 /// Provider-local provenance for MinerU chunks.
@@ -121,6 +152,44 @@ impl MineruArtifactBundle {
             identity: identity.into(),
             artifacts,
         }
+    }
+
+    /// Adopt a new identity (e.g. the extraction processing identity) while
+    /// preserving the retained artifacts.
+    pub(crate) fn with_identity(mut self, identity: impl Into<String>) -> Self {
+        self.identity = identity.into();
+        self
+    }
+
+    /// All `content_list_v2` artifact names in this bundle, in canonical order.
+    ///
+    /// MinerU names the structured output `<stem>_content_list_v2.json`; the
+    /// predicate matches any name ending in `content_list_v2.json`.
+    pub(crate) fn content_list_v2_names(&self) -> Vec<String> {
+        self.artifacts.keys().filter(|n| n.ends_with("content_list_v2.json")).cloned().collect()
+    }
+
+    /// The single unambiguous `content_list_v2` artifact, if exactly one exists.
+    pub(crate) fn content_list_v2_artifact(&self) -> Option<&[u8]> {
+        let names = self.content_list_v2_names();
+        if names.len() != 1 {
+            return None;
+        }
+        self.artifact(&names[0])
+    }
+
+    /// All Markdown artifact names in this bundle, in canonical order.
+    pub(crate) fn markdown_names(&self) -> Vec<String> {
+        self.artifacts.keys().filter(|n| n.ends_with(".md")).cloned().collect()
+    }
+
+    /// The single unambiguous Markdown artifact, if exactly one exists.
+    pub(crate) fn markdown_artifact(&self) -> Option<&[u8]> {
+        let names = self.markdown_names();
+        if names.len() != 1 {
+            return None;
+        }
+        self.artifact(&names[0])
     }
 }
 
