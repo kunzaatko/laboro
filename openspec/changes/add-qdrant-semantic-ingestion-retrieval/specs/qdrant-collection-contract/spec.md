@@ -14,7 +14,7 @@ implementation types.
   values without depending on Zotero transport implementation details
 
 ### Requirement: The Qdrant collection SHALL define a shared vector contract
-The system SHALL define a named-vector contract shared by Rust query code and Rust ingestion code. Each embedding profile SHALL declare one validated canonical vector name and its provider/model/configuration identity. Rust ingestion SHALL write to, and Rust querying SHALL query, the named vector selected by the active embedding profile.
+The system SHALL define a named-vector contract shared by Rust query code and Rust ingestion code. Qdrant retrieval configuration SHALL bind each configured embedding profile to one validated canonical vector name, vector dimension, and Qdrant distance metric. Rust ingestion SHALL write to, and Rust querying SHALL query, the named vector selected by the active embedding profile.
 
 #### Scenario: Create or validate the semantic collection
 - **WHEN** a component creates or opens the semantic collection
@@ -39,6 +39,58 @@ The initial semantic collection contract SHALL assume that dense embeddings are 
 - **WHEN** the Rust MCP performs a dense semantic query
 - **THEN** it provides an application-generated query vector that matches the same embedding contract used for indexed points
 
+### Requirement: Embedding profiles SHALL require an explicit model and supported backend configuration
+The system SHALL require every active embedding profile to declare a model identity and one supported backend configuration. V1 SHALL support a configured OpenAI-compatible endpoint, Azure OpenAI deployment/API-version routing, and a local FastEmbed catalog model. The application SHALL resolve a configured local-model string against FastEmbed's built-in catalog metadata at initialization rather than maintaining a duplicate application allowlist; FastEmbed SHALL download and cache catalog-model artifacts on first initialization. V1 local-model strings SHALL NOT accept arbitrary Hugging Face repository identifiers as catalog models; those require a future explicit BYO ONNX admission mode. The application SHALL fail configuration validation when the model is absent or unsupported for the selected backend; it SHALL not select an implicit default model.
+
+#### Scenario: OpenAI-compatible profile is configured
+- **WHEN** a profile declares an OpenAI-compatible backend, model, endpoint, and credential reference
+- **THEN** ingestion and query embedding use that configured endpoint and model without coupling either to Qdrant configuration
+
+#### Scenario: Azure OpenAI profile is configured
+- **WHEN** a profile declares Azure OpenAI endpoint, deployment, API version, credential reference, and logical model identity
+- **THEN** the backend uses the deployment/API-version route while the logical model identity remains available for compatibility and vector-name validation
+
+#### Scenario: Local model is not in FastEmbed's catalog metadata
+- **WHEN** a local profile selects a model that cannot be resolved by FastEmbed's built-in catalog metadata
+- **THEN** configuration validation fails before extraction, embedding, or Qdrant mutation begins and returns a structured unsupported-model error identifying the requested model
+
+#### Scenario: Catalog model initialization fails
+- **WHEN** a configured FastEmbed catalog model fails to download, load, tokenize, or produce a valid probe embedding
+- **THEN** initialization returns a structured error identifying the failure stage and does not mutate Qdrant or advance the ledger
+
+### Requirement: Local FastEmbed initialization SHALL enforce resource and embedding-contract validation
+The application SHALL initialize a configured FastEmbed catalog model through FastEmbed and allow FastEmbed to own model download, cache reuse, tokenizer initialization, ONNX Runtime session creation, and execution-provider compatibility. The application MAY pass through supported FastEmbed initialization options, including cache directory, download progress, thread count, and execution-provider selection, but SHALL NOT maintain a parallel model lifecycle, cache policy, or resource-admission mechanism. After initialization, the application SHALL obtain the catalog dimension from FastEmbed and validate it against the selected Qdrant vector binding. The application SHALL retain the resolved catalog model identity and effective embedding/Qdrant contract required to reproduce compatibility decisions.
+
+#### Scenario: FastEmbed initializes a catalog model for the first time
+- **WHEN** a configured FastEmbed catalog model has no locally cached artifacts
+- **THEN** FastEmbed downloads and caches the artifacts as part of initialization without application-managed model download state
+
+#### Scenario: FastEmbed reports a local-model initialization failure
+- **WHEN** FastEmbed reports a download, cache, tokenizer, ONNX Runtime, or execution-provider failure
+- **THEN** the application returns the dependency error with operation and configured-model context without replacing it with a duplicate application error taxonomy
+
+#### Scenario: Catalog dimension is compatible with Qdrant
+- **WHEN** FastEmbed initializes the configured catalog model and its catalog dimension matches the selected Qdrant vector dimension
+- **THEN** the profile is available for embedding and Qdrant compatibility validation
+
+### Requirement: Generated embeddings SHALL match the selected Qdrant vector contract
+The embedding backend SHALL return vectors whose dimension exactly matches the Qdrant-owned dimension declared for its selected named vector. A dimension mismatch SHALL fail before Qdrant mutation; the system SHALL not maintain separate requested and actual dimension configuration values.
+
+#### Scenario: Backend returns an incompatible vector
+- **WHEN** an embedding backend returns a vector whose length differs from the selected Qdrant vector dimension
+- **THEN** the operation fails with a structured dimension-mismatch error and does not mutate Qdrant or advance the ledger
+
+### Requirement: Delivery dry-run SHALL receive deterministic token accounting from the embedding capability
+For planned embedding inputs, the embedding capability SHALL provide per-plan and total token counts plus tokenizer identity and exactness status to delivery without calling an embedding endpoint or Qdrant. When the configured model tokenizer is known, it SHALL use that tokenizer. When it is unknown, it SHALL emit a warning and report a `cl100k_base` count marked approximate.
+
+#### Scenario: Configured model has known tokenizer support
+- **WHEN** delivery requests token accounting for planned chunk text and the configured model tokenizer is available
+- **THEN** the result reports deterministic counts and identifies the resolved tokenizer
+
+#### Scenario: Configured model tokenizer is unknown
+- **WHEN** delivery requests token accounting and the configured model has no supported tokenizer mapping
+- **THEN** the result includes a warning and a `cl100k_base` approximate count rather than failing the dry-run
+
 ### Requirement: Qdrant point synchronization SHALL preserve other embedding-profile vectors
 The Qdrant ingestion path SHALL derive a deterministic point ID from each canonical chunk identity. For an existing point, it SHALL update only the active embedding profile's named vector without overwriting other named vectors or the shared payload. It SHALL remove only stale active-profile vectors enumerated by the durable indexing ledger. It SHALL delete a whole point only when the ledger establishes that no embedding-profile vector memberships remain. It SHALL wait for lifecycle writes whose completion is required before the ledger records vector synchronization.
 
@@ -58,8 +110,8 @@ The Qdrant ingestion path SHALL derive a deterministic point ID from each canoni
 - **WHEN** Qdrant cannot confirm a lifecycle write
 - **THEN** ingestion does not report vector synchronization complete to the ledger and a retry can repeat deterministic synchronization
 
-### Requirement: The Qdrant payload SHALL preserve canonical IndexChunk values and filterable chunk metadata
-The system SHALL construct payloads from canonical IndexChunk values. It SHALL store filterable Zotero identity fields, full Zotero-native metadata, invalidation provenance including the concrete explicitly tagged provider-provenance union, canonical location, and a versioned namespaced chunk-metadata map. Provider- and chunker-specific metadata SHALL be eligible for payload filtering by default; payload indexes SHALL be created for configured metadata paths. The payload SHALL NOT contain trait-erased or provider-local generic provenance values.
+### Requirement: The Qdrant payload SHALL preserve canonical IndexChunk values and initial filter projections
+The system SHALL construct a versioned payload envelope from canonical IndexChunk values. It SHALL preserve full Zotero-native metadata, invalidation provenance including the concrete explicitly tagged provider-provenance union, canonical location, and a versioned namespaced chunk-metadata map. It SHALL additionally project the initial filter set—library identity, Zotero item key, attachment key when present, collection keys, and explicit source mode—into stable filter fields. The payload SHALL NOT contain trait-erased or provider-local generic provenance values.
 
 #### Scenario: Filter on indexed Zotero fields
 - **WHEN** a query constrains results by item, collection, or attachment fields
@@ -81,9 +133,9 @@ The system SHALL construct payloads from canonical IndexChunk values. It SHALL s
 - **WHEN** Rust retrieves a semantic result and needs source-local context or an on-demand rendering
 - **THEN** it can deserialize the chunk's semantic path, node references, page anchors, and available bounding boxes without interpreting provider-native artifact types
 
-#### Scenario: Filter by MinerU chunk metadata
-- **WHEN** a semantic query filters by configured MinerU metadata such as content kind, page span, table, equation, code, or footnote presence
-- **THEN** Qdrant evaluates the filter against the namespaced chunk-metadata payload path without changing the canonical query or chunk contracts
+#### Scenario: Provider metadata is preserved for future filtering
+- **WHEN** a materialized chunk includes MinerU node type, page, layout, or provider provenance values
+- **THEN** the payload preserves those canonical values without requiring them to be Qdrant-indexed or exposed as V1 query filters
 
 ### Requirement: The collection contract SHALL be versioned
 The system SHALL version the semantic collection contract so model, payload, or schema changes can be detected and migrated safely.

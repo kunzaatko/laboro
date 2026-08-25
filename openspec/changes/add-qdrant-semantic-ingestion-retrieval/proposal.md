@@ -5,7 +5,9 @@ The project needs a semantic retrieval layer that better fits a Rust query path,
 ## What Changes
 
 - Introduce Qdrant as the single vector database for semantic ingestion and retrieval.
-- Define the shared embedding lifecycle and Qdrant collection contract for model-named vectors, canonical IndexChunk payload structure, filterable fields including configured provider/chunker metadata, and migration/versioning expectations.
+- Define the shared embedding lifecycle and Qdrant collection contract for model-named vectors, a canonical IndexChunk payload that preserves provider/chunker metadata for future filter projections, the initial V1 typed filter set, and migration/versioning expectations.
+- Support FastEmbed-managed catalog local embeddings and configured OpenAI-compatible endpoints, including Azure OpenAI deployment routing, while keeping embedding generation separate from direct Qdrant integration.
+- Provide deterministic local token accounting for delivery dry-run reports, including an explicit approximate fallback when the configured model tokenizer is unknown.
 - Add a semantic search capability that is separate from Zotero-native metadata/full-text search.
 - Define dense embedding, point synchronization, and query behavior for Rust, plus collection compatibility requirements shared by Rust ingestion and Rust querying.
 - Reserve a forward path for sparse and hybrid retrieval without making it mandatory for the first implementation.

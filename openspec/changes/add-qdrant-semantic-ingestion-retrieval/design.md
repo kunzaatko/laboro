@@ -29,7 +29,7 @@ Alternatives considered:
 - LanceDB or Qdrant alternatives: interesting, but Qdrant best matched the current self-hosted service and Rust-query priorities.
 
 ### Decision: Use embedding-profile-named vectors from the start
-The collection contract will use a validated canonical vector name declared by each embedding profile rather than unnamed dense vectors or a static `dense_v1` name. The embedding profile carries its provider/model/configuration identity separately; the selected profile controls which named vector ingestion writes and retrieval queries.
+The collection contract will use a validated canonical vector name derived from the configured logical embedding model rather than unnamed dense vectors or a static `dense_v1` name. Qdrant retrieval configuration owns the vector name, dimension, and distance metric; embedding configuration owns the backend/model/routing/tokenizer details. The selected profile binding controls which named vector ingestion writes and retrieval queries.
 
 Rationale:
 - Model/profile-named vectors allow a user to switch models and later switch back without replacing the prior representation.
@@ -38,8 +38,8 @@ Rationale:
 Alternatives considered:
 - Unnamed dense vectors: simpler initially, but harder to evolve cleanly.
 
-### Decision: Preserve canonical IndexChunk fields and filterable namespaced metadata
-The payload contract will include queryable canonical IndexChunk fields, a preserved Zotero-native metadata object, and provider/chunker-specific metadata under versioned namespaced paths. Valid namespaced metadata is eligible for filtering by default; collection configuration determines which paths receive Qdrant payload indexes.
+### Decision: Preserve canonical IndexChunk fields and namespaced metadata
+The payload contract will include queryable canonical IndexChunk fields, a preserved Zotero-native metadata object, and provider/chunker-specific metadata under versioned namespaced paths. Valid namespaced metadata is preserved for future filter projections and payload indexes, but V1 semantic search accepts only its initial typed filter set.
 
 Rationale:
 - Users can begin with broad semantic search and refine results through provider/chunker metadata filters when needed.
@@ -80,6 +80,30 @@ Rationale:
 Alternatives considered:
 - Treat Qdrant Cloud inference as the baseline: rejected because the current project direction favors self-hosted and compose-managed operation.
 
+### Decision: Support two focused embedding backends in V1
+V1 supports application-managed embeddings through two runtime implementations: a remote OpenAI-compatible backend, including Azure OpenAI's deployment/API-version route, and a local FastEmbed catalog backend. Each configured profile requires an explicit model; there is no default model. For local profiles, the application resolves the configured string through FastEmbed's built-in catalog metadata instead of maintaining a duplicate static allowlist. The metadata resolves model strings; FastEmbed downloads and caches model artifacts on first initialization. The embedding seam is limited to generating vectors and local token-accounting results; it does not own Qdrant collection semantics.
+
+Remote profiles distinguish a logical model identity from Azure's deployment routing identifier. The logical model identity participates in compatibility/vector-name validation; the deployment, endpoint, and credential reference are transport configuration.
+
+Alternatives considered:
+- Direct Candle model integration: deferred because model-specific loading, pooling, normalization, and tokenizer semantics would broaden V1 substantially.
+- Generic embedding provider/plugin registry: rejected for V1; two concrete runtime implementations justify a focused seam but not a provider marketplace.
+- Accept arbitrary Hugging Face repository IDs as FastEmbed catalog models: rejected because a repository identifier alone does not specify compatible ONNX artifacts, tokenizer files, pooling, normalization, prefixes, or output selection.
+
+### Decision: Defer user-defined ONNX models behind a separate admission contract
+V1 accepts local models only through FastEmbed's built-in catalog metadata. A later explicitly configured bring-your-own ONNX model mode may support trusted model artifacts, but it must declare and validate its ONNX files, tokenizer files, pooling, normalization, query/document formatting, dimension, revision, and artifact hashes. It is not implied by an arbitrary Hugging Face repository string.
+
+### Decision: FastEmbed owns catalog-model lifecycle
+For a configured FastEmbed catalog model, FastEmbed owns first-use download, cache reuse, tokenizer initialization, ONNX Runtime session creation, and execution-provider compatibility. ZoteroMCP constructs and passes `TextInitOptions` only from explicitly configured FastEmbed options; it does not create a model lifecycle state machine, cache budget, disk-space preflight, cache eviction policy, or duplicate model-error taxonomy.
+
+After FastEmbed initializes the model, ZoteroMCP reads FastEmbed catalog metadata to validate the model dimension against the Qdrant named-vector binding. FastEmbed failures are propagated with only operation/model context at the CLI or MCP boundary, preserving the dependency error chain. The application never selects a fallback model.
+
+### Decision: Qdrant owns retrieval vector parameters
+Qdrant retrieval configuration binds an embedding profile to a canonical vector name, vector dimension, and distance metric. The embedding backend returns vectors and validates their observed dimension against that binding; it does not carry requested/actual dimension configuration or choose a similarity metric.
+
+### Decision: Token accounting is local and explicit about uncertainty
+Delivery requests token accounting from the selected embedding capability when rendering a dry-run. Known model tokenizers provide deterministic local counts. Unknown mappings produce a warning and a `cl100k_base` approximate count; neither count type is represented as a remote provider billing or request-limit guarantee. The embedding endpoint and Qdrant are not contacted during dry-run.
+
 ### Decision: Qdrant is the concrete semantic database integration
 The application uses Qdrant directly for collection management, point synchronization, and semantic retrieval. This change SHALL NOT introduce a generic multi-database `VectorStore` abstraction. A focused Qdrant integration module may hide Qdrant SDK request/response types from the rest of the semantic domain, but it is not a substitute-backend seam.
 
@@ -107,18 +131,16 @@ Rationale:
 - [Embedding contract drift between Rust indexing and Rust querying paths] → Store and validate embedding metadata in the collection contract and indexed payload.
 - [Duplicating full item and chunk metadata increases storage size] → Preserve canonical and valid namespaced payloads, and make payload-index paths configurable so deployment can tune indexing cost.
 - [Hybrid retrieval may force collection evolution later] → Reserve vector naming and payload conventions now so the collection can grow without redesign.
+- [FastEmbed catalog support evolves with dependency upgrades] → Pin the FastEmbed version, resolve models through its installed catalog, and retain resolved model/tokenizer/normalization identity in configuration and compatibility checks.
+- [A catalog model can exhaust local resources or fail after selection] → Delegate acquisition/cache/runtime behavior to FastEmbed and preserve its error chain with operation/model context; do not select a fallback model.
+- [Approximate fallback token counts can understate provider limits] → Mark `cl100k_base` fallback results approximate and leave request-limit enforcement to the executing backend.
 - [A compatibility fingerprint may be too coarse if derived inconsistently] → Define the fingerprint inputs centrally in the shared contract module and reuse them for both indexing and query validation.
 
 ## Migration Plan
 
 1. Define the canonical Qdrant collection contract, embedding-profile vector naming, and versioning.
 2. Create dense-only embedding, ingestion synchronization, and query flows against that contract.
-3. Add payload indexes for the chosen filter keys.
+3. Add payload indexes for the initial identity/source-mode filter keys; defer provider/provenance/page/chunk-metadata filter projections.
 4. Introduce sparse or hybrid retrieval later using named-vector expansion or collection migration as needed.
 
 Rollback remains possible by keeping the vector backend behind a separate semantic-search capability boundary.
-
-## Open Questions
-
-- Should the first collection name be versioned directly (for example, `zotero_chunks_v1`) or mediated by an alias from day one?
-- Which payload fields deserve indexes in the initial implementation versus later performance tuning?
