@@ -44,11 +44,26 @@ The system SHALL require every active embedding profile to declare a model ident
 
 #### Scenario: OpenAI-compatible profile is configured
 - **WHEN** a profile declares an OpenAI-compatible backend, model, endpoint, and credential reference
-- **THEN** ingestion and query embedding use that configured endpoint and model without coupling either to Qdrant configuration
+- **THEN** ingestion and query embedding use the configured endpoint and model through the maintained `async-openai` protocol client without coupling either to Qdrant configuration
 
 #### Scenario: Azure OpenAI profile is configured
 - **WHEN** a profile declares Azure OpenAI endpoint, deployment, API version, credential reference, and logical model identity
-- **THEN** the backend uses the deployment/API-version route while the logical model identity remains available for compatibility and vector-name validation
+- **THEN** the backend uses the classic Azure OpenAI deployment/API-version route with API-key authentication through `async-openai`, while the logical model identity remains available for compatibility and vector-name validation
+
+#### Scenario: Azure profile lacks a required routing value
+- **WHEN** an Azure OpenAI profile omits its endpoint, deployment, API version, API-key credential reference, or logical model identity
+- **THEN** configuration validation fails before the remote embedding client issues a request
+
+### Requirement: Remote embedding transport SHALL remain behind an application-owned adapter
+The V1 remote OpenAI-compatible and Azure embedding backend SHALL use a pinned `async-openai` dependency for request/response protocol handling, base URL or Azure deployment/API-version routing, API-key authentication configuration, provider retry behavior, and provider-error decoding. The application SHALL convert client request/response types at the remote embedding adapter boundary; `async-openai` types SHALL NOT appear in semantic domain, Qdrant, CLI, or MCP contracts. The application SHALL own input batching, deterministic result ordering, response count/index/finiteness validation, and Qdrant vector-dimension validation.
+
+#### Scenario: Remote provider returns a malformed embedding batch
+- **WHEN** the remote provider response does not contain exactly one finite embedding vector for each requested input index
+- **THEN** the adapter returns a structured response-validation failure without mutating Qdrant or advancing the ledger
+
+#### Scenario: Remote provider reports a request failure
+- **WHEN** `async-openai` reports a remote authentication, transport, rate-limit, or provider API failure
+- **THEN** the application returns the dependency error with operation, profile, and logical-model context while preserving the underlying error as its source
 
 #### Scenario: Local model is not in FastEmbed's catalog metadata
 - **WHEN** a local profile selects a model that cannot be resolved by FastEmbed's built-in catalog metadata

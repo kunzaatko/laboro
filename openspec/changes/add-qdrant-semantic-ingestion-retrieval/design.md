@@ -90,6 +90,13 @@ Alternatives considered:
 - Generic embedding provider/plugin registry: rejected for V1; two concrete runtime implementations justify a focused seam but not a provider marketplace.
 - Accept arbitrary Hugging Face repository IDs as FastEmbed catalog models: rejected because a repository identifier alone does not specify compatible ONNX artifacts, tokenizer files, pooling, normalization, prefixes, or output selection.
 
+### Decision: Use `async-openai` for remote embedding protocol integration
+The V1 remote embedding backend uses a pinned `async-openai` dependency for OpenAI-compatible request/response protocol handling, custom base URL configuration, classic Azure deployment/API-version routing, API-key authentication configuration, provider retry behavior, and provider-error decoding. ZoteroMCP wraps it in a focused remote embedding adapter and does not expose `async-openai` types outside that integration boundary.
+
+The adapter owns application-specific batching, deterministic response ordering, response count/index/vector-finiteness validation, Qdrant-dimension validation, and contextual application errors that preserve the `async-openai` error as their source. It does not hand-roll OpenAI or Azure embedding HTTP protocol behavior.
+
+V1 Azure support is limited to the classic OpenAI-compatible deployment route with explicit endpoint, deployment ID, API version, and API-key credential reference. Microsoft Entra token acquisition/refresh and Azure-specific non-OpenAI API variants are deferred.
+
 ### Decision: Defer user-defined ONNX models behind a separate admission contract
 V1 accepts local models only through FastEmbed's built-in catalog metadata. A later explicitly configured bring-your-own ONNX model mode may support trusted model artifacts, but it must declare and validate its ONNX files, tokenizer files, pooling, normalization, query/document formatting, dimension, revision, and artifact hashes. It is not implied by an arbitrary Hugging Face repository string.
 
