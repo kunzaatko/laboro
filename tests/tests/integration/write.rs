@@ -442,7 +442,7 @@ async fn write_integration_envelope_includes_per_operation_results() {
     };
 
     // Create B first so we have a real key to mutate with a stale version.
-    let b_outcomes = ws.execute_item_operations(&[create_b.clone()], &WriteOptions::default()).await;
+    let b_outcomes = ws.execute_item_operations(std::slice::from_ref(&create_b), &WriteOptions::default()).await;
     let b_key = b_outcomes[0].target_key.as_deref().expect("second create should succeed").to_owned();
 
     let conflict_op = ItemOperation::UpdateTags {
