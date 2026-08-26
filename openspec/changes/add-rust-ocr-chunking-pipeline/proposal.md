@@ -15,7 +15,7 @@ The project intends to keep the indexing and semantic-ingestion control plane in
 - Generate the MinerU `content_list_v2` base ("global") and per-type ("content part") schemas reproducibly from developer-local output examples, preserving per-element-type content shapes as a discriminated union before Rust type generation; only the derived schemas are version-controlled (not the example corpus).
 - Define a cache-key and invalidation model that separates attachment-content, extraction processing, semantic-mapping, chunking, rendering, and vector-sync changes.
 - Preserve full Zotero metadata plus chunk provenance on every indexed chunk. Each user-selected indexing profile uses one explicit source mode; V1 does not infer or apply a source-priority fallback.
-- Consume Zotero item, attachment, full-text, and metadata values through the
+- Consume Zotero item, attachment, and full-text values through the
   curated concrete capability/contracts established by the prerequisite
   `add-zotero-bounded-context` change; do not couple indexing to MCP schemas,
   generated SDK types, raw clients, or client-routing internals.
@@ -27,11 +27,11 @@ The project intends to keep the indexing and semantic-ingestion control plane in
 - `ocr-chunking-abstractions`: Define reusable Rust contracts under `semantic` for provider-owned documents and chunkers, lossless artifacts, typed provenance, canonical IndexChunks, locations, and chunk payload metadata.
 - `sqlite-index-state-contract`: Define the durable local SQLite ledger that tracks indexing state independently of Qdrant.
 - `ocr-cache-key-invalidation`: Define how cached OCR artifacts are keyed, invalidated, and reused across runs.
-- `document-source-priority`: Define one explicit user-selected source mode per indexing profile and its failure semantics.
+- `document-source-mode`: Define one explicit user-selected source mode per indexing profile and its failure semantics.
 - `mineru-schema-generation`: Derive and compose the supported MinerU `content_list_v2` JSON Schema from representative developer-local provider-output examples; version-control only the regenerated base and per-type schema artifacts.
 
 ### Modified Capabilities
-- `document-source-priority`: Zotero fallback content is acquired through the
+- `document-source-mode`: Zotero source content is acquired through the
   bounded Zotero read capability while source-tier provenance remains distinct
   from local/web backend selection.
 - `document-indexing-sidecar`: The initial MinerU type-generation contract gains

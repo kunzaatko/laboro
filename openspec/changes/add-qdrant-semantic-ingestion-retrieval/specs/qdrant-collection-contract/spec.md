@@ -8,8 +8,7 @@ types, MCP response schema types, raw request builders, or local/remote client
 implementation types.
 
 #### Scenario: Indexing prepares a chunk payload
-- **WHEN** indexing prepares a Qdrant payload for a chunk or metadata-only
-  record
+- **WHEN** indexing prepares a Qdrant payload for a chunk
 - **THEN** it uses canonical Zotero-derived metadata and provenance domain
   values without depending on Zotero transport implementation details
 
@@ -59,7 +58,7 @@ The V1 remote OpenAI-compatible and Azure embedding backend SHALL use a pinned `
 
 #### Scenario: Remote provider returns a malformed embedding batch
 - **WHEN** the remote provider response does not contain exactly one finite embedding vector for each requested input index
-- **THEN** the adapter returns a structured response-validation failure without mutating Qdrant or advancing the ledger
+- **THEN** the adapter returns a structured response-validation failure without mutating Qdrant; the orchestrator does not advance the ledger
 
 #### Scenario: Remote provider reports a request failure
 - **WHEN** `async-openai` reports a remote authentication, transport, rate-limit, or provider API failure
@@ -71,7 +70,7 @@ The V1 remote OpenAI-compatible and Azure embedding backend SHALL use a pinned `
 
 #### Scenario: Catalog model initialization fails
 - **WHEN** a configured FastEmbed catalog model fails to download, load, tokenize, or produce a valid probe embedding
-- **THEN** initialization returns a structured error identifying the failure stage and does not mutate Qdrant or advance the ledger
+- **THEN** initialization returns a structured error identifying the failure stage and does not mutate Qdrant; the orchestrator does not advance the ledger
 
 ### Requirement: Local FastEmbed initialization SHALL enforce resource and embedding-contract validation
 The application SHALL initialize a configured FastEmbed catalog model through FastEmbed and allow FastEmbed to own model download, cache reuse, tokenizer initialization, ONNX Runtime session creation, and execution-provider compatibility. The application MAY pass through supported FastEmbed initialization options, including cache directory, download progress, thread count, and execution-provider selection, but SHALL NOT maintain a parallel model lifecycle, cache policy, or resource-admission mechanism. After initialization, the application SHALL obtain the catalog dimension from FastEmbed and validate it against the selected Qdrant vector binding. The application SHALL retain the resolved catalog model identity and effective embedding/Qdrant contract required to reproduce compatibility decisions.
@@ -93,7 +92,7 @@ The embedding backend SHALL return vectors whose dimension exactly matches the Q
 
 #### Scenario: Backend returns an incompatible vector
 - **WHEN** an embedding backend returns a vector whose length differs from the selected Qdrant vector dimension
-- **THEN** the operation fails with a structured dimension-mismatch error and does not mutate Qdrant or advance the ledger
+- **THEN** the operation fails with a structured dimension-mismatch error and does not mutate Qdrant; the orchestrator does not advance the ledger
 
 ### Requirement: Delivery dry-run SHALL receive deterministic token accounting from the embedding capability
 For planned embedding inputs, the embedding capability SHALL provide per-plan and total token counts plus tokenizer identity and exactness status to delivery without calling an embedding endpoint or Qdrant. When the configured model tokenizer is known, it SHALL use that tokenizer. When it is unknown, it SHALL emit a warning and report a `cl100k_base` count marked approximate.
@@ -107,23 +106,30 @@ For planned embedding inputs, the embedding capability SHALL provide per-plan an
 - **THEN** the result includes a warning and a `cl100k_base` approximate count rather than failing the dry-run
 
 ### Requirement: Qdrant point synchronization SHALL preserve other embedding-profile vectors
-The Qdrant ingestion path SHALL derive a deterministic point ID from each canonical chunk identity. For an existing point, it SHALL update only the active embedding profile's named vector without overwriting other named vectors or the shared payload. It SHALL remove only stale active-profile vectors enumerated by the durable indexing ledger. It SHALL delete a whole point only when the ledger establishes that no embedding-profile vector memberships remain. It SHALL wait for lifecycle writes whose completion is required before the ledger records vector synchronization.
+The Qdrant ingestion capability SHALL derive a deterministic point ID from each canonical chunk identity. For an existing point, it SHALL update only the active embedding profile's named vector without overwriting other named vectors or the shared payload. It SHALL consume prior memberships supplied by the semantic indexing orchestrator, remove only stale active-profile vectors in that plan, and report confirmed applied operations to the orchestrator. It SHALL delete a whole point only when the supplied plan establishes that no embedding-profile vector memberships remain. It SHALL NOT read or write the SQLite ledger directly.
 
 #### Scenario: Rechunking removes a prior chunk
-- **WHEN** the desired membership omits a point ID retained by the ledger for the same target
-- **THEN** ingestion updates the desired active-profile vectors and removes only the retained stale active-profile vector before committing the new synchronized membership
+- **WHEN** the desired membership omits a point ID supplied in the synchronization plan for the same target
+- **THEN** ingestion updates the desired active-profile vectors, removes only the supplied stale active-profile vector, and returns confirmed operations to the orchestrator
 
 #### Scenario: A stale chunk remains indexed by another profile
-- **WHEN** the active profile no longer needs a chunk point but the ledger records another embedding-profile vector membership for the same deterministic point ID
+- **WHEN** the active profile no longer needs a chunk point but the synchronization plan records another embedding-profile vector membership for the same deterministic point ID
 - **THEN** ingestion removes only the active profile's named vector and preserves the point, payload, and other profile vector
 
 #### Scenario: No profile memberships remain for a stale chunk
-- **WHEN** the ledger establishes that no embedding-profile vector memberships remain for a stale deterministic point ID
+- **WHEN** the synchronization plan establishes that no embedding-profile vector memberships remain for a stale deterministic point ID
 - **THEN** ingestion deletes the complete Qdrant point and its shared payload
 
 #### Scenario: A write outcome is not confirmed
 - **WHEN** Qdrant cannot confirm a lifecycle write
-- **THEN** ingestion does not report vector synchronization complete to the ledger and a retry can repeat deterministic synchronization
+- **THEN** ingestion returns an unconfirmed result to the orchestrator, which does not record vector synchronization complete; a retry can repeat deterministic synchronization
+
+### Requirement: Qdrant ingestion SHALL refresh payload metadata without changing vectors
+When the orchestrator supplies a payload metadata refresh operation for existing deterministic point IDs, Qdrant ingestion SHALL replace or update the shared payload for those points without requesting embedding, changing point IDs, or overwriting any named vector. It SHALL return confirmed payload-refresh operations to the orchestrator and SHALL NOT read or write the ledger.
+
+#### Scenario: Zotero metadata changes without content or chunk changes
+- **WHEN** the synchronization plan supplies existing deterministic point IDs with refreshed Zotero metadata while attachment-content, extraction-processing, provider-document, and chunk identities are unchanged
+- **THEN** ingestion refreshes the shared payload, preserves all named vectors and point IDs, and returns confirmed payload-refresh operations without requesting extraction, chunking, or embedding
 
 ### Requirement: The Qdrant payload SHALL preserve canonical IndexChunk values and initial filter projections
 The system SHALL construct a versioned payload envelope from canonical IndexChunk values. It SHALL preserve full Zotero-native metadata, invalidation provenance including the concrete explicitly tagged provider-provenance union, canonical location, and a versioned namespaced chunk-metadata map. It SHALL additionally project the initial filter set—library identity, Zotero item key, attachment key when present, collection keys, and explicit source mode—into stable filter fields. The payload SHALL NOT contain trait-erased or provider-local generic provenance values.
@@ -169,10 +175,3 @@ The system SHALL derive collection-compatibility checks from a normalized intern
 #### Scenario: Named vectors are part of the collection contract
 - **WHEN** the collection uses named vectors
 - **THEN** the compatibility model compares them in a deterministic order so compatibility checks and fingerprints remain stable across runs
-
-### Requirement: Metadata-only semantic refresh SHALL reuse deterministic point identities
-When only Zotero metadata changes, the semantic update path SHALL refresh the payload for the existing deterministic point IDs rather than creating replacement points with new identities.
-
-#### Scenario: Metadata-only item update is synchronized to Qdrant
-- **WHEN** the attachment-content, extraction-processing, provider-document, and chunk identities remain valid but the Zotero metadata has changed
-- **THEN** the application overwrites the payload for the existing point IDs associated with the unchanged chunk identities

@@ -52,7 +52,7 @@ The canonical provenance model SHALL NOT be the primary container for chunk-loca
 - **THEN** it obtains that information from cache/state records rather than from the provenance model itself
 
 ### Requirement: Provenance SHALL distinguish source-tier semantics from execution diagnostics
-The source tier SHALL identify whether indexed content came from rich provider extraction, Zotero full text, or metadata-only fallback. Transient execution facts, including temporary workspace paths, process diagnostics, and configured execution deadline, SHALL NOT change semantic provenance when the extraction-processing identity is equivalent.
+The source tier SHALL identify whether indexed content came from rich provider extraction or Zotero full text. Transient execution facts, including temporary workspace paths, process diagnostics, and configured execution deadline, SHALL NOT change semantic provenance when the extraction-processing identity is equivalent.
 
 #### Scenario: Equivalent MinerU output has different transient execution details
 - **WHEN** equivalent pinned MinerU CLI runs use different temporary workspaces or produce different process diagnostics

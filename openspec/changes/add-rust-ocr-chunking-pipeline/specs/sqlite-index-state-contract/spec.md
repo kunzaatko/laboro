@@ -7,8 +7,15 @@ The Rust indexing pipeline SHALL maintain a local SQLite database that preserves
 - **WHEN** the application starts after one or more prior indexing runs
 - **THEN** it can determine local indexing state from the SQLite ledger without querying Qdrant for authoritative current-state reconstruction
 
+### Requirement: The SQLite ledger SHALL record stable Zotero parent and attachment target identities
+Each durable indexing target SHALL be identified by its Zotero parent item key and attachment key. Metadata changes SHALL NOT change either target identity. Selecting a Zotero parent item SHALL resolve all compatible attachment targets in V1; more granular attachment selection is outside this change.
+
+#### Scenario: A selected parent has multiple compatible attachments
+- **WHEN** an indexing selector resolves a Zotero parent item with multiple compatible attachments
+- **THEN** the planner creates one attachment target for each compatible attachment using the same stable parent item key and each attachment's stable key
+
 ### Requirement: The SQLite ledger SHALL record indexed Zotero version and indexing timestamp
-The SQLite ledger SHALL record, at minimum, the Zotero version that was indexed and the timestamp of the indexing operation for each indexed target.
+The SQLite ledger SHALL record, at minimum, the Zotero version that was indexed and the timestamp of the indexing operation for each indexed attachment target.
 
 #### Scenario: Zotero metadata changes after indexing
 - **WHEN** the application compares current Zotero state to the locally recorded indexing ledger
@@ -65,8 +72,19 @@ The SQLite ledger SHALL include explicit schema-versioning so database migration
 - **WHEN** the application detects that the local SQLite schema version is older than the current expected schema version
 - **THEN** it can perform or require a controlled migration before proceeding with stateful indexing work
 
+### Requirement: The orchestrator SHALL exclusively operate the ledger
+The semantic indexing orchestrator SHALL be the only capability that reads or writes ledger state and decides stage transitions. It SHALL pass a vector synchronization plan containing desired chunks and prior memberships to the Qdrant ingestion capability, receive a confirmed applied result, and commit the corresponding ledger transition only after that result confirms all required Qdrant lifecycle writes. The Qdrant capability SHALL NOT read or write the ledger directly.
+
+#### Scenario: Qdrant synchronization completes
+- **WHEN** Qdrant ingestion returns confirmed operations for an orchestrator-owned vector synchronization plan
+- **THEN** the orchestrator commits the corresponding ledger transition, while Qdrant ingestion has neither read nor written ledger state
+
 ### Requirement: The ledger SHALL support deterministic plan classifications and atomic stage completion
-The ledger SHALL support classifying a resolved target as unchanged, extraction required, reusable extraction requiring chunk rematerialization, metadata-only payload refresh, or unavailable for the selected configuration. It SHALL record a stage as complete only after that stage's durable side effect succeeds. Vector-sync completion SHALL be recorded only after its idempotent vector write succeeds; an uncertain or failed write SHALL remain retryable through deterministic point identities rather than treating Qdrant as state authority.
+The ledger SHALL support classifying a resolved attachment target as unchanged, payload metadata refresh required, extraction required, reusable extraction requiring chunk rematerialization, or unavailable for the selected configuration. It SHALL record a stage as complete only after that stage's durable side effect succeeds. Vector-sync completion SHALL be recorded only after its idempotent vector write succeeds; an uncertain or failed write SHALL remain retryable through deterministic point identities rather than treating Qdrant as state authority.
+
+#### Scenario: Zotero metadata changes while indexed content remains stable
+- **WHEN** the Zotero metadata/version changes while attachment-content, extraction-processing, provider-document, and chunk-materialization identities remain unchanged
+- **THEN** the planner classifies the attachment target as requiring payload metadata refresh, reuses its existing deterministic point IDs, and does not require extraction, provider-document construction, chunking, or embedding
 
 #### Scenario: An extract-only job succeeds
 - **WHEN** `index extract` successfully persists a validated artifact bundle

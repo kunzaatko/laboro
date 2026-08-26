@@ -11,12 +11,14 @@ The result is a cohesive target architecture: Rust owns indexing orchestration; 
 
 The intended Rust implementation shape is now more explicit: the application will be a single Rust binary that exposes separate `mcp` and `index` subcommands. Those subcommands will share internal service layers and contracts rather than calling one another through the MCP tool surface.
 
+All document indexing capabilities—target resolution, orchestration, SQLx state, embedding handoff, Qdrant ingestion integration, and semantic retrieval—will live under the `semantic` module. Delivery is a thin adapter only; implementation will remove root-level `indexer`, `ingest`, `storage`, and `retrieval` facades rather than retain parallel capability locations.
+
 ## Goals / Non-Goals
 
 **Goals:**
 - Define the Rust indexing pipeline and its responsibilities.
 - Define the first MinerU integration slice around `uvx` CLI invocation, complete artifact retention, bundle-derived MinerUDocument construction, and MinerU-owned chunking.
-- Capture source-priority rules for rich provider extraction, text-only content, and metadata-only fallback.
+- Capture explicit source-mode rules for rich provider extraction and text-only content.
 - Define shared chunk/location/materialization/provenance contracts, provider-local chunker implementations, and provider-agnostic artifact-retention contracts that allow new providers later.
 - Define one-shot local `uvx` MinerU CLI execution with caller-supplied supported CLI flags.
 - Define where OCR artifacts and restart-safe indexing state live on disk.
@@ -277,7 +279,7 @@ The artifact cache key will include attachment content identity together with pr
 Rationale:
 - The same bytes may yield different extraction output under different providers or parsing options.
 - Cache reuse remains correct across provider or mapper upgrades.
-- This separates extraction cache invalidation from metadata-only resyncs.
+- This keeps extraction cache reuse scoped to attachment content and extraction processing.
 
 ### Decision: Preserve full metadata on every chunk
 Each upserted Qdrant point will include full Zotero metadata and provenance, even though only part of that payload will be indexed for filtering.
@@ -315,7 +317,6 @@ Chunk identity will be deterministic, and the Qdrant point ID will be derived fr
 
 Rationale:
 - Reindexing unchanged content should update existing points rather than create duplicates.
-- Metadata-only updates can reuse the same point identities while refreshing payload fields.
 
 Chunk identity basis:
 - attachment-content identity
@@ -325,15 +326,10 @@ Chunk identity basis:
 
 Renderer identity SHALL NOT alter chunk identity; it applies only to rendering-cache reuse.
 
-### Decision: Treat metadata-only Zotero changes as payload-resync events
-When Zotero metadata changes without invalidating attachment-content, extraction-processing, provider-document, or chunking identity, the system will refresh Qdrant payload metadata without rerunning extraction or changing chunk identities.
+### Decision: Treat Zotero metadata changes as payload-synchronization events
+When Zotero metadata or its indexed version changes while attachment content, extraction processing, provider document, and chunking identities remain unchanged, `index sync` plans a payload metadata refresh for the existing deterministic point IDs. It SHALL NOT rerun extraction, provider-document construction, chunking, or embedding, and it SHALL preserve all named embedding vectors.
 
-Rationale:
-- This preserves expensive OCR work and stable semantic identities.
-- It aligns the SQLite state ledger with the intended fallback and cache-invalidation rules.
-
-Implementation note:
-- The initial payload-resync mechanism will use a full payload overwrite for existing point IDs rather than field-level patch semantics.
+The initial Qdrant operation may overwrite the complete shared payload for each affected point rather than use field-level patches. The orchestrator commits the corresponding metadata/version state only after Qdrant ingestion returns confirmed payload-refresh operations.
 
 ### Decision: User-selected indexing configuration selects one compatible source mode and capability profile
 The indexing capability receives one explicit configuration describing exactly one selected source mode, the selected extractor profile when needed by that mode, and its compatible provider-owned chunking profile. This configuration is an input to planning and execution, not a second independently resolved source-selector subsystem.
@@ -360,9 +356,11 @@ For `extract`, the plan lists each resolved source path, file size, selected sou
 ### Decision: Extraction and indexing state are explicit orchestrator-owned stages
 The orchestrator owns the allowed lifecycle states and transitions. A successful `index extract` persists a validated artifact bundle and records extraction-stage state, but does not chunk, embed, or vector-upsert. `index add` may reuse that state to chunk and plan/perform later ingestion. Ledger state is advanced only after the corresponding stage succeeds; vector-sync completion is committed only after an idempotent vector write succeeds. A retry after an uncertain vector-write outcome repeats deterministic upserts rather than treating Qdrant as the state authority.
 
-Only rich extraction provider tiers participate in artifact-bundle retention in V1. Zotero full text and metadata-only tiers are recreated from the currently resolved curated Zotero domain values, so they record source-tier/content provenance but never require a provider artifact-bundle route.
+Only rich extraction provider tiers participate in artifact-bundle retention in V1. Zotero full text is recreated from the currently resolved curated Zotero domain values, records source-tier/content provenance, and never requires a provider artifact-bundle route.
 
 For a vector-synchronized target, the ledger retains a manifest identity and enumerable prior deterministic point IDs paired with their embedding-profile vector names. The manifest identity detects a membership change cheaply; the retained members identify obsolete profile vectors when rechunking produces a smaller or otherwise changed set. A hash alone cannot safely support stale-point removal. The later Qdrant capability may delete a whole point only once the ledger establishes that no embedding-profile vector memberships remain.
+
+The orchestrator is the sole ledger operator. It produces a `VectorSyncPlan` containing materialized desired chunks, the selected embedding profile, and prior point/profile memberships; Qdrant ingestion applies that plan and returns confirmed operations. Only the orchestrator commits the resulting ledger transition. The Qdrant capability never reads or writes SQLx state directly.
 
 ### Decision: Use SQLx for the durable indexing-state adapter
 The first durable indexing-state adapter SHALL use SQLx with SQLite. The state-store port remains a small synchronous-domain conversation expressed in concrete records and deterministic transition results; the SQLx adapter performs its database I/O at the integration boundary and owns migrations/transactions. The implementation must not hold a database transaction or borrow across unrelated external awaits.
@@ -381,10 +379,9 @@ This change does not establish embedding-model, multivector, hybrid-search, rera
 
 - [MinerU CLI output layout or supported flags can change across releases] → Pin the package version, include its version and effective arguments in extraction identity, and validate required output artifacts for the supported profile.
 - [MinerU CLI can run for a long time] → Default to no deadline, expose an opt-in timeout, and kill/reap only for explicit cancellation or configured timeout.
-- [Extraction and parsing can fail or be expensive] → Make the fallback chain explicit and allow metadata-only indexing when necessary.
+- [Extraction and parsing can fail or be expensive] → Require an explicit source mode and return its failures without applying an inferred fallback.
 - [Cached ZIP artifacts may consume significant disk space] → Treat them as cache data with deterministic keys and eventual cleanup policies.
 - [State/data directory behavior differs by OS] → Make the directory selection target-aware and explicit in the contract.
-- [Attachment metadata can change without attachment bytes changing] → Separate extraction cache invalidation from vector-metadata resync decisions in the SQLite ledger.
 - [Too much runtime polymorphism could obscure persisted schema] → Restrict trait-based abstraction to runtime behavior seams and keep stored/shared data concrete.
 - [Full metadata duplication increases storage usage] → Separate filterable indexed fields from preserved nested metadata.
 - [Provider metadata may drift or become oversized] → Materialize specialized chunks into IndexChunk through a schema-versioned, namespaced JSON-object map with reserved-key, shape, size, and nesting validation.

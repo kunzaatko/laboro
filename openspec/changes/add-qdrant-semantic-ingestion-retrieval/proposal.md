@@ -29,7 +29,7 @@ None.
 
 - Affects the Qdrant vector database and the Rust-owned ingestion and query paths.
 - Adds `async-openai` for remote embedding transport; existing `reqwest`/generated-SDK routing for Zotero remains unchanged.
-- Depends on Qdrant collection contracts, Rust-side embedding generation, and shared semantic-module IndexChunk/payload contracts.
+- Depends on Qdrant collection contracts, Rust-side embedding generation, and shared semantic-module IndexChunk/payload contracts. Embedding, Qdrant ingestion, and retrieval are semantic-module capabilities; delivery remains a thin adapter.
 - Creates the semantic retrieval plane that complements, but does not replace, Zotero-native search.
 - Depends on `add-zotero-bounded-context` and
   `add-rust-ocr-chunking-pipeline` for concrete Zotero-derived indexing values;

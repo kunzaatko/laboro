@@ -61,7 +61,6 @@ Qdrant point IDs will be derived deterministically from the canonical chunk iden
 
 Rationale:
 - Idempotent upserts depend on stable point identities.
-- Metadata-only resyncs should be able to update payloads without duplicating semantic records.
 
 ### Decision: Dense retrieval first, hybrid retrieval later
 The first semantic capability will require dense retrieval with filters and preserve an extension path for sparse and hybrid search.

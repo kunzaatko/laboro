@@ -92,12 +92,12 @@ The system SHALL support stable chunk identity so repeated indexing of unchanged
 - **THEN** it updates or reuses the same logical chunk identities rather than creating duplicate records for the same content
 
 ### Requirement: Indexing integration validation SHALL be supported after each indexing phase
-The implementation SHALL support end-to-end integration validation of the indexing concern so cache reuse, SQLite state, selector handling, metadata-only resync, and Qdrant synchronization can be verified after each major indexing phase.
+The implementation SHALL support end-to-end integration validation of the indexing concern so cache reuse, SQLite state, selector handling, and Qdrant synchronization can be verified after each major indexing phase.
 
 #### Scenario: Run selector-driven indexing integration tests
 - **WHEN** the phase-1 indexing implementation is complete
 - **THEN** the project can run integration tests or CLI-driven verification for `index add` and `index sync` selectors against controlled fixtures and local state
 
-#### Scenario: Run metadata-only resync integration tests
-- **WHEN** the metadata-resync behavior is implemented
-- **THEN** the project can verify that payloads are refreshed for existing deterministic point IDs without rerunning OCR for unchanged source content
+#### Scenario: Run Zotero metadata payload-refresh integration tests
+- **WHEN** indexed attachment content and materialization identities remain stable while Zotero metadata changes
+- **THEN** the project can verify that `index sync` refreshes payloads for existing deterministic point IDs without rerunning extraction, chunking, or embedding

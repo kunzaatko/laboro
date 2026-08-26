@@ -29,10 +29,9 @@ generated SDK types or client plumbing.
 
 ### Modified Capabilities
 - `document-indexing-pipeline`: Ingestion uses bounded Zotero read contracts.
-- `document-source-priority`: Zotero fallback tiers use the bounded read surface.
+- `document-source-mode`: Zotero source content uses the bounded read surface.
 - `qdrant-collection-contract`: Payloads use canonical domain contracts.
 - `semantic-search`: Retrieval consumes stored payload contracts only.
-- `local-compose-stack`: Compose configures, but never recreates, Zotero routing.
 
 ## Impact
 
@@ -40,5 +39,5 @@ generated SDK types or client plumbing.
   `src/zotero/`; `library_tools` becomes a pure MCP adapter; future indexing
   consumes only the curated read surface.
 - Dependencies: follows `refactor-zotero-library-tools-driver` and precedes
-  `add-rust-ocr-chunking-pipeline`, `add-qdrant-semantic-retrieval`, and
-  `add-compose-service-topology`.
+  `add-rust-ocr-chunking-pipeline` and
+  `add-qdrant-semantic-ingestion-retrieval`.

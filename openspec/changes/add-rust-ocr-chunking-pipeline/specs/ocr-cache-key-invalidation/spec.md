@@ -11,8 +11,8 @@ The extraction artifact cache key SHALL incorporate attachment bytes identity to
 - **WHEN** the same attachment bytes are processed with a different provider, effective arguments, pinned provider version, or provider-document parser schema
 - **THEN** the pipeline resolves a different cache key and does not treat the previous extraction artifact as equivalent
 
-### Requirement: Extraction cache invalidation SHALL be distinct from metadata-only invalidation
-The system SHALL invalidate extraction artifact reuse based on attachment-content or extraction-processing identity changes rather than metadata-only Zotero changes.
+### Requirement: Extraction cache invalidation SHALL depend on extraction inputs
+The system SHALL invalidate extraction artifact reuse based on attachment-content or extraction-processing identity changes.
 
 #### Scenario: Zotero metadata changes only
 - **WHEN** the indexed Zotero version changes but the attachment-content identity and OCR processing identity remain unchanged

@@ -134,15 +134,11 @@ The semantic storage module SHALL own enum-driven runtime dispatch from configur
 - **THEN** storage dispatch selects the MinerU artifact implementation and invokes the common trait-bounded retention helper without exposing MinerU bundle internals to other storage code
 
 ### Requirement: Only rich extraction providers SHALL participate in artifact-bundle retention in V1
-V1 artifact-bundle retention SHALL be limited to source tiers produced by a rich extraction provider. Zotero full-text and metadata-only source tiers SHALL be reconstructed from current curated Zotero domain values and SHALL NOT require a retained provider artifact bundle.
+V1 artifact-bundle retention SHALL be limited to source tiers produced by a rich extraction provider. Zotero full text SHALL be reconstructed from current curated Zotero domain values and SHALL NOT require a retained provider artifact bundle.
 
 #### Scenario: Zotero full text is selected
-- **WHEN** a target is indexed from Zotero full text because rich extraction is unavailable
+- **WHEN** a target is indexed from explicitly selected Zotero full text
 - **THEN** the pipeline records its source-tier and content provenance without attempting provider artifact-bundle retention or retrieval
-
-#### Scenario: Metadata-only content is selected
-- **WHEN** a target is indexed from permitted metadata-only content
-- **THEN** the pipeline records its source-tier and content provenance without creating or requiring an artifact bundle
 
 ### Requirement: Provider-owned renderers SHALL not affect chunk identity
 A ContentProvider MAY expose deterministic renderers or derived views for its native document. Renderer identity, version, and policy SHALL be part of rendering-cache identity only and SHALL NOT change IndexChunk identity.
