@@ -193,9 +193,9 @@ pub fn local_policy() -> ClientPolicy {
 }
 
 /// Default remote policy: a four-request concurrency gate, five total
-/// attempts, 250ms base, x2 multiplier, 2s cap, full jitter, and a strict
-/// one-request-per-second general `governor` quota (burst capacity 1) so the
-/// client paces and never bursts past Zotero's undocumented per-key limit.
+/// attempts, 250ms base, x2 multiplier, 2s cap, full jitter, and a
+/// ten-requests-per-second general `governor` quota (burst capacity 10) so
+/// the client paces and never bursts past Zotero's undocumented per-key limit.
 pub fn remote_policy() -> ClientPolicy {
     ClientPolicy {
         retry: RetryPolicy {
@@ -205,7 +205,7 @@ pub fn remote_policy() -> ClientPolicy {
             cap: Duration::from_secs(2),
         },
         concurrency: Some(4),
-        general_quota: Some(ONE_PER_SECOND_QUOTA),
+        general_quota: Some(TEN_PER_SECOND_QUOTA),
         dialog_quota: None,
     }
 }
@@ -219,20 +219,24 @@ const FIVE_ATTEMPTS: NonZeroU32 = nonzero_literal(5);
 /// Five dialog-bearing requests per minute (local dialog quota).
 const FIVE_PER_MINUTE: NonZeroU32 = nonzero_literal(5);
 
-/// One request per second (remote general-quota rate), with a burst capacity
-/// of one so the quota paces strictly rather than allowing an initial burst.
-const ONE_PER_SECOND: NonZeroU32 = nonzero_literal(1);
+/// Ten requests per second (remote general-quota rate), with a burst capacity
+/// of ten.
+const TEN_PER_SECOND: NonZeroU32 = nonzero_literal(10);
 
 /// Sustain-and-burst web-API quotas for the remote transport.
 ///
 /// Zotero does not publish a fixed per-window quota, but its official guidance is to keep
 /// concurrency low and "reduce overall request rate" to avoid 429 responses (which can
-/// escalate to a temporary key block). A strict one-request-per-second quota with a burst
-/// capacity of one (see [`remote_policy`]) paces the remote client so it never bursts past
-/// Zotero's undocumented per-key limit (a 60-burst `per_minute` quota was observed to still
-/// trip a persistent key-wide 429 block from a concurrent test storm). This is a tunable
-/// default pending the dedicated application configuration system.
-const ONE_PER_SECOND_QUOTA: Quota = Quota::per_second(ONE_PER_SECOND).allow_burst(ONE_PER_SECOND);
+/// escalate to a temporary key block). A ten-requests-per-second quota with a burst capacity
+/// of ten (see [`remote_policy`]) paces the remote client while still allowing fixture-heavy
+/// write runs to make progress. This is materially faster than the prior strict
+/// one-request-per-second/burst-1 default, but it does NOT eliminate the underlying 429 risk:
+/// Zotero's undocumented per-key limit can still be tripped by a concurrent test storm (a
+/// 60-burst `per_minute` quota was observed to trigger a persistent key-wide 429 block). Keep
+/// write integration tests single-threaded (`just test-integration-write` forces `-j 4`) so
+/// all requests serialize through the one shared limiter. Tunable default pending the
+/// dedicated application configuration system.
+const TEN_PER_SECOND_QUOTA: Quota = Quota::per_second(TEN_PER_SECOND).allow_burst(TEN_PER_SECOND);
 
 /// Const-constructs a [`NonZeroU32`] from a known non-zero literal.
 ///
@@ -684,11 +688,14 @@ mod tests {
         assert_eq!(remote.retry.multiplier, 2);
         assert_eq!(remote.retry.cap, Duration::from_secs(2));
         assert_eq!(remote.concurrency, Some(4));
-        // Remote general quota: strict one-request-per-second pacing with burst `1`
-        // (no initial burst), so the client never bursts past Zotero's per-key limit.
+        // Remote general quota: ten-requests-per-second pacing with burst capacity `10`.
         let quota = remote.general_quota.expect("remote default carries a general governor quota");
-        assert_eq!(quota.replenish_interval(), Duration::from_secs(1), "remote general quota refills every second");
-        assert_eq!(quota.burst_size().get(), 1, "remote general quota has burst capacity 1 (no burst)");
+        assert_eq!(
+            quota.replenish_interval(),
+            Duration::from_millis(100),
+            "remote general quota replenishes ten times per second (10 req/s)"
+        );
+        assert_eq!(quota.burst_size().get(), 10, "remote general quota has burst capacity 10");
         assert!(remote.dialog_quota.is_none());
     }
 

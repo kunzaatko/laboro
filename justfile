@@ -138,7 +138,7 @@ test-integration-read:
 [script("fish")]
 test-integration-write:
     echo "{{ progress }} Running write integration tests..." >&2
-    cargo nextest run --workspace -E 'package(zotero-mcp-tests) & test(write_integration)' --no-fail-fast
+    cargo nextest run --workspace -E 'package(zotero-mcp-tests) & test(write_integration)' --no-fail-fast -j 4
 
 [doc("Run all integration tests (read + write)")]
 [group("test")]
