@@ -289,7 +289,7 @@ These rules must hold even if implementation details change:
 
 ## V1 MCP Tool Catalog
 
-The MCP server exposes exactly eight domain-level tools for the active
+The MCP server exposes nine domain-level tools for the active
 configured Zotero library:
 
 ### Read tools (local API)
@@ -298,6 +298,9 @@ configured Zotero library:
 - `zotero_list_collections` — list collections with scope and pagination
 - `zotero_list_tags` — list tags with filters and pagination
 - `zotero_get_attachment_content` — get attachment content (metadata, fulltext, file reference, page text)
+
+### Semantic retrieval tool (Qdrant)
+- `zotero_semantic_search` — query the configured static semantic profile with optional typed filters and configured-default result count
 
 ### Write tools (web API)
 - `zotero_write_items` — batch item operations (create, patch, trash, notes, tags, relations, collections)

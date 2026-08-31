@@ -88,7 +88,7 @@ chrono = { version = "0.4", default-features = false, features = [
 regress = "0.11"
 
 # Qdrant vector database client for semantic retrieval.
-# qdrant-client = "1.18" # Stub for later implementation
+# qdrant-client = "1.19" # Stub for later implementation
 
 # SQLite access for the indexing-state ledger; bundled avoids system lib deps.
 rusqlite = { version = "0.40", features = ["bundled"] }
