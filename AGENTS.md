@@ -39,9 +39,13 @@ cargo nextest run --workspace --locked --all-features
 src/                        # root crate: binary + lib (test_support re-exports)
 src/main.rs                 # binary entry point
 src/lib.rs                  # lib facade (narrow test_support module)
-src/integrations.rs         # Zotero client, config, shared helpers
-src/zotero_read_service.rs  # shared read service (local API)
-src/zotero_write_service.rs # shared write service (web API)
+src/delivery/                # current CLI and MCP adapters
+src/zotero/                  # bounded Zotero capability (local reads, web writes)
+src/semantic/                # one semantic capability bundle: extraction,
+                             # provider documents/chunkers, cache, state,
+                             # orchestration, and planned vectors/retrieval
+src/indexer.rs, src/ingest.rs,
+src/storage.rs, src/retrieval.rs # transitional root placeholders; not ownership
 src/httpmock_client_tests.rs # unit tests with Progenitor-generated httpmock helpers
 build.rs                    # Progenitor client + httpmock helper generation
 openapi/                    # Zotero web API OpenAPI spec
@@ -70,16 +74,19 @@ and invariants.
 See `ARCHITECTURE.md` for the full system map. The rules that directly affect
 edits:
 
-- Single binary with `mcp` and `index` subcommands; both reuse shared internal
-  service layers — MCP handlers are thin adapters, never call MCP tools internally
-- Traits are for runtime behavior seams only (OCR backends, chunkers,
+- Single binary with a current `mcp` command and a planned semantic `index`
+  command; both must reuse semantic/Zotero capability modules — MCP handlers are
+  thin adapters and never call MCP tools internally
+- Traits are for runtime behavior seams only (extraction backends, chunkers,
   storage/service adapters); shared data contracts are concrete structs/enums
 - Zotero reads use the local API; Zotero writes use the web API (hybrid routing)
-- MinerU is an external OCR service behind a Rust integration layer; sync and
-  async MinerU flows normalize to the same domain output
-- Deterministic chunk identities → deterministic Qdrant point IDs
-- Metadata-only Zotero changes trigger payload resync without invalidating OCR
-  cache (when attachment bytes and OCR processing identity are unchanged)
+- MinerU V1 is a one-shot local `uvx` provider behind a Rust process boundary;
+  there is no HTTP/session supervision or fallback provider
+- Providers own their documents and chunk payloads; planned Qdrant IDs use
+  `PointIdentityInputs`, not a canonical `IndexChunk`
+- Planned semantic orchestration alone operates the SQLx ledger and hands
+  concrete `VectorSyncPlan` values to Qdrant ingestion, which returns
+  `ConfirmedVectorSync`
 
 ## Conventions
 
@@ -94,12 +101,12 @@ edits:
 
 ### Async policy
 
-- Async lives at the external service integration boundary (MinerU HTTP, Qdrant,
-  Zotero API, MCP transport)
+- Async lives at external I/O boundaries (MinerU child process, Zotero API, MCP
+  transport, and planned Qdrant client)
 - The domain core (chunking, provenance, SQLite state, payload construction)
   stays synchronous — do not introduce `async` into domain logic
-- Normalize sync and async MinerU flows to the same domain output path — the
-  caller should not care which transport mode was used
+- MinerU V1 has one CLI transport; do not add HTTP/session lifecycle or fallback
+  behavior without an approved architecture change
 - Isolate blocking work (SQLite writes, file I/O) from async contexts; use
   `spawn_blocking` when calling from async
 

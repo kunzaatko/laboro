@@ -1,56 +1,83 @@
 # Architecture
 
 ZoteroMCP is a single Rust binary that exposes Zotero research assistant
-workflows via MCP tools and a semantic RAG indexing pipeline. It integrates
-Zotero (local + web API), MinerU (external OCR service), Qdrant (vector
-search), and SQLite (indexing-state ledger).
+workflows via MCP tools. Its implemented foundation includes the Zotero
+bounded context and the first semantic extraction, document, chunking,
+provenance, and artifact-cache contracts. Semantic orchestration, embeddings,
+and Qdrant ingestion/retrieval are planned capabilities, not yet implemented
+end-to-end.
 
-## End-to-End Pipeline
+The semantic capability is intentionally one bundle under `src/semantic/`.
+It owns shared contracts and provider-specific implementations. The current
+V1 provider is MinerU, invoked as a one-shot local `uvx` child process.
 
-```
-Zotero API → ingest/normalize → OCR (MinerU) → chunk → SQLite state
-                                                           ↓
-                                            Qdrant upsert (deterministic IDs)
-                                                           ↓
-                                        MCP query → semantic search → results
-```
+## Capability Status
 
-- **Ingest**: Zotero items are fetched, attachments identified, content sourced
-  (MinerU Markdown preferred → Zotero full-text → metadata-only fallback)
-- **OCR**: MinerU processes attachments into canonical Markdown; sync and async
-  transport modes normalize to the same domain output
-- **Chunk**: normalized Markdown is chunked with deterministic chunk identities
-- **State**: SQLite ledger records what has been indexed, Zotero version, and
-  provenance for invalidation decisions
-- **Upsert**: chunks with embeddings are upserted to Qdrant using deterministic
-  point IDs derived from chunk identity
-- **Query**: MCP tools query Qdrant for semantic retrieval; Zotero-native search
-  is a separate path using the Zotero local API
+### Implemented foundation
+
+- Zotero reads use the local API and writes use the web API through the bounded
+  Zotero capability.
+- The `semantic` bundle contains extraction, provider-owned documents and
+  chunkers, provenance, artifact retention, and cache contracts. MinerU output
+  is retained as a lossless artifact bundle and parsed into a `MineruDocument`.
+- MinerU V1 is one-shot only: the configured pinned MinerU CLI is launched via
+  `uvx` for one source document. There is no MinerU HTTP endpoint, session
+  supervisor, readiness probe, task-polling loop, or provider fallback.
+- Provider-owned documents and chunk payloads remain provider-specific. There
+  is no provider-neutral `Document` or canonical `IndexChunk` persistence
+  contract.
+
+### Planned semantic orchestration and vector capability
+
+The active semantic changes define the next implementation stages, but these
+are not current runtime behavior:
+
+1. Semantic orchestration will resolve targets, build immutable plans, operate
+   the SQLx SQLite ledger, and coordinate extraction, chunk materialization, and
+   vector synchronization.
+2. The orchestrator will pass a concrete `VectorSyncPlan` to Qdrant ingestion
+   and receive a `ConfirmedVectorSync`. Only the orchestrator will operate the
+   SQLx ledger; the Qdrant integration will not read or write it.
+3. Qdrant will be an external Qdrant 1.19 service accessed through the pinned
+   `qdrant-client`; the application will not supervise the server lifecycle.
+4. Configured collections will support arbitrarily named vectors, embedding
+   profiles, and retrieval profiles. These profiles and semantic retrieval are
+   planned and are not currently exposed by the MCP server.
+
+   Planned Qdrant points are multiform JSON payloads composed from disjoint
+   roots: `zotero.parent_item`, `zotero.attachment`, and `chunk`. The roots are
+   owned by the Zotero and selected provider/chunker payload parts; there is no
+   global full-payload Rust struct.
 
 ## Top-Level Shape
 
-Single binary with two CLI subcommands, organized as a Cargo workspace with
+Single binary with the current `mcp` CLI and planned semantic `index`
+subcommands, organized as a Cargo workspace with
 a root crate (`zotero-mcp`) and a tests member (`zotero-mcp-tests` at
 `tests/`):
 
-- `mcp` — serves the MCP server (HTTP transport, internal by default)
-- `index` — manages the RAG index; exposes `add` and `sync` subcommands
+- `mcp` — serves the MCP server (stdio transport in the current implementation)
+- `index` — planned semantic indexing entry point; `extract`, `add`, and `sync`
+  are defined by the active change but are not end-to-end implemented
 
 ```
 zotero-mcp
 ├── mcp                    # serves MCP tools (thin handlers over shared services)
-├── index add              # index items by --collection | --item | --all
-└── index sync             # resync local index-state ledger
+└── index                  # planned semantic indexing entry point
 ```
 
-Both subcommands **must** reuse shared internal service layers — they are thin
-adapters over the same services, never calling MCP tools internally.
+When the planned `index` entry point is implemented, both subcommands **must**
+reuse semantic capability modules — they are thin adapters over the same
+contracts, never calling MCP tools internally.
 
 ### Workspace structure
 
 ```
 zotero-mcp (root crate)
 ├── src/                   # main crate: binary + lib (test_support re-exports)
+│   ├── delivery/           # current CLI and MCP adapters
+│   ├── semantic/           # semantic capability bundle
+│   └── zotero/             # bounded Zotero capability
 ├── tests/                 # zotero-mcp-tests workspace member
 │   ├── src/
 │   │   ├── lib.rs         # shared test support (fixtures, guards)
@@ -71,65 +98,68 @@ rather than from internal modules directly.
 
 ## Module Map
 
-Intended module layout (not yet implemented — `src/main.rs` is a placeholder).
-Each module owns a concern and must not know about modules it does not depend
-on:
+The current source layout has delivery, Zotero, and semantic capability
+boundaries. The semantic bundle is the sole ownership location for indexing,
+extraction, chunking, artifact storage, future vector synchronization, and
+retrieval. Root-level `indexer.rs`, `ingest.rs`, `storage.rs`, and
+`retrieval.rs` files are transitional placeholders, not parallel facades or
+architecture boundaries; new work must not add responsibilities to them.
 
 | Module | Owns | Must not know about |
 |---|---|---|
-| `cli` | argument parsing, subcommand dispatch | service implementation details |
-| `mcp_server` | MCP tool surface, request/response models | Zotero/Qdrant/MinerU internals |
-| `indexer` | indexing pipeline orchestration | MCP tool surface |
-| `ingest` | Zotero item fetching, content source selection | OCR transport, chunking strategy |
-| `ocr` | MinerU integration, OCR cache, normalized output | Qdrant, MCP |
-| `chunking` | chunk identity derivation, chunker trait | OCR, Qdrant, Zotero |
-| `storage` | SQLite indexing-state ledger, schema versioning | OCR, Qdrant, MCP |
-| `retrieval` | Qdrant collection contract, query, payload model | OCR, Zotero CRUD |
-| `integrations` | Zotero client, Qdrant client, MinerU client | domain logic |
+| `delivery` | CLI and MCP adapters | semantic/Zotero implementation details |
+| `zotero` | bounded read/write contracts and API routing | semantic internals, MCP presentation |
+| `semantic` | one capability bundle for extraction, provider documents/chunkers, artifacts, state, orchestration, vectors, and retrieval | delivery presentation, raw Zotero clients |
+| `semantic::extraction::mineru` | MinerU CLI integration, artifact bundle, document, and native chunker | other providers' types |
+| `integrations` | shared integration support that has not moved behind a bounded module | semantic policy and MCP presentation |
 
 ## Layering
 
 ```
 CLI / MCP handlers (thin adapters, anyhow errors)
         ↓
-Shared service layer (domain logic, thiserror errors)
+semantic and Zotero capability modules (domain contracts and orchestration)
         ↓
-Integration layer (Zotero / Qdrant / MinerU / SQLite clients)
+external integration boundaries (Zotero APIs, MinerU CLI, planned Qdrant)
 ```
 
-- **CLI / MCP handlers**: user-facing; `anyhow` errors; adapt shared services to
+- **CLI / MCP handlers**: user-facing; `anyhow` errors; adapt capability modules to
   the CLI or MCP tool surface
-- **Shared service layer**: domain logic (ingest, OCR orchestration, chunking,
-  state management, retrieval); `thiserror` errors; reused by both `mcp` and
-  `index`
-- **Integration layer**: HTTP clients for external services; normalizes
-  transport concerns (sync/async) to domain output
+- **Capability modules**: domain logic and concrete contracts. The `semantic`
+  bundle will be reused by `mcp` and `index` without routing internal calls
+  through MCP.
+- **Integration boundaries**: transport/process clients for external services;
+  MinerU V1 is a one-shot process boundary. Qdrant is a planned external
+  service boundary, not an application-managed server.
 
 ## Internal Architecture Rules
 
-- Keep MCP handlers thin; they adapt shared services to the MCP tool surface
-- Keep Zotero read/write logic in shared internal services reused by both MCP
+- Keep MCP handlers thin; they adapt capability modules to the MCP tool surface
+- Keep Zotero read/write logic in the bounded Zotero capability reused by MCP
   and indexing
-- Treat MinerU as an external service behind a Rust integration layer
-- Normalize sync and async MinerU flows to the same domain output path
-- Use deterministic chunk identities
-- Derive Qdrant point IDs deterministically from chunk identity
-- Metadata-only Zotero changes should trigger payload resync without
+- Treat MinerU as an external CLI process behind a Rust integration layer; V1
+  has no HTTP/session supervision or fallback provider
+- Keep provider-owned document and chunk payload types inside their provider
+- Use deterministic `PointIdentityInputs` for planned Qdrant point IDs
+- Keep Qdrant execution behind semantic orchestration and its concrete
+  `VectorSyncPlan`/`ConfirmedVectorSync` handoff
+- In the planned index flow, metadata-only Zotero changes should trigger payload
+  resync without
   invalidating OCR cache when attachment bytes and OCR processing identity are
   unchanged
 
 ## Abstraction Rules
 
 **Use traits for runtime behavior seams only:**
-- OCR pipeline backends
-- chunkers
+- extraction backends
+- provider-owned chunkers
 - storage/service adapters
 
 **Use concrete structs/enums for shared data contracts:**
 - provenance
-- normalized OCR outputs
-- SQLite indexing-state records
-- Qdrant payloads
+- provider-owned documents and chunk payload fragments
+- SQLx indexing-state records
+- planned vector-sync and Qdrant configuration contracts
 - MCP request/response models
 
 ### Trait discipline
@@ -141,7 +171,7 @@ Integration layer (Zotero / Qdrant / MinerU / SQLite clients)
 - If a trait is meant to be used as a trait object (`dyn Trait`), make it
   object-safe intentionally and document that intent
 - Do not create trait hierarchies; prefer small, focused traits
-- Trait seams (OCR backend, chunker, storage adapter) exist primarily to enable
+- Trait seams (extraction backend, chunker, storage adapter) exist primarily to enable
   test doubles — that is the dominant justification, not speculative extensibility
 
 ### Module visibility
@@ -168,12 +198,12 @@ Integration layer (Zotero / Qdrant / MinerU / SQLite clients)
 
 ## Async and Blocking
 
-- Async lives at the external service integration boundary (MinerU HTTP, Qdrant,
-  Zotero API, MCP transport)
-- The domain core (chunking, provenance, SQLite state, payload construction)
-  stays synchronous — do not introduce `async` into domain logic
-- Normalize sync and async MinerU flows to the same domain output path — the
-  caller should not care which transport mode was used
+- Async lives at external I/O boundaries (MinerU child process, Zotero API, MCP
+  transport, and planned Qdrant client)
+- The domain core (chunking, provenance, payload construction, and orchestration
+  decisions) stays synchronous — do not introduce `async` into domain logic
+- MinerU V1 has one CLI transport; do not reintroduce sync/async provider modes
+  or HTTP/session lifecycle into the architecture
   ([Tokio: Bridging with sync code](https://tokio.rs/tokio/topics/bridging))
 - Isolate blocking work (SQLite writes, file I/O) from async contexts; use
   `spawn_blocking` when calling from async
@@ -235,49 +265,50 @@ unique prefix (process ID + timestamp) to isolate its fixtures. A guard
 
 These rules must hold even if implementation details change:
 
-1. MCP handlers are thin adapters — shared services own the logic
-2. Each subcommand reuses the same service layer; no cross-calls through MCP tools
+1. MCP handlers are thin adapters — capability modules own the logic
+2. CLI and MCP entry points reuse capability modules; no cross-calls through MCP tools
 3. Zotero reads go through the local API; writes go through the web API
-4. Chunk identities are deterministic — Qdrant point IDs are derived from them
-5. OCR cache invalidation is distinct from metadata-only payload resync
+4. MinerU V1 is a one-shot `uvx` provider with no fallback or HTTP/session supervision
+5. Provider-owned documents and chunk payloads are not flattened into a global `IndexChunk`
 6. Provenance serves invalidation/synchronization decisions, not artifact paths
-7. SQLite indexing-state ledger is the source of truth for "what is indexed"
-8. Semantic search (Qdrant) and Zotero-native search are separate paths
+7. Planned SQLx indexing state is operated exclusively by the semantic orchestrator
+8. Planned Qdrant writes use `PointIdentityInputs` and the `VectorSyncPlan` /
+   `ConfirmedVectorSync` handoff
+9. Planned semantic search (Qdrant) and Zotero-native search remain separate paths
 
 ## Change Guide
 
 ### Add a new MCP tool
 
 1. Define the tool's request/response as **concrete structs** (not traits)
-2. Implement the logic in a **shared service** (not in the MCP handler)
+2. Implement the logic in the owning capability module (not in the MCP handler)
 3. Add a **thin MCP handler** that adapts the service to the tool surface
 4. The `index` subcommand should be able to reuse the same service without
    going through MCP
 
-### Add a new Zotero field to the Qdrant payload
+### Add a new Zotero field to the planned Qdrant payload
 
-1. Map the field in the **ingest** module
-2. Add it to the **payload model** (concrete struct) in `retrieval`
-3. Add it to the **Qdrant collection contract** (payload + indexed fields)
-4. Update the **SQLite indexing-state** if it affects invalidation logic
-5. Metadata-only changes to this field should trigger payload resync without
+1. Add it to the Zotero-owned payload part under `semantic`
+2. Add its provider-declared Qdrant field-index fragment
+3. Update the collection/vector configuration contract if needed
+4. Update the orchestrator-owned SQLx state if it affects invalidation logic
+5. In the planned index flow, metadata-only changes to this field should trigger payload resync without
    OCR cache invalidation
 
-### Add a new OCR backend
+### Add a new extraction provider
 
-1. Implement the **OCR backend trait** (runtime behavior seam)
-2. Normalize the backend's output to the **shared `OcrOutput` contract**
-  (concrete struct) — the domain must not see backend-specific types
-3. Add a **sync and async transport** if applicable; both must produce the same
-  domain output
+1. Add a provider module under `semantic::extraction`
+2. Implement the extraction behavior seam and provider-owned artifact bundle,
+   document, provenance, chunker, and payload materialization
+3. Do not introduce a provider-neutral `Document`, fallback chain, or transport
+   lifecycle without a new architecture decision
 
 ### Add a new chunking strategy
 
 1. Implement the **`Chunker` trait** (runtime behavior seam)
-2. Ensure chunk identities are **deterministic** and derived from normalized
-  Markdown chunk-location values
-3. Qdrant point IDs are derived from chunk identity — do not change the
-  derivation scheme without a migration plan
+2. Keep provider-owned output deterministic and assign a stable ordinal
+3. For planned Qdrant persistence, derive the UUID from `PointIdentityInputs`,
+   not content, location, metadata, or a global chunk record
 
 ### Change the Zotero read routing
 
@@ -289,7 +320,7 @@ These rules must hold even if implementation details change:
 
 ## V1 MCP Tool Catalog
 
-The MCP server exposes nine domain-level tools for the active
+The MCP server currently exposes eight Zotero domain-level tools for the active
 configured Zotero library:
 
 ### Read tools (local API)
@@ -298,9 +329,6 @@ configured Zotero library:
 - `zotero_list_collections` — list collections with scope and pagination
 - `zotero_list_tags` — list tags with filters and pagination
 - `zotero_get_attachment_content` — get attachment content (metadata, fulltext, file reference, page text)
-
-### Semantic retrieval tool (Qdrant)
-- `zotero_semantic_search` — query the configured static semantic profile with optional typed filters and configured-default result count
 
 ### Write tools (web API)
 - `zotero_write_items` — batch item operations (create, patch, trash, notes, tags, relations, collections)
@@ -316,7 +344,7 @@ identity in its `context` field.
 Every tool returns a structured result envelope with:
 - `summary` — short text description suitable for MCP content
 - `context` — library identity, backend source, version context
-- domain result data (items, collections, tags, attachment, or results)
+- domain result data (items, collections, tags, or attachment)
 - `page` — pagination metadata (returned, next_cursor) when applicable
 - `warnings` — non-fatal issues
 - `partial_failures` — per-item failures with retry guidance
@@ -352,7 +380,7 @@ Each dependency must be justified in its commit. Current core dependencies:
 - Zotero client: `progenitor-client` + `progenitor` (build-time generation from OpenAPI)
 - Schema/types: `schemars`, `uuid`, `chrono`, `regress` (generated type support)
 - Async streams: `futures` (progenitor paginated/binary response handling)
-- Vector DB: `qdrant-client` (semantic retrieval)
-- SQLite: `rusqlite` (indexing-state ledger, bundled)
+- Planned vector DB: pinned `qdrant-client` 1.19 for the external Qdrant service
+- Planned indexing state: SQLx with SQLite, operated only by semantic orchestration
 - ZIP: `zip` (canonical OCR cache artifacts)
 - Dev: `httpmock` + `regex` (Progenitor-generated httpmock test helpers)
