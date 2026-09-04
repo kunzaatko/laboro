@@ -1,36 +1,32 @@
 ## Why
 
-The project needs a semantic retrieval layer that better fits a Rust query path, rich metadata filtering, and future remote hosting than the previously considered Chroma design. Qdrant provides a stronger service boundary, stronger filtering, and a cleaner long-term path for dense and later hybrid retrieval over Zotero-derived document chunks.
+ZoteroMCP needs a configurable Qdrant representation that preserves source-native metadata, supports multiple dense and sparse representations, and does not force every payload provider into one application-wide Rust payload type. The collection configuration must be the source of truth for which payload fields are embedded, which named vectors are stored, and how configured retrieval profiles query them.
 
 ## What Changes
 
-- Introduce Qdrant as the single vector database for semantic ingestion and retrieval.
-- Define the shared embedding lifecycle and Qdrant collection contract for model-named vectors, a canonical IndexChunk payload that preserves provider/chunker metadata for future filter projections, the initial V1 typed filter set, and migration/versioning expectations.
-- Support FastEmbed-managed catalog local embeddings and configured OpenAI-compatible endpoints, including Azure OpenAI deployment routing, while keeping embedding generation separate from direct Qdrant integration.
-- Use the pinned `async-openai` Rust client for remote OpenAI-compatible/Azure embedding protocol behavior; the generated Zotero SDK constraint remains limited to Zotero transport.
-- Provide deterministic local token accounting for delivery dry-run reports, including an explicit approximate fallback when the configured model tokenizer is unknown.
-- Add a semantic search capability that is separate from Zotero-native metadata/full-text search.
-- Define dense embedding, point synchronization, and query behavior for Rust, plus collection compatibility requirements shared by Rust ingestion and Rust querying.
-- Reserve a forward path for sparse and hybrid retrieval without making it mandatory for the first implementation.
-- Consume canonical Zotero-derived metadata and provenance values from the
-  prerequisite bounded Zotero/indexing contracts rather than generated SDK or
-  MCP schema types.
+- Define each Qdrant point as one deterministic Qdrant point ID, an untyped JSON payload assembled from independent payload-part providers, and configured named vectors.
+- Establish the payload layout `zotero.parent_item`, `zotero.attachment`, and a flat `chunk` object supplied by the selected provider/chunker pipeline.
+- Add a small payload-part provider trait that emits an owned JSON object plus Qdrant payload-index declarations for the fields it owns; no global application payload schema or full-point Rust struct is introduced.
+- Reconcile provider-declared payload indexes against Qdrant collection information before ingesting points, creating missing compatible indexes and rejecting conflicting declarations.
+- Define separate local dense and sparse FastEmbed profile namespaces and remote dense embedding profiles. Model strings resolve through the corresponding FastEmbed catalog without an application-maintained model list.
+- Let each configured collection vector select one required string payload path and one embedding profile. Profile-specific embedding input does not participate in Qdrant point identity.
+- Add configured retrieval profiles that select one or more collection vectors. V1 supports single-vector retrieval and native Qdrant RRF fusion for configured dense/sparse combinations; multivectors are excluded.
+- Let `zotero_semantic_search` select a configured retrieval profile and accept the official Qdrant REST filter shape through checked-in Typify-generated Serde/Schemars request types, followed by explicit conversion to the Rust client `Filter` type and no payload-schema validation.
+- Add an explicit offline schema-maintenance workflow that pins the supported Qdrant server OpenAPI by immutable commit/checksum, extracts the recursive Filter component graph under `schemas/qdrant/`, and verifies checked-in generated Rust without network access during normal builds.
+- Continue using `qdrant-client` with a Qdrant client/server deployment, `async-openai` for remote dense embeddings, FastEmbed for local dense/sparse embeddings, and `tiktoken-rs` for supported dry-run token accounting.
 
 ## Capabilities
 
 ### New Capabilities
-- `semantic-search`: Ingest materialized chunks through application-managed embeddings and query Qdrant from the Rust MCP using dense semantic retrieval with metadata filters and chunk provenance in results.
-- `qdrant-collection-contract`: Define the Qdrant collection, vector naming, payload schema, and indexing rules shared by Rust querying and Rust ingestion.
+- `qdrant-point-contract`: Configure payload-part assembly, provider-declared payload indexes, collection vectors, and collection compatibility.
+- `semantic-search`: Query configured vectors and retrieval profiles through Qdrant while remaining separate from Zotero-native search.
 
 ### Modified Capabilities
 None.
 
 ## Impact
 
-- Affects the Qdrant vector database and the Rust-owned ingestion and query paths.
-- Adds `async-openai` for remote embedding transport; existing `reqwest`/generated-SDK routing for Zotero remains unchanged.
-- Depends on Qdrant collection contracts, Rust-side embedding generation, and shared semantic-module IndexChunk/payload contracts. Embedding, Qdrant ingestion, and retrieval are semantic-module capabilities; delivery remains a thin adapter.
-- Creates the semantic retrieval plane that complements, but does not replace, Zotero-native search.
-- Depends on `add-zotero-bounded-context` and
-  `add-rust-ocr-chunking-pipeline` for concrete Zotero-derived indexing values;
-  Qdrant code does not own or access Zotero transport/client behavior.
+- Replaces the prior typed `IndexChunk`-as-payload and single-static-vector design.
+- Requires changes to semantic chunk materialization, point identity, payload assembly, embedding configuration, Qdrant collection reconciliation, and MCP semantic-search contracts.
+- Adds or activates `qdrant-client`, FastEmbed, `async-openai`, and `tiktoken-rs`; each dependency must be pinned and justified.
+- Depends on `add-rust-ocr-chunking-pipeline` for stable attachment targets, provider/extraction/chunker identities, and provider-owned chunk output.

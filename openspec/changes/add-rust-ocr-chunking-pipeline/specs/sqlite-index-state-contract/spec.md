@@ -10,23 +10,25 @@ The Rust indexing pipeline SHALL maintain a local SQLite database that preserves
 ### Requirement: The SQLite ledger SHALL record stable Zotero parent and attachment target identities
 Each durable indexing target SHALL be identified by its Zotero parent item key and attachment key. Metadata changes SHALL NOT change either target identity. Selecting a Zotero parent item SHALL resolve all compatible attachment targets in V1; more granular attachment selection is outside this change.
 
+V1 compatible attachment targets SHALL be only attachments whose curated MIME value is represented by a typed `mime::Mime` domain field and equals `mime::APPLICATION_PDF`. Attachments with absent, non-PDF, or unrecognized MIME values SHALL be skipped with a structured planning warning; filename heuristics and extractor/mime-type compatibility matrices are outside this change.
+
 #### Scenario: A selected parent has multiple compatible attachments
 - **WHEN** an indexing selector resolves a Zotero parent item with multiple compatible attachments
 - **THEN** the planner creates one attachment target for each compatible attachment using the same stable parent item key and each attachment's stable key
 
+#### Scenario: A selected parent has a non-PDF attachment
+- **WHEN** a selected parent item has an attachment whose curated MIME value is not `mime::APPLICATION_PDF`
+- **THEN** the planner does not create an indexing target for that attachment and records a structured skipped-target warning
+
 ### Requirement: The SQLite ledger SHALL record indexed Zotero version and indexing timestamp
 The SQLite ledger SHALL record, at minimum, the Zotero version that was indexed and the timestamp of the indexing operation for each indexed attachment target.
 
-#### Scenario: Zotero metadata changes after indexing
-- **WHEN** the application compares current Zotero state to the locally recorded indexing ledger
-- **THEN** it can determine whether metadata has changed since the last indexed Zotero version and whether a vector-payload metadata sync is needed
+#### Scenario: Attachment target is indexed
+- **WHEN** an attachment target completes an indexing stage
+- **THEN** the ledger records the resolved Zotero version and indexing timestamp for that target
 
 ### Requirement: The SQLite ledger SHALL distinguish orchestrator-owned materialization stages
-The SQLite ledger SHALL track source-content identity, Zotero metadata identity/version, extraction-processing identity, reusable artifact-bundle identity, provider-document parser identity, chunk materialization identity, deterministic chunk/point manifest identity, rendering materialization identity when cached, and vector-sync completion separately so changes can be handled independently. Extraction-stage completion SHALL be distinct from chunk and vector-sync completion.
-
-#### Scenario: Metadata changes but attachment bytes do not
-- **WHEN** the Zotero version changes while the attachment-content identity remains unchanged
-- **THEN** the ledger can identify that OCR cache reuse may still be valid even if Qdrant payload metadata must be refreshed
+The SQLite ledger SHALL track source-content identity, Zotero version, extraction-processing identity, reusable artifact-bundle identity, provider-document parser identity, chunk materialization identity, deterministic chunk/point manifest identity, rendering materialization identity when cached, and vector-sync completion separately so changes can be handled independently. Extraction-stage completion SHALL be distinct from chunk and vector-sync completion.
 
 #### Scenario: Attachment bytes change
 - **WHEN** the attachment-content identity changes for an indexed target
@@ -73,18 +75,40 @@ The SQLite ledger SHALL include explicit schema-versioning so database migration
 - **THEN** it can perform or require a controlled migration before proceeding with stateful indexing work
 
 ### Requirement: The orchestrator SHALL exclusively operate the ledger
-The semantic indexing orchestrator SHALL be the only capability that reads or writes ledger state and decides stage transitions. It SHALL pass a vector synchronization plan containing desired chunks and prior memberships to the Qdrant ingestion capability, receive a confirmed applied result, and commit the corresponding ledger transition only after that result confirms all required Qdrant lifecycle writes. The Qdrant capability SHALL NOT read or write the ledger directly.
+The semantic indexing orchestrator SHALL be the only capability that reads or writes ledger state and decides stage transitions. It SHALL persist the desired vector-sync job, dispatch its concrete `VectorSyncPlan` to Qdrant ingestion, receive a `ConfirmedVectorSync`, and commit the corresponding ledger transition only after validating matching job identity, target, generation, plan digest, and confirmed resulting memberships. The Qdrant capability SHALL NOT persist synchronization jobs or read/write the ledger directly.
 
 #### Scenario: Qdrant synchronization completes
 - **WHEN** Qdrant ingestion returns confirmed operations for an orchestrator-owned vector synchronization plan
 - **THEN** the orchestrator commits the corresponding ledger transition, while Qdrant ingestion has neither read nor written ledger state
 
-### Requirement: The ledger SHALL support deterministic plan classifications and atomic stage completion
-The ledger SHALL support classifying a resolved attachment target as unchanged, payload metadata refresh required, extraction required, reusable extraction requiring chunk rematerialization, or unavailable for the selected configuration. It SHALL record a stage as complete only after that stage's durable side effect succeeds. Vector-sync completion SHALL be recorded only after its idempotent vector write succeeds; an uncertain or failed write SHALL remain retryable through deterministic point identities rather than treating Qdrant as state authority.
+### Requirement: The orchestrator SHALL persist vector synchronization jobs before dispatch
+The orchestrator SHALL atomically persist desired attachment-target state and an immutable vector synchronization job in one SQLx SQLite transaction before dispatching Qdrant work. Each job SHALL include a unique identifier, attachment target, monotonic desired generation, plan digest, collection, desired point IDs and complete payloads, each desired vector's configured name/profile/path/input digest, prior point/vector memberships, state (`pending`, `dispatching`, `retryable`, `applied`, or `failed`), attempt metadata, and structured last-error context. The dispatched `VectorSyncPlan` SHALL be the concrete representation of this persisted job. The orchestrator SHALL not hold a SQLite transaction across embedding or Qdrant awaits.
 
-#### Scenario: Zotero metadata changes while indexed content remains stable
-- **WHEN** the Zotero metadata/version changes while attachment-content, extraction-processing, provider-document, and chunk-materialization identities remain unchanged
-- **THEN** the planner classifies the attachment target as requiring payload metadata refresh, reuses its existing deterministic point IDs, and does not require extraction, provider-document construction, chunking, or embedding
+#### Scenario: Application exits after job persistence but before Qdrant dispatch
+- **WHEN** a pending vector synchronization job was committed but Qdrant work was not dispatched
+- **THEN** a later orchestrator run discovers and retries the same immutable job
+
+#### Scenario: Qdrant outcome is unknown
+- **WHEN** a job dispatch times out or otherwise has an unconfirmed Qdrant outcome
+- **THEN** the orchestrator marks the job retryable without advancing target vector-sync completion, and a later retry reuses its deterministic point identities
+
+### Requirement: V1 dispatch SHALL serialize per target and guard completion by generation
+Each attachment target SHALL have one monotonic desired generation and at most one active vector-sync or deletion dispatch. A newer desired state SHALL not be dispatched while an older immutable job remains active. A restart SHALL make an interrupted `dispatching` job replayable. Completion SHALL atomically compare target identity, active job ID, generation, and plan digest before advancing state. Distributed workers and dispatch leases are outside V1.
+
+#### Scenario: Stale confirmation arrives
+- **WHEN** a confirmation does not match the target's active job, desired generation, or plan digest
+- **THEN** the orchestrator rejects it without advancing or overwriting the current desired state
+
+#### Scenario: Application restarts during dispatch
+- **WHEN** the process exits while a target job is `dispatching`
+- **THEN** the next orchestrator run marks the same immutable job retryable and replays it before dispatching newer work for that target
+
+### Requirement: The ledger SHALL support deterministic plan classifications and atomic stage completion
+The ledger SHALL support classifying a resolved attachment target as unchanged, extraction required, reusable extraction requiring deterministic payload/chunk rematerialization, Zotero payload changed with reusable extraction, temporarily unavailable, confirmed removed, or unavailable for the configured provider. It SHALL record a stage as complete only after that stage's durable side effect succeeds. Vector-sync completion SHALL be recorded only after its idempotent desired job succeeds; an uncertain or failed write SHALL remain retryable through deterministic point identities rather than treating Qdrant as state authority.
+
+#### Scenario: Zotero metadata changes while attachment and provider identities remain stable
+- **WHEN** parent-item or attachment metadata changes without changing attachment bytes, extraction processing, provider-document identity, or chunker configuration
+- **THEN** the orchestrator reuses the extraction bundle, deterministically rebuilds chunks and the complete payload, and requests only the vector changes implied by selected-input/profile digests without rerunning extraction
 
 #### Scenario: An extract-only job succeeds
 - **WHEN** `index extract` successfully persists a validated artifact bundle
@@ -93,3 +117,14 @@ The ledger SHALL support classifying a resolved attachment target as unchanged, 
 #### Scenario: Vector synchronization fails after planning
 - **WHEN** a later indexing job cannot confirm its vector write
 - **THEN** the ledger does not record vector-sync completion and a retry can repeat deterministic upserts
+
+### Requirement: The ledger SHALL distinguish temporary unavailability from confirmed target removal
+Transient Zotero/API/source errors SHALL preserve the last successful target generation and point memberships. Confirmed parent or attachment deletion, trash, detachment, or loss of V1 PDF compatibility SHALL create an immutable deletion job from retained memberships. A change in collection selection alone SHALL NOT confirm target removal.
+
+#### Scenario: Previously indexed attachment is confirmed deleted
+- **WHEN** the curated Zotero capability confirms that a previously indexed attachment was deleted, trashed, detached, or is no longer a compatible PDF
+- **THEN** the orchestrator persists and dispatches a deletion job and marks the target removed only after all corresponding Qdrant deletions are confirmed
+
+#### Scenario: Zotero lookup fails transiently
+- **WHEN** the current target cannot be resolved because of a transport, authentication, timeout, or other non-authoritative failure
+- **THEN** the orchestrator preserves the successful ledger generation and Qdrant memberships and reports temporary unavailability

@@ -1,15 +1,11 @@
 ## ADDED Requirements
 
-### Requirement: The indexing pipeline SHALL ingest documents into the shared semantic collection from Rust
-The system SHALL provide a Rust indexing pipeline that receives indexing inputs, produces chunks and embeddings, and upserts them into the shared Qdrant collection contract.
+### Requirement: The indexing pipeline SHALL materialize provider output for semantic ingestion
+The system SHALL provide a Rust indexing pipeline that resolves Zotero attachment targets, obtains provider artifacts, constructs provider-native documents, materializes provider-owned chunk payloads and deterministic point-identity inputs, and produces an orchestrator-owned vector synchronization plan. Embedding, Qdrant compatibility validation, and Qdrant mutations belong to `add-qdrant-semantic-ingestion-retrieval`.
 
-#### Scenario: Successful indexing job
-- **WHEN** the Rust indexing pipeline receives a valid document and associated Zotero metadata for indexing
-- **THEN** it upserts one or more chunk points into the semantic collection using the shared contract
-
-#### Scenario: Collection contract validation fails
-- **WHEN** the Rust indexing pipeline detects that the target collection is incompatible with the expected contract
-- **THEN** it fails the indexing job with a structured compatibility error instead of writing inconsistent points
+#### Scenario: Successful materialization plan
+- **WHEN** the Rust indexing pipeline resolves a valid PDF attachment and selected provider profile
+- **THEN** it produces deterministic point-identity inputs, complete payload parts, vector-input selections, and prior memberships for the Qdrant ingestion capability without performing embeddings or Qdrant mutations itself
 
 ### Requirement: The indexing pipeline SHALL invoke a local MinerU CLI through uvx
 The system SHALL invoke a pinned, supported MinerU CLI package through `uvx` for each local extraction. It SHALL provide one input document and an application-owned temporary output directory, wait for the CLI process to complete, and SHALL NOT run, supervise, poll, or expose a MinerU HTTP service in V1.
@@ -77,19 +73,19 @@ The indexing pipeline SHALL persist cacheable MinerU provider artifact bundles o
 - **WHEN** a later indexing attempt resolves to the same OCR cache identity
 - **THEN** the pipeline may reuse the local cached artifact instead of calling MinerU again
 
-### Requirement: Indexed chunks SHALL carry canonical and provider-specific metadata
-The system SHALL materialize every specialized chunk into IndexChunk with full Zotero-native metadata, explicit provenance, canonical location, and validated namespaced chunk metadata that may be filtered in Qdrant.
+### Requirement: Specialized chunks SHALL materialize provider-owned payload and point-identity inputs
+The system SHALL materialize every specialized provider chunk into a flat provider-owned `chunk` JSON object, deterministic `PointIdentityInputs`, and provider-advertised Qdrant field-index declarations. The OCR/chunking change SHALL NOT retain a cross-provider shared rust object as a durable Qdrant payload contract.
 
-#### Scenario: Retrieve an indexed chunk later
-- **WHEN** a semantic query returns a previously indexed chunk
-- **THEN** the stored payload includes chunk provenance, canonical location, namespaced chunk metadata, and full Zotero metadata required for later Rust-side deserialization, filtering, and on-demand rendering
+#### Scenario: MinerU chunk is materialized
+- **WHEN** the MinerU chunker emits one specialized chunk
+- **THEN** materialization returns one flat `chunk` object and point-identity inputs without embedding, Qdrant client, or MCP result types
 
-### Requirement: Indexing SHALL be idempotent for the same source content
-The system SHALL support stable chunk identity so repeated indexing of unchanged content does not create duplicate logical records.
+### Requirement: Materialization SHALL be idempotent for the same provider representation
+The system SHALL support stable deterministic point identity so repeated materialization of unchanged provider representation and chunker configuration does not create duplicate logical points.
 
 #### Scenario: Reindex unchanged content
 - **WHEN** the Rust indexing pipeline reprocesses a document whose relevant source content and metadata have not changed
-- **THEN** it updates or reuses the same logical chunk identities rather than creating duplicate records for the same content
+- **THEN** it produces the same point UUID inputs and desired point membership
 
 ### Requirement: Indexing integration validation SHALL be supported after each indexing phase
 The implementation SHALL support end-to-end integration validation of the indexing concern so cache reuse, SQLite state, selector handling, and Qdrant synchronization can be verified after each major indexing phase.
@@ -97,7 +93,3 @@ The implementation SHALL support end-to-end integration validation of the indexi
 #### Scenario: Run selector-driven indexing integration tests
 - **WHEN** the phase-1 indexing implementation is complete
 - **THEN** the project can run integration tests or CLI-driven verification for `index add` and `index sync` selectors against controlled fixtures and local state
-
-#### Scenario: Run Zotero metadata payload-refresh integration tests
-- **WHEN** indexed attachment content and materialization identities remain stable while Zotero metadata changes
-- **THEN** the project can verify that `index sync` refreshes payloads for existing deterministic point IDs without rerunning extraction, chunking, or embedding

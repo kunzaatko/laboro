@@ -11,8 +11,8 @@ NOT by itself change content or OCR provenance semantics.
 - **WHEN** the application evaluates whether a semantic record must be refreshed or reindexed
 - **THEN** it uses the provenance model to compare source-content and extraction-processing dependencies relevant to invalidation
 
-### Requirement: Provenance SHALL be a nested model
-The canonical provenance model SHALL be nested and SHALL distinguish shared content provenance from extraction provenance and provider-specific provenance.
+### Requirement: Orchestration provenance SHALL distinguish invalidation concerns
+The ledger-facing provenance model SHALL distinguish shared content provenance from extraction provenance and provider-specific provenance. The composed Qdrant payload SHALL NOT be required to reproduce that typed model; payload providers project relevant retrieval facts into their owned JSON fragments.
 
 #### Scenario: Record content provenance
 - **WHEN** the system records provenance for a chunk or indexed record
@@ -29,12 +29,12 @@ Target resolution and orchestration SHALL own full Zotero metadata, item identit
 - **WHEN** the selected provider produces a specialized chunk
 - **THEN** materialization combines parent-supplied content provenance and Zotero metadata with provider-supplied extraction and provider-local provenance into the canonical persisted record
 
-### Requirement: Provenance SHALL have typed provider-local and concrete persisted forms
-Provider-local processing SHALL represent common and provider-specific provenance through a generic `ChunkProvenance<T>` composition, where `T` supplies the common provider-provenance behavior. The SQLite and Qdrant contract SHALL persist one concrete explicitly tagged provider-provenance union rather than a trait object, untagged JSON, or a generic type whose parameter is unknown at deserialization.
+### Requirement: Provenance SHALL have typed provider-local and ledger forms
+Provider-local processing SHALL represent common and provider-specific provenance through typed composition. SQLite SHALL persist concrete provenance needed for invalidation and synchronization. Qdrant SHALL receive only the relevant JSON facts projected by payload-part providers.
 
 #### Scenario: Persist heterogeneous provider records
-- **WHEN** SQLite or Qdrant stores chunks from more than one built-in provider
-- **THEN** each record carries an explicit provider discriminator and deserializes through the shared concrete provenance contract
+- **WHEN** SQLite stores chunks from more than one built-in provider
+- **THEN** each ledger record carries the concrete provider identity required for invalidation decisions
 
 #### Scenario: Common invalidation logic examines provider provenance
 - **WHEN** invalidation logic needs provider-independent facts
@@ -43,16 +43,16 @@ Provider-local processing SHALL represent common and provider-specific provenanc
 ### Requirement: Provenance SHALL exclude chunk-location and artifact-bundle fields
 The canonical provenance model SHALL NOT be the primary container for chunk-location values or artifact-bundle references.
 
-#### Scenario: Chunk-location is needed for stable chunk identity
+#### Scenario: Chunk location is needed for retrieval
 - **WHEN** the application needs the location of a chunk within the source text surface
-- **THEN** it obtains that information from the chunk-location value rather than from the provenance model
+- **THEN** it obtains that information from the provider-owned chunk payload rather than from ledger provenance
 
 #### Scenario: Cached artifact bundle is needed for OCR reuse
 - **WHEN** the application needs to locate the cached OCR artifact bundle
 - **THEN** it obtains that information from cache/state records rather than from the provenance model itself
 
 ### Requirement: Provenance SHALL distinguish source-tier semantics from execution diagnostics
-The source tier SHALL identify whether indexed content came from rich provider extraction or Zotero full text. Transient execution facts, including temporary workspace paths, process diagnostics, and configured execution deadline, SHALL NOT change semantic provenance when the extraction-processing identity is equivalent.
+The provider identity SHALL identify which configured provider pipeline produced indexed content. Transient execution facts, including temporary workspace paths, process diagnostics, and configured execution deadline, SHALL NOT change semantic provenance when the extraction-processing identity is equivalent.
 
 #### Scenario: Equivalent MinerU output has different transient execution details
 - **WHEN** equivalent pinned MinerU CLI runs use different temporary workspaces or produce different process diagnostics

@@ -1,148 +1,138 @@
 ## Context
 
-Exploration started with Chroma but converged on Qdrant because the project needs stronger metadata filtering, a cleaner Rust query path, and a more natural service boundary for future remote hosting. The project also established that semantic retrieval is a separate plane from Zotero-native search and that every indexed chunk must preserve full Zotero metadata plus provenance for later Rust-side post-processing. Since then, the indexing plan has also shifted: both semantic querying and semantic ingestion are now intended to live in Rust, with MinerU remaining an external OCR service.
+Qdrant points consist naturally of an ID, JSON payload, and one or more named vectors. ZoteroMCP has two independent payload sources: Zotero parent/attachment metadata and provider/chunker chunk output. A single canonical Rust payload struct would couple these evolving sources and constrain collection-specific vector composition. The revised design keeps payload fragments untyped at the composition boundary while keeping configuration and Qdrant index/vector declarations concrete and validated.
 
 ## Goals / Non-Goals
 
 **Goals:**
-- Define Qdrant as the semantic backend and capture the collection contract shared by Rust querying and Rust ingestion.
-- Specify how dense semantic queries work first, while preserving a forward path to sparse and hybrid retrieval.
-- Preserve filterable identity, collection, attachment, and provenance metadata alongside the full Zotero-native payload.
-- Make Qdrant responses fully deserializable in Rust.
+- Make collection configuration the source of truth for payload-to-vector bindings and retrieval profiles.
+- Preserve source-native Zotero field names and a flat provider/chunker-owned chunk object.
+- Support local dense and sparse FastEmbed profiles, remote dense profiles, and RRF retrieval.
+- Use provider-declared Qdrant payload indexes without a global application payload schema.
+- Keep deterministic point identity independent from payload values and embedding inputs.
 
 **Non-Goals:**
-- Define the OCR ingestion workflow itself.
-- Replace Zotero-native metadata/full-text search.
-- Commit to hybrid retrieval in the first implementation slice.
+- Define a generic vector-store abstraction.
+- Validate raw query filters against payload schemas in V1.
+- Support arbitrary application-defined model artifacts, multivectors, reranking, or arbitrary rendering/templates.
+- Treat Qdrant payload indexes as complete write schemas.
 
 ## Decisions
 
-### Decision: Adopt Qdrant as the semantic retrieval backend
-Semantic search will target Qdrant rather than Chroma.
+### Decision: Compose one multiform JSON payload from disjoint providers
 
-Rationale:
-- Qdrant offers stronger payload filtering, a better Rust client fit, and a clearer path to remote service operation.
-- The project needs nested and array-aware filters for Zotero item, collection, and provenance data.
+The Qdrant payload is an owned JSON object with exactly three reserved roots:
 
-Alternatives considered:
-- Chroma: rejected because it fit the long-term service/query shape less well.
-- LanceDB or Qdrant alternatives: interesting, but Qdrant best matched the current self-hosted service and Rust-query priorities.
+```text
+zotero.parent_item
+zotero.attachment
+chunk
+```
 
-### Decision: Use embedding-profile-named vectors from the start
-The collection contract will use a validated canonical vector name derived from the configured logical embedding model rather than unnamed dense vectors or a static `dense_v1` name. Qdrant retrieval configuration owns the vector name, dimension, and distance metric; embedding configuration owns the backend/model/routing/tokenizer details. The selected profile binding controls which named vector ingestion writes and retrieval queries.
+The Zotero payload provider preserves Zotero API field spelling under the two Zotero objects, including fields such as `creators`, `title`, `itemType`, `abstractNote`, `tags`, `links`, and attachment metadata. The selected extraction-provider/chunker pipeline emits a flat `chunk` object containing `content`, `ordinal`, and provider-owned chunk facts. Every provider schema SHALL assign one canonical field name and one stable JSON type/cardinality to each concept. MinerU aggregation fields use plural array-valued keys such as `pages`, `bounding_boxes`, `semantic_paths`, `node_types`, and `content_types`; a single value is represented as a one-element array, never by an alternative singular key. A MinerU chunk may aggregate multiple source nodes across multiple pages.
 
-Rationale:
-- Model/profile-named vectors allow a user to switch models and later switch back without replacing the prior representation.
-- The validated canonical name prevents unsafe or unstable raw model identifiers from becoming collection schema keys.
+There is no global Rust type capable of representing the full payload and no payload-level schema registry. The composition boundary requires every fragment to be an object and reserves each root to its owner. Overlapping payload paths are configuration errors.
 
-Alternatives considered:
-- Unnamed dense vectors: simpler initially, but harder to evolve cleanly.
+### Decision: Qdrant point ID is the only durable chunk linkage ID
 
-### Decision: Preserve canonical IndexChunk fields and namespaced metadata
-The payload contract will include queryable canonical IndexChunk fields, a preserved Zotero-native metadata object, and provider/chunker-specific metadata under versioned namespaced paths. Valid namespaced metadata is preserved for future filter projections and payload indexes, but V1 semantic search accepts only its initial typed filter set.
+No `chunk.id` field is stored in payload. The Qdrant point ID is a deterministic UUID derived from stable parent and attachment keys, attachment-content identity, extraction/provider-document identity, chunker identity/configuration, and the chunker's deterministic ordinal. Payload values—including content, location fields, and Zotero metadata—do not participate in point identity.
 
-Rationale:
-- Users can begin with broad semantic search and refine results through provider/chunker metadata filters when needed.
-- Post-processing tools need full canonical and source-specific metadata, not a lossy flattened projection.
+The ordinal is the minimal discriminator between outputs of one deterministic provider/chunker run. A changed provider/extraction/chunker identity creates a new point set; payload changes alone do not.
 
-Alternatives considered:
-- Flat payload only: easier to query, but too lossy and brittle.
-- Unvalidated arbitrary metadata: rejected because collisions, schema drift, and unbounded payloads would make filtering unsafe and inconsistent.
+### Decision: Payload-part providers advertise Qdrant index fragments
 
-### Decision: Use one concrete shared payload and provenance model across ingestion, query, and local state
-The semantic payload contract will be expressed as concrete shared Rust data structures that can be reused across Qdrant upsert/query code and local SQLite-backed indexing state, rather than as store-specific ad hoc shapes. Provider-local processing may use generic `ChunkProvenance<T>` where `T: ProviderProvenance`, but the Qdrant payload SHALL use the concrete explicitly tagged provider-provenance union produced during materialization.
+A focused `PayloadPartProvider` behavior seam emits Qdrant-specific declarations directly from the pinned Rust client:
 
-Rationale:
-- The same provenance and item-identity semantics must survive serialization, filtering, and local state reconciliation.
-- Concrete data contracts are easier to version, hash, deserialize, and test than trait-erased schema objects.
+```text
+PayloadPart {
+  root,
+  fragment: JSON object,
+  indexes: [(absolute field path, qdrant-client field-index schema)]
+}
+```
 
-### Decision: Make point identity deterministic from chunk identity
-Qdrant point IDs will be derived deterministically from the canonical chunk identity.
+Zotero and each built-in provider/chunker implementation own their fragments and declarations. They SHALL use the pinned `qdrant-client` field-index types rather than an application mirror enum. Identical index declarations deduplicate; the same field path with incompatible schema types fails configuration. The orchestrator obtains the combined declaration set and asks the Qdrant integration to reconcile it against collection `payload_schema` before point ingestion. Missing indexes are created with `wait=true`; compatible existing indexes are reused; incompatible existing indexes fail without mutation.
 
-Rationale:
-- Idempotent upserts depend on stable point identities.
+Payload indexes are operational Qdrant filter indexes, not a complete payload schema or application validation system.
 
-### Decision: Dense retrieval first, hybrid retrieval later
-The first semantic capability will require dense retrieval with filters and preserve an extension path for sparse and hybrid search.
+### Decision: Arbitrarily named collection vectors bind one payload string path to one embedding profile
 
-Rationale:
-- Dense retrieval solves the primary semantic-search need.
-- Hybrid tuning is valuable but not necessary to establish the data contract.
+The map key below `collections.<collection>.vectors` is an arbitrary user-selected Qdrant vector name such as `content`, `abstract`, or `keywords`; names such as `dense` and `sparse` are examples, not reserved names and do not create vectors implicitly. V1 uses a deliberately narrow input selector: each configured named vector specifies exactly one dot-delimited path whose payload value must be a string, a `required` boolean that defaults to `true`, and one embedding profile whose namespace determines whether the vector is dense or sparse. Wildcards, expressions, labels, templates, multiple-field concatenation, and implicit coercion are excluded. A missing or non-string required value fails vector materialization for that point; an optional value omits only that named vector while preserving the point payload and other vectors.
 
-### Decision: Do not rely on server-side dense inference for the initial collection contract
-The initial Qdrant contract will assume that dense embeddings are produced by the Rust application rather than by self-hosted Qdrant.
+The selected field value is profile-specific embedding input. It does not alter point identity or the stored payload.
 
-Rationale:
-- Current research indicates that self-hosted Qdrant still expects dense embeddings to be application-side in the typical OSS deployment path.
-- This keeps the collection contract valid for the intended local and self-hosted topology.
+### Decision: Dense and sparse profiles use separate configuration namespaces
 
-Alternatives considered:
-- Treat Qdrant Cloud inference as the baseline: rejected because the current project direction favors self-hosted and compose-managed operation.
+```toml
+[embedding.dense.my_dense]
+backend = "fastembed"
+model = "BAAI/bge-m3"
 
-### Decision: Support two focused embedding backends in V1
-V1 supports application-managed embeddings through two runtime implementations: a remote OpenAI-compatible backend, including Azure OpenAI's deployment/API-version route, and a local FastEmbed catalog backend. Each configured profile requires an explicit model; there is no default model. For local profiles, the application resolves the configured string through FastEmbed's built-in catalog metadata instead of maintaining a duplicate static allowlist. The metadata resolves model strings; FastEmbed downloads and caches model artifacts on first initialization. The embedding seam is limited to generating vectors and local token-accounting results; it does not own Qdrant collection semantics.
+[embedding.sparse.my_sparse]
+model = "BAAI/bge-m3"
 
-Remote profiles distinguish a logical model identity from Azure's deployment routing identifier. The logical model identity participates in compatibility/vector-name validation; the deployment, endpoint, and credential reference are transport configuration.
+[collections.my_docs.vectors.content_dense]
+input = "chunk.content"
+embedding = "my_dense"
 
-Alternatives considered:
-- Direct Candle model integration: deferred because model-specific loading, pooling, normalization, and tokenizer semantics would broaden V1 substantially.
-- Generic embedding provider/plugin registry: rejected for V1; two concrete runtime implementations justify a focused seam but not a provider marketplace.
+[collections.my_docs.vectors.content_sparse]
+input = "chunk.content"
+embedding = "my_sparse"
+```
 
-### Decision: Use `async-openai` for remote embedding protocol integration
-The V1 remote embedding backend uses a pinned `async-openai` dependency for OpenAI-compatible request/response protocol handling, custom base URL configuration, classic Azure deployment/API-version routing, API-key authentication configuration, provider retry behavior, and provider-error decoding. ZoteroMCP wraps it in a focused remote embedding adapter and does not expose `async-openai` types outside that integration boundary.
+Dense profile model strings resolve through FastEmbed's dense catalog or a configured remote dense backend. Sparse profile model strings resolve through FastEmbed's sparse catalog. ZoteroMCP maintains no duplicate model allowlist. The corresponding dependency owns model download/cache/runtime lifecycle and returns unsupported-model errors.
 
-The adapter owns application-specific batching, deterministic response ordering, response count/index/vector-finiteness validation, Qdrant-dimension validation, and contextual application errors that preserve the `async-openai` error as their source. It does not hand-roll OpenAI or Azure embedding HTTP protocol behavior.
+Effective local dense dimension is derived from initialized FastEmbed model metadata. Remote dense profiles declare their effective dimension. Each dense collection vector owns its Qdrant distance and defaults to cosine when omitted. Sparse outputs retain index/value pairs and use a named sparse-vector configuration without dense dimension or distance values. V1 passes selected document and query strings directly to the embedding dependency; model-specific query/document preprocessing remains a later TODO rather than a configurable prefix, rendering, or prompt-template language.
 
-V1 Azure support is limited to the classic OpenAI-compatible deployment route with explicit endpoint, deployment ID, API version, and API-key credential reference. Microsoft Entra token acquisition/refresh and Azure-specific non-OpenAI API variants are deferred.
+### Decision: Retrieval profiles select configured vectors and RRF fusion
 
-### Decision: FastEmbed owns catalog-model lifecycle
-For a configured FastEmbed catalog model, FastEmbed owns first-use download, cache reuse, tokenizer initialization, ONNX Runtime session creation, and execution-provider compatibility. ZoteroMCP constructs and passes `TextInitOptions` only from explicitly configured FastEmbed options; it does not create a model lifecycle state machine, cache budget, disk-space preflight, cache eviction policy, or duplicate model-error taxonomy.
+A retrieval profile references one collection and one or more configured collection vectors. A one-vector profile issues a native nearest-neighbor query. A multi-vector dense/sparse profile issues native Qdrant prefetch queries and fuses them with RRF. Static configuration selects exactly one default profile, defines a global `max_request_limit = 50`, and gives each profile `default_limit = 10`. Multi-vector profiles additionally define `prefetch_limit = 20` and explicit `rrf_k = 2`. A request may override only its final limit within `1..=max_request_limit`; each effective branch limit is `max(configured prefetch_limit, requested final limit)`. Multivectors, weighted fusion, DBSF, reranking, score thresholds, offsets, and per-branch filters are excluded.
 
-After FastEmbed initializes the model, ZoteroMCP reads FastEmbed catalog metadata to validate the model dimension against the Qdrant named-vector binding. FastEmbed failures are propagated with only operation/model context at the CLI or MCP boundary, preserving the dependency error chain. The application never selects a fallback model.
+Points that omit a named vector because its configured payload input is optional and absent do not participate in that vector's nearest-neighbor prefetch. Other vectors on the point remain eligible, and RRF combines only the results returned by each configured prefetch.
 
-### Decision: Qdrant owns retrieval vector parameters
-Qdrant retrieval configuration binds an embedding profile to a canonical vector name, vector dimension, and distance metric. The embedding backend returns vectors and validates their observed dimension against that binding; it does not carry requested/actual dimension configuration or choose a similarity metric.
+The optional request filter is one top-level Qdrant filter applied to every branch. Qdrant performs candidate deduplication and RRF fusion. An empty branch contributes no candidates; all-empty branches produce a successful empty result. Required query-embedding or Qdrant branch failure fails the complete request. Results preserve Qdrant order, and V1 does not promise a stable order among exactly tied scores.
 
-### Decision: Token accounting is local and explicit about uncertainty
-Delivery requests token accounting from the selected embedding capability when rendering a dry-run. Known model tokenizers provide deterministic local counts. Unknown mappings produce a warning and a `cl100k_base` approximate count; neither count type is represented as a remote provider billing or request-limit guarantee. The embedding endpoint and Qdrant are not contacted during dry-run.
+MCP callers may select a configured retrieval-profile name, but never an embedding profile, arbitrary vector name, payload input path, model, or fusion expression. Exactly one retrieval profile is the configured default.
 
-### Decision: Qdrant is the concrete semantic database integration
-The application uses Qdrant directly for collection management, point synchronization, and semantic retrieval. This change SHALL NOT introduce a generic multi-database `VectorStore` abstraction. A focused Qdrant integration module may hide Qdrant SDK request/response types from the rest of the semantic domain, but it is not a substitute-backend seam.
+### Decision: Generate the filter contract from a pinned Qdrant REST schema
 
-Rationale:
-- Qdrant is the selected and only V1 vector database.
-- A generic storage abstraction would add indirection before there is a replacement need.
+`zotero_semantic_search` accepts an optional JSON object using Qdrant's documented REST filter grammar. V1 SHALL pin Qdrant server `1.19.0` and `qdrant-client` `1.19.0`. The justfile SHALL define `QDRANT_VERSION := "1.19.0"`, immutable upstream commit `74f3e85b9473c62560006c043e13737ce6b48412`, versioned source path `docs/redoc/v1.19.x/openapi.json`, and SHA-256 `fdeae0035a6fc2afe6b881be9ec01ed0da08f670592aff823039331772782342`. One public `fetch-qdrant-openapi` recipe SHALL orchestrate private fetch, checksum validation, OpenAPI validation, recursive Filter-component extraction, and Typify-generation recipes. The extraction recipe SHALL be an inline Python recipe body using `set script-interpreter := ["uv", "run", "--script"]`; it SHALL NOT require a separate repository Python script. It SHALL copy the recursive `Filter` component graph into a standalone JSON Schema under `schemas/qdrant/`, normalize OpenAPI 3.0 nullability to the selected JSON Schema dialect, and preserve recursive references. Pinned Typify generation SHALL create checked-in local Serde/Schemars request types. The generated REST types SHALL convert explicitly and exhaustively to protobuf-generated `qdrant_client::qdrant::Filter` execution types for every variant represented by the pinned schema. Conversion validates grammar and values but not field paths against provider index declarations. Normal builds SHALL use checked-in extracted schema and generated Rust without network or code generation; the complete downloaded OpenAPI SHALL remain temporary. If the official component cannot be normalized without unstable or lossy transformations, the project MAY replace the extracted schema with a documented, version-pinned local compatibility schema under the same directory.
 
-### Decision: Track embedding compatibility practically through the collection contract
-The implementation will rely on Qdrant collection settings and a derived compatibility fingerprint of the effective collection and embedding settings, rather than inventing a parallel abstract embedding schema beyond what is needed for validation and migration decisions.
+Typify SHALL add `schemars::JsonSchema` to the generated filter graph. The MCP request wrapper SHALL provide tool-specific descriptions. If upstream nested descriptions are unsuitable for an LLM, the implementation MAY make only a simple deterministic description-only Schemars transform to `schema_for!(SemanticSearchRequest)` before registering the tool. The transform SHALL NOT flatten the recursive model, replace generated request types, or change validation semantics, and SHALL have snapshot coverage. Broader MCP-schema restructuring is outside this change and will be addressed separately if client testing demonstrates a need. Generated Rust SHALL NOT be edited manually.
 
-Rationale:
-- The collection already encodes vector names, dimensions, and distance settings.
-- A practical fingerprint is sufficient to detect when points or queries are no longer compatible with the configured collection contract.
+### Decision: Keep Qdrant client/server and complete-payload replacement semantics
 
-Implementation shape:
-- The application will derive a small internal compatibility model from Qdrant collection-info responses rather than reusing generated Qdrant client structs as the durable app contract.
-- The compatibility model will normalize the effective vector configuration that matters for indexing and querying, including deterministic ordering for named-vector maps.
+V1 connects to a configured Qdrant server through `qdrant-client`. Whenever payload-provider input changes, the orchestrator rebuilds all payload parts and replaces the complete desired payload so removed source fields cannot remain stale. For each configured named vector, it compares the previous and desired selected string plus embedding-profile identity: unselected-field changes preserve the vector, while selected-string or profile changes re-embed only that vector. `update_vectors` preserves unaffected named vectors. Lifecycle mutations that permit ledger advancement use `wait=true`.
 
-Rationale:
-- Qdrant client response types are nested, generated, and include optional or inherited configuration semantics that are awkward to use as a long-lived app-level contract.
-- A smaller derived model is easier to hash, version, and compare consistently across indexing and query paths.
+The orchestrator remains the sole SQLx ledger operator. It supplies immutable vector-sync plans and commits state only after confirmed Qdrant results. Qdrant integration never reads or writes the ledger.
+
+The ledger records, per point and named vector, its embedding-profile identity, selected payload path, embedding-input digest, and synchronized generation. It does not retain a duplicate full chunk payload. Complete payload reconstruction rehydrates the retained provider artifact bundle and deterministically rebuilds the provider document and chunks before combining them with current Zotero payload parts.
+
+V1 uses a deliberately simple convergence protocol rather than distributed transactions: compute all required embeddings before Qdrant mutation, persist one immutable desired sync job, execute deterministic idempotent Qdrant operations with `wait=true`, and commit the ledger generation only after every required operation succeeds. A partial or uncertain Qdrant outcome leaves the job pending for complete replay; it does not trigger rollback or a second synchronization framework.
+
+### Decision: Qdrant is an externally managed service in V1
+
+The application consumes `qdrant.grpc_url`, optional `qdrant.api_key_env`, and `qdrant.request_timeout_seconds`; it does not start, stop, supervise, download, or containerize Qdrant. TLS behavior follows the configured endpoint and client support. Developer convenience recipes SHALL start and stop the official pinned `qdrant/qdrant:v1.19.0` Docker image, publish REST port 6333 and gRPC port 6334 on loopback, retain data in the named volume `zotero-mcp-qdrant-data`, and use `/readyz` on the REST port for readiness. The stop recipe SHALL remove the disposable container but SHALL NOT delete the named volume. Production lifecycle, authentication, TLS, backup, and remote deployment remain operator responsibilities.
+
+### Decision: Publish schema and profile context later through MCP resources
+
+Provider index declarations, collection vectors, and retrieval profiles are concrete configuration data suitable for a later MCP resource. That resource is not implemented in this change, but current names/descriptions must remain serializable without exposing credentials.
 
 ## Risks / Trade-offs
 
-- [Embedding contract drift between Rust indexing and Rust querying paths] → Store and validate embedding metadata in the collection contract and indexed payload.
-- [Duplicating full item and chunk metadata increases storage size] → Preserve canonical and valid namespaced payloads, and make payload-index paths configurable so deployment can tune indexing cost.
-- [Hybrid retrieval may force collection evolution later] → Reserve vector naming and payload conventions now so the collection can grow without redesign.
-- [FastEmbed catalog support evolves with dependency upgrades] → Pin the FastEmbed version, resolve models through its installed catalog, and retain resolved model/tokenizer/normalization identity in configuration and compatibility checks.
-- [A catalog model can exhaust local resources or fail after selection] → Delegate acquisition/cache/runtime behavior to FastEmbed and preserve its error chain with operation/model context; do not select a fallback model.
-- [Approximate fallback token counts can understate provider limits] → Mark `cl100k_base` fallback results approximate and leave request-limit enforcement to the executing backend.
-- [A compatibility fingerprint may be too coarse if derived inconsistently] → Define the fingerprint inputs centrally in the shared contract module and reuse them for both indexing and query validation.
+- Removing payload-schema validation maximizes flexibility but moves malformed-field behavior to Qdrant and providers.
+- Raw filter JSON couples the public tool to Qdrant's REST grammar and pinned server compatibility.
+- Ordinal-based identity assumes provider/chunker output ordering is deterministic.
+- A single string selector keeps V1 simple but cannot compose title, abstract, and content into one vector.
+- Online readiness tracking and backfill orchestration for newly added vector definitions are outside this change.
+- Sparse and dense model catalogs differ even when a model family name is shared.
 
 ## Migration Plan
 
-1. Define the canonical Qdrant collection contract, embedding-profile vector naming, and versioning.
-2. Create dense-only embedding, ingestion synchronization, and query flows against that contract.
-3. Add payload indexes for the initial identity/source-mode filter keys; defer provider/provenance/page/chunk-metadata filter projections.
-4. Introduce sparse or hybrid retrieval later using named-vector expansion or collection migration as needed.
-
-Rollback remains possible by keeping the vector backend behind a separate semantic-search capability boundary.
+1. Replace the existing canonical `IndexChunk` persistence boundary with provider-owned chunk output plus deterministic point-ID inputs.
+2. Define payload-part provider behavior and assemble the three reserved payload roots.
+3. Define collection, dense/sparse embedding, vector, and retrieval configuration contracts.
+4. Reconcile vector and payload-index configuration with Qdrant before ingestion.
+5. Implement vector materialization, point synchronization, and durable ledger handoff.
+6. Implement one-vector and RRF retrieval plus raw-filter conversion.
+7. Add `zotero_semantic_search`; add provider/profile MCP resources in a later change.
