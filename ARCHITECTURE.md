@@ -10,6 +10,8 @@ end-to-end.
 The semantic capability is intentionally one bundle under `src/semantic/`.
 It owns shared contracts and provider-specific implementations. The current
 V1 provider is MinerU, invoked as a one-shot local `uvx` child process.
+V1 has no full-text provider, metadata-only provider, or provider fallback;
+those are not alternate indexing paths.
 
 ## Capability Status
 
@@ -34,20 +36,45 @@ are not current runtime behavior:
 
 1. Semantic orchestration will resolve targets, build immutable plans, operate
    the SQLx SQLite ledger, and coordinate extraction, chunk materialization, and
-   vector synchronization.
+   vector synchronization. Orchestration, indexing state, Qdrant integration,
+   and semantic retrieval are owned by the `semantic` capability bundle.
 2. The orchestrator will pass a concrete `VectorSyncPlan` to Qdrant ingestion
    and receive a `ConfirmedVectorSync`. Only the orchestrator will operate the
-   SQLx ledger; the Qdrant integration will not read or write it.
-3. Qdrant will be an external Qdrant 1.19 service accessed through the pinned
-   `qdrant-client`; the application will not supervise the server lifecycle.
+   SQLx ledger; the Qdrant integration will not read or write it. Immutable
+   jobs and memberships are scoped by configured library, attachment target,
+   and Qdrant collection. Complete payload/input snapshots are temporary
+   pending/retryable job data, not steady-state duplicate payloads.
+3. Qdrant will be an externally managed Qdrant 1.19.0 service accessed through
+   the pinned `qdrant-client`; the application will not supervise the server
+   lifecycle.
 4. Configured collections will support arbitrarily named vectors, embedding
-   profiles, and retrieval profiles. These profiles and semantic retrieval are
-   planned and are not currently exposed by the MCP server.
+   profiles, and retrieval profiles. Provider payload versions and
+   provider-owned Qdrant index declarations will drive payload reconciliation.
+   An additive named vector will mark existing collection-scoped targets stale
+   for that vector and guide `index sync`; it will not block current work.
+   These profiles and semantic retrieval are planned and are not currently
+   exposed by the MCP server.
 
    Planned Qdrant points are multiform JSON payloads composed from disjoint
    roots: `zotero.parent_item`, `zotero.attachment`, and `chunk`. The roots are
    owned by the Zotero and selected provider/chunker payload parts; there is no
    global full-payload Rust struct.
+
+   Planned point IDs use `PointIdentityInputs`: a deterministic UUIDv5 derived
+   from the configured library identity, stable target/provider/chunker
+   identities, and ordinal. The collection scopes ledger jobs and memberships
+   but does not enter the point UUID.
+
+### Planned semantic MCP response
+
+The planned `zotero_semantic_search` response is a concrete delivery contract:
+
+```text
+{ summary, context: { library }, results: [{ point_id, score, payload }], warnings? }
+```
+
+It omits backend source, retrieval profile, collection, embedding/vector
+details, vectors themselves, and per-item partial failures.
 
 ## Top-Level Shape
 
@@ -205,8 +232,10 @@ external integration boundaries (Zotero APIs, MinerU CLI, planned Qdrant)
 - MinerU V1 has one CLI transport; do not reintroduce sync/async provider modes
   or HTTP/session lifecycle into the architecture
   ([Tokio: Bridging with sync code](https://tokio.rs/tokio/topics/bridging))
-- Isolate blocking work (SQLite writes, file I/O) from async contexts; use
-  `spawn_blocking` when calling from async
+- SQLx SQLite is the planned durable state adapter; its async database I/O is an
+  integration-boundary concern and must not be replaced with the transitional
+  root `rusqlite` placeholder. Isolate other blocking work (file I/O) from async
+  contexts with `spawn_blocking` when calling from async.
 
 ## Build, Test, Release
 
@@ -272,9 +301,12 @@ These rules must hold even if implementation details change:
 5. Provider-owned documents and chunk payloads are not flattened into a global `IndexChunk`
 6. Provenance serves invalidation/synchronization decisions, not artifact paths
 7. Planned SQLx indexing state is operated exclusively by the semantic orchestrator
-8. Planned Qdrant writes use `PointIdentityInputs` and the `VectorSyncPlan` /
+8. Planned Qdrant writes use library-scoped UUIDv5 `PointIdentityInputs` and the `VectorSyncPlan` /
    `ConfirmedVectorSync` handoff
 9. Planned semantic search (Qdrant) and Zotero-native search remain separate paths
+10. Planned Qdrant jobs and memberships are collection-scoped; additive named
+    vectors mark existing targets stale rather than silently changing their
+    synchronized membership
 
 ## Change Guide
 

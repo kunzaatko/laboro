@@ -80,13 +80,20 @@ edits:
 - Traits are for runtime behavior seams only (extraction backends, chunkers,
   storage/service adapters); shared data contracts are concrete structs/enums
 - Zotero reads use the local API; Zotero writes use the web API (hybrid routing)
-- MinerU V1 is a one-shot local `uvx` provider behind a Rust process boundary;
-  there is no HTTP/session supervision or fallback provider
+- MinerU is the only V1 semantic indexing provider: it is a one-shot local
+  `uvx` provider behind a Rust process boundary. There is no full-text or
+  metadata-only provider, HTTP/session supervision, or fallback provider
 - Providers own their documents and chunk payloads; planned Qdrant IDs use
-  `PointIdentityInputs`, not a canonical `IndexChunk`
-- Planned semantic orchestration alone operates the SQLx ledger and hands
-  concrete `VectorSyncPlan` values to Qdrant ingestion, which returns
-  `ConfirmedVectorSync`
+  library-scoped UUIDv5 `PointIdentityInputs`.
+- The `semantic` capability owns orchestration, SQLx state, Qdrant integration,
+  and retrieval. The orchestrator alone operates the ledger and hands concrete
+  `VectorSyncPlan` values to Qdrant ingestion, which returns
+  `ConfirmedVectorSync`; jobs and memberships are collection-scoped
+- Provider payload versions and index declarations belong to payload providers.
+  Adding a named vector marks existing collection-scoped targets stale for
+  that vector and guides `index sync` without blocking current work
+- Pending/retryable immutable jobs may temporarily snapshot complete payloads
+  and inputs for replay; steady-state ledger rows must not duplicate payloads
 
 ## Conventions
 
@@ -103,12 +110,13 @@ edits:
 
 - Async lives at external I/O boundaries (MinerU child process, Zotero API, MCP
   transport, and planned Qdrant client)
-- The domain core (chunking, provenance, SQLite state, payload construction)
+- The domain core (chunking, provenance, SQLx state contracts, payload construction)
   stays synchronous — do not introduce `async` into domain logic
 - MinerU V1 has one CLI transport; do not add HTTP/session lifecycle or fallback
   behavior without an approved architecture change
-- Isolate blocking work (SQLite writes, file I/O) from async contexts; use
-  `spawn_blocking` when calling from async
+- SQLx is the planned SQLite adapter; do not add responsibilities to the
+  transitional root `rusqlite` placeholder. Isolate other blocking work (file
+  I/O) from async contexts with `spawn_blocking` when calling from async
 
 ### Trait discipline
 
