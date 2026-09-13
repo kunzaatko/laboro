@@ -12,6 +12,7 @@ The project intends to keep the indexing and semantic-ingestion control plane in
 - Define provider-owned chunk JSON and payload-index declarations that the Qdrant change composes with Zotero payload parts.
 - Define a local extraction-artifact cache and a durable SQLite indexing-state ledger that survive application restarts.
 - Add explicit `index extract`, `index add`, and `index sync` lifecycle planning. Delivery owns non-mutating `--dry-run` reports by rendering semantic orchestration plans that expose resolved work, reusable artifacts, and the selected capability configuration.
+- Add one centralized typed TOML configuration capability with deterministic default/file/environment/CLI precedence, strict namespaced structs, explicit secret indirection, cross-reference resolution, and immutable typed sub-config injection into delivery/Zotero/semantic capabilities.
 - Generate the MinerU `content_list_v2` base ("global") and per-type ("content part") schemas reproducibly from developer-local output examples, preserving per-element-type content shapes as a discriminated union before Rust type generation; only the derived schemas are version-controlled (not the example corpus).
 - Define a cache-key and invalidation model that separates attachment-content, extraction processing, semantic-mapping, chunking, rendering, and vector-sync changes.
 - Preserve full Zotero parent/attachment metadata plus provider/chunker facts on every materialized point payload. Each indexing profile selects one explicit provider pipeline; V1 implements MinerU only and does not infer a fallback.
@@ -28,6 +29,7 @@ The project intends to keep the indexing and semantic-ingestion control plane in
 - `sqlite-index-state-contract`: Define the durable local SQLite ledger that tracks indexing state independently of Qdrant.
 - `ocr-cache-key-invalidation`: Define how cached OCR artifacts are keyed, invalidated, and reused across runs.
 - `provider-pipeline-selection`: Define one explicit user-selected provider pipeline per indexing profile and its failure semantics.
+- `application-configuration`: Define centralized TOML loading, source precedence, strict typed namespaces, secret resolution, profile/collection reference validation, and capability injection.
 - `mineru-schema-generation`: Derive and compose the supported MinerU `content_list_v2` JSON Schema from representative developer-local provider-output examples; version-control only the regenerated base and per-type schema artifacts.
 
 ### Modified Capabilities
@@ -39,6 +41,7 @@ The project intends to keep the indexing and semantic-ingestion control plane in
 - Shifts indexing orchestration from a Python sidecar concept into the Rust application boundary.
 - Depends on `uvx`-launched MinerU CLI extraction, reproducible example-derived provider schemas, Typify-generated consumed provider-document types, provider-native chunking, deterministic point/payload materialization, and local cache/state storage. Embedding generation and the shared Qdrant collection contract are supplied by `add-qdrant-semantic-ingestion-retrieval`.
 - Replaces the transitional `rusqlite` placeholder with pinned SQLx 0.9 SQLite using bundled SQLite, embedded migrations, and offline checked-query metadata; adds pinned `directories` 6.0 and `mime` 0.3 for platform paths and typed curated MIME values.
+- Adds pinned `toml` 1.1 and `secrecy` 0.10 for strict typed configuration parsing and redacted resolved secrets; deliberately does not add config-rs, Figment, Confique, or dynamic reload in V1.
 - Supplies the semantic corpus that later semantic-search tools query while keeping extraction providers behind integration boundaries.
 - Depends on `add-zotero-bounded-context`, which follows the completed
   `refactor-zotero-library-tools-driver` change and establishes the only

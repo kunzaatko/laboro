@@ -34,6 +34,27 @@ All document indexing capabilities—target resolution, orchestration, SQLx stat
 
 ## Decisions
 
+### Decision: Centralize configuration loading and inject typed namespaces
+
+One `pub(crate)` application configuration capability owns config-path discovery, built-in/platform defaults, TOML parsing, documented environment overrides, CLI overrides, strict deserialization, semantic validation, cross-reference resolution, and secret resolution. Capability modules may own their concrete configuration structs but receive typed raw/resolved values; they do not read TOML, configuration environment variables, or Clap arguments themselves.
+
+V1 uses hand-written loading with Serde plus pinned `toml` 1.1 rather than config-rs, Figment, or Confique. The source policy is small and auditable, while project-specific profile/reference validation would remain application-owned under any framework. Resolved secret values use pinned `secrecy` 0.10. Configuration is loaded once at startup and is immutable for the process lifetime.
+
+Precedence from lowest to highest is built-in defaults, `ProjectDirs` platform paths, optional default TOML, documented allowlisted environment overrides, and explicit CLI overrides. A missing platform-default TOML is valid; an explicitly requested missing file is an error. Unknown fields are rejected recursively. Names are case-sensitive. Unused valid profiles are allowed.
+
+The existing `ZOTERO_*` names are ordinary supported inputs, not a compatibility branch: Zotero URL/library variables are documented environment overrides, and `ZOTERO_API_KEY` is the default secret reference. `ZoteroConfig::from_env` is removed once the centralized loader is wired; MCP, index commands, and test helpers use typed loader output or explicit test structs.
+
+Rationale:
+- One loader makes source precedence and redaction testable and prevents capability-specific configuration drift.
+- Typed namespaces preserve module ownership without passing an untyped global map.
+- Separate raw, validated, resolved, and runtime-construction phases keep operational failures out of TOML parsing.
+
+Rejected alternatives:
+- Independent per-capability loaders: duplicates precedence and environment policy and prevents cross-reference validation.
+- A global mutable settings singleton: obscures dependencies and complicates tests.
+- A configuration framework in V1: unnecessary for one TOML file and a narrow environment allowlist.
+- Hot reload: undefined for in-flight indexing, SQLx, embedding models, and Qdrant clients.
+
 ### Decision: Move ingestion orchestration into Rust
 The indexing pipeline will be implemented in Rust rather than in a separate Python sidecar.
 
