@@ -67,6 +67,8 @@ The shared `Chunker` trait, specialized-chunk materialization contract, `PointId
 ### Requirement: Specialized chunks SHALL materialize as provider-owned chunk payload parts
 Every chunker output SHALL convert through a validated boundary into deterministic Qdrant point-identity inputs, one provider-owned payload version, and one provider-owned flat JSON `chunk` object before SQLite state, embedding, or Qdrant code consumes it. The chunk object SHALL include `content` and deterministic `ordinal` plus fixed-cardinality provider/chunker fields such as `pages`, `bounding_boxes`, `semantic_paths`, `node_types`, and `content_types` when available. It SHALL NOT include a duplicate chunk ID.
 
+The `chunk` object SHALL NOT expose `ProviderId`, extraction-processing identity, provider-document identity, parser-schema identity, chunker identity/configuration digest, cache key, or artifact references. Those values belong to point-identity inputs and ledger provenance; the payload contains only agent-useful chunk content and source-structure facts.
+
 #### Scenario: MinerU-specific chunk is indexed
 - **WHEN** a MinerU-native chunker emits a specialized chunk
 - **THEN** the materialization boundary validates its flat chunk payload and point-identity inputs without requiring retrieval or storage code to interpret MinerU types

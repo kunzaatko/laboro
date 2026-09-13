@@ -24,9 +24,9 @@ The system SHALL invoke only the configured provider's extraction, document pars
 - **WHEN** the configured provider cannot produce a valid artifact bundle or document for a target
 - **THEN** the target fails with a structured error identifying that provider and underlying cause, and the system does not attempt another provider
 
-### Requirement: Stored provenance SHALL identify the configured provider pipeline
-The system SHALL store the provider, extraction-processing, provider-document, and chunker identities required for invalidation and deterministic point identity. Those identities SHALL NOT change meaning based solely on whether the curated Zotero read capability selected the local or remote backend.
+### Requirement: Ledger provenance SHALL identify the configured provider pipeline
+The system SHALL store provider, extraction-processing, provider-document, and chunker identities in orchestrator-owned ledger provenance for invalidation and deterministic point identity. These operational identities SHALL NOT be projected into the model-facing `chunk` payload. They SHALL NOT change meaning based solely on whether the curated Zotero read capability selected the local or remote backend.
 
-#### Scenario: Query returns a semantically indexed chunk
-- **WHEN** a downstream consumer inspects the result payload
-- **THEN** it can determine which configured provider and processing identities produced that chunk
+#### Scenario: Orchestrator evaluates staleness
+- **WHEN** orchestration compares current and applied provider processing
+- **THEN** it obtains provider and processing identities from ledger provenance rather than the retrieved point payload

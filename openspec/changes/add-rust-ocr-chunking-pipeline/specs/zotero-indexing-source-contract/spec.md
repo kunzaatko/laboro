@@ -66,14 +66,18 @@ Planning and `--dry-run` SHALL NOT download or materialize a Web binary source. 
 - **WHEN** dry-run plans a target whose local read failed and Web binary fallback is available
 - **THEN** it reports deferred Web materialization without downloading bytes or inventing a local path
 
-### Requirement: Attachment freshness SHALL derive from Zotero metadata rather than a local content hash
-`AttachmentFreshnessIdentity` SHALL use the source/server identity, attachment key and object version, filename, optional Zotero `md5`, optional `mtime`, and byte length when the selected SDK/file response exposes it. It SHALL encode absence explicitly and deterministically. Any change to a present component SHALL invalidate extraction reuse. V1 SHALL NOT hash complete PDF bytes solely to detect staleness.
+### Requirement: Attachment freshness SHALL derive from transport-independent Zotero file metadata rather than a local content hash
+`AttachmentFreshnessIdentity` SHALL use configured library identity, attachment key, filename, optional Zotero `md5`, optional `mtime`, and byte length when metadata exposes it. It SHALL encode absence explicitly and deterministically. Any change to a present component SHALL invalidate extraction reuse. V1 SHALL NOT hash complete PDF bytes solely to detect staleness.
 
-The contract accepts the operational trade-off that unchanged Zotero freshness metadata is treated as unchanged attachment content. For local API versions, the identity SHALL include `Zotero-Server-ID` because local object versions are instance-specific.
+Local/Web source kind, `Zotero-Server-ID`, and source-specific object version SHALL be retained as `ZoteroObservationIdentity` for cursors and metadata refresh decisions but SHALL NOT enter extraction cache identity or Qdrant point UUIDs. A local-to-Web fallback therefore preserves point/cache identity when the transport-independent file freshness fields are equivalent. The contract accepts the operational trade-off that unchanged Zotero freshness metadata is treated as unchanged attachment content.
 
 #### Scenario: Zotero file freshness changes
-- **WHEN** attachment version, `md5`, `mtime`, filename, or known byte length changes
+- **WHEN** attachment `md5`, `mtime`, filename, or known byte length changes
 - **THEN** the freshness identity changes and extraction/cache reuse is invalidated
+
+#### Scenario: Read transport falls back from local to Web
+- **WHEN** local reading fails and Web metadata reports equivalent library/attachment/file freshness values
+- **THEN** observation/cursor identity changes but extraction-cache and Qdrant point identities remain stable
 
 #### Scenario: Resolved bytes have unchanged metadata freshness
 - **WHEN** the selected freshness components are unchanged

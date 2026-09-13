@@ -43,6 +43,13 @@ Each parent `collections` entry SHALL contain human-readable `name` and full hie
 - **WHEN** an item belongs to two Zotero collections with the same leaf name
 - **THEN** their different full `path` values preserve agent-readable disambiguation
 
+### Requirement: Chunk payload SHALL omit operational provider identities
+The model-facing `chunk` object SHALL NOT contain provider, extraction-processing, provider-document, parser-schema, chunker-configuration, cache, artifact, or plan identity fields. Those values remain in `PointIdentityInputs` and orchestrator-owned ledger provenance. Agent-useful structural facts such as pages, bounding boxes, semantic paths, node types, and content types remain allowed.
+
+#### Scenario: Retrieved point is inspected by a model
+- **WHEN** semantic search returns the complete stored payload
+- **THEN** `chunk` contains content and useful source-structure facts without operational provider/cache/plan identity fields
+
 ### Requirement: Payload-part providers SHALL advertise payload indexes
 Each payload-part provider SHALL emit a provider-owned payload version, an owned JSON object, and zero or more absolute Qdrant field-index declarations using the pinned `qdrant-client` field-index types directly. Providers MAY declare index fragments but SHALL NOT instantiate Qdrant clients, inspect/reconcile collections, or perform Qdrant mutations. Identical declarations SHALL deduplicate; two desired declarations assigning incompatible schemas to the same path SHALL fail configuration before collection mutation. This desired-declaration conflict is distinct from reconciling one valid changed declaration against an older Qdrant index.
 
@@ -77,11 +84,17 @@ When a configured Qdrant collection is absent, Qdrant integration SHALL create i
 - **THEN** Qdrant integration creates the collection and its current named-vector configuration before creating payload indexes or ingesting points
 
 ### Requirement: V1 collection configuration changes SHALL reconcile additive vectors without blocking synchronization
-Compatible existing named vectors and payload indexes SHALL be reused. An existing named vector with incompatible kind, dimension, or distance SHALL fail compatibility validation. A configured named vector absent from an existing collection SHALL be added with `wait=true`; current ingestion and synchronization SHALL continue, while existing collection-scoped target memberships are marked stale for that vector and delivery emits brief guidance to run `index sync`. Removing a vector from static configuration SHALL leave its existing Qdrant data untouched until an explicit maintenance operation is defined.
+Compatible existing named vectors and payload indexes SHALL be reused. An existing named vector with incompatible kind, dimension, or distance SHALL fail compatibility validation. A configured named vector absent from an existing collection SHALL be added with `wait=true`; current ingestion and synchronization SHALL continue, while existing collection-scoped target memberships are marked stale for that vector and delivery emits brief guidance to run `index sync`.
+
+A vector removed from static configuration SHALL become `retired`, not stale. Ordinary `index sync` SHALL preserve its Qdrant vector values and ledger memberships, exclude it from current desired-vector comparison and retrieval-profile validation, and SHALL NOT delete a point whose only remaining memberships are retired. Retired vectors require a later explicit maintenance operation for removal. Re-adding the same compatible vector name SHALL reactivate its membership; changed binding/profile identity SHALL mark it stale for backfill.
 
 #### Scenario: New vector is configured for a populated collection
 - **WHEN** static configuration adds a named vector that is absent from a non-empty collection
 - **THEN** Qdrant integration adds the vector, current synchronization continues, existing targets are marked stale for that vector, and delivery warns that `index sync` will backfill stale chunks
+
+#### Scenario: Configured vector is removed
+- **WHEN** a previously managed named vector is absent from current static configuration
+- **THEN** orchestration marks its memberships retired, ordinary sync preserves the Qdrant data, and points carrying only retired vectors are not deleted
 
 ### Requirement: Arbitrarily named collection vectors SHALL bind one payload string path to one embedding profile
 Every configured named vector SHALL have an arbitrary user-selected Qdrant vector name and reference exactly one dense or sparse embedding profile, one dot-delimited payload path, and a `required` boolean that defaults to `true`. Names such as `dense` and `sparse` SHALL NOT be reserved or implicitly created. The profile namespace determines vector kind. The selected value SHALL be a string. V1 SHALL NOT support wildcard paths, expressions, templates, labels, implicit coercion, multiple-field concatenation, or configurable query/document preprocessing.
@@ -149,21 +162,21 @@ Payload-provider input changes SHALL rebuild and replace the complete intended p
 - **THEN** ingestion updates that named vector without deleting its dense vectors or payload
 
 ### Requirement: Collection reconciliation SHALL precede embedding and point mutation through a concrete handoff
-After persisting the desired collection-scoped job, the orchestrator SHALL dispatch an idempotent `CollectionReconcilePlan` containing logical and physical collection identity, desired dense/sparse named-vector schemas, and provider-declared payload indexes. Qdrant integration SHALL create or validate the collection, add missing vectors, and reconcile payload indexes, then return `ConfirmedCollectionReconciliation` containing the collection identity, added vector names, changed index paths, and compatibility result. Qdrant integration SHALL NOT update SQLx. The orchestrator SHALL persist resulting collection-scoped vector/payload staleness before computing embeddings. Reconciliation failure SHALL prevent embedding and point mutation and leave the job retryable or terminal according to its structured error.
+After persisting the desired collection-scoped job and desired collection-schema generation, the orchestrator SHALL dispatch an idempotent `CollectionReconcilePlan` containing logical and physical collection identity, desired schema generation/digest, dense/sparse named-vector schemas, and provider-declared payload indexes. Qdrant integration SHALL create or validate the collection, add missing vectors, and reconcile payload indexes, then return `ConfirmedCollectionReconciliation` containing matching collection identity, desired generation/digest, observed compatibility, and applied operation facts. Qdrant integration SHALL NOT update SQLx. The orchestrator SHALL derive staleness from persisted desired-versus-applied schema snapshots and transactionally persist that staleness plus the applied schema generation before computing embeddings. Reconciliation failure SHALL prevent embedding and point mutation and leave the job retryable or terminal according to its structured error.
 
 #### Scenario: Collection reconciliation adds a vector
 - **WHEN** Qdrant confirms that a configured vector was added
 - **THEN** the orchestrator marks prior memberships in that collection stale for the vector before computing the current job's embeddings
 
 ### Requirement: Vector synchronization SHALL converge through one persisted desired job
-After confirmed collection reconciliation and persisted staleness, Qdrant ingestion SHALL compute every required embedding before its first point mutation, then execute deterministic idempotent operations with `wait=true` in this order: create/upsert new desired points with complete payload and desired vectors; replace complete payloads on retained points and update changed/new vectors; remove stale named vectors; delete points with no remaining desired vector memberships. Replay SHALL treat an already-present desired point, already-equal payload/vector, already-absent stale vector, already-deleted orphan point, and already-existing compatible collection/index as convergence after re-reading compatibility where needed. It SHALL return `ConfirmedVectorSync` containing matching library, target, collection, job ID, generation, plan digest, and desired resulting point/vector memberships—not merely RPC acknowledgement counts—only after every required operation converges. Partial or uncertain outcomes SHALL leave the orchestrator-owned job pending for complete replay and SHALL NOT require rollback or a distributed transaction.
+After confirmed collection reconciliation and persisted staleness, Qdrant ingestion SHALL compute every required embedding before its first point mutation, then execute deterministic idempotent operations with `wait=true` in this order: create/upsert new desired points with complete payload and desired vectors; replace complete payloads on retained points and update changed/new vectors; remove stale active named vectors while preserving retired vectors; delete points with no active or retired vector memberships. Replay SHALL treat an already-present desired point, already-equal payload/vector, already-absent stale vector, already-deleted orphan point, and already-existing compatible collection/index as convergence after re-reading compatibility where needed. It SHALL return `ConfirmedVectorSync` containing matching library, target, collection, job ID, generation, plan digest, and desired resulting point/vector memberships—not merely RPC acknowledgement counts—only after every required operation converges. Partial, transient, or uncertain dispatch outcomes SHALL transition the orchestrator-owned job from `dispatching` to `retryable` for complete replay and SHALL NOT require rollback or a distributed transaction. `pending` is reserved for persisted jobs that have never been claimed.
 
 #### Scenario: Qdrant fails after applying only part of a sync job
 - **WHEN** a deterministic sync operation returns an error or uncertain outcome before every operation is confirmed
-- **THEN** the orchestrator leaves the desired job pending and a retry reapplies the complete desired plan without advancing the successful ledger generation prematurely
+- **THEN** the orchestrator marks the job retryable and a later claim reapplies the complete desired plan without advancing the successful ledger generation prematurely
 
 #### Scenario: A point loses its last desired vector membership
-- **WHEN** stale-vector removal leaves a prior point with no desired vector membership for any configured vector
+- **WHEN** stale-vector removal leaves a prior point with no active desired membership and no retired membership
 - **THEN** Qdrant ingestion deletes that point only after desired point/vector upserts and updates have been confirmed
 
 #### Scenario: Plan confirmation does not match the active generation

@@ -28,7 +28,7 @@ The SQLite ledger SHALL record, at minimum, the Zotero version that was indexed 
 - **THEN** the ledger records the resolved Zotero version and indexing timestamp for that target
 
 ### Requirement: The SQLite ledger SHALL distinguish orchestrator-owned materialization stages
-The SQLite ledger SHALL track `AttachmentFreshnessIdentity`, Zotero object version and server identity, extraction-processing identity, reusable artifact-bundle identity, provider-document parser identity, chunk materialization identity, deterministic chunk/point manifest identity, rendering materialization identity when cached, and vector-sync completion separately so changes can be handled independently. Extraction-stage completion SHALL be distinct from chunk and vector-sync completion.
+The SQLite ledger SHALL track transport-independent `AttachmentFreshnessIdentity`, separate source-specific `ZoteroObservationIdentity` (source kind, server identity, object version), extraction-processing identity, reusable artifact-bundle identity, provider-document parser identity, chunk materialization identity, deterministic chunk/point manifest identity, rendering materialization identity when cached, and vector-sync completion separately so changes can be handled independently. Extraction-stage completion SHALL be distinct from chunk and vector-sync completion.
 
 #### Scenario: Attachment freshness changes
 - **WHEN** the Zotero attachment-freshness identity changes for an indexed target
@@ -45,6 +45,8 @@ The unique keys SHALL prevent duplicate `(library, parent, attachment)` targets,
 
 A small ancillary `zotero_sync_cursors` table SHALL store library-wide deletion/change cursors by `(source kind, server identity, library type, library ID)`. It is source synchronization metadata rather than a fifth semantic target/job responsibility group. It SHALL contain the committed opaque object version and last-success timestamp. Local rows require `Zotero-Server-ID`; Web rows use an explicit independent Web partition.
 
+A small ancillary `collection_schema_state` table SHALL make Qdrant schema reconciliation crash-safe per logical collection. It SHALL retain desired and applied schema generations, 32-byte digests, and canonical snapshots of named dense/sparse vector schemas and provider-declared payload indexes. This is collection-control metadata rather than target payload state.
+
 #### Scenario: One attachment is indexed into two Qdrant collections
 - **WHEN** one target is added to two logical collections
 - **THEN** one `targets` record owns extraction state while two `collection_targets` records own independent generations, jobs, and point memberships
@@ -56,7 +58,7 @@ A small ancillary `zotero_sync_cursors` table SHALL store library-wide deletion/
 ### Requirement: Queryable identities and memberships SHALL use canonical relational representations
 UUID point IDs SHALL use 16-byte BLOB values and SHA-256 digests SHALL use 32-byte BLOB values. Zotero keys, logical/physical collection names, provider/vector/profile identifiers, and states SHALL use validated canonical TEXT. Generations SHALL use non-negative INTEGER values and timestamps SHALL use UTC epoch milliseconds. Values used by uniqueness, joins, compare-and-set, or pruning SHALL NOT exist only inside snapshot JSON.
 
-`point_memberships` SHALL normalize one row per `(collection target, point ID, vector name)` with embedding profile, selected payload path, input digest, and applied generation. Required primary/unique and foreign-key constraints SHALL prevent duplicate scopes and orphaned memberships.
+`point_memberships` SHALL normalize one row per `(collection target, point ID, vector name)` with embedding profile, selected payload path, input digest, applied generation, and lifecycle `active` or `retired`. Required primary/unique and foreign-key constraints SHALL prevent duplicate scopes and orphaned memberships. Retired memberships SHALL remain sufficient to prevent ordinary whole-point deletion but SHALL be excluded from active desired-vector comparison and retrieval.
 
 #### Scenario: Membership snapshot contains the same point/vector twice
 - **WHEN** an applied desired result would insert a duplicate `(collection target, point ID, vector name)`
@@ -67,9 +69,24 @@ UUID point IDs SHALL use 16-byte BLOB values and SHA-256 digests SHALL use 32-by
 
 Pending, dispatching, and retryable jobs SHALL retain the complete snapshot. After the transaction commits an `applied` or terminal `failed` state, the large snapshot SHALL be pruned while job ID, plan digest, final state, timestamps, attempt count, and bounded error category/message remain. Snapshot pruning SHALL never occur while replay is possible.
 
+Before canonical serialization, every plan collection SHALL reject duplicate identities and use these sort keys: desired points by point UUID bytes; vectors within one point by canonical vector name; prior memberships by `(point UUID bytes, vector name)`; point/vector deletion operations by `(point UUID bytes, optional vector name)`; payload-index declarations by `(absolute path, canonical qdrant-client schema encoding)`; and target-operation records by `(library identity, parent key, attachment key, logical collection key, operation kind)`. Nested payload JSON SHALL use the provider canonicalization rules. Human-readable warnings and rendering-only plan annotations SHALL be excluded from the plan digest.
+
 #### Scenario: Terminal job fails
 - **WHEN** a non-retryable job failure is committed
 - **THEN** its active slot is released and complete snapshot is pruned only in or after that terminal transaction while its digest and bounded diagnostics remain
+
+#### Scenario: Equivalent plans are built from different map or SQL row order
+- **WHEN** two processes construct the same desired points, vectors, memberships, deletions, indexes, and payloads in different iteration order
+- **THEN** duplicate validation and canonical sorting produce byte-identical snapshot JSON and plan digests
+
+### Requirement: Collection-schema reconciliation SHALL use durable desired-versus-applied generations
+Before Qdrant schema mutation, orchestration SHALL canonicalize the desired collection vector/index schema, allocate/persist a desired schema generation and digest, and retain the previously applied schema snapshot. `CollectionReconcilePlan` SHALL carry that durable desired generation/digest. After Qdrant confirms compatibility, orchestration SHALL derive added vectors and changed indexes by comparing the persisted desired snapshot to the persisted applied snapshot—not merely from mutations performed during the current attempt.
+
+In one SQLx transaction, orchestration SHALL mark affected collection targets stale and advance the applied schema generation/digest. If the process exits after Qdrant mutation but before this transaction, replay sees the older applied ledger generation, recomputes the same staleness delta even when Qdrant already reports compatible state, and then advances it safely.
+
+#### Scenario: Process exits after Qdrant adds a vector
+- **WHEN** the vector exists in Qdrant but the desired schema generation is not applied in SQLite
+- **THEN** replay derives the missing-vector backfill from desired-versus-applied ledger snapshots and marks prior targets stale before advancing schema state
 
 ### Requirement: Sync-job transitions SHALL be explicit and transactional
 Planning SHALL use a short `BEGIN IMMEDIATE` transaction to allocate the next desired generation, insert an immutable `pending` job, and set the collection target's active job. Dispatch SHALL compare-and-update `pending` or `retryable` to `dispatching` before external work so concurrent replayers cannot claim one job twice. A transient failure SHALL change the job to `retryable` while keeping it active. A terminal failure SHALL change it to `failed` and clear the active slot without advancing the applied generation. Restart recovery SHALL change interrupted `dispatching` work to `retryable` before any successor generation is allocated.

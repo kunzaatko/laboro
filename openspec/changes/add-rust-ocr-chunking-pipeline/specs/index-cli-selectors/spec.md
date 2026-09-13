@@ -109,6 +109,14 @@ When a valid explicit selector union resolves no parent items, no compatible PDF
 ### Requirement: Delivery SHALL render non-mutating dry-run reports from semantic orchestration plans
 Each phase-1 index workflow SHALL accept `--dry-run`. The delivery layer SHALL invoke the same semantic orchestration planning method used by execution and render its structured plan without performing extraction, cache writes, ledger writes, embedding requests, vector writes, or vector-database reads. The semantic module SHALL provide deterministic plan data but SHALL NOT own CLI rendering or dry-run output formatting.
 
+`--dry-run` SHALL be a subcommand option on `index extract`, `index add`, and `index sync`. Repeatable selectors SHALL use repeated Clap options rather than comma-separated values. `--all` with narrower selectors SHALL be valid and redundant. `--into` SHALL be accepted only by `add` and `sync`.
+
+The terminal renderer SHALL provide a Terraform-plan-like deterministic table with one row per planned operation. Rows SHALL be sorted by configured library, parent key, attachment key, logical collection key, and operation kind. The table SHALL use stable operation markers: `+` create/extract/embed/ingest, `~` replace payload/rechunk/re-embed/update, `-` remove active vector/delete point, `=` reuse/unchanged, and `!` blocked/unavailable. Each row SHALL expose at least operation, parent/attachment title and stable keys, logical collection, source kind, extraction/cache action, chunk count when known, named-vector work, token estimate/status when known, and reason. Secrets, raw local paths, and complete payloads SHALL NOT be rendered.
+
+The report SHALL include a safe configuration header naming provider/chunker, selected embedding profiles, logical and physical Qdrant collection for add/sync, and whether the Qdrant/embedding stages are execution-only. It SHALL end with totals for selected targets, extraction/reuse, known chunks, payload replacements, vector additions/updates/removals, point deletions, unchanged, blocked/unavailable, embedding requests, exact/approximate token totals, and unknown-after-extraction values.
+
+Planning SHALL represent each row as structured operation data rather than parsing rendered text. A reusable bundle MAY be rehydrated and chunked locally for exact known counts. A target requiring extraction SHALL report chunk/vector/token values as unknown until extraction. A deferred Web-binary source SHALL report source kind and known size but no path or download. Dry-run SHALL render confirmed-removal deletion intent and scoped-sync exclusions SHALL not appear as deletion rows.
+
 #### Scenario: Dry-run extraction
 - **WHEN** the user invokes `index extract` with `--dry-run`
 - **THEN** the application reports each resolved source path, file size, selected extractor configuration, and planned extraction/cache work without changing local state
@@ -124,3 +132,15 @@ Each phase-1 index workflow SHALL accept `--dry-run`. The delivery layer SHALL i
 #### Scenario: Dry-run add requires extraction
 - **WHEN** the user invokes `index add` with `--dry-run` for a target without a reusable extraction bundle
 - **THEN** the delivery layer renders the semantic plan's planned extraction and later chunk-materialization intent plus the selected source, extractor, and chunker configurations without running extraction
+
+#### Scenario: Dry-run has a reusable bundle
+- **WHEN** planning can rehydrate and deterministically chunk a retained bundle
+- **THEN** the table reports exact chunk count, named-vector operations, embedding request count, and exact or explicitly approximate local token totals without invoking an embedding backend
+
+#### Scenario: Dry-run plans confirmed deletion
+- **WHEN** authoritative source state requires deleting applied point memberships
+- **THEN** the table displays explicit `-` vector/point operations and totals so the user can audit destructive intent before execution
+
+#### Scenario: Dry-run cannot know post-extraction work
+- **WHEN** a target must be extracted before chunks and embedding inputs exist
+- **THEN** the extraction row is concrete while chunk, vector, and token totals are marked unknown-after-extraction rather than guessed

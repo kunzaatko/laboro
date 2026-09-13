@@ -364,7 +364,8 @@ Identity and invalidation contracts are deliberately separate:
 | Identity | Canonical source and representation | Invalidates |
 |---|---|---|
 | `ProviderId` | Closed V1 value `mineru` | Provider pipeline/cache dispatch |
-| `AttachmentFreshnessIdentity` | Zotero source/server identity, attachment key/object version, filename, optional `md5`, optional `mtime`, and known byte length; absence encoded explicitly | Extraction and all downstream stages |
+| `AttachmentFreshnessIdentity` | Configured library identity, attachment key, filename, optional `md5`, optional `mtime`, and known byte length; absence encoded explicitly and independent of local/Web transport | Extraction and all downstream stages |
+| `ZoteroObservationIdentity` | Local/Web source kind, source-specific object version, and local `Zotero-Server-ID` where applicable | Metadata refresh and source cursor only; never point/cache identity |
 | Extraction processing | Provider ID, pinned package/version, and ordered effective CLI arguments; SHA-256 of deterministic structured encoding | Extraction cache |
 | Parser schema | SHA-256 of the checked-in composed MinerU schema bytes | Provider-document construction |
 | Artifact manifest | SHA-256 of sorted artifact names paired with each artifact byte digest | Provider-document construction and cache integrity |
