@@ -36,7 +36,7 @@ Points lacking an optional named vector SHALL not participate in that vector's p
 The MCP request MAY include one top-level JSON object using the supported Qdrant REST filter grammar. The same filter SHALL apply to every prefetch branch. The local request types and MCP schema SHALL be generated with pinned Typify from a checked-in standalone Filter JSON Schema derived from the official Qdrant server `1.19.0` OpenAPI component graph. Generated filter types SHALL derive `schemars::JsonSchema`. The hand-written MCP request wrapper SHALL add tool-specific descriptions; a deterministic description-only transformation of `schema_for!(SemanticSearchRequest)` MAY improve upstream nested descriptions without altering validation semantics. The generated REST representation SHALL convert explicitly and exhaustively to the pinned `qdrant-client` `Filter` execution type for every variant represented by the pinned schema and SHALL NOT validate field paths or operators against payload-provider index declarations in V1. Malformed or unsupported grammar SHALL fail before querying Qdrant.
 
 #### Scenario: Caller filters Zotero tags
-- **WHEN** a caller supplies a valid Qdrant keyword match for `zotero.parent_item.tags`
+- **WHEN** a caller supplies a valid Qdrant keyword match for `zotero.parent_item.tags.tag`
 - **THEN** the converted filter is passed to Qdrant with the configured retrieval query
 
 ### Requirement: Semantic search SHALL remain separate from Zotero-native search

@@ -170,8 +170,8 @@ external integration boundaries (Zotero APIs, MinerU CLI, planned Qdrant)
 - Use deterministic `PointIdentityInputs` for planned Qdrant point IDs
 - Keep Qdrant execution behind semantic orchestration and its concrete
   `VectorSyncPlan`/`ConfirmedVectorSync` handoff
-- In the planned index flow, metadata-only Zotero changes should trigger payload
-  resync without
+- In the planned index flow, Zotero metadata changes should trigger payload
+  rebuild/resync without
   invalidating OCR cache when attachment bytes and OCR processing identity are
   unchanged
 
@@ -180,6 +180,7 @@ external integration boundaries (Zotero APIs, MinerU CLI, planned Qdrant)
 **Use traits for runtime behavior seams only:**
 - extraction backends
 - provider-owned chunkers
+- focused payload-part providers for independently owned Zotero and provider/chunker roots
 - storage/service adapters
 
 **Use concrete structs/enums for shared data contracts:**
@@ -198,8 +199,9 @@ external integration boundaries (Zotero APIs, MinerU CLI, planned Qdrant)
 - If a trait is meant to be used as a trait object (`dyn Trait`), make it
   object-safe intentionally and document that intent
 - Do not create trait hierarchies; prefer small, focused traits
-- Trait seams (extraction backend, chunker, storage adapter) exist primarily to enable
+- Trait seams (extraction backend, chunker, payload-part provider, storage adapter) exist primarily to enable
   test doubles — that is the dominant justification, not speculative extensibility
+- `PayloadPartProvider` is a small intentional object-safe composition seam over built-in payload owners; it is not a plugin registry, does not create a trait hierarchy, and does not permit providers to access Qdrant clients
 
 ### Module visibility
 

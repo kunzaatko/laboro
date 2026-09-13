@@ -12,7 +12,7 @@ The Rust application SHALL expose an `mcp` subcommand for serving the MCP interf
 - **THEN** the application runs index-management behavior rather than starting the MCP server
 
 ### Requirement: The `index` concern SHALL expose `extract`, `add`, and `sync` workflows
-The phase-1 indexing surface SHALL expose explicit extraction, add/upsert planning, and synchronization behavior as separate subcommands. `index extract` and `index add` SHALL accept repeatable `--collection <name>` and `--item <id-or-key>` selectors plus optional `--all`; they SHALL require at least one selector and resolve the union. `index add` SHALL bind work to `--into <configured-qdrant-collection>` when supplied and otherwise to the statically configured default Qdrant collection. `index sync` SHALL use `--into` when supplied and otherwise the same configured default collection; it MAY accept the same union selectors, and without selectors it SHALL synchronize every ledger-tracked target in the selected Qdrant collection scope.
+The phase-1 indexing surface SHALL expose explicit extraction, add/upsert planning, and synchronization behavior as separate subcommands. `index extract` and `index add` SHALL accept repeatable `--collection <name>` and `--item <title-or-key>` selectors plus optional `--all`; they SHALL require at least one selector and resolve the union. `index add` SHALL bind work to the case-sensitive logical collection key supplied through `--into` and otherwise to the statically configured default logical collection. `index sync` SHALL resolve `--into` identically, SHALL accept the same union selectors, and without selectors SHALL synchronize every ledger-tracked target in the selected logical collection scope.
 
 #### Scenario: Explicit extraction request
 - **WHEN** the user invokes `index extract` for a selected scope
@@ -45,6 +45,10 @@ The phase-1 indexing surface SHALL expose explicit extraction, add/upsert planni
 #### Scenario: Qdrant collection selector is unknown
 - **WHEN** `index add` or `index sync` names a collection absent from static configuration
 - **THEN** delivery returns an invalid-request error before target resolution or side effects
+
+#### Scenario: Physical Qdrant name is not a configured logical key
+- **WHEN** `--into` supplies a physical Qdrant collection name that is not also a declared logical collection key
+- **THEN** delivery rejects it rather than bypassing static configuration
 
 ### Requirement: Phase-1 indexing SHALL support collection and item selectors
 The phase-1 index surfaces SHALL support repeated selectors for Zotero collection names and specific Zotero parent items. Each collection name SHALL resolve to exactly one stable Zotero collection key and include all descendant collections recursively. The resolver SHALL union all selector results, deduplicate parent items by configured library plus stable item key, and deduplicate attachment targets by configured library plus parent and attachment keys. Ambiguous collection names SHALL fail without side effects.

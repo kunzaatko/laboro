@@ -22,7 +22,8 @@ ZoteroMCP needs a configurable Qdrant representation that preserves source-nativ
 - `semantic-search`: Query configured vectors and retrieval profiles through Qdrant while remaining separate from Zotero-native search.
 
 ### Modified Capabilities
-None.
+- `ocr-chunking-abstractions`: Consume its authoritative `PointIdentityInputs`, provider-owned chunk payload/version/index declarations, and deterministic materialization boundary rather than the previous `IndexChunk` payload shape.
+- `sqlite-index-state-contract`: Consume its collection-scoped memberships and `VectorSyncPlan`/`ConfirmedVectorSync` handoff while preserving orchestrator-only ledger ownership.
 
 ## Impact
 

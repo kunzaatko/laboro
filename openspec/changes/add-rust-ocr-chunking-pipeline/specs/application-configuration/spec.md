@@ -74,6 +74,21 @@ V1 SHALL load and resolve configuration once during process startup. Dynamic fil
 - **WHEN** the configuration file changes after service construction
 - **THEN** running services continue using the immutable resolved configuration until restart
 
+### Requirement: Commands SHALL validate configuration broadly but construct only required runtime capabilities
+Every command SHALL parse the complete root configuration and validate all configured local fields and cross-references, including valid unused profiles. Secret resolution and runtime construction SHALL be command-scoped. `index extract` and every `--dry-run` SHALL NOT resolve embedding/Qdrant secrets, initialize FastEmbed, connect to Qdrant, or construct remote embedding clients. `index add` and `index sync` execution SHALL resolve and construct only the selected collection's provider, embedding, SQLx, and Qdrant dependencies. `mcp` SHALL construct Zotero delivery and semantic-search services from resolved configuration but MAY defer Qdrant connection and FastEmbed model initialization until the semantic tool is invoked.
+
+#### Scenario: Extraction dry-run has invalid remote credentials
+- **WHEN** static profile references are valid but a remote embedding secret is absent and the user invokes `index extract --dry-run`
+- **THEN** planning succeeds without resolving that secret or constructing the remote embedding backend
+
+#### Scenario: Add execution selects a remote embedding profile
+- **WHEN** `index add` executes for a collection whose vector references a remote backend
+- **THEN** the loader resolves only that required backend secret and runtime construction fails safely if it is absent
+
+#### Scenario: Unused profile is structurally invalid
+- **WHEN** an unused configured profile contains an unknown field or unresolved profile reference
+- **THEN** startup validation fails even though no client for that profile would have been constructed
+
 ### Requirement: Configuration errors SHALL be structured and redacted
 Internal configuration errors SHALL distinguish source read, TOML parse, unknown/invalid field, missing secret reference, unknown profile/collection reference, and invalid cross-field configuration. Delivery SHALL add command context without exposing credentials, complete resolved configuration, or raw dependency objects.
 

@@ -78,7 +78,7 @@ edits:
   command; both must reuse semantic/Zotero capability modules — MCP handlers are
   thin adapters and never call MCP tools internally
 - Traits are for runtime behavior seams only (extraction backends, chunkers,
-  storage/service adapters); shared data contracts are concrete structs/enums
+  focused payload-part providers, storage/service adapters); shared data contracts are concrete structs/enums
 - Zotero reads use the local API; Zotero writes use the web API (hybrid routing)
 - MinerU is the only V1 semantic indexing provider: it is a one-shot local
   `uvx` provider behind a Rust process boundary. There is no full-text or
@@ -128,6 +128,7 @@ edits:
   object-safe intentionally and document that intent
 - Do not create trait hierarchies; prefer small, focused traits with one clear
   responsibility
+- `PayloadPartProvider` is an intentional small object-safe seam for composing built-in Zotero and provider/chunker payload roots; it is not a plugin registry and must not expose Qdrant client access
 - Reference: [Rust API Guidelines — Flexibility](https://rust-lang.github.io/api-guidelines/flexibility.html)
 
 ### Module visibility
