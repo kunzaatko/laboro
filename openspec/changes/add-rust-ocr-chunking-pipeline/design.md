@@ -44,7 +44,7 @@ Precedence from lowest to highest is built-in defaults, `ProjectDirs` platform p
 
 The existing `ZOTERO_*` names are ordinary supported inputs, not a compatibility branch: Zotero URL/library variables are documented environment overrides, and `ZOTERO_API_KEY` is the default secret reference. `ZoteroConfig::from_env` is removed once the centralized loader is wired; MCP, index commands, and test helpers use typed loader output or explicit test structs.
 
-Commands validate the complete typed configuration and all references but resolve secrets and construct runtime capabilities only when required. Extraction and all dry-runs remain free of embedding/Qdrant secret resolution, FastEmbed initialization, and Qdrant/network side effects. Add/sync execution constructs the selected collection's dependencies. MCP constructs configured services while deferring semantic backend connection/model initialization until use where practical.
+Commands validate the complete typed configuration and all references but resolve secrets and construct runtime capabilities only when required. Extraction and all dry-runs remain free of embedding/Qdrant secret resolution, FastEmbed initialization, and Qdrant/network side effects. Add execution constructs the selected collection's dependencies. Sync opens the ledger before deciding whether absent semantic configuration is `no_work` or an unresolved tracked-scope error. MCP always constructs Zotero delivery and registers semantic search only when complete semantic configuration exists, while deferring backend connection/model initialization until use where practical.
 
 Rationale:
 - One loader makes source precedence and redaction testable and prevents capability-specific configuration drift.

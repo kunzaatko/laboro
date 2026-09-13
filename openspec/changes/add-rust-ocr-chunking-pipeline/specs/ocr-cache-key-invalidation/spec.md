@@ -3,8 +3,10 @@
 ### Requirement: Extraction artifact cache keys SHALL include Zotero attachment freshness and extraction processing identity
 The extraction artifact cache key SHALL incorporate deterministic `AttachmentFreshnessIdentity` together with provider ID, pinned provider package/version, ordered effective extraction arguments, and provider-document parser-schema identity. Application-generated source/output workspace paths, execution deadline, diagnostics, and a locally computed full-file digest SHALL NOT affect the key.
 
+Extraction-processing identity SHALL include exact canonical package-coordinate bytes `mineru[all]==3.4.5` and the accepted user extra-argument vector after rejecting application-owned input/output/API-routing flags. Every retained argument token SHALL be encoded byte-for-byte in original order as a UTF-8 string with unsigned 32-bit big-endian byte length. Tokens SHALL NOT be sorted, shell-parsed, alias-normalized, deduplicated, or reconstructed from display text. Two effective argument vectors are equivalent only when they have the same number of tokens and every token is byte-equal at the same index.
+
 #### Scenario: Same attachment, same OCR configuration
-- **WHEN** the same Zotero attachment freshness metadata is processed with the same provider ID/version, equivalent ordered effective arguments, and provider-document parser schema
+- **WHEN** the same Zotero attachment freshness metadata is processed with the same provider ID/version, byte-identical ordered effective argument vector, and provider-document parser schema
 - **THEN** the pipeline resolves the same extraction-artifact cache key and may reuse the existing cached artifact
 
 #### Scenario: Same attachment, different OCR configuration

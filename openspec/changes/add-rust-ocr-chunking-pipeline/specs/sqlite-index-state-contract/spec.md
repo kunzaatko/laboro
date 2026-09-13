@@ -90,6 +90,10 @@ After Qdrant confirms compatibility, orchestration SHALL derive added vectors an
 
 In one SQLx compare-and-set transaction, orchestration SHALL mark affected collection targets stale, merge vector/index staleness without discarding marks from another completed generation, advance the applied schema snapshot/generation/digest, clear the active generation, and mark reconciliation `applied`. An older confirmation SHALL not move applied state backward. If the process exits after Qdrant mutation but before this transaction, replay sees the older applied ledger generation, recomputes the same staleness delta even when Qdrant already reports compatible state, and then advances it safely.
 
+The collection claim operation SHALL return one closed result: `Claimed { generation, digest }`, `AlreadyApplied { generation, digest }`, `BusyRetryable { generation, digest }`, or `TerminalFailed { generation, digest, reason }`. Orchestration SHALL group one invocation's target work by logical collection and reconcile once before dispatching that collection's target jobs. `AlreadyApplied` proceeds immediately. `BusyRetryable` dispatches no target jobs and produces a retryable collection-scoped outcome rather than polling or creating another generation. A changed desired digest cannot supersede an active reconciliation until it is applied, recovered/retried, or terminally failed.
+
+Every `VectorSyncPlan` SHALL carry the applied collection-schema generation and digest. Point dispatch SHALL fail before embedding or Qdrant mutation when that generation/digest no longer matches current applied collection state.
+
 #### Scenario: Process exits after Qdrant adds a vector
 - **WHEN** the vector exists in Qdrant but the desired schema generation is not applied in SQLite
 - **THEN** replay derives the missing-vector backfill from desired-versus-applied ledger snapshots and marks prior targets stale before advancing schema state
@@ -97,6 +101,10 @@ In one SQLx compare-and-set transaction, orchestration SHALL mark affected colle
 #### Scenario: Two target jobs request the same collection schema
 - **WHEN** concurrent target jobs observe the same desired collection-schema digest
 - **THEN** only one reconciliation generation is claimed and both rely on its applied result before point synchronization
+
+#### Scenario: Another process is reconciling the collection
+- **WHEN** a caller receives `BusyRetryable` for the required collection generation
+- **THEN** it dispatches no point jobs for that collection and reports a retryable collection-scoped outcome
 
 #### Scenario: Older collection confirmation arrives late
 - **WHEN** confirmation generation/digest does not match the active desired reconciliation

@@ -104,15 +104,15 @@ An exhausted-quota response SHALL be distinguished from a temporary rate-limit r
 For ambiguous Qdrant failures, classification precedence SHALL be:
 
 1. Local REST-filter JSON conversion failure: `InvalidFilter`, non-retryable.
-2. Qdrant `InvalidArgument` with known caller field/operator/value rejection: `InvalidFilter`, non-retryable.
-3. Qdrant `InvalidArgument` or `NotFound` identifying a missing collection/vector or incompatible schema: `CollectionIncompatible`, non-retryable.
-4. Qdrant `Unauthenticated` or `PermissionDenied`: `QdrantUnavailable`, non-retryable.
-5. Qdrant `ResourceExhausted`: `QdrantUnavailable`, retryable only when structured details identify temporary rate limiting; otherwise non-retryable.
-6. Qdrant `DeadlineExceeded` or `Unavailable`: `QdrantUnavailable`, retryable.
+2. Locally established missing collection/vector or incompatible schema from explicit collection preflight: `CollectionIncompatible`, non-retryable.
+3. Qdrant `Unauthenticated` or `PermissionDenied`: `QdrantUnavailable`, non-retryable.
+4. Qdrant `DeadlineExceeded` or `Unavailable`: `QdrantUnavailable`, retryable.
+5. Qdrant `ResourceExhausted` with an explicitly supported structured temporary-rate-limit detail: `QdrantUnavailable`, retryable.
+6. Ambiguous server `InvalidArgument`, `NotFound`, or `ResourceExhausted` without supported structured proof: `QueryFailed`, non-retryable.
 7. Malformed successful response or client-side response conversion/invariant failure: `QueryFailed`, non-retryable.
 8. Any unrecognized status/detail: `QueryFailed`, non-retryable.
 
-The first matching specific rule SHALL win. Error-message text alone SHALL NOT override a structured status/detail classification.
+The first matching specific rule SHALL win. Error-message text SHALL NOT classify a failure. More specific public categories SHALL be used only when local validation or an explicitly supported structured detail proves them.
 
 #### Scenario: Caller selects an unknown profile
 - **WHEN** the request names a retrieval profile absent from static configuration
@@ -143,8 +143,8 @@ The first matching specific rule SHALL win. Error-message text alone SHALL NOT o
 - **THEN** the tool returns non-retryable `CollectionIncompatible`
 
 #### Scenario: Qdrant rejects an unknown filter field
-- **WHEN** Qdrant returns structured `InvalidArgument` details attributable to the caller's filter field
-- **THEN** the tool returns non-retryable `InvalidFilter` rather than `CollectionIncompatible`
+- **WHEN** a filter passes local conversion but Qdrant returns ambiguous `InvalidArgument` without a supported typed detail
+- **THEN** the tool returns non-retryable `QueryFailed` rather than classifying from message text
 
 #### Scenario: Qdrant authentication fails
 - **WHEN** Qdrant returns `Unauthenticated` or `PermissionDenied`

@@ -22,7 +22,7 @@
 
 ## 3. Embedding and ingestion
 
-- [ ] 3.1 Implement one-string-path payload selection with explicit missing/non-string failures and no templates, coercion, wildcard, or multi-field rendering.
+- [ ] 3.1 Implement one-string-path payload selection with `required = true` default, explicit required/non-string failures, optional-vector omission, and no templates/coercion/wildcards/multi-field rendering; skip new payload-only points as `no_vector_input`, remove disappeared active vectors from existing points, preserve retired vectors, and delete only points with no active or retired membership.
 - [ ] 3.1a Pass document/query strings directly to embedding dependencies in V1 and record model-specific query/document preprocessing as a later TODO rather than adding prefix/template configuration.
 - [ ] 3.2 Implement local dense and sparse FastEmbed profiles behind a bounded `spawn_blocking`/dedicated blocking adapter, preserving FastEmbed-owned model lifecycle; derive dense dimensions, retain sparse index/value outputs, and validate output shapes against Qdrant vector configuration.
 - [ ] 3.3 Implement named OpenAI-compatible and Azure API-key remote backends through pinned `async-openai`, with explicit endpoint/routing/credential references, 60-second timeout, concurrency four, three attempts, `Retry-After`-aware transient retry classification, deterministic response-index ordering, count/finiteness/dimension validation, and configurable batch defaults of 128 inputs/8,000 tokens per input/250,000 tokens total.
