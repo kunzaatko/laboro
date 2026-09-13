@@ -24,7 +24,10 @@ use thiserror::Error;
 use uuid::Uuid;
 
 use crate::semantic::provider::ProviderId;
-use crate::zotero::indexing_source::{AttachmentFreshnessIdentity, LibraryIdentity};
+use crate::zotero::indexing_source::{
+    AttachmentFreshnessIdentity, CanonicalLengthOverflow, LibraryIdentity, encode_length_prefixed_ascii,
+    encode_length_prefixed_bytes, is_canonical_attachment_key,
+};
 
 /// Fixed application namespace for point identity: `UUIDv5` over
 /// `UUID_NAMESPACE_URL` with the canonical URN string.
@@ -44,6 +47,10 @@ pub(crate) enum PointIdentityError {
     },
     #[error("point-identity ordinal exceeds the checked u64 range: {0}")]
     OrdinalOverflow(usize),
+    #[error("point-identity canonical encoding: {0}")]
+    CanonicalEncoding(#[from] CanonicalLengthOverflow),
+    #[error("freshness identity encoding: {0}")]
+    Freshness(#[from] crate::zotero::indexing_source::FreshnessContractError),
     #[error("duplicate point-identity ordinal {ordinal} within one provider run: {extraction_identity}")]
     DuplicateOrdinal {
         ordinal: usize,
@@ -52,7 +59,13 @@ pub(crate) enum PointIdentityError {
 }
 
 /// The complete deterministic identity of one Qdrant point.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+///
+/// Serialization is snapshot-only (`Serialize` for immutable plan snapshots);
+/// `Deserialize` is deliberately absent because rehydrating a point identity
+/// without its validating constructor would bypass the canonical-form
+/// guarantees. Later phases that persist identities must add validating
+/// deserialization, not raw field decoding.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub(crate) struct PointIdentityInputs {
     library: LibraryIdentity,
     parent_key: String,
@@ -83,10 +96,10 @@ impl PointIdentityInputs {
         chunker_config_digest: &str,
         ordinal: usize,
     ) -> Result<Self, PointIdentityError> {
-        if !is_canonical_item_key(parent_key) {
+        if !is_canonical_attachment_key(parent_key) {
             return Err(PointIdentityError::InvalidParentKey(parent_key.to_owned()));
         }
-        if !is_canonical_item_key(attachment_key) {
+        if !is_canonical_attachment_key(attachment_key) {
             return Err(PointIdentityError::InvalidAttachmentKey(attachment_key.to_owned()));
         }
         if attachment_key != freshness.attachment_key() {
@@ -118,21 +131,17 @@ impl PointIdentityInputs {
     pub(crate) fn canonical_bytes(&self) -> Result<Vec<u8>, PointIdentityError> {
         let ordinal_u64 = u64::try_from(self.ordinal).map_err(|_| PointIdentityError::OrdinalOverflow(self.ordinal))?;
         let mut out = Vec::new();
-        encode_length_prefixed_ascii(&mut out, self.library.library_type().as_str());
+        encode_length_prefixed_ascii(&mut out, "library type", self.library.library_type().as_str())?;
         out.extend_from_slice(&self.library.library_id().to_be_bytes());
-        encode_length_prefixed_ascii(&mut out, &self.parent_key);
-        encode_length_prefixed_ascii(&mut out, &self.attachment_key);
-        let freshness = self.freshness.canonical_bytes();
-        let freshness_len = u32::try_from(freshness.len()).map_err(|_| PointIdentityError::EmptyIdentityField {
-            field: "freshness bytes length",
-        })?;
-        out.extend_from_slice(&freshness_len.to_be_bytes());
-        out.extend_from_slice(&freshness);
-        encode_length_prefixed_ascii(&mut out, self.provider.as_str());
-        encode_length_prefixed_ascii(&mut out, &self.extraction_identity);
-        encode_length_prefixed_ascii(&mut out, &self.provider_document_identity);
-        encode_length_prefixed_ascii(&mut out, &self.chunker_identity);
-        encode_length_prefixed_ascii(&mut out, &self.chunker_config_digest);
+        encode_length_prefixed_ascii(&mut out, "parent key", &self.parent_key)?;
+        encode_length_prefixed_ascii(&mut out, "attachment key", &self.attachment_key)?;
+        let freshness = self.freshness.canonical_bytes()?;
+        encode_length_prefixed_bytes(&mut out, "freshness identity", &freshness)?;
+        encode_length_prefixed_ascii(&mut out, "provider", self.provider.as_str())?;
+        encode_length_prefixed_ascii(&mut out, "extraction identity", &self.extraction_identity)?;
+        encode_length_prefixed_ascii(&mut out, "provider document identity", &self.provider_document_identity)?;
+        encode_length_prefixed_ascii(&mut out, "chunker identity", &self.chunker_identity)?;
+        encode_length_prefixed_ascii(&mut out, "chunker config digest", &self.chunker_config_digest)?;
         out.extend_from_slice(&ordinal_u64.to_be_bytes());
         Ok(out)
     }
@@ -150,20 +159,20 @@ impl PointIdentityInputs {
 /// (within one provider-document/chunker identity run) must convert to u64 and
 /// be deterministic-unique. Ordinals need not be contiguous.
 pub(crate) fn validate_batch(inputs: &[PointIdentityInputs]) -> Result<(), PointIdentityError> {
-    let mut seen: HashSet<(String, String, String, String, usize)> = HashSet::new();
+    let mut seen: HashSet<(&str, &str, &str, &str, usize)> = HashSet::new();
     for input in inputs {
         // checked usize -> u64 conversion; failure is an identity error, not saturation
         if u64::try_from(input.ordinal).is_err() {
             return Err(PointIdentityError::OrdinalOverflow(input.ordinal));
         }
         let key = (
-            input.extraction_identity.clone(),
-            input.provider_document_identity.clone(),
-            input.chunker_identity.clone(),
-            input.chunker_config_digest.clone(),
+            input.extraction_identity.as_str(),
+            input.provider_document_identity.as_str(),
+            input.chunker_identity.as_str(),
+            input.chunker_config_digest.as_str(),
             input.ordinal,
         );
-        if !seen.insert(key.clone()) {
+        if !seen.insert(key) {
             return Err(PointIdentityError::DuplicateOrdinal {
                 ordinal: input.ordinal,
                 extraction_identity: input.extraction_identity.clone(),
@@ -173,10 +182,6 @@ pub(crate) fn validate_batch(inputs: &[PointIdentityInputs]) -> Result<(), Point
     Ok(())
 }
 
-fn is_canonical_item_key(value: &str) -> bool {
-    value.len() == 8 && value.bytes().all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit())
-}
-
 fn require_non_empty(value: &str, field: &'static str) -> Result<String, PointIdentityError> {
     if value.is_empty() {
         return Err(PointIdentityError::EmptyIdentityField {
@@ -184,13 +189,6 @@ fn require_non_empty(value: &str, field: &'static str) -> Result<String, PointId
         });
     }
     Ok(value.to_owned())
-}
-
-fn encode_length_prefixed_ascii(out: &mut Vec<u8>, value: &str) {
-    let bytes = value.as_bytes();
-    let len = u32::try_from(bytes.len()).unwrap_or(u32::MAX);
-    out.extend_from_slice(&len.to_be_bytes());
-    out.extend_from_slice(bytes);
 }
 
 #[cfg(test)]
@@ -328,5 +326,77 @@ mod tests {
         for ordinal in [0usize, 1, 12345, usize::MAX] {
             assert!(validate_batch(&[inputs(ordinal)]).is_ok(), "64-bit ordinals must validate");
         }
+    }
+}
+
+#[cfg(test)]
+mod golden_tests {
+    use super::*;
+    use crate::zotero::indexing_source::{LibraryIdentity, LibraryType};
+
+    fn inputs(ordinal: usize) -> PointIdentityInputs {
+        PointIdentityInputs::new(
+            LibraryIdentity::new(LibraryType::Users, 42),
+            "PARENT01",
+            "ATTACH01",
+            freshness("ATTACH01"),
+            ProviderId::Mineru,
+            "mineru@1.0.0::args=abc",
+            "doc-identity-1",
+            "native-v1",
+            "digest-1",
+            ordinal,
+        )
+        .expect("valid inputs fixture")
+    }
+
+    fn freshness(key: &str) -> AttachmentFreshnessIdentity {
+        AttachmentFreshnessIdentity::new(
+            LibraryIdentity::new(LibraryType::Users, 42),
+            key,
+            "Report.pdf",
+            Some("a1b2c3d4e5f60718293a4b5c6d7e8f90"),
+            Some("1699999999999"),
+            Some(2048),
+        )
+        .expect("valid freshness fixture")
+    }
+
+    /// Golden canonical freshness bytes: fixed field order, presence bytes,
+    /// and big-endian widths. Computed independently of the Rust encoder.
+    #[test]
+    fn freshness_golden_bytes() {
+        let bytes = freshness("ATTACH01").canonical_bytes().expect("canonical");
+        assert_eq!(bytes.len(), 78);
+        assert_eq!(
+            bytes,
+            [
+                // library type "users" (u32 BE len 5) + 5 bytes
+                0x00, 0x00, 0x00, 0x05, 0x75, 0x73, 0x65, 0x72, 0x73, // library id 42 (u64 BE)
+                0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x2a, // attachment key "ATTACH01"
+                0x00, 0x00, 0x00, 0x08, 0x41, 0x54, 0x54, 0x41, 0x43, 0x48, 0x30, 0x31,
+                // filename "Report.pdf"
+                0x00, 0x00, 0x00, 0x0a, 0x52, 0x65, 0x70, 0x6f, 0x72, 0x74, 0x2e, 0x70, 0x64, 0x66,
+                // md5 present + 16 canonical bytes
+                0x01, 0xa1, 0xb2, 0xc3, 0xd4, 0xe5, 0xf6, 0x07, 0x18, 0x29, 0x3a, 0x4b, 0x5c, 0x6d, 0x7e, 0x8f, 0x90,
+                // mtime present + u64 BE 1699999999999
+                0x01, 0x00, 0x00, 0x01, 0x8b, 0xcf, 0xe5, 0x67, 0xff, // byte length present + u64 BE 2048
+                0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x08, 0x00,
+            ]
+        );
+    }
+
+    /// Golden point-identity preimage and derived UUID: the fixed namespace
+    /// plus the complete field order. These values pin the point-contract
+    /// encoding — any canonical change breaks them by design.
+    #[test]
+    fn point_uuid_golden_preimage_and_namespace() {
+        let namespace = Uuid::new_v5(&POINT_NAMESPACE, POINT_NAMESPACE_URN.as_bytes());
+        assert_eq!(namespace, Uuid::parse_str("2cc6c0e4-b510-5967-ad91-2886416c3958").expect("golden namespace"));
+        let identity = inputs(7);
+        let preimage = identity.canonical_bytes().expect("canonical");
+        assert_eq!(preimage.len(), 210);
+        let expected = identity.point_uuid().expect("uuid");
+        assert_eq!(expected, Uuid::parse_str("f453f49a-16fb-5344-a206-112374e71172").expect("golden uuid"));
     }
 }

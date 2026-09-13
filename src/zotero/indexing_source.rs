@@ -107,6 +107,8 @@ pub(crate) enum FreshnessContractError {
     InvalidMtime {
         value: String,
     },
+    #[error(transparent)]
+    CanonicalEncoding(#[from] CanonicalLengthOverflow),
     #[error("library type must be canonical ASCII `users` or `groups`: {value}")]
     InvalidLibraryType {
         value: String,
@@ -120,7 +122,10 @@ pub(crate) enum FreshnessContractError {
 /// absence explicitly and deterministically. Any change to a present component
 /// invalidates extraction reuse. Local/Web source kind and server observations
 /// are deliberately excluded (they belong to `ZoteroObservationIdentity`).
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+///
+/// `Deserialize` is deliberately absent: the validating constructor `new`
+/// enforces canonical forms, and raw field decoding would bypass them.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub(crate) struct AttachmentFreshnessIdentity {
     library: LibraryIdentity,
     attachment_key: String,
@@ -219,17 +224,19 @@ impl AttachmentFreshnessIdentity {
     ///
     /// Absent optional values encode a zero presence byte; invalid present
     /// values never reach this point because construction validates them.
-    pub(crate) fn canonical_bytes(&self) -> Vec<u8> {
+    /// The only failure is a field exceeding a `u32` length prefix, which is
+    /// checked, never saturated.
+    pub(crate) fn canonical_bytes(&self) -> Result<Vec<u8>, FreshnessContractError> {
         let mut out = Vec::new();
-        encode_length_prefixed_ascii(&mut out, self.library.library_type().as_str());
+        encode_length_prefixed_ascii(&mut out, "library type", self.library.library_type().as_str())?;
         out.extend_from_slice(&self.library.library_id().to_be_bytes());
-        encode_length_prefixed_ascii(&mut out, &self.attachment_key);
-        encode_length_prefixed_ascii(&mut out, &self.filename);
+        encode_length_prefixed_ascii(&mut out, "attachment key", &self.attachment_key)?;
+        encode_length_prefixed_ascii(&mut out, "filename", &self.filename)?;
         match &self.md5_hex {
             None => out.push(0u8),
             Some(hex) => {
                 out.push(1u8);
-                out.extend_from_slice(&decode_md5_hex(hex));
+                out.extend_from_slice(&decode_md5_hex(hex)?);
             }
         }
         match self.mtime_ms {
@@ -246,7 +253,7 @@ impl AttachmentFreshnessIdentity {
                 out.extend_from_slice(&value.to_be_bytes());
             }
         }
-        out
+        Ok(out)
     }
 }
 
@@ -308,23 +315,46 @@ fn parse_md5_hex(value: &str) -> Result<String, FreshnessContractError> {
     Ok(normalized)
 }
 
-/// The stored canonical metadata digest is lowercase hex; decoding is the
-/// inverse of validation and cannot fail on validated values.
-fn decode_md5_hex(canonical: &str) -> [u8; 16] {
-    let mut digest = [0u8; 16];
-    for (index, pair) in canonical.as_bytes().as_chunks::<2>().0.iter().enumerate() {
-        let high = (pair[0] as char).to_digit(16).unwrap_or(0) as u8;
-        let low = (pair[1] as char).to_digit(16).unwrap_or(0) as u8;
-        digest[index] = (high << 4) | low;
-    }
-    digest
+/// The stored canonical metadata digest is lowercase hex; decoding failure on
+/// a validated value is unreachable, but stays modeled as a contract error.
+fn decode_md5_hex(canonical: &str) -> Result<[u8; 16], FreshnessContractError> {
+    let mut bytes = [0u8; 16];
+    hex::decode_to_slice(canonical, &mut bytes).map_err(|_| FreshnessContractError::InvalidMd5 {
+        value: canonical.to_owned(),
+    })?;
+    Ok(bytes)
 }
 
-fn encode_length_prefixed_ascii(out: &mut Vec<u8>, value: &str) {
-    let bytes = value.as_bytes();
-    let len = u32::try_from(bytes.len()).unwrap_or(u32::MAX);
+/// Appends one `u32 big-endian length prefix + raw bytes` pair to a canonical
+/// contract preimage. This primitive is shared by the freshness and point
+/// identity contracts, which must produce identical byte shapes. The prefix
+/// is checked, never saturating; an oversized field is a contract encoding
+/// error.
+#[derive(Debug, Error, PartialEq, Eq)]
+#[error("canonical field {field:?} exceeds the u32 length prefix")]
+pub(crate) struct CanonicalLengthOverflow {
+    pub(crate) field: &'static str,
+}
+
+pub(crate) fn encode_length_prefixed_ascii(
+    out: &mut Vec<u8>,
+    field: &'static str,
+    value: &str,
+) -> Result<(), CanonicalLengthOverflow> {
+    encode_length_prefixed_bytes(out, field, value.as_bytes())
+}
+
+pub(crate) fn encode_length_prefixed_bytes(
+    out: &mut Vec<u8>,
+    field: &'static str,
+    bytes: &[u8],
+) -> Result<(), CanonicalLengthOverflow> {
+    let len = u32::try_from(bytes.len()).map_err(|_| CanonicalLengthOverflow {
+        field,
+    })?;
     out.extend_from_slice(&len.to_be_bytes());
     out.extend_from_slice(bytes);
+    Ok(())
 }
 
 /// Parses a curated Zotero attachment `contentType` metadata string into a
@@ -387,7 +417,7 @@ mod tests {
     #[test]
     fn encodes_canonical_freshness_bytes_with_absent_optionals() {
         let identity = identity("ABCD1234", "Report.pdf");
-        let bytes = identity.canonical_bytes();
+        let bytes = identity.canonical_bytes().expect("valid canonical bytes");
         // library type "users" prefixed by u32 BE length 5
         assert_eq!(&bytes[0..4], &[0, 0, 0, 5]);
         assert_eq!(&bytes[4..9], b"users");
@@ -405,7 +435,7 @@ mod tests {
 
     #[test]
     fn canonicalizes_uppercase_md5_and_differs_from_absent() {
-        let absent_a = identity("ABCD1234", "Report.pdf").canonical_bytes();
+        let absent_a = identity("ABCD1234", "Report.pdf").canonical_bytes().expect("valid canonical bytes");
         let present = AttachmentFreshnessIdentity::new(
             LibraryIdentity::new(LibraryType::Users, 42),
             "ABCD1234",
@@ -415,7 +445,8 @@ mod tests {
             None,
         )
         .expect("valid md5")
-        .canonical_bytes();
+        .canonical_bytes()
+        .expect("valid canonical bytes");
         assert_ne!(absent_a, present);
         // local representation decodes to 16 lowercase-canonical bytes
         let with_md5 = AttachmentFreshnessIdentity::new(

@@ -107,7 +107,7 @@ impl IndexSelectors {
     }
 
     /// Converts the repeats into the deduplicated selector union contract.
-    fn union(&self) -> Result<SelectorUnion, crate::semantic::planning::PlanContractError> {
+    fn union(&self) -> SelectorUnion {
         SelectorUnion::new(&self.collection, &self.item, self.all)
     }
 }
@@ -153,10 +153,7 @@ pub(crate) async fn run_mcp(config: Option<std::path::PathBuf>) -> anyhow::Resul
 pub(crate) async fn run_index_extract(selectors: IndexSelectors) -> anyhow::Result<std::process::ExitCode> {
     // Loading validates the typed configuration before any interaction.
     load_config(selectors.config_source())?;
-    selectors
-        .union()
-        .and_then(SelectorUnion::require_explicit_selection)
-        .map_err(|error| anyhow::anyhow!(error.to_string()))?;
+    selectors.union().require_explicit_selection().map_err(|error| anyhow::anyhow!(error.to_string()))?;
     anyhow::bail!(
         "index extract execution requires the semantic orchestration phases \
          of openspec/changes/add-rust-ocr-chunking-pipeline (configuration and \
@@ -174,15 +171,14 @@ pub(crate) async fn run_index_add(
     into: Option<String>,
 ) -> anyhow::Result<std::process::ExitCode> {
     let resolved = load_config(selectors.config_source())?;
-    selectors
-        .union()
-        .and_then(SelectorUnion::require_explicit_selection)
-        .map_err(|error| anyhow::anyhow!(error.to_string()))?;
+    selectors.union().require_explicit_selection().map_err(|error| anyhow::anyhow!(error.to_string()))?;
     // Invalid or physical (non-logical) collection bindings are rejected
     // before any target resolution or side effect.
     resolve_collection(&resolved, into.as_deref())?;
     if selectors.dry_run {
-        report(AggregateStatus::Complete, "dry-run: planning is delivered with the semantic orchestration phases");
+        // No executable targets exist yet in this phase, so the truthful
+        // aggregate is no_work rather than a fabricated Complete.
+        report(AggregateStatus::NoWork, "dry-run: planning is delivered with the semantic orchestration phases");
         return Ok(std::process::ExitCode::SUCCESS);
     }
     anyhow::bail!(
@@ -208,16 +204,95 @@ pub(crate) async fn run_index_sync(
     into: Option<String>,
 ) -> anyhow::Result<std::process::ExitCode> {
     let resolved = load_config(selectors.config_source())?;
+    // Selector input is never silently dropped: the repeats are normalized
+    // into the union contract (duplicates discarded) even before a ledger
+    // exists, so malformed or inconsistent input still surfaces here.
+    let union = selectors.union();
     // The default logical collection may be absent under `index sync` (no
     // semantic collection configuration + no tracked scopes => no_work); an
     // explicit invalid binding remains an invalid request.
     if let Some(explicit) = into.as_deref() {
         resolve_collection(&resolved, Some(explicit))?;
     }
+    let scope = if union.all {
+        "--all"
+    } else if !union.collections.is_empty() || !union.items.is_empty() {
+        "selector-scoped"
+    } else {
+        "unscoped"
+    };
+    if selectors.dry_run {
+        report(
+            AggregateStatus::NoWork,
+            format!(
+                "dry-run ({scope}): no tracked index-state scopes exist yet (the SQLx \
+                 ledger lands in a later phase); nothing to synchronize"
+            )
+            .as_str(),
+        );
+        return Ok(std::process::ExitCode::SUCCESS);
+    }
     report(
         AggregateStatus::NoWork,
-        "no tracked index-state scopes exist yet (the SQLx ledger lands in a \
-         later phase); nothing to synchronize",
+        format!(
+            "({scope}) no tracked index-state scopes exist yet (the SQLx ledger \
+             lands in a later phase); nothing to synchronize"
+        )
+        .as_str(),
     );
     Ok(std::process::ExitCode::SUCCESS)
+}
+
+#[cfg(test)]
+mod delivery_contract_tests {
+    use crate::semantic::planning::{AggregateStatus, ReasonCode, SelectorUnion, TargetOutcome, TargetOutcomeKind};
+
+    fn outcome(kind: TargetOutcomeKind) -> TargetOutcome {
+        TargetOutcome::new(
+            "ZPARENT01".to_owned(),
+            "ATTACH01".to_owned(),
+            "papers".to_owned(),
+            kind,
+            ReasonCode::TARGET_UNAVAILABLE,
+            "test".to_owned(),
+        )
+    }
+
+    /// The delivery exit contract: aggregate status maps to process exit codes
+    /// and the delivery renders the deterministic completion line for each.
+    #[test]
+    fn aggregate_and_report_lines_are_deterministic() {
+        assert_eq!(AggregateStatus::from_outcomes(&[]), AggregateStatus::NoWork);
+        let complete = AggregateStatus::from_outcomes(&[
+            outcome(TargetOutcomeKind::Applied),
+            outcome(TargetOutcomeKind::Unchanged),
+        ]);
+        assert_eq!(complete, AggregateStatus::Complete);
+        assert_eq!(complete.exit_code(), 0);
+        let partial = AggregateStatus::from_outcomes(&[
+            outcome(TargetOutcomeKind::Applied),
+            outcome(TargetOutcomeKind::RetryableFailed),
+            outcome(TargetOutcomeKind::Deleted),
+        ]);
+        assert_eq!(partial, AggregateStatus::Partial);
+        assert_eq!(partial.exit_code(), 1);
+        let failed = AggregateStatus::from_outcomes(&[
+            outcome(TargetOutcomeKind::TerminalFailed),
+            outcome(TargetOutcomeKind::RetryableFailed),
+        ]);
+        assert_eq!(failed, AggregateStatus::Failed);
+        assert_eq!(failed.exit_code(), 1);
+    }
+
+    /// Selector repeats collapse into one union (set semantics), so the
+    /// delivery never forwards duplicates downstream.
+    #[test]
+    fn union_semantics_draw_from_runtime() {
+        let union = SelectorUnion::new(&["a".to_owned(), "a".to_owned(), "b".to_owned()], &["k".to_owned()], false);
+        assert_eq!(union.collections, vec!["a".to_owned(), "b".to_owned()]);
+        assert_eq!(union.items, vec!["k".to_owned()]);
+        assert!(!union.all);
+        let all_union = SelectorUnion::new(&[], &[], true);
+        assert!(all_union.all);
+    }
 }

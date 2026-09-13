@@ -160,11 +160,15 @@ pub(crate) struct ResolvedConfig {
 impl ResolvedConfig {
     /// Resolved canonical library identity for curated records.
     #[allow(dead_code)] // consumed by phase 2 target resolution
-    pub(crate) fn library_identity(&self) -> LibraryIdentity {
-        LibraryIdentity::new(
-            LibraryType::parse_canonical(&self.zotero.library_type).expect("validated canonical library type"),
-            self.zotero.library_id,
-        )
+    pub(crate) fn try_library_identity(&self) -> Result<LibraryIdentity, ConfigError> {
+        let library_type =
+            LibraryType::parse_canonical(&self.zotero.library_type).ok_or_else(|| ConfigError::InvalidCrossField {
+                message: format!(
+                    "zotero.library_type must be canonical `users` or `groups`, found {:?}",
+                    self.zotero.library_type
+                ),
+            })?;
+        Ok(LibraryIdentity::new(library_type, self.zotero.library_id))
     }
 
     pub(crate) fn zotero(&self) -> &ZoteroRaw {
@@ -321,7 +325,7 @@ fn apply_overlay(value: &mut toml::Value, overlay: toml::Value) {
     }
 }
 
-fn env_override_value(env: &[(String, String)]) -> toml::Value {
+fn env_override_value(env: &[(String, String)]) -> Result<toml::Value, ConfigError> {
     let mut root = toml::Value::Table(toml::Table::new());
     // Only documented Zotero variables are allowlisted in V1; all other
     // credentials and settings come from defaults, TOML, or CLI options.
@@ -335,43 +339,61 @@ fn env_override_value(env: &[(String, String)]) -> toml::Value {
         let Some((_, value)) = env.iter().find(|(key, _)| key == env_key) else {
             continue;
         };
+        // Unset or empty values resolve as absent, not as empty overrides.
         if value.is_empty() {
             continue;
         }
-        let mut parts = dotted_path.split('.');
-        let first = parts.next().expect("non-empty dotted path");
-        let mut current = root
-            .as_table_mut()
-            .expect("root is a table")
-            .entry(first.to_owned())
-            .or_insert_with(|| toml::Value::Table(toml::Table::new()));
-        for part in parts {
-            current = current
-                .as_table_mut()
-                .expect("nested namespace tables")
-                .entry(part.to_owned())
-                .or_insert_with(|| toml::Value::Table(toml::Table::new()));
-        }
-        // The strict deserializer parses the decimal library id; both forms
-        // are deserializeable, so the env string is stored as a string.
-        *current = toml::Value::String(value.clone());
+        insert_dotted_path(&mut root, dotted_path, value.clone())?;
     }
-    root
+    Ok(root)
 }
 
-/// Full pipeline for one in-memory TOML source (used by load and tests).
+/// Inserts one scalar at a dotted allowlist path, creating namespace tables as
+/// needed. The allowlist is static, so path conflicts surface as config
+/// errors instead of panics.
+fn insert_dotted_path(root: &mut toml::Value, dotted_path: &str, value: String) -> Result<(), ConfigError> {
+    let malformed = || ConfigError::InvalidCrossField {
+        message: format!("internal error: environment override path {dotted_path:?} is malformed"),
+    };
+    let mut parts = dotted_path.split('.');
+    let first = parts.next().ok_or_else(malformed)?;
+    let mut node = root
+        .as_table_mut()
+        .ok_or_else(malformed)?
+        .entry(first.to_owned())
+        .or_insert_with(|| toml::Value::Table(toml::Table::new()));
+    for part in parts {
+        node = node
+            .as_table_mut()
+            .ok_or_else(malformed)?
+            .entry(part.to_owned())
+            .or_insert_with(|| toml::Value::Table(toml::Table::new()));
+    }
+    node.as_table_mut().ok_or_else(malformed)?;
+    // The strict deserializer parses the decimal library id; both forms are
+    // deserializeable, so the env string is stored as a string.
+    *node = toml::Value::String(value);
+    Ok(())
+}
+
+/// Parses the built-in TOML defaults; a parse failure would be a build-time
+/// grammar regression surfaced as a configuration error.
+fn parse_default_root() -> Result<toml::Value, ConfigError> {
+    toml::from_str(DEFAULT_ROOT_TOML).map_err(|err| ConfigError::InvalidCrossField {
+        message: format!("built-in default configuration is invalid: {err}"),
+    })
+}
+
 /// Full pipeline for one in-memory TOML source (used by load and tests).
 /// The pathed source is either the explicit `--config` file or, when
 /// discovered, the platform-default file that was found on disk.
 fn load_from_sources(source: Option<(&Path, &str)>, env: &[(String, String)]) -> Result<ResolvedConfig, ConfigError> {
-    let mut merged: toml::Value =
-        toml::from_str(DEFAULT_ROOT_TOML).expect("built-in default root must parse against the grammar");
+    let mut merged = parse_default_root()?;
     if let Some((path, text)) = source {
         let overlay: toml::Value = toml::from_str(text).map_err(|err| ConfigError::from_toml(path, err))?;
         apply_overlay(&mut merged, overlay);
     }
-    apply_overlay(&mut merged, env_override_value(env));
-    apply_overlay(&mut merged, env_override_value(env));
+    apply_overlay(&mut merged, env_override_value(env)?);
 
     let raw = RootRaw::deserialize(merged)
         .map_err(|err| ConfigError::from_toml(source.map_or(Path::new("<platform-default>"), |(path, _)| path), err))?;
@@ -419,10 +441,8 @@ pub(crate) fn load(source: ConfigSource) -> Result<ResolvedConfig, ConfigError> 
                 },
                 None => None,
             };
-            load_from_sources(
-                default_text.as_deref().map(|text| (default_path.as_deref().expect("present default path"), text)),
-                &current_env(),
-            )
+            let source_pair = default_path.as_deref().zip(default_text.as_deref());
+            load_from_sources(source_pair, &current_env())
         }
     }
 }
@@ -436,6 +456,10 @@ fn current_env() -> Vec<(String, String)> {
 
 // --- validation stages ---
 
+fn is_http_url(url: &str) -> bool {
+    url.starts_with("http://") || url.starts_with("https://")
+}
+
 fn validate_zotero(raw: ZoteroRaw) -> Result<ZoteroRaw, ConfigError> {
     let field = |message: String| ConfigError::InvalidCrossField {
         message,
@@ -444,7 +468,7 @@ fn validate_zotero(raw: ZoteroRaw) -> Result<ZoteroRaw, ConfigError> {
         return Err(field(format!("zotero.library_type must be users or groups, found {:?}", raw.library_type)));
     }
     for (name, url) in [("zotero.local_base_url", &raw.local_base_url), ("zotero.web_base_url", &raw.web_base_url)] {
-        if !(url.starts_with("http://") || url.starts_with("https://")) {
+        if !is_http_url(url) {
             return Err(field(format!("{name} must be http(s), found {url:?}")));
         }
     }
@@ -504,6 +528,15 @@ fn validate_semantic(
                     name,
                     "concurrency and max_attempts must be at least one".to_owned(),
                 ));
+            }
+            for (field, value) in [("base_url", backend.base_url.as_deref()), ("endpoint", backend.endpoint.as_deref())]
+            {
+                if let Some(url) = value.filter(|url| !is_http_url(url)) {
+                    return Err(invalid_embedded_backend(
+                        name,
+                        format!("{field} must be an absolute http(s) URL: {url:?}"),
+                    ));
+                }
             }
             if backend.request_timeout_seconds == 0
                 || backend.max_batch_inputs == 0
@@ -892,5 +925,184 @@ embedding = "remote_small"
         let display = format!("{error}");
         assert!(!debug.contains(value));
         assert!(!display.contains(value));
+    }
+}
+
+#[cfg(test)]
+mod matrix_tests {
+    use super::*;
+
+    fn ok(toml: Option<&str>, env: &[(&str, &str)]) -> ResolvedConfig {
+        let env: Vec<(String, String)> = env.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+        load_from_sources(toml.map(|text| (std::path::Path::new("<test>"), text)), &env)
+            .expect("configuration should load")
+    }
+
+    fn error(toml: Option<&str>, env: &[(&str, &str)]) -> ConfigError {
+        let env: Vec<(String, String)> = env.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+        load_from_sources(toml.map(|text| (std::path::Path::new("<test>"), text)), &env)
+            .expect_err("configuration should fail")
+    }
+
+    #[test]
+    fn explicit_missing_file_is_a_source_read_error() {
+        let err = load(ConfigSource::Explicit(std::path::PathBuf::from("/definitely-missing-zotero-mcp.toml")))
+            .expect_err("missing explicit file");
+        assert!(matches!(err, ConfigError::SourceRead { .. }));
+    }
+
+    #[test]
+    fn nested_unknown_fields_are_rejected() {
+        let profile = r#"
+[embedding]
+[embedding.dense.local]
+backend = "fastembed"
+model = "bge-m3"
+extra = true
+"#;
+        assert!(matches!(error(Some(profile), &[]), ConfigError::InvalidField { .. }));
+        let vector = r#"
+[collections]
+default = "papers"
+[collections.papers]
+qdrant_name = "papers-default"
+provider = "mineru"
+[collections.papers.vectors.content]
+input = "chunk.content"
+embedding = "dense"
+bogus = 1
+"#;
+        assert!(matches!(error(Some(vector), &[]), ConfigError::InvalidField { .. }));
+    }
+
+    #[test]
+    fn unknown_provider_identity_is_rejected() {
+        let unknown = r#"
+[collections]
+default = "papers"
+[collections.papers]
+qdrant_name = "papers-default"
+provider = "markdown"
+"#;
+        let unknown_provider = error(Some(unknown), &[]);
+        assert!(matches!(
+            unknown_provider,
+            ConfigError::UnresolvedReference {
+                kind: "provider identity",
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn azure_discriminator_incompatibilities_are_rejected() {
+        let mixed = r#"
+[embedding]
+[embedding.backends.remote]
+type = "openai_compatible"
+base_url = "https://api.example.com/v1"
+api_key_env = "KEY"
+endpoint = "https://x"
+"#;
+        assert!(matches!(error(Some(mixed), &[]), ConfigError::InvalidCrossField { .. }));
+    }
+
+    #[test]
+    fn positive_limits_and_urls_are_validated() {
+        let zero_limit = r#"
+[embedding]
+[embedding.backends.remote]
+type = "openai_compatible"
+base_url = "https://api.example.com/v1"
+api_key_env = "KEY"
+concurrency = 0
+"#;
+        assert!(matches!(error(Some(zero_limit), &[]), ConfigError::InvalidCrossField { .. }));
+        let bad_url = r#"
+[embedding]
+[embedding.backends.remote]
+type = "openai_compatible"
+base_url = "ftp://api.example.com/v1"
+api_key_env = "KEY"
+"#;
+        assert!(matches!(error(Some(bad_url), &[]), ConfigError::InvalidCrossField { .. }));
+    }
+
+    #[test]
+    fn retrieval_profiles_must_reference_existing_vectors() {
+        let dangling = r#"
+[collections]
+default = "papers"
+[collections.papers]
+qdrant_name = "papers-default"
+provider = "mineru"
+[collections.papers.vectors.content]
+input = "chunk.content"
+embedding = "local-dense"
+[embedding]
+[embedding.dense.local-dense]
+backend = "fastembed"
+model = "bge-m3"
+[retrieval]
+default_profile = "hybrid"
+[retrieval.profiles.hybrid]
+collection = "papers"
+vectors = ["title-vector"]
+"#;
+        assert!(matches!(error(Some(dangling), &[]), ConfigError::UnresolvedReference { .. }));
+    }
+
+    #[test]
+    fn collection_keys_are_case_sensitive() {
+        let case = r#"
+[collections]
+default = "papers"
+[collections.papers]
+qdrant_name = "papers-default"
+provider = "mineru"
+[collections.papers.vectors.content]
+input = "chunk.content"
+embedding = "local-dense"
+[embedding]
+[embedding.dense.local-dense]
+backend = "fastembed"
+model = "bge-m3"
+"#;
+        let resolved = ok(Some(case), &[]);
+        assert!(resolved.semantic_vector().collections.is_some());
+        let selection = resolved.logical_collection_selection(Some("PAPERS")).expect_err("case-sensitive key lookup");
+        assert!(matches!(selection, ConfigError::UnresolvedReference { .. }));
+        let selected = resolved.logical_collection_selection(Some("papers")).expect("exact key resolves");
+        assert_eq!(selected.qdrant_name, "papers-default");
+    }
+
+    #[test]
+    fn env_overrides_apply_and_empty_values_are_treated_as_absent() {
+        let resolved = ok(None, &[("ZOTERO_LIBRARY_TYPE", "groups"), ("ZOTERO_LIBRARY_ID", "99")]);
+        assert_eq!(resolved.zotero().library_type, "groups");
+        assert_eq!(resolved.zotero().library_id, 99);
+        // empty override resolves as default, not as an empty string
+        let resolved = ok(None, &[("ZOTERO_LOCAL_BASE_URL", "")]);
+        assert_eq!(resolved.zotero().local_base_url, "http://localhost:23119/api/");
+    }
+
+    #[test]
+    fn toml_precedes_defaults_and_env_precedes_toml() {
+        let toml_with_env = r#"
+[zotero]
+local_base_url = "http://127.0.0.1:23119/api/"
+"#;
+        let resolved = ok(Some(toml_with_env), &[("ZOTERO_LOCAL_BASE_URL", "http://env-extra:1/")]);
+        assert_eq!(resolved.zotero().local_base_url, "http://env-extra:1/");
+        let resolved = ok(Some(toml_with_env), &[]);
+        assert_eq!(resolved.zotero().local_base_url, "http://127.0.0.1:23119/api/");
+    }
+
+    #[test]
+    fn storage_paths_follow_target_aware_defaults() {
+        let resolved = ok(None, &[]);
+        // the platform fallbacks are exercised structurally; exact roots are
+        // environment dependent, so only the file names are asserted
+        assert!(resolved.storage().state_path.ends_with("state.sqlite"));
     }
 }

@@ -40,10 +40,10 @@ pub(crate) fn canonical_json(value: &serde_json::Value) -> Result<String, PlanCo
             if !number.is_u64() && !number.is_i64() {
                 return Err(PlanContractError::NonCanonicalNumber);
             }
-            Ok(serde_json::to_string(value).unwrap_or_default())
+            Ok(serialize_value(value)?)
         }
         serde_json::Value::String(_) | serde_json::Value::Bool(_) | serde_json::Value::Null => {
-            Ok(serde_json::to_string(value).unwrap_or_default())
+            Ok(serialize_value(value)?)
         }
         serde_json::Value::Array(items) => {
             let rendered: Vec<String> = items.iter().map(canonical_json).collect::<Result<_, _>>()?;
@@ -54,12 +54,19 @@ pub(crate) fn canonical_json(value: &serde_json::Value) -> Result<String, PlanCo
             let rendered: Vec<String> = map
                 .iter()
                 .map(|(key, value)| {
-                    Ok(format!("{}:{}", serde_json::to_string(key).unwrap_or_default(), canonical_json(value)?))
+                    let encoded_key = serialize_value(&serde_json::Value::String(key.clone()))?;
+                    Ok(format!("{}:{}", encoded_key, canonical_json(value)?))
                 })
                 .collect::<Result<_, PlanContractError>>()?;
             Ok(format!("{{{}}}", rendered.join(",")))
         }
     }
+}
+
+/// Serializes an already-validated JSON scalar; failure is modeled as a
+/// contract error instead of silently degrading the digest input.
+fn serialize_value(value: &serde_json::Value) -> Result<String, PlanContractError> {
+    serde_json::to_string(value).map_err(|_| PlanContractError::InvalidCanonicalJson)
 }
 
 fn fixed_value_prefix() -> &'static [u8] {
@@ -97,10 +104,19 @@ pub(crate) enum PlanContractError {
     DuplicateDeletion {
         uuid: Uuid,
     },
+    #[error(
+        "deletion {uuid} with vector {vector:?} references neither a desired point nor a retained prior membership"
+    )]
+    UnknownDeletion {
+        uuid: Uuid,
+        vector: Option<String>,
+    },
     #[error("invalid point-identity inputs: {0}")]
     PointIdentity(#[from] PointIdentityError),
     #[error("canonical JSON cannot represent non-integer number")]
     NonCanonicalNumber,
+    #[error("canonical JSON serialization failed")]
+    InvalidCanonicalJson,
     #[error("stale confirmation: {field} does not match the plan")]
     StaleConfirmation {
         field: &'static str,
@@ -245,16 +261,16 @@ pub(crate) struct SelectorUnion {
 
 impl SelectorUnion {
     /// Builds the union from raw repeated CLI values, preserving first-seen
-    /// order while discarding duplicates.
-    pub(crate) fn new(collections: &[String], items: &[String], all: bool) -> Result<Self, PlanContractError> {
-        // The union itself is representable empty (sync without selectors is
-        // valid); explicit workflows validate the at-least-one-selector rule
-        // separately through `require_explicit_selection`.
-        Ok(Self {
+    /// order while discarding duplicates. Infallible: the union itself is
+    /// representable empty (sync without selectors is valid); explicit
+    /// workflows enforce the at-least-one rule via
+    /// [`SelectorUnion::require_explicit_selection`].
+    pub(crate) fn new(collections: &[String], items: &[String], all: bool) -> Self {
+        Self {
             collections: dedup_preserve_order(collections),
             items: dedup_preserve_order(items),
             all,
-        })
+        }
     }
 
     /// A union for an explicit workflow (`extract`/`add`): requires at least
@@ -283,8 +299,9 @@ pub(crate) struct DesiredVectorMembership {
 }
 
 /// One desired point in the plan: identity inputs plus the complete multiform
-/// payload snapshot and its desired vector memberships.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+/// payload snapshot and its desired vector memberships. Snapshot persistence
+/// is serialize-only (`ConfirmedVectorSync` rehydrates from the ledger).
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub(crate) struct DesiredPoint {
     pub(crate) inputs: PointIdentityInputs,
     pub(crate) payload: serde_json::Value,
@@ -311,7 +328,7 @@ pub(crate) struct PointDeletion {
 /// identities, so two processes building the same desired state from different
 /// iteration orders produce byte-identical canonical JSON and digests. The
 /// plan carries the applied collection-schema generation and digest.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub(crate) struct VectorSyncPlan {
     pub(crate) job_id: Uuid,
     pub(crate) library: LibraryIdentity,
@@ -360,20 +377,18 @@ impl VectorSyncPlan {
             }
         }
         keyed_points.sort_by(|a, b| a.0.as_bytes().cmp(b.0.as_bytes()));
-        let mut desired_points: Vec<DesiredPoint> = Vec::with_capacity(keyed_points.len());
-        for (uuid, mut point) in keyed_points {
+        for (uuid, point) in &mut keyed_points {
             point.vectors.sort_by(|a, b| a.name.cmp(&b.name));
             let mut seen_vectors = std::collections::HashSet::new();
             for vector in &point.vectors {
                 if !seen_vectors.insert(vector.name.clone()) {
                     return Err(PlanContractError::DuplicateMembership {
                         collection: selection.logical_key.clone(),
-                        uuid,
+                        uuid: *uuid,
                         vector: vector.name.clone(),
                     });
                 }
             }
-            desired_points.push(point);
         }
         {
             let mut seen = std::collections::HashSet::new();
@@ -389,6 +404,11 @@ impl VectorSyncPlan {
         prior_memberships.sort_by(|a, b| {
             a.point_uuid.as_bytes().cmp(b.point_uuid.as_bytes()).then_with(|| a.vector_name.cmp(&b.vector_name))
         });
+        // Deletions must reference points that exist in this plan's desired
+        // set or priors (a phantom deletion would be an unsigned no-op and
+        // must fail plan construction), must not duplicate an existing
+        // operation, and a named-vector deletion must name a vector that the
+        // point either desires or retains.
         {
             let mut seen = std::collections::HashSet::new();
             for deletion in &deletions {
@@ -397,11 +417,30 @@ impl VectorSyncPlan {
                         uuid: deletion.point_uuid,
                     });
                 }
+                let desired = keyed_points.iter().any(|(uuid, point)| {
+                    uuid == &deletion.point_uuid
+                        && deletion
+                            .vector_name
+                            .as_ref()
+                            .map(|vector| point.vectors.iter().any(|member| &member.name == vector))
+                            .unwrap_or(true)
+                });
+                let retained = prior_memberships.iter().any(|prior| {
+                    prior.point_uuid == deletion.point_uuid
+                        && deletion.vector_name.as_ref().map(|vector| &prior.vector_name == vector).unwrap_or(true)
+                });
+                if !desired && !retained {
+                    return Err(PlanContractError::UnknownDeletion {
+                        uuid: deletion.point_uuid,
+                        vector: deletion.vector_name.clone(),
+                    });
+                }
             }
         }
         deletions.sort_by(|a, b| {
             a.point_uuid.as_bytes().cmp(b.point_uuid.as_bytes()).then_with(|| a.vector_name.cmp(&b.vector_name))
         });
+        let desired_points: Vec<DesiredPoint> = keyed_points.into_iter().map(|(_, point)| point).collect();
         Ok(Self {
             job_id,
             library,
@@ -497,7 +536,14 @@ impl ConfirmedVectorSync {
                 .map(|point| point.vectors.iter().map(|vector| vector.name.clone()).collect())
         };
         for membership in &self.resulting_memberships {
-            if plan.prior_memberships.iter().any(|prior| prior.point_uuid == membership.point_uuid) {
+            // A retained prior membership is only acceptable as the full
+            // (point, vector) pair; a point UUID alone never authorizes an
+            // arbitrary vector name onto the resulting ledger.
+            let retained_prior = plan
+                .prior_memberships
+                .iter()
+                .any(|prior| prior.point_uuid == membership.point_uuid && prior.vector_name == membership.vector_name);
+            if retained_prior {
                 continue;
             }
             match point_vectors(&membership.point_uuid) {
@@ -511,5 +557,469 @@ impl ConfirmedVectorSync {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::semantic::provider::ProviderId;
+    use crate::zotero::indexing_source::AttachmentFreshnessIdentity;
+
+    fn library() -> LibraryIdentity {
+        LibraryIdentity::new(LibraryType::Users, 42)
+    }
+
+    fn outcome(kind: TargetOutcomeKind) -> TargetOutcome {
+        TargetOutcome::new(
+            "ABCD1234".to_owned(),
+            "EFGH5678".to_owned(),
+            "papers".to_owned(),
+            kind,
+            ReasonCode::TARGET_UNAVAILABLE,
+            "test".to_owned(),
+        )
+    }
+
+    fn collection_selection() -> CollectionSelection {
+        CollectionSelection {
+            logical_key: "papers".to_owned(),
+            qdrant_name: "papers-default".to_owned(),
+        }
+    }
+
+    fn point(fixture: &PointFixture) -> DesiredPoint {
+        DesiredPoint {
+            inputs: fixture.inputs.clone(),
+            payload: fixture.payload.clone(),
+            vectors: fixture.vectors.clone(),
+        }
+    }
+
+    #[derive(Clone)]
+    struct PointFixture {
+        inputs: PointIdentityInputs,
+        payload: serde_json::Value,
+        vectors: Vec<DesiredVectorMembership>,
+    }
+
+    fn fixture_point(attachment_key: &str, ordinal: usize, vector_name: &str, embedding_profile: &str) -> PointFixture {
+        let freshness = AttachmentFreshnessIdentity::new(library(), attachment_key, "Report.pdf", None, None, None)
+            .expect("valid freshness");
+        let inputs = PointIdentityInputs::new(
+            library(),
+            "ZPARENT1",
+            attachment_key,
+            freshness,
+            ProviderId::Mineru,
+            "extraction-1",
+            "doc-1",
+            "native",
+            "cfg-1",
+            ordinal,
+        )
+        .expect("valid inputs");
+        PointFixture {
+            inputs,
+            payload: serde_json::json!({ "ordinal": ordinal }),
+            vectors: vec![DesiredVectorMembership {
+                name: vector_name.to_owned(),
+                embedding_profile: embedding_profile.to_owned(),
+                payload_path: format!("chunk.{vector_name}"),
+                input_digest: [0u8; 32],
+            }],
+        }
+    }
+
+    // --- aggregation and exit mapping ---
+
+    #[test]
+    fn aggregation_matrix_follows_the_contract() {
+        assert_eq!(AggregateStatus::from_outcomes(&[]), AggregateStatus::NoWork);
+        assert_eq!(AggregateStatus::from_outcomes(&[outcome(TargetOutcomeKind::Applied)]), AggregateStatus::Complete);
+        assert_eq!(
+            AggregateStatus::from_outcomes(&[
+                outcome(TargetOutcomeKind::Applied),
+                outcome(TargetOutcomeKind::RetryableFailed),
+            ]),
+            AggregateStatus::Partial
+        );
+        assert_eq!(
+            AggregateStatus::from_outcomes(&[outcome(TargetOutcomeKind::TerminalFailed)]),
+            AggregateStatus::Failed
+        );
+    }
+
+    #[test]
+    fn exit_codes_map_success_to_zero_and_mixed_to_one() {
+        assert_eq!(AggregateStatus::Complete.exit_code(), 0);
+        assert_eq!(AggregateStatus::NoWork.exit_code(), 0);
+        assert_eq!(AggregateStatus::Partial.exit_code(), 1);
+        assert_eq!(AggregateStatus::Failed.exit_code(), 1);
+        // retryable and terminal failures compose into partial, exit 1
+        let partial = AggregateStatus::from_outcomes(&[
+            outcome(TargetOutcomeKind::Unchanged),
+            outcome(TargetOutcomeKind::RetryableFailed),
+            outcome(TargetOutcomeKind::TerminalFailed),
+        ]);
+        assert_eq!(partial, AggregateStatus::Partial);
+        assert_eq!(partial.exit_code(), 1);
+    }
+
+    // --- selector union ---
+
+    #[test]
+    fn selector_union_deduplicates_preserving_first_seen_order() {
+        let union = SelectorUnion::new(
+            &["b".to_owned(), "a".to_owned(), "b".to_owned()],
+            &["x".to_owned(), "x".to_owned()],
+            false,
+        );
+        assert_eq!(union.collections, vec!["b".to_owned(), "a".to_owned()]);
+        assert_eq!(union.items, vec!["x".to_owned()]);
+    }
+
+    #[test]
+    fn explicit_selection_requires_a_clause() {
+        assert!(SelectorUnion::new(&[], &[], false).require_explicit_selection().is_err());
+        assert!(SelectorUnion::new(&[], &[], true).require_explicit_selection().is_ok());
+        assert!(SelectorUnion::new(&["papers".to_owned()], &[], false).require_explicit_selection().is_ok());
+    }
+
+    // --- canonical JSON and digest ---
+
+    #[test]
+    fn canonical_json_orders_keys_and_rejects_floats() {
+        let object = serde_json::json!({ "z": 1, "a": true });
+        assert_eq!(canonical_json(&object).expect("canonical"), r#"{"a":true,"z":1}"#);
+        let float = serde_json::json!(1.5);
+        assert!(matches!(canonical_json(&float), Err(PlanContractError::NonCanonicalNumber)));
+    }
+
+    // --- plan construction ---
+
+    fn digest() -> [u8; 32] {
+        let mut value = [0u8; 32];
+        value[0] = 7;
+        value
+    }
+
+    #[test]
+    fn plan_digest_includes_the_fixed_domain_prefix() {
+        let payload = b"uniform";
+        let mut hasher = sha2::Sha256::new();
+        hasher.update(b"zotero-mcp.sync-plan.v1\0");
+        hasher.update(payload);
+        let expected: [u8; 32] = hasher.finalize().into();
+        assert_eq!(plan_digest(payload), expected);
+    }
+
+    #[test]
+    fn plan_construction_sorts_points_deterministically() {
+        let first = fixture_point("ABCD1234", 0, "content", "dense");
+        let second = fixture_point("WXYZ9876", 0, "content", "dense");
+        let plan_a = VectorSyncPlan::build(
+            Uuid::nil(),
+            library(),
+            "ZPARENT1".to_owned(),
+            "ABCD1234".to_owned(),
+            collection_selection(),
+            1,
+            digest(),
+            vec![point(&first), point(&second)],
+            vec![],
+            vec![],
+        )
+        .expect("plan");
+        let plan_b = VectorSyncPlan::build(
+            Uuid::nil(),
+            library(),
+            "ZPARENT1".to_owned(),
+            "ABCD1234".to_owned(),
+            collection_selection(),
+            1,
+            digest(),
+            vec![point(&second), point(&first)],
+            vec![],
+            vec![],
+        )
+        .expect("plan");
+        // identical input order iterations produce identical sorted plans
+        assert_eq!(plan_a.desired_points[0].inputs, plan_b.desired_points[0].inputs);
+        assert_eq!(plan_a.desired_points[1].inputs, plan_b.desired_points[1].inputs);
+        // sorting follows the derived point uuid bytes
+        let uuids: Vec<Uuid> = plan_a.desired_points.iter().map(|p| p.inputs.point_uuid().expect("uuid")).collect();
+        assert!(uuids.windows(2).all(|pair| pair[0] < pair[1]));
+    }
+}
+
+#[cfg(test)]
+mod confirm_tests {
+    use super::*;
+
+    use crate::semantic::point_identity::PointIdentityInputs;
+    use crate::semantic::provider::ProviderId;
+    use crate::zotero::indexing_source::AttachmentFreshnessIdentity;
+
+    fn library() -> LibraryIdentity {
+        LibraryIdentity::new(LibraryType::Users, 42)
+    }
+
+    fn collection_selection() -> CollectionSelection {
+        CollectionSelection {
+            logical_key: "papers".to_owned(),
+            qdrant_name: "papers-default".to_owned(),
+        }
+    }
+
+    fn plan_fixture() -> (VectorSyncPlan, UuidPointKeys) {
+        let freshness_a = AttachmentFreshnessIdentity::new(library(), "ABCD1234", "Report.pdf", None, None, None)
+            .expect("freshness a");
+        let freshness_b = AttachmentFreshnessIdentity::new(library(), "EFGH5678", "Other.pdf", None, None, None)
+            .expect("freshness b");
+        let inputs_a = PointIdentityInputs::new(
+            library(),
+            "ZPARENT1",
+            "ABCD1234",
+            freshness_a,
+            ProviderId::Mineru,
+            "extraction-1",
+            "doc-1",
+            "native",
+            "cfg-1",
+            0,
+        )
+        .expect("inputs a");
+        let inputs_b = PointIdentityInputs::new(
+            library(),
+            "ZPARENT1",
+            "EFGH5678",
+            freshness_b,
+            ProviderId::Mineru,
+            "extraction-1",
+            "doc-2",
+            "native",
+            "cfg-1",
+            1,
+        )
+        .expect("inputs b");
+        let uuid_a = inputs_a.point_uuid().expect("uuid a");
+        let uuid_b = inputs_b.point_uuid().expect("uuid b");
+        let desired = vec![DesiredPoint {
+            inputs: inputs_a,
+            payload: serde_json::json!({}),
+            vectors: vec![DesiredVectorMembership {
+                name: "content".to_owned(),
+                embedding_profile: "dense".to_owned(),
+                payload_path: "chunk.content".to_owned(),
+                input_digest: [0u8; 32],
+            }],
+        }];
+        let plan = VectorSyncPlan::build(
+            Uuid::nil(),
+            library(),
+            "ZPARENT1".to_owned(),
+            "ABCD1234".to_owned(),
+            collection_selection(),
+            1,
+            [7u8; 32],
+            desired,
+            vec![PriorMembership {
+                point_uuid: uuid_b,
+                vector_name: "legacy".to_owned(),
+            }],
+            vec![],
+        )
+        .expect("plan");
+        (
+            plan,
+            UuidPointKeys {
+                uuid_a,
+                uuid_b,
+            },
+        )
+    }
+
+    struct UuidPointKeys {
+        uuid_a: Uuid,
+        uuid_b: Uuid,
+    }
+
+    fn confirmation(plan: &VectorSyncPlan) -> ConfirmedVectorSync {
+        ConfirmedVectorSync {
+            job_id: plan.job_id,
+            library_type: plan.library.library_type(),
+            library_id: plan.library.library_id(),
+            parent_key: plan.parent_key.clone(),
+            attachment_key: plan.attachment_key.clone(),
+            logical_collection: plan.logical_collection.clone(),
+            qdrant_collection: plan.qdrant_collection.clone(),
+            schema_generation: plan.schema_generation,
+            plan_digest: plan.digest().expect("digest"),
+            resulting_memberships: vec![],
+        }
+    }
+
+    fn membership(point_uuid: Uuid, vector_name: &str) -> PriorMembership {
+        PriorMembership {
+            point_uuid,
+            vector_name: vector_name.to_owned(),
+        }
+    }
+
+    #[test]
+    fn identical_confirmation_accepts_desired_and_retained_pairs() {
+        let (plan, keys) = plan_fixture();
+        let mut confirmation = confirmation(&plan);
+        // desired (uuid_a, content) + retained prior pair (uuid_b, legacy)
+        confirmation.resulting_memberships =
+            vec![membership(keys.uuid_a, "content"), membership(keys.uuid_b, "legacy")];
+        assert!(confirmation.validate_against(&plan).is_ok());
+    }
+
+    #[test]
+    fn retained_point_with_different_vector_is_foreign() {
+        let (plan, keys) = plan_fixture();
+        let mut confirmation = confirmation(&plan);
+        confirmation.resulting_memberships = vec![membership(keys.uuid_b, "content")];
+        assert!(matches!(confirmation.validate_against(&plan), Err(PlanContractError::ForeignMembership { .. })));
+    }
+
+    #[test]
+    fn unknown_point_uuid_is_foreign() {
+        let (plan, _) = plan_fixture();
+        let mut confirmation = confirmation(&plan);
+        confirmation.resulting_memberships = vec![membership(Uuid::new_v4(), "content")];
+        assert!(matches!(confirmation.validate_against(&plan), Err(PlanContractError::ForeignMembership { .. })));
+    }
+
+    #[test]
+    fn duplicate_resulting_memberships_are_rejected() {
+        let (plan, keys) = plan_fixture();
+        let mut confirmation = confirmation(&plan);
+        confirmation.resulting_memberships =
+            vec![membership(keys.uuid_a, "content"), membership(keys.uuid_a, "content")];
+        assert!(matches!(
+            confirmation.validate_against(&plan),
+            Err(PlanContractError::DuplicatePriorMembership { .. })
+        ));
+    }
+
+    #[test]
+    fn stale_confirmation_fields_are_reported() {
+        let (plan, _) = plan_fixture();
+        // stale digest
+        let mut stale = confirmation(&plan);
+        stale.plan_digest = [0u8; 32];
+        assert!(matches!(
+            stale.validate_against(&plan),
+            Err(PlanContractError::StaleConfirmation {
+                field: "plan_digest"
+            })
+        ));
+        // stale schema generation
+        let mut stale = confirmation(&plan);
+        stale.schema_generation += 1;
+        assert!(matches!(
+            stale.validate_against(&plan),
+            Err(PlanContractError::StaleConfirmation {
+                field: "schema_generation"
+            })
+        ));
+        // stale job id
+        let mut stale = confirmation(&plan);
+        stale.job_id = Uuid::new_v4();
+        assert!(matches!(
+            stale.validate_against(&plan),
+            Err(PlanContractError::StaleConfirmation {
+                field: "job_id"
+            })
+        ));
+        // stale collection binding
+        let mut stale = confirmation(&plan);
+        stale.qdrant_collection = "other".to_owned();
+        assert!(matches!(
+            stale.validate_against(&plan),
+            Err(PlanContractError::StaleConfirmation {
+                field: "qdrant_collection"
+            })
+        ));
+    }
+
+    #[test]
+    fn plan_build_rejects_duplicate_points_memberships_priors_and_deletions() {
+        let (plan, keys) = plan_fixture();
+        // duplicate prior
+        let duplicated_prior = vec![
+            PriorMembership {
+                point_uuid: keys.uuid_b,
+                vector_name: "legacy".to_owned(),
+            },
+            PriorMembership {
+                point_uuid: keys.uuid_b,
+                vector_name: "legacy".to_owned(),
+            },
+        ];
+        assert!(
+            VectorSyncPlan::build(
+                plan.job_id,
+                library(),
+                plan.parent_key.clone(),
+                plan.attachment_key.clone(),
+                collection_selection(),
+                1,
+                [7u8; 32],
+                vec![],
+                duplicated_prior,
+                vec![],
+            )
+            .is_err()
+        );
+        // deletion of an unknown uuid
+        let unknown_deletion = vec![PointDeletion {
+            point_uuid: Uuid::new_v4(),
+            vector_name: None,
+        }];
+        assert!(
+            VectorSyncPlan::build(
+                plan.job_id,
+                library(),
+                plan.parent_key.clone(),
+                plan.attachment_key.clone(),
+                collection_selection(),
+                1,
+                [7u8; 32],
+                vec![],
+                vec![],
+                unknown_deletion,
+            )
+            .is_err()
+        );
+        // duplicate deletions
+        let duplicated_deletion = vec![
+            PointDeletion {
+                point_uuid: keys.uuid_b,
+                vector_name: None,
+            },
+            PointDeletion {
+                point_uuid: keys.uuid_b,
+                vector_name: None,
+            },
+        ];
+        assert!(
+            VectorSyncPlan::build(
+                plan.job_id,
+                library(),
+                plan.parent_key.clone(),
+                plan.attachment_key.clone(),
+                collection_selection(),
+                1,
+                [7u8; 32],
+                vec![],
+                vec![],
+                duplicated_deletion,
+            )
+            .is_err()
+        );
     }
 }

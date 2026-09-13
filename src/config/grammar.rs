@@ -225,6 +225,21 @@ pub(crate) struct VectorBindingRaw {
     pub(crate) distance: Option<DistanceKind>,
 }
 
+impl VectorBindingRaw {
+    /// The effective Qdrant distance: the grammar default for dense vectors
+    /// is `cosine` when omitted. Sparse vectors never carry a distance (the
+    /// loader rejects that combination during validation), so `dense=false`
+    /// yields `None`.
+    #[allow(dead_code)] // consumed with collection reconciliation (phase 4)
+    pub(crate) fn effective_distance(&self, dense: bool) -> Option<DistanceKind> {
+        if dense {
+            Some(self.distance.unwrap_or(DistanceKind::Cosine))
+        } else {
+            None
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum DistanceKind {
