@@ -14,7 +14,7 @@ The project intends to keep the indexing and semantic-ingestion control plane in
 - Add explicit `index extract`, `index add`, and `index sync` lifecycle planning. Delivery owns non-mutating `--dry-run` reports by rendering semantic orchestration plans that expose resolved work, reusable artifacts, and the selected capability configuration.
 - Add one centralized typed TOML configuration capability with deterministic default/file/environment/CLI precedence, strict namespaced structs, explicit secret indirection, cross-reference resolution, and immutable typed sub-config injection into delivery/Zotero/semantic capabilities.
 - Generate the MinerU `content_list_v2` base ("global") and per-type ("content part") schemas reproducibly from developer-local output examples, preserving per-element-type content shapes as a discriminated union before Rust type generation; only the derived schemas are version-controlled (not the example corpus).
-- Define a cache-key and invalidation model that separates attachment-content, extraction processing, semantic-mapping, chunking, rendering, and vector-sync changes.
+- Define a cache-key and invalidation model that separates Zotero attachment-freshness metadata, extraction processing, semantic mapping, chunking, rendering, and vector-sync changes without hashing complete PDF bytes for staleness detection.
 - Preserve full Zotero parent/attachment metadata plus provider/chunker facts on every materialized point payload. Each indexing profile selects one explicit provider pipeline; V1 implements MinerU only and does not infer a fallback.
 - Consume Zotero item and attachment values through the
   curated concrete capability/contracts established by the prerequisite
@@ -30,6 +30,7 @@ The project intends to keep the indexing and semantic-ingestion control plane in
 - `ocr-cache-key-invalidation`: Define how cached OCR artifacts are keyed, invalidated, and reused across runs.
 - `provider-pipeline-selection`: Define one explicit user-selected provider pipeline per indexing profile and its failure semantics.
 - `application-configuration`: Define centralized TOML loading, source precedence, strict typed namespaces, secret resolution, profile/collection reference validation, and capability injection.
+- `zotero-indexing-source-contract`: Define title/key and recursive-collection resolution, parent/attachment relationships, SDK/local-file byte access, Zotero-metadata freshness, source outcome classification, and curated model-facing Zotero payloads.
 - `mineru-schema-generation`: Derive and compose the supported MinerU `content_list_v2` JSON Schema from representative developer-local provider-output examples; version-control only the regenerated base and per-type schema artifacts.
 
 ### Modified Capabilities

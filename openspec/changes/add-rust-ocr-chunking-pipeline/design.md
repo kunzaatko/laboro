@@ -212,7 +212,7 @@ Initial commands:
 - `index sync [--into <configured-qdrant-collection>]` for synchronization of one configured collection's ledger subset, defaulting to the configured default Qdrant collection
 
 Initial selectors:
-- repeatable `--collection <name>` and `--item <id-or-key>` plus optional `--all` form a set union on `extract` and `add`; at least one selector is required
+- repeatable `--collection <name>` and `--item <title-or-key>` plus optional `--all` form a set union on `extract` and `add`; at least one selector is required
 - the same optional union selectors restrict `sync`; no selectors means all tracked targets in its selected/default Qdrant collection
 - each `--collection` resolves one unique collection name, recursively traverses descendants, and deduplicates parent items and attachments across all selector clauses
 
@@ -306,12 +306,12 @@ Alternatives considered:
 - Put both cache and state in the data directory: simpler, but it collapses two different durability classes.
 
 ### Decision: Artifact cache keys include source bytes and extraction-processing identity
-The artifact cache key will include attachment content identity together with provider kind, provider version, extraction options, and provider-document parser schema version.
+The artifact cache key will include deterministic `AttachmentFreshnessIdentity` from Zotero metadata together with provider ID, provider version, extraction options, and provider-document parser schema version.
 
 Rationale:
 - The same bytes may yield different extraction output under different providers or parsing options.
 - Cache reuse remains correct across provider or mapper upgrades.
-- This keeps extraction cache reuse scoped to attachment content and extraction processing.
+- This keeps extraction cache reuse scoped to Zotero attachment freshness and extraction processing without hashing the complete PDF solely for staleness detection.
 
 ### Decision: Preserve full source metadata in payload parts
 Each upserted Qdrant point will include every selected parent-item field exposed by the curated Zotero domain contract under `zotero.parent_item`, curated attachment metadata under `zotero.attachment`, and provider/chunker facts in the flat `chunk` object. “Full Zotero metadata” never means raw SDK types, HTTP responses, or backend-routing details.
@@ -344,13 +344,13 @@ Not part of provenance:
 - the full Zotero metadata object already attached elsewhere on the chunk/payload
 
 ### Decision: Derive deterministic Qdrant point IDs from processing identity and ordinal
-The Qdrant point UUID will be derived from stable parent/attachment keys, attachment-content identity, extraction-processing and provider-document identities, chunker identity/configuration, and deterministic chunk ordinal so upserts remain idempotent.
+The Qdrant point UUID will be derived from stable parent/attachment keys, `AttachmentFreshnessIdentity`, extraction-processing and provider-document identities, chunker identity/configuration, and deterministic chunk ordinal so upserts remain idempotent.
 
 Rationale:
 - Reindexing unchanged content should update existing points rather than create duplicates.
 
 Chunk identity basis:
-- attachment-content identity
+- attachment-freshness identity
 - extraction-processing and provider-document identities
 - chunker identity, version, and configuration fingerprint
 - deterministic output ordinal
@@ -358,6 +358,24 @@ Chunk identity basis:
 Payload values, normalized content, Zotero metadata, and location enrichment SHALL NOT alter point identity.
 
 Renderer identity SHALL NOT alter chunk identity; it applies only to rendering-cache reuse.
+
+Identity and invalidation contracts are deliberately separate:
+
+| Identity | Canonical source and representation | Invalidates |
+|---|---|---|
+| `ProviderId` | Closed V1 value `mineru` | Provider pipeline/cache dispatch |
+| `AttachmentFreshnessIdentity` | Zotero source/server identity, attachment key/object version, filename, optional `md5`, optional `mtime`, and known byte length; absence encoded explicitly | Extraction and all downstream stages |
+| Extraction processing | Provider ID, pinned package/version, and ordered effective CLI arguments; SHA-256 of deterministic structured encoding | Extraction cache |
+| Parser schema | SHA-256 of the checked-in composed MinerU schema bytes | Provider-document construction |
+| Artifact manifest | SHA-256 of sorted artifact names paired with each artifact byte digest | Provider-document construction and cache integrity |
+| Provider document | Artifact-manifest digest plus parser-schema digest | Chunk materialization |
+| Chunker | Chunker ID/version plus SHA-256 of deterministic chunker configuration | Point set and vectors |
+| Provider payload version | Provider-owned positive `u32` | Complete payload rebuild; vectors only when selected input digest changes |
+| Curated Zotero payload | SHA-256 of deterministic composed Zotero JSON with set-like tags/collections sorted | Payload rebuild; vectors only when selected input changes |
+| Vector input | SHA-256 of the exact selected UTF-8 string; absent optional input has no digest/membership | One named vector |
+| Plan | SHA-256 of the complete immutable desired-job encoding | Confirmation compare-and-set |
+
+Effective MinerU argument order is preserved rather than sorted. The extraction-processing identity and artifact cache key remain distinct: the cache key additionally incorporates attachment freshness and parser identity. V1 intentionally trusts Zotero freshness metadata for file-staleness detection rather than hashing complete PDF bytes.
 
 ### Decision: User-selected indexing configuration selects one compatible provider capability profile
 The indexing capability receives one explicit configuration describing exactly one selected extraction-provider profile and its compatible provider-owned chunking profile. MinerU is the only V1 provider. This configuration is an input to planning and execution, not a second independently resolved source-selector subsystem.
@@ -396,7 +414,7 @@ The application SHALL use `PointIdentityInputs` as the only durable Qdrant point
 V1 permits one active dispatch per configured library, attachment target, and Qdrant collection. Every synchronization scope has a monotonic desired generation and an active job identifier. A newer desired state is not dispatched until the active immutable job reaches a terminal state or is replayed after restart. Completion uses an atomic SQLx compare-and-set against library, target, collection, active job, generation, and plan digest. A stale confirmation cannot advance another library, collection, or newer desired state. V1 does not introduce distributed workers or leases.
 
 ### Decision: Distinguish metadata payload changes from metadata-only indexing
-V1 does not create metadata-only documents. When Zotero parent or attachment metadata changes while attachment bytes and provider processing identities remain stable, the orchestrator reuses the retained extraction bundle, deterministically rebuilds chunks and the complete payload, and delegates per-vector selected-input comparison to Qdrant ingestion. Extraction is not rerun; only vectors whose selected input or profile identity changed are regenerated.
+V1 does not create metadata-only documents. When Zotero parent or attachment payload metadata changes while `AttachmentFreshnessIdentity` and provider processing identities remain stable, the orchestrator reuses the retained extraction bundle, deterministically rebuilds chunks and the complete payload, and delegates per-vector selected-input comparison to Qdrant ingestion. Extraction is not rerun; only vectors whose selected input or profile identity changed are regenerated.
 
 ### Decision: Distinguish temporary target unavailability from confirmed removal
 Transient Zotero/API/source failures preserve the last successful ledger generation and Qdrant points. Confirmed parent/attachment deletion, trash, detachment, or loss of V1 PDF compatibility creates an immutable deletion job from retained point/vector memberships. The ledger marks the target removed only after confirmed Qdrant deletion. A collection-selection change alone does not delete a target.

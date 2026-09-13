@@ -1,27 +1,21 @@
 ## ADDED Requirements
 
-### Requirement: Extraction artifact cache keys SHALL include attachment content identity and extraction processing identity
-The extraction artifact cache key SHALL incorporate attachment bytes identity together with provider kind, pinned provider package/version, the normalized effective extraction arguments, and provider-document parser schema version. Application-generated source and output workspace paths, execution deadline, and diagnostics SHALL NOT affect the key.
-
-The cache MAY reuse an identical bundle across configured Zotero libraries because byte identity plus complete extraction-processing identity determines the provider artifact and no Zotero metadata is cached. Library identity SHALL remain mandatory in ledger targets and Qdrant point identity so shared artifact reuse cannot merge state or memberships.
+### Requirement: Extraction artifact cache keys SHALL include Zotero attachment freshness and extraction processing identity
+The extraction artifact cache key SHALL incorporate deterministic `AttachmentFreshnessIdentity` together with provider ID, pinned provider package/version, ordered effective extraction arguments, and provider-document parser-schema identity. Application-generated source/output workspace paths, execution deadline, diagnostics, and a locally computed full-file digest SHALL NOT affect the key.
 
 #### Scenario: Same attachment, same OCR configuration
-- **WHEN** the same attachment bytes are processed with the same pinned provider version, equivalent effective arguments, and provider-document parser schema
+- **WHEN** the same Zotero attachment freshness metadata is processed with the same provider ID/version, equivalent ordered effective arguments, and provider-document parser schema
 - **THEN** the pipeline resolves the same extraction-artifact cache key and may reuse the existing cached artifact
 
 #### Scenario: Same attachment, different OCR configuration
-- **WHEN** the same attachment bytes are processed with a different provider, effective arguments, pinned provider version, or provider-document parser schema
+- **WHEN** the same attachment freshness identity is processed with a different provider, effective arguments, pinned provider version, or provider-document parser schema
 - **THEN** the pipeline resolves a different cache key and does not treat the previous extraction artifact as equivalent
 
-#### Scenario: Two libraries contain byte-identical attachments
-- **WHEN** two library-scoped targets have identical attachment bytes and extraction-processing identity
-- **THEN** they may reuse one extraction artifact while retaining distinct library-scoped ledger targets and Qdrant point IDs
-
 ### Requirement: Extraction cache invalidation SHALL depend on extraction inputs
-The system SHALL invalidate extraction artifact reuse based on attachment-content or extraction-processing identity changes.
+The system SHALL invalidate extraction artifact reuse based on attachment-freshness or extraction-processing identity changes. V1 explicitly accepts Zotero freshness metadata as the staleness authority and does not hash complete PDF bytes solely to discover changes.
 
-#### Scenario: Attachment content changes
-- **WHEN** the attachment-content identity changes
+#### Scenario: Attachment freshness changes
+- **WHEN** any present attachment version, `md5`, `mtime`, filename, known byte length, or source/server identity component changes
 - **THEN** the existing OCR cache entry is no longer valid for reuse for that indexed target
 
 ### Requirement: Cached extraction artifacts SHALL use cache-directory storage semantics
@@ -75,7 +69,7 @@ The cache SHALL retain provider artifacts as opaque named entries. Cache loading
 A reusable extraction bundle SHALL not by itself make chunk materialization, planned embedding, or payload synchronization current. A changed chunker identity/configuration SHALL preserve extraction-bundle reuse while requiring new chunk planning and later ingestion.
 
 #### Scenario: Chunker configuration changes after extraction
-- **WHEN** attachment content and extraction processing remain equivalent but the selected chunker configuration changes
+- **WHEN** attachment freshness and extraction processing remain equivalent but the selected chunker configuration changes
 - **THEN** the pipeline reuses the valid extraction bundle and plans chunk rematerialization rather than rerunning extraction
 
 ### Requirement: Extraction cache identity SHALL support deterministic cleanup and debugging
@@ -83,7 +77,7 @@ The cache model SHALL preserve enough identity information to explain why a cach
 
 #### Scenario: Investigate a cache miss
 - **WHEN** the application needs to explain why an OCR artifact was not reused
-- **THEN** the cache model can identify whether the mismatch came from attachment-content identity, provider identity/configuration/version, or provider-document parser schema differences
+- **THEN** the cache model can identify whether the mismatch came from attachment-freshness identity, provider identity/configuration/version, or provider-document parser-schema differences
 
 ### Requirement: Rendering cache identity SHALL remain independent of chunk identity
 The system MAY cache deterministic document renderings, but rendering cache identity SHALL include renderer identity, version, and policy and SHALL NOT invalidate extraction artifacts or chunks by itself.

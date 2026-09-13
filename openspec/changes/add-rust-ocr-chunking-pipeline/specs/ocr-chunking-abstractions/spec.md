@@ -101,7 +101,7 @@ The materialization boundary SHALL require the provider-owned chunk fragment to 
 - **THEN** materialization rejects the chunk before SQLite state or Qdrant payload construction
 
 ### Requirement: Deterministic point identity SHALL distinguish chunk outputs by ordinal
-Qdrant point identity SHALL derive from configured Zotero library identity, stable parent and attachment keys, attachment-content identity, provider/extraction identity, provider-document identity, chunker identity/configuration fingerprint, and deterministic `usize` output ordinal. Payload fields, normalized content, full location enrichment, Zotero metadata, and Qdrant collection name SHALL NOT affect point identity. Batch materialization SHALL reject duplicate ordinals and use checked conversion to the platform-independent UUID encoding; it SHALL NOT saturate.
+Qdrant point identity SHALL derive from configured Zotero library identity, stable parent and attachment keys, `AttachmentFreshnessIdentity`, provider/extraction identity, provider-document identity, chunker identity/configuration fingerprint, and deterministic `usize` output ordinal. Payload fields, normalized content, full location enrichment, other Zotero metadata, and Qdrant collection name SHALL NOT affect point identity. Batch materialization SHALL reject duplicate ordinals and use checked conversion to the platform-independent UUID encoding; it SHALL NOT saturate.
 
 #### Scenario: Same provider representation is reindexed
 - **WHEN** the same provider document is chunked with unchanged chunker configuration

@@ -1,0 +1,94 @@
+## ADDED Requirements
+
+### Requirement: The curated Zotero capability SHALL expose concrete indexing-source records
+The Zotero bounded capability SHALL expose concrete `ResolvedParentItem`, `ResolvedAttachmentTarget`, `AttachmentSource`, and `AttachmentFreshnessIdentity` records to semantic orchestration. These records SHALL contain curated domain values and SHALL NOT expose generated SDK response types, raw HTTP clients, MCP request/response models, or local/remote routing internals.
+
+#### Scenario: Semantic orchestration resolves a target
+- **WHEN** an item selector resolves one parent and its compatible PDF attachment
+- **THEN** orchestration receives stable library/parent/attachment identities, curated parent/attachment payload values, freshness metadata, and an attachment source without importing Zotero SDK types
+
+### Requirement: Item selectors SHALL resolve canonical keys or exact normalized titles
+An `--item` selector SHALL first perform direct lookup when its value is a valid Zotero item-key candidate. Otherwise the resolver SHALL use Zotero item search with `qmode=titleCreatorYear`, retrieve every result page, and locally compare each returned `data.title` after Unicode normalization, trimming, whitespace collapse, and case-insensitive comparison. Item keys SHALL be the canonical persisted identity; local numeric database IDs SHALL NOT cross the Zotero capability boundary.
+
+#### Scenario: One normalized title matches
+- **WHEN** candidate search returns exactly one parent item whose normalized title equals the selector
+- **THEN** the resolver returns that item's stable key
+
+#### Scenario: Several items have the same normalized title
+- **WHEN** more than one parent item exactly matches the normalized selector title
+- **THEN** resolution fails as ambiguous and reports brief disambiguators including item key, title, item type, creators, and date/year without selecting the first API result
+
+#### Scenario: Candidate search has no exact title match
+- **WHEN** quick search returns candidates but no `data.title` exactly matches after normalization
+- **THEN** resolution fails without silently selecting an approximate candidate
+
+### Requirement: Zotero collection selectors SHALL recurse through direct child collections
+For every selected Zotero collection, the resolver SHALL retrieve its directly associated top-level items and its direct child collections, traverse children recursively with a visited collection-key set, union all reached parent items, and deduplicate by configured library plus stable item key. A parent item belonging to several reached collections SHALL remain one parent target.
+
+#### Scenario: Item belongs only to a descendant collection
+- **WHEN** a selected parent collection has a descendant containing an item not directly assigned to the parent
+- **THEN** recursive traversal reaches and resolves that item exactly once
+
+#### Scenario: Collection graph repeats a collection or item
+- **WHEN** overlapping roots, repeated membership, or malformed cycles expose a key repeatedly
+- **THEN** visited/deduplication sets prevent repeated traversal and duplicate targets
+
+### Requirement: Parent and attachment relationships SHALL use Zotero item contracts
+For a selected parent key, the Zotero capability SHALL retrieve child items and select children whose `itemType` is `attachment`, whose `parentItem` equals the selected parent key, and whose typed `contentType` is `application/pdf`. For an attachment-first observation, a present `parentItem` SHALL identify the parent to retrieve. A child count or navigation link SHALL NOT substitute for the `parentItem` relationship.
+
+#### Scenario: Attachment metadata identifies its parent
+- **WHEN** an attachment item contains `parentItem = ABCD1234`
+- **THEN** the resolver retrieves parent `ABCD1234` and verifies that relationship before constructing the target
+
+### Requirement: Attachment bytes SHALL be obtained through the generated SDK and local filesystem adapter
+The Zotero capability SHALL expose attachment bytes through the generated SDK's item-file operation. It SHALL prefer the local read client when available. When the local API returns a `file://` redirect, the Zotero adapter SHALL validate and read that local path outside the async runtime's worker thread. Web/API binary responses remain SDK-owned. The semantic capability SHALL consume an `AttachmentSource` and SHALL NOT issue Zotero HTTP calls directly.
+
+Imported files MAY resolve to Zotero-managed local storage. A `linked_file` resolves to the user's existing linked filesystem file and SHALL NOT be described as downloaded or persisted by Zotero storage. URL-only attachments SHALL NOT trigger arbitrary URL download in V1.
+
+#### Scenario: Local stored attachment is available
+- **WHEN** the local SDK file operation resolves a valid local file path
+- **THEN** the adapter reads that file and returns its bytes to extraction without routing through the Web API
+
+#### Scenario: Local bytes are unavailable but Web storage is usable
+- **WHEN** local resolution is unavailable and the configured read policy permits the Web API for a Zotero-stored file
+- **THEN** the SDK retrieves the binary file response through the Web endpoint
+
+### Requirement: Attachment freshness SHALL derive from Zotero metadata rather than a local content hash
+`AttachmentFreshnessIdentity` SHALL use the source/server identity, attachment key and object version, filename, optional Zotero `md5`, optional `mtime`, and byte length when the selected SDK/file response exposes it. It SHALL encode absence explicitly and deterministically. Any change to a present component SHALL invalidate extraction reuse. V1 SHALL NOT hash complete PDF bytes solely to detect staleness.
+
+The contract accepts the operational trade-off that unchanged Zotero freshness metadata is treated as unchanged attachment content. For local API versions, the identity SHALL include `Zotero-Server-ID` because local object versions are instance-specific.
+
+#### Scenario: Zotero file freshness changes
+- **WHEN** attachment version, `md5`, `mtime`, filename, or known byte length changes
+- **THEN** the freshness identity changes and extraction/cache reuse is invalidated
+
+#### Scenario: Resolved bytes have unchanged metadata freshness
+- **WHEN** the selected freshness components are unchanged
+- **THEN** the planner may reuse extraction artifacts without hashing the full PDF
+
+### Requirement: Source outcomes SHALL distinguish retryable unavailability from confirmed removal
+The Zotero capability SHALL classify source resolution as available, retryably unavailable, unauthorized/not configured, missing bytes, confirmed trashed, confirmed deleted, confirmed detached, or incompatible attachment. Timeouts, connection failure, rate limits, server errors, authorization failure, missing local files, and an isolated file/item `404` SHALL NOT by themselves confirm deletion. Confirmed deletion requires authoritative Zotero deletion synchronization or equivalent fresh evidence; confirmed detachment requires fresh attachment metadata whose `parentItem` no longer names the indexed parent.
+
+#### Scenario: Local file path is temporarily absent
+- **WHEN** attachment metadata still exists but its local file cannot currently be read
+- **THEN** the previous successful generation is preserved and retryable/missing-byte state is reported
+
+#### Scenario: Deleted endpoint confirms the key
+- **WHEN** Zotero deletion synchronization authoritatively reports the attachment key
+- **THEN** orchestration may create the collection-scoped deletion job
+
+### Requirement: Zotero payload parts SHALL be curated for agent-readable retrieval
+The Zotero payload provider SHALL preserve source field casing and omit absent/empty values. `zotero.parent_item` SHALL include stable key/version and useful bibliographic fields when present: `itemType`, `title`, `creators`, `abstractNote`, publication/container fields, date/language, volume/issue/pages, DOI/ISBN/ISSN, URL, tags, readable collections, dates, and useful links. `zotero.attachment` SHALL include stable key/version/parent linkage and useful attachment fields: `itemType`, `parentItem`, `linkMode`, title, `contentType`, filename, useful dates, tags/relations when present, and useful links. Operational freshness fields such as `md5` and `mtime` MAY remain ledger-only and need not be exposed to the model-facing payload.
+
+Collections in the Qdrant payload SHALL be objects containing human-readable `name` and full hierarchical `path`; internal collection keys remain resolver/ledger values and SHALL NOT be required in the model-facing payload. The full current Zotero membership SHALL be emitted regardless of which selector caused indexing.
+
+#### Scenario: One collection name is reused under different parents
+- **WHEN** an item belongs to two collections with the same leaf name
+- **THEN** their different full readable paths disambiguate them in the payload
+
+### Requirement: Steady-state ledger rows SHALL retain Zotero version and payload digest rather than duplicate collection membership
+The orchestrator SHALL compute a deterministic digest of the curated Zotero payload, including a deterministic ordering for set-like tags and collection memberships. Steady-state target rows SHALL retain the Zotero object version and payload digest, not a duplicate complete membership list. Pending/retryable immutable jobs retain the complete desired payload snapshot required for exact replay.
+
+#### Scenario: Collection membership changes
+- **WHEN** the complete current collection-name/path set changes
+- **THEN** the payload digest changes, complete payload replacement is planned, target/point identity remains stable, and only vectors selecting changed strings are re-embedded

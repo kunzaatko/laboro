@@ -172,7 +172,7 @@ external integration boundaries (Zotero APIs, MinerU CLI, planned Qdrant)
   `VectorSyncPlan`/`ConfirmedVectorSync` handoff
 - In the planned index flow, Zotero metadata changes should trigger payload
   rebuild/resync without
-  invalidating OCR cache when attachment bytes and OCR processing identity are
+  invalidating OCR cache when Zotero `AttachmentFreshnessIdentity` and OCR processing identity are
   unchanged
 
 ## Abstraction Rules

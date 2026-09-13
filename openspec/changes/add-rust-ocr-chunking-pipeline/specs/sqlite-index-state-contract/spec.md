@@ -28,15 +28,33 @@ The SQLite ledger SHALL record, at minimum, the Zotero version that was indexed 
 - **THEN** the ledger records the resolved Zotero version and indexing timestamp for that target
 
 ### Requirement: The SQLite ledger SHALL distinguish orchestrator-owned materialization stages
-The SQLite ledger SHALL track source-content identity, Zotero version, extraction-processing identity, reusable artifact-bundle identity, provider-document parser identity, chunk materialization identity, deterministic chunk/point manifest identity, rendering materialization identity when cached, and vector-sync completion separately so changes can be handled independently. Extraction-stage completion SHALL be distinct from chunk and vector-sync completion.
+The SQLite ledger SHALL track `AttachmentFreshnessIdentity`, Zotero object version and server identity, extraction-processing identity, reusable artifact-bundle identity, provider-document parser identity, chunk materialization identity, deterministic chunk/point manifest identity, rendering materialization identity when cached, and vector-sync completion separately so changes can be handled independently. Extraction-stage completion SHALL be distinct from chunk and vector-sync completion.
 
-#### Scenario: Attachment bytes change
-- **WHEN** the attachment-content identity changes for an indexed target
+#### Scenario: Attachment freshness changes
+- **WHEN** the Zotero attachment-freshness identity changes for an indexed target
 - **THEN** the ledger identifies that prior OCR and chunking results are no longer valid for reuse
 
 #### Scenario: Chunker changes but extraction does not
-- **WHEN** the attachment-content, extraction-processing, and provider-document identities remain unchanged but the chunker identity changes
+- **WHEN** attachment-freshness, extraction-processing, and provider-document identities remain unchanged but the chunker identity changes
 - **THEN** the ledger identifies that the existing provider document may be reused while chunks and vector payloads must be rematerialized
+
+### Requirement: The V1 ledger SHALL use four responsibility-separated table groups
+The initial SQLx schema SHALL use four primary table groups. `targets` SHALL own library/parent/attachment identity, Zotero server/object version, curated Zotero payload digest, attachment-freshness fields, provider/extraction/cache/document identities, and extraction status. `collection_targets` SHALL own one logical-Qdrant-collection synchronization scope per target, desired/applied generations, active job, provider payload version, and status. `point_memberships` SHALL own applied point/vector/profile/path/input-digest memberships by collection target and generation. `sync_jobs` SHALL own immutable upsert/deletion plans, state, complete temporary snapshot, attempts, structured error, and timestamps.
+
+The unique keys SHALL prevent duplicate `(library, parent, attachment)` targets, duplicate `(target, logical collection)` scopes, duplicate `(collection target, point, vector)` memberships, and duplicate job IDs. Collection memberships from Zotero SHALL not require a fifth steady-state table; their current readable values live in the desired payload snapshot and their deterministic payload digest lives on `targets`.
+
+#### Scenario: One attachment is indexed into two Qdrant collections
+- **WHEN** one target is added to two logical collections
+- **THEN** one `targets` record owns extraction state while two `collection_targets` records own independent generations, jobs, and point memberships
+
+### Requirement: Sync-job transitions SHALL be explicit and transactional
+Planning SHALL transactionally allocate the next desired generation, insert an immutable `pending` job, and set the collection target's active job. Dispatch SHALL change `pending` or `retryable` to `dispatching` before external work. A transient failure SHALL change the job to `retryable` while keeping it active. A terminal failure SHALL change it to `failed` and clear the active slot without advancing the applied generation. Restart recovery SHALL change interrupted `dispatching` work to `retryable`.
+
+After validated `ConfirmedVectorSync`, one transaction SHALL compare collection target, active job, generation, and plan digest; replace applied memberships; advance applied generation; mark the job `applied`; clear the active slot; and prune the temporary snapshot only after replay is no longer needed. A zero-row compare-and-set SHALL mean stale confirmation. Deletion jobs SHALL use the same table and transitions with empty desired memberships.
+
+#### Scenario: Process restarts during dispatch
+- **WHEN** startup finds a `dispatching` job whose process no longer owns execution
+- **THEN** it changes that same immutable job to `retryable` and does not allocate a successor generation first
 
 ### Requirement: The ledger SHALL retain the prior deterministic point and embedding-profile membership for a vector-synchronized target
 For every library/target/Qdrant-collection synchronization scope whose vector synchronization has completed, the ledger SHALL retain or be able to enumerate its prior deterministic point IDs and associated named vectors as well as a manifest identity for the complete set. A manifest identity alone SHALL NOT be the sole retained representation of point membership. Memberships, generations, jobs, and confirmations for one Qdrant collection SHALL NOT overwrite those for another collection.
@@ -111,7 +129,7 @@ Each configured-library/attachment/Qdrant-collection scope SHALL have one monoto
 The ledger SHALL support classifying a resolved attachment target as unchanged, extraction required, reusable extraction requiring deterministic payload/chunk rematerialization, Zotero payload changed with reusable extraction, provider payload-version changed, configured named vector missing/stale, temporarily unavailable, confirmed removed, or unavailable for the configured provider. It SHALL record a stage as complete only after that stage's durable side effect succeeds. Vector-sync completion SHALL be recorded only after its idempotent desired job succeeds; an uncertain or failed write SHALL remain retryable through deterministic point identities rather than treating Qdrant as state authority.
 
 #### Scenario: Zotero metadata changes while attachment and provider identities remain stable
-- **WHEN** parent-item or attachment metadata changes without changing attachment bytes, extraction processing, provider-document identity, or chunker configuration
+- **WHEN** parent-item or attachment payload metadata changes without changing attachment freshness, extraction processing, provider-document identity, or chunker configuration
 - **THEN** the orchestrator reuses the extraction bundle, deterministically rebuilds chunks and the complete payload, and requests only the vector changes implied by selected-input/profile digests without rerunning extraction
 
 #### Scenario: Provider payload version changes
@@ -131,7 +149,7 @@ The ledger SHALL support classifying a resolved attachment target as unchanged, 
 - **THEN** the ledger does not record vector-sync completion and a retry can repeat deterministic upserts
 
 ### Requirement: The ledger SHALL distinguish temporary unavailability from confirmed target removal
-Transient Zotero/API/source errors SHALL preserve the last successful target generation and point memberships. Confirmed parent or attachment deletion, trash, detachment, or loss of V1 PDF compatibility SHALL create an immutable deletion job from retained memberships. A Zotero collection rename, reparenting, deletion, or membership change alone SHALL NOT confirm target removal. User-directed pruning of still-valid targets is outside V1 rather than being inferred from selector history.
+Transient Zotero/API/source errors, authorization failures, missing local bytes, and isolated item/file not-found responses SHALL preserve the last successful target generation and point memberships. Confirmed deletion through Zotero deletion synchronization, confirmed trash state, fresh attachment metadata proving detachment from the indexed parent, or confirmed loss of V1 PDF compatibility SHALL create an immutable deletion job from retained memberships. A Zotero collection rename, reparenting, deletion, or membership change alone SHALL NOT confirm target removal. User-directed pruning of still-valid targets is outside V1 rather than being inferred from selector history.
 
 #### Scenario: Previously indexed attachment is confirmed deleted
 - **WHEN** the curated Zotero capability confirms that a previously indexed attachment was deleted, trashed, detached, or is no longer a compatible PDF

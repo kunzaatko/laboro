@@ -58,7 +58,7 @@ The phase-1 index surfaces SHALL support repeated selectors for Zotero collectio
 - **THEN** the application resolves the unique collection key, traverses descendants, deduplicates parent items, and indexes all compatible PDF attachment targets
 
 #### Scenario: Index a specific item
-- **WHEN** the user invokes `index add --item <id-or-key>`
+- **WHEN** the user invokes `index add --item <title-or-key>`
 - **THEN** the application indexes or upserts the selected item
 
 #### Scenario: Collection name is ambiguous
