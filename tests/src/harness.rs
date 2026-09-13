@@ -88,7 +88,7 @@ fn shared_remote_gateway(config: &ZoteroConfig) -> Arc<Client> {
 }
 
 pub fn shared_remote_client() -> Arc<Client> {
-    let config = ZoteroConfig::from_env();
+    let config = zotero_mcp::test_support::zotero_config_from_default_env();
     shared_remote_gateway(&config)
 }
 

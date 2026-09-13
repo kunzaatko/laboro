@@ -14,6 +14,7 @@
 //! [`zotero`], [`delivery`]) are private to the lib crate; their types reach
 //! external consumers only through those curated exports.
 
+mod config;
 mod delivery;
 mod integrations;
 mod semantic;
@@ -58,6 +59,35 @@ pub mod test_support {
     pub use crate::integrations::ZoteroApiError;
     pub use crate::integrations::ZoteroConfig;
     pub use crate::integrations::parse_library_type;
+
+    /// Test-only environment configuration loader with the historical
+    /// `ZoteroConfig::from_env` defaults.
+    ///
+    /// Production code MUST use the centralized typed configuration loader
+    /// (`config::load`); this helper exists so the integration-test harness
+    /// keeps its fixture behavior when the real environment provides the
+    /// allowlisted `ZOTERO_*` variables. Only configuration-value setup; no
+    /// networking.
+    pub fn zotero_config_from_default_env() -> ZoteroConfig {
+        let local_base_url =
+            std::env::var("ZOTERO_LOCAL_BASE_URL").unwrap_or_else(|_| "http://localhost:23119/api/".into());
+        let web_base_url = std::env::var("ZOTERO_WEB_BASE_URL").unwrap_or_else(|_| "https://api.zotero.org".into());
+        let api_key = std::env::var("ZOTERO_API_KEY").ok().filter(|s| !s.is_empty());
+        let library_id = std::env::var("ZOTERO_LIBRARY_ID").unwrap_or_else(|_| "0".into());
+        let library_type = std::env::var("ZOTERO_LIBRARY_TYPE").unwrap_or_else(|_| "users".into()).to_lowercase();
+        let library_type = match library_type.as_str() {
+            "group" | "groups" => "groups".to_string(),
+            _ => "users".to_string(),
+        };
+
+        ZoteroConfig {
+            local_base_url,
+            web_base_url,
+            api_key,
+            library_id,
+            library_type,
+        }
+    }
     pub use crate::zotero::client::{
         Client, ClientPolicies, ClientPolicy, RequestClass, Source, local_policy, remote_policy,
     };

@@ -1,0 +1,332 @@
+//! Deterministic Qdrant point identity.
+//!
+//! `qdrant-point-contract` fixes the complete multi-field,
+//! transport-independent set of inputs that determines Qdrant point UUIDs:
+//! library type, library ID, parent key, attachment key, canonical
+//! [`AttachmentFreshnessIdentity`], provider ID, extraction-processing
+//! identity, provider-document identity, chunker identity,
+//! chunker-configuration digest, and ordinal. Point UUIDs are UUIDv5 over the
+//! canonical byte preimage in the fixed application namespace; the schema is
+//! deliberately versionless (no point-identity version field).
+//!
+//! This capability owns the contract and derivation; provider-side production
+//! of the inputs (ordinal discrimination from provider outputs) and checked-in
+//! golden fixture coverage arrive with the point-identity phase.
+
+// Phase 1 ships the point-identity contract ahead of its Phase 2/4
+// consumers (plan construction and provider-side identity production); the
+// allowance expires as those consumers land.
+#![allow(dead_code)]
+
+use std::collections::HashSet;
+
+use thiserror::Error;
+use uuid::Uuid;
+
+use crate::semantic::provider::ProviderId;
+use crate::zotero::indexing_source::{AttachmentFreshnessIdentity, LibraryIdentity};
+
+/// Fixed application namespace for point identity: `UUIDv5` over
+/// `UUID_NAMESPACE_URL` with the canonical URN string.
+pub(crate) const POINT_NAMESPACE: Uuid = Uuid::NAMESPACE_URL;
+pub(crate) const POINT_NAMESPACE_URN: &str = "urn:zotero-mcp:qdrant-point";
+
+/// Errors from point-identity construction, batch validation, or derivation.
+#[derive(Debug, Error, PartialEq, Eq)]
+pub(crate) enum PointIdentityError {
+    #[error("parent key must be exactly eight canonical uppercase ASCII alphanumeric characters: {0:?}")]
+    InvalidParentKey(String),
+    #[error("attachment key must be exactly eight canonical uppercase ASCII alphanumeric characters: {0:?}")]
+    InvalidAttachmentKey(String),
+    #[error("point-identity field {field} must be a non-empty canonical string")]
+    EmptyIdentityField {
+        field: &'static str,
+    },
+    #[error("point-identity ordinal exceeds the checked u64 range: {0}")]
+    OrdinalOverflow(usize),
+    #[error("duplicate point-identity ordinal {ordinal} within one provider run: {extraction_identity}")]
+    DuplicateOrdinal {
+        ordinal: usize,
+        extraction_identity: String,
+    },
+}
+
+/// The complete deterministic identity of one Qdrant point.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct PointIdentityInputs {
+    library: LibraryIdentity,
+    parent_key: String,
+    attachment_key: String,
+    freshness: AttachmentFreshnessIdentity,
+    provider: ProviderId,
+    extraction_identity: String,
+    provider_document_identity: String,
+    chunker_identity: String,
+    chunker_config_digest: String,
+    ordinal: usize,
+}
+
+impl PointIdentityInputs {
+    /// Builds and validates point-identity inputs. `freshness` is validated
+    /// during its own construction; `attachment_key` must match the identity
+    /// encoded inside `freshness`, otherwise no canonical preimage exists.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn new(
+        library: LibraryIdentity,
+        parent_key: &str,
+        attachment_key: &str,
+        freshness: AttachmentFreshnessIdentity,
+        provider: ProviderId,
+        extraction_identity: &str,
+        provider_document_identity: &str,
+        chunker_identity: &str,
+        chunker_config_digest: &str,
+        ordinal: usize,
+    ) -> Result<Self, PointIdentityError> {
+        if !is_canonical_item_key(parent_key) {
+            return Err(PointIdentityError::InvalidParentKey(parent_key.to_owned()));
+        }
+        if !is_canonical_item_key(attachment_key) {
+            return Err(PointIdentityError::InvalidAttachmentKey(attachment_key.to_owned()));
+        }
+        if attachment_key != freshness.attachment_key() {
+            return Err(PointIdentityError::InvalidAttachmentKey(attachment_key.to_owned()));
+        }
+        let extraction_identity = require_non_empty(extraction_identity, "extraction identity")?;
+        let provider_document_identity = require_non_empty(provider_document_identity, "provider-document identity")?;
+        let chunker_identity = require_non_empty(chunker_identity, "chunker identity")?;
+        let chunker_config_digest = require_non_empty(chunker_config_digest, "chunker-configuration digest")?;
+        Ok(Self {
+            library,
+            parent_key: parent_key.to_owned(),
+            attachment_key: attachment_key.to_owned(),
+            freshness,
+            provider,
+            extraction_identity,
+            provider_document_identity,
+            chunker_identity,
+            chunker_config_digest,
+            ordinal,
+        })
+    }
+
+    /// Encodes the canonical point-identity byte preimage in the fixed field
+    /// order. Textual values are validated canonical UTF-8 prefixed by u32
+    /// big-endian length; the freshness identity enters as its complete
+    /// canonical byte sequence prefixed by u32 big-endian length; the ordinal
+    /// is u64 big-endian bytes (usize conversion is checked, never saturating).
+    pub(crate) fn canonical_bytes(&self) -> Result<Vec<u8>, PointIdentityError> {
+        let ordinal_u64 = u64::try_from(self.ordinal).map_err(|_| PointIdentityError::OrdinalOverflow(self.ordinal))?;
+        let mut out = Vec::new();
+        encode_length_prefixed_ascii(&mut out, self.library.library_type().as_str());
+        out.extend_from_slice(&self.library.library_id().to_be_bytes());
+        encode_length_prefixed_ascii(&mut out, &self.parent_key);
+        encode_length_prefixed_ascii(&mut out, &self.attachment_key);
+        let freshness = self.freshness.canonical_bytes();
+        let freshness_len = u32::try_from(freshness.len()).map_err(|_| PointIdentityError::EmptyIdentityField {
+            field: "freshness bytes length",
+        })?;
+        out.extend_from_slice(&freshness_len.to_be_bytes());
+        out.extend_from_slice(&freshness);
+        encode_length_prefixed_ascii(&mut out, self.provider.as_str());
+        encode_length_prefixed_ascii(&mut out, &self.extraction_identity);
+        encode_length_prefixed_ascii(&mut out, &self.provider_document_identity);
+        encode_length_prefixed_ascii(&mut out, &self.chunker_identity);
+        encode_length_prefixed_ascii(&mut out, &self.chunker_config_digest);
+        out.extend_from_slice(&ordinal_u64.to_be_bytes());
+        Ok(out)
+    }
+
+    /// Derives the deterministic Qdrant point UUID: `UUIDv5` of the canonical
+    /// preimage bytes in [`POINT_NAMESPACE`].
+    pub(crate) fn point_uuid(&self) -> Result<Uuid, PointIdentityError> {
+        let namespace = Uuid::new_v5(&POINT_NAMESPACE, POINT_NAMESPACE_URN.as_bytes());
+        let preimage = self.canonical_bytes()?;
+        Ok(Uuid::new_v5(&namespace, &preimage))
+    }
+}
+
+/// Validates a provider/chunker run before materialization: every ordinal
+/// (within one provider-document/chunker identity run) must convert to u64 and
+/// be deterministic-unique. Ordinals need not be contiguous.
+pub(crate) fn validate_batch(inputs: &[PointIdentityInputs]) -> Result<(), PointIdentityError> {
+    let mut seen: HashSet<(String, String, String, String, usize)> = HashSet::new();
+    for input in inputs {
+        // checked usize -> u64 conversion; failure is an identity error, not saturation
+        if u64::try_from(input.ordinal).is_err() {
+            return Err(PointIdentityError::OrdinalOverflow(input.ordinal));
+        }
+        let key = (
+            input.extraction_identity.clone(),
+            input.provider_document_identity.clone(),
+            input.chunker_identity.clone(),
+            input.chunker_config_digest.clone(),
+            input.ordinal,
+        );
+        if !seen.insert(key.clone()) {
+            return Err(PointIdentityError::DuplicateOrdinal {
+                ordinal: input.ordinal,
+                extraction_identity: input.extraction_identity.clone(),
+            });
+        }
+    }
+    Ok(())
+}
+
+fn is_canonical_item_key(value: &str) -> bool {
+    value.len() == 8 && value.bytes().all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit())
+}
+
+fn require_non_empty(value: &str, field: &'static str) -> Result<String, PointIdentityError> {
+    if value.is_empty() {
+        return Err(PointIdentityError::EmptyIdentityField {
+            field,
+        });
+    }
+    Ok(value.to_owned())
+}
+
+fn encode_length_prefixed_ascii(out: &mut Vec<u8>, value: &str) {
+    let bytes = value.as_bytes();
+    let len = u32::try_from(bytes.len()).unwrap_or(u32::MAX);
+    out.extend_from_slice(&len.to_be_bytes());
+    out.extend_from_slice(bytes);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::zotero::indexing_source::LibraryType;
+
+    fn freshness(key: &str) -> AttachmentFreshnessIdentity {
+        AttachmentFreshnessIdentity::new(
+            LibraryIdentity::new(LibraryType::Users, 42),
+            key,
+            "Report.pdf",
+            Some("a1b2c3d4e5f60718293a4b5c6d7e8f90"),
+            Some("1699999999999"),
+            Some(2048),
+        )
+        .expect("valid freshness fixture")
+    }
+
+    fn inputs(ordinal: usize) -> PointIdentityInputs {
+        PointIdentityInputs::new(
+            LibraryIdentity::new(LibraryType::Users, 42),
+            "PARENT01",
+            "ATTACH01",
+            freshness("ATTACH01"),
+            ProviderId::Mineru,
+            "mineru@1.0.0::args=abc",
+            "doc-identity-1",
+            "native-v1",
+            "digest-1",
+            ordinal,
+        )
+        .expect("valid inputs fixture")
+    }
+
+    #[test]
+    fn derives_deterministic_point_uuid() {
+        let expected = inputs(0).point_uuid().expect("derivation should succeed");
+        let again = inputs(0).point_uuid().expect("derivation should succeed");
+        assert_eq!(expected, again, "UUIDv5 derivation must be deterministic");
+        assert_ne!(expected, inputs(1).point_uuid().expect("derivation"));
+        assert_ne!(expected, Uuid::new_v5(&POINT_NAMESPACE, b"urn:zotero-mcp:qdrant-point"));
+    }
+
+    #[test]
+    fn canonical_preimage_is_stable_and_order_sensitive() {
+        let base = inputs(3).canonical_bytes().expect("canonical bytes");
+        let again = inputs(3).canonical_bytes().expect("canonical bytes");
+        assert_eq!(base, again);
+        // ordinal participates as final u64 BE bytes
+        let tail = &base[base.len() - 8..];
+        assert_eq!(tail, &3u64.to_be_bytes());
+        // changing the parent key changes the preimage
+        let other = PointIdentityInputs::new(
+            LibraryIdentity::new(LibraryType::Users, 42),
+            "PARENT02",
+            "ATTACH01",
+            freshness("ATTACH01"),
+            ProviderId::Mineru,
+            "mineru@1.0.0::args=abc",
+            "doc-identity-1",
+            "native-v1",
+            "digest-1",
+            3,
+        )
+        .expect("valid inputs")
+        .canonical_bytes()
+        .expect("canonical bytes");
+        assert_ne!(base, other);
+    }
+
+    #[test]
+    fn rejects_cross_field_attachment_mismatch_and_empty_fields() {
+        let err = PointIdentityInputs::new(
+            LibraryIdentity::new(LibraryType::Users, 42),
+            "PARENT01",
+            "ATTACH02",
+            freshness("ATTACH01"),
+            ProviderId::Mineru,
+            "i",
+            "d",
+            "c",
+            "g",
+            0,
+        )
+        .expect_err("mismatched attachment key");
+        assert!(matches!(err, PointIdentityError::InvalidAttachmentKey(_)));
+        let err = PointIdentityInputs::new(
+            LibraryIdentity::new(LibraryType::Users, 42),
+            "PARENT01",
+            "ATTACH01",
+            freshness("ATTACH01"),
+            ProviderId::Mineru,
+            "",
+            "d",
+            "c",
+            "g",
+            0,
+        )
+        .expect_err("empty extraction identity");
+        assert_eq!(
+            err,
+            PointIdentityError::EmptyIdentityField {
+                field: "extraction identity"
+            }
+        );
+    }
+
+    #[test]
+    fn validates_batch_ordinal_uniqueness_within_one_run() {
+        assert!(validate_batch(&[inputs(0), inputs(1), inputs(2)]).is_ok());
+        assert!(validate_batch(&[inputs(0), inputs(0)]).is_err());
+        // the same ordinal in different runs is legal (different document identity)
+        let other_run = PointIdentityInputs::new(
+            LibraryIdentity::new(LibraryType::Users, 42),
+            "PARENT01",
+            "ATTACH01",
+            freshness("ATTACH01"),
+            ProviderId::Mineru,
+            "mineru@1.0.0::args=abc",
+            "doc-identity-2",
+            "native-v1",
+            "digest-1",
+            0,
+        )
+        .expect("valid inputs");
+        assert!(validate_batch(&[inputs(0), other_run]).is_ok());
+    }
+
+    #[test]
+    fn validates_ordinal_against_checked_u64_range() {
+        // On 64-bit targets every usize fits u64; conversion is checked, never
+        // saturating, and 32-bit targets exercise the overflow branch in the
+        // point-identity verification phase.
+        for ordinal in [0usize, 1, 12345, usize::MAX] {
+            assert!(validate_batch(&[inputs(ordinal)]).is_ok(), "64-bit ordinals must validate");
+        }
+    }
+}

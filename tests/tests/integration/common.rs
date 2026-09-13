@@ -1,12 +1,12 @@
 use std::sync::{Arc, LazyLock};
 
-use zotero_mcp::test_support::{Client, Source, ZoteroConfig, local_policy};
+use zotero_mcp::test_support::{Client, Source, local_policy};
 use zotero_mcp_tests::harness::{FixtureClient, shared_remote_client};
 
 pub static SHARED_CLIENT: LazyLock<Arc<Client>> = LazyLock::new(shared_remote_client);
 
 static SHARED_LOCAL_CLIENT: LazyLock<Arc<Client>> = LazyLock::new(|| {
-    let config = ZoteroConfig::from_env();
+    let config = zotero_mcp::test_support::zotero_config_from_default_env();
     Arc::new(Client::new(Source::Local, &config.local_base_url, &local_policy()))
 });
 
@@ -19,7 +19,7 @@ pub fn shared_local_client() -> Arc<Client> {
 }
 
 pub fn fixture_client() -> Result<FixtureClient, String> {
-    let config = ZoteroConfig::from_env();
+    let config = zotero_mcp::test_support::zotero_config_from_default_env();
     FixtureClient::from_shared_client(&config, shared_client())
         .map_err(|e| format!("failed to create fixture client: {e}"))
 }

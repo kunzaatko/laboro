@@ -45,8 +45,22 @@
 pub(crate) mod cache;
 pub(crate) mod chunking;
 pub(crate) mod extraction;
+pub(crate) mod planning;
+pub(crate) mod point_identity;
 pub(crate) mod provenance;
+pub(crate) mod provider;
 pub(crate) mod storage;
+
+#[allow(unused_imports)]
+pub(crate) use planning::{
+    AggregateStatus, CollectionSelection, ConfirmedVectorSync, DesiredPoint, DesiredVectorMembership,
+    PlanContractError, PointDeletion, PriorMembership, ReasonCode, SelectorUnion, TargetOutcome, TargetOutcomeKind,
+    VectorSyncPlan,
+};
+#[allow(unused_imports)]
+pub(crate) use point_identity::PointIdentityInputs;
+#[allow(unused_imports)]
+pub(crate) use provider::ProviderId;
 
 // Curated `pub(crate)` re-exports for consumers within the crate. Provider
 // types are intentionally NOT re-exported here — they live under `extraction`

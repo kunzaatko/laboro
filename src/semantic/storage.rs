@@ -8,36 +8,26 @@
 //! The generic helpers operate over [`ProviderArtifactBundle`] (satisfying the
 //! `RetainableArtifactBundle` requirement of `ocr-chunking-abstractions`) and
 //! never match on provider-native document types. Provider dispatch is
-//! enum-driven: [`ProviderKind`] is the closed set of built-in providers, and
-//! storage owns routing a [`ProviderKind`] to the provider-owned
+//! enum-driven: [`ProviderId`] is the closed set of built-in providers, and
+//! storage owns routing a [`ProviderId`] to the provider-owned
 //! [`BundleRehydrator`] that reconstructs a bundle without exposing its
 //! internals to other storage code.
 
 #![expect(dead_code, reason = "Phase-3 retention contracts consumed by caching and pipeline code")]
 
 use std::collections::BTreeMap;
-use std::fmt;
 use std::sync::{Arc, Mutex};
 
 use crate::semantic::extraction::ProviderArtifactBundle;
+use crate::semantic::provider::ProviderId;
 
-/// The closed set of built-in content providers, used for enum-driven retention
-/// dispatch. This mirrors the deliberate `PersistedProviderProvenance` union:
-/// generic storage must enumerate its built-in providers to route rehydration.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub(crate) enum ProviderKind {
-    /// MinerU document-extraction provider.
-    Mineru,
-}
-
-impl fmt::Display for ProviderKind {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            ProviderKind::Mineru => write!(f, "mineru"),
-        }
-    }
-}
-
+/// Retention routing for provider artifact bundles.
+///
+/// Rehydration is enum-driven: [`ProviderId`] is the closed set of built-in
+/// provider identities, and storage owns routing a [`ProviderId`] to the
+/// provider-owned rehydrator that reconstitutes its bundle. This mirrors the
+/// deliberate `PersistedProviderProvenance` union: generic storage enumerates
+/// its built-in providers to route rehydration.
 /// A provider-owned rehydrator that reconstructs a [`ProviderArtifactBundle`]
 /// from stored raw named artifacts for a given provider kind.
 ///
@@ -101,17 +91,17 @@ impl ArtifactSink {
     }
 }
 
-/// A route registry that maps a [`ProviderKind`] to its provider-owned
+/// A route registry that maps a [`ProviderId`] to its provider-owned
 /// rehydrator. Storage owns the registry and dispatch; providers register their
 /// rehydrator once at construction.
 #[derive(Default)]
 pub(crate) struct StorageRoutes {
-    routes: BTreeMap<ProviderKind, Box<dyn BundleRehydrator>>,
+    routes: BTreeMap<ProviderId, Box<dyn BundleRehydrator>>,
 }
 
 impl StorageRoutes {
     /// Register a rehydrator for a provider kind, replacing any prior route.
-    pub(crate) fn register(&mut self, kind: ProviderKind, rehydrator: Box<dyn BundleRehydrator>) {
+    pub(crate) fn register(&mut self, kind: ProviderId, rehydrator: Box<dyn BundleRehydrator>) {
         self.routes.insert(kind, rehydrator);
     }
 
@@ -147,7 +137,7 @@ impl StorageRoutes {
     /// never deserializes provider-native types; the route does.
     pub(crate) fn retrieve_bundle(
         &self,
-        kind: ProviderKind,
+        kind: ProviderId,
         identity: &str,
         sink: &ArtifactSink,
     ) -> RouteResult<Box<dyn ProviderArtifactBundle>> {
@@ -225,7 +215,7 @@ mod tests {
         use crate::semantic::extraction::mineru::{MineruArtifactBundle, MineruRehydrator};
 
         let mut routes = StorageRoutes::default();
-        routes.register(ProviderKind::Mineru, Box::new(MineruRehydrator));
+        routes.register(ProviderId::Mineru, Box::new(MineruRehydrator));
         let sink = ArtifactSink::memory();
 
         // Retain a MinerU bundle through the generic helper.
@@ -239,7 +229,7 @@ mod tests {
 
         // Rehydrate via enum-driven dispatch; the route reconstructs the
         // provider bundle without generic storage matching its internals.
-        let rehydrated = routes.retrieve_bundle(ProviderKind::Mineru, "mineru-1", &sink).unwrap();
+        let rehydrated = routes.retrieve_bundle(ProviderId::Mineru, "mineru-1", &sink).unwrap();
         assert_eq!(rehydrated.identity(), "mineru-1");
         assert_eq!(rehydrated.manifest(), vec!["content_list_v2.json"]);
         assert_eq!(rehydrated.artifact("content_list_v2.json"), Some(b"[]".as_slice()));
@@ -248,7 +238,7 @@ mod tests {
     #[test]
     fn unregistered_kind_reports_no_route() {
         let routes = StorageRoutes::default();
-        let err = routes.retrieve_bundle(ProviderKind::Mineru, "x", &ArtifactSink::memory()).unwrap_err();
+        let err = routes.retrieve_bundle(ProviderId::Mineru, "x", &ArtifactSink::memory()).unwrap_err();
         assert!(matches!(err, StorageError::NoRoute(_)));
     }
 }

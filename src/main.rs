@@ -1,15 +1,12 @@
+mod config;
 mod delivery;
-mod indexer;
-mod ingest;
 mod integrations;
-mod retrieval;
 mod semantic;
-mod storage;
 mod zotero;
 
 #[cfg(test)]
 mod routing_boundary_tests;
-use anyhow::Result;
+
 use clap::Parser;
 
 /// Installs the global `tracing` subscriber for the binary boundary.
@@ -36,22 +33,31 @@ fn init_tracing() {
 }
 
 #[tokio::main]
-async fn main() -> Result<()> {
+async fn main() -> std::process::ExitCode {
     init_tracing();
     let cli = delivery::cli::Cli::parse();
 
-    match cli.command {
-        delivery::cli::Command::Mcp => delivery::cli::run_mcp().await,
+    let result = match cli.command {
+        delivery::cli::Command::Mcp {
+            config,
+        } => delivery::cli::run_mcp(config).await,
         delivery::cli::Command::Index(index) => match index {
+            delivery::cli::IndexCommand::Extract(selectors) => delivery::cli::run_index_extract(selectors).await,
             delivery::cli::IndexCommand::Add {
-                collection,
-                item,
-                all,
-            } => {
-                let selector = delivery::cli::IndexSelector::from_args(collection, item, all)?;
-                delivery::cli::run_index_add(selector).await
-            }
-            delivery::cli::IndexCommand::Sync => delivery::cli::run_index_sync().await,
+                selectors,
+                into,
+            } => delivery::cli::run_index_add(selectors, into).await,
+            delivery::cli::IndexCommand::Sync {
+                selectors,
+                into,
+            } => delivery::cli::run_index_sync(selectors, into).await,
         },
+    };
+    match result {
+        Ok(code) => code,
+        Err(error) => {
+            eprintln!("error: {error:#}");
+            std::process::ExitCode::FAILURE
+        }
     }
 }

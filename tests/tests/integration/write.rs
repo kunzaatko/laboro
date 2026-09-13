@@ -2,7 +2,7 @@ use zotero_mcp::test_support::serde_json;
 use zotero_mcp::test_support::zotero_web::types;
 use zotero_mcp::test_support::{
     AttachmentOperation, ClientPolicies, ItemOperation, TransportEnablement, WriteError, WriteOptions,
-    WriteOutcomeStatus, ZoteroConfig, ZoteroDriver,
+    WriteOutcomeStatus, ZoteroDriver,
 };
 use zotero_mcp_tests::write_guard::WriteFixtureGuard;
 
@@ -20,7 +20,7 @@ Write integration tests create isolated fixtures via the web API — they do
 not require the local Zotero API or the read-fixture bootstrap.";
 
 async fn require_web_api() -> Result<(), String> {
-    let config = zotero_mcp::test_support::ZoteroConfig::from_env();
+    let config = zotero_mcp::test_support::zotero_config_from_default_env();
     if config.api_key().is_none() {
         return Err(WRITE_PREREQ_MISSING_MESSAGE.to_string());
     }
@@ -46,7 +46,7 @@ async fn require_write_guard() -> Result<WriteFixtureGuard, String> {
 /// per its one-shot verification policy).
 async fn require_write_service() -> Result<ZoteroDriver, String> {
     require_web_api().await?;
-    let config = ZoteroConfig::from_env();
+    let config = zotero_mcp::test_support::zotero_config_from_default_env();
     let enablement = TransportEnablement {
         local: false,
         remote: true,

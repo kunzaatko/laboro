@@ -13,18 +13,16 @@
 //! - **Progenitor HTTP mock helpers**: generated-client unit test support using
 //!   `httpmock` helpers from build output (task 4.8).
 
-use zotero_mcp::test_support::ZoteroConfig;
-
 /// Checks if the Zotero local API is available by attempting a simple GET.
 ///
 /// Returns `true` if the local API responds, `false` otherwise. This is used
 /// by read integration tests to fail clearly when Zotero is not running.
 ///
-/// The probe URL is built from `ZoteroConfig::from_env()` so it respects
+/// The probe URL is built from `zotero_mcp::test_support::zotero_config_from_default_env()` so it respects
 /// non-default `ZOTERO_LOCAL_BASE_URL`, `ZOTERO_LIBRARY_ID`, and
 /// `ZOTERO_LIBRARY_TYPE` settings.
 pub async fn is_local_api_available() -> bool {
-    let config = ZoteroConfig::from_env();
+    let config = zotero_mcp::test_support::zotero_config_from_default_env();
     let url = format!("{}{}/{}/collections", config.local_base_url, config.library_type, config.library_id);
     // The local API requires no API key — reads are unauthenticated.
     match reqwest::Client::new().get(&url).header("Zotero-API-Version", "3").send().await {

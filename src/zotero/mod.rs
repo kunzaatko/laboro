@@ -30,6 +30,7 @@ pub(crate) mod client;
 pub(crate) mod contracts;
 pub(crate) mod driver;
 pub(crate) mod generated;
+pub(crate) mod indexing_source;
 pub(crate) mod service;
 
 #[cfg(test)]

@@ -213,7 +213,12 @@ impl MineruCliBackend {
     /// diagnostics never affect this identity.
     pub(crate) fn processing_identity(&self, extra_args: &[String]) -> String {
         let args_hash = canonical_args_hash(extra_args);
-        format!("mineru@{}::args={}", self.config.mineru_version(), args_hash)
+        format!(
+            "{}@{}::args={}",
+            crate::semantic::provider::ProviderId::Mineru.as_str(),
+            self.config.mineru_version(),
+            args_hash
+        )
     }
 
     /// A canonical config digest of the effective caller arguments suitable for
@@ -595,14 +600,14 @@ mod tests {
         let version = backend.config().mineru_version();
         let key_a = ExtractionCacheKey::derive(
             &att,
-            crate::semantic::storage::ProviderKind::Mineru,
+            crate::semantic::provider::ProviderId::Mineru,
             version,
             &backend.config_digest(&["-m".to_string(), "auto".to_string()]),
             schema,
         );
         let key_b = ExtractionCacheKey::derive(
             &att,
-            crate::semantic::storage::ProviderKind::Mineru,
+            crate::semantic::provider::ProviderId::Mineru,
             version,
             &backend.config_digest(&["-m".to_string(), "auto".to_string()]),
             schema,
@@ -610,7 +615,7 @@ mod tests {
         assert_eq!(key_a, key_b, "equivalent invocations reuse the cache artifact");
         let key_c = ExtractionCacheKey::derive(
             &att,
-            crate::semantic::storage::ProviderKind::Mineru,
+            crate::semantic::provider::ProviderId::Mineru,
             version,
             &backend.config_digest(&["-m".to_string(), "ocr".to_string()]),
             schema,

@@ -17,7 +17,7 @@
 
 use anyhow::Result;
 use clap::{Parser, Subcommand};
-use zotero_mcp::test_support::ZoteroConfig;
+
 use zotero_mcp_tests::harness;
 
 /// Test-support binary for ZoteroMCP integration test fixture management.
@@ -56,7 +56,7 @@ async fn run_bootstrap() -> Result<()> {
     println!("=== ZoteroMCP Read Test Bootstrap ===");
     println!();
 
-    let config = ZoteroConfig::from_env();
+    let config = zotero_mcp::test_support::zotero_config_from_default_env();
     let client = harness::FixtureClient::new(&config)?;
 
     println!("Creating or refreshing seeded read test collection...");
@@ -90,7 +90,7 @@ async fn run_cleanup() -> Result<()> {
     println!("=== ZoteroMCP Read Test Cleanup ===");
     println!();
 
-    let config = ZoteroConfig::from_env();
+    let config = zotero_mcp::test_support::zotero_config_from_default_env();
     let client = harness::FixtureClient::new(&config)?;
 
     println!("Removing seeded read test fixtures...");

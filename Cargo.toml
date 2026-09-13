@@ -68,7 +68,7 @@ regex = "1"
 # truth for the web API surface — generation happens in `build.rs`.
 progenitor-client = "0.14"
 schemars = { version = "1.2.1", features = ["uuid1"] }
-uuid = { version = "1.23.4", features = ["serde", "v4"] }
+uuid = { version = "1.23.4", features = ["serde", "v4", "v5"] }
 
 # Async stream support required by progenitor's generated paginated/binaries
 # response handling.
@@ -87,11 +87,39 @@ chrono = { version = "0.4", default-features = false, features = [
 # `::regress::Regex` directly for schemas that carry `pattern` constraints.
 regress = "0.11"
 
-# Qdrant vector database client for semantic retrieval.
-# qdrant-client = "1.19" # Stub for later implementation
 
-# SQLite access for the indexing-state ledger; bundled avoids system lib deps.
-rusqlite = { version = "0.40", features = ["bundled"] }
+# Typed user-facing TOML configuration parsing (Phase 1 of
+# add-rust-ocr-chunking-pipeline; task 1.7 pins `toml = 1.1`). Justified: the
+# application-owned configuration loader deserializes one strict typed root
+# config with serde `deny_unknown_fields`; toml 1.x is the canonical TOML 1.1
+# grammar crate, and hand-rolling a parser would be error-prone and unverified.
+toml = "1.1"
+
+# Secret-value wrapper for resolved credential references (task 1.7 pins
+# `secrecy = 0.10`). Justified: configuration secrets are resolved once into
+# `secrecy::SecretString`, whose `Debug`/`Display` never expose the value —
+# exactly the redaction contract the configuration spec requires; hand-
+# managing zeroization and redaction would be unverified and error-prone.
+secrecy = "0.10"
+
+# Platform-derived configuration/state/cache default paths (task 1.5 pins
+# `directories = 6.0.0`). Justified: default config discovery and target-
+# aware cache/state path resolution use `ProjectDirs` with a `state_dir`
+# fallback to a local data directory; hand-rolling per-OS XDG/Library-Caches
+# logic is error-prone and platform-divergent.
+directories = "6.0.0"
+
+# Typed MIME media-type contract for curated Zotero attachment metadata
+# (task 1.5 pins `mime = 0.3.17`). Justified: target eligibility is typed
+# rather than compared as raw strings; `mime` is the small, stable, widely-
+# used typed media-type crate in the pinned version.
+mime = "0.3.17"
+
+# Unicode NFC validation for curated Zotero filenames (the canonical freshness
+# identity requires NFC filenames) and forthcoming selector normalization.
+# Justified: NFC checks are forbidden to hand-roll; the crate is the standard
+# reference implementation.
+unicode-normalization = "0.1"
 
 # ZIP archive handling for canonical OCR cache artifacts (task 3.3).
 # Justified: the cache stores provider ZIP artifact bundles as canonical cached

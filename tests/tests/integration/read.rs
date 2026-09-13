@@ -3,7 +3,7 @@ use std::sync::Arc;
 use zotero_mcp::test_support::parse_library_type;
 use zotero_mcp::test_support::zotero_web::Error as WebError;
 use zotero_mcp::test_support::zotero_web::types;
-use zotero_mcp::test_support::{Client, RequestClass, TransportEnablement, ZoteroConfig, ZoteroDriver};
+use zotero_mcp::test_support::{Client, RequestClass, TransportEnablement, ZoteroDriver};
 use zotero_mcp_tests::harness::READ_TEST_COLLECTION_NAME;
 use zotero_mcp_tests::harness::READ_TEST_ITEM_TITLES;
 use zotero_mcp_tests::support;
@@ -19,7 +19,7 @@ async fn require_local_api() -> Result<(), String> {
 }
 
 fn read_client() -> Result<(Arc<Client>, types::LibraryType, i64), String> {
-    let config = ZoteroConfig::from_env();
+    let config = zotero_mcp::test_support::zotero_config_from_default_env();
     let library_type = parse_library_type(&config.library_type).map_err(|e| format!("Invalid library type: {e}"))?;
     let library_id =
         config.library_id.parse::<i64>().map_err(|e| format!("Invalid library ID '{}': {e}", config.library_id))?;
@@ -31,7 +31,7 @@ where
     T: std::str::FromStr,
     T::Err: std::fmt::Display,
 {
-    let config = ZoteroConfig::from_env();
+    let config = zotero_mcp::test_support::zotero_config_from_default_env();
     parse_library_type::<T>(&config.library_type).map_err(|e| format!("Invalid library type: {e}"))
 }
 
@@ -480,7 +480,7 @@ async fn read_integration_list_tags_with_pagination_returns_cursor_metadata() {
 async fn read_integration_response_envelope_includes_context_with_library_identity() {
     require_local_api().await.expect("Local API prerequisite check failed");
 
-    let config = ZoteroConfig::from_env();
+    let config = zotero_mcp::test_support::zotero_config_from_default_env();
     let driver = ZoteroDriver::new(&config, TransportEnablement::all())
         .await
         .expect("ZoteroDriver should construct against the configured library");

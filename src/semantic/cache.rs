@@ -22,7 +22,8 @@ use std::path::{Path, PathBuf};
 use sha2::{Digest, Sha256};
 
 use crate::semantic::extraction::ProviderArtifactBundle;
-use crate::semantic::storage::{ProviderKind, RetentionReceipt, RouteResult, StorageError};
+use crate::semantic::provider::ProviderId;
+use crate::semantic::storage::{RetentionReceipt, RouteResult, StorageError};
 
 /// A deterministic extraction-artifact cache key.
 ///
@@ -36,7 +37,7 @@ impl ExtractionCacheKey {
     /// Derive a cache key from the identity dimensions.
     pub(crate) fn derive(
         attachment_digest: &[u8; 32],
-        provider: ProviderKind,
+        provider: ProviderId,
         provider_version: &str,
         config_digest: &[u8; 32],
         schema_id: &str,
@@ -164,14 +165,14 @@ mod tests {
     fn cache_key_is_deterministic_and_distinguishes_dimensions() {
         let att = [7u8; 32];
         let cfg = [9u8; 32];
-        let a = ExtractionCacheKey::derive(&att, ProviderKind::Mineru, "2.6.0", &cfg, "content_list_v2/1");
-        let b = ExtractionCacheKey::derive(&att, ProviderKind::Mineru, "2.6.0", &cfg, "content_list_v2/1");
+        let a = ExtractionCacheKey::derive(&att, ProviderId::Mineru, "2.6.0", &cfg, "content_list_v2/1");
+        let b = ExtractionCacheKey::derive(&att, ProviderId::Mineru, "2.6.0", &cfg, "content_list_v2/1");
         assert_eq!(a, b, "equal dimensions must produce equal keys");
         // A different schema id changes the key.
-        let c = ExtractionCacheKey::derive(&att, ProviderKind::Mineru, "2.6.0", &cfg, "content_list_v2/2");
+        let c = ExtractionCacheKey::derive(&att, ProviderId::Mineru, "2.6.0", &cfg, "content_list_v2/2");
         assert_ne!(a, c);
         // A different attachment digest changes the key.
-        let d = ExtractionCacheKey::derive(&[8u8; 32], ProviderKind::Mineru, "2.6.0", &cfg, "content_list_v2/1");
+        let d = ExtractionCacheKey::derive(&[8u8; 32], ProviderId::Mineru, "2.6.0", &cfg, "content_list_v2/1");
         assert_ne!(a, d);
         assert_eq!(a.hex().len(), 64);
     }
@@ -181,7 +182,7 @@ mod tests {
         let tmp = std::env::temp_dir().join(format!("zotero-mcp-cache-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
         let cache = ZipArtifactCache::open(&tmp).unwrap();
-        let key = ExtractionCacheKey::derive(&[1u8; 32], ProviderKind::Mineru, "2.6.0", &[2u8; 32], "schema/1");
+        let key = ExtractionCacheKey::derive(&[1u8; 32], ProviderId::Mineru, "2.6.0", &[2u8; 32], "schema/1");
         let bundle = MineruArtifactBundle::new(
             "mineru-1",
             BTreeMap::from([

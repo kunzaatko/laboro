@@ -1,0 +1,75 @@
+---
+source: src/config/mod.rs
+expression: resolved.semantic_vector()
+---
+SemanticVectorConfig {
+    qdrant: Some(
+        QdrantRaw {
+            grpc_url: "http://127.0.0.1:6334",
+            api_key_env: "QDRANT_API_KEY",
+            request_timeout_seconds: 30,
+        },
+    ),
+    embedding: Some(
+        EmbeddingRaw {
+            backends: {},
+            dense: {
+                "local_bge": DenseProfileRaw {
+                    backend: "fastembed",
+                    model: "BAAI/bge-m3",
+                    dimension: None,
+                },
+            },
+            sparse: {
+                "local_sparse": SparseProfileRaw {
+                    model: "BAAI/bge-m3",
+                },
+            },
+        },
+    ),
+    collections: Some(
+        CollectionsRaw {
+            default: "papers",
+            entries: {
+                "papers": CollectionRaw {
+                    qdrant_name: "zotero-papers",
+                    provider: "mineru",
+                    vectors: Some(
+                        {
+                            "content_dense": VectorBindingRaw {
+                                input: "chunk.content",
+                                embedding: "local_bge",
+                                required: true,
+                                distance: None,
+                            },
+                            "content_sparse": VectorBindingRaw {
+                                input: "chunk.content",
+                                embedding: "local_sparse",
+                                required: true,
+                                distance: None,
+                            },
+                        },
+                    ),
+                },
+            },
+        },
+    ),
+    retrieval: Some(
+        RetrievalRaw {
+            default_profile: "hybrid",
+            max_request_limit: 50,
+            profiles: {
+                "hybrid": RetrievalProfileRaw {
+                    collection: "papers",
+                    vectors: [
+                        "content_dense",
+                        "content_sparse",
+                    ],
+                    default_limit: 10,
+                    prefetch_limit: 20,
+                    rrf_k: 2,
+                },
+            },
+        },
+    ),
+}

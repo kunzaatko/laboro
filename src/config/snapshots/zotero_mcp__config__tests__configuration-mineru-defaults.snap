@@ -1,0 +1,8 @@
+---
+source: src/config/mod.rs
+expression: resolved.mineru()
+---
+MineruRaw {
+    extra_args: [],
+    timeout_seconds: 0,
+}
