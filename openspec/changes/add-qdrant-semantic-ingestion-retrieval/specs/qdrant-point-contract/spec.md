@@ -151,7 +151,7 @@ The orchestrator SHALL persist one immutable desired sync job and dispatch the c
 - **THEN** the orchestrator rejects it and does not advance ledger state
 
 ### Requirement: Qdrant SHALL be externally managed in V1
-The application SHALL connect using `qdrant.grpc_url`, MAY load credentials from the environment variable named by `qdrant.api_key_env`, and SHALL apply `qdrant.request_timeout_seconds` with a default of 30 seconds. It SHALL NOT manage the Qdrant process or container lifecycle. Repository development recipes SHALL provide local start, readiness, and stop operations using the official pinned Qdrant 1.19.0 Docker image, loopback REST/gRPC ports, and the named volume `zotero-mcp-qdrant-data`. Stop SHALL remove the disposable container without deleting that volume.
+The application SHALL connect using `qdrant.grpc_url`, MAY load credentials from the environment variable named by `qdrant.api_key_env`, and SHALL apply `qdrant.request_timeout_seconds` with a default of 30 seconds. It SHALL NOT manage the Qdrant process or container lifecycle. Repository development recipes SHALL provide local start, readiness, and stop operations through Podman using the official pinned Qdrant 1.19.0 image, loopback REST/gRPC ports, and the named volume `zotero-mcp-qdrant-data`. Stop SHALL remove the disposable container without deleting that volume.
 
 #### Scenario: Application starts without reachable Qdrant
 - **WHEN** the configured external Qdrant endpoint is unavailable

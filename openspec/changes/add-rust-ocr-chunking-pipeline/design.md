@@ -185,16 +185,17 @@ The first indexing CLI surface distinguishes extraction-only work, explicit coll
 
 Initial commands:
 - `index extract` for extraction/cache work only
-- `index add --into <configured-qdrant-collection>` for explicit indexing/upsert requests
-- `index sync` for synchronization of every previously indexed library/target/collection scope
+- `index add [--into <configured-qdrant-collection>]` for explicit indexing/upsert requests, defaulting to the configured default Qdrant collection
+- `index sync [--into <configured-qdrant-collection>]` for synchronization of one configured collection's ledger subset, defaulting to the configured default Qdrant collection
 
 Initial selectors:
-- exactly one of `--collection <name>`, `--item <id-or-key>`, or `--all` on `extract` and `add`
-- no selector or `--into` on `sync`
-- `--collection` resolves one unique collection name, recursively traverses descendants, and deduplicates parent items
+- repeatable `--collection <name>` and `--item <id-or-key>` plus optional `--all` form a set union on `extract` and `add`; at least one selector is required
+- the same optional union selectors restrict `sync`; no selectors means all tracked targets in its selected/default Qdrant collection
+- each `--collection` resolves one unique collection name, recursively traverses descendants, and deduplicates parent items and attachments across all selector clauses
 
 Default behavior:
-- `index sync` syncs every target currently represented in the local ledger, including collection-scoped vector/provider-version staleness
+- `index add` and `index sync` use the configured default Qdrant collection when `--into` is omitted
+- unscoped `index sync` syncs every target represented in the selected/default collection's ledger subset, including vector/provider-version staleness
 - a valid selector with no compatible PDF attachments returns a successful no-work plan with a brief warning
 
 Rationale:

@@ -12,38 +12,42 @@ The Rust application SHALL expose an `mcp` subcommand for serving the MCP interf
 - **THEN** the application runs index-management behavior rather than starting the MCP server
 
 ### Requirement: The `index` concern SHALL expose `extract`, `add`, and `sync` workflows
-The phase-1 indexing surface SHALL expose explicit extraction, add/upsert planning, and synchronization behavior as separate subcommands. `index extract` and `index add` SHALL each require exactly one of `--collection <name>`, `--item <id-or-key>`, or `--all`. `index add` SHALL additionally require `--into <configured-qdrant-collection>` so every new synchronization scope has one unambiguous collection binding. `index sync` SHALL accept neither target selectors nor `--into` in V1 and SHALL operate on every ledger-tracked library/target/collection scope.
+The phase-1 indexing surface SHALL expose explicit extraction, add/upsert planning, and synchronization behavior as separate subcommands. `index extract` and `index add` SHALL accept repeatable `--collection <name>` and `--item <id-or-key>` selectors plus optional `--all`; they SHALL require at least one selector and resolve the union. `index add` SHALL bind work to `--into <configured-qdrant-collection>` when supplied and otherwise to the statically configured default Qdrant collection. `index sync` SHALL use `--into` when supplied and otherwise the same configured default collection; it MAY accept the same union selectors, and without selectors it SHALL synchronize every ledger-tracked target in the selected Qdrant collection scope.
 
 #### Scenario: Explicit extraction request
 - **WHEN** the user invokes `index extract` for a selected scope
 - **THEN** the application resolves the same targets used by indexing, persists successful extraction artifacts and extraction-stage state, and does not chunk, embed, or vector-upsert solely because of that command
 
 #### Scenario: Explicit indexing request
-- **WHEN** the user invokes `index add` with one target selector and one configured `--into` collection
-- **THEN** the application performs explicit indexing or upsert behavior for the selected scope
+- **WHEN** the user invokes `index add` with one or more target selectors
+- **THEN** the application performs explicit indexing or upsert behavior for the union in the explicitly selected or configured default Qdrant collection
 
 #### Scenario: Synchronize existing index state
 - **WHEN** the user invokes `index sync`
 - **THEN** the application synchronizes content that is already represented in local indexing state
 
 #### Scenario: Explicit workflow has no selector
-- **WHEN** the user invokes `index extract` or `index add` without exactly one target selector
+- **WHEN** the user invokes `index extract` or `index add` without `--all`, `--item`, or `--collection`
 - **THEN** delivery rejects the command before target resolution
 
-#### Scenario: Explicit workflow has conflicting selectors
-- **WHEN** the user supplies more than one of `--collection`, `--item`, and `--all`
-- **THEN** delivery rejects the command as invalid rather than merging selector scopes
+#### Scenario: Explicit workflow combines selectors
+- **WHEN** the user supplies repeated `--item`, repeated `--collection`, or a mixture with `--all`
+- **THEN** target resolution computes their set union and deduplicates parent items and attachment targets by stable identity
 
-#### Scenario: Sync receives a selector
-- **WHEN** the user supplies `--collection`, `--item`, `--all`, or `--into` to `index sync`
-- **THEN** delivery rejects the unsupported V1 command shape
+#### Scenario: Sync receives target selectors
+- **WHEN** the user supplies one or more `--collection`, `--item`, or `--all` selectors to `index sync`
+- **THEN** the resolver computes their union and intersects it with ledger-tracked targets in the selected Qdrant collection scope
 
-#### Scenario: Add omits or names an unknown Qdrant collection
-- **WHEN** `index add` omits `--into` or names a collection absent from static configuration
+#### Scenario: Qdrant collection selector is omitted
+- **WHEN** `index add` or `index sync` omits `--into`
+- **THEN** delivery uses the statically configured default Qdrant collection
+
+#### Scenario: Qdrant collection selector is unknown
+- **WHEN** `index add` or `index sync` names a collection absent from static configuration
 - **THEN** delivery returns an invalid-request error before target resolution or side effects
 
 ### Requirement: Phase-1 indexing SHALL support collection and item selectors
-The phase-1 `extract` and `add` surfaces SHALL support selectors for a Zotero collection name and for a specific Zotero parent item. A collection name SHALL resolve to exactly one stable Zotero collection key, include all descendant collections recursively, and deduplicate reachable parent items by stable item key. Ambiguous collection names SHALL fail without side effects.
+The phase-1 index surfaces SHALL support repeated selectors for Zotero collection names and specific Zotero parent items. Each collection name SHALL resolve to exactly one stable Zotero collection key and include all descendant collections recursively. The resolver SHALL union all selector results, deduplicate parent items by configured library plus stable item key, and deduplicate attachment targets by configured library plus parent and attachment keys. Ambiguous collection names SHALL fail without side effects.
 
 #### Scenario: Index a collection
 - **WHEN** the user invokes `index add --collection <name>`
@@ -58,25 +62,41 @@ The phase-1 `extract` and `add` surfaces SHALL support selectors for a Zotero co
 - **THEN** target resolution fails with guidance that the name must resolve uniquely
 
 #### Scenario: Collection traversal reaches one item repeatedly
-- **WHEN** descendant collections or memberships expose the same parent item more than once
+- **WHEN** descendant collections, multiple memberships, or overlapping selector clauses expose the same parent item more than once
 - **THEN** the resolver plans that parent item once and resolves its compatible attachments once
 
+#### Scenario: Item belongs to multiple Zotero collections
+- **WHEN** one parent item belongs to several selected Zotero collections
+- **THEN** its compatible attachment is one semantic target in the selected Qdrant collection, while `zotero.parent_item.collections` preserves the complete current Zotero collection-membership list
+
+#### Scenario: Item membership changes after indexing
+- **WHEN** a parent item is added to or removed from a Zotero collection while its attachment identity remains stable
+- **THEN** target and point identities remain stable, the complete current `zotero.parent_item.collections` payload value is rebuilt, and only vectors selecting a changed payload string are invalidated
+
 ### Requirement: `index add` SHALL support whole-library selection
-The phase-1 indexing surface SHALL support a whole-library selector for explicit indexing requests.
+The phase-1 indexing surface SHALL support a whole-library selector for explicit indexing requests. Combining `--all` with narrower selectors SHALL remain valid and SHALL produce the same deduplicated full-library target set.
 
 #### Scenario: Index entire library
 - **WHEN** the user invokes `index add --all`
 - **THEN** the application indexes or upserts the full library scope
 
 ### Requirement: `index sync` SHALL default to the currently indexed scope
-`index sync` SHALL synchronize every target currently represented in local indexing state, including targets marked stale because a configured collection gained a named vector or a provider payload version changed.
+`index sync` SHALL select one configured Qdrant collection through `--into` or the configured default and synchronize every target represented in that collection's local ledger subset, including targets marked stale because the collection gained a named vector or a provider payload version changed. Optional target selectors SHALL restrict reconciliation to the intersection of their union and that ledger subset. Targets outside the invocation scope SHALL be untouched and SHALL NOT be interpreted as desired deletion.
 
 #### Scenario: Sync without selectors
-- **WHEN** the user invokes `index sync` with no collection or item selector
-- **THEN** the application syncs the set of targets currently tracked by the local indexing state ledger
+- **WHEN** the user invokes `index sync` without target selectors
+- **THEN** the application syncs all targets tracked in the explicitly selected or configured default Qdrant collection subset
+
+#### Scenario: Sync one non-default Qdrant collection
+- **WHEN** the user invokes `index sync --into <configured-non-default-collection>`
+- **THEN** the application syncs ledger-tracked targets for that collection without mutating memberships or generations for another Qdrant collection
+
+#### Scenario: Scoped sync excludes tracked targets
+- **WHEN** target selectors restrict a sync invocation to only part of the selected collection's ledger subset
+- **THEN** excluded targets remain unchanged and are not treated as absent desired memberships or removal candidates
 
 ### Requirement: Empty explicit selections SHALL produce a successful no-work plan
-When a valid explicit selector resolves no parent items or no compatible PDF attachments, planning SHALL succeed with zero work and one brief warning. It SHALL NOT create ledger rows or side effects.
+When a valid explicit selector union resolves no parent items, no compatible PDF attachments, or no ledger-tracked targets for a scoped sync, planning SHALL succeed with zero work and one brief warning. It SHALL NOT create ledger rows or side effects.
 
 #### Scenario: Selected collection has no compatible PDF attachments
 - **WHEN** `index extract` or `index add` resolves a valid scope with no compatible targets
@@ -94,8 +114,8 @@ Each phase-1 index workflow SHALL accept `--dry-run`. The delivery layer SHALL i
 - **THEN** the delivery layer renders the semantic plan's in-memory provider-document/chunk results, including planned chunk count and selected source/chunker configuration, without contacting an embedding or vector service
 
 #### Scenario: Dry-run reports synchronization collection
-- **WHEN** `index add --dry-run --into <configured-qdrant-collection>` resolves one or more targets
-- **THEN** each planned target reports the configured Qdrant collection that scopes its ledger generation and memberships
+- **WHEN** `index add --dry-run` or `index sync --dry-run` resolves one or more targets
+- **THEN** each planned target reports the explicit or default configured Qdrant collection that scopes its ledger generation and memberships
 
 #### Scenario: Dry-run add requires extraction
 - **WHEN** the user invokes `index add` with `--dry-run` for a target without a reusable extraction bundle

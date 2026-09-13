@@ -65,6 +65,8 @@ The map key below `collections.<collection>.vectors` is an arbitrary user-select
 
 The selected field value is profile-specific embedding input. It does not alter point identity or the stored payload.
 
+Collection map keys are stable logical configuration identities used by CLI `--into` and collection-scoped ledger records. Exactly one configured collection is the default. `index add` and `index sync` resolve omitted `--into` to that default; explicit `--into` selects another configured collection without changing the default. The physical Qdrant collection name is resolved from the logical configuration entry and is not accepted as an undeclared ad hoc CLI value.
+
 ### Decision: Dense and sparse profiles use separate configuration namespaces
 
 ```toml
@@ -120,7 +122,7 @@ V1 uses a deliberately simple convergence protocol rather than distributed trans
 
 ### Decision: Qdrant is an externally managed service in V1
 
-The application consumes `qdrant.grpc_url`, optional `qdrant.api_key_env`, and `qdrant.request_timeout_seconds` defaulting to 30; it does not start, stop, supervise, download, or containerize Qdrant. TLS behavior follows the configured endpoint and client support. Developer convenience recipes SHALL start and stop the official pinned `qdrant/qdrant:v1.19.0` Docker image, publish REST port 6333 and gRPC port 6334 on loopback, retain data in the named volume `zotero-mcp-qdrant-data`, and use `/readyz` on the REST port for readiness. The stop recipe SHALL remove the disposable container but SHALL NOT delete the named volume. Production lifecycle, authentication, TLS, backup, and remote deployment remain operator responsibilities.
+The application consumes `qdrant.grpc_url`, optional `qdrant.api_key_env`, and `qdrant.request_timeout_seconds` defaulting to 30; it does not start, stop, supervise, download, or containerize Qdrant. TLS behavior follows the configured endpoint and client support. Developer convenience recipes SHALL use Podman to start and stop the official pinned `qdrant/qdrant:v1.19.0` image, publish REST port 6333 and gRPC port 6334 on loopback, retain data in the named volume `zotero-mcp-qdrant-data`, and use `/readyz` on the REST port for readiness. The stop recipe SHALL remove the disposable container but SHALL NOT delete the named volume. Production lifecycle, authentication, TLS, backup, and remote deployment remain operator responsibilities.
 
 ### Decision: Publish schema and profile context later through MCP resources
 
