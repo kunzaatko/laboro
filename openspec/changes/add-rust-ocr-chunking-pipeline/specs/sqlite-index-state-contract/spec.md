@@ -45,6 +45,8 @@ The unique keys SHALL prevent duplicate `(library, parent, attachment)` targets,
 
 A small ancillary `zotero_sync_cursors` table SHALL store library-wide deletion/change cursors by `(source kind, server identity, library type, library ID)`. It is source synchronization metadata rather than a fifth semantic target/job responsibility group. It SHALL contain the committed opaque object version and last-success timestamp. Local rows require `Zotero-Server-ID`; Web rows use an explicit independent Web partition.
 
+Cursor advancement and insertion/idempotent reuse of every immutable job derived from one stable Zotero source interval SHALL occur in one SQLx transaction. If any required job cannot be recorded, the cursor SHALL remain unchanged. External Zotero reads and Qdrant dispatch SHALL occur outside that transaction.
+
 A small ancillary `collection_schema_state` table SHALL make Qdrant schema reconciliation crash-safe per logical collection. It SHALL retain desired and applied schema generations, 32-byte digests, and canonical snapshots of named dense/sparse vector schemas and provider-declared payload indexes. This is collection-control metadata rather than target payload state.
 
 #### Scenario: One attachment is indexed into two Qdrant collections

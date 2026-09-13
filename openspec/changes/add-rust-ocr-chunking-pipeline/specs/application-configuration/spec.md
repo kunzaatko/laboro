@@ -67,6 +67,96 @@ The Qdrant change's semantic-vector namespace SHALL declare exactly one default 
 - **WHEN** semantic indexing is configured but its default logical collection is missing or unknown
 - **THEN** configuration validation fails before index planning
 
+### Requirement: V1 TOML grammar SHALL use the documented typed namespaces
+The user-facing TOML grammar SHALL use the following namespaces and field names. `providers.mineru` SHALL NOT expose an executable/program override; the application-owned pinned `uvx` invocation is fixed. `timeout_seconds = 0` SHALL mean no MinerU execution deadline and SHALL be the default. Positive values opt into a deadline.
+
+```toml
+[zotero]
+library_type = "users"
+library_id = "123456"
+local_base_url = "http://127.0.0.1:23119/api/"
+web_base_url = "https://api.zotero.org"
+api_key_env = "ZOTERO_API_KEY"
+
+[storage]
+state_path = "/path/to/state.sqlite"
+cache_dir = "/path/to/cache"
+
+[qdrant]
+grpc_url = "http://127.0.0.1:6334"
+api_key_env = "QDRANT_API_KEY"
+request_timeout_seconds = 30
+
+[providers.mineru]
+extra_args = []
+timeout_seconds = 0
+
+[embedding.backends.openai]
+type = "openai_compatible"
+base_url = "https://api.openai.com/v1"
+api_key_env = "OPENAI_API_KEY"
+
+[embedding.backends.azure]
+type = "azure_openai"
+endpoint = "https://resource.openai.azure.com"
+deployment = "embedding-production"
+api_version = "<configured-version>"
+api_key_env = "AZURE_OPENAI_API_KEY"
+
+[embedding.dense.local_bge]
+backend = "fastembed"
+model = "BAAI/bge-m3"
+
+[embedding.dense.remote_small]
+backend = "openai"
+model = "text-embedding-3-small"
+dimension = 1536
+
+[embedding.sparse.local_sparse]
+model = "BAAI/bge-m3"
+
+[collections]
+default = "papers"
+
+[collections.papers]
+qdrant_name = "zotero-papers"
+provider = "mineru"
+
+[collections.papers.vectors.content_dense]
+input = "chunk.content"
+embedding = "local_bge"
+required = true
+distance = "cosine"
+
+[collections.papers.vectors.content_sparse]
+input = "chunk.content"
+embedding = "local_sparse"
+required = true
+
+[retrieval]
+default_profile = "hybrid"
+max_request_limit = 50
+
+[retrieval.profiles.hybrid]
+collection = "papers"
+vectors = ["content_dense", "content_sparse"]
+default_limit = 10
+prefetch_limit = 20
+rrf_k = 2
+```
+
+The `fastembed` dense backend is a reserved built-in backend identity; sparse profiles are FastEmbed-owned in V1. Remote dense profiles SHALL reference exactly one named backend and declare dimension. Local dense profiles derive dimension. `distance` is valid only for dense collection-vector bindings and defaults to `cosine`. Collection/provider/profile references are case-sensitive. Unknown fields and incompatible discriminated backend fields SHALL fail parsing or validation.
+
+The only non-secret environment overrides in V1 SHALL be the documented existing Zotero variables. All other credentials SHALL use explicit `*_env` references, and other configuration SHALL come from defaults, TOML, or explicit CLI options.
+
+#### Scenario: MinerU timeout is omitted or zero
+- **WHEN** `providers.mineru.timeout_seconds` is absent or `0`
+- **THEN** MinerU runs without an application-imposed deadline
+
+#### Scenario: Remote-only field is set on FastEmbed profile
+- **WHEN** a local FastEmbed profile declares a remote endpoint or credential field
+- **THEN** strict typed validation rejects the incompatible field
+
 ### Requirement: Configuration SHALL be immutable for one process lifetime
 V1 SHALL load and resolve configuration once during process startup. Dynamic file watching and hot reload are outside scope; changes require process restart.
 

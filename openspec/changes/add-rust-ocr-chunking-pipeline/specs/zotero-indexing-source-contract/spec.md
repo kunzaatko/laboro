@@ -99,6 +99,19 @@ An unscoped `index sync` SHALL reconcile changed/trash state and call the genera
 
 Local and Web versions SHALL occupy separate cursor partitions and SHALL NOT be compared. A local cursor SHALL include `Zotero-Server-ID`; changing that ID starts a new local partition. Reads remain local-first: when local reconciliation succeeds its cursor is used; Web fallback uses its independent Web cursor. A scoped sync SHALL perform fresh lookups for selected targets but SHALL NOT advance the library-wide deletion cursor, so excluded deletion events cannot be lost.
 
+For unscoped sync, the selected source SHALL execute this algorithm from committed cursor `V`:
+
+1. Enumerate changed item versions with `/items?since=V&format=versions&includeTrashed=1`, following ordinary item pagination.
+2. Enumerate changed collection versions with `/collections?since=V&format=versions`, following ordinary collection pagination so readable names/paths can be rebuilt.
+3. Fetch changed item/collection objects through generated SDK key batching within Zotero's documented limits.
+4. Fetch one non-paginated `/deleted?since=V` object.
+5. Require response `Last-Modified-Version` observations to describe one stable candidate library version; otherwise discard the draft and retry from `V` with bounded backoff.
+6. Resolve affected targets and construct every required immutable upsert/deletion job draft without side effects.
+7. In one SQLx transaction, insert or idempotently reuse all required target/jobs, apply confirmed trash/deletion/detachment intent, update curated collection-path payload digests, and advance the source-partitioned cursor to the candidate version.
+8. Dispatch persisted jobs only after that transaction commits.
+
+If an affected collection target has an incompatible active job and all required successor drafts cannot be persisted, the transaction SHALL abort and leave cursor `V` unchanged. Re-reading the same changed/deleted objects is therefore safe. Cursor advancement SHALL not wait for Qdrant execution because the immutable jobs are already durable and replayable.
+
 #### Scenario: Library changes during deletion reconciliation
 - **WHEN** response versions show that the selected source changed while an unscoped reconciliation was in progress
 - **THEN** the cursor is not advanced and the run restarts from its previously committed value with bounded backoff
@@ -109,7 +122,15 @@ Local and Web versions SHALL occupy separate cursor partitions and SHALL NOT be 
 
 #### Scenario: Parent item is permanently deleted
 - **WHEN** `/deleted?since=` contains the parent key but does not contain an attachment key
-- **THEN** the resolver does not assume child deletion solely from the parent key and reconciles the attachment's own current relationship/outcome
+- **THEN** orchestration removes semantic targets whose required parent no longer exists without asserting that Zotero permanently deleted each child attachment object
+
+#### Scenario: Process exits after cursor transaction
+- **WHEN** the cursor and all corresponding immutable jobs commit but the process exits before dispatch
+- **THEN** restart discovers and dispatches those jobs without rereading the already committed source interval
+
+#### Scenario: Active job prevents complete change capture
+- **WHEN** the cursor transaction cannot persist every successor required for the stable source interval
+- **THEN** it rolls back all drafts and cursor advancement so the same interval is retried later
 
 ### Requirement: Zotero payload parts SHALL be curated for agent-readable retrieval
 The Zotero payload provider SHALL preserve source field casing and omit absent/empty values. `zotero.parent_item` SHALL include stable key/version and useful bibliographic fields when present: `itemType`, `title`, `creators`, `abstractNote`, publication/container fields, date/language, volume/issue/pages, DOI/ISBN/ISSN, URL, tags, readable collections, dates, and useful links. `zotero.attachment` SHALL include stable key/version/parent linkage and useful attachment fields: `itemType`, `parentItem`, `linkMode`, title, `contentType`, filename, useful dates, tags/relations when present, and useful links. Operational freshness fields such as `md5` and `mtime` MAY remain ledger-only and need not be exposed to the model-facing payload.

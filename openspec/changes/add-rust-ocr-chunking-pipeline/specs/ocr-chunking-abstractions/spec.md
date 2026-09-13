@@ -121,10 +121,10 @@ The semantic storage module SHALL define the common retention and retrieval trai
 - **THEN** the MinerU bundle implementation exposes its stable identity and named artifacts through the shared retention traits while keeping ZIP and MinerU schema details inside `semantic::extraction::mineru`
 
 ### Requirement: Storage dispatch SHALL be trait-bounded and provider-agnostic
-The semantic storage module SHALL own enum-driven runtime dispatch from configured provider kind to provider-specific retention operations. Its generic retention and retrieval helpers SHALL accept `impl RetainableArtifactBundle` or equivalent trait-bounded type parameters; the generic helpers SHALL NOT match on or deserialize provider-native document types.
+The semantic storage module SHALL own closed runtime dispatch from stable configured `ProviderId` to provider-specific retention operations. Its generic retention and retrieval helpers SHALL accept `impl RetainableArtifactBundle` or equivalent trait-bounded type parameters; the generic helpers SHALL NOT match on or deserialize provider-native document types. V1 dispatch has the sole value `ProviderId::Mineru`.
 
 #### Scenario: Configured MinerU artifacts are stored
-- **WHEN** the configured provider kind is MinerU
+- **WHEN** the configured provider ID is `ProviderId::Mineru`
 - **THEN** storage dispatch selects the MinerU artifact implementation and invokes the common trait-bounded retention helper without exposing MinerU bundle internals to other storage code
 
 ### Requirement: V1 provider profiles SHALL retain their provider artifact bundles

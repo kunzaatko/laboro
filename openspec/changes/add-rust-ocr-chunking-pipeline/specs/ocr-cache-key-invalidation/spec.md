@@ -15,8 +15,12 @@ The extraction artifact cache key SHALL incorporate deterministic `AttachmentFre
 The system SHALL invalidate extraction artifact reuse based on attachment-freshness or extraction-processing identity changes. V1 explicitly accepts Zotero freshness metadata as the staleness authority and does not hash complete PDF bytes solely to discover changes.
 
 #### Scenario: Attachment freshness changes
-- **WHEN** any present attachment version, `md5`, `mtime`, filename, known byte length, or source/server identity component changes
+- **WHEN** any present component of `AttachmentFreshnessIdentity`—filename, `md5`, `mtime`, or known byte length—changes
 - **THEN** the existing OCR cache entry is no longer valid for reuse for that indexed target
+
+#### Scenario: Observation source changes without file freshness change
+- **WHEN** local/Web source kind, `Zotero-Server-ID`, or source-specific object version changes while `AttachmentFreshnessIdentity` remains equivalent
+- **THEN** cursor or metadata-refresh state may change but the extraction cache entry remains eligible for reuse
 
 ### Requirement: Cached extraction artifacts SHALL use cache-directory storage semantics
 The system SHALL store regenerable extraction artifact bundles in the OS cache directory rather than in the durable indexing-state directory.

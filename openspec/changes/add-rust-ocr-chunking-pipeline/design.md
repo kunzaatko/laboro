@@ -334,7 +334,7 @@ Purpose of the provenance model:
 Nested provenance shape:
 - `content_provenance`: which Zotero item/attachment/version or equivalent source identity the record depends on
 - `extraction_provenance`: which provider, provider processing identity, and parser schema produced the provider document
-- `provider_provenance`: provider-specific facts represented as a typed local value during provider processing and as an explicit tagged union variant at the persistence boundary
+- `provider_provenance`: provider-specific facts represented as a typed local value during provider processing and, when persisted in the SQLx ledger, as an explicit tagged union variant; Qdrant payload materialization projects only provider-owned retrieval facts into `chunk`
 
 Provider-local provenance SHALL use typed provider contracts for orchestrator decisions. The provider/chunker materializer decides which relevant facts are included in its untyped chunk payload part.
 

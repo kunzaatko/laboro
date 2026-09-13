@@ -82,6 +82,25 @@ Delivery SHALL distinguish protocol failures from routed tool-execution failures
 
 Successful non-fatal conditions such as additive-vector guidance or payload-index rebuilding SHALL remain successful and MAY appear only as brief `{ code, message }` entries in the response's optional warnings field. A fatal incompatible collection SHALL use the tool-error path rather than a warning.
 
+Failure classification SHALL be stable:
+
+| Failure | Category | Retryable |
+|---|---|---|
+| empty query, invalid limit, invalid request shape after routing | `InvalidRequest` | false |
+| unknown configured retrieval profile | `UnknownRetrievalProfile` | false |
+| malformed caller filter or Qdrant rejection caused by caller field/operator/value | `InvalidFilter` | false |
+| internal generated-filter conversion defect | `QueryFailed` | false |
+| unsupported FastEmbed model or model initialization incompatibility | `EmbeddingFailure` | false |
+| remote embedding authentication, invalid model/input, or exhausted quota | `EmbeddingFailure` | false |
+| remote embedding timeout, connection failure, rate limit, or HTTP 5xx | `EmbeddingFailure` | true |
+| Qdrant authentication/authorization failure | `QdrantUnavailable` | false |
+| Qdrant timeout, connection failure, rate limit, or server 5xx | `QdrantUnavailable` | true |
+| missing collection, missing required vector, or incompatible vector kind/dimension/distance | `CollectionIncompatible` | false |
+| malformed/unexpected Qdrant response or non-transient query invariant failure | `QueryFailed` | false |
+| other explicitly classified transient Qdrant query failure | `QueryFailed` | true |
+
+An exhausted-quota response SHALL be distinguished from a temporary rate-limit response using provider error details where available. Unknown errors SHALL default to non-retryable `QueryFailed` rather than promising unsafe retries.
+
 #### Scenario: Caller selects an unknown profile
 - **WHEN** the request names a retrieval profile absent from static configuration
 - **THEN** the tool returns `UnknownRetrievalProfile` without contacting an embedding backend or Qdrant
@@ -101,3 +120,11 @@ Successful non-fatal conditions such as additive-vector guidance or payload-inde
 #### Scenario: Request cannot deserialize against the tool schema
 - **WHEN** rmcp cannot deserialize the tool input before handler execution
 - **THEN** the framework returns a protocol invalid-parameters error rather than a successful or domain-error result envelope
+
+#### Scenario: Remote embedding provider rate-limits a query
+- **WHEN** a required query embedding returns a temporary rate-limit response after bounded attempts
+- **THEN** the tool returns `EmbeddingFailure` with `retryable = true`
+
+#### Scenario: Configured collection lacks the required named vector
+- **WHEN** retrieval validation observes that the collection cannot execute its profile
+- **THEN** the tool returns non-retryable `CollectionIncompatible`

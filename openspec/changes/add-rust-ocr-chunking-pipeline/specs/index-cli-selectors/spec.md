@@ -106,12 +106,27 @@ When a valid explicit selector union resolves no parent items, no compatible PDF
 - **WHEN** `index extract` or `index add` resolves a valid scope with no compatible targets
 - **THEN** delivery reports a successful no-work plan with a brief warning
 
+### Requirement: Multi-target commands SHALL continue independent work and report aggregate outcome
+After global configuration, selector, logical-collection, ledger, or collection-reconciliation validation succeeds, `extract`, `add`, and `sync` SHALL process independent targets even when another target has a retryable or terminal failure. A failure for one target SHALL NOT roll back a successfully committed target. Each target SHALL report one stable outcome: `applied`, `unchanged`, `skipped`, `retryable_failed`, `terminal_failed`, or `deleted`, with a stable reason code and brief message.
+
+The aggregate status SHALL be `complete` when all executable targets succeed, `no_work` for a valid invocation with no operations, `partial` when at least one target succeeds and at least one fails, and `failed` when no target succeeds and at least one fails. Process exit status SHALL be `0` for `complete` or `no_work`, `1` for `partial` or `failed`, and Clap SHALL retain exit `2` for usage/parsing errors. Non-fatal warnings and skipped incompatible attachments SHALL not change exit `0` by themselves.
+
+For dry-run, planned changes and `unknown_after_extraction` estimates SHALL not be failures. Any `! blocked` target SHALL make the aggregate `partial` or `failed` and exit `1`; warnings and skips remain exit `0`.
+
+#### Scenario: One of several targets is temporarily unavailable
+- **WHEN** eight targets apply and one target is retryably unavailable
+- **THEN** the command continues independent work, reports eight `applied` and one `retryable_failed`, returns aggregate `partial`, and exits `1`
+
+#### Scenario: Valid invocation produces no work
+- **WHEN** the selected scope has no compatible or stale targets
+- **THEN** the command reports `no_work`, may include a brief warning, and exits `0`
+
 ### Requirement: Delivery SHALL render non-mutating dry-run reports from semantic orchestration plans
 Each phase-1 index workflow SHALL accept `--dry-run`. The delivery layer SHALL invoke the same semantic orchestration planning method used by execution and render its structured plan without performing extraction, cache writes, ledger writes, embedding requests, vector writes, or vector-database reads. The semantic module SHALL provide deterministic plan data but SHALL NOT own CLI rendering or dry-run output formatting.
 
 `--dry-run` SHALL be a subcommand option on `index extract`, `index add`, and `index sync`. Repeatable selectors SHALL use repeated Clap options rather than comma-separated values. `--all` with narrower selectors SHALL be valid and redundant. `--into` SHALL be accepted only by `add` and `sync`.
 
-The terminal renderer SHALL provide a Terraform-plan-like deterministic table with one row per planned operation. Rows SHALL be sorted by configured library, parent key, attachment key, logical collection key, and operation kind. The table SHALL use stable operation markers: `+` create/extract/embed/ingest, `~` replace payload/rechunk/re-embed/update, `-` remove active vector/delete point, `=` reuse/unchanged, and `!` blocked/unavailable. Each row SHALL expose at least operation, parent/attachment title and stable keys, logical collection, source kind, extraction/cache action, chunk count when known, named-vector work, token estimate/status when known, and reason. Secrets, raw local paths, and complete payloads SHALL NOT be rendered.
+The terminal renderer SHALL provide a Terraform-plan-like deterministic table with one row per planned operation. Rows SHALL be sorted by configured library, parent key, attachment key, logical collection key, and operation kind. The table SHALL use stable operation markers: `+` create/extract/embed/ingest, `~` replace payload/rechunk/re-embed/update, `-` remove active vector/delete point, `=` reuse/unchanged, and `!` blocked/unavailable. Each row SHALL expose at least operation, parent/attachment title and stable keys, logical collection, source kind, safe filename, known size, extraction/cache action, chunk count when known, named-vector work, token estimate/status when known, and reason. Secrets, raw local paths, and complete payloads SHALL NOT be rendered.
 
 The report SHALL include a safe configuration header naming provider/chunker, selected embedding profiles, logical and physical Qdrant collection for add/sync, and whether the Qdrant/embedding stages are execution-only. It SHALL end with totals for selected targets, extraction/reuse, known chunks, payload replacements, vector additions/updates/removals, point deletions, unchanged, blocked/unavailable, embedding requests, exact/approximate token totals, and unknown-after-extraction values.
 
@@ -119,7 +134,7 @@ Planning SHALL represent each row as structured operation data rather than parsi
 
 #### Scenario: Dry-run extraction
 - **WHEN** the user invokes `index extract` with `--dry-run`
-- **THEN** the application reports each resolved source path, file size, selected extractor configuration, and planned extraction/cache work without changing local state
+- **THEN** the application reports a safe source descriptor containing source kind, filename, known size, selected extractor configuration, and planned extraction/cache work without exposing a raw local path or changing local state
 
 #### Scenario: Dry-run add with a reusable artifact bundle
 - **WHEN** the user invokes `index add` with `--dry-run` and a locally reusable extraction bundle exists
