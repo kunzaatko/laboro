@@ -35,7 +35,7 @@ The complete Qdrant payload SHALL be an untyped JSON object composed from `zoter
 - **THEN** `chunk.pages` is a one-element array and no alternative `chunk.page` key is emitted
 
 ### Requirement: Zotero payload parts SHALL be curated and agent-readable
-`zotero.parent_item` SHALL include stable key/version plus non-empty useful Zotero values when present: `itemType`, title, creators, `abstractNote`, publication/container fields, date/language, volume/issue/pages, DOI/ISBN/ISSN, URL, tags, readable collections, dates, and useful links. `zotero.attachment` SHALL include stable key/version/`parentItem`, `itemType`, `linkMode`, title, `contentType`, filename, useful dates, tags/relations when present, and useful links. Operational freshness fields such as `md5` and `mtime` MAY remain ledger-only when they provide no model-facing information value.
+The Qdrant payload SHALL use the exact versioned V1 `zotero.parent_item` and `zotero.attachment` field/type/cardinality/omission contract defined by the prerequisite `zotero-indexing-source-contract`; it SHALL NOT independently broaden, flatten, rename, or reinterpret those fields. Operational freshness fields remain outside the model-facing payload.
 
 Each parent `collections` entry SHALL contain human-readable `name` and full hierarchical `path`. Internal collection keys SHALL remain resolver/ledger values and SHALL NOT be required in the model-facing payload. The payload SHALL contain the complete current Zotero membership rather than only collections that selected the item.
 
@@ -130,6 +130,8 @@ A named OpenAI-compatible backend SHALL configure `base_url`, `api_key_env`, and
 
 The adapter SHALL preserve response order by returned index, validate result count/finiteness/dimension, respect `Retry-After`, and retry only connection failures, HTTP 429, and HTTP 5xx within the attempt bound. Authentication, invalid model/input, and exhausted-quota failures SHALL be terminal. It SHALL reject oversized individual inputs before sending a request and complete all embedding requests before the first Qdrant mutation.
 
+Token counting SHALL use the configured model's supported `tiktoken-rs` encoding when known. Unknown remote models SHALL use `cl100k_base` and mark the estimate approximate. Exact counts SHALL enforce `max_input_tokens` and drive batching. Approximate counts MAY guide batching and dry-run cost reporting but SHALL NOT reject an individual input solely for estimated overflow; the provider remains authoritative and a warning SHALL identify approximation. Both exact and approximate totals SHALL enforce `max_batch_inputs`; `max_batch_tokens` is authoritative only for exact counts and a best-effort batch target for approximate counts.
+
 #### Scenario: Azure deployment name differs from model identity
 - **WHEN** an Azure backend routes a dense profile through a configured deployment
 - **THEN** deployment controls request routing while the profile's logical model and effective dimension control vector compatibility
@@ -137,6 +139,10 @@ The adapter SHALL preserve response order by returned index, validate result cou
 #### Scenario: Remote response is indexed out of request order
 - **WHEN** an embedding response returns indexed entries in a different order
 - **THEN** the adapter restores deterministic input order before building named Qdrant vectors
+
+#### Scenario: Unknown remote model tokenizer is configured
+- **WHEN** `tiktoken-rs` cannot resolve the configured model to a known encoding
+- **THEN** the adapter uses `cl100k_base`, marks dry-run/runtime estimates approximate, avoids rejecting solely for estimated per-input overflow, and lets the provider enforce its actual model limit
 
 ### Requirement: Dense vector shape SHALL be resolved before collection compatibility
 Local dense vector dimensions SHALL come from initialized FastEmbed model metadata. Remote dense profiles SHALL configure their effective dimensions. Each dense collection vector MAY configure its Qdrant distance and SHALL default to cosine when omitted. Sparse vectors SHALL NOT declare dense dimension or distance values.
@@ -167,6 +173,10 @@ After persisting the desired collection-scoped job and desired collection-schema
 #### Scenario: Collection reconciliation adds a vector
 - **WHEN** Qdrant confirms that a configured vector was added
 - **THEN** the orchestrator marks prior memberships in that collection stale for the vector before computing the current job's embeddings
+
+#### Scenario: Concurrent callers request one desired schema
+- **WHEN** several target jobs require the same active collection-schema generation
+- **THEN** Qdrant integration receives at most one claimed reconciliation plan and later point jobs consume the confirmed applied generation
 
 ### Requirement: Vector synchronization SHALL converge through one persisted desired job
 After confirmed collection reconciliation and persisted staleness, Qdrant ingestion SHALL compute every required embedding before its first point mutation, then execute deterministic idempotent operations with `wait=true` in this order: create/upsert new desired points with complete payload and desired vectors; replace complete payloads on retained points and update changed/new vectors; remove stale active named vectors while preserving retired vectors; delete points with no active or retired vector memberships. Replay SHALL treat an already-present desired point, already-equal payload/vector, already-absent stale vector, already-deleted orphan point, and already-existing compatible collection/index as convergence after re-reading compatibility where needed. It SHALL return `ConfirmedVectorSync` containing matching library, target, collection, job ID, generation, plan digest, and desired resulting point/vector memberships—not merely RPC acknowledgement counts—only after every required operation converges. Partial, transient, or uncertain dispatch outcomes SHALL transition the orchestrator-owned job from `dispatching` to `retryable` for complete replay and SHALL NOT require rollback or a distributed transaction. `pending` is reserved for persisted jobs that have never been claimed.

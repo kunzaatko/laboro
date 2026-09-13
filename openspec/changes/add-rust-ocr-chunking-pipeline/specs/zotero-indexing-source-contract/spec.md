@@ -8,7 +8,7 @@ The Zotero bounded capability SHALL expose concrete `ResolvedParentItem`, `Resol
 - **THEN** orchestration receives stable library/parent/attachment identities, curated parent/attachment payload values, freshness metadata, and an attachment source without importing Zotero SDK types
 
 ### Requirement: Item selectors SHALL resolve canonical keys or exact normalized titles
-An `--item` selector SHALL first perform direct lookup when its value is a valid Zotero item-key candidate. Otherwise the resolver SHALL use Zotero item search with `qmode=titleCreatorYear`, retrieve every result page, and locally compare each returned `data.title` after Unicode normalization, trimming, whitespace collapse, and case-insensitive comparison. Item keys SHALL be the canonical persisted identity; local numeric database IDs SHALL NOT cross the Zotero capability boundary.
+An `--item` selector SHALL first perform direct lookup when its value is a valid Zotero item-key candidate. Otherwise the resolver SHALL use Zotero item search with `qmode=titleCreatorYear`, retrieve every result page, and locally compare each returned `data.title`. Comparison normalization SHALL apply Unicode NFC, trim leading/trailing Unicode `White_Space`, collapse each interior Unicode `White_Space` run to one ASCII space, and apply Unicode default case folding. It SHALL NOT strip punctuation or accents. Invalid Unicode SHALL fail input validation. Item keys SHALL be the canonical persisted identity; local numeric database IDs SHALL NOT cross the Zotero capability boundary.
 
 #### Scenario: One normalized title matches
 - **WHEN** candidate search returns exactly one parent item whose normalized title equals the selector
@@ -71,6 +71,8 @@ Planning and `--dry-run` SHALL NOT download or materialize a Web binary source. 
 
 Local/Web source kind, `Zotero-Server-ID`, and source-specific object version SHALL be retained as `ZoteroObservationIdentity` for cursors and metadata refresh decisions but SHALL NOT enter extraction cache identity or Qdrant point UUIDs. A local-to-Web fallback therefore preserves point/cache identity when the transport-independent file freshness fields are equivalent. The contract accepts the operational trade-off that unchanged Zotero freshness metadata is treated as unchanged attachment content.
 
+Canonical freshness bytes SHALL use the fixed order library type, library ID, attachment key, filename, optional `md5`, optional `mtime`, and optional known byte length. Each UTF-8 string SHALL be prefixed by an unsigned 32-bit big-endian byte length. Each optional field SHALL use one presence byte followed, when present, by its canonical value; present-empty strings remain distinct from absent values. `mtime` and byte length SHALL use unsigned 64-bit big-endian integers. The cache and point-identity paths SHALL use exactly this one encoding.
+
 #### Scenario: Zotero file freshness changes
 - **WHEN** attachment `md5`, `mtime`, filename, or known byte length changes
 - **THEN** the freshness identity changes and extraction/cache reuse is invalidated
@@ -78,6 +80,10 @@ Local/Web source kind, `Zotero-Server-ID`, and source-specific object version SH
 #### Scenario: Read transport falls back from local to Web
 - **WHEN** local reading fails and Web metadata reports equivalent library/attachment/file freshness values
 - **THEN** observation/cursor identity changes but extraction-cache and Qdrant point identities remain stable
+
+#### Scenario: Optional freshness value is absent versus present-empty
+- **WHEN** two observations differ only because one `md5` is absent and the other is present but empty
+- **THEN** their explicit presence-byte encoding produces distinct freshness identities
 
 #### Scenario: Resolved bytes have unchanged metadata freshness
 - **WHEN** the selected freshness components are unchanged
@@ -133,7 +139,37 @@ If an affected collection target has an incompatible active job and all required
 - **THEN** it rolls back all drafts and cursor advancement so the same interval is retried later
 
 ### Requirement: Zotero payload parts SHALL be curated for agent-readable retrieval
-The Zotero payload provider SHALL preserve source field casing and omit absent/empty values. `zotero.parent_item` SHALL include stable key/version and useful bibliographic fields when present: `itemType`, `title`, `creators`, `abstractNote`, publication/container fields, date/language, volume/issue/pages, DOI/ISBN/ISSN, URL, tags, readable collections, dates, and useful links. `zotero.attachment` SHALL include stable key/version/parent linkage and useful attachment fields: `itemType`, `parentItem`, `linkMode`, title, `contentType`, filename, useful dates, tags/relations when present, and useful links. Operational freshness fields such as `md5` and `mtime` MAY remain ledger-only and need not be exposed to the model-facing payload.
+The V1 Zotero payload provider SHALL declare payload version `1`, preserve the listed Zotero field casing, and omit absent/null values, empty strings, empty arrays, and empty objects while preserving explicit `false` and numeric zero.
+
+`zotero.parent_item` SHALL permit exactly these non-empty fields when supplied by the curated Zotero contract:
+
+| Field | JSON type |
+|---|---|
+| `key`, `itemType`, `title`, `abstractNote`, `shortTitle` | string |
+| `publicationTitle`, `bookTitle`, `conferenceName`, `proceedingsTitle`, `university` | string |
+| `publisher`, `place`, `date`, `language`, `volume`, `issue`, `pages`, `edition` | string |
+| `series`, `seriesTitle`, `DOI`, `ISBN`, `ISSN`, `url`, `rights` | string |
+| `archive`, `archiveLocation`, `callNumber`, `libraryCatalog`, `extra` | string |
+| `version` | non-negative integer |
+| `dateAdded`, `dateModified` | Zotero date-time string |
+| `creators` | array of `{ creatorType: string, firstName?: string, lastName?: string, name?: string }` |
+| `tags` | array of `{ tag: string, type?: integer }` |
+| `collections` | array of `{ name: string, path: string }` |
+| `relations` | object whose values are sorted arrays of strings |
+| `links` | object with optional `self` and `alternate`, each `{ href: string, type?: string }` |
+
+`zotero.attachment` SHALL permit exactly:
+
+| Field | JSON type |
+|---|---|
+| `key`, `itemType`, `parentItem`, `linkMode`, `title`, `contentType`, `filename`, `charset` | string |
+| `version` | non-negative integer |
+| `dateAdded`, `dateModified` | Zotero date-time string |
+| `tags` | array of `{ tag: string, type?: integer }` |
+| `relations` | object whose values are sorted arrays of strings |
+| `links` | object with optional `self` and `alternate`, each `{ href: string, type?: string }` |
+
+Operational freshness values such as `md5`, `mtime`, byte length, source kind, source object version, and `Zotero-Server-ID` SHALL remain ledger/source values and SHALL NOT appear in the model-facing payload. Adding, removing, renaming, or changing the semantics/type/cardinality of a listed payload field SHALL require a Zotero payload-version bump.
 
 Collections in the Qdrant payload SHALL be objects containing human-readable `name` and full hierarchical `path`; internal collection keys remain resolver/ledger values and SHALL NOT be required in the model-facing payload. The full current Zotero membership SHALL be emitted regardless of which selector caused indexing.
 

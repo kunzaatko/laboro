@@ -47,7 +47,7 @@ A small ancillary `zotero_sync_cursors` table SHALL store library-wide deletion/
 
 Cursor advancement and insertion/idempotent reuse of every immutable job derived from one stable Zotero source interval SHALL occur in one SQLx transaction. If any required job cannot be recorded, the cursor SHALL remain unchanged. External Zotero reads and Qdrant dispatch SHALL occur outside that transaction.
 
-A small ancillary `collection_schema_state` table SHALL make Qdrant schema reconciliation crash-safe per logical collection. It SHALL retain desired and applied schema generations, 32-byte digests, and canonical snapshots of named dense/sparse vector schemas and provider-declared payload indexes. This is collection-control metadata rather than target payload state.
+A small ancillary `collection_schema_state` table SHALL make Qdrant schema reconciliation crash-safe per logical collection. It SHALL retain desired and applied schema generations, 32-byte digests, canonical snapshots of named dense/sparse vector schemas and provider-declared payload indexes, active reconciliation generation, and state (`pending`, `reconciling`, `retryable`, `applied`, or `failed`). This is collection-control metadata rather than target payload state.
 
 #### Scenario: One attachment is indexed into two Qdrant collections
 - **WHEN** one target is added to two logical collections
@@ -82,13 +82,25 @@ Before canonical serialization, every plan collection SHALL reject duplicate ide
 - **THEN** duplicate validation and canonical sorting produce byte-identical snapshot JSON and plan digests
 
 ### Requirement: Collection-schema reconciliation SHALL use durable desired-versus-applied generations
-Before Qdrant schema mutation, orchestration SHALL canonicalize the desired collection vector/index schema, allocate/persist a desired schema generation and digest, and retain the previously applied schema snapshot. `CollectionReconcilePlan` SHALL carry that durable desired generation/digest. After Qdrant confirms compatibility, orchestration SHALL derive added vectors and changed indexes by comparing the persisted desired snapshot to the persisted applied snapshot—not merely from mutations performed during the current attempt.
+Before Qdrant schema mutation, orchestration SHALL canonicalize the desired collection vector/index schema and use a short `BEGIN IMMEDIATE` transaction to allocate/persist a desired schema generation/digest/snapshot. One caller SHALL compare-and-set that generation from `pending` or `retryable` to `reconciling`; concurrent callers for the same desired digest SHALL reuse or wait for that generation rather than create independent reconciliation. A different desired digest SHALL allocate a newer generation only after the active generation reaches a terminal state.
 
-In one SQLx transaction, orchestration SHALL mark affected collection targets stale and advance the applied schema generation/digest. If the process exits after Qdrant mutation but before this transaction, replay sees the older applied ledger generation, recomputes the same staleness delta even when Qdrant already reports compatible state, and then advances it safely.
+`CollectionReconcilePlan` SHALL carry the claimed desired generation/digest. An interrupted `reconciling` state SHALL become `retryable` at restart. Transient reconciliation failure SHALL retain the generation as `retryable`; terminal incompatibility SHALL mark it `failed` without changing applied state. A confirmation SHALL match logical collection, active generation, and desired digest or be rejected as stale.
+
+After Qdrant confirms compatibility, orchestration SHALL derive added vectors and changed indexes by comparing the persisted desired snapshot to the persisted applied snapshot—not merely from mutations performed during the current attempt.
+
+In one SQLx compare-and-set transaction, orchestration SHALL mark affected collection targets stale, merge vector/index staleness without discarding marks from another completed generation, advance the applied schema snapshot/generation/digest, clear the active generation, and mark reconciliation `applied`. An older confirmation SHALL not move applied state backward. If the process exits after Qdrant mutation but before this transaction, replay sees the older applied ledger generation, recomputes the same staleness delta even when Qdrant already reports compatible state, and then advances it safely.
 
 #### Scenario: Process exits after Qdrant adds a vector
 - **WHEN** the vector exists in Qdrant but the desired schema generation is not applied in SQLite
 - **THEN** replay derives the missing-vector backfill from desired-versus-applied ledger snapshots and marks prior targets stale before advancing schema state
+
+#### Scenario: Two target jobs request the same collection schema
+- **WHEN** concurrent target jobs observe the same desired collection-schema digest
+- **THEN** only one reconciliation generation is claimed and both rely on its applied result before point synchronization
+
+#### Scenario: Older collection confirmation arrives late
+- **WHEN** confirmation generation/digest does not match the active desired reconciliation
+- **THEN** orchestration rejects it without changing applied schema or target staleness
 
 ### Requirement: Sync-job transitions SHALL be explicit and transactional
 Planning SHALL use a short `BEGIN IMMEDIATE` transaction to allocate the next desired generation, insert an immutable `pending` job, and set the collection target's active job. Dispatch SHALL compare-and-update `pending` or `retryable` to `dispatching` before external work so concurrent replayers cannot claim one job twice. A transient failure SHALL change the job to `retryable` while keeping it active. A terminal failure SHALL change it to `failed` and clear the active slot without advancing the applied generation. Restart recovery SHALL change interrupted `dispatching` work to `retryable` before any successor generation is allocated.

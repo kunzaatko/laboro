@@ -8,7 +8,7 @@ The system SHALL provide a Rust indexing pipeline that resolves Zotero attachmen
 - **THEN** it produces deterministic point-identity inputs, complete payload parts, vector-input selections, and prior memberships for the Qdrant ingestion capability without performing embeddings or Qdrant mutations itself
 
 ### Requirement: The indexing pipeline SHALL invoke a local MinerU CLI through uvx
-The system SHALL invoke a pinned, supported MinerU CLI package through `uvx` for each local extraction. It SHALL provide one input document and an application-owned temporary output directory, wait for the CLI process to complete, and SHALL NOT run, supervise, poll, or expose a MinerU HTTP service in V1.
+The system SHALL invoke exact package coordinate `mineru[all]==3.4.5` through `uvx --from 'mineru[all]==3.4.5' mineru` for each local extraction. The canonical coordinate string SHALL participate unchanged in extraction-processing identity and cache-key derivation. It SHALL provide one input document and an application-owned temporary output directory, wait for the CLI process to complete, and SHALL NOT run, supervise, poll, or expose a MinerU HTTP service in V1.
 
 #### Scenario: MinerU CLI extraction succeeds
 - **WHEN** the Rust indexing pipeline requests rich MinerU extraction for a valid attachment

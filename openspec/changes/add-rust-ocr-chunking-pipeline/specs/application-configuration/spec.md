@@ -32,6 +32,23 @@ The loader SHALL use an explicitly supplied `--config <path>` when present and o
 - **WHEN** `--config` names a missing file
 - **THEN** loading fails rather than silently continuing with defaults
 
+### Requirement: Semantic capability activation SHALL be command-specific when configuration is absent
+An absent platform-default TOML SHALL preserve Zotero-only MCP operation. `mcp` SHALL start its configured Zotero tools and SHALL omit registration of `zotero_semantic_search` when no complete semantic collection/retrieval configuration exists. `index extract` SHALL remain available with the built-in MinerU provider defaults and SHALL NOT require a Qdrant collection. `index add` SHALL require a valid default or explicit logical collection configuration. `index sync` SHALL return `no_work` when neither semantic collection configuration nor tracked ledger scopes exist, but SHALL fail configuration validation when tracked scopes cannot resolve their required logical collection configuration.
+
+Static validation SHALL still reject any semantic namespace that is present but internally invalid; omission disables capabilities, while malformed partial configuration is not treated as omission.
+
+#### Scenario: MCP starts without a default TOML
+- **WHEN** defaults and documented Zotero environment values produce no semantic collection/retrieval configuration
+- **THEN** MCP starts Zotero tools without registering `zotero_semantic_search`
+
+#### Scenario: Extract runs without semantic-vector configuration
+- **WHEN** the user invokes `index extract` with no configured Qdrant collection
+- **THEN** the command uses built-in MinerU defaults and performs only source/extraction/cache planning or execution
+
+#### Scenario: Add has no collection configuration
+- **WHEN** `index add` cannot resolve an explicit or default logical collection
+- **THEN** configuration validation fails before target resolution or extraction
+
 ### Requirement: User-facing TOML structs SHALL reject unknown fields
 Every user-facing raw configuration struct SHALL use strict unknown-field handling, including nested provider, profile, vector, collection, and retrieval tables. Logical profile and collection names SHALL be case-sensitive.
 
@@ -95,6 +112,12 @@ timeout_seconds = 0
 type = "openai_compatible"
 base_url = "https://api.openai.com/v1"
 api_key_env = "OPENAI_API_KEY"
+request_timeout_seconds = 60
+concurrency = 4
+max_attempts = 3
+max_batch_inputs = 128
+max_input_tokens = 8000
+max_batch_tokens = 250000
 
 [embedding.backends.azure]
 type = "azure_openai"
@@ -102,6 +125,12 @@ endpoint = "https://resource.openai.azure.com"
 deployment = "embedding-production"
 api_version = "<configured-version>"
 api_key_env = "AZURE_OPENAI_API_KEY"
+request_timeout_seconds = 60
+concurrency = 4
+max_attempts = 3
+max_batch_inputs = 128
+max_input_tokens = 8000
+max_batch_tokens = 250000
 
 [embedding.dense.local_bge]
 backend = "fastembed"
@@ -145,7 +174,7 @@ prefetch_limit = 20
 rrf_k = 2
 ```
 
-The `fastembed` dense backend is a reserved built-in backend identity; sparse profiles are FastEmbed-owned in V1. Remote dense profiles SHALL reference exactly one named backend and declare dimension. Local dense profiles derive dimension. `distance` is valid only for dense collection-vector bindings and defaults to `cosine`. Collection/provider/profile references are case-sensitive. Unknown fields and incompatible discriminated backend fields SHALL fail parsing or validation.
+The `fastembed` dense backend is a reserved built-in backend identity; sparse profiles are FastEmbed-owned in V1. Remote dense profiles SHALL reference exactly one named backend and declare dimension. Local dense profiles derive dimension. `distance` is valid only for dense collection-vector bindings and defaults to `cosine`. Remote operational fields shown above are optional and default exactly to the shown values; positive values are required, `concurrency` and `max_attempts` SHALL be at least one, and token/batch limits SHALL fit their resolved integer types. Collection/provider/profile references are case-sensitive. Unknown fields and incompatible discriminated backend fields SHALL fail parsing or validation.
 
 The only non-secret environment overrides in V1 SHALL be the documented existing Zotero variables. All other credentials SHALL use explicit `*_env` references, and other configuration SHALL come from defaults, TOML, or explicit CLI options.
 

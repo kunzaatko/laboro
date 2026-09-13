@@ -105,7 +105,7 @@ Alternatives considered:
 - Flattening provider output to Markdown before chunking: rejected because it discards quality-critical structure.
 
 ### Decision: Invoke the pinned MinerU CLI through uvx for each extraction
-The local extraction backend SHALL invoke a pinned MinerU package through `uvx`, selecting its `mineru` executable for each source document. The invocation owns a newly created private temporary workspace and supplies the source path and output path. It waits for the child process to complete and collects its output tree.
+The local extraction backend SHALL invoke exact package coordinate `mineru[all]==3.4.5` through `uvx --from 'mineru[all]==3.4.5' mineru` for each source document. The canonical coordinate string participates unchanged in extraction-processing identity and cache keys. The invocation owns a newly created private temporary workspace, supplies the source/output paths, waits for the child process, and collects its output tree.
 
 Rationale:
 - It removes a global MinerU installation and application-owned server lifecycle while retaining a narrow external process boundary.
