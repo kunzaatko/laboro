@@ -25,6 +25,17 @@ The system SHALL store regenerable extraction artifact bundles in the OS cache d
 - **WHEN** the pipeline caches a completed MinerU ZIP artifact bundle
 - **THEN** it stores that bundle under the configured application cache directory
 
+### Requirement: Cache entries SHALL expose filesystem-derived lifecycle states
+The cache adapter SHALL classify each deterministic key as `missing`, `publishing`, `valid`, or `invalid` from its final ZIP, unique temporary ZIPs, publication lock, and validation result. These states SHALL NOT require another SQLx table. A reader SHALL serve only a `valid` final ZIP; path existence alone SHALL NOT imply validity.
+
+#### Scenario: Final ZIP exists but fails validation
+- **WHEN** cache load finds a deterministic final path whose ZIP or required artifacts are invalid
+- **THEN** the adapter classifies it as `invalid`, removes it, and treats the key as requiring regeneration
+
+#### Scenario: No cache files exist
+- **WHEN** a key has no final ZIP, live publication lock, or temporary publisher file
+- **THEN** the adapter classifies it as `missing`
+
 ### Requirement: Artifact names SHALL be safe normalized relative paths
 Every retained artifact name SHALL be a non-empty normalized relative POSIX path. Collection and cache loading SHALL reject absolute paths, parent traversal, platform drive prefixes, NUL, duplicate normalized names, non-regular files, and symbolic links. V1 SHALL NOT impose arbitrary artifact count or byte-size quotas.
 
@@ -33,7 +44,9 @@ Every retained artifact name SHALL be a non-empty normalized relative POSIX path
 - **THEN** the cache entry is invalid rather than allowing one entry to overwrite another
 
 ### Requirement: Cache publication SHALL be atomic and concurrency-safe
-The cache SHALL write a unique temporary ZIP in the final cache directory, finish and close it successfully, and atomically rename it to the deterministic destination. When an equivalent destination already exists because of a concurrent writer, the cache SHALL validate and reuse the existing entry rather than overwrite it. Extraction-stage ledger completion SHALL occur only after validated retention succeeds.
+The cache SHALL write a unique temporary ZIP in the final cache directory, finish and close it, call `sync_all`, and completely validate it before publication. A publisher SHALL acquire a same-key publication lock through atomic create-if-absent before finalization. While holding the lock it SHALL never overwrite a valid final ZIP: an existing final ZIP is validated and reused if valid, or removed if invalid before the temporary ZIP is atomically renamed. The lock SHALL contain owner/process and start-time diagnostics but SHALL NOT affect cache identity. Extraction-stage ledger completion SHALL occur only after the final ZIP validates successfully.
+
+The cache SHALL treat a publication lock older than one hour as stale, remove stale lock/temporary files during cache open or publication, and permit a new publisher. Cache production and ZIP validation SHALL occur without holding a SQLx transaction.
 
 #### Scenario: Process exits before publication
 - **WHEN** ZIP construction fails or the process exits before atomic rename
@@ -42,6 +55,10 @@ The cache SHALL write a unique temporary ZIP in the final cache directory, finis
 #### Scenario: Two writers publish the same cache identity
 - **WHEN** concurrent equivalent extractions race to publish one deterministic cache key
 - **THEN** one valid archive is retained and the other writer validates and reuses it without overwriting the destination
+
+#### Scenario: Publisher exits while holding a lock
+- **WHEN** a publication lock and temporary ZIP exceed the stale-publication threshold
+- **THEN** a later cache operation removes those orphaned files and may publish a newly validated archive
 
 ### Requirement: The provider artifact bundle SHALL be the canonical cached extraction artifact
 The cache model SHALL treat the complete MinerU CLI output bundle as the canonical provider artifact bundle and SHALL treat parsed provider documents and materialized provider renderings as derivable outputs.

@@ -78,6 +78,10 @@ The application SHALL preserve Qdrant's returned result order and SHALL treat du
 ### Requirement: Semantic search SHALL expose stable request and error contracts
 The request SHALL contain non-empty `query`, optional configured `profile`, optional generated Qdrant `filter`, and optional bounded `limit`. Domain failures SHALL use a concrete `{ category, message, retryable }` contract that delivery maps to MCP tool errors: `InvalidRequest`, `UnknownRetrievalProfile`, `InvalidFilter`, `EmbeddingFailure`, `QdrantUnavailable`, `CollectionIncompatible`, and `QueryFailed`. Messages SHALL be safe and bounded. Authentication secrets, backend source fields, stack traces, and raw dependency types SHALL NOT appear in errors. V1 SHALL fail the whole query rather than return partial results when any required embedding or Qdrant branch fails.
 
+Delivery SHALL distinguish protocol failures from routed tool-execution failures. Malformed JSON-RPC, unroutable requests, and framework-level input deserialization failures SHALL use rmcp/MCP `ErrorData`. After `zotero_semantic_search` is successfully routed, domain validation, embedding, Qdrant, compatibility, and query failures SHALL return `CallToolResult` with `isError = true`, no `structuredContent`, and one concise text content block containing compact JSON `{ category, message, retryable }`. This error JSON is not part of the advertised successful output schema. Exact rmcp 2.x wire forms SHALL have snapshots.
+
+Successful non-fatal conditions such as additive-vector guidance or payload-index rebuilding SHALL remain successful and MAY appear only as brief `{ code, message }` entries in the response's optional warnings field. A fatal incompatible collection SHALL use the tool-error path rather than a warning.
+
 #### Scenario: Caller selects an unknown profile
 - **WHEN** the request names a retrieval profile absent from static configuration
 - **THEN** the tool returns `UnknownRetrievalProfile` without contacting an embedding backend or Qdrant
@@ -89,3 +93,11 @@ The request SHALL contain non-empty `query`, optional configured `profile`, opti
 #### Scenario: Qdrant is unavailable
 - **WHEN** the configured external Qdrant endpoint cannot complete the query
 - **THEN** the tool returns `QdrantUnavailable` with bounded contextual detail and no credentials
+
+#### Scenario: Routed request contains an invalid native filter
+- **WHEN** the handler receives a syntactically routed request whose filter cannot convert to the pinned Qdrant filter type
+- **THEN** it returns an error `CallToolResult` whose text is compact `InvalidFilter` JSON and whose `structuredContent` is absent
+
+#### Scenario: Request cannot deserialize against the tool schema
+- **WHEN** rmcp cannot deserialize the tool input before handler execution
+- **THEN** the framework returns a protocol invalid-parameters error rather than a successful or domain-error result envelope

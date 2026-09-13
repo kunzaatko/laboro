@@ -43,12 +43,36 @@ The initial SQLx schema SHALL use four primary table groups. `targets` SHALL own
 
 The unique keys SHALL prevent duplicate `(library, parent, attachment)` targets, duplicate `(target, logical collection)` scopes, duplicate `(collection target, point, vector)` memberships, and duplicate job IDs. Collection memberships from Zotero SHALL not require a fifth steady-state table; their current readable values live in the desired payload snapshot and their deterministic payload digest lives on `targets`.
 
+A small ancillary `zotero_sync_cursors` table SHALL store library-wide deletion/change cursors by `(source kind, server identity, library type, library ID)`. It is source synchronization metadata rather than a fifth semantic target/job responsibility group. It SHALL contain the committed opaque object version and last-success timestamp. Local rows require `Zotero-Server-ID`; Web rows use an explicit independent Web partition.
+
 #### Scenario: One attachment is indexed into two Qdrant collections
 - **WHEN** one target is added to two logical collections
 - **THEN** one `targets` record owns extraction state while two `collection_targets` records own independent generations, jobs, and point memberships
 
+#### Scenario: Local API becomes unavailable after prior local sync
+- **WHEN** an unscoped sync falls back to Web reads
+- **THEN** it reads and advances only the Web cursor partition and does not compare or overwrite the local cursor version
+
+### Requirement: Queryable identities and memberships SHALL use canonical relational representations
+UUID point IDs SHALL use 16-byte BLOB values and SHA-256 digests SHALL use 32-byte BLOB values. Zotero keys, logical/physical collection names, provider/vector/profile identifiers, and states SHALL use validated canonical TEXT. Generations SHALL use non-negative INTEGER values and timestamps SHALL use UTC epoch milliseconds. Values used by uniqueness, joins, compare-and-set, or pruning SHALL NOT exist only inside snapshot JSON.
+
+`point_memberships` SHALL normalize one row per `(collection target, point ID, vector name)` with embedding profile, selected payload path, input digest, and applied generation. Required primary/unique and foreign-key constraints SHALL prevent duplicate scopes and orphaned memberships.
+
+#### Scenario: Membership snapshot contains the same point/vector twice
+- **WHEN** an applied desired result would insert a duplicate `(collection target, point ID, vector name)`
+- **THEN** validation or the unique constraint rejects it rather than producing ambiguous membership state
+
+### Requirement: Immutable job snapshots SHALL use canonical JSON plus a fixed digest
+`sync_jobs` SHALL store pending/retryable desired work as UTF-8 JSON TEXT, a 32-byte SHA-256 digest BLOB, and `snapshot_schema_version = 1`. Canonicalization SHALL use lexicographically ordered object keys, the already defined stable ordering for every list, one integer/boolean/null representation, and rejection of non-finite values. The digest SHALL be SHA-256 of the ASCII domain prefix `zotero-mcp.sync-plan.v1\0` followed by the canonical JSON bytes. Rust map iteration order and SQL row order SHALL NOT affect the snapshot or digest.
+
+Pending, dispatching, and retryable jobs SHALL retain the complete snapshot. After the transaction commits an `applied` or terminal `failed` state, the large snapshot SHALL be pruned while job ID, plan digest, final state, timestamps, attempt count, and bounded error category/message remain. Snapshot pruning SHALL never occur while replay is possible.
+
+#### Scenario: Terminal job fails
+- **WHEN** a non-retryable job failure is committed
+- **THEN** its active slot is released and complete snapshot is pruned only in or after that terminal transaction while its digest and bounded diagnostics remain
+
 ### Requirement: Sync-job transitions SHALL be explicit and transactional
-Planning SHALL transactionally allocate the next desired generation, insert an immutable `pending` job, and set the collection target's active job. Dispatch SHALL change `pending` or `retryable` to `dispatching` before external work. A transient failure SHALL change the job to `retryable` while keeping it active. A terminal failure SHALL change it to `failed` and clear the active slot without advancing the applied generation. Restart recovery SHALL change interrupted `dispatching` work to `retryable`.
+Planning SHALL use a short `BEGIN IMMEDIATE` transaction to allocate the next desired generation, insert an immutable `pending` job, and set the collection target's active job. Dispatch SHALL compare-and-update `pending` or `retryable` to `dispatching` before external work so concurrent replayers cannot claim one job twice. A transient failure SHALL change the job to `retryable` while keeping it active. A terminal failure SHALL change it to `failed` and clear the active slot without advancing the applied generation. Restart recovery SHALL change interrupted `dispatching` work to `retryable` before any successor generation is allocated.
 
 After validated `ConfirmedVectorSync`, one transaction SHALL compare collection target, active job, generation, and plan digest; replace applied memberships; advance applied generation; mark the job `applied`; clear the active slot; and prune the temporary snapshot only after replay is no longer needed. A zero-row compare-and-set SHALL mean stale confirmation. Deletion jobs SHALL use the same table and transitions with empty desired memberships.
 

@@ -90,6 +90,23 @@ The Zotero capability SHALL classify source resolution as available, retryably u
 - **WHEN** Zotero deletion synchronization authoritatively reports the attachment key
 - **THEN** orchestration may create the collection-scoped deletion job
 
+### Requirement: Unscoped sync SHALL reconcile authoritative Zotero deletions from a source-partitioned cursor
+An unscoped `index sync` SHALL reconcile changed/trash state and call the generated SDK operation corresponding to `GET /deleted?since=<cursor>` for the selected Zotero read source. V1 SHALL treat the documented deleted response as one non-paginated object and SHALL NOT invent or follow page traversal for that endpoint. Its item keys are authoritative permanent-deletion evidence. The candidate next cursor SHALL come from `Last-Modified-Version` and SHALL be committed only after changed objects, trash state, deleted keys, and dependent semantic plans have been reconciled successfully against one stable library version.
+
+Local and Web versions SHALL occupy separate cursor partitions and SHALL NOT be compared. A local cursor SHALL include `Zotero-Server-ID`; changing that ID starts a new local partition. Reads remain local-first: when local reconciliation succeeds its cursor is used; Web fallback uses its independent Web cursor. A scoped sync SHALL perform fresh lookups for selected targets but SHALL NOT advance the library-wide deletion cursor, so excluded deletion events cannot be lost.
+
+#### Scenario: Library changes during deletion reconciliation
+- **WHEN** response versions show that the selected source changed while an unscoped reconciliation was in progress
+- **THEN** the cursor is not advanced and the run restarts from its previously committed value with bounded backoff
+
+#### Scenario: Scoped sync encounters an isolated 404
+- **WHEN** a target-scoped sync cannot retrieve one selected item and has no authoritative deletion evidence
+- **THEN** it classifies the target as unavailable and does not advance a deletion cursor or delete points
+
+#### Scenario: Parent item is permanently deleted
+- **WHEN** `/deleted?since=` contains the parent key but does not contain an attachment key
+- **THEN** the resolver does not assume child deletion solely from the parent key and reconciles the attachment's own current relationship/outcome
+
 ### Requirement: Zotero payload parts SHALL be curated for agent-readable retrieval
 The Zotero payload provider SHALL preserve source field casing and omit absent/empty values. `zotero.parent_item` SHALL include stable key/version and useful bibliographic fields when present: `itemType`, `title`, `creators`, `abstractNote`, publication/container fields, date/language, volume/issue/pages, DOI/ISBN/ISSN, URL, tags, readable collections, dates, and useful links. `zotero.attachment` SHALL include stable key/version/parent linkage and useful attachment fields: `itemType`, `parentItem`, `linkMode`, title, `contentType`, filename, useful dates, tags/relations when present, and useful links. Operational freshness fields such as `md5` and `mtime` MAY remain ledger-only and need not be exposed to the model-facing payload.
 
