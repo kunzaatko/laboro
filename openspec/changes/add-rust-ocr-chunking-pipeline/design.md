@@ -36,7 +36,7 @@ All document indexing capabilities—target resolution, orchestration, SQLx stat
 
 ### Decision: Centralize configuration loading and inject typed namespaces
 
-One `pub(crate)` application configuration capability owns config-path discovery, built-in/platform defaults, TOML parsing, documented environment overrides, CLI overrides, strict deserialization, semantic validation, cross-reference resolution, and secret resolution. Capability modules may own their concrete configuration structs but receive typed raw/resolved values; they do not read TOML, configuration environment variables, or Clap arguments themselves.
+One `pub(crate)` application configuration capability owns config-path discovery, built-in/platform defaults, TOML parsing, documented environment overrides, CLI overrides, strict root composition, validator invocation, cross-namespace resolution, and secret resolution. Capability modules own their concrete namespaced configuration structs and namespace-local validation but receive typed raw/resolved values; they do not read TOML, configuration environment variables, or Clap arguments themselves. This change owns loader policy plus Zotero/provider/storage namespaces; `add-qdrant-semantic-ingestion-retrieval` owns embedding, Qdrant, collection, and retrieval namespace types.
 
 V1 uses hand-written loading with Serde plus pinned `toml` 1.1 rather than config-rs, Figment, or Confique. The source policy is small and auditable, while project-specific profile/reference validation would remain application-owned under any framework. Resolved secret values use pinned `secrecy` 0.10. Configuration is loaded once at startup and is immutable for the process lifetime.
 
@@ -371,7 +371,7 @@ Identity and invalidation contracts are deliberately separate:
 | Provider document | Artifact-manifest digest plus parser-schema digest | Chunk materialization |
 | Chunker | Chunker ID/version plus SHA-256 of deterministic chunker configuration | Point set and vectors |
 | Provider payload version | Provider-owned positive `u32` | Complete payload rebuild; vectors only when selected input digest changes |
-| Curated Zotero payload | SHA-256 of deterministic composed Zotero JSON with set-like tags/collections sorted | Payload rebuild; vectors only when selected input changes |
+| Curated Zotero payload | SHA-256 of canonical composed Zotero JSON; all metadata lists use documented stable ordering, including source ordinal for creators and value order for tags/collections/relations | Payload rebuild; vectors only when selected input changes |
 | Vector input | SHA-256 of the exact selected UTF-8 string; absent optional input has no digest/membership | One named vector |
 | Plan | SHA-256 of the complete immutable desired-job encoding | Confirmation compare-and-set |
 

@@ -79,7 +79,7 @@ edits:
   thin adapters and never call MCP tools internally
 - Traits are for runtime behavior seams only (extraction backends, chunkers,
   focused payload-part providers, storage/service adapters); shared data contracts are concrete structs/enums
-- Zotero reads use the local API; Zotero writes use the web API (hybrid routing)
+- Zotero reads are local-first with authenticated web fallback; Zotero writes use the web API (hybrid routing)
 - MinerU is the only V1 semantic indexing provider: it is a one-shot local
   `uvx` provider behind a Rust process boundary. There is no full-text or
   metadata-only provider, HTTP/session supervision, or fallback provider

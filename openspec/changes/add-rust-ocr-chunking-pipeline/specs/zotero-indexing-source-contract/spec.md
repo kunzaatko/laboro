@@ -41,7 +41,7 @@ For a selected parent key, the Zotero capability SHALL retrieve child items and 
 - **THEN** the resolver retrieves parent `ABCD1234` and verifies that relationship before constructing the target
 
 ### Requirement: Attachment bytes SHALL be obtained through the generated SDK and local filesystem adapter
-The Zotero capability SHALL expose attachment bytes through the generated SDK's item-file operation. It SHALL prefer the local read client when available. When the local API returns a `file://` redirect, the Zotero adapter SHALL validate and read that local path outside the async runtime's worker thread. Web/API binary responses remain SDK-owned. The semantic capability SHALL consume an `AttachmentSource` and SHALL NOT issue Zotero HTTP calls directly.
+The Zotero capability SHALL expose attachment bytes through the generated SDK's item-file operation. All Zotero reads SHALL attempt the local read client first and MAY use the authenticated Web API only after the corresponding local read fails. When the local API returns a `file://` redirect, the Zotero adapter SHALL validate and read that local path outside the async runtime's worker thread. Web/API binary responses remain SDK-owned. The semantic capability SHALL consume an `AttachmentSource` and SHALL NOT issue Zotero HTTP calls directly.
 
 Imported files MAY resolve to Zotero-managed local storage. A `linked_file` resolves to the user's existing linked filesystem file and SHALL NOT be described as downloaded or persisted by Zotero storage. URL-only attachments SHALL NOT trigger arbitrary URL download in V1.
 
@@ -52,6 +52,19 @@ Imported files MAY resolve to Zotero-managed local storage. A `linked_file` reso
 #### Scenario: Local bytes are unavailable but Web storage is usable
 - **WHEN** local resolution is unavailable and the configured read policy permits the Web API for a Zotero-stored file
 - **THEN** the SDK retrieves the binary file response through the Web endpoint
+
+### Requirement: AttachmentSource SHALL materialize one execution-scoped local path for MinerU
+`AttachmentSource` SHALL distinguish an already resolved local path from an SDK binary source. Execution SHALL pass an existing validated local path directly to MinerU. For an SDK binary source, execution SHALL stream bytes into a private temporary file owned by the current extraction workspace, finish/close that file, and pass its path to MinerU. Workspace ownership SHALL clean the temporary source only after the child process is terminated and reaped. Blocking local file creation/read/write SHALL use the repository's blocking-I/O boundary rather than a Tokio worker.
+
+Planning and `--dry-run` SHALL NOT download or materialize a Web binary source. Their plan record SHALL report source kind, known filename/content type, known byte length when metadata exposes it, and that the execution path is deferred. Temporary materialization paths SHALL NOT enter freshness, cache, provenance, or point identities.
+
+#### Scenario: Web binary source executes
+- **WHEN** extraction execution receives an SDK binary attachment source
+- **THEN** it streams that source into the private workspace, invokes MinerU with the resulting local path, and removes the workspace only after child reaping
+
+#### Scenario: Web binary source is dry-run
+- **WHEN** dry-run plans a target whose local read failed and Web binary fallback is available
+- **THEN** it reports deferred Web materialization without downloading bytes or inventing a local path
 
 ### Requirement: Attachment freshness SHALL derive from Zotero metadata rather than a local content hash
 `AttachmentFreshnessIdentity` SHALL use the source/server identity, attachment key and object version, filename, optional Zotero `md5`, optional `mtime`, and byte length when the selected SDK/file response exposes it. It SHALL encode absence explicitly and deterministically. Any change to a present component SHALL invalidate extraction reuse. V1 SHALL NOT hash complete PDF bytes solely to detect staleness.
@@ -87,7 +100,9 @@ Collections in the Qdrant payload SHALL be objects containing human-readable `na
 - **THEN** their different full readable paths disambiguate them in the payload
 
 ### Requirement: Steady-state ledger rows SHALL retain Zotero version and payload digest rather than duplicate collection membership
-The orchestrator SHALL compute a deterministic digest of the curated Zotero payload, including a deterministic ordering for set-like tags and collection memberships. Steady-state target rows SHALL retain the Zotero object version and payload digest, not a duplicate complete membership list. Pending/retryable immutable jobs retain the complete desired payload snapshot required for exact replay.
+The orchestrator SHALL compute a deterministic digest of canonical UTF-8 JSON for the curated Zotero payload. Object keys SHALL be lexicographically ordered, absent and empty values SHALL follow the provider's fixed omission policy, integers/booleans SHALL retain one JSON representation, and non-finite numbers SHALL be rejected. Every list-valued metadata field SHALL have a documented stable order before hashing: creators by preserved source ordinal, tags by `(tag, type)`, collections by `(path, name)`, relations by `(predicate, value)`, and other unordered metadata lists lexicographically by their canonical value. Title normalization used for selector comparison SHALL NOT rewrite the stored payload value.
+
+Steady-state target rows SHALL retain the Zotero object version and 32-byte payload digest, not a duplicate complete membership list. Pending/retryable immutable jobs retain the complete desired payload snapshot required for exact replay.
 
 #### Scenario: Collection membership changes
 - **WHEN** the complete current collection-name/path set changes

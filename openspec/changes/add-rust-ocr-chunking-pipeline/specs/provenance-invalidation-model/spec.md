@@ -51,8 +51,8 @@ The canonical provenance model SHALL NOT be the primary container for chunk-loca
 - **WHEN** the application needs to locate the cached OCR artifact bundle
 - **THEN** it obtains that information from cache/state records rather than from the provenance model itself
 
-### Requirement: Provenance SHALL distinguish source-tier semantics from execution diagnostics
-The provider identity SHALL identify which configured provider pipeline produced indexed content. Transient execution facts, including temporary workspace paths, process diagnostics, and configured execution deadline, SHALL NOT change semantic provenance when the extraction-processing identity is equivalent.
+### Requirement: Provenance SHALL distinguish provider-pipeline identity from execution diagnostics
+`ProviderId` and extraction-processing identity SHALL identify which configured provider pipeline produced indexed content. Transient execution facts, including temporary workspace paths, process diagnostics, backend routing, and configured execution deadline, SHALL NOT change semantic provenance when the provider and extraction-processing identities are equivalent. V1 has no fallback chain, full-text provider, or metadata-only provider.
 
 #### Scenario: Equivalent MinerU output has different transient execution details
 - **WHEN** equivalent pinned MinerU CLI runs use different temporary workspaces or produce different process diagnostics

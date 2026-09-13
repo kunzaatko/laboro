@@ -8,7 +8,7 @@ The application SHALL load configuration through one `pub(crate)` configuration 
 - **THEN** it invokes the same application configuration loader and passes resolved typed sub-configurations to capability constructors
 
 ### Requirement: Configuration SHALL distinguish raw typed input from resolved runtime values
-The loader SHALL deserialize one strict typed root configuration containing namespaced Zotero, semantic provider, storage, embedding, Qdrant, named collection, and retrieval sections. It SHALL then perform semantic validation and cross-reference resolution into an immutable `ResolvedConfig`. Parsing/source merge, semantic validation, reference resolution, secret resolution, and runtime client construction SHALL remain distinct stages.
+The loader SHALL deserialize one strict typed root configuration by composing namespaced configuration types owned by their capabilities. This change owns loader/source policy plus Zotero, semantic provider, and storage namespaces. `add-qdrant-semantic-ingestion-retrieval` owns the concrete embedding, Qdrant, named-collection, and retrieval namespace types and namespace-local validation. The centralized loader SHALL remain the sole source reader, invoke every namespace validator/resolver, and assemble one immutable `ResolvedConfig`. Parsing/source merge, semantic validation, reference resolution, secret resolution, and runtime client construction SHALL remain distinct stages.
 
 #### Scenario: A collection references an unknown embedding profile
 - **WHEN** TOML parses successfully but a collection vector references no configured profile of the required kind
@@ -61,7 +61,7 @@ The centralized loader SHALL replace `ZoteroConfig::from_env`; there SHALL be no
 - **THEN** the ordinary centralized loader produces the corresponding resolved Zotero configuration without invoking compatibility-specific code
 
 ### Requirement: Semantic configuration SHALL own logical collection defaults and references
-The semantic configuration SHALL declare exactly one default logical collection identity. Logical collection map keys SHALL be the case-sensitive identities used by CLI `--into` and collection-scoped ledger records; each entry SHALL resolve its physical Qdrant collection name. Every vector-to-embedding and retrieval-to-collection/vector reference SHALL resolve before runtime construction.
+The Qdrant change's semantic-vector namespace SHALL declare exactly one default logical collection identity. Logical collection map keys SHALL be the case-sensitive identities used by CLI `--into` and collection-scoped ledger records; each entry SHALL resolve its physical Qdrant collection name. Every vector-to-embedding and retrieval-to-collection/vector reference SHALL resolve through that namespace before runtime construction.
 
 #### Scenario: Default collection is absent
 - **WHEN** semantic indexing is configured but its default logical collection is missing or unknown

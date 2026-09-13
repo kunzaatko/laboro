@@ -36,7 +36,7 @@ The phase-1 indexing surface SHALL expose explicit extraction, add/upsert planni
 
 #### Scenario: Sync receives target selectors
 - **WHEN** the user supplies one or more `--collection`, `--item`, or `--all` selectors to `index sync`
-- **THEN** the resolver computes their union and intersects it with ledger-tracked targets in the selected Qdrant collection scope
+- **THEN** the resolver computes their union and intersects it with ledger-tracked targets in the selected logical collection scope
 
 #### Scenario: Qdrant collection selector is omitted
 - **WHEN** `index add` or `index sync` omits `--into`
@@ -71,7 +71,7 @@ The phase-1 index surfaces SHALL support repeated selectors for Zotero collectio
 
 #### Scenario: Item belongs to multiple Zotero collections
 - **WHEN** one parent item belongs to several selected Zotero collections
-- **THEN** its compatible attachment is one semantic target in the selected Qdrant collection, while `zotero.parent_item.collections` preserves the complete current Zotero collection-membership list
+- **THEN** its compatible attachment is one semantic target in the selected logical collection scope, while `zotero.parent_item.collections` preserves the complete current Zotero collection-membership list
 
 #### Scenario: Item membership changes after indexing
 - **WHEN** a parent item is added to or removed from a Zotero collection while its attachment identity remains stable
@@ -85,7 +85,7 @@ The phase-1 indexing surface SHALL support a whole-library selector for explicit
 - **THEN** the application indexes or upserts the full library scope
 
 ### Requirement: `index sync` SHALL default to the currently indexed scope
-`index sync` SHALL select one configured Qdrant collection through `--into` or the configured default and synchronize every target represented in that collection's local ledger subset, including targets marked stale because the collection gained a named vector or a provider payload version changed. Optional target selectors SHALL restrict reconciliation to the intersection of their union and that ledger subset. Targets outside the invocation scope SHALL be untouched and SHALL NOT be interpreted as desired deletion.
+`index sync` SHALL select one logical collection key through `--into` or the configured default and synchronize every target represented in that logical collection's local ledger subset, including targets marked stale because its physical Qdrant collection gained a named vector or a provider payload version changed. Optional target selectors SHALL restrict reconciliation to the intersection of their union and that ledger subset. Targets outside the invocation scope SHALL be untouched and SHALL NOT be interpreted as desired deletion.
 
 #### Scenario: Sync without selectors
 - **WHEN** the user invokes `index sync` without target selectors
@@ -119,7 +119,7 @@ Each phase-1 index workflow SHALL accept `--dry-run`. The delivery layer SHALL i
 
 #### Scenario: Dry-run reports synchronization collection
 - **WHEN** `index add --dry-run` or `index sync --dry-run` resolves one or more targets
-- **THEN** each planned target reports the explicit or default configured Qdrant collection that scopes its ledger generation and memberships
+- **THEN** each planned target reports the explicit or default logical collection key and resolved physical Qdrant collection name that scope its ledger generation and mutations respectively
 
 #### Scenario: Dry-run add requires extraction
 - **WHEN** the user invokes `index add` with `--dry-run` for a target without a reusable extraction bundle

@@ -17,7 +17,8 @@ those are not alternate indexing paths.
 
 ### Implemented foundation
 
-- Zotero reads use the local API and writes use the web API through the bounded
+- Zotero reads prefer the local API and may fall back to the authenticated web
+  API when the local path fails; writes use the web API through the bounded
   Zotero capability.
 - The `semantic` bundle contains extraction, provider-owned documents and
   chunkers, provenance, artifact retention, and cache contracts. MinerU output
@@ -163,7 +164,7 @@ external integration boundaries (Zotero APIs, MinerU CLI, planned Qdrant)
 
 - Keep MCP handlers thin; they adapt capability modules to the MCP tool surface
 - Keep Zotero read/write logic in the bounded Zotero capability reused by MCP
-  and indexing
+  and indexing; reads are local-first with web fallback, while writes are web-only
 - Treat MinerU as an external CLI process behind a Rust integration layer; V1
   has no HTTP/session supervision or fallback provider
 - Keep provider-owned document and chunk payload types inside their provider
@@ -298,7 +299,7 @@ These rules must hold even if implementation details change:
 
 1. MCP handlers are thin adapters — capability modules own the logic
 2. CLI and MCP entry points reuse capability modules; no cross-calls through MCP tools
-3. Zotero reads go through the local API; writes go through the web API
+3. Zotero reads prefer the local API and fall back to the authenticated web API when local reads fail; writes go through the web API
 4. MinerU V1 is a one-shot `uvx` provider with no fallback or HTTP/session supervision
 5. Provider-owned documents and chunk payloads are not flattened into a global `IndexChunk`
 6. Provenance serves invalidation/synchronization decisions, not artifact paths
@@ -346,8 +347,8 @@ These rules must hold even if implementation details change:
 
 ### Change the Zotero read routing
 
-1. Reads use the **local Zotero API**; only change this if the local API is
-  unavailable
+1. Reads prefer the **local Zotero API** and may use the authenticated web API
+  only after the local read path fails
 2. Write paths use the **web API** and must never route through local even if
   local is reachable
 3. Document the routing decision in the relevant OpenSpec change
