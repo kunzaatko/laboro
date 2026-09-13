@@ -76,6 +76,8 @@ The cache model SHALL treat the complete MinerU CLI output bundle as the canonic
 ### Requirement: Provider parsing SHALL validate reusable artifact bundles
 The cache SHALL retain provider artifacts as opaque named entries. Cache loading SHALL complete ZIP traversal and CRC validation before provider parsing. A canonical MinerU bundle is valid for publication and reuse only when it contains one unambiguous canonical Markdown artifact and exactly one valid supported `content_list_v2` artifact. MinerU document construction and chunking consume only `content_list_v2`; Markdown remains a required retained bundle artifact for a later resource endpoint rather than a current chunking input. Missing, ambiguous, or malformed required artifacts invalidate the cache entry.
 
+Required-artifact discovery SHALL operate on safe normalized relative POSIX paths and be case-sensitive. A Markdown candidate is any regular-file path whose basename ends exactly in `.md`. A structured candidate is any regular-file path whose basename ends exactly in `_content_list_v2.json`. Nested paths are eligible. Exactly one candidate of each kind is required; two or more candidates are ambiguous regardless of name preference or identical content, and no preferred-path guessing is permitted.
+
 #### Scenario: Cached bundle is unavailable but source attachment remains available
 - **WHEN** deterministic payload reconstruction finds a missing or invalid retained bundle and the resolved source PDF remains available
 - **THEN** the orchestrator plans extraction, provider-document reconstruction, rechunking, complete payload replacement, and any affected vector synchronization
@@ -87,6 +89,10 @@ The cache SHALL retain provider artifacts as opaque named entries. Cache loading
 #### Scenario: A cached MinerU bundle is malformed
 - **WHEN** a cached MinerU bundle does not contain exactly the required supported structured artifact
 - **THEN** the invalid cache entry is removed and is not treated as a reusable provider document; orchestration re-extracts when the source PDF remains available and otherwise preserves the last successful indexed generation
+
+#### Scenario: Output contains two Markdown candidates
+- **WHEN** two normalized regular-file basenames end in `.md`
+- **THEN** extraction/cache validation fails as ambiguous even if their bytes are identical
 
 ### Requirement: Cache reuse SHALL not suppress required downstream rematerialization
 A reusable extraction bundle SHALL not by itself make chunk materialization, planned embedding, or payload synchronization current. A changed chunker identity/configuration SHALL preserve extraction-bundle reuse while requiring new chunk planning and later ingestion.

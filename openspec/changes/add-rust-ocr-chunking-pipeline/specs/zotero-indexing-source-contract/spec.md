@@ -71,7 +71,19 @@ Planning and `--dry-run` SHALL NOT download or materialize a Web binary source. 
 
 Local/Web source kind, `Zotero-Server-ID`, and source-specific object version SHALL be retained as `ZoteroObservationIdentity` for cursors and metadata refresh decisions but SHALL NOT enter extraction cache identity or Qdrant point UUIDs. A local-to-Web fallback therefore preserves point/cache identity when the transport-independent file freshness fields are equivalent. The contract accepts the operational trade-off that unchanged Zotero freshness metadata is treated as unchanged attachment content.
 
-Canonical freshness bytes SHALL use the fixed order library type, library ID, attachment key, filename, optional `md5`, optional `mtime`, and optional known byte length. Each UTF-8 string SHALL be prefixed by an unsigned 32-bit big-endian byte length. Each optional field SHALL use one presence byte followed, when present, by its canonical value; present-empty strings remain distinct from absent values. `mtime` and byte length SHALL use unsigned 64-bit big-endian integers. The cache and point-identity paths SHALL use exactly this one encoding.
+Canonical freshness bytes SHALL use this fixed representation:
+
+| Field | Validation and bytes |
+|---|---|
+| library type | canonical ASCII `users` or `groups`, prefixed by unsigned 32-bit big-endian byte length |
+| library ID | parsed non-negative decimal library ID encoded as unsigned 64-bit big-endian |
+| attachment key | exactly eight canonical uppercase ASCII alphanumeric characters, prefixed by unsigned 32-bit big-endian byte length |
+| filename | non-empty Unicode NFC UTF-8, prefixed by unsigned 32-bit big-endian byte length |
+| `md5` | null/empty becomes absent; present value must be exactly 32 ASCII hexadecimal digits, canonicalized lowercase and decoded to 16 bytes; encoded as presence byte then bytes |
+| `mtime` | parse Zotero decimal milliseconds to unsigned 64-bit; encoded as presence byte then big-endian value |
+| byte length | unsigned 64-bit; encoded as presence byte then big-endian value |
+
+When `AttachmentFreshnessIdentity` enters `PointIdentityInputs`, its complete canonical byte sequence SHALL itself be prefixed by an unsigned 32-bit big-endian byte length. The cache and point-identity paths SHALL use exactly this encoding. Invalid present values SHALL fail source validation rather than being omitted.
 
 #### Scenario: Zotero file freshness changes
 - **WHEN** attachment `md5`, `mtime`, filename, or known byte length changes
@@ -82,8 +94,12 @@ Canonical freshness bytes SHALL use the fixed order library type, library ID, at
 - **THEN** observation/cursor identity changes but extraction-cache and Qdrant point identities remain stable
 
 #### Scenario: Optional freshness value is absent versus present-empty
-- **WHEN** two observations differ only because one `md5` is absent and the other is present but empty
-- **THEN** their explicit presence-byte encoding produces distinct freshness identities
+- **WHEN** Zotero supplies null or empty `md5`
+- **THEN** both normalize to absent while a valid 32-digit digest is encoded as present
+
+#### Scenario: Freshness and point UUID fixtures are generated
+- **WHEN** checked-in fixtures cover optional-value combinations and canonical fields
+- **THEN** tests assert exact freshness bytes, extraction cache key, complete point-identity preimage, and expected UUIDv5
 
 #### Scenario: Resolved bytes have unchanged metadata freshness
 - **WHEN** the selected freshness components are unchanged

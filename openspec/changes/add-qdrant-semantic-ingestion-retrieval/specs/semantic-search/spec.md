@@ -88,14 +88,14 @@ Failure classification SHALL be stable:
 |---|---|---|
 | empty query, invalid limit, invalid request shape after routing | `InvalidRequest` | false |
 | unknown configured retrieval profile | `UnknownRetrievalProfile` | false |
-| malformed caller filter or Qdrant rejection caused by caller field/operator/value | `InvalidFilter` | false |
+| malformed caller filter, or Qdrant rejection with explicitly supported structured detail proving caller field/operator/value error | `InvalidFilter` | false |
 | internal generated-filter conversion defect | `QueryFailed` | false |
 | unsupported FastEmbed model or model initialization incompatibility | `EmbeddingFailure` | false |
 | remote embedding authentication, invalid model/input, or exhausted quota | `EmbeddingFailure` | false |
 | remote embedding timeout, connection failure, rate limit, or HTTP 5xx | `EmbeddingFailure` | true |
 | Qdrant authentication/authorization failure | `QdrantUnavailable` | false |
-| Qdrant timeout, connection failure, rate limit, or server 5xx | `QdrantUnavailable` | true |
-| missing collection, missing required vector, or incompatible vector kind/dimension/distance | `CollectionIncompatible` | false |
+| Qdrant timeout, connection failure, `Unavailable`, or supported structured temporary-rate-limit detail | `QdrantUnavailable` | true |
+| locally/preflight-established missing collection, missing required vector, or incompatible vector kind/dimension/distance | `CollectionIncompatible` | false |
 | malformed/unexpected Qdrant response or non-transient query invariant failure | `QueryFailed` | false |
 | other explicitly classified transient Qdrant query failure | `QueryFailed` | true |
 

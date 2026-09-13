@@ -88,6 +88,8 @@ Compatible existing named vectors and payload indexes SHALL be reused. An existi
 
 A vector removed from static configuration SHALL become `retired`, not stale. Ordinary `index sync` SHALL preserve its Qdrant vector values and ledger memberships, exclude it from current desired-vector comparison and retrieval-profile validation, and SHALL NOT delete a point whose only remaining memberships are retired. Retired vectors require a later explicit maintenance operation for removal. Re-adding the same compatible vector name SHALL reactivate its membership; changed binding/profile identity SHALL mark it stale for backfill.
 
+Physically present retired named-vector schemas SHALL be permitted extras during collection compatibility checks. They SHALL be excluded from the desired collection-schema digest and SHALL neither be removed nor make the collection incompatible. Re-adding a retired name SHALL require compatible Qdrant kind, dimension, and distance; an unchanged binding may reactivate existing memberships, while changed binding/profile identity marks them stale.
+
 #### Scenario: New vector is configured for a populated collection
 - **WHEN** static configuration adds a named vector that is absent from a non-empty collection
 - **THEN** Qdrant integration adds the vector, current synchronization continues, existing targets are marked stale for that vector, and delivery warns that `index sync` will backfill stale chunks
@@ -96,12 +98,22 @@ A vector removed from static configuration SHALL become `retired`, not stale. Or
 - **WHEN** a previously managed named vector is absent from current static configuration
 - **THEN** orchestration marks its memberships retired, ordinary sync preserves the Qdrant data, and points carrying only retired vectors are not deleted
 
+#### Scenario: Collection contains a retired vector schema
+- **WHEN** collection inspection finds a physically present named vector recorded as retired but absent from desired configuration
+- **THEN** compatibility succeeds without including that vector in the desired schema digest or deleting it
+
 ### Requirement: Arbitrarily named collection vectors SHALL bind one payload string path to one embedding profile
 Every configured named vector SHALL have an arbitrary user-selected Qdrant vector name and reference exactly one dense or sparse embedding profile, one dot-delimited payload path, and a `required` boolean that defaults to `true`. Names such as `dense` and `sparse` SHALL NOT be reserved or implicitly created. The profile namespace determines vector kind. The selected value SHALL be a string. V1 SHALL NOT support wildcard paths, expressions, templates, labels, implicit coercion, multiple-field concatenation, or configurable query/document preprocessing.
+
+V1 dot paths SHALL traverse JSON object members only. Each non-empty segment names one object key literally; arrays, numeric indexes, wildcards, and escaping literal dots are unsupported. Every intermediate value must be an object and the final value must be exactly a JSON string. Missing or null final values follow `required`; object, array, number, and boolean final values are type errors even when the binding is optional.
 
 #### Scenario: Configured input is not a string
 - **WHEN** a point's required vector input path resolves to a missing or non-string payload value
 - **THEN** vector materialization fails for that point without sending an embedding request
+
+#### Scenario: Configured path reaches an array
+- **WHEN** a vector input such as `zotero.parent_item.tags` reaches an array or attempts a numeric array segment
+- **THEN** vector materialization fails as an unsupported/non-string input rather than joining or coercing values
 
 #### Scenario: Optional configured input is absent
 - **WHEN** a point's vector input is configured with `required = false` and resolves to a missing value
@@ -156,11 +168,17 @@ Token counting SHALL use the encoding returned by `tiktoken-rs` model lookup for
 - **THEN** the adapter uses `cl100k_base`, marks dry-run/runtime estimates approximate, avoids rejecting solely for estimated per-input overflow, and lets the provider enforce its actual model limit
 
 ### Requirement: Dense vector shape SHALL be resolved before collection compatibility
-Local dense vector dimensions SHALL come from initialized FastEmbed model metadata. Remote dense profiles SHALL configure their effective dimensions. Each dense collection vector MAY configure its Qdrant distance and SHALL default to cosine when omitted. Sparse vectors SHALL NOT declare dense dimension or distance values.
+Local dense vector dimensions SHALL come from initialized FastEmbed model metadata. During normal add/sync execution, the embedding adapter SHALL initialize each selected local model only as needed to resolve its dimension, then collection reconciliation SHALL complete before embedding inference begins. Initialization failure SHALL be terminal `EmbeddingFailure` and no collection or point mutation for that plan SHALL proceed. Remote dense profiles SHALL configure their effective dimensions. Each dense collection vector MAY configure its Qdrant distance and SHALL default to cosine when omitted. Sparse vectors SHALL NOT declare dense dimension or distance values.
+
+Dry-run SHALL NOT initialize or download FastEmbed models. It MAY report a local dimension only when FastEmbed catalog metadata exposes it without initialization; otherwise dimension and model-dependent execution values SHALL be reported as unknown until execution.
 
 #### Scenario: Local dense collection vector is provisioned
 - **WHEN** collection compatibility requires the local vector dimension
 - **THEN** the configured FastEmbed model is initialized and its reported dimension is used to create or validate the named Qdrant vector
+
+#### Scenario: Dry-run selects a local model without catalog dimension metadata
+- **WHEN** obtaining dimension would require FastEmbed initialization
+- **THEN** dry-run reports dimension unknown and performs no model initialization or download
 
 ### Requirement: Complete payload replacement SHALL drive profile-specific vector invalidation
 When source payload input changes, the orchestrator SHALL rebuild all payload parts and replace the complete desired payload for retained points. It SHALL compare each configured named vector's selected previous and desired string plus embedding-profile identity. Unselected-field changes SHALL preserve that vector; selected-string or embedding-profile changes SHALL re-embed that vector.
