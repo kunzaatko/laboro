@@ -23,7 +23,7 @@ The ledger-facing provenance model SHALL distinguish shared content provenance f
 - **THEN** the extraction-provenance portion identifies provider kind, pinned provider package/version, effective processing configuration, and parser schema that produced the provider document
 
 ### Requirement: Parent orchestration SHALL own Zotero-derived provenance and metadata
-Target resolution and orchestration SHALL own full Zotero metadata, item identity, attachment identity, source version, and source-tier selection. They SHALL construct the shared content-provenance input for a provider pipeline. Providers SHALL own only extraction facts and typed provider-local document provenance; they SHALL NOT reinterpret Zotero routing, item metadata, or source-tier policy.
+Target resolution and orchestration SHALL own every Zotero metadata field exposed by the curated Zotero domain contract, configured library identity, item identity, attachment identity, and source version. “Full Zotero metadata” SHALL NOT mean raw generated-SDK objects, HTTP responses, or transport/backend internals. They SHALL construct the shared content-provenance input for the provider pipeline. Providers SHALL own only extraction facts and typed provider-local document provenance; they SHALL NOT reinterpret Zotero routing or item metadata.
 
 #### Scenario: A provider-native chunk is materialized
 - **WHEN** the selected provider produces a specialized chunk

@@ -31,9 +31,6 @@ The project intends to keep the indexing and semantic-ingestion control plane in
 - `mineru-schema-generation`: Derive and compose the supported MinerU `content_list_v2` JSON Schema from representative developer-local provider-output examples; version-control only the regenerated base and per-type schema artifacts.
 
 ### Modified Capabilities
-- `document-source-mode`: Zotero source content is acquired through the
-  bounded Zotero read capability while source-tier provenance remains distinct
-  from local/web backend selection.
 - `document-indexing-sidecar`: The initial MinerU type-generation contract gains
   an example-derived discriminated schema for `content_list_v2`.
 
@@ -41,6 +38,7 @@ The project intends to keep the indexing and semantic-ingestion control plane in
 
 - Shifts indexing orchestration from a Python sidecar concept into the Rust application boundary.
 - Depends on `uvx`-launched MinerU CLI extraction, reproducible example-derived provider schemas, Typify-generated consumed provider-document types, provider-native chunking, deterministic point/payload materialization, and local cache/state storage. Embedding generation and the shared Qdrant collection contract are supplied by `add-qdrant-semantic-ingestion-retrieval`.
+- Replaces the transitional `rusqlite` placeholder with pinned SQLx 0.9 SQLite using bundled SQLite, embedded migrations, and offline checked-query metadata; adds pinned `directories` 6.0 and `mime` 0.3 for platform paths and typed curated MIME values.
 - Supplies the semantic corpus that later semantic-search tools query while keeping extraction providers behind integration boundaries.
 - Depends on `add-zotero-bounded-context`, which follows the completed
   `refactor-zotero-library-tools-driver` change and establishes the only

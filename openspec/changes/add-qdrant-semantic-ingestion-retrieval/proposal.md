@@ -7,7 +7,7 @@ ZoteroMCP needs a configurable Qdrant representation that preserves source-nativ
 - Define each Qdrant point as one deterministic Qdrant point ID, an untyped JSON payload assembled from independent payload-part providers, and configured named vectors.
 - Establish the payload layout `zotero.parent_item`, `zotero.attachment`, and a flat `chunk` object supplied by the selected provider/chunker pipeline.
 - Add a small payload-part provider trait that emits an owned JSON object plus Qdrant payload-index declarations for the fields it owns; no global application payload schema or full-point Rust struct is introduced.
-- Reconcile provider-declared payload indexes against Qdrant collection information before ingesting points, creating missing compatible indexes and rejecting conflicting declarations.
+- Create absent configured collections, add missing named vectors without blocking current synchronization, and reconcile provider-versioned payload indexes against Qdrant collection information before ingesting points; changed index schemas are rebuilt and affected payload/vector memberships are marked stale for `index sync`.
 - Define separate local dense and sparse FastEmbed profile namespaces and remote dense embedding profiles. Model strings resolve through the corresponding FastEmbed catalog without an application-maintained model list.
 - Let each configured collection vector select one required string payload path and one embedding profile. Profile-specific embedding input does not participate in Qdrant point identity.
 - Add configured retrieval profiles that select one or more collection vectors. V1 supports single-vector retrieval and native Qdrant RRF fusion for configured dense/sparse combinations; multivectors are excluded.
@@ -28,5 +28,5 @@ None.
 
 - Replaces the prior typed `IndexChunk`-as-payload and single-static-vector design.
 - Requires changes to semantic chunk materialization, point identity, payload assembly, embedding configuration, Qdrant collection reconciliation, and MCP semantic-search contracts.
-- Adds or activates `qdrant-client`, FastEmbed, `async-openai`, and `tiktoken-rs`; each dependency must be pinned and justified.
+- Adds or activates exact pinned and justified dependencies: `qdrant-client` 1.19.0, FastEmbed 6.0.2 with text-only Rustls/ORT-download features, `async-openai` 0.41.3 with Rustls embedding/middleware features, `tiktoken-rs` 0.12.0, Typify 0.7.0, and Schemars 1.2.2.
 - Depends on `add-rust-ocr-chunking-pipeline` for stable attachment targets, provider/extraction/chunker identities, and provider-owned chunk output.

@@ -88,8 +88,8 @@ The system SHALL support stable deterministic point identity so repeated materia
 - **THEN** it produces the same point UUID inputs and desired point membership
 
 ### Requirement: Indexing integration validation SHALL be supported after each indexing phase
-The implementation SHALL support end-to-end integration validation of the indexing concern so cache reuse, SQLite state, selector handling, and Qdrant synchronization can be verified after each major indexing phase.
+The implementation SHALL support integration validation of the OCR/index-planning concern so cache reuse, SQLite state, selector handling, deterministic `VectorSyncPlan` construction, and test-double `ConfirmedVectorSync` validation can be verified without a live Qdrant service. Live embedding and Qdrant synchronization are acceptance concerns of `add-qdrant-semantic-ingestion-retrieval`.
 
 #### Scenario: Run selector-driven indexing integration tests
 - **WHEN** the phase-1 indexing implementation is complete
-- **THEN** the project can run integration tests or CLI-driven verification for `index add` and `index sync` selectors against controlled fixtures and local state
+- **THEN** the project can run integration tests or CLI-driven verification for `index extract`, collection-scoped `index add`, and ledger-scoped `index sync` against controlled fixtures and local state

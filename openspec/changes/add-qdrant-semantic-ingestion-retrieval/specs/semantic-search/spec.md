@@ -40,11 +40,22 @@ The MCP request MAY include one top-level JSON object using the supported Qdrant
 - **THEN** the converted filter is passed to Qdrant with the configured retrieval query
 
 ### Requirement: Semantic search SHALL remain separate from Zotero-native search
-Semantic search SHALL query Qdrant and SHALL NOT route through Zotero-native search. The semantic result SHALL use the established MCP result-envelope shape with a short summary, active library and Qdrant source context, ordered results, and an optional brief warnings list. Each result SHALL include point ID, score, and complete stored payload; vectors SHALL be omitted. The selected retrieval-profile name and internal embedding/vector configuration SHALL NOT be exposed in the result. Semantic search is one query operation and SHALL NOT expose a per-item partial-failures collection in V1.
+Semantic search SHALL query Qdrant and SHALL NOT route through Zotero-native search. The response SHALL contain `summary`, `context`, `results`, and an optional omitted-when-empty `warnings` list. `context` SHALL contain only the active configured library identity; a backend `source`, selected retrieval profile, collection name, and embedding/vector configuration are unnecessary for the model and SHALL NOT be returned. Each ordered result SHALL contain `point_id`, numeric `score`, and the complete stored JSON-object `payload`; vectors SHALL be omitted. Semantic search is one query operation and SHALL NOT expose a per-item partial-failures collection in V1.
 
 #### Scenario: Qdrant returns a match
 - **WHEN** the configured retrieval query returns a point
 - **THEN** the MCP result preserves its Qdrant point ID, score, and complete payload without exposing raw client types or the selected retrieval profile
+
+#### Scenario: Qdrant returns no matches
+- **WHEN** a valid semantic query produces no candidates
+- **THEN** the response contains a successful summary, active-library context, an empty `results` array, and no `partial_failures` field
+
+### Requirement: Semantic search warnings SHALL be brief and machine-readable
+Each non-fatal warning SHALL contain only a stable `code` and brief `message`. The warnings field SHALL be omitted when empty. Warnings SHALL NOT carry raw dependency objects, credentials, stack traces, or per-point partial-failure payloads.
+
+#### Scenario: Non-fatal retrieval warning is present
+- **WHEN** semantic retrieval succeeds but has a bounded non-fatal condition worth presenting
+- **THEN** the response includes a brief `{ code, message }` warning while preserving the successful ordered results
 
 ### Requirement: Semantic retrieval SHALL use the MCP tool result-count default
 The request MAY provide a final result limit in `1..=max_request_limit`. When omitted, `zotero_semantic_search` SHALL use the selected profile's `default_limit`, which defaults to 10. For a multi-vector profile, each effective prefetch limit SHALL be `max(profile.prefetch_limit, final_limit)`.
@@ -65,7 +76,7 @@ The application SHALL preserve Qdrant's returned result order and SHALL treat du
 - **THEN** the application preserves their returned order without claiming that repeated queries must preserve the tie order
 
 ### Requirement: Semantic search SHALL expose stable request and error contracts
-The request SHALL contain non-empty `query`, optional configured `profile`, optional generated Qdrant `filter`, and optional bounded `limit`. Domain failures SHALL use stable categories that delivery maps to MCP tool errors while preserving safe source context: `InvalidRequest`, `UnknownRetrievalProfile`, `InvalidFilter`, `EmbeddingFailure`, `QdrantUnavailable`, `CollectionIncompatible`, and `QueryFailed`. Authentication secrets and raw dependency types SHALL NOT appear in errors. V1 SHALL fail the whole query rather than return partial results when any required embedding or Qdrant branch fails.
+The request SHALL contain non-empty `query`, optional configured `profile`, optional generated Qdrant `filter`, and optional bounded `limit`. Domain failures SHALL use a concrete `{ category, message, retryable }` contract that delivery maps to MCP tool errors: `InvalidRequest`, `UnknownRetrievalProfile`, `InvalidFilter`, `EmbeddingFailure`, `QdrantUnavailable`, `CollectionIncompatible`, and `QueryFailed`. Messages SHALL be safe and bounded. Authentication secrets, backend source fields, stack traces, and raw dependency types SHALL NOT appear in errors. V1 SHALL fail the whole query rather than return partial results when any required embedding or Qdrant branch fails.
 
 #### Scenario: Caller selects an unknown profile
 - **WHEN** the request names a retrieval profile absent from static configuration

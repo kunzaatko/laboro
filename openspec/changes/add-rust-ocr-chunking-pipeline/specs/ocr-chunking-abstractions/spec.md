@@ -65,7 +65,7 @@ The shared `Chunker` trait, specialized-chunk materialization contract, `PointId
 - **THEN** it is defined under `semantic::extraction::mineru` and implements shared chunk contracts without causing generic semantic storage or retrieval modules to import MinerU types
 
 ### Requirement: Specialized chunks SHALL materialize as provider-owned chunk payload parts
-Every chunker output SHALL convert through a validated boundary into deterministic Qdrant point-identity inputs and one provider-owned flat JSON `chunk` object before SQLite state, embedding, or Qdrant code consumes it. The chunk object SHALL include `content` and deterministic `ordinal` plus provider/chunker fields such as page, bbox, semantic path, node types, and content types when available. It SHALL NOT include a duplicate chunk ID.
+Every chunker output SHALL convert through a validated boundary into deterministic Qdrant point-identity inputs, one provider-owned payload version, and one provider-owned flat JSON `chunk` object before SQLite state, embedding, or Qdrant code consumes it. The chunk object SHALL include `content` and deterministic `ordinal` plus fixed-cardinality provider/chunker fields such as `pages`, `bounding_boxes`, `semantic_paths`, `node_types`, and `content_types` when available. It SHALL NOT include a duplicate chunk ID.
 
 #### Scenario: MinerU-specific chunk is indexed
 - **WHEN** a MinerU-native chunker emits a specialized chunk
@@ -83,25 +83,25 @@ Provider-local specialized chunks SHALL use `ChunkProvenance<T>` where `T` imple
 - **THEN** it defines its provider-local provenance and flat chunk-payload projection before its chunks can be stored or retrieved
 
 ### Requirement: Chunk payload providers SHALL advertise Qdrant indexes
-Each provider/chunker materializer SHALL provide its flat JSON chunk object and zero or more absolute field-path/Qdrant-index-schema declarations for chunk fields it owns.
+Each provider/chunker materializer SHALL provide its payload version, flat JSON chunk object, and zero or more absolute field-path/Qdrant-index-schema declarations for chunk fields it owns. It MAY return the approved pinned Qdrant index-schema value types but SHALL NOT construct a Qdrant client, inspect a collection, or execute a mutation.
 
 #### Scenario: MinerU chunk metadata is materialized
 - **WHEN** a MinerU-native chunk includes content kinds, page span, table, equation, code, footnote, or block-reference information
 - **THEN** the materialized flat chunk object stores those values and MinerU advertises any Qdrant indexes it requires for them
 
 #### Scenario: Metadata conflicts with canonical fields
-- **WHEN** specialized chunk metadata attempts to overwrite canonical identity, text, provenance, location, or Zotero metadata fields
+- **WHEN** specialized chunk materialization attempts to write outside its reserved `chunk` root or overwrite another payload provider's root
 - **THEN** materialization rejects the chunk with a structured metadata-validation error
 
 ### Requirement: Chunk payload materialization SHALL require an object
 The materialization boundary SHALL require the provider-owned chunk fragment to be a JSON object rooted under `chunk`.
 
-#### Scenario: Oversized or invalid metadata is produced
-- **WHEN** a specialized chunk supplies metadata outside its declared namespace or with an invalid JSON value shape
+#### Scenario: Invalid chunk payload is produced
+- **WHEN** a specialized chunk supplies a non-object fragment or violates its provider-owned fixed field contract
 - **THEN** materialization rejects the chunk before SQLite state or Qdrant payload construction
 
 ### Requirement: Deterministic point identity SHALL distinguish chunk outputs by ordinal
-Qdrant point identity SHALL derive from stable parent and attachment keys, attachment-content identity, provider/extraction identity, provider-document identity, chunker identity/configuration fingerprint, and deterministic output ordinal. Payload fields, normalized content, full location enrichment, and Zotero metadata SHALL NOT affect point identity.
+Qdrant point identity SHALL derive from configured Zotero library identity, stable parent and attachment keys, attachment-content identity, provider/extraction identity, provider-document identity, chunker identity/configuration fingerprint, and deterministic output ordinal. Payload fields, normalized content, full location enrichment, Zotero metadata, and Qdrant collection name SHALL NOT affect point identity.
 
 #### Scenario: Same provider representation is reindexed
 - **WHEN** the same provider document is chunked with unchanged chunker configuration

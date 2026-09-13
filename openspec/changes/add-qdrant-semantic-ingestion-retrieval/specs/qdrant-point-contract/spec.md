@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: Qdrant points SHALL use deterministic point identity and multiform payloads
-Each indexed chunk SHALL produce one Qdrant point whose deterministic UUID is the only durable chunk linkage identifier. A concrete `PointIdentityInputs` contract SHALL contain stable Zotero parent and attachment keys, attachment-content identity, provider/extraction and provider-document identity, chunker identity/configuration, and deterministic chunk ordinal. The UUID SHALL derive only from that contract. Payload values, chunk content, content digests, and location enrichment SHALL NOT affect point identity; any legacy content/location-derived chunk ID SHALL NOT be used as the Qdrant point ID.
+Each indexed chunk SHALL produce one Qdrant point whose deterministic UUID is the only durable chunk linkage identifier. A concrete `PointIdentityInputs` contract SHALL contain configured Zotero library type and ID, stable parent and attachment keys, attachment-content digest, provider kind, extraction-processing identity, provider-document identity, chunker identity, chunker-configuration digest, and deterministic `u64` chunk ordinal in that fixed order. Every textual value SHALL use its validated canonical UTF-8 representation, prefixed by an unsigned 32-bit big-endian byte length; ordinal SHALL use unsigned 64-bit big-endian bytes. The application namespace SHALL be `UUIDv5(UUID_NAMESPACE_URL, "urn:zotero-mcp:qdrant-point")`; the point UUID SHALL be UUIDv5 of the canonical input bytes in that namespace. Qdrant collection name SHALL scope ledger synchronization but SHALL NOT enter point UUID derivation. Payload values, chunk content, content digests, and location enrichment SHALL NOT affect point identity; any legacy content/location-derived chunk ID SHALL NOT be used as the Qdrant point ID.
 
 #### Scenario: One document produces multiple chunks
 - **WHEN** one deterministic provider/chunker run emits chunks with different ordinals
@@ -10,6 +10,14 @@ Each indexed chunk SHALL produce one Qdrant point whose deterministic UUID is th
 #### Scenario: One provider run repeats an ordinal
 - **WHEN** one deterministic provider/chunker run emits more than one chunk with the same ordinal
 - **THEN** materialization fails before Qdrant mutation rather than silently colliding on a point UUID
+
+#### Scenario: Identical Zotero keys occur in different libraries
+- **WHEN** two configured libraries expose the same parent and attachment keys
+- **THEN** their different library identities produce distinct Qdrant point UUIDs
+
+#### Scenario: Point identity implementation is verified
+- **WHEN** the implementation serializes checked-in golden `PointIdentityInputs`
+- **THEN** it produces the exact checked-in expected UUID values without an additional identity-contract version field
 
 ### Requirement: V1 Payload providers SHALL compose three reserved JSON roots
 The complete Qdrant payload SHALL be an untyped JSON object composed from `zotero.parent_item`, `zotero.attachment`, and `chunk`. Zotero payload fields SHALL preserve Zotero source casing. The provider/chunker-owned `chunk` object SHALL be flat and may include `content`, `ordinal`, and other provider facts. Every provider schema SHALL assign one canonical field name and stable JSON type/cardinality to each fact. MinerU SHALL use array-valued `pages`, `bounding_boxes`, `semantic_paths`, `node_types`, and `content_types`; zero values omit the optional field and one value uses a one-element array. `bounding_boxes` SHALL preserve extracted-document values as a list of objects shaped as `{ "page": <page>, "bbox": <bbox> }` without declaring a Qdrant payload-index schema for the composite value. `semantic_paths` SHALL be a list of path lists. Singular alternatives such as `page` alongside `pages` SHALL NOT be emitted. MinerU chunks SHALL support spanning multiple source nodes and pages. The payload SHALL NOT store a duplicate chunk ID.
@@ -23,25 +31,44 @@ The complete Qdrant payload SHALL be an untyped JSON object composed from `zoter
 - **THEN** `chunk.pages` is a one-element array and no alternative `chunk.page` key is emitted
 
 ### Requirement: Payload-part providers SHALL advertise payload indexes
-Each payload-part provider SHALL emit an owned JSON object and zero or more absolute Qdrant field-index declarations using the pinned `qdrant-client` field-index types directly rather than an application mirror enum. Identical declarations SHALL deduplicate. The same path declared with incompatible Qdrant schema types SHALL fail before collection mutation.
+Each payload-part provider SHALL emit a provider-owned payload version, an owned JSON object, and zero or more absolute Qdrant field-index declarations using the pinned `qdrant-client` field-index types directly. Providers MAY declare index fragments but SHALL NOT instantiate Qdrant clients, inspect/reconcile collections, or perform Qdrant mutations. Identical declarations SHALL deduplicate; two desired declarations assigning incompatible schemas to the same path SHALL fail configuration before collection mutation. This desired-declaration conflict is distinct from reconciling one valid changed declaration against an older Qdrant index.
+
+V1 has no global user-configurable payload-index toggle. The Zotero payload provider SHALL initially declare keyword indexes for parent/attachment keys, parent `itemType`, parent `collections`, parent `tags.tag`, and attachment `contentType`. The MinerU chunk payload provider SHALL initially declare an integer index for `chunk.pages` and keyword indexes for `chunk.node_types` and `chunk.content_types`. Other preserved fields remain filterable through native Qdrant behavior but are not proactively indexed until their owning provider deliberately adds a versioned declaration.
 
 #### Scenario: Zotero tags are declared as keyword values
-- **WHEN** the Zotero payload provider advertises `zotero.parent_item.tags` as `keyword`
+- **WHEN** the Zotero payload provider advertises `zotero.parent_item.tags.tag` as `keyword`
 - **THEN** collection reconciliation creates or validates a keyword payload index for that field path
 
+#### Scenario: Provider preserves a field without declaring an index
+- **WHEN** a payload contains a provider-owned field outside the initial declaration set
+- **THEN** ingestion preserves the field without creating a proactive Qdrant payload index for it
+
 ### Requirement: Collection setup SHALL reconcile provider-declared indexes
-Before ingesting points, the orchestrator SHALL collect payload-index declarations and ask the Qdrant integration to compare them with collection `payload_schema`. Compatible indexes SHALL be reused, missing indexes SHALL be created with `wait=true`, and incompatible existing indexes SHALL produce a structured compatibility failure.
+Before ingesting points, the orchestrator SHALL collect provider payload versions and payload-index declarations and ask the Qdrant integration to compare them with collection `payload_schema`. Compatible indexes SHALL be reused and missing indexes SHALL be created with `wait=true`. When the same path has a changed schema type, Qdrant integration SHALL delete the old payload index and create the declared replacement with `wait=true`; payload values remain intact while Qdrant rebuilds the operational index. A provider payload-version change SHALL mark affected point payloads stale for deterministic replacement without a global application payload fingerprint.
+
+`wait=true` SHALL mean that the individual schema or point mutation is applied and confirmed by Qdrant. It SHALL NOT be described as completing background optimizer/index-rebuild work or making the multi-operation sync plan atomic. Replacing an index on a populated collection SHALL emit a brief maintenance warning because query performance may be affected while Qdrant rebuilds structures.
 
 #### Scenario: Required index is absent
 - **WHEN** collection information lacks a provider-declared field index
 - **THEN** Qdrant integration creates it and confirms completion before point ingestion
 
-### Requirement: V1 collection configuration changes SHALL fail safely without automatic vector migration
-Compatible existing named vectors and payload indexes SHALL be reused, and missing compatible payload indexes MAY be created. An existing named vector with incompatible kind, dimension, or distance SHALL fail compatibility validation. Adding a configured named vector to a non-empty collection SHALL require an explicit reindex rather than beginning a partial online backfill. Removing a vector from static configuration SHALL leave its existing Qdrant data untouched until an explicit maintenance operation is defined.
+#### Scenario: Provider changes an indexed field schema
+- **WHEN** a bumped provider payload version declares a different Qdrant field-index type for an existing path
+- **THEN** Qdrant integration replaces that operational payload index, confirms the individual mutations, emits a brief rebuild warning, and orchestration marks provider payloads stale without deleting stored payload fields
+
+### Requirement: Missing configured collections SHALL be created from static configuration
+When a configured Qdrant collection is absent, Qdrant integration SHALL create it with all currently configured dense and sparse named-vector definitions, confirm creation with `wait=true`, and then reconcile provider-declared payload indexes. Existing collections SHALL be validated before point mutation.
+
+#### Scenario: First ingestion targets an absent collection
+- **WHEN** the external Qdrant service is reachable but the configured collection does not exist
+- **THEN** Qdrant integration creates the collection and its current named-vector configuration before creating payload indexes or ingesting points
+
+### Requirement: V1 collection configuration changes SHALL reconcile additive vectors without blocking synchronization
+Compatible existing named vectors and payload indexes SHALL be reused. An existing named vector with incompatible kind, dimension, or distance SHALL fail compatibility validation. A configured named vector absent from an existing collection SHALL be added with `wait=true`; current ingestion and synchronization SHALL continue, while existing collection-scoped target memberships are marked stale for that vector and delivery emits brief guidance to run `index sync`. Removing a vector from static configuration SHALL leave its existing Qdrant data untouched until an explicit maintenance operation is defined.
 
 #### Scenario: New vector is configured for a populated collection
 - **WHEN** static configuration adds a named vector that is absent from a non-empty collection
-- **THEN** collection validation fails with explicit reindex guidance and does not create a partially populated vector
+- **THEN** Qdrant integration adds the vector, current synchronization continues, existing targets are marked stale for that vector, and delivery warns that `index sync` will backfill stale chunks
 
 ### Requirement: Arbitrarily named collection vectors SHALL bind one payload string path to one embedding profile
 Every configured named vector SHALL have an arbitrary user-selected Qdrant vector name and reference exactly one dense or sparse embedding profile, one dot-delimited payload path, and a `required` boolean that defaults to `true`. Names such as `dense` and `sparse` SHALL NOT be reserved or implicitly created. The profile namespace determines vector kind. The selected value SHALL be a string. V1 SHALL NOT support wildcard paths, expressions, templates, labels, implicit coercion, multiple-field concatenation, or configurable query/document preprocessing.
@@ -65,6 +92,26 @@ Local dense and sparse profiles SHALL live in separate configuration namespaces 
 - **WHEN** a dense or sparse profile model string cannot resolve through the corresponding FastEmbed catalog
 - **THEN** configuration or initialization fails with the dependency error and profile context
 
+### Requirement: Local embedding execution SHALL isolate FastEmbed blocking work
+FastEmbed model initialization and dense/sparse inference SHALL execute through a bounded blocking adapter rather than directly on a Tokio worker. FastEmbed SHALL continue to own catalog resolution, download, cache, tokenizer, ONNX session, and platform errors.
+
+#### Scenario: Async ingestion requests local embeddings
+- **WHEN** orchestration invokes a local dense or sparse profile
+- **THEN** the embedding adapter performs synchronous FastEmbed work on its blocking boundary and returns concrete vectors without blocking the async runtime worker
+
+### Requirement: Remote dense backends SHALL have explicit OpenAI-compatible configuration and bounded batching
+A named OpenAI-compatible backend SHALL configure `base_url`, `api_key_env`, and optional operational overrides. A named Azure OpenAI backend SHALL configure `endpoint`, `deployment`, `api_version`, `api_key_env`, and optional overrides. Dense profiles referencing a remote backend SHALL declare logical model and effective dimension separately from Azure deployment routing. Defaults SHALL be request timeout 60 seconds, concurrency four, three total attempts, maximum 128 inputs per batch, maximum 8,000 estimated tokens per input, and maximum 250,000 estimated tokens per batch.
+
+The adapter SHALL preserve response order by returned index, validate result count/finiteness/dimension, respect `Retry-After`, and retry only connection failures, HTTP 429, and HTTP 5xx within the attempt bound. Authentication, invalid model/input, and exhausted-quota failures SHALL be terminal. It SHALL reject oversized individual inputs before sending a request and complete all embedding requests before the first Qdrant mutation.
+
+#### Scenario: Azure deployment name differs from model identity
+- **WHEN** an Azure backend routes a dense profile through a configured deployment
+- **THEN** deployment controls request routing while the profile's logical model and effective dimension control vector compatibility
+
+#### Scenario: Remote response is indexed out of request order
+- **WHEN** an embedding response returns indexed entries in a different order
+- **THEN** the adapter restores deterministic input order before building named Qdrant vectors
+
 ### Requirement: Dense vector shape SHALL be resolved before collection compatibility
 Local dense vector dimensions SHALL come from initialized FastEmbed model metadata. Remote dense profiles SHALL configure their effective dimensions. Each dense collection vector MAY configure its Qdrant distance and SHALL default to cosine when omitted. Sparse vectors SHALL NOT declare dense dimension or distance values.
 
@@ -75,7 +122,7 @@ Local dense vector dimensions SHALL come from initialized FastEmbed model metada
 ### Requirement: Complete payload replacement SHALL drive profile-specific vector invalidation
 When source payload input changes, the orchestrator SHALL rebuild all payload parts and replace the complete desired payload for retained points. It SHALL compare each configured named vector's selected previous and desired string plus embedding-profile identity. Unselected-field changes SHALL preserve that vector; selected-string or embedding-profile changes SHALL re-embed that vector.
 
-The rebuilt provider chunk payload SHALL be obtained by rehydrating the retained provider artifact bundle and deterministically reconstructing the provider document and chunk outputs. The ledger SHALL NOT be required to retain a duplicate complete chunk payload.
+The rebuilt provider chunk payload SHALL be obtained by rehydrating the retained provider artifact bundle and deterministically reconstructing the provider document and chunk outputs. Steady-state ledger target/membership rows SHALL NOT retain a duplicate complete chunk payload; pending/retryable immutable jobs SHALL retain complete desired payload/input snapshots for exact replay and MAY prune them after terminal application.
 
 #### Scenario: Parent abstract changes and only the abstract vector selects it
 - **WHEN** `zotero.parent_item.abstractNote` changes while chunk content remains stable
@@ -89,7 +136,7 @@ Payload-provider input changes SHALL rebuild and replace the complete intended p
 - **THEN** ingestion updates that named vector without deleting its dense vectors or payload
 
 ### Requirement: Vector synchronization SHALL converge through one persisted desired job
-The orchestrator SHALL persist one immutable desired sync job and dispatch the corresponding `VectorSyncPlan`. Qdrant ingestion SHALL compute every required embedding before its first Qdrant mutation, then execute deterministic idempotent operations with `wait=true` in this order: create/upsert new desired points with complete payload and desired vectors; replace complete payloads on retained points and update changed/new vectors; remove stale named vectors; delete points with no remaining desired vector memberships. It SHALL return `ConfirmedVectorSync` containing matching job ID, target, generation, plan digest, and resulting point/vector memberships only after every required operation succeeds. Partial or uncertain outcomes SHALL leave the orchestrator-owned job pending for complete replay and SHALL NOT require rollback or a distributed transaction.
+The orchestrator SHALL persist one immutable desired sync job and dispatch the corresponding `VectorSyncPlan`. Qdrant ingestion SHALL compute every required embedding before its first Qdrant mutation, then execute deterministic idempotent operations with `wait=true` in this order: create/upsert new desired points with complete payload and desired vectors; replace complete payloads on retained points and update changed/new vectors; remove stale named vectors; delete points with no remaining desired vector memberships. Replay SHALL treat an already-present desired point, already-equal payload/vector, already-absent stale vector, already-deleted orphan point, and already-existing compatible collection/index as convergence after re-reading compatibility where needed. It SHALL return `ConfirmedVectorSync` containing matching library, target, collection, job ID, generation, plan digest, and desired resulting point/vector memberships—not merely RPC acknowledgement counts—only after every required operation converges. Partial or uncertain outcomes SHALL leave the orchestrator-owned job pending for complete replay and SHALL NOT require rollback or a distributed transaction.
 
 #### Scenario: Qdrant fails after applying only part of a sync job
 - **WHEN** a deterministic sync operation returns an error or uncertain outcome before every operation is confirmed
@@ -104,7 +151,7 @@ The orchestrator SHALL persist one immutable desired sync job and dispatch the c
 - **THEN** the orchestrator rejects it and does not advance ledger state
 
 ### Requirement: Qdrant SHALL be externally managed in V1
-The application SHALL connect using `qdrant.grpc_url`, MAY load credentials from the environment variable named by `qdrant.api_key_env`, and SHALL apply `qdrant.request_timeout_seconds`. It SHALL NOT manage the Qdrant process or container lifecycle. Repository development recipes SHALL provide local start, readiness, and stop operations using the official pinned Qdrant 1.19.0 Docker image, loopback REST/gRPC ports, and the named volume `zotero-mcp-qdrant-data`. Stop SHALL remove the disposable container without deleting that volume.
+The application SHALL connect using `qdrant.grpc_url`, MAY load credentials from the environment variable named by `qdrant.api_key_env`, and SHALL apply `qdrant.request_timeout_seconds` with a default of 30 seconds. It SHALL NOT manage the Qdrant process or container lifecycle. Repository development recipes SHALL provide local start, readiness, and stop operations using the official pinned Qdrant 1.19.0 Docker image, loopback REST/gRPC ports, and the named volume `zotero-mcp-qdrant-data`. Stop SHALL remove the disposable container without deleting that volume.
 
 #### Scenario: Application starts without reachable Qdrant
 - **WHEN** the configured external Qdrant endpoint is unavailable

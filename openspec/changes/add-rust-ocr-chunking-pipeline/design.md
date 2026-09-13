@@ -119,7 +119,7 @@ Alternatives considered:
 - Introduce a generic bundle-to-document trait: rejected because provider parsing is a concrete provider responsibility, not a currently required polymorphic seam.
 
 ### Decision: Retain the complete regular-file output tree as a bundle
-After successful CLI completion, the MinerU backend retains every regular file written below its private output root under a stable relative artifact name. A supported profile must yield one canonical Markdown artifact and one supported `content_list_v2` artifact; output discovery rejects missing or ambiguous required artifacts. The system relies on the private workspace and supported MinerU output contract and does not perform symlink-specific validation.
+After successful CLI completion, the MinerU backend retains every regular file written below its private output root under a stable relative artifact name. A supported profile must yield one canonical Markdown artifact and one supported `content_list_v2` artifact; output discovery rejects missing or ambiguous required artifacts. Output-tree collection validates every entry, accepts regular files only, and rejects symbolic links without following them.
 
 Rationale:
 - Retaining all outputs preserves future MinerU artifacts without an application-maintained allowlist.
@@ -180,20 +180,22 @@ Alternatives considered:
   rejected because it would couple OCR/indexing work to transport implementation
   and bypass the prerequisite bounded Zotero module.
 
-### Decision: The `index` concern exposes `add` and `sync` workflows with selectors
-The first indexing CLI surface will distinguish between explicit indexing requests and synchronization of already-indexed content.
+### Decision: The `index` concern exposes `extract`, `add`, and `sync` workflows with explicit scopes
+The first indexing CLI surface distinguishes extraction-only work, explicit collection-scoped indexing, and synchronization of ledger-tracked content.
 
 Initial commands:
-- `index add` for explicit indexing/upsert requests
-- `index sync` for synchronization of previously indexed content
+- `index extract` for extraction/cache work only
+- `index add --into <configured-qdrant-collection>` for explicit indexing/upsert requests
+- `index sync` for synchronization of every previously indexed library/target/collection scope
 
 Initial selectors:
-- `--collection <name>` to target all items in a Zotero collection
-- `--item <id-or-key>` to target a specific item
-- `--all` on `index add` to index or upsert the full library
+- exactly one of `--collection <name>`, `--item <id-or-key>`, or `--all` on `extract` and `add`
+- no selector or `--into` on `sync`
+- `--collection` resolves one unique collection name, recursively traverses descendants, and deduplicates parent items
 
 Default behavior:
-- `index sync` without selectors syncs every item currently represented in the local index state
+- `index sync` syncs every target currently represented in the local ledger, including collection-scoped vector/provider-version staleness
+- a valid selector with no compatible PDF attachments returns a successful no-work plan with a brief warning
 
 Rationale:
 - The indexing concern is operationally distinct from serving MCP requests.
@@ -288,7 +290,7 @@ Rationale:
 - This keeps extraction cache reuse scoped to attachment content and extraction processing.
 
 ### Decision: Preserve full source metadata in payload parts
-Each upserted Qdrant point will include the selected parent item's full Zotero metadata under `zotero.parent_item`, attachment metadata under `zotero.attachment`, and provider/chunker facts in the flat `chunk` object.
+Each upserted Qdrant point will include every selected parent-item field exposed by the curated Zotero domain contract under `zotero.parent_item`, curated attachment metadata under `zotero.attachment`, and provider/chunker facts in the flat `chunk` object. “Full Zotero metadata” never means raw SDK types, HTTP responses, or backend-routing details.
 
 Rationale:
 - Downstream Rust tools need full deserialization and document lineage.
@@ -348,7 +350,7 @@ Alternatives considered:
 - Globally configurable provider/chunker matrix: rejected because it permits unsupported combinations and weakens provider ownership.
 
 ### Decision: Parent orchestration owns Zotero metadata and content provenance
-Target resolution and orchestration own the Zotero item, attachment, source-version, and full metadata inputs. They construct `ContentProvenance` and pass it into the selected provider pipeline. A provider owns only extraction facts and its typed provider-local document provenance. Materialization combines those values into persisted orchestration state and payload parts; providers do not query or reinterpret Zotero transport or item metadata.
+Target resolution and orchestration own configured library identity and every item/attachment field exposed by the curated Zotero domain contract. They construct `ContentProvenance` and pass it into the selected provider pipeline. A provider owns only extraction facts and its typed provider-local document provenance. Materialization combines those values into persisted orchestration state and payload parts; providers do not query or reinterpret Zotero transport or raw SDK types.
 
 ### Decision: Semantic orchestration plans before mutation; delivery owns dry-run output
 Every `index extract`, `index add`, and `index sync` invocation first resolves targets and produces a concrete job plan from the selected configuration, current Zotero domain values, durable ledger records, and local artifact cache. Semantic orchestration exposes this deterministic plan to delivery and execution. The delivery layer owns `--dry-run` command handling and renders the plan without extraction, cache writes, ledger writes, embedding requests, vector writes, or external vector-database calls.
@@ -362,12 +364,12 @@ The MinerU V1 provider participates in artifact-bundle retention. Later provider
 
 For a vector-synchronized target, the ledger retains a manifest identity and enumerable prior deterministic point IDs paired with their embedding-profile vector names. The manifest identity detects a membership change cheaply; the retained members identify obsolete profile vectors when rechunking produces a smaller or otherwise changed set. A hash alone cannot safely support stale-point removal. The later Qdrant capability may delete a whole point only once the ledger establishes that no embedding-profile vector memberships remain.
 
-The orchestrator is the sole ledger operator. It persists one immutable desired vector-sync job and dispatches a concrete `VectorSyncPlan` containing job identity, target identity, desired generation, plan digest, collection, desired point IDs and complete payloads, each desired vector's configured profile/path/input/digest, and prior point/vector memberships. Qdrant ingestion computes required embeddings before mutation, applies the plan, and returns a `ConfirmedVectorSync` carrying the matching job/generation/digest and confirmed resulting memberships. Only the orchestrator validates that result and conditionally commits the ledger transition. The Qdrant capability never persists the job or reads/writes SQLx state directly.
+The orchestrator is the sole ledger operator. It persists one immutable desired vector-sync job and dispatches a concrete `VectorSyncPlan` containing job identity, configured library identity, attachment target, Qdrant collection, desired generation, plan digest, desired point IDs and complete payload/input snapshots, each desired vector's configured profile/path/input/digest, and prior point/vector memberships for that collection. Qdrant ingestion computes required embeddings before mutation, applies the plan, and returns a `ConfirmedVectorSync` carrying the matching library/target/collection/job/generation/digest and desired resulting memberships. Only the orchestrator validates that result and conditionally commits the ledger transition. Complete snapshots exist only for pending/retryable immutable jobs and may be pruned after terminal application; steady-state target/membership rows do not duplicate payloads. The Qdrant capability never persists jobs or reads/writes SQLx state directly.
 
-The application SHALL use `PointIdentityInputs` as the only durable Qdrant point-identity contract. Existing content/location-derived `ChunkIdentity` values are not Qdrant point IDs and SHALL be removed from the durable materialization boundary. Content and payload digests MAY be retained solely for change detection.
+The application SHALL use `PointIdentityInputs` as the only durable Qdrant point-identity contract. It includes configured library identity in addition to target and provider-processing identities. Existing content/location-derived `ChunkIdentity` values are not Qdrant point IDs and SHALL be removed from the durable materialization boundary. Content and payload digests MAY be retained solely for change detection.
 
-### Decision: Serialize V1 ledger dispatch per target with generation guards
-V1 permits one active dispatch per attachment target. Every target has a monotonic desired generation and an active job identifier. A newer target state is not dispatched until the active immutable job reaches a terminal state or is replayed after restart. Completion uses an atomic SQLx compare-and-set against target, active job, generation, and plan digest. A stale confirmation cannot advance or overwrite newer desired state. V1 does not introduce distributed workers or leases.
+### Decision: Serialize V1 ledger dispatch per library/target/collection scope with generation guards
+V1 permits one active dispatch per configured library, attachment target, and Qdrant collection. Every synchronization scope has a monotonic desired generation and an active job identifier. A newer desired state is not dispatched until the active immutable job reaches a terminal state or is replayed after restart. Completion uses an atomic SQLx compare-and-set against library, target, collection, active job, generation, and plan digest. A stale confirmation cannot advance another library, collection, or newer desired state. V1 does not introduce distributed workers or leases.
 
 ### Decision: Distinguish metadata payload changes from metadata-only indexing
 V1 does not create metadata-only documents. When Zotero parent or attachment metadata changes while attachment bytes and provider processing identities remain stable, the orchestrator reuses the retained extraction bundle, deterministically rebuilds chunks and the complete payload, and delegates per-vector selected-input comparison to Qdrant ingestion. Extraction is not rerun; only vectors whose selected input or profile identity changed are regenerated.
@@ -375,12 +377,15 @@ V1 does not create metadata-only documents. When Zotero parent or attachment met
 ### Decision: Distinguish temporary target unavailability from confirmed removal
 Transient Zotero/API/source failures preserve the last successful ledger generation and Qdrant points. Confirmed parent/attachment deletion, trash, detachment, or loss of V1 PDF compatibility creates an immutable deletion job from retained point/vector memberships. The ledger marks the target removed only after confirmed Qdrant deletion. A collection-selection change alone does not delete a target.
 
-### Decision: Use SQLx for the durable indexing-state adapter
-The first durable indexing-state adapter SHALL use SQLx with SQLite. The state-store port remains a small synchronous-domain conversation expressed in concrete records and deterministic transition results; the SQLx adapter performs its database I/O at the integration boundary and owns migrations/transactions. The implementation must not hold a database transaction or borrow across unrelated external awaits.
+### Decision: Use pinned SQLx for the durable indexing-state adapter
+The first durable indexing-state adapter SHALL use `sqlx = 0.9.0` with SQLite and `default-features = false`, enabling `runtime-tokio`, `sqlite`, `sqlite-bundled`, `migrate`, and `macros`. It SHALL use embedded migrations from `./migrations`, checked-in `.sqlx` offline query metadata, and `build.rs` change tracking for migrations. The adapter opens SQLite with create-if-missing, WAL journal mode, a five-second busy timeout, foreign keys enabled, `FULL` synchronous mode, and initial maximum pool size one.
+
+The state-store port remains a synchronous-domain conversation expressed in concrete records and deterministic transition results; the async SQLx adapter performs database I/O at the integration boundary and owns connections, migrations, row mapping, and short-lived transactions. SQLx calls run directly from async orchestration rather than through `spawn_blocking`. The implementation SHALL NOT hold a database transaction or borrow across Zotero, MinerU, embedding, or Qdrant awaits.
 
 Rationale:
 - SQLx provides checked query support, migrations, and async SQLite access compatible with the established external-I/O boundary.
 - A state-store port preserves focused in-memory test doubles without abstracting every semantic component.
+- Bundled SQLite preserves single-binary operation without requiring a system SQLite installation.
 
 Alternatives considered:
 - Continue with rusqlite: rejected for this capability because its synchronous access would require additional blocking isolation in the async orchestration path.
@@ -416,7 +421,3 @@ This change does not establish embedding-model, multivector, hybrid-search, rera
 5. Add a remote MinerU or alternative document-extraction backend in a later change if needed.
 
 Rollback is achieved by disabling indexing jobs without affecting the Rust MCP query or Zotero core contracts.
-
-## Open Questions
-
-- Which provider/chunker metadata paths should receive Qdrant indexes by default versus be enabled explicitly by configuration?

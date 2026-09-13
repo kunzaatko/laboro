@@ -3,6 +3,8 @@
 ### Requirement: Extraction artifact cache keys SHALL include attachment content identity and extraction processing identity
 The extraction artifact cache key SHALL incorporate attachment bytes identity together with provider kind, pinned provider package/version, the normalized effective extraction arguments, and provider-document parser schema version. Application-generated source and output workspace paths, execution deadline, and diagnostics SHALL NOT affect the key.
 
+The cache MAY reuse an identical bundle across configured Zotero libraries because byte identity plus complete extraction-processing identity determines the provider artifact and no Zotero metadata is cached. Library identity SHALL remain mandatory in ledger targets and Qdrant point identity so shared artifact reuse cannot merge state or memberships.
+
 #### Scenario: Same attachment, same OCR configuration
 - **WHEN** the same attachment bytes are processed with the same pinned provider version, equivalent effective arguments, and provider-document parser schema
 - **THEN** the pipeline resolves the same extraction-artifact cache key and may reuse the existing cached artifact
@@ -10,6 +12,10 @@ The extraction artifact cache key SHALL incorporate attachment bytes identity to
 #### Scenario: Same attachment, different OCR configuration
 - **WHEN** the same attachment bytes are processed with a different provider, effective arguments, pinned provider version, or provider-document parser schema
 - **THEN** the pipeline resolves a different cache key and does not treat the previous extraction artifact as equivalent
+
+#### Scenario: Two libraries contain byte-identical attachments
+- **WHEN** two library-scoped targets have identical attachment bytes and extraction-processing identity
+- **THEN** they may reuse one extraction artifact while retaining distinct library-scoped ledger targets and Qdrant point IDs
 
 ### Requirement: Extraction cache invalidation SHALL depend on extraction inputs
 The system SHALL invalidate extraction artifact reuse based on attachment-content or extraction-processing identity changes.
@@ -51,7 +57,7 @@ The cache model SHALL treat the complete MinerU CLI output bundle as the canonic
 - **THEN** it may derive that output from the canonical bundle rather than treating a materialized path as the primary cached identity
 
 ### Requirement: Provider parsing SHALL validate reusable artifact bundles
-The cache SHALL retain provider artifacts as opaque named entries. Cache loading SHALL complete ZIP traversal and CRC validation before provider parsing. Before a cached bundle is accepted for provider-document reuse, provider-local parsing SHALL validate the artifacts required by the selected V1 use and return a structured parsing failure for missing, ambiguous, or malformed inputs. MinerU document construction and chunking SHALL require exactly one valid `content_list_v2` artifact; Markdown and other output-tree artifacts remain retained but are not required for cached document construction or chunking in V1.
+The cache SHALL retain provider artifacts as opaque named entries. Cache loading SHALL complete ZIP traversal and CRC validation before provider parsing. A canonical MinerU bundle is valid for publication and reuse only when it contains one unambiguous canonical Markdown artifact and exactly one valid supported `content_list_v2` artifact. MinerU document construction and chunking consume only `content_list_v2`; Markdown remains a required retained bundle artifact for a later resource endpoint rather than a current chunking input. Missing, ambiguous, or malformed required artifacts invalidate the cache entry.
 
 #### Scenario: Cached bundle is unavailable but source attachment remains available
 - **WHEN** deterministic payload reconstruction finds a missing or invalid retained bundle and the resolved source PDF remains available
