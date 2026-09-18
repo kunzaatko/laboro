@@ -23,6 +23,8 @@ use self::grammar::{BackendKind, RootRaw, ZoteroRaw};
 use crate::semantic::planning::CollectionSelection;
 use crate::zotero::indexing_source::{LibraryIdentity, LibraryType};
 
+// TODO: library_id="0" is a bit weird. How is it used later in the pipeline? <17-09-2026>
+
 /// Built-in default root (lowest precedence), written in the documented V1
 /// grammar. Namespaces that are absent here stay absent unless a higher
 /// source introduces them.
@@ -86,6 +88,7 @@ impl ConfigError {
     fn from_toml(path: &Path, error: toml::de::Error) -> Self {
         // toml surfaces unknown fields inside deserialization errors; keep
         // the strict variant distinction required by the error taxonomy.
+        // TODO: Consider adding the fields and the span here. It is exposed by the Error struct. <17-09-2026>
         if error.message().contains("unknown field") {
             ConfigError::InvalidField {
                 message: error.message().to_owned(),
@@ -99,6 +102,8 @@ impl ConfigError {
     }
 }
 
+// FIX: There should also be a location for the Qdrant data. It must be checked whether the location
+// is configurable <17-09-2026>
 /// Immutable, resolved platform-derived storage locations.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ResolvedStorage {
@@ -335,6 +340,7 @@ fn env_override_value(env: &[(String, String)]) -> Result<toml::Value, ConfigErr
         ("ZOTERO_LIBRARY_ID", "zotero.library_id"),
         ("ZOTERO_LIBRARY_TYPE", "zotero.library_type"),
     ];
+    // FIX: I could use the helper here that is used for the secrets resolution <17-09-2026>
     for (env_key, dotted_path) in allowlist {
         let Some((_, value)) = env.iter().find(|(key, _)| key == env_key) else {
             continue;
