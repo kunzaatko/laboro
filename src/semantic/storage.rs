@@ -41,6 +41,15 @@ pub(crate) trait BundleRehydrator {
         identity: &str,
         artifacts: BTreeMap<String, Vec<u8>>,
     ) -> RouteResult<Box<dyn ProviderArtifactBundle>>;
+
+    /// Validate a set of named artifacts as a complete, well-formed bundle of
+    /// this provider's kind (`ocr-cache-key-invalidation`: "Provider parsing
+    /// SHALL validate reusable artifact bundles").
+    ///
+    /// Cache publication and cache reuse call this before a bundle is
+    /// finalized or served; providers enforce their required-artifact rules
+    /// without exposing provider-native types to generic storage code.
+    fn validate(&self, artifacts: &BTreeMap<String, Vec<u8>>) -> RouteResult<()>;
 }
 
 /// Result type used by retention/retrieval routes.
@@ -51,8 +60,14 @@ pub(crate) type RouteResult<T> = Result<T, StorageError>;
 pub(crate) struct RetentionReceipt {
     /// The stable bundle identity (cache key) that artifacts were stored under.
     pub(crate) identity: String,
-    /// The named artifacts actually written.
+    /// The named artifacts of the retained bundle. When `reused` is true
+    /// these are the candidate bundle's names — the retained first-writer
+    /// entry may hold a different (valid) manifest, and nothing was written
+    /// by the reusing call.
     pub(crate) stored: Vec<String>,
+    /// Whether an already valid entry was reused instead of newly written
+    /// (no-clobber publication: a valid winner is never overwritten).
+    pub(crate) reused: bool,
 }
 
 /// Structured retention/storage failure.
@@ -70,6 +85,19 @@ pub(crate) enum StorageError {
     /// An I/O failure while persisting or reading raw artifacts.
     #[error("storage I/O error: {0}")]
     Io(#[from] std::io::Error),
+    /// A cache entry failed validation (unsafe names, CRC, duplicates, or
+    /// provider required-artifact rules).
+    #[error("invalid cache entry: {0}")]
+    InvalidEntry(String),
+    /// A fresh publication lock is currently held by another publisher.
+    #[error("publication lock held for cache key `{0}`")]
+    LockHeld(String),
+    /// A canonical identity encoding field exceeded its u32 length prefix.
+    #[error(transparent)]
+    LengthPrefix(#[from] crate::semantic::extraction::LengthPrefixError),
+    /// An artifact name failed the safe normalized relative-path contract.
+    #[error(transparent)]
+    UnsafeArtifactName(#[from] crate::semantic::extraction::ArtifactNameError),
 }
 
 /// Where retained raw artifact blobs are actually persisted.
@@ -127,6 +155,7 @@ impl StorageRoutes {
                 Ok(RetentionReceipt {
                     identity,
                     stored,
+                    reused: false,
                 })
             }
         }
@@ -156,6 +185,11 @@ impl StorageRoutes {
         if read.is_empty() {
             return Err(StorageError::Rehydrate(kind.to_string(), format!("no stored artifacts for `{identity}`")));
         }
+        // Provider validation runs BEFORE rehydration so a malformed or
+        // incomplete artifact set never reconstructs a bundle through the
+        // generic dispatch (ocr-cache-key-invalidation: "Provider parsing
+        // SHALL validate reusable artifact bundles").
+        route.validate(&read)?;
         route.rehydrate(identity, read)
     }
 }
@@ -218,21 +252,45 @@ mod tests {
         routes.register(ProviderId::Mineru, Box::new(MineruRehydrator));
         let sink = ArtifactSink::memory();
 
-        // Retain a MinerU bundle through the generic helper.
+        // Retain a VALID MinerU bundle through the generic helper (the
+        // dispatch path validates required artifacts before rehydration).
         let bundle = MineruArtifactBundle::new(
             "mineru-1",
-            std::collections::BTreeMap::from([("content_list_v2.json".to_string(), b"[]".to_vec())]),
+            std::collections::BTreeMap::from([
+                ("paper.md".to_string(), b"# hi".to_vec()),
+                ("paper_content_list_v2.json".to_string(), b"[]".to_vec()),
+            ]),
         );
         let receipt = routes.retain_bundle(&sink, &bundle).unwrap();
         assert_eq!(receipt.identity, "mineru-1");
-        assert_eq!(receipt.stored, vec!["content_list_v2.json"]);
+        assert_eq!(receipt.stored, vec!["paper.md", "paper_content_list_v2.json"]);
 
-        // Rehydrate via enum-driven dispatch; the route reconstructs the
-        // provider bundle without generic storage matching its internals.
+        // Rehydrate via enum-driven dispatch; the route validates the
+        // required artifacts, then reconstructs the provider bundle without
+        // generic storage matching its internals.
         let rehydrated = routes.retrieve_bundle(ProviderId::Mineru, "mineru-1", &sink).unwrap();
         assert_eq!(rehydrated.identity(), "mineru-1");
-        assert_eq!(rehydrated.manifest(), vec!["content_list_v2.json"]);
-        assert_eq!(rehydrated.artifact("content_list_v2.json"), Some(b"[]".as_slice()));
+        assert_eq!(rehydrated.manifest(), vec!["paper.md", "paper_content_list_v2.json"]);
+        assert_eq!(rehydrated.artifact("paper.md"), Some(b"# hi".as_slice()));
+    }
+
+    #[test]
+    fn dispatch_rejects_invalid_bundles_before_rehydration() {
+        use crate::semantic::extraction::mineru::{MineruArtifactBundle, MineruRehydrator};
+
+        let mut routes = StorageRoutes::default();
+        routes.register(ProviderId::Mineru, Box::new(MineruRehydrator));
+        let sink = ArtifactSink::memory();
+
+        // A bundle missing the required Markdown artifact: dispatch must
+        // refuse to rehydrate it.
+        let bundle = MineruArtifactBundle::new(
+            "mineru-bad",
+            std::collections::BTreeMap::from([("x_content_list_v2.json".to_string(), b"[]".to_vec())]),
+        );
+        routes.retain_bundle(&sink, &bundle).unwrap();
+        let err = routes.retrieve_bundle(ProviderId::Mineru, "mineru-bad", &sink).unwrap_err();
+        assert!(matches!(err, StorageError::InvalidEntry(_)), "expected InvalidEntry, got {err}");
     }
 
     #[test]

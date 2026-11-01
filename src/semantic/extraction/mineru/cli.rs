@@ -6,16 +6,23 @@
 //! 1. Validates caller-supplied extra arguments, rejecting any that would
 //!    override the application-owned source/output path or redirect to an
 //!    existing MinerU API service (task 5.2).
-//! 2. Creates a private temporary workspace owned by the application (task 5.3).
+//! 2. Creates a private temporary workspace owned by the application (task 5.3)
+//!    and stages a private copy of the source file into it, so the child reads
+//!    an execution-scoped snapshot rather than a shared mutable path
+//!    (zotero-indexing-source-contract: one execution-scoped local path for
+//!    MinerU).
 //! 3. Invokes the pinned `uvx --from mineru[all]==<version> mineru` CLI for one
 //!    source input with no shell, forwarding supported caller tokens literally
 //!    in order (task 5.2).
 //! 4. Waits for completion — or kills and reaps the child on an opt-in deadline
-//!    or cancellation, returning distinct failures (tasks 5.3, 5.4).
+//!    or cancellation, returning distinct failures (tasks 5.3, 5.4). The
+//!    workspace — including the staged source copy — is removed only after the
+//!    child has been terminated and reaped.
 //! 5. Collects every regular file beneath the private output tree into a
-//!    [`MineruArtifactBundle`] with stable relative names, requiring one
-//!    unambiguous Markdown artifact and one supported `content_list_v2` artifact
-//!    (task 5.5).
+//!    [`MineruArtifactBundle`] with safe normalized relative names, rejecting
+//!    symlinks, non-regular files, unsafe names, and duplicates, and validating
+//!    that exactly one Markdown artifact and one `_content_list_v2.json`
+//!    artifact are present and well-formed (task 5.5).
 //!
 //! The backend returns an [`ExtractionResult`] (identity + bundle) only — it does
 //! not return a parsed `MineruDocument`; provider-local parsing derives the
@@ -26,7 +33,7 @@
 //! and diagnostics are deliberately excluded.
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
@@ -36,7 +43,9 @@ use tokio::process::{Child, Command};
 use tokio_util::sync::CancellationToken;
 
 use crate::semantic::extraction::mineru::MineruArtifactBundle;
-use crate::semantic::extraction::{ExtractionBackend, ExtractionId, ExtractionResult};
+use crate::semantic::extraction::{
+    ExtractionBackend, ExtractionId, ExtractionResult, hash_u32_prefixed, validate_artifact_name,
+};
 
 /// The pinned MinerU package/version supported by this backend.
 ///
@@ -95,12 +104,26 @@ pub(crate) enum MineruCliError {
     /// The extraction was cancelled by the caller and the child was reaped.
     #[error("extraction was cancelled")]
     Cancelled,
-    /// The extraction completed but a required output artifact was missing.
-    #[error("extraction output missing required artifact: {0}")]
-    MissingOutput(String),
-    /// The extraction completed but a required output artifact was ambiguous.
-    #[error("extraction output has ambiguous required artifact: {0}")]
-    AmbiguousOutput(String),
+    /// A required output artifact failed validation (missing, ambiguous,
+    /// non-UTF-8 Markdown, or unparseable `content_list_v2`).
+    #[error(transparent)]
+    InvalidRequiredArtifact(#[from] crate::semantic::extraction::mineru::MineruParseError),
+    /// The output tree contained an unsafe artifact name.
+    #[error(transparent)]
+    UnsafeArtifactName(#[from] crate::semantic::extraction::ArtifactNameError),
+    /// The output tree contained a duplicate artifact name.
+    #[error("extraction output has duplicate artifact name: {0}")]
+    DuplicateArtifactName(String),
+    /// The output tree contained a non-regular file (symlink or special file).
+    #[error("extraction output contains a non-regular file: {0}")]
+    NonRegularFile(String),
+    /// The output tree contained a file whose name is not valid UTF-8.
+    #[error("extraction output has a non-UTF-8 artifact name: {0}")]
+    NonUtf8ArtifactName(String),
+    /// The canonical extraction-identity encoding failed (a field exceeded
+    /// its `u32` length prefix).
+    #[error(transparent)]
+    IdentityEncoding(#[from] crate::semantic::extraction::LengthPrefixError),
     /// A private-workspace or output-tree I/O failure.
     #[error("extraction I/O error: {0}")]
     Io(#[from] std::io::Error),
@@ -208,25 +231,45 @@ impl MineruCliBackend {
     }
 
     /// The deterministic extraction/processing identity for the given effective
-    /// caller args (task 5.7), derived from the pinned version and the
-    /// normalized ordered arguments. Generated workspace paths, timeout, and
-    /// diagnostics never affect this identity.
-    pub(crate) fn processing_identity(&self, extra_args: &[String]) -> String {
-        let args_hash = canonical_args_hash(extra_args);
-        format!(
-            "{}@{}::args={}",
+    /// caller args (task 5.7), derived from the pinned version and the exact
+    /// canonical package-coordinate bytes plus the ordered argument tokens.
+    /// Generated workspace paths, timeout, and diagnostics never affect this
+    /// identity.
+    pub(crate) fn processing_identity(
+        &self,
+        extra_args: &[String],
+    ) -> Result<String, crate::semantic::extraction::LengthPrefixError> {
+        let digest = self.config_digest(extra_args)?;
+        Ok(format!(
+            "{}@{}::config={}",
             crate::semantic::provider::ProviderId::Mineru.as_str(),
             self.config.mineru_version(),
-            args_hash
-        )
+            hex::encode(digest)
+        ))
     }
 
-    /// A canonical config digest of the effective caller arguments suitable for
-    /// [`crate::semantic::cache::ExtractionCacheKey::derive`] (task 5.7). The
-    /// pinned version is carried separately by the cache key; timeout, generated
-    /// paths, and diagnostics are excluded.
-    pub(crate) fn config_digest(&self, extra_args: &[String]) -> [u8; 32] {
-        hash_domain_separated(b"zotero-mcp/mineru-cli-args/v1\0", extra_args)
+    /// A canonical config digest of the exact package coordinate and the
+    /// ordered effective caller arguments, suitable for
+    /// [`crate::semantic::cache::ExtractionCacheKey::derive`] (task 5.7):
+    /// `ocr-cache-key-invalidation` requires the identity to include the
+    /// canonical package-coordinate bytes `mineru[all]==3.4.5` and every
+    /// accepted argument token byte-for-byte in original order with `u32`
+    /// big-endian length prefixes. The pinned version is carried separately
+    /// by the cache key; timeout, generated paths, and diagnostics are
+    /// excluded.
+    pub(crate) fn config_digest(
+        &self,
+        extra_args: &[String],
+    ) -> Result<[u8; 32], crate::semantic::extraction::LengthPrefixError> {
+        use sha2::Digest;
+
+        let mut hasher = sha2::Sha256::new();
+        hasher.update(b"zotero-mcp/mineru-cli-config/v1\0");
+        hash_u32_prefixed(&mut hasher, "package coordinate", PINNED_MINERU_SPEC.as_bytes())?;
+        for arg in extra_args {
+            hash_u32_prefixed(&mut hasher, "argument token", arg.as_bytes())?;
+        }
+        Ok(hasher.finalize().into())
     }
 }
 
@@ -258,7 +301,19 @@ impl MineruCliBackend {
         let output_dir = workspace.path().join("out");
         std::fs::create_dir_all(&output_dir)?;
 
-        let mut child = self.spawn(source, &output_dir)?;
+        // Stage a private copy of the source into the workspace so the child
+        // reads an execution-scoped snapshot, never a shared mutable path
+        // (zotero-indexing-source-contract: one execution-scoped local path
+        // for MinerU). Staging is blocking file I/O, isolated from the async
+        // context; the workspace — and with it the staged copy — is removed
+        // only after the child has terminated and reaped.
+        let ws_root = workspace.path().to_path_buf();
+        let source_path = source.to_path_buf();
+        let staged = tokio::task::spawn_blocking(move || stage_source(&ws_root, &source_path))
+            .await
+            .map_err(|e| MineruCliError::Io(std::io::Error::other(e.to_string())))??;
+
+        let mut child = self.spawn(&staged, &output_dir)?;
 
         // Take the pipes for bounded concurrent draining; the readers are spawned
         // so a chatty child can never block on a full pipe.
@@ -295,9 +350,10 @@ impl MineruCliBackend {
             .await
             .map_err(|e| MineruCliError::Io(std::io::Error::other(e.to_string())))??;
 
-        // Identity captures pinned version + normalized effective args (task 5.7);
-        // generated paths, timeout, and diagnostics are excluded.
-        let identity = self.processing_identity(&self.config.extra_args);
+        // Identity captures pinned version + exact package coordinate +
+        // ordered effective args (task 5.7); generated paths, timeout, and
+        // diagnostics are excluded.
+        let identity = self.processing_identity(&self.config.extra_args)?;
         let id = ExtractionId::new(identity.clone());
 
         Ok(ExtractionResult {
@@ -420,45 +476,46 @@ async fn reap(child: &mut Child) {
     let _ = child.wait().await;
 }
 
-/// Recursively collect every regular file beneath `output_dir` into a bundle
-/// with stable relative artifact names (task 5.5), and validate that exactly one
-/// Markdown artifact and one supported `content_list_v2` artifact are present.
+/// Stage a private copy of `source` inside the extraction workspace.
 ///
-/// This is synchronous file I/O and runs under `spawn_blocking`. All non-required
-/// regular files are retained without a fixed allowlist; symlinks and special
-/// files are not traversed (the private-workspace/output contract holds).
+/// The staged copy keeps the original file name (MinerU derives output names
+/// from the input stem and may dispatch on the extension); a source without a
+/// file name falls back to the V1 PDF shape. The workspace's `TempDir` owner
+/// removes the staged copy only after this run's child has been terminated
+/// and reaped.
+fn stage_source(workspace_root: &Path, source: &Path) -> Result<PathBuf, MineruCliError> {
+    let file_name = source.file_name().unwrap_or_else(|| std::ffi::OsStr::new("source.pdf"));
+    let staged = workspace_root.join("source").join(file_name);
+    if let Some(parent) = staged.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::copy(source, &staged)?;
+    Ok(staged)
+}
+
+/// Recursively collect every regular file beneath `output_dir` into a bundle
+/// with safe normalized relative artifact names (task 5.5), and validate that
+/// exactly one Markdown artifact and one `_content_list_v2.json` artifact are
+/// present and well-formed.
+///
+/// This is synchronous file I/O and runs under `spawn_blocking`. All
+/// non-required regular files are retained without a fixed allowlist;
+/// symlinks, special files, unsafe names, and duplicate normalized names are
+/// rejected (ocr-cache-key-invalidation: safe artifact names).
 fn collect_output_tree(output_dir: &Path) -> Result<MineruArtifactBundle, MineruCliError> {
     let mut artifacts = BTreeMap::new();
     collect_regular_files(output_dir, output_dir, &mut artifacts)?;
-
-    let probe = MineruArtifactBundle::new("probe", artifacts);
-
-    // Require one unambiguous Markdown artifact.
-    let markdown = probe.markdown_names();
-    if markdown.is_empty() {
-        return Err(MineruCliError::MissingOutput("no Markdown artifact found".to_string()));
-    }
-    if markdown.len() > 1 {
-        return Err(MineruCliError::AmbiguousOutput(format!("multiple Markdown artifacts: {}", markdown.join(", "))));
-    }
-
-    // Require one unambiguous supported `content_list_v2` artifact.
-    let content_v2 = probe.content_list_v2_names();
-    if content_v2.is_empty() {
-        return Err(MineruCliError::MissingOutput("no content_list_v2 artifact found".to_string()));
-    }
-    if content_v2.len() > 1 {
-        return Err(MineruCliError::AmbiguousOutput(format!(
-            "multiple content_list_v2 artifacts: {}",
-            content_v2.join(", ")
-        )));
-    }
-
-    Ok(probe)
+    // Required-artifact discovery and well-formedness (exactly one `.md`
+    // basename, exactly one `_content_list_v2.json` basename, UTF-8 Markdown,
+    // parseable structured JSON) — the same rule the cache applies at
+    // publication and reuse.
+    crate::semantic::extraction::mineru::validate_bundle_artifacts(&artifacts)?;
+    Ok(MineruArtifactBundle::new("probe", artifacts))
 }
 
-/// Recursively walk `dir`, storing every regular file (skipping symlinks) under
-/// a stable relative name computed from `root`.
+/// Recursively walk `dir`, storing every regular file under a safe normalized
+/// relative name computed from `root`. Symlinks, special files, unsafe names,
+/// and duplicate names are rejected.
 fn collect_regular_files(
     dir: &Path,
     root: &Path,
@@ -468,36 +525,36 @@ fn collect_regular_files(
         let entry = entry?;
         let path = entry.path();
         let file_type = entry.file_type()?;
+        if file_type.is_symlink() {
+            return Err(MineruCliError::NonRegularFile(path.to_string_lossy().into_owned()));
+        }
         if file_type.is_dir() {
             collect_regular_files(&path, root, artifacts)?;
         } else if file_type.is_file() {
             let rel = path.strip_prefix(root).map_err(|e| MineruCliError::Io(std::io::Error::other(e.to_string())))?;
-            let name = rel.to_string_lossy().into_owned();
+            // Artifact names are normalized relative POSIX paths: the
+            // validated components are joined with `/` (never the platform
+            // separator) and non-UTF-8 components are rejected explicitly
+            // rather than lossily converted.
+            let name = rel
+                .components()
+                .map(|component| match component {
+                    std::path::Component::Normal(part) => part.to_str().map(str::to_owned),
+                    _ => None,
+                })
+                .collect::<Option<Vec<_>>>()
+                .ok_or_else(|| MineruCliError::NonUtf8ArtifactName(path.to_string_lossy().into_owned()))?
+                .join("/");
+            validate_artifact_name(&name)?;
             let bytes = std::fs::read(&path)?;
-            artifacts.insert(name, bytes);
+            if artifacts.insert(name, bytes).is_some() {
+                return Err(MineruCliError::DuplicateArtifactName(path.to_string_lossy().into_owned()));
+            }
+        } else {
+            return Err(MineruCliError::NonRegularFile(path.to_string_lossy().into_owned()));
         }
     }
     Ok(())
-}
-
-/// Deterministically hash the ordered effective caller args into a stable
-/// display-identity fragment.
-fn canonical_args_hash(extra_args: &[String]) -> String {
-    let digest = hash_domain_separated(b"zotero-mcp/mineru-effective-args/v1\0", extra_args);
-    hex::encode(digest)
-}
-
-/// Hash the ordered arguments with a domain separator and length prefixes so
-/// equal argument lists hash equally and distinct ones collide only by chance.
-fn hash_domain_separated(domain: &[u8], args: &[String]) -> [u8; 32] {
-    use sha2::{Digest, Sha256};
-    let mut hasher = Sha256::new();
-    hasher.update(domain);
-    for arg in args {
-        hasher.update((arg.len() as u64).to_be_bytes());
-        hasher.update(arg.as_bytes());
-    }
-    hasher.finalize().into()
 }
 
 #[cfg(test)]
@@ -578,8 +635,8 @@ mod tests {
     #[test]
     fn processing_identity_excludes_paths_timeout_and_diagnostics() {
         let backend = MineruCliBackend::default_backend();
-        let a = backend.processing_identity(&["-m".to_string(), "auto".to_string()]);
-        let b = backend.processing_identity(&["-m".to_string(), "auto".to_string()]);
+        let a = backend.processing_identity(&["-m".to_string(), "auto".to_string()]).expect("identity");
+        let b = backend.processing_identity(&["-m".to_string(), "auto".to_string()]).expect("identity");
         assert_eq!(a, b, "equivalent invocations produce equal identity");
         assert!(!a.contains("tmp"), "workspace paths must not leak into identity");
     }
@@ -587,9 +644,28 @@ mod tests {
     #[test]
     fn processing_identity_changes_with_effective_args() {
         let backend = MineruCliBackend::default_backend();
-        let a = backend.processing_identity(&["-m".to_string(), "auto".to_string()]);
-        let b = backend.processing_identity(&["-m".to_string(), "ocr".to_string()]);
+        let a = backend.processing_identity(&["-m".to_string(), "auto".to_string()]).expect("identity");
+        let b = backend.processing_identity(&["-m".to_string(), "ocr".to_string()]).expect("identity");
         assert_ne!(a, b, "changed effective args must invalidate identity");
+    }
+
+    #[test]
+    fn config_digest_is_order_sensitive_and_covers_tokens() {
+        let backend = MineruCliBackend::default_backend();
+        let same_a = backend.config_digest(&["-m".to_string(), "auto".to_string()]).expect("digest");
+        let same_b = backend.config_digest(&["-m".to_string(), "auto".to_string()]).expect("digest");
+        assert_eq!(same_a, same_b, "identical token vectors hash equally");
+        // Reordered tokens are a different configuration (no sorting).
+        let reordered = backend.config_digest(&["auto".to_string(), "-m".to_string()]).expect("digest");
+        assert_ne!(same_a, reordered, "reordered tokens must change the digest");
+        // A changed token value changes the digest.
+        let changed = backend.config_digest(&["-m".to_string(), "ocr".to_string()]).expect("digest");
+        assert_ne!(same_a, changed);
+        // A different token count changes the digest.
+        let longer = backend
+            .config_digest(&["-m".to_string(), "auto".to_string(), "--lang".to_string(), "en".to_string()])
+            .expect("digest");
+        assert_ne!(same_a, longer);
     }
 
     #[test]
@@ -602,24 +678,27 @@ mod tests {
             &att,
             crate::semantic::provider::ProviderId::Mineru,
             version,
-            &backend.config_digest(&["-m".to_string(), "auto".to_string()]),
+            &backend.config_digest(&["-m".to_string(), "auto".to_string()]).expect("digest"),
             schema,
-        );
+        )
+        .expect("key");
         let key_b = ExtractionCacheKey::derive(
             &att,
             crate::semantic::provider::ProviderId::Mineru,
             version,
-            &backend.config_digest(&["-m".to_string(), "auto".to_string()]),
+            &backend.config_digest(&["-m".to_string(), "auto".to_string()]).expect("digest"),
             schema,
-        );
+        )
+        .expect("key");
         assert_eq!(key_a, key_b, "equivalent invocations reuse the cache artifact");
         let key_c = ExtractionCacheKey::derive(
             &att,
             crate::semantic::provider::ProviderId::Mineru,
             version,
-            &backend.config_digest(&["-m".to_string(), "ocr".to_string()]),
+            &backend.config_digest(&["-m".to_string(), "ocr".to_string()]).expect("digest"),
             schema,
-        );
+        )
+        .expect("key");
         assert_ne!(key_a, key_c, "changed effective arguments invalidate the cache artifact");
     }
 
@@ -677,7 +756,16 @@ mod tests {
         let _ = std::fs::remove_dir_all(&tmp);
         std::fs::create_dir_all(&tmp).unwrap();
         write_dir(&tmp, &[("x_content_list_v2.json", b"[]")]);
-        assert!(matches!(collect_output_tree(&tmp), Err(MineruCliError::MissingOutput(_))));
+        let err = collect_output_tree(&tmp).unwrap_err();
+        assert!(
+            matches!(
+                err,
+                MineruCliError::InvalidRequiredArtifact(
+                    crate::semantic::extraction::mineru::MineruParseError::MissingMarkdown
+                )
+            ),
+            "expected MissingMarkdown, got {err}"
+        );
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
@@ -687,7 +775,38 @@ mod tests {
         let _ = std::fs::remove_dir_all(&tmp);
         std::fs::create_dir_all(&tmp).unwrap();
         write_dir(&tmp, &[("x.md", b"# hi")]);
-        assert!(matches!(collect_output_tree(&tmp), Err(MineruCliError::MissingOutput(_))));
+        let err = collect_output_tree(&tmp).unwrap_err();
+        assert!(
+            matches!(
+                err,
+                MineruCliError::InvalidRequiredArtifact(
+                    crate::semantic::extraction::mineru::MineruParseError::MissingContentListV2
+                )
+            ),
+            "expected MissingContentListV2, got {err}"
+        );
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn collect_tree_requires_the_underscore_suffix_for_structured_artifacts() {
+        let tmp = std::env::temp_dir().join(format!("zotero-mcp-cli-underscore-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        // `xcontent_list_v2.json` does NOT end in `_content_list_v2.json`: the
+        // required structured artifact is missing even though a loose suffix
+        // match would find it.
+        write_dir(&tmp, &[("x.md", b"# hi"), ("xcontent_list_v2.json", b"[]")]);
+        let err = collect_output_tree(&tmp).unwrap_err();
+        assert!(
+            matches!(
+                err,
+                MineruCliError::InvalidRequiredArtifact(
+                    crate::semantic::extraction::mineru::MineruParseError::MissingContentListV2
+                )
+            ),
+            "expected the underscore-less name to be rejected, got {err}"
+        );
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
@@ -697,7 +816,104 @@ mod tests {
         let _ = std::fs::remove_dir_all(&tmp);
         std::fs::create_dir_all(&tmp).unwrap();
         write_dir(&tmp, &[("a.md", b"# a"), ("b.md", b"# b"), ("x_content_list_v2.json", b"[]")]);
-        assert!(matches!(collect_output_tree(&tmp), Err(MineruCliError::AmbiguousOutput(_))));
+        let err = collect_output_tree(&tmp).unwrap_err();
+        assert!(
+            matches!(
+                err,
+                MineruCliError::InvalidRequiredArtifact(
+                    crate::semantic::extraction::mineru::MineruParseError::AmbiguousMarkdown(_)
+                )
+            ),
+            "expected AmbiguousMarkdown, got {err}"
+        );
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn identical_bytes_do_not_resolve_required_artifact_ambiguity() {
+        let tmp = std::env::temp_dir().join(format!("zotero-mcp-cli-ident-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        // Two Markdown candidates with IDENTICAL bytes are still ambiguous
+        // (task 4.6 scenario: ambiguity regardless of content).
+        write_dir(&tmp, &[("a.md", b"# same"), ("b.md", b"# same"), ("x_content_list_v2.json", b"[]")]);
+        let err = collect_output_tree(&tmp).unwrap_err();
+        assert!(
+            matches!(
+                err,
+                MineruCliError::InvalidRequiredArtifact(
+                    crate::semantic::extraction::mineru::MineruParseError::AmbiguousMarkdown(_)
+                )
+            ),
+            "identical bytes must not resolve ambiguity, got {err}"
+        );
+        // The analogous structured-artifact ambiguity, in a fresh tree.
+        let tmp2 = std::env::temp_dir().join(format!("zotero-mcp-cli-ident2-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp2);
+        std::fs::create_dir_all(&tmp2).unwrap();
+        write_dir(&tmp2, &[("x.md", b"# hi"), ("a_content_list_v2.json", b"[]"), ("b_content_list_v2.json", b"[]")]);
+        let err = collect_output_tree(&tmp2).unwrap_err();
+        assert!(
+            matches!(
+                err,
+                MineruCliError::InvalidRequiredArtifact(
+                    crate::semantic::extraction::mineru::MineruParseError::AmbiguousContentListV2(_)
+                )
+            ),
+            "identical structured bytes must not resolve ambiguity, got {err}"
+        );
+        let _ = std::fs::remove_dir_all(&tmp);
+        let _ = std::fs::remove_dir_all(&tmp2);
+    }
+
+    #[test]
+    fn collect_tree_rejects_non_utf8_markdown() {
+        let tmp = std::env::temp_dir().join(format!("zotero-mcp-cli-badutf8-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        write_dir(&tmp, &[("x.md", &[0xff, 0xfe, 0x00]), ("x_content_list_v2.json", b"[]")]);
+        let err = collect_output_tree(&tmp).unwrap_err();
+        assert!(
+            matches!(
+                err,
+                MineruCliError::InvalidRequiredArtifact(
+                    crate::semantic::extraction::mineru::MineruParseError::InvalidMarkdownUtf8(_)
+                )
+            ),
+            "expected InvalidMarkdownUtf8, got {err}"
+        );
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn collect_tree_rejects_malformed_structured_artifact() {
+        let tmp = std::env::temp_dir().join(format!("zotero-mcp-cli-badjson-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        write_dir(&tmp, &[("x.md", b"# hi"), ("x_content_list_v2.json", b"not json at all")]);
+        let err = collect_output_tree(&tmp).unwrap_err();
+        assert!(
+            matches!(
+                err,
+                MineruCliError::InvalidRequiredArtifact(
+                    crate::semantic::extraction::mineru::MineruParseError::ContentListV2(_)
+                )
+            ),
+            "expected ContentListV2 parse failure, got {err}"
+        );
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn collect_tree_rejects_symlinks() {
+        let tmp = std::env::temp_dir().join(format!("zotero-mcp-cli-symlink-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(tmp.join("sub")).unwrap();
+        write_dir(&tmp, &[("x.md", b"# hi"), ("x_content_list_v2.json", b"[]")]);
+        std::os::unix::fs::symlink(tmp.join("x.md"), tmp.join("sub/link.md")).expect("symlink");
+        let err = collect_output_tree(&tmp).unwrap_err();
+        assert!(matches!(err, MineruCliError::NonRegularFile(_)), "expected NonRegularFile, got {err}");
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
@@ -772,24 +988,76 @@ mod tests {
 
     #[tokio::test]
     async fn spawn_failure_is_a_distinct_error() {
+        let source = tempfile::NamedTempFile::new().expect("source file");
         let backend = MineruCliBackend::new(MineruCliConfig {
             program: "/nonexistent/zotero-mcp-mineru".to_string(),
             ..MineruCliConfig::default()
         });
         let cancel = CancellationToken::new();
-        let err = backend.extract_with_cancel(Path::new("/tmp/x.pdf"), &cancel).await.unwrap_err();
+        let err = backend.extract_with_cancel(source.path(), &cancel).await.unwrap_err();
         assert!(matches!(err, MineruCliError::Spawn { .. }), "expected Spawn, got {err}");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn source_is_staged_into_the_execution_workspace() {
+        // A fake "uvx": records the `-p` path it received next to itself and
+        // writes the required output artifacts into the `-o` directory.
+        // argv: --from <spec> mineru -p SRC -o OUT  →  $5 = SRC, $7 = OUT.
+        let script_dir = tempfile::TempDir::new().expect("script dir");
+        let script = script_dir.path().join("fake-uvx.sh");
+        std::fs::write(
+            &script,
+            "#!/bin/sh\nprintf '%s' \"$5\" > \"$(dirname \"$0\")/recorded-source\"\ncp \"$5\" \"$(dirname \"$0\")/recorded-copy\"\nmkdir -p \"$7\"\nprintf '# t' > \"$7/paper.md\"\nprintf '[]' > \"$7/paper_content_list_v2.json\"\nexit 0\n",
+        )
+        .expect("writes script");
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+
+        let source_dir = tempfile::TempDir::new().expect("source dir");
+        let source = source_dir.path().join("orig.pdf");
+        std::fs::write(&source, b"%PDF-fixture-bytes").expect("writes source");
+
+        let backend = MineruCliBackend::new(MineruCliConfig {
+            program: script.to_string_lossy().into_owned(),
+            ..MineruCliConfig::default()
+        });
+        let cancel = CancellationToken::new();
+        let result = backend.extract_with_cancel(&source, &cancel).await.expect("extraction succeeds");
+
+        // The child received the staged copy inside the workspace, not the
+        // caller's path: a different directory, the same preserved file name,
+        // under the workspace's `source` staging directory.
+        let recorded = std::fs::read_to_string(script_dir.path().join("recorded-source")).expect("reads record");
+        assert_ne!(recorded, source.to_string_lossy(), "the child must receive the staged copy");
+        assert!(Path::new(&recorded).ends_with("source/orig.pdf"), "staged name preserved: {recorded}");
+        assert_eq!(
+            Path::new(&recorded).parent().and_then(|p| p.file_name()).and_then(|n| n.to_str()),
+            Some("source"),
+            "the staged copy lives in the workspace's staging directory"
+        );
+
+        // The staged copy contains the source bytes (an execution-scoped
+        // snapshot, not a reference to the caller's file).
+        let staged_bytes = std::fs::read(script_dir.path().join("recorded-copy")).expect("reads staged copy");
+        assert_eq!(staged_bytes, b"%PDF-fixture-bytes");
+
+        // The required artifacts were collected from the output tree.
+        let manifest = result.bundle.manifest();
+        assert!(manifest.contains(&"paper.md".to_string()));
+        assert!(manifest.contains(&"paper_content_list_v2.json".to_string()));
     }
 
     #[tokio::test]
     async fn nonzero_exit_is_a_distinct_error() {
         // `sh` rejects the forwarded uvx-like argv and exits nonzero.
+        let source = tempfile::NamedTempFile::new().expect("source file");
         let backend = MineruCliBackend::new(MineruCliConfig {
             program: "sh".to_string(),
             ..MineruCliConfig::default()
         });
         let cancel = CancellationToken::new();
-        let err = backend.extract_with_cancel(Path::new("/tmp/x.pdf"), &cancel).await.unwrap_err();
+        let err = backend.extract_with_cancel(source.path(), &cancel).await.unwrap_err();
         assert!(matches!(err, MineruCliError::NonZeroExit { .. }), "expected NonZeroExit, got {err}");
     }
 

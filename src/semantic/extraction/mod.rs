@@ -134,6 +134,105 @@ pub(crate) trait ProviderArtifactBundle: std::fmt::Debug {
     fn artifact(&self, name: &str) -> Option<&[u8]>;
 }
 
+// =========================================================================
+// Canonical identity encoding + safe artifact names
+// =========================================================================
+
+/// A field exceeded the `u32` length-prefix bound of a canonical identity
+/// encoding. Checked, never saturated: canonical encodings fail loudly rather
+/// than alias two different field lengths.
+#[derive(Debug, thiserror::Error)]
+#[error("identity encoding field `{field}` exceeds the u32 length prefix at {len} bytes")]
+pub(crate) struct LengthPrefixError {
+    pub(crate) field: &'static str,
+    pub(crate) len: usize,
+}
+
+/// Hash one length-prefixed field into the hasher using the canonical
+/// encoding: `u32` big-endian byte length followed by the raw bytes.
+///
+/// `ocr-cache-key-invalidation` fixes this encoding for every retained
+/// argument token ("byte-for-byte in original order as a UTF-8 string with
+/// unsigned 32-bit big-endian byte length"); the same prefix discipline is
+/// applied to every other hashed identity field so equal inputs hash equally
+/// and distinct inputs cannot alias through a length ambiguity.
+pub(crate) fn hash_u32_prefixed(
+    hasher: &mut sha2::Sha256,
+    field: &'static str,
+    bytes: &[u8],
+) -> Result<(), LengthPrefixError> {
+    use sha2::Digest;
+
+    let len = u32::try_from(bytes.len()).map_err(|_| LengthPrefixError {
+        field,
+        len: bytes.len(),
+    })?;
+    hasher.update(len.to_be_bytes());
+    hasher.update(bytes);
+    Ok(())
+}
+
+/// A retained artifact name failed the safe-name contract.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum ArtifactNameError {
+    #[error("artifact name must not be empty")]
+    Empty,
+    #[error("artifact name must not be absolute: {0:?}")]
+    Absolute(String),
+    #[error("artifact name must not contain NUL: {0:?}")]
+    Nul(String),
+    #[error("artifact name must not contain a backslash (POSIX-only names): {0:?}")]
+    Backslash(String),
+    #[error("artifact name must not contain `:` (platform drive prefixes and stream separators): {0:?}")]
+    Colon(String),
+    #[error("artifact name must not traverse parent directories: {0:?}")]
+    ParentTraversal(String),
+    #[error("artifact name must not contain empty path components: {0:?}")]
+    EmptyComponent(String),
+    #[error("artifact name must not contain `.` components: {0:?}")]
+    DotComponent(String),
+}
+
+/// Validates a retained artifact name as a safe normalized relative POSIX
+/// path (`ocr-cache-key-invalidation`: "Artifact names SHALL be safe
+/// normalized relative paths").
+///
+/// Rejects empty names, absolute paths, parent traversal, any `:` byte
+/// (platform drive prefixes like `C:file` and Windows stream separators like
+/// `file.txt:stream`), NUL, backslashes (a second path separator would make
+/// the normalized form platform-dependent), empty path components, and `.`
+/// components. Duplicate-name detection is the caller's responsibility — it
+/// owns the name set.
+pub(crate) fn validate_artifact_name(name: &str) -> Result<(), ArtifactNameError> {
+    if name.is_empty() {
+        return Err(ArtifactNameError::Empty);
+    }
+    if name.starts_with('/') {
+        return Err(ArtifactNameError::Absolute(name.to_owned()));
+    }
+    if name.contains('\0') {
+        return Err(ArtifactNameError::Nul(name.to_owned()));
+    }
+    if name.contains('\\') {
+        return Err(ArtifactNameError::Backslash(name.to_owned()));
+    }
+    if name.contains(':') {
+        return Err(ArtifactNameError::Colon(name.to_owned()));
+    }
+    for component in name.split('/') {
+        if component.is_empty() {
+            return Err(ArtifactNameError::EmptyComponent(name.to_owned()));
+        }
+        if component == "." {
+            return Err(ArtifactNameError::DotComponent(name.to_owned()));
+        }
+        if component == ".." {
+            return Err(ArtifactNameError::ParentTraversal(name.to_owned()));
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -170,5 +269,29 @@ mod tests {
         assert_eq!(result.bundle.manifest(), vec!["body.json"]);
         assert_eq!(result.bundle.artifact("body.json"), Some(b"{}".as_slice()));
         assert_eq!(result.bundle.artifact("missing"), None);
+    }
+
+    #[test]
+    fn artifact_names_reject_unsafe_forms() {
+        for bad in [
+            "",
+            "/absolute.md",
+            "../escape.txt",
+            "a/../../b",
+            "C:file",
+            "C:/file",
+            "nested/C:/file",
+            "file.txt:stream",
+            "back\\slash",
+            "nul\0byte",
+            "trailing/",
+            "double//slash",
+            "dot/./component",
+        ] {
+            assert!(validate_artifact_name(bad).is_err(), "expected `{bad:?}` to be rejected");
+        }
+        for good in ["paper.md", "paper_content_list_v2.json", "nested/dir/image.png", "a"] {
+            assert!(validate_artifact_name(good).is_ok(), "expected `{good}` to be accepted");
+        }
     }
 }

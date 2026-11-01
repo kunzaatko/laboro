@@ -687,7 +687,8 @@ impl ResolvedParentItem {
 /// or point identities.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum AttachmentSource {
-    /// A validated local path passed directly to extraction.
+    /// A validated local path; execution stages a private copy into the
+    /// extraction workspace before invoking the extractor.
     LocalStored {
         path: std::path::PathBuf,
     },

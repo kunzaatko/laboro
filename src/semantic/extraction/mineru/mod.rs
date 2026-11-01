@@ -114,6 +114,56 @@ pub(crate) enum MineruParseError {
     /// The `content_list_v2` artifact could not be parsed into supported elements.
     #[error("failed to parse `content_list_v2` artifact: {0}")]
     ContentListV2(String),
+    /// The bundle held no Markdown artifact.
+    #[error("bundle has no Markdown artifact")]
+    MissingMarkdown,
+    /// The bundle held more than one Markdown artifact.
+    #[error("bundle has ambiguous Markdown artifacts: {0}")]
+    AmbiguousMarkdown(String),
+    /// The bundle held more than one `content_list_v2` artifact.
+    #[error("bundle has ambiguous `content_list_v2` artifacts: {0}")]
+    AmbiguousContentListV2(String),
+    /// The Markdown artifact was not valid UTF-8.
+    #[error("bundle Markdown artifact is not valid UTF-8: {0}")]
+    InvalidMarkdownUtf8(String),
+}
+
+/// Validates a raw named-artifact map as a canonical MinerU bundle
+/// (`ocr-cache-key-invalidation`: "Provider parsing SHALL validate reusable
+/// artifact bundles").
+///
+/// A bundle is valid only when it contains exactly one Markdown artifact
+/// (basename ending exactly `.md`) and exactly one `content_list_v2` artifact
+/// (basename ending exactly `_content_list_v2.json`), the Markdown decodes as
+/// UTF-8, and the structured artifact parses into the generated
+/// discriminated element shape. Extraction collection, cache publication,
+/// and cache reuse all call this so every path applies the same rule.
+pub(crate) fn validate_bundle_artifacts(artifacts: &BTreeMap<String, Vec<u8>>) -> Result<(), MineruParseError> {
+    let markdown: Vec<&String> = artifacts.keys().filter(|n| n.ends_with(".md")).collect();
+    let markdown_bytes = match markdown.as_slice() {
+        [] => return Err(MineruParseError::MissingMarkdown),
+        [one] => artifacts.get(*one).map(|v| v.as_slice()).unwrap_or_default(),
+        many => {
+            return Err(MineruParseError::AmbiguousMarkdown(
+                many.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", "),
+            ));
+        }
+    };
+    std::str::from_utf8(markdown_bytes).map_err(|e| MineruParseError::InvalidMarkdownUtf8(e.to_string()))?;
+
+    let structured: Vec<&String> = artifacts.keys().filter(|n| n.ends_with("_content_list_v2.json")).collect();
+    let structured_bytes = match structured.as_slice() {
+        [] => return Err(MineruParseError::MissingContentListV2),
+        [one] => artifacts.get(*one).map(|v| v.as_slice()).unwrap_or_default(),
+        many => {
+            return Err(MineruParseError::AmbiguousContentListV2(
+                many.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", "),
+            ));
+        }
+    };
+    let _pages: Vec<Vec<Element>> =
+        serde_json::from_slice(structured_bytes).map_err(|e| MineruParseError::ContentListV2(e.to_string()))?;
+    Ok(())
 }
 
 /// Provider-local provenance for MinerU chunks.
@@ -164,9 +214,10 @@ impl MineruArtifactBundle {
     /// All `content_list_v2` artifact names in this bundle, in canonical order.
     ///
     /// MinerU names the structured output `<stem>_content_list_v2.json`; the
-    /// predicate matches any name ending in `content_list_v2.json`.
+    /// predicate matches any name whose basename ends exactly in
+    /// `_content_list_v2.json` (case-sensitive, nested paths eligible).
     pub(crate) fn content_list_v2_names(&self) -> Vec<String> {
-        self.artifacts.keys().filter(|n| n.ends_with("content_list_v2.json")).cloned().collect()
+        self.artifacts.keys().filter(|n| n.ends_with("_content_list_v2.json")).cloned().collect()
     }
 
     /// The single unambiguous `content_list_v2` artifact, if exactly one exists.
@@ -215,6 +266,21 @@ impl ProviderArtifactBundle for MineruArtifactBundle {
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct MineruRehydrator;
 
+impl MineruRehydrator {
+    /// Rehydrate the bundle and derive its [`MineruDocument`] in one step —
+    /// the cached-reuse path: no extractor is contacted (task 5.6).
+    pub(crate) fn rehydrate_document(
+        &self,
+        id: impl Into<String>,
+        artifacts: BTreeMap<String, Vec<u8>>,
+    ) -> crate::semantic::storage::RouteResult<MineruDocument> {
+        let id = id.into();
+        let bundle = MineruArtifactBundle::new(id.clone(), artifacts);
+        MineruDocument::from_bundle(id, &bundle)
+            .map_err(|e| crate::semantic::storage::StorageError::Rehydrate("mineru".to_owned(), e.to_string()))
+    }
+}
+
 impl crate::semantic::storage::BundleRehydrator for MineruRehydrator {
     fn rehydrate(
         &self,
@@ -222,6 +288,14 @@ impl crate::semantic::storage::BundleRehydrator for MineruRehydrator {
         artifacts: std::collections::BTreeMap<String, Vec<u8>>,
     ) -> crate::semantic::storage::RouteResult<Box<dyn ProviderArtifactBundle>> {
         Ok(Box::new(MineruArtifactBundle::new(identity, artifacts)))
+    }
+
+    fn validate(
+        &self,
+        artifacts: &std::collections::BTreeMap<String, Vec<u8>>,
+    ) -> crate::semantic::storage::RouteResult<()> {
+        validate_bundle_artifacts(artifacts)
+            .map_err(|e| crate::semantic::storage::StorageError::InvalidEntry(e.to_string()))
     }
 }
 
