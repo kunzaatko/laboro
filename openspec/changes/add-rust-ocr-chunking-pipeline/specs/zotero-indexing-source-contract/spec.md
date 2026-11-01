@@ -54,9 +54,13 @@ Imported files MAY resolve to Zotero-managed local storage. A `linked_file` reso
 - **THEN** the SDK retrieves the binary file response through the Web endpoint
 
 ### Requirement: AttachmentSource SHALL materialize one execution-scoped local path for MinerU
-`AttachmentSource` SHALL distinguish an already resolved local path from an SDK binary source. Execution SHALL pass an existing validated local path directly to MinerU. For an SDK binary source, execution SHALL stream bytes into a private temporary file owned by the current extraction workspace, finish/close that file, and pass its path to MinerU. Workspace ownership SHALL clean the temporary source only after the child process is terminated and reaped. Blocking local file creation/read/write SHALL use the repository's blocking-I/O boundary rather than a Tokio worker.
+`AttachmentSource` SHALL distinguish an already resolved local path from an SDK binary source. Execution SHALL copy an already validated local file into the current extraction workspace and pass the staged copy's path to MinerU, so the child reads an execution-scoped snapshot rather than a shared mutable path. For an SDK binary source, execution SHALL stream bytes into a private temporary file owned by the current extraction workspace, finish/close that file, and pass its path to MinerU. Workspace ownership SHALL clean the staged source only after the child process is terminated and reaped. Blocking local file creation/read/write SHALL use the repository's blocking-I/O boundary rather than a Tokio worker.
 
 Planning and `--dry-run` SHALL NOT download or materialize a Web binary source. Their plan record SHALL report source kind, known filename/content type, known byte length when metadata exposes it, and that the execution path is deferred. Temporary materialization paths SHALL NOT enter freshness, cache, provenance, or point identities.
+
+#### Scenario: Local file source executes
+- **WHEN** extraction execution receives a local stored attachment source
+- **THEN** it stages a private copy of that file in the execution workspace, invokes MinerU with the staged copy's path, and removes the workspace only after child reaping
 
 #### Scenario: Web binary source executes
 - **WHEN** extraction execution receives an SDK binary attachment source
