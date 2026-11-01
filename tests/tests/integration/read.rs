@@ -35,6 +35,23 @@ where
     parse_library_type::<T>(&config.library_type).map_err(|e| format!("Invalid library type: {e}"))
 }
 
+/// Unwraps the JSON-array variant of a `listItems` response. The seeded-fixture
+/// reads never request `format=versions`, so the map variant is unexpected.
+fn items_array(response: types::ItemsResponse) -> Vec<types::Item> {
+    match response {
+        types::ItemsResponse::ItemArray(items) => items,
+        types::ItemsResponse::VersionMap(_) => panic!("item list unexpectedly returned a versions map"),
+    }
+}
+
+/// Unwraps the JSON-array variant of a `listCollections` response.
+fn collections_array(response: types::CollectionsResponse) -> Vec<types::Collection> {
+    match response {
+        types::CollectionsResponse::CollectionArray(collections) => collections,
+        types::CollectionsResponse::VersionMap(_) => panic!("collection list unexpectedly returned a versions map"),
+    }
+}
+
 async fn find_read_test_collection(
     client: &Client,
     library_type: types::LibraryType,
@@ -54,8 +71,8 @@ async fn find_read_test_collection(
             }
         })
         .await
-        .map_err(|e| format!("Failed to list collections from local API: {e}"))?
-        .into_inner();
+        .map_err(|e| format!("Failed to list collections from local API: {e}"))?;
+    let resp = collections_array(resp.into_inner());
 
     resp.into_iter()
         .find(|c| c.data.name == READ_TEST_COLLECTION_NAME)
@@ -149,8 +166,8 @@ async fn read_integration_search_finds_seeded_items() {
             }
         })
         .await
-        .expect("Failed to search items from local API")
-        .into_inner();
+        .expect("Failed to search items from local API");
+    let resp = items_array(resp.into_inner());
 
     let found_titles: Vec<String> = resp.iter().filter_map(|item| item.data.title.clone()).collect();
     let any_match = READ_TEST_ITEM_TITLES.iter().any(|expected| found_titles.iter().any(|found| found == expected));
@@ -303,8 +320,8 @@ async fn read_integration_search_with_filters_returns_filtered_results() {
             }
         })
         .await
-        .expect("Filtered search via local API should succeed")
-        .into_inner();
+        .expect("Filtered search via local API should succeed");
+    let filtered = items_array(filtered.into_inner());
 
     let found_titles: Vec<String> = filtered.iter().filter_map(|item| item.data.title.clone()).collect();
     assert!(
@@ -329,8 +346,8 @@ async fn read_integration_search_with_filters_returns_filtered_results() {
             }
         })
         .await
-        .expect("Excluding search via local API should succeed")
-        .into_inner();
+        .expect("Excluding search via local API should succeed");
+    let excluded = items_array(excluded.into_inner());
 
     assert!(
         excluded.is_empty(),
@@ -435,7 +452,7 @@ async fn read_integration_list_collections_with_pagination_returns_cursor_metada
     assert!(total.is_some(), "Paginated collections response should include Total-Results header");
     assert!(*total.as_ref().unwrap() >= 1, "Seeded library should report at least one collection");
 
-    let page = rv.into_inner();
+    let page = collections_array(rv.into_inner());
     assert!(page.len() <= 1, "limit=1 should return at most one collection per page, got {}", page.len());
 }
 

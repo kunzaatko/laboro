@@ -64,8 +64,8 @@ impl fmt::Display for LibraryType {
 /// The configured Zotero library identity in validated canonical form.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub(crate) struct LibraryIdentity {
-    library_type: LibraryType,
-    library_id: u64,
+    pub(crate) library_type: LibraryType,
+    pub(crate) library_id: u64,
 }
 
 impl LibraryIdentity {
@@ -76,14 +76,6 @@ impl LibraryIdentity {
             library_type,
             library_id,
         }
-    }
-
-    pub(crate) const fn library_type(&self) -> LibraryType {
-        self.library_type
-    }
-
-    pub(crate) const fn library_id(&self) -> u64 {
-        self.library_id
     }
 }
 
@@ -127,14 +119,14 @@ pub(crate) enum FreshnessContractError {
 /// enforces canonical forms, and raw field decoding would bypass them.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub(crate) struct AttachmentFreshnessIdentity {
-    library: LibraryIdentity,
-    attachment_key: String,
-    filename: String,
+    pub(crate) library: LibraryIdentity,
+    pub(crate) attachment_key: String,
+    pub(crate) filename: String,
     /// Canonical lowercase hex digest (`md5_hex`), absent when Zotero metadata
     /// carries a null/empty value.
-    md5_hex: Option<String>,
-    mtime_ms: Option<u64>,
-    byte_length: Option<u64>,
+    pub(crate) md5_hex: Option<String>,
+    pub(crate) mtime_ms: Option<u64>,
+    pub(crate) byte_length: Option<u64>,
 }
 
 impl AttachmentFreshnessIdentity {
@@ -184,31 +176,6 @@ impl AttachmentFreshnessIdentity {
         })
     }
 
-    pub(crate) const fn library(&self) -> &LibraryIdentity {
-        &self.library
-    }
-
-    pub(crate) fn attachment_key(&self) -> &str {
-        &self.attachment_key
-    }
-
-    pub(crate) fn filename(&self) -> &str {
-        &self.filename
-    }
-
-    /// The canonical lowercase hex form of a present Zotero metadata digest.
-    pub(crate) fn md5_hex(&self) -> Option<&str> {
-        self.md5_hex.as_deref()
-    }
-
-    pub(crate) const fn mtime_ms(&self) -> Option<u64> {
-        self.mtime_ms
-    }
-
-    pub(crate) const fn byte_length(&self) -> Option<u64> {
-        self.byte_length
-    }
-
     /// Encodes the canonical freshness byte sequence fixed by
     /// `zotero-indexing-source-contract`:
     ///
@@ -228,8 +195,8 @@ impl AttachmentFreshnessIdentity {
     /// checked, never saturated.
     pub(crate) fn canonical_bytes(&self) -> Result<Vec<u8>, FreshnessContractError> {
         let mut out = Vec::new();
-        encode_length_prefixed_ascii(&mut out, "library type", self.library.library_type().as_str())?;
-        out.extend_from_slice(&self.library.library_id().to_be_bytes());
+        encode_length_prefixed_ascii(&mut out, "library type", self.library.library_type.as_str())?;
+        out.extend_from_slice(&self.library.library_id.to_be_bytes());
         encode_length_prefixed_ascii(&mut out, "attachment key", &self.attachment_key)?;
         encode_length_prefixed_ascii(&mut out, "filename", &self.filename)?;
         match &self.md5_hex {
@@ -269,8 +236,8 @@ pub(crate) fn is_canonical_attachment_key(value: &str) -> bool {
 /// while MinerU parsing remains the sole content-validity boundary.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct AttachmentMediaType {
-    declared: Option<String>,
-    typed: Option<mime::Mime>,
+    pub(crate) declared: Option<String>,
+    pub(crate) typed: Option<mime::Mime>,
 }
 
 impl AttachmentMediaType {
@@ -282,16 +249,6 @@ impl AttachmentMediaType {
             declared: declared.map(str::to_owned),
             typed: typed_attachment_mime(declared),
         }
-    }
-
-    /// The decoded typed media type, when the declaration parses.
-    pub(crate) fn typed(&self) -> Option<&mime::Mime> {
-        self.typed.as_ref()
-    }
-
-    /// The declared content type as Zotero exposed it (presentation only).
-    pub(crate) fn declared(&self) -> Option<&str> {
-        self.declared.as_deref()
     }
 
     /// `application/pdf` metadata marks the attachment eligible as an
@@ -377,6 +334,447 @@ pub(crate) fn is_pdf_extraction_target(mime: &mime::Mime) -> bool {
     mime == &mime::APPLICATION_PDF
 }
 
+// --- Phase 2: item selectors, curated indexing-source records, observations,
+// --- and structured source outcomes (`zotero-indexing-source-contract`).
+
+/// The exact normalized form of an `--item` selector title.
+///
+/// Constructed only through [`TitleSelector::normalize`], which applies the
+/// contract's normalization pipeline: Unicode NFC, trim of leading/trailing
+/// Unicode `White_Space`, collapse of each interior `White_Space` run to one
+/// ASCII space, and Unicode default case folding. Punctuation and accents are
+/// preserved. Input is a `&str`, so it is structurally valid Unicode; bytes
+/// that cannot decode to UTF-8 fail at the decode boundary before reaching
+/// this constructor.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct TitleSelector {
+    pub(crate) normalized: String,
+}
+
+impl TitleSelector {
+    /// Normalizes an item-selector title into its exact comparison form.
+    ///
+    /// The stored payload title is never rewritten: comparison uses the
+    /// normalized value while display and payload values keep the
+    /// API-provided casing.
+    pub(crate) fn normalize(input: &str) -> Self {
+        use unicode_casefold::UnicodeCaseFold;
+        use unicode_normalization::UnicodeNormalization;
+
+        let nfc: String = input.nfc().collect();
+        let trimmed = nfc.trim();
+        let mut normalized = String::with_capacity(trimmed.len());
+        let mut in_whitespace_run = false;
+        for ch in trimmed.chars() {
+            if ch.is_whitespace() {
+                in_whitespace_run = true;
+                continue;
+            }
+            if in_whitespace_run {
+                normalized.push(' ');
+                in_whitespace_run = false;
+            }
+            normalized.push(ch);
+        }
+        Self {
+            normalized: normalized.case_fold().collect(),
+        }
+    }
+
+    /// Compares a Zotero item title against this selector's normalized form.
+    pub(crate) fn matches(&self, stored_title: &str) -> bool {
+        *self == Self::normalize(stored_title)
+    }
+}
+
+/// A brief disambiguator for an ambiguous title match (`zotero-indexing-
+/// source-contract`): reported with the item key, title, item type, creators,
+/// and date/year, never selecting the first API result silently.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct TitleDisambiguator {
+    pub(crate) key: String,
+    pub(crate) title: String,
+    pub(crate) item_type: String,
+    pub(crate) creators: String,
+    pub(crate) date: String,
+}
+
+impl std::fmt::Display for TitleDisambiguator {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} [{}] {:?} by {} ({})", self.key, self.item_type, self.title, self.creators, self.date)
+    }
+}
+
+/// An `--item` selector: a canonical item key (direct lookup) or an exact
+/// normalized title (searched resolution).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ItemSelector {
+    /// A syntactically valid Zotero item-key candidate; resolved by direct
+    /// lookup without search.
+    Key(String),
+    /// A title resolved by exact normalized comparison over search results.
+    ExactTitle(TitleSelector),
+}
+
+impl ItemSelector {
+    /// Classifies a raw CLI selector value: an eight-character canonical item
+    /// key candidate takes the direct-lookup path; everything else takes the
+    /// exact normalized title path.
+    pub(crate) fn parse(value: &str) -> Self {
+        if is_canonical_attachment_key(value) {
+            Self::Key(value.to_owned())
+        } else {
+            Self::ExactTitle(TitleSelector::normalize(value))
+        }
+    }
+}
+
+/// The read transport that produced one observation (`zotero` local API or
+/// the authenticated web API). Observation/cursor identity uses this, while
+/// extraction cache and point identities deliberately do not.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ObservationSource {
+    Local,
+    Web,
+}
+
+/// The `Zotero-Server-ID` of the local Zotero instance that produced an
+/// observation. Web reads carry no server identity.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ServerId(pub(crate) String);
+
+impl std::fmt::Display for ServerId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// A Zotero object (item or collection) version as reported by the API.
+/// Object versions are distinct from library versions (the
+/// `Last-Modified-Version` of multi-object reads, used as a library
+/// cursor); only the latter stays a plain `i64`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct ObjectVersion(pub(crate) i64);
+
+impl std::fmt::Display for ObjectVersion {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
+
+/// Transport-specific observation identity retained for source cursors and
+/// metadata-refresh decisions only.
+///
+/// Local object versions are per-Zotero-instance and are only meaningful
+/// alongside the `Zotero-Server-ID` that produced them; web object versions
+/// are library-scoped. The two partitions are never compared, and none of
+/// these values enters extraction cache identity or Qdrant point UUIDs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ZoteroObservationIdentity {
+    pub(crate) source: ObservationSource,
+    pub(crate) object_version: Option<ObjectVersion>,
+    /// The `Zotero-Server-ID` of the local instance that produced the
+    /// observation. Present only for `ObservationSource::Local`.
+    pub(crate) server_id: Option<ServerId>,
+}
+
+impl ZoteroObservationIdentity {
+    /// Builds the observation identity, enforcing the partition invariant
+    /// that only local observations carry a server identity.
+    pub(crate) fn new(
+        source: ObservationSource,
+        object_version: Option<ObjectVersion>,
+        server_id: Option<ServerId>,
+    ) -> Self {
+        Self {
+            source,
+            object_version,
+            server_id: if source == ObservationSource::Local {
+                server_id
+            } else {
+                None
+            },
+        }
+    }
+}
+
+/// Structured classification of one indexing-source resolution outcome
+/// (`zotero-indexing-source-contract`).
+///
+/// Timeouts, connection failures, rate limits, server errors, authorization
+/// failures, missing local files, and an isolated item/file `404` classify as
+/// retryable or missing-byte states; they never assert deletion. Confirmed
+/// deletion requires authoritative Zotero deletion synchronization, and
+/// confirmed detachment requires fresh attachment metadata whose
+/// `parentItem` no longer names the indexed parent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum SourceOutcome {
+    /// The source resolved and its bytes/metadata are usable.
+    Available,
+    /// A transient failure (transport, rate limit, server error) that a
+    /// later retry may resolve. The prior successful state is preserved.
+    RetryablyUnavailable {
+        reason: String,
+    },
+    /// The transport is not configured (e.g. no web API key) for this read.
+    NotConfigured,
+    /// Metadata exists but the file bytes could not be resolved.
+    MissingBytes {
+        reason: String,
+    },
+    /// Authoritative deletion synchronization reported the key deleted.
+    ConfirmedDeleted,
+    /// Fresh metadata reports the item as trashed (not permanently deleted).
+    ConfirmedTrashed,
+    /// Fresh attachment metadata no longer names the indexed parent.
+    ConfirmedDetached,
+    /// The attachment is real but not an indexing-compatible target
+    /// (e.g. non-PDF content type).
+    IncompatibleAttachment {
+        reason: String,
+    },
+}
+
+impl SourceOutcome {
+    /// Whether this outcome permits preserving prior successful state and
+    /// retrying later.
+    pub(crate) const fn is_retryable(&self) -> bool {
+        matches!(self, Self::RetryablyUnavailable { .. } | Self::MissingBytes { .. } | Self::NotConfigured)
+    }
+}
+
+/// One readable collection membership: the collection's display name and its
+/// full human-readable hierarchical path (root-to-leaf names joined with
+/// `" / "`). Used for curated payload membership metadata; internal
+/// collection keys remain resolver/ledger values.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CollectionMembership {
+    pub(crate) name: String,
+    pub(crate) path: String,
+}
+
+impl CollectionMembership {
+    pub(crate) fn new(name: String, path: String) -> Self {
+        Self {
+            name,
+            path,
+        }
+    }
+}
+
+/// A curated Zotero creator value (payload `creators` entries).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CuratedCreator {
+    pub(crate) creator_type: String,
+    pub(crate) first_name: Option<String>,
+    pub(crate) last_name: Option<String>,
+    pub(crate) name: Option<String>,
+}
+
+/// A curated Zotero tag value (payload `tags` entries).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CuratedTag {
+    pub(crate) tag: String,
+    pub(crate) tag_type: Option<i64>,
+}
+
+/// A curated Zotero link value (payload `links.self`/`links.alternate`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CuratedLink {
+    pub(crate) href: String,
+    pub(crate) link_type: Option<String>,
+}
+
+/// The curated, allow-listed payload field set for a resolved parent item
+/// (`zotero.parent_item` payload root). Absent/null values, empty strings,
+/// and empty collections are omitted downstream; explicit `false` and zero
+/// are preserved. Curated field casing matches Zotero's API field names.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct ParentPayloadFields {
+    pub(crate) key: Option<String>,
+    pub(crate) item_type: Option<String>,
+    pub(crate) title: Option<String>,
+    pub(crate) abstract_note: Option<String>,
+    pub(crate) short_title: Option<String>,
+    pub(crate) publication_title: Option<String>,
+    pub(crate) book_title: Option<String>,
+    pub(crate) conference_name: Option<String>,
+    pub(crate) proceedings_title: Option<String>,
+    pub(crate) university: Option<String>,
+    pub(crate) publisher: Option<String>,
+    pub(crate) place: Option<String>,
+    pub(crate) date: Option<String>,
+    pub(crate) language: Option<String>,
+    pub(crate) volume: Option<String>,
+    pub(crate) issue: Option<String>,
+    pub(crate) pages: Option<String>,
+    pub(crate) edition: Option<String>,
+    pub(crate) series: Option<String>,
+    pub(crate) series_title: Option<String>,
+    pub(crate) doi: Option<String>,
+    pub(crate) isbn: Option<String>,
+    pub(crate) issn: Option<String>,
+    pub(crate) url: Option<String>,
+    pub(crate) rights: Option<String>,
+    pub(crate) archive: Option<String>,
+    pub(crate) archive_location: Option<String>,
+    pub(crate) call_number: Option<String>,
+    pub(crate) library_catalog: Option<String>,
+    pub(crate) extra: Option<String>,
+    pub(crate) version: Option<u64>,
+    pub(crate) date_added: Option<String>,
+    pub(crate) date_modified: Option<String>,
+    pub(crate) creators: Vec<CuratedCreator>,
+    pub(crate) tags: Vec<CuratedTag>,
+    /// The complete current collection membership, emitted regardless of
+    /// which selector caused indexing.
+    pub(crate) collections: Vec<CollectionMembership>,
+    /// Relation predicate -> sorted distinct values.
+    pub(crate) relations: Vec<(String, Vec<String>)>,
+    pub(crate) links_self: Option<CuratedLink>,
+    pub(crate) links_alternate: Option<CuratedLink>,
+}
+
+/// One resolved parent item: stable identity plus its curated payload field
+/// set. Local numeric database IDs never cross this boundary; item keys are
+/// the persisted identity.
+///
+/// The optional `selected_attachment_key` records an attachment-first
+/// observation: the resolved parent was reached through an attachment whose
+/// `parentItem` named it, so later attachment resolution pins exactly that
+/// child instead of an arbitrary compatible sibling. The value is resolver
+/// metadata for planning; it never enters any payload or point identity.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ResolvedParentItem {
+    pub(crate) key: String,
+    pub(crate) version: ObjectVersion,
+    pub(crate) observation: ZoteroObservationIdentity,
+    pub(crate) payload: ParentPayloadFields,
+    /// The attachment key that referred to this parent during an
+    /// attachment-first resolution, when one did.
+    pub(crate) selected_attachment_key: Option<String>,
+}
+
+impl ResolvedParentItem {
+    pub(crate) fn new(
+        key: String,
+        version: ObjectVersion,
+        observation: ZoteroObservationIdentity,
+        payload: ParentPayloadFields,
+        selected_attachment_key: Option<String>,
+    ) -> Self {
+        Self {
+            key,
+            version,
+            observation,
+            payload,
+            selected_attachment_key,
+        }
+    }
+}
+
+/// How the resolved attachment's bytes are obtained at execution time
+/// (`zotero-indexing-source-contract`).
+///
+/// `LocalStored` names an already validated local filesystem path (an
+/// imported file in Zotero-managed storage, or the user's own linked file —
+/// linked files are never described as Zotero-managed downloads).
+/// `WebBinary` defers byte retrieval to execution, which streams the SDK
+/// binary response into the extraction workspace's private temporary file.
+/// URL-only attachments never trigger arbitrary URL download in V1.
+///
+/// Temporary materialization paths never enter freshness, cache, provenance,
+/// or point identities.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum AttachmentSource {
+    /// A validated local path passed directly to extraction.
+    LocalStored {
+        path: std::path::PathBuf,
+    },
+    /// Web storage bytes, materialized into a private temporary file only
+    /// during execution; planning and dry-run never download them.
+    WebBinary {
+        filename: Option<String>,
+        content_type: Option<String>,
+        byte_length: Option<u64>,
+    },
+}
+
+impl AttachmentSource {
+    /// The stable kind label used by dry-run plan records.
+    pub(crate) const fn kind(&self) -> &'static str {
+        match self {
+            Self::LocalStored {
+                ..
+            } => "local-stored",
+            Self::WebBinary {
+                ..
+            } => "web-binary",
+        }
+    }
+}
+
+/// One resolved attachment target: validated parent relationship, freshness
+/// metadata, and the resolved byte source. `parent_key` is verified against
+/// the attachment's own `parentItem`; a count or navigation link never
+/// substitutes for that relationship.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ResolvedAttachmentTarget {
+    pub(crate) key: String,
+    pub(crate) parent_key: String,
+    pub(crate) version: ObjectVersion,
+    pub(crate) observation: ZoteroObservationIdentity,
+    pub(crate) media: AttachmentMediaType,
+    pub(crate) filename: Option<String>,
+    pub(crate) freshness: AttachmentFreshnessIdentity,
+    pub(crate) link_mode: Option<String>,
+    pub(crate) source: AttachmentSource,
+}
+
+impl ResolvedAttachmentTarget {
+    /// Builds a validated target for the configured library. `filename` must
+    /// be NFC and agree with the freshness identity's canonical filename.
+    ///
+    /// The argument list mirrors the adapter's decoded attachment metadata
+    /// one-to-one (metadata fields are optional and independently absent).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn new(
+        library: LibraryIdentity,
+        key: String,
+        parent_key: String,
+        version: ObjectVersion,
+        observation: ZoteroObservationIdentity,
+        media: AttachmentMediaType,
+        filename: Option<String>,
+        md5: Option<String>,
+        mtime_ms: Option<String>,
+        byte_length: Option<u64>,
+        link_mode: Option<String>,
+        source: AttachmentSource,
+    ) -> Result<Self, FreshnessContractError> {
+        let filename_ref = filename.as_deref();
+        let freshness = AttachmentFreshnessIdentity::new(
+            library,
+            &key,
+            filename_ref.unwrap_or(""),
+            md5.as_deref(),
+            mtime_ms.as_deref(),
+            byte_length,
+        )?;
+        Ok(Self {
+            key,
+            parent_key,
+            version,
+            observation,
+            media,
+            filename,
+            freshness,
+            link_mode,
+            source,
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -389,21 +787,120 @@ mod tests {
     #[test]
     fn typed_media_type_field_tracks_declaration_and_eligibility() {
         let pdf = AttachmentMediaType::from_declared(Some("application/pdf"));
-        assert_eq!(pdf.declared(), Some("application/pdf"));
-        assert_eq!(pdf.typed(), Some(&mime::APPLICATION_PDF));
+        assert_eq!(pdf.declared.as_deref(), Some("application/pdf"));
+        assert_eq!(pdf.typed.as_ref(), Some(&mime::APPLICATION_PDF));
         assert!(pdf.is_pdf_extraction_target());
 
         let unknown = AttachmentMediaType::from_declared(Some("x-not-a-mime"));
-        assert_eq!(unknown.declared(), Some("x-not-a-mime"));
-        assert_eq!(unknown.typed(), None);
+        assert_eq!(unknown.declared.as_deref(), Some("x-not-a-mime"));
+        assert_eq!(unknown.typed, None);
         assert!(!unknown.is_pdf_extraction_target());
 
         let html = AttachmentMediaType::from_declared(Some("text/html"));
-        assert!(html.typed().is_some());
+        assert!(html.typed.is_some());
         assert!(!html.is_pdf_extraction_target());
 
         assert!(!AttachmentMediaType::from_declared(None).is_pdf_extraction_target());
-        assert_eq!(AttachmentMediaType::from_declared(None).declared(), None);
+        assert_eq!(AttachmentMediaType::from_declared(None).declared, None);
+    }
+
+    #[test]
+    fn resolved_attachment_target_validates_and_binds_freshness() {
+        let library = LibraryIdentity::new(LibraryType::Users, 42);
+        let observation = ZoteroObservationIdentity::new(
+            ObservationSource::Local,
+            Some(ObjectVersion(7)),
+            Some(ServerId("server-1".into())),
+        );
+        let target = ResolvedAttachmentTarget::new(
+            library,
+            "ATTACH34".to_owned(),
+            "PARENTAB".to_owned(),
+            ObjectVersion(7),
+            observation.clone(),
+            AttachmentMediaType::from_declared(Some("application/pdf")),
+            Some("Paper.pdf".to_owned()),
+            Some("a1b2c3d4e5f60718293a4b5c6d7e8f90".to_owned()),
+            Some("1699999999999".to_owned()),
+            Some(2048),
+            Some("imported_file".to_owned()),
+            AttachmentSource::LocalStored {
+                path: std::path::PathBuf::from("/tmp/irrelevant"),
+            },
+        )
+        .expect("valid target");
+        assert_eq!(target.key, "ATTACH34");
+        assert_eq!(target.parent_key, "PARENTAB");
+        assert_eq!(target.freshness.filename, "Paper.pdf");
+        assert_eq!(target.freshness.md5_hex.as_deref(), Some("a1b2c3d4e5f60718293a4b5c6d7e8f90"));
+        assert_eq!(target.observation.server_id, Some(ServerId("server-1".to_owned())));
+        assert_eq!(target.source.kind(), "local-stored");
+
+        // A non-NFC filename fails source validation.
+        let non_nfc = "\u{0065}\u{0301}cole.pdf";
+        let error = ResolvedAttachmentTarget::new(
+            library,
+            "ATTACH34".to_owned(),
+            "PARENTAB".to_owned(),
+            ObjectVersion(7),
+            observation,
+            AttachmentMediaType::from_declared(Some("application/pdf")),
+            Some(non_nfc.to_owned()),
+            None,
+            None,
+            None,
+            None,
+            AttachmentSource::WebBinary {
+                filename: None,
+                content_type: None,
+                byte_length: None,
+            },
+        )
+        .expect_err("non-NFC filename must fail");
+        assert!(matches!(error, FreshnessContractError::InvalidFilename { .. }));
+    }
+
+    #[test]
+    fn observation_identity_keeps_server_id_local_only() {
+        let local = ZoteroObservationIdentity::new(
+            ObservationSource::Local,
+            Some(ObjectVersion(5)),
+            Some(ServerId("server-1".to_owned())),
+        );
+        assert_eq!(local.server_id, Some(ServerId("server-1".to_owned())));
+        let web = ZoteroObservationIdentity::new(
+            ObservationSource::Web,
+            Some(ObjectVersion(5)),
+            Some(ServerId("server-1".to_owned())),
+        );
+        assert_eq!(web.server_id, None, "web observations never carry a local server identity");
+    }
+
+    #[test]
+    fn source_outcomes_classify_retryability() {
+        assert!(
+            SourceOutcome::RetryablyUnavailable {
+                reason: "x".into()
+            }
+            .is_retryable()
+        );
+        assert!(
+            SourceOutcome::MissingBytes {
+                reason: "x".into()
+            }
+            .is_retryable()
+        );
+        assert!(SourceOutcome::NotConfigured.is_retryable());
+        assert!(!SourceOutcome::Available.is_retryable());
+        assert!(!SourceOutcome::ConfirmedDeleted.is_retryable());
+        assert!(!SourceOutcome::ConfirmedTrashed.is_retryable());
+        assert!(!SourceOutcome::ConfirmedDetached.is_retryable());
+        assert!(
+            !SourceOutcome::IncompatibleAttachment {
+                reason: "x".into()
+            }
+            .is_retryable()
+        );
     }
 
     #[test]
@@ -458,7 +955,7 @@ mod tests {
             None,
         )
         .expect("valid md5");
-        assert_eq!(with_md5.md5_hex(), Some("a1b2c3d4e5f60718293a4b5c6d7e8f90"));
+        assert_eq!(with_md5.md5_hex.as_deref(), Some("a1b2c3d4e5f60718293a4b5c6d7e8f90"));
     }
 
     #[test]

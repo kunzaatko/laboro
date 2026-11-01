@@ -149,7 +149,13 @@ impl FixtureClient {
             })
             .await
             .map_err(|e| anyhow::anyhow!("Failed to list collections: {e}"))?;
-        Ok(rv.into_inner())
+        let collections = match rv.into_inner() {
+            types::CollectionsResponse::CollectionArray(collections) => collections,
+            types::CollectionsResponse::VersionMap(_) => {
+                anyhow::bail!("collection list unexpectedly returned a versions map")
+            }
+        };
+        Ok(collections)
     }
 
     /// Finds the seeded read test collection by name.

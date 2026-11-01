@@ -31,6 +31,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::integrations::ZoteroApiError;
 use crate::zotero::generated::zotero_web;
+use crate::zotero::indexing_source::ServerId;
 
 // =========================================================================
 // Read contracts
@@ -56,6 +57,10 @@ pub struct VersionedResponse<T> {
     pub library_version: Option<i64>,
     /// The `Total-Results` header value, when present (list endpoints only).
     pub total_results: Option<u64>,
+    /// The `Zotero-Server-ID` header value, when present (local API only).
+    /// Observation/cursor identity for local reads; never compared with web
+    /// library versions.
+    pub server_id: Option<ServerId>,
 }
 
 /// Errors from Zotero read operations.
@@ -64,19 +69,12 @@ pub struct VersionedResponse<T> {
 /// error type (decoupling callers from the integration layer) without
 /// duplicating the variant structure. The integration layer already provides
 /// matchable `Http` / `Api` / `Config` variants; callers reach them via
-/// [`ReadError::inner`].
+/// [`ReadError`][self] wraps the integration error; callers reach the
+/// underlying [`ZoteroApiError`] through the public `0` field to distinguish
+/// `Http` / `Api` / `Config` cases.
 #[derive(Debug, thiserror::Error)]
 #[error(transparent)]
-pub struct ReadError(#[from] ZoteroApiError);
-
-impl ReadError {
-    /// Returns the underlying integration-layer error.
-    ///
-    /// Callers match on this to distinguish `Http` / `Api` / `Config` cases.
-    pub fn inner(&self) -> &ZoteroApiError {
-        &self.0
-    }
-}
+pub struct ReadError(#[from] pub ZoteroApiError);
 
 // =========================================================================
 // Read result DTO contracts

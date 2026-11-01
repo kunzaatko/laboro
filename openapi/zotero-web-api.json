@@ -694,10 +694,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "array",
-                  "items": {
-                    "$ref": "#/components/schemas/Collection"
-                  }
+                  "$ref": "#/components/schemas/CollectionsResponse"
                 }
               }
             }
@@ -1503,10 +1500,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "array",
-                  "items": {
-                    "$ref": "#/components/schemas/Item"
-                  }
+                  "$ref": "#/components/schemas/ItemsResponse"
                 }
               }
             }
@@ -5812,6 +5806,44 @@
           "type": "integer",
           "format": "int64"
         }
+      },
+      "VersionMap": {
+        "type": "object",
+        "description": "Map of object key to object version (format=versions).",
+        "additionalProperties": {
+          "type": "integer",
+          "format": "int64"
+        }
+      },
+      "ItemsResponse": {
+        "description": "Items response: JSON array of items, or a key-to-version map when format=versions.",
+        "oneOf": [
+          {
+            "title": "ItemArray",
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Item"
+            }
+          },
+          {
+            "$ref": "#/components/schemas/VersionMap"
+          }
+        ]
+      },
+      "CollectionsResponse": {
+        "description": "Collections response: JSON array of collections, or a key-to-version map when format=versions.",
+        "oneOf": [
+          {
+            "title": "CollectionArray",
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Collection"
+            }
+          },
+          {
+            "$ref": "#/components/schemas/VersionMap"
+          }
+        ]
       },
       "FulltextContent": {
         "type": "object",

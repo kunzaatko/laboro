@@ -12,6 +12,7 @@ use crate::zotero::contracts::{
 };
 use crate::zotero::driver::{ReadCapable, TransportClient, WriteCapable};
 use crate::zotero::generated::zotero_web::{self, types};
+use crate::zotero::indexing_source::ServerId;
 
 /// Default page size when the caller does not specify a limit.
 pub(crate) const DEFAULT_PAGE_SIZE: usize = 50;
@@ -54,12 +55,78 @@ impl<TClient> ZoteroService<TClient> {
     pub(crate) fn versioned<T>(rv: zotero_web::ResponseValue<T>) -> VersionedResponse<T> {
         let library_version = extract_version(rv.headers());
         let total_results = extract_total_results(rv.headers());
+        let server_id = crate::integrations::server_id_from(rv.headers()).map(ServerId);
         let data = rv.into_inner();
         VersionedResponse {
             data,
             library_version,
             total_results,
+            server_id,
         }
+    }
+
+    /// Like [`Self::versioned`], but unwraps the JSON-array variant of a
+    /// `listItems` response into `Vec<Item>`.
+    ///
+    /// Curated read paths never request `format=versions`, so the
+    /// versions-map variant of the generated `ItemsResponse` is an unexpected
+    /// response shape and surfaces as an API error.
+    pub(crate) fn versioned_items(
+        rv: zotero_web::ResponseValue<types::ItemsResponse>,
+    ) -> Result<VersionedResponse<Vec<types::Item>>, ReadError> {
+        let VersionedResponse {
+            data,
+            library_version,
+            total_results,
+            server_id,
+        } = Self::versioned(rv);
+        let items = match data {
+            types::ItemsResponse::ItemArray(items) => items,
+            types::ItemsResponse::VersionMap(_) => {
+                return Err(ReadError::from(ZoteroApiError::Api {
+                    status: 200,
+                    message: "item list read unexpectedly returned a versions map".to_owned(),
+                }));
+            }
+        };
+        Ok(VersionedResponse {
+            data: items,
+            library_version,
+            total_results,
+            server_id,
+        })
+    }
+
+    /// Like [`Self::versioned`], but unwraps the JSON-array variant of a
+    /// `listCollections` response into `Vec<Collection>`.
+    ///
+    /// Curated read paths never request `format=versions`, so the
+    /// versions-map variant of the generated `CollectionsResponse` is an
+    /// unexpected response shape and surfaces as an API error.
+    pub(crate) fn versioned_collections(
+        rv: zotero_web::ResponseValue<types::CollectionsResponse>,
+    ) -> Result<VersionedResponse<Vec<types::Collection>>, ReadError> {
+        let VersionedResponse {
+            data,
+            library_version,
+            total_results,
+            server_id,
+        } = Self::versioned(rv);
+        let collections = match data {
+            types::CollectionsResponse::CollectionArray(collections) => collections,
+            types::CollectionsResponse::VersionMap(_) => {
+                return Err(ReadError::from(ZoteroApiError::Api {
+                    status: 200,
+                    message: "collection list read unexpectedly returned a versions map".to_owned(),
+                }));
+            }
+        };
+        Ok(VersionedResponse {
+            data: collections,
+            library_version,
+            total_results,
+            server_id,
+        })
     }
 }
 
@@ -68,7 +135,7 @@ where
     TClient: TransportClient,
 {
     /// The shared execution-gateway client for this service's transport.
-    fn gateway(&self) -> &crate::zotero::client::Client {
+    pub(crate) fn gateway(&self) -> &crate::zotero::client::Client {
         self.client.inner()
     }
 
@@ -141,7 +208,7 @@ where
                 }
                 Err(e) => {
                     let retryable = !matches!(
-                        e.inner(),
+                        &e.0,
                         ZoteroApiError::Api {
                             status: 404,
                             ..
@@ -387,7 +454,7 @@ where
             .await
             .map_err(map_progenitor_error)?;
 
-        Ok(Self::versioned(rv))
+        Self::versioned_items(rv)
     }
 
     /// Performs an advanced Zotero-native search with filters, sort, and
@@ -520,7 +587,7 @@ where
             })
             .await
             .map_err(map_progenitor_error)?;
-        Ok(Self::versioned(rv))
+        Self::versioned_items(rv)
     }
 
     /// Lists all collections in the library.
@@ -548,7 +615,7 @@ where
             .await
             .map_err(map_progenitor_error)?;
 
-        Ok(Self::versioned(rv))
+        Self::versioned_collections(rv)
     }
 
     /// Lists collections with pagination support.
@@ -590,7 +657,7 @@ where
             })
             .await
             .map_err(map_progenitor_error)?;
-        Ok(Self::versioned(rv))
+        Self::versioned_collections(rv)
     }
 
     /// Lists the items in a collection.
@@ -2626,36 +2693,11 @@ mod tests {
     }
 
     fn item_data(item_type: &str, title: &str) -> types::ItemData {
-        types::ItemData {
-            collections: Vec::new(),
-            creators: Vec::new(),
-            date_added: None,
-            date_modified: None,
-            item_type: item_type.into(),
-            key: None,
-            parent_item: None,
-            relations: None,
-            tags: Vec::new(),
-            title: Some(title.into()),
-            version: None,
-            note: None,
-            link_mode: None,
-            content_type: None,
-            filename: None,
-            md5: None,
-            mtime: None,
-        }
+        crate::zotero::test_fixtures::item_data(item_type, title)
     }
 
     fn item(key: &str, version: i64, item_type: &str, title: &str) -> types::Item {
-        types::Item {
-            data: item_data(item_type, title),
-            key: key.into(),
-            library: None,
-            links: None,
-            meta: None,
-            version,
-        }
+        crate::zotero::test_fixtures::item(key, version, item_type, title)
     }
 
     fn mock_local_health(server: &httpmock::MockServer) {
@@ -2757,7 +2799,7 @@ mod tests {
                 .limit(NonZeroU64::new(10).expect("10 is non-zero"))
                 .start(0)
                 .zotero_api_version(3);
-            then.ok(&search_response).into_inner().header(LAST_MODIFIED_VERSION_HEADER, "11");
+            then.ok(&search_response.into()).into_inner().header(LAST_MODIFIED_VERSION_HEADER, "11");
         });
 
         let children_response = vec![item("CHLDAB23", 12, "note", "Child")];
@@ -2956,13 +2998,13 @@ mod tests {
         let search_a = vec![item("SRCHA001", 12, "book", "Search A")];
         server.list_items(|when, then| {
             when.library_type(types::LibraryType::Users).library_id(0).q("shared-a").zotero_api_version(3);
-            then.ok(&search_a).into_inner().header(LAST_MODIFIED_VERSION_HEADER, "12").delay(delay);
+            then.ok(&search_a.into()).into_inner().header(LAST_MODIFIED_VERSION_HEADER, "12").delay(delay);
         });
 
         let search_b = vec![item("SRCHB001", 13, "book", "Search B")];
         server.list_items(|when, then| {
             when.library_type(types::LibraryType::Users).library_id(0).q("shared-b").zotero_api_version(3);
-            then.ok(&search_b).into_inner().header(LAST_MODIFIED_VERSION_HEADER, "13").delay(delay);
+            then.ok(&search_b.into()).into_inner().header(LAST_MODIFIED_VERSION_HEADER, "13").delay(delay);
         });
 
         let children_a = vec![item("CHLDA001", 14, "note", "Child A")];

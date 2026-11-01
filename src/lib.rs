@@ -101,6 +101,7 @@ pub mod test_support {
         TransportEnablement, WriteCapable, ZoteroDriver,
     };
     pub use crate::zotero::generated::zotero_web;
+    pub use crate::zotero::indexing_source::ServerId;
     pub use crate::zotero::service::ZoteroService;
     pub use serde_json;
 }

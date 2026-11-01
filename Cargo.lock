@@ -3068,6 +3068,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "unicode-casefold"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b7f66b1c8f8caa2ab31dc6d3f35386f16efdab89668f93411e565ac368908e8f"
+
+[[package]]
 name = "unicode-ident"
 version = "1.0.24"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3638,6 +3644,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
+ "bytes",
  "chrono",
  "clap",
  "comfy-table",
@@ -3677,7 +3684,9 @@ dependencies = [
  "tracing-subscriber",
  "tracing-test",
  "typify 0.7.0",
+ "unicode-casefold",
  "unicode-normalization",
+ "url",
  "uuid",
  "zip",
 ]

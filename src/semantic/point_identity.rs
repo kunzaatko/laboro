@@ -102,7 +102,7 @@ impl PointIdentityInputs {
         if !is_canonical_attachment_key(attachment_key) {
             return Err(PointIdentityError::InvalidAttachmentKey(attachment_key.to_owned()));
         }
-        if attachment_key != freshness.attachment_key() {
+        if attachment_key != freshness.attachment_key.as_str() {
             return Err(PointIdentityError::InvalidAttachmentKey(attachment_key.to_owned()));
         }
         let extraction_identity = require_non_empty(extraction_identity, "extraction identity")?;
@@ -131,8 +131,8 @@ impl PointIdentityInputs {
     pub(crate) fn canonical_bytes(&self) -> Result<Vec<u8>, PointIdentityError> {
         let ordinal_u64 = u64::try_from(self.ordinal).map_err(|_| PointIdentityError::OrdinalOverflow(self.ordinal))?;
         let mut out = Vec::new();
-        encode_length_prefixed_ascii(&mut out, "library type", self.library.library_type().as_str())?;
-        out.extend_from_slice(&self.library.library_id().to_be_bytes());
+        encode_length_prefixed_ascii(&mut out, "library type", self.library.library_type.as_str())?;
+        out.extend_from_slice(&self.library.library_id.to_be_bytes());
         encode_length_prefixed_ascii(&mut out, "parent key", &self.parent_key)?;
         encode_length_prefixed_ascii(&mut out, "attachment key", &self.attachment_key)?;
         let freshness = self.freshness.canonical_bytes()?;

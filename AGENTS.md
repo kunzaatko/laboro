@@ -44,8 +44,6 @@ src/zotero/                  # bounded Zotero capability (local reads, web write
 src/semantic/                # one semantic capability bundle: extraction,
                              # provider documents/chunkers, cache, state,
                              # orchestration, and planned vectors/retrieval
-src/indexer.rs, src/ingest.rs,
-src/storage.rs, src/retrieval.rs # transitional root placeholders; not ownership
 src/httpmock_client_tests.rs # unit tests with Progenitor-generated httpmock helpers
 build.rs                    # Progenitor client + httpmock helper generation
 openapi/                    # Zotero web API OpenAPI spec
@@ -114,8 +112,9 @@ edits:
   stays synchronous — do not introduce `async` into domain logic
 - MinerU V1 has one CLI transport; do not add HTTP/session lifecycle or fallback
   behavior without an approved architecture change
-- SQLx is the planned SQLite adapter; do not add responsibilities to the
-  transitional root `rusqlite` placeholder. Isolate other blocking work (file
+- SQLx is the planned SQLite adapter; do not introduce an embedded synchronous
+  SQLite client or add state responsibilities outside the semantic capability.
+  Isolate other blocking work (file
   I/O) from async contexts with `spawn_blocking` when calling from async
 
 ### Trait discipline

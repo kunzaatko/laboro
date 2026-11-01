@@ -120,6 +120,22 @@ mime = "0.3.17"
 # Justified: NFC checks are forbidden to hand-roll; the crate is the standard
 # reference implementation.
 unicode-normalization = "0.1"
+# Justified: the indexing-source spec requires Unicode *default case folding*
+# for exact normalized title matching. Stable Rust only offers per-char
+# lowercase mapping (`to_lowercase`), full case folding is nightly-only
+# (`char::to_casefold_unnormalized`), and `unicode-normalization` itself does
+# not provide folding. `unicode-casefold` implements the full Unicode default
+# case-folding table (e.g. `ß` folds to `ss`) with no other dependencies.
+unicode-casefold = "0.2"
+# Justified: the local attachment-file probe validates the Zotero local API's
+# `file://` redirect target. `url::Url` (already in the dependency tree via
+# `reqwest`) provides scheme validation and `to_file_path` percent-decoding;
+# hand-rolling that parsing would duplicate a security-sensitive operation.
+url = "2"
+# Justified: the Web-binary attachment stream yields `bytes::Bytes` chunks
+# (the wire type of both reqwest and the progenitor ByteStream); the byte
+# stream capability passed to materialization is typed with it.
+bytes = "1"
 
 # ZIP archive handling for canonical OCR cache artifacts (task 3.3).
 # Justified: the cache stores provider ZIP artifact bundles as canonical cached

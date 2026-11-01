@@ -125,6 +125,7 @@ fn versioned_response_preserves_pages_and_version_context() {
         data: vec![Item::from(sdk_item("K1", 1, "One"))],
         library_version: Some(99),
         total_results: Some(100),
+        server_id: None,
     };
     // pages/version context used by MCP pagination survives the boundary.
     assert_eq!(resp.library_version, Some(99));
@@ -255,7 +256,7 @@ async fn indexing_can_use_read_capability_without_client_access() {
     server.list_items(|when, then| {
         when.library_type(types::LibraryType::Users).library_id(0).q("rust").zotero_api_version(3);
         let items = vec![sdk_item("INGST1", 5, "Rust in Practice")];
-        then.ok(&items).into_inner().header("Last-Modified-Version", "5");
+        then.ok(&items.into()).into_inner().header("Last-Modified-Version", "5");
     });
 
     let config = crate::integrations::ZoteroConfig {
@@ -277,4 +278,57 @@ async fn indexing_can_use_read_capability_without_client_access() {
 
     let extracted = ingest_shaped_read(&driver).await.expect("ingest-shaped read should succeed");
     assert_eq!(extracted, vec![("INGST1".to_owned(), "Rust in Practice".to_owned())]);
+}
+
+// =========================================================================
+// (4) A consumer-shaped Phase-2 indexing resolution uses only the curated
+//     indexing-source records and the read trait — never SDK/service types
+// =========================================================================
+//
+// This mirrors how semantic orchestration will resolve targets: it names
+// `IndexingSourceReads` (a capability trait over concrete records) and the
+// curated `indexing_source` values, without referencing `ZoteroService`,
+// generated types, or transport internals.
+async fn indexing_shaped_parent_resolution<S: crate::zotero::indexing_service::IndexingSourceReads>(
+    source: &S,
+    selector_value: &str,
+) -> Result<String, String> {
+    let selector = crate::zotero::indexing_source::ItemSelector::parse(selector_value);
+    let parent = source.resolve_parent_item(&selector).await.map_err(|error| error.to_string())?;
+    // Curated values only: stable key + curated title.
+    Ok(format!("{}:{}", parent.key, parent.payload.title.as_deref().unwrap_or("")))
+}
+
+#[tokio::test]
+async fn indexing_resolution_uses_only_curated_records() {
+    let server = httpmock::MockServer::start();
+    // Direct key lookup path.
+    server.get_item(|when, then| {
+        when.library_type(types::LibraryType::Users)
+            .library_id(0)
+            .item_key(&"KEYX2345".parse().expect("valid key"))
+            .zotero_api_version(3);
+        then.ok(&sdk_item("KEYX2345", 9, "A Resolved Paper")).into_inner();
+    });
+
+    let client = crate::zotero::client::Client::new(
+        crate::zotero::client::Source::Local,
+        &server.base_url(),
+        &crate::zotero::client::no_throttle_no_backoff_policies().local,
+    );
+    let config = crate::integrations::ZoteroConfig {
+        local_base_url: server.base_url(),
+        web_base_url: server.base_url(),
+        api_key: None,
+        library_id: "0".into(),
+        library_type: "users".into(),
+    };
+    let service = crate::zotero::service::ZoteroService::new(
+        crate::zotero::driver::LocalClient::from_shared_client_for_tests(client),
+        &config,
+        0,
+    );
+
+    let resolved = indexing_shaped_parent_resolution(&service, "KEYX2345").await.expect("curated resolution succeeds");
+    assert_eq!(resolved, "KEYX2345:A Resolved Paper");
 }

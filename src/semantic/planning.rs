@@ -497,7 +497,7 @@ impl ConfirmedVectorSync {
         if self.job_id != plan.job_id {
             return Err(mismatch("job_id"));
         }
-        if (self.library_type, self.library_id) != (plan.library.library_type(), plan.library.library_id()) {
+        if (self.library_type, self.library_id) != (plan.library.library_type, plan.library.library_id) {
             return Err(mismatch("library identity"));
         }
         if self.parent_key != plan.parent_key {
@@ -848,8 +848,8 @@ mod confirm_tests {
     fn confirmation(plan: &VectorSyncPlan) -> ConfirmedVectorSync {
         ConfirmedVectorSync {
             job_id: plan.job_id,
-            library_type: plan.library.library_type(),
-            library_id: plan.library.library_id(),
+            library_type: plan.library.library_type,
+            library_id: plan.library.library_id,
             parent_key: plan.parent_key.clone(),
             attachment_key: plan.attachment_key.clone(),
             logical_collection: plan.logical_collection.clone(),

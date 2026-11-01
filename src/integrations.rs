@@ -152,6 +152,10 @@ pub fn cloak_secret(secret: Option<&str>) -> String {
 /// Header name for the Zotero library version returned on every response.
 pub const LAST_MODIFIED_VERSION_HEADER: &str = "Last-Modified-Version";
 
+/// The `Zotero-Server-ID` response header (local API only): the identity of
+/// the Zotero instance that produced local object versions.
+pub const SERVER_ID_HEADER: &str = "Zotero-Server-ID";
+
 /// Header name for the total result count returned on list endpoints.
 pub const TOTAL_RESULTS_HEADER: &str = "Total-Results";
 
@@ -171,6 +175,14 @@ pub fn extract_version(headers: &reqwest::header::HeaderMap) -> Option<i64> {
 /// whether a next-page cursor should be returned.
 pub fn extract_total_results(headers: &reqwest::header::HeaderMap) -> Option<u64> {
     headers.get(TOTAL_RESULTS_HEADER).and_then(|v| v.to_str().ok()).and_then(|s| s.parse::<u64>().ok())
+}
+
+/// Extracts the `Zotero-Server-ID` header from a response header map.
+///
+/// Returns `None` if the header is absent or not valid UTF-8. Local API
+/// responses carry it; web responses generally do not.
+pub fn server_id_from(headers: &reqwest::header::HeaderMap) -> Option<String> {
+    headers.get(SERVER_ID_HEADER).and_then(|value| value.to_str().ok()).map(str::to_owned)
 }
 
 /// Parses a library type string into the progenitor-generated canonical

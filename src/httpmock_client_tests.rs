@@ -100,37 +100,12 @@ async fn driver_at(url: &str, with_api_key: bool) -> ZoteroDriver {
 /// All other fields are set to their empty/`None` defaults because `ItemData`
 /// does not implement `Default` (it has a required `item_type` field).
 fn item_data(item_type: &str, title: &str) -> types::ItemData {
-    types::ItemData {
-        collections: Vec::new(),
-        creators: Vec::new(),
-        date_added: None,
-        date_modified: None,
-        item_type: item_type.into(),
-        key: None,
-        parent_item: None,
-        relations: None,
-        tags: Vec::new(),
-        title: Some(title.into()),
-        version: None,
-        note: None,
-        link_mode: None,
-        content_type: None,
-        filename: None,
-        md5: None,
-        mtime: None,
-    }
+    crate::zotero::test_fixtures::item_data(item_type, title)
 }
 
 /// Constructs a minimal `Item` with the given key, version, type, and title.
 fn item(key: &str, version: i64, item_type: &str, title: &str) -> types::Item {
-    types::Item {
-        data: item_data(item_type, title),
-        key: key.into(),
-        library: None,
-        links: None,
-        meta: None,
-        version,
-    }
+    crate::zotero::test_fixtures::item(key, version, item_type, title)
 }
 
 // ---------------------------------------------------------------------------
@@ -174,7 +149,7 @@ async fn read_get_item_maps_404_to_api_error() {
     let driver = driver_at(&server.base_url(), false).await;
     let service = driver.read_service().expect("read service should be available");
     let err = service.get_item("NTFND9XY").await.unwrap_err();
-    let inner = err.inner();
+    let inner = &err.0;
     match inner {
         crate::integrations::ZoteroApiError::Api {
             status,
@@ -223,7 +198,7 @@ async fn canonical_types_reuse_across_operation_builders() {
     });
     server.list_items(|when, then| {
         when.library_type(library_type).library_id(0).q("rust").zotero_api_version(3);
-        then.ok(&vec![item.clone()]).into_inner().header(LAST_MODIFIED_VERSION_HEADER, "100");
+        then.ok(&vec![item.clone()].into()).into_inner().header(LAST_MODIFIED_VERSION_HEADER, "100");
     });
 
     let driver = driver_at(&server.base_url(), false).await;
@@ -249,7 +224,7 @@ async fn read_search_items_returns_versioned_list() {
 
     server.list_items(|when, then| {
         when.library_type(types::LibraryType::Users).library_id(0).q("rust").zotero_api_version(3);
-        then.ok(&items).into_inner().header(LAST_MODIFIED_VERSION_HEADER, "100");
+        then.ok(&items.into()).into_inner().header(LAST_MODIFIED_VERSION_HEADER, "100");
     });
 
     let driver = driver_at(&server.base_url(), false).await;
@@ -542,7 +517,7 @@ async fn read_get_item_forbidden_maps_to_api_error() {
     let driver = driver_at(&server.base_url(), false).await;
     let service = driver.read_service().expect("read service should be available");
     let err = service.get_item("56789ABD").await.unwrap_err();
-    let inner = err.inner();
+    let inner = &err.0;
     match inner {
         crate::integrations::ZoteroApiError::Api {
             status,

@@ -129,9 +129,8 @@ rather than from internal modules directly.
 The current source layout has delivery, Zotero, and semantic capability
 boundaries. The semantic bundle is the sole ownership location for indexing,
 extraction, chunking, artifact storage, future vector synchronization, and
-retrieval. Root-level `indexer.rs`, `ingest.rs`, `storage.rs`, and
-`retrieval.rs` files are transitional placeholders, not parallel facades or
-architecture boundaries; new work must not add responsibilities to them.
+retrieval. Indexing, state, and retrieval responsibilities live under
+`src/semantic/` and the Zotero-side curated contracts under `src/zotero/`.
 
 | Module | Owns | Must not know about |
 |---|---|---|
@@ -236,8 +235,8 @@ external integration boundaries (Zotero APIs, MinerU CLI, planned Qdrant)
   or HTTP/session lifecycle into the architecture
   ([Tokio: Bridging with sync code](https://tokio.rs/tokio/topics/bridging))
 - SQLx SQLite is the planned durable state adapter; its async database I/O is an
-  integration-boundary concern and must not be replaced with the transitional
-  root `rusqlite` placeholder. Isolate other blocking work (file I/O) from async
+  integration-boundary concern and must not be replaced with an embedded
+  synchronous SQLite client. Isolate other blocking work (file I/O) from async
   contexts with `spawn_blocking` when calling from async.
 
 ## Build, Test, Release

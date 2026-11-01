@@ -470,7 +470,7 @@ impl ZoteroLibraryTools {
                     // `selection_mode` requires one) is a normal state, not an
                     // error — report it gracefully.
                     Err(e) if is_no_attachment(&e) => {
-                        let reason = format!("No attachment resolved for parent item {parent_key}: {}", e.inner());
+                        let reason = format!("No attachment resolved for parent item {parent_key}: {}", e.0);
                         return self.no_attachment_result(source, &parent_key, &reason);
                     }
                     Err(e) => return Err(map_read_error(e)),
@@ -855,7 +855,7 @@ fn build_write_envelope(
 /// result rather than a hard error.
 fn is_no_fulltext(e: &ReadError) -> bool {
     matches!(
-        e.inner(),
+        &e.0,
         ZoteroApiError::Api {
             status: 404,
             ..
@@ -876,7 +876,7 @@ fn is_no_fulltext(e: &ReadError) -> bool {
 /// `resolve_attachment_target` in `src/zotero/service.rs`; keep them in sync.
 fn is_no_attachment(e: &ReadError) -> bool {
     matches!(
-        e.inner(),
+        &e.0,
         ZoteroApiError::Config(msg)
             if msg.starts_with("No attachments found for parent item")
                 || msg.starts_with("No attachment found for parent item")
@@ -887,7 +887,7 @@ fn is_no_attachment(e: &ReadError) -> bool {
 /// Maps a [`ReadError`] to an MCP error response.
 fn map_read_error(e: ReadError) -> McpError {
     let message = format!("{e}");
-    match e.inner() {
+    match &e.0 {
         ZoteroApiError::Config(_) => McpError::invalid_params(message, None),
         ZoteroApiError::Api {
             status,
@@ -1075,37 +1075,8 @@ mod tests {
         });
     }
 
-    fn item_data(item_type: &str, title: &str) -> types::ItemData {
-        types::ItemData {
-            collections: Vec::new(),
-            creators: Vec::new(),
-            date_added: None,
-            date_modified: None,
-            item_type: item_type.into(),
-            key: None,
-            parent_item: None,
-            relations: None,
-            tags: Vec::new(),
-            title: Some(title.into()),
-            version: None,
-            note: None,
-            link_mode: None,
-            content_type: None,
-            filename: None,
-            md5: None,
-            mtime: None,
-        }
-    }
-
     fn item(key: &str, version: i64, item_type: &str, title: &str) -> types::Item {
-        types::Item {
-            data: item_data(item_type, title),
-            key: key.into(),
-            library: None,
-            links: None,
-            meta: None,
-            version,
-        }
+        crate::zotero::test_fixtures::item(key, version, item_type, title)
     }
 
     fn structured_json(result: &CallToolResult) -> serde_json::Value {
@@ -1535,7 +1506,7 @@ mod tests {
         let items = vec![item("ABCD2345", 11, "book", "Router Search Hit")];
         let search_mock = mock_server.list_items(|when, then| {
             when.library_type(types::LibraryType::Users).library_id(0).q("router").zotero_api_version(3);
-            then.ok(&items).into_inner().header(LAST_MODIFIED_VERSION_HEADER, "11");
+            then.ok(&items.into()).into_inner().header(LAST_MODIFIED_VERSION_HEADER, "11");
         });
 
         let collections = vec![types::Collection {
@@ -1554,7 +1525,7 @@ mod tests {
         }];
         let collections_mock = mock_server.list_collections(|when, then| {
             when.library_type(types::LibraryType::Users).library_id(0).zotero_api_version(3);
-            then.ok(&collections).into_inner().header(LAST_MODIFIED_VERSION_HEADER, "4");
+            then.ok(&collections.into()).into_inner().header(LAST_MODIFIED_VERSION_HEADER, "4");
         });
 
         let get_item_mock = mock_server.get_item(|when, then| {
@@ -1847,7 +1818,7 @@ mod tests {
         let local_search = local_server.list_items(|when, then| {
             when.library_type(types::LibraryType::Users).library_id(0).q("local").zotero_api_version(3);
             let empty: Vec<types::Item> = Vec::new();
-            then.ok(&empty).into_inner().header(LAST_MODIFIED_VERSION_HEADER, "21");
+            then.ok(&empty.into()).into_inner().header(LAST_MODIFIED_VERSION_HEADER, "21");
         });
 
         let local_router = ZoteroMcpServer::new()
@@ -1885,7 +1856,7 @@ mod tests {
         let remote_search = remote_server.list_items(|when, then| {
             when.library_type(types::LibraryType::Users).library_id(0).q("remote").zotero_api_version(3);
             let empty: Vec<types::Item> = Vec::new();
-            then.ok(&empty).into_inner().header(LAST_MODIFIED_VERSION_HEADER, "31");
+            then.ok(&empty.into()).into_inner().header(LAST_MODIFIED_VERSION_HEADER, "31");
         });
 
         let remote_router = ZoteroMcpServer::new()
@@ -1965,7 +1936,7 @@ mod tests {
         let remote_search = remote_server.list_items(|when, then| {
             when.library_type(types::LibraryType::Users).library_id(0).q("boom").zotero_api_version(3);
             let empty: Vec<types::Item> = Vec::new();
-            then.ok(&empty).into_inner().header(LAST_MODIFIED_VERSION_HEADER, "40");
+            then.ok(&empty.into()).into_inner().header(LAST_MODIFIED_VERSION_HEADER, "40");
         });
 
         let router = ZoteroMcpServer::new()

@@ -123,16 +123,6 @@ impl RequestClass {
         self.method == RequestMethod::Post
     }
 
-    /// Whether the request may be retried after a transient failure.
-    pub fn retryable(&self) -> bool {
-        self.retryable
-    }
-
-    /// Whether the request is dialog-bearing for local rate limiting.
-    pub fn is_dialog(&self) -> bool {
-        self.dialog
-    }
-
     fn new(method: RequestMethod, dialog: bool, retryable: bool) -> Self {
         Self {
             method,
@@ -328,7 +318,8 @@ struct SharedState {
 #[derive(Clone)]
 pub struct Client {
     state: Arc<SharedState>,
-    source: Source,
+    /// The transport source (local or remote) of this client.
+    pub(crate) source: Source,
     retry: RetryPolicy,
 }
 
@@ -354,11 +345,6 @@ impl Client {
             source,
             retry: policy.retry,
         }
-    }
-
-    /// Returns the transport source of this client.
-    pub fn source(&self) -> Source {
-        self.source
     }
 
     /// Returns the generated SDK client for building requests inside a factory
@@ -421,10 +407,85 @@ impl Client {
                     // Defence-in-depth: never retry a `POST` even if a caller
                     // mis-constructs a class; retryability is derived from the
                     // method plus version-precondition flag.
-                    if attempt < total && class.retryable() && !class.is_post() && is_transient(&err) {
+                    if attempt < total && class.retryable && !class.is_post() && is_transient(&err) {
                         let delay = self.backoff_delay(attempt);
                         tokio::time::sleep(delay).await;
                         // Loop again for the next attempt.
+                    } else {
+                        return Err(err);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Executes a raw `reqwest` request through the gateway.
+    ///
+    /// This is the escape hatch for the few Zotero reads whose response
+    /// shapes the generated SDK cannot type — currently the `format=versions`
+    /// maps and the local `file://` redirect probe — and it MUST NOT be used
+    /// for any request a generated builder can express. Transport policy
+    /// (pause gate, concurrency permit, rate limit, retry/backoff for
+    /// retryable classes) is identical to [`execute`](Self::execute).
+    ///
+    /// The factory rebuilds the raw request on every attempt and returns the
+    /// complete `reqwest::Response`; the caller owns status/header/body
+    /// inspection.
+    pub(crate) async fn execute_raw<F, Fut>(
+        &self,
+        class: RequestClass,
+        factory: F,
+    ) -> Result<reqwest::Response, reqwest::Error>
+    where
+        F: Fn() -> Fut,
+        Fut: Future<Output = Result<reqwest::Response, reqwest::Error>>,
+    {
+        let total = self.retry.total_attempts.get() as usize;
+        let mut attempt = 0usize;
+        loop {
+            attempt += 1;
+            self.await_pause_if_needed().await;
+            let _permit = self.acquire_permit().await;
+            self.await_rate_limit(class).await;
+
+            match factory().await {
+                Ok(response) => {
+                    let status = response.status();
+                    // A Zotero `Backoff` header must pause the remote client
+                    // regardless of the response status.
+                    if self.source == Source::Remote
+                        && let Some(dur) = backoff_header(response.headers())
+                    {
+                        self.set_pause(dur).await;
+                    }
+                    // Successes and non-retryable responses return to the
+                    // caller for status/outcome classification; retryable
+                    // non-success statuses (408/429/5xx) are retried here,
+                    // honoring a `Retry-After` pause first.
+                    if status.is_success() || !class.retryable || attempt >= total || !status_is_retryable(status) {
+                        // A retryable status that reached its final attempt
+                        // still hands the caller the response, but a stated
+                        // `Retry-After` must pause the client's next request
+                        // exactly as an inter-attempt retry would.
+                        if status_is_retryable(status)
+                            && let Some(dur) = retry_after_header(response.headers())
+                        {
+                            self.set_pause(dur).await;
+                        }
+                        return Ok(response);
+                    }
+                    if let Some(dur) = retry_after_header(response.headers()) {
+                        self.set_pause(dur).await;
+                    }
+                    let delay = self.backoff_delay(attempt);
+                    tokio::time::sleep(delay).await;
+                }
+                Err(err) => {
+                    // Transport failures carry no response headers, so only
+                    // the policy backoff applies.
+                    if attempt < total && class.retryable && raw_is_transport_transient(&err) {
+                        let delay = self.backoff_delay(attempt);
+                        tokio::time::sleep(delay).await;
                     } else {
                         return Err(err);
                     }
@@ -503,7 +564,7 @@ impl Client {
         if let Some(general) = &self.state.general_limiter {
             general.until_ready().await;
         }
-        if class.is_dialog()
+        if class.dialog
             && let Some(dialog) = &self.state.dialog_limiter
         {
             dialog.until_ready().await;
@@ -538,8 +599,31 @@ impl Client {
     }
 }
 
-/// Whether a progenitor error is transient: a transport-level failure or an
-/// HTTP `408`/`429`/`5xx` status.
+/// Whether a raw transport failure is transient (connect/timeout). HTTP
+/// error statuses are not transport failures — `reqwest` returns them as
+/// successful `Response`s for status inspection.
+fn raw_is_transport_transient(err: &reqwest::Error) -> bool {
+    err.is_connect() || err.is_timeout()
+}
+
+/// Whether an HTTP status is retryable under the Zotero read policy:
+/// `408`, `429`, or any `5xx`.
+fn status_is_retryable(status: reqwest::StatusCode) -> bool {
+    let code = status.as_u16();
+    code == 408 || code == 429 || (500..600).contains(&code)
+}
+
+/// Extracts a valid `Retry-After` header value from a response header map.
+fn retry_after_header(headers: &reqwest::header::HeaderMap) -> Option<Duration> {
+    headers
+        .get(reqwest::header::RETRY_AFTER)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.trim().parse::<u64>().ok())
+        .map(Duration::from_secs)
+}
+
+/// Whether a progenitor error is transient: a transport-level failure or a
+/// retryable HTTP status.
 fn is_transient<T>(err: &zotero_web::Error<T>) -> bool {
     match err {
         // Genuine transport-level failures (connection reset, timeout, etc.)
@@ -549,10 +633,7 @@ fn is_transient<T>(err: &zotero_web::Error<T>) -> bool {
         // failure; it is only retried when its status is a retryable HTTP
         // status (in practice 2xx, so not retried — resending could duplicate
         // an already-applied mutation).
-        _ => err.status().is_some_and(|status| {
-            let code = status.as_u16();
-            code == 408 || code == 429 || (500..600).contains(&code)
-        }),
+        _ => err.status().is_some_and(status_is_retryable),
     }
 }
 
@@ -578,12 +659,7 @@ fn backoff_from_err<T>(err: &zotero_web::Error<T>) -> Option<Duration> {
 /// Returns `None` when the header is absent or unparseable.
 fn retry_after_from<T>(err: &zotero_web::Error<T>) -> Option<Duration> {
     match err {
-        zotero_web::Error::ErrorResponse(full) => full
-            .headers()
-            .get(reqwest::header::RETRY_AFTER)
-            .and_then(|v| v.to_str().ok())
-            .and_then(|s| s.trim().parse::<u64>().ok())
-            .map(Duration::from_secs),
+        zotero_web::Error::ErrorResponse(full) => retry_after_header(full.headers()),
         _ => None,
     }
 }
@@ -612,10 +688,10 @@ mod tests {
     // CI schedulers can resume tasks slightly after/around wall-clock boundaries.
     const SCHEDULER_TOLERANCE: Duration = Duration::from_millis(100);
 
-    fn fast_remote_policy() -> ClientPolicy {
+    fn test_remote_policy(total_attempts: u32) -> ClientPolicy {
         let mut policy = remote_policy();
         policy.retry = RetryPolicy {
-            total_attempts: NonZeroU32::new(3).expect("3 is non-zero"),
+            total_attempts: NonZeroU32::new(total_attempts.max(1)).expect("at least 1 is non-zero"),
             base_delay: Duration::from_millis(20),
             multiplier: 2,
             cap: Duration::from_millis(80),
@@ -626,49 +702,20 @@ mod tests {
         policy
     }
 
+    fn fast_remote_policy() -> ClientPolicy {
+        test_remote_policy(3)
+    }
+
     fn one_attempt_policy() -> ClientPolicy {
-        let mut policy = remote_policy();
-        policy.retry = RetryPolicy {
-            total_attempts: NonZeroU32::new(1).expect("1 is non-zero"),
-            base_delay: Duration::from_millis(20),
-            multiplier: 2,
-            cap: Duration::from_millis(80),
-        };
-        policy.general_quota = None;
-        policy
+        test_remote_policy(1)
     }
 
     fn item_data(item_type: &str, title: &str) -> types::ItemData {
-        types::ItemData {
-            collections: Vec::new(),
-            creators: Vec::new(),
-            date_added: None,
-            date_modified: None,
-            item_type: item_type.into(),
-            key: None,
-            parent_item: None,
-            relations: None,
-            tags: Vec::new(),
-            title: Some(title.into()),
-            version: None,
-            note: None,
-            link_mode: None,
-            content_type: None,
-            filename: None,
-            md5: None,
-            mtime: None,
-        }
+        crate::zotero::test_fixtures::item_data(item_type, title)
     }
 
     fn item(key: &str, version: i64, item_type: &str, title: &str) -> types::Item {
-        types::Item {
-            data: item_data(item_type, title),
-            key: key.into(),
-            library: None,
-            links: None,
-            meta: None,
-            version,
-        }
+        crate::zotero::test_fixtures::item(key, version, item_type, title)
     }
 
     #[test]
@@ -871,7 +918,7 @@ mod tests {
         let ok_after_429 = vec![item("WXYZ6789", 9, "book", "After 429")];
         server_429.list_items(|when, then| {
             when.library_type(types::LibraryType::Users).library_id(0).q("after429").zotero_api_version(3);
-            then.ok(&ok_after_429).into_inner().header(LAST_MODIFIED_VERSION_HEADER, "9");
+            then.ok(&ok_after_429.into()).into_inner().header(LAST_MODIFIED_VERSION_HEADER, "9");
         });
 
         let client_429 = Client::new(Source::Remote, &server_429.base_url(), &fast_remote_policy());
@@ -920,6 +967,39 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn raw_retry_after_on_final_attempt_pauses_following_request() {
+        let server = httpmock::MockServer::start();
+        server.mock(|when, then| {
+            when.method(httpmock::Method::GET).path("/throttled");
+            then.status(429).header(reqwest::header::RETRY_AFTER.as_str(), "1");
+        });
+
+        let client = Client::new(Source::Remote, &server.base_url(), &one_attempt_policy());
+        let http = reqwest::Client::new();
+        let url = format!("{}/throttled", server.base_url());
+        let make_request = || {
+            let http = http.clone();
+            let url = url.clone();
+            async move { http.get(&url).send().await }
+        };
+
+        // One-attempt policy: the 429 is returned to the caller immediately,
+        // but its `Retry-After` must still arm the pause gate.
+        let first = client
+            .execute_raw(RequestClass::get(), make_request)
+            .await
+            .expect("the final-attempt response is returned to the caller");
+        assert_eq!(first.status(), 429);
+
+        let second_start = Instant::now();
+        let _ = client.execute_raw(RequestClass::get(), make_request).await;
+        assert!(
+            second_start.elapsed() >= SERVER_DIRECTED_PAUSE.saturating_sub(SCHEDULER_TOLERANCE),
+            "the request following a final-attempt Retry-After should wait out the pause"
+        );
+    }
+
+    #[tokio::test]
     async fn retry_after_header_on_429_pauses_following_request() {
         let server = httpmock::MockServer::start();
 
@@ -932,7 +1012,7 @@ mod tests {
         let items_after_pause = vec![item_after_pause];
         server.list_items(|when, then| {
             when.library_type(types::LibraryType::Users).library_id(0).q("after").zotero_api_version(3);
-            then.ok(&items_after_pause).into_inner().header(LAST_MODIFIED_VERSION_HEADER, "12");
+            then.ok(&items_after_pause.into()).into_inner().header(LAST_MODIFIED_VERSION_HEADER, "12");
         });
 
         let client = Client::new(Source::Remote, &server.base_url(), &one_attempt_policy());

@@ -30,8 +30,12 @@ pub(crate) mod client;
 pub(crate) mod contracts;
 pub(crate) mod driver;
 pub(crate) mod generated;
+pub(crate) mod indexing_service;
 pub(crate) mod indexing_source;
 pub(crate) mod service;
+
+#[cfg(test)]
+pub(crate) mod test_fixtures;
 
 #[cfg(test)]
 mod boundary_tests;
@@ -61,3 +65,14 @@ pub(crate) use contracts::{
 // Driver / selection surface.
 #[allow(unused_imports)]
 pub(crate) use driver::{DriverError, LibraryIdentity, SelectedReadService, TransportEnablement, ZoteroDriver};
+
+// Curated indexing-source records and the SDK-backed read capability
+// (`zotero-indexing-source-contract`; consumed by semantic orchestration).
+#[allow(unused_imports)]
+pub(crate) use indexing_service::{IndexingSourceError, IndexingSourceReads};
+#[allow(unused_imports)]
+pub(crate) use indexing_source::{
+    AttachmentFreshnessIdentity, AttachmentMediaType, AttachmentSource, CollectionMembership, CuratedCreator,
+    CuratedLink, CuratedTag, FreshnessContractError, ItemSelector, LibraryType, ObservationSource, ParentPayloadFields,
+    ResolvedAttachmentTarget, ResolvedParentItem, SourceOutcome, TitleSelector, ZoteroObservationIdentity,
+};

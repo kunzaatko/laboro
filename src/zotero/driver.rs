@@ -50,7 +50,7 @@ pub trait TransportClient {
     fn inner(&self) -> &Client;
     /// The transport source (local or remote).
     fn source(&self) -> Source {
-        self.inner().source()
+        self.inner().source
     }
 }
 
@@ -354,6 +354,7 @@ impl<'a> SelectedReadService<'a> {
             data: crate::zotero::contracts::Item::from(resp.data),
             library_version: resp.library_version,
             total_results: resp.total_results,
+            server_id: resp.server_id,
         })
     }
 
@@ -440,6 +441,7 @@ impl<'a> SelectedReadService<'a> {
             data: resp.data.into_iter().map(crate::zotero::contracts::Item::from).collect(),
             library_version: resp.library_version,
             total_results: resp.total_results,
+            server_id: resp.server_id,
         })
     }
 
@@ -464,6 +466,7 @@ impl<'a> SelectedReadService<'a> {
             data: resp.data.into_iter().map(crate::zotero::contracts::Collection::from).collect(),
             library_version: resp.library_version,
             total_results: resp.total_results,
+            server_id: resp.server_id,
         })
     }
 
@@ -496,6 +499,7 @@ impl<'a> SelectedReadService<'a> {
             data: resp.data.into_iter().map(crate::zotero::contracts::Tag::from).collect(),
             library_version: resp.library_version,
             total_results: resp.total_results,
+            server_id: resp.server_id,
         })
     }
 
@@ -511,6 +515,7 @@ impl<'a> SelectedReadService<'a> {
             data: crate::zotero::contracts::FulltextContent::from(resp.data),
             library_version: resp.library_version,
             total_results: resp.total_results,
+            server_id: resp.server_id,
         })
     }
 }
@@ -778,16 +783,6 @@ impl ZoteroDriver {
         })
     }
 
-    /// Returns the retained non-secret interaction configuration.
-    pub fn context(&self) -> &DriverContext {
-        &self.context
-    }
-
-    /// Returns the transport enablement this driver was constructed with.
-    pub fn enablement(&self) -> &TransportEnablement {
-        &self.enablement
-    }
-
     /// Returns the active library identity for tool-result `context`, derived
     /// from the retained driver context.
     pub fn library_identity(&self) -> LibraryIdentity {
@@ -815,6 +810,62 @@ impl ZoteroDriver {
     /// Local availability never changes write routing; writes are remote-only.
     pub fn write_service(&self) -> Result<SelectedWriteService<'_>, DriverError> {
         self.remote.as_ref().map(SelectedWriteService::new).ok_or(DriverError::NoWriteBackend)
+    }
+
+    /// Resolves one indexing parent item through the selected read transport
+    /// (local-first policy at the driver level).
+    pub(crate) async fn resolve_indexing_parent(
+        &self,
+        selector: &crate::zotero::indexing_source::ItemSelector,
+    ) -> Result<crate::zotero::indexing_source::ResolvedParentItem, crate::zotero::indexing_service::IndexingSourceError>
+    {
+        use crate::zotero::indexing_service::IndexingSourceReads;
+        match self.read_service().map_err(|error| {
+            crate::zotero::indexing_service::IndexingSourceError::Api(crate::integrations::ZoteroApiError::Config(
+                error.to_string(),
+            ))
+        })? {
+            SelectedReadService::Local(service) => service.resolve_parent_item(selector).await,
+            SelectedReadService::Remote(service) => service.resolve_parent_item(selector).await,
+        }
+    }
+
+    /// Resolves the compatible PDF attachment for one parent with the
+    /// local-to-Web fallback policy: the local transport probes the file
+    /// redirect first; only after a structured local unavailability does the
+    /// authenticated Web transport yield the binary source. When `allow_web`
+    /// is false, a local unavailability is returned unchanged.
+    pub(crate) async fn resolve_indexing_attachment(
+        &self,
+        library: crate::zotero::indexing_source::LibraryIdentity,
+        parent: &crate::zotero::indexing_source::ResolvedParentItem,
+        allow_web: bool,
+    ) -> Result<
+        crate::zotero::indexing_source::ResolvedAttachmentTarget,
+        crate::zotero::indexing_service::IndexingSourceError,
+    > {
+        use crate::zotero::indexing_service::{IndexingSourceError, IndexingSourceReads};
+        if let Some(local) = &self.local {
+            match local.resolve_indexing_attachment(library, parent).await {
+                Ok(target) => return Ok(target),
+                Err(IndexingSourceError::SourceUnavailable {
+                    outcome,
+                }) => {
+                    if !allow_web {
+                        return Err(IndexingSourceError::SourceUnavailable {
+                            outcome,
+                        });
+                    }
+                }
+                Err(other) => return Err(other),
+            }
+        }
+        match &self.remote {
+            Some(remote) if allow_web => remote.resolve_indexing_attachment(library, parent).await,
+            _ => Err(IndexingSourceError::SourceUnavailable {
+                outcome: crate::zotero::indexing_source::SourceOutcome::NotConfigured,
+            }),
+        }
     }
 }
 
@@ -1136,6 +1187,128 @@ mod tests {
             SelectedReadService::Local(_) => {}
             SelectedReadService::Remote(_) => panic!("remote auth failure must retain validated local backend"),
         }
+    }
+
+    #[tokio::test]
+    async fn indexing_attachment_local_unavailability_falls_back_to_web_binary() {
+        let api_key = "test-key";
+        // Both transports validate up front; the LOCAL file redirect dangles
+        // while the authenticated WEB transport resolves the binary source.
+        let local_server = httpmock::MockServer::start();
+        mock_versions_ok_local(&local_server);
+        local_server.get_item(|when, then| {
+            when.library_type(types::LibraryType::Users)
+                .library_id(0)
+                .item_key(&"PARENTAB".parse().expect("valid key"))
+                .zotero_api_version(3);
+            then.ok(&driver_parent_item()).into_inner();
+        });
+        local_server.list_item_children(|when, then| {
+            when.library_type(types::LibraryType::Users)
+                .library_id(0)
+                .item_key(&"PARENTAB".parse().expect("valid key"))
+                .item_type("attachment")
+                .zotero_api_version(3);
+            then.ok(&vec![driver_pdf_attachment()]).into_inner();
+        });
+        let local_file_mock = local_server.mock(move |when, then| {
+            when.method(httpmock::Method::GET).path("/users/0/items/TARGET34/file");
+            then.status(404);
+        });
+
+        let web_server = httpmock::MockServer::start();
+        mock_get_current_key_ok(&web_server, api_key);
+        mock_versions_ok_remote(&web_server, api_key);
+        web_server.get_item(|when, then| {
+            when.library_type(types::LibraryType::Users)
+                .library_id(0)
+                .item_key(&"PARENTAB".parse().expect("valid key"))
+                .zotero_api_version(3);
+            then.ok(&driver_parent_item()).into_inner();
+        });
+        web_server.list_item_children(|when, then| {
+            when.library_type(types::LibraryType::Users)
+                .library_id(0)
+                .item_key(&"PARENTAB".parse().expect("valid key"))
+                .item_type("attachment")
+                .zotero_api_version(3);
+            then.ok(&vec![driver_pdf_attachment()]).into_inner();
+        });
+
+        let driver = ZoteroDriver::new(
+            &config_at_urls(&local_server.base_url(), &web_server.base_url(), Some(api_key)),
+            TransportEnablement::all(),
+        )
+        .await
+        .expect("driver should construct with validated local and remote");
+
+        let selector = crate::zotero::indexing_source::ItemSelector::Key("PARENTAB".to_owned());
+        let parent = driver.resolve_indexing_parent(&selector).await.expect("the parent resolves");
+
+        let library =
+            crate::zotero::indexing_source::LibraryIdentity::new(crate::zotero::indexing_source::LibraryType::Users, 0);
+        let target = driver
+            .resolve_indexing_attachment(library, &parent, true)
+            .await
+            .expect("a local missing-bytes outcome must fall back to the Web binary source");
+        assert_eq!(target.key, "TARGET34");
+        assert_eq!(target.source.kind(), "web-binary");
+        local_file_mock.assert();
+    }
+
+    fn driver_parent_item() -> types::Item {
+        types::Item {
+            data: types::ItemData {
+                collections: Vec::new(),
+                creators: Vec::new(),
+                date_added: None,
+                date_modified: None,
+                item_type: "journalArticle".into(),
+                key: Some("PARENTAB".into()),
+                parent_item: None,
+                relations: None,
+                tags: Vec::new(),
+                title: Some("A paper".into()),
+                version: Some(3),
+                note: None,
+                link_mode: None,
+                content_type: None,
+                filename: None,
+                md5: None,
+                mtime: None,
+            },
+            key: "PARENTAB".into(),
+            library: None,
+            links: None,
+            meta: None,
+            version: 3,
+        }
+    }
+
+    fn driver_pdf_attachment() -> types::Item {
+        let mut item = driver_parent_item();
+        item.key = "TARGET34".into();
+        item.version = 2;
+        item.data = types::ItemData {
+            collections: Vec::new(),
+            creators: Vec::new(),
+            date_added: None,
+            date_modified: None,
+            item_type: "attachment".into(),
+            key: Some("TARGET34".into()),
+            parent_item: Some("PARENTAB".into()),
+            relations: None,
+            tags: Vec::new(),
+            title: Some("A paper.pdf".into()),
+            version: Some(2),
+            note: None,
+            link_mode: Some("imported_file".into()),
+            content_type: Some("application/pdf".into()),
+            filename: Some("A paper.pdf".into()),
+            md5: Some("a1b2c3d4e5f60718293a4b5c6d7e8f90".into()),
+            mtime: None,
+        };
+        item
     }
 
     #[tokio::test]
