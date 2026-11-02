@@ -1384,23 +1384,10 @@ where
         library_version: Option<i64>,
     ) -> Result<WriteResult, WriteError> {
         let note_item = types::ItemData {
-            collections: Vec::new(),
-            content_type: None,
-            creators: Vec::new(),
-            date_added: None,
-            date_modified: None,
-            filename: None,
             item_type: "note".to_owned(),
-            key: None,
-            link_mode: None,
-            md5: None,
-            mtime: None,
             note: Some(note_html.to_owned()),
             parent_item: Some(parent_item_key.to_owned()),
-            relations: None,
-            tags: Vec::new(),
-            title: None,
-            version: None,
+            ..Default::default()
         };
         self.raw_create_items(&[note_item], library_version).await
     }
@@ -1485,8 +1472,25 @@ where
         remove: Option<&[crate::zotero::contracts::Relation]>,
     ) -> Result<WriteResult, WriteError> {
         let current = self.get_item_web(item_key).await?;
-        let mut relations: std::collections::HashMap<String, String> =
-            current.data.relations.map(|r| r.into()).unwrap_or_default();
+        let mut relations = std::collections::HashMap::<String, String>::new();
+        if let Some(current_relations) = current.data.relations {
+            for (predicate, value) in current_relations.0 {
+                let target = match value {
+                    types::ReadRelationValue::String(target) => Some(target),
+                    types::ReadRelationValue::Array(targets) if targets.is_empty() => None,
+                    types::ReadRelationValue::Array(targets) if targets.len() == 1 => targets.into_iter().next(),
+                    types::ReadRelationValue::Array(targets) => {
+                        return Err(WriteError::Config(format!(
+                            "cannot update relations: predicate {predicate:?} has {} current targets; multi-target current relation shape is unsupported",
+                            targets.len()
+                        )));
+                    }
+                };
+                if let Some(target) = target {
+                    relations.insert(predicate, target);
+                }
+            }
+        }
 
         if let Some(remove_rels) = remove {
             for rel in remove_rels {
@@ -1563,11 +1567,9 @@ where
 
         let parent = parent_collection_key.map(|s| types::CollectionDataParentCollection::String(s.to_owned()));
         let collection = types::CollectionData {
-            key: None,
             name: name.to_owned(),
             parent_collection: parent,
-            relations: None,
-            version: None,
+            ..Default::default()
         };
 
         let write_token = if library_version.is_none() {
@@ -1751,23 +1753,13 @@ where
         // Step 1: Create attachment item.
         let attachment_title = title.unwrap_or(filename);
         let attachment_item = types::ItemData {
-            collections: Vec::new(),
-            content_type: Some(content_type.to_owned()),
-            creators: Vec::new(),
-            date_added: None,
-            date_modified: None,
-            filename: Some(filename.to_owned()),
             item_type: "attachment".to_owned(),
-            key: None,
+            content_type: Some(content_type.to_owned()),
+            filename: Some(filename.to_owned()),
             link_mode: Some("imported_file".to_owned()),
-            md5: None,
-            mtime: None,
-            note: None,
             parent_item: Some(parent_item_key.to_owned()),
-            relations: None,
-            tags: Vec::new(),
             title: Some(attachment_title.to_owned()),
-            version: None,
+            ..Default::default()
         };
         let create_result = self.raw_create_items(&[attachment_item], library_version).await?;
         let attachment_key = &create_result.item_key;
@@ -2664,7 +2656,9 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use crate::integrations::{LAST_MODIFIED_VERSION_HEADER, ZoteroConfig};
-    use crate::zotero::client::{Client, ClientPolicy, RetryPolicy, Source, remote_policy};
+    use crate::zotero::client::{
+        Client, ClientPolicy, RetryPolicy, Source, no_throttle_no_backoff_policies, remote_policy,
+    };
     use crate::zotero::contracts::WriteOutcomeStatus;
     use crate::zotero::contracts::{ItemOperation, WriteOptions};
     use crate::zotero::driver::{
@@ -2698,6 +2692,18 @@ mod tests {
 
     fn item(key: &str, version: i64, item_type: &str, title: &str) -> types::Item {
         crate::zotero::test_fixtures::item(key, version, item_type, title)
+    }
+
+    fn remote_service_for_test(
+        server: &httpmock::MockServer,
+        api_key: &str,
+    ) -> ZoteroService<RemoteClient<Authenticated>> {
+        let client = Client::new(Source::Remote, &server.base_url(), &no_throttle_no_backoff_policies().remote);
+        ZoteroService::new(
+            RemoteClient::from_shared_client_for_tests(client),
+            &config_at(&server.base_url(), Some(api_key)),
+            0,
+        )
     }
 
     fn mock_local_health(server: &httpmock::MockServer) {
@@ -2969,6 +2975,80 @@ mod tests {
         assert_eq!(outcomes[0].status, WriteOutcomeStatus::Success);
         assert_eq!(outcomes[0].op, "create_note");
         assert_eq!(outcomes[0].target_key.as_deref(), Some("NOTE0001"));
+    }
+
+    #[tokio::test]
+    async fn update_relations_preserves_single_targets_and_rejects_multi_target_current_values() {
+        let api_key = "relation-test-key";
+        let server = httpmock::MockServer::start();
+        let mut single = item("RELATE23", 3, "journalArticle", "Relation test");
+        single.data.relations = Some(types::ReadRelations::from(std::collections::HashMap::from([(
+            "existing".to_owned(),
+            types::ReadRelationValue::String("https://example.test/old".to_owned()),
+        )])));
+        server.get_item(|when, then| {
+            when.library_type(types::LibraryType::Users)
+                .library_id(0)
+                .item_key(&"RELATE23".parse().expect("valid item key"))
+                .zotero_api_key(api_key)
+                .zotero_api_version(3);
+            then.ok(&single).into_inner();
+        });
+        let expected = types::ItemPatch {
+            relations: Some(types::Relations::from(std::collections::HashMap::from([
+                ("existing".to_owned(), "https://example.test/old".to_owned()),
+                ("added".to_owned(), "https://example.test/new".to_owned()),
+            ]))),
+            ..Default::default()
+        };
+        let single_patch = server.patch_item(|when, then| {
+            when.library_type(types::LibraryType::Users)
+                .library_id(0)
+                .item_key(&"RELATE23".parse().expect("valid item key"))
+                .if_unmodified_since_version(3)
+                .zotero_api_key(api_key)
+                .zotero_api_version(3)
+                .body(&expected);
+            then.no_content().into_inner().header(LAST_MODIFIED_VERSION_HEADER, "4");
+        });
+
+        let service = remote_service_for_test(&server, api_key);
+        let addition = crate::zotero::contracts::Relation {
+            predicate: "added".to_owned(),
+            target: "https://example.test/new".to_owned(),
+        };
+        let result = service
+            .update_relations("RELATE23", 3, Some(std::slice::from_ref(&addition)), None)
+            .await
+            .expect("single-target current relations remain writable");
+        assert_eq!(result.new_version, 4);
+        single_patch.assert();
+
+        let mut multiple = item("RELATE24", 5, "journalArticle", "Multi relation");
+        multiple.data.relations = Some(types::ReadRelations::from(std::collections::HashMap::from([(
+            "existing".to_owned(),
+            types::ReadRelationValue::Array(vec!["https://example.test/one".into(), "https://example.test/two".into()]),
+        )])));
+        server.get_item(|when, then| {
+            when.library_type(types::LibraryType::Users)
+                .library_id(0)
+                .item_key(&"RELATE24".parse().expect("valid item key"))
+                .zotero_api_key(api_key)
+                .zotero_api_version(3);
+            then.ok(&multiple).into_inner();
+        });
+        let multi_patch = server.mock(|when, then| {
+            when.method(PATCH).path("/users/0/items/RELATE24");
+            then.status(204);
+        });
+        let error = service
+            .update_relations("RELATE24", 5, Some(std::slice::from_ref(&addition)), None)
+            .await
+            .expect_err("multi-target current values must not be truncated into a write");
+        assert!(
+            matches!(error, crate::zotero::contracts::WriteError::Config(message) if message.contains("multi-target") && message.contains("existing"))
+        );
+        assert_eq!(multi_patch.calls(), 0, "unsupported current values fail before PATCH");
     }
 
     #[tokio::test]

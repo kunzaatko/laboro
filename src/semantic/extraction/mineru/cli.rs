@@ -939,8 +939,8 @@ mod tests {
         let doc = MineruDocument::from_bundle("doc-golden", &bundle).unwrap();
         assert_eq!(doc.id(), "doc-golden");
         assert_eq!(doc.elements.len(), 2);
-        assert_eq!(doc.elements[0].parts().1.kind(), "title");
-        assert_eq!(doc.elements[1].parts().1.kind(), "paragraph");
+        assert_eq!(doc.elements[0].kind(), "title");
+        assert_eq!(doc.elements[1].kind(), "paragraph");
         let _ = std::fs::remove_dir_all(&tmp);
     }
 

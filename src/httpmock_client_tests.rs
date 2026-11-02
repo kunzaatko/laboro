@@ -97,8 +97,8 @@ async fn driver_at(url: &str, with_api_key: bool) -> ZoteroDriver {
 
 /// Constructs a minimal `ItemData` with the given item type and title.
 ///
-/// All other fields are set to their empty/`None` defaults because `ItemData`
-/// does not implement `Default` (it has a required `item_type` field).
+/// The shared fixture supplies the required item type explicitly and uses the
+/// generated `Default` implementation for absent optional fields.
 fn item_data(item_type: &str, title: &str) -> types::ItemData {
     crate::zotero::test_fixtures::item_data(item_type, title)
 }

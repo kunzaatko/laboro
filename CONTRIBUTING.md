@@ -12,7 +12,7 @@ just build         # verify the build works
 Prerequisites:
 - Rust stable toolchain (edition 2024)
 - [`just`](https://github.com/casey/just) task runner
-- [`uv`](https://docs.astral.sh/uv/) (for pre-commit hooks)
+- [`uv`](https://docs.astral.sh/uv/) (pre-commit hooks and the `refresh-zotero-schema` helper script)
 - [`cargo-nextest`](https://nexte.st/) (for tests)
 - [`git-cliff`](https://git-cliff.org/) (for changelog, release only)
 - [`cargo-release`](https://github.com/crate-ci/cargo-release) (release only)
@@ -56,6 +56,46 @@ just test-integration-read      # read integration tests
 just test-integration-write     # write integration tests
 just test-integration           # all integration tests
 ```
+
+### Maintaining generated schemas
+
+Build-time generators consume checked-in schema inputs and write generated Rust
+to Cargo's `OUT_DIR`. A normal build does not contact Zotero to fetch a
+catalog. The API catalog snapshot, its provenance, and the curated payload
+allowlist live under `schemas/zotero/`; see
+[`schemas/zotero/README.md`](schemas/zotero/README.md) for their roles and
+refresh/review steps.
+
+To intentionally refresh the Zotero snapshot, use the developer-only recipe:
+
+```bash
+just refresh-zotero-schema
+```
+
+This command requires `uv` (the helper is a PEP 723 inline-script-metadata
+script with no third-party dependencies) and network access to the official
+Zotero API; it does not need a separate Python install. Review both changed
+snapshot files and their SHA-256/version/ETag provenance together. A catalog
+update does not expand the payload allowlist: edit `payload-overlay.json` only
+for an explicitly reviewed field-scope change, then review the generated
+contract/test diffs. Never accept new catalog fields as automatic payload
+additions.
+
+The refresh helper's isolated tests can be run without a live Zotero library or
+the public catalog:
+
+```bash
+./scripts/tests/test_refresh_zotero_schema.py -q
+# or, equivalently:
+uv run --script scripts/tests/test_refresh_zotero_schema.py -q
+```
+
+Review the resulting build and test changes with the usual quality gates. MinerU
+schemas are also checked-in inputs: build-time composition applies optional
+nullable bbox compatibility in memory and leaves the inferred schema files
+unchanged. Do not edit generated files under `OUT_DIR` or infer content labels
+from guessed modalities; accessors collect the actual nested source
+discriminators defined by the composed schema.
 
 #### Integration tests
 

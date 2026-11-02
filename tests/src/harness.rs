@@ -190,10 +190,7 @@ impl FixtureClient {
     async fn create_collection_inner(&self, name: &str) -> Result<String> {
         let collection_data = types::CollectionData {
             name: name.to_string(),
-            key: None,
-            parent_collection: None,
-            relations: None,
-            version: None,
+            ..Default::default()
         };
         let lt: types::LibraryType = parse_library_type(&self.library_type).map_err(|e| anyhow::anyhow!(e))?;
         let sdk = self.client.sdk().clone();
@@ -238,20 +235,7 @@ impl FixtureClient {
             item_type: "journalArticle".to_string(),
             title: Some(title.to_string()),
             collections: vec![collection_key.to_string()],
-            creators: Vec::new(),
-            date_added: None,
-            date_modified: None,
-            key: None,
-            parent_item: None,
-            relations: None,
-            tags: Vec::new(),
-            version: None,
-            note: None,
-            link_mode: None,
-            content_type: None,
-            filename: None,
-            md5: None,
-            mtime: None,
+            ..Default::default()
         };
         let lt: types::LibraryType = parse_library_type(&self.library_type).map_err(|e| anyhow::anyhow!(e))?;
         let sdk = self.client.sdk().clone();

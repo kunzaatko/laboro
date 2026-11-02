@@ -824,7 +824,10 @@ mod tests {
         cache.publish(&key, &bundle, &MineruRehydrator).expect("publishes");
         let loaded = cache.load_named(&key, &MineruRehydrator).expect("loads");
         let doc = MineruRehydrator.rehydrate_document("doc", loaded).expect("document derives");
-        assert_eq!(doc.elements.len(), 1);
+        assert_eq!(
+            serde_json::to_value(&doc).expect("serializes document")["elements"].as_array().expect("elements").len(),
+            1
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

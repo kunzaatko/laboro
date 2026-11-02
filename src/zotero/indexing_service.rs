@@ -25,14 +25,12 @@
 //! hands observations plus a candidate library version to the Phase-5
 //! orchestrator, which owns all persistence and cursor advancement.
 //!
-//! Known curation boundary: the generated `ItemData` type carries Zotero's
-//! common fields (title, creators, tags, relations, links, dates, version,
-//! attachment metadata, and the member-collection key list), so
-//! [`ParentPayloadFields`] is populated from those plus resolved collection
-//! paths. Per-itemType fields the OpenAPI schema does not enumerate (e.g.
-//! `publicationTitle`, `DOI`, and the `date`/year used by title
-//! disambiguators) are projected when the payload root is built against the
-//! raw item JSON in a later phase.
+//! The generated SDK `ItemData` includes the approved catalog-backed strings
+//! and attachment charset, plus the read-specific scalar-or-array relations
+//! shape. A generated private projection maps those typed source values into
+//! curated parent/attachment records for direct, title, child, and changed-item
+//! reads. Parent collection keys are enriched before return with every readable
+//! full ancestor path; memberships with incomplete paths are omitted.
 
 use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::convert::TryInto;
@@ -48,11 +46,22 @@ use crate::zotero::contracts::{ReadError, map_progenitor_error};
 use crate::zotero::driver::{ReadCapable, TransportClient};
 use crate::zotero::generated::zotero_web::types;
 use crate::zotero::indexing_source::{
-    AttachmentMediaType, AttachmentSource, CollectionMembership, CuratedCreator, CuratedLink, CuratedTag, ItemSelector,
+    AttachmentMediaType, AttachmentPayloadFields, AttachmentSource, CollectionMembership, ItemSelector,
     LibraryIdentity, ObjectVersion, ObservationSource, ParentPayloadFields, ResolvedAttachmentTarget,
     ResolvedParentItem, ServerId, SourceOutcome, TitleDisambiguator, TitleSelector, ZoteroObservationIdentity,
+    is_canonical_attachment_key,
 };
 use crate::zotero::service::ZoteroService;
+
+mod source_projection {
+    use super::{IndexingSourceError, validate_item, zotero_datetime};
+    use crate::zotero::generated::zotero_web::types;
+    use crate::zotero::indexing_source::{
+        AttachmentPayloadFields, CuratedCreator, CuratedLink, CuratedTag, ParentPayloadFields,
+    };
+
+    include!(concat!(env!("OUT_DIR"), "/zotero_source_projection.rs"));
+}
 
 /// Errors raised while resolving indexing sources.
 #[derive(Debug, Error)]
@@ -207,11 +216,9 @@ pub(crate) struct ChangedItem {
 /// Attachment-specific metadata carried on a changed attachment record.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ChangedAttachmentMetadata {
-    pub(crate) filename: Option<String>,
-    pub(crate) content_type: Option<String>,
+    pub(crate) payload: AttachmentPayloadFields,
     pub(crate) md5: Option<String>,
     pub(crate) mtime_ms: Option<String>,
-    pub(crate) link_mode: Option<String>,
 }
 
 /// A curated changed collection record: key, version, name, and parent key.
@@ -557,6 +564,7 @@ where
     async fn fetch_changed_items(&self, keys: &[String]) -> Result<Vec<ChangedItem>, IndexingSourceError> {
         let lt = parse_library_type::<types::LibraryType>(&self.library_type).map_err(config_error)?;
         let mut items = Vec::with_capacity(keys.len());
+        let mut collection_nodes = BTreeMap::new();
         for batch in keys.chunks(MAX_BATCH_KEYS) {
             let joined = batch.join(",");
             let sdk = self.gateway().sdk().clone();
@@ -580,7 +588,9 @@ where
                 .map_err(map_progenitor_error)?;
             match rv.into_inner() {
                 types::ItemsResponse::ItemArray(page) => {
-                    items.extend(page.into_iter().map(curate_changed_item));
+                    for item in page {
+                        items.push(self.curate_changed_item(item, &mut collection_nodes).await?);
+                    }
                 }
                 types::ItemsResponse::VersionMap(_) => {
                     return Err(IndexingSourceError::Decode(
@@ -604,68 +614,6 @@ where
             });
         }
         Ok(collections)
-    }
-}
-
-/// Projects one generated item into a curated changed-item record.
-fn curate_changed_item(item: types::Item) -> ChangedItem {
-    let is_attachment = item.data.item_type == "attachment";
-    ChangedItem {
-        key: item.key.clone(),
-        version: ObjectVersion(item.version),
-        item_type: item.data.item_type.clone(),
-        parent_item: item.data.parent_item.clone(),
-        payload: if is_attachment {
-            None
-        } else {
-            Some(project_payload_fields(&item))
-        },
-        attachment: if is_attachment {
-            Some(ChangedAttachmentMetadata {
-                filename: item.data.filename.clone(),
-                content_type: item.data.content_type.clone(),
-                md5: item.data.md5.clone(),
-                mtime_ms: item.data.mtime.map(|value| value.to_string()),
-                link_mode: item.data.link_mode.clone(),
-            })
-        } else {
-            None
-        },
-    }
-}
-
-/// Projects the generated item's common fields into the curated payload
-/// projection (membership paths are resolved separately when a target is
-/// built).
-fn project_payload_fields(item: &types::Item) -> ParentPayloadFields {
-    ParentPayloadFields {
-        key: non_empty(Some(item.data.key.clone().unwrap_or_else(|| item.key.clone()))),
-        item_type: non_empty(Some(item.data.item_type.clone())),
-        title: non_empty(item.data.title.clone()),
-        version: Some(u64::try_from(item.version).unwrap_or(0)),
-        date_added: item.data.date_added.map(zotero_datetime),
-        date_modified: item.data.date_modified.map(zotero_datetime),
-        creators: item
-            .data
-            .creators
-            .iter()
-            .map(|creator| CuratedCreator {
-                creator_type: creator.creator_type.clone(),
-                first_name: creator.first_name.clone(),
-                last_name: creator.last_name.clone(),
-                name: creator.name.clone(),
-            })
-            .collect(),
-        tags: item
-            .data
-            .tags
-            .iter()
-            .map(|tag| CuratedTag {
-                tag: tag.tag.clone(),
-                tag_type: tag.type_,
-            })
-            .collect(),
-        ..ParentPayloadFields::default()
     }
 }
 
@@ -740,6 +688,51 @@ where
         })
     }
 
+    /// Projects one changed item through the generated source adapter. Parent
+    /// memberships are resolved with the same full-path enrichment as direct
+    /// reads; one cache is shared across the entire changed-item batch.
+    async fn curate_changed_item(
+        &self,
+        item: types::Item,
+        collection_nodes: &mut BTreeMap<String, CollectionNode>,
+    ) -> Result<ChangedItem, IndexingSourceError> {
+        if item.data.item_type == "attachment" {
+            let payload = source_projection::project_attachment_fields(&item)?;
+            let item_type = payload
+                .item_type
+                .clone()
+                .ok_or_else(|| IndexingSourceError::Decode("attachment projection omitted itemType".to_owned()))?;
+            let parent_item = payload.parent_item.clone();
+            Ok(ChangedItem {
+                key: item.key.clone(),
+                version: ObjectVersion(item.version),
+                item_type,
+                parent_item,
+                payload: None,
+                attachment: Some(ChangedAttachmentMetadata {
+                    payload,
+                    md5: item.data.md5.clone(),
+                    mtime_ms: item.data.mtime.map(|value| value.to_string()),
+                }),
+            })
+        } else {
+            let mut payload = source_projection::project_parent_fields(&item)?;
+            payload.collections = self.resolve_membership_records(&item.data.collections, collection_nodes).await?;
+            let item_type = payload
+                .item_type
+                .clone()
+                .ok_or_else(|| IndexingSourceError::Decode("parent projection omitted itemType".to_owned()))?;
+            Ok(ChangedItem {
+                key: item.key.clone(),
+                version: ObjectVersion(item.version),
+                item_type,
+                parent_item: item.data.parent_item.clone(),
+                payload: Some(payload),
+                attachment: None,
+            })
+        }
+    }
+
     /// Materializes the resolved attachment target from one already selected
     /// compatible child: resolves the byte source for this transport and the
     /// freshness/observation identities from the child page observation.
@@ -750,6 +743,7 @@ where
         attachment: &types::Item,
         server_id: Option<ServerId>,
     ) -> Result<ResolvedAttachmentTarget, IndexingSourceError> {
+        let payload = source_projection::project_attachment_fields(attachment)?;
         let source = match self.resolve_attachment_source(attachment).await {
             Ok(source) => source,
             Err(outcome) => {
@@ -762,18 +756,22 @@ where
             }
         };
         let version = ObjectVersion(attachment.version);
-        ResolvedAttachmentTarget::new(
+        let media = AttachmentMediaType::from_declared(payload.content_type.as_deref());
+        let filename = payload.filename.clone();
+        let link_mode = payload.link_mode.clone();
+        ResolvedAttachmentTarget::new_with_payload(
             library,
             attachment.key.clone(),
             parent.key.clone(),
             version,
             ZoteroObservationIdentity::new(observation_source(self.gateway().source), Some(version), server_id),
-            AttachmentMediaType::from_declared(attachment.data.content_type.as_deref()),
-            attachment.data.filename.clone(),
+            media,
+            filename,
             attachment.data.md5.clone(),
             attachment.data.mtime.map(|value| value.to_string()),
             None,
-            attachment.data.link_mode.clone(),
+            link_mode,
+            payload,
             source,
         )
         .map_err(|error| IndexingSourceError::Decode(error.to_string()))
@@ -892,6 +890,7 @@ where
         item: types::Item,
         server_id: Option<ServerId>,
     ) -> Result<ResolvedParentItem, IndexingSourceError> {
+        validate_item(&item)?;
         if item.data.item_type == "attachment" {
             if let Some(parent_key) = item.data.parent_item.clone() {
                 let versioned = self.get_item(&parent_key).await?;
@@ -915,40 +914,13 @@ where
     /// earlier traversal did not reach).
     async fn curate_regular_parent(
         &self,
-        mut item: types::Item,
+        item: types::Item,
         server_id: Option<ServerId>,
         selected_attachment_key: Option<String>,
     ) -> Result<ResolvedParentItem, IndexingSourceError> {
-        let member_keys = std::mem::take(&mut item.data.collections);
+        let mut payload = source_projection::project_parent_fields(&item)?;
         let mut nodes: BTreeMap<String, CollectionNode> = BTreeMap::new();
-        for key in &member_keys {
-            self.ensure_collection_path(key, &mut nodes).await?;
-        }
-
-        // Relation predicate -> sorted distinct values; the generated type
-        // carries string-valued relations only.
-        let mut relations: Vec<(String, Vec<String>)> = item
-            .data
-            .relations
-            .as_ref()
-            .map(|relations| relations.0.iter().map(|(key, value)| (key.clone(), vec![value.clone()])).collect())
-            .unwrap_or_default();
-        relations.sort_by(|a, b| a.0.cmp(&b.0));
-        let links = item.links.as_ref();
-        let curated_link = |link: Option<&types::Link>| {
-            link.map(|link| CuratedLink {
-                href: link.href.clone(),
-                link_type: link.type_.clone(),
-            })
-        };
-
-        // The common field projection is shared with changed-item curation;
-        // resolved memberships, relations, and links layer on top of it.
-        let mut payload = project_payload_fields(&item);
-        payload.collections = membership_records(&member_keys, &nodes);
-        payload.relations = relations;
-        payload.links_self = curated_link(links.and_then(|links| links.self_.as_ref()));
-        payload.links_alternate = curated_link(links.and_then(|links| links.alternate.as_ref()));
+        payload.collections = self.resolve_membership_records(&item.data.collections, &mut nodes).await?;
         let version = ObjectVersion(item.version);
         Ok(ResolvedParentItem::new(
             item.key.clone(),
@@ -961,8 +933,8 @@ where
 
     /// Ensures the collection and all of its ancestors are present in the
     /// node map, fetching them on demand. The pending-key set terminates a
-    /// malformed ancestor cycle; the affected membership path is then
-    /// partial (the cycle prevents a complete root-to-leaf path).
+    /// malformed ancestor cycle; membership assembly omits that incomplete
+    /// record instead of presenting a partial path as complete.
     async fn ensure_collection_path(
         &self,
         key: &str,
@@ -993,6 +965,19 @@ where
             );
         }
         Ok(())
+    }
+
+    /// Resolves every source membership into a readable full path, adding
+    /// fetched nodes to the caller's cache so batch parents can share work.
+    async fn resolve_membership_records(
+        &self,
+        member_keys: &[String],
+        nodes: &mut BTreeMap<String, CollectionNode>,
+    ) -> Result<Vec<CollectionMembership>, IndexingSourceError> {
+        for key in member_keys {
+            self.ensure_collection_path(key, nodes).await?;
+        }
+        Ok(membership_records(member_keys, nodes))
     }
 
     /// Resolves a parent by exact normalized title: retrieves every result
@@ -1063,7 +1048,7 @@ where
             count => Err(IndexingSourceError::AmbiguousTitle {
                 selector: normalized.normalized.clone(),
                 count,
-                candidates: matches.iter().map(disambiguator).collect(),
+                candidates: matches.iter().map(disambiguator).collect::<Result<Vec<_>, _>>()?,
             }),
         }
     }
@@ -1255,9 +1240,33 @@ fn page_limit() -> std::num::NonZeroU64 {
     std::num::NonZeroU64::new(u64::from(PAGE_LIMIT)).unwrap_or(std::num::NonZeroU64::MIN)
 }
 
-/// Maps empty strings to absent per the payload omission policy.
-fn non_empty(value: Option<String>) -> Option<String> {
-    value.filter(|value| !value.is_empty())
+/// Validates the Zotero item envelope before any generated source projection.
+fn validate_item(item: &types::Item) -> Result<u64, IndexingSourceError> {
+    if !is_canonical_attachment_key(&item.key) {
+        return Err(IndexingSourceError::Decode(format!(
+            "item envelope key must be eight uppercase ASCII letters or digits: {:?}",
+            item.key
+        )));
+    }
+    let version = u64::try_from(item.version)
+        .map_err(|_| IndexingSourceError::Decode(format!("item {} envelope version must be non-negative", item.key)))?;
+    if let Some(data_key) = &item.data.key
+        && data_key != &item.key
+    {
+        return Err(IndexingSourceError::Decode(format!(
+            "item {} data.key contradicts envelope key {:?}",
+            item.key, data_key
+        )));
+    }
+    if let Some(data_version) = item.data.version
+        && data_version != item.version
+    {
+        return Err(IndexingSourceError::Decode(format!(
+            "item {} data.version {data_version} contradicts envelope version {}",
+            item.key, item.version
+        )));
+    }
+    Ok(version)
 }
 
 /// Renders a typed Zotero date-time as the API's second-precision `Z`
@@ -1266,17 +1275,21 @@ fn zotero_datetime(value: chrono::DateTime<chrono::offset::Utc>) -> String {
     value.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
 }
 
-/// Builds a brief disambiguator from one candidate item. The typed item
-/// schema carries no `date` field, so the date/year disambiguator is empty
-/// until raw projection lands; key, title, item type, and creators are
-/// reported.
-fn disambiguator(item: &types::Item) -> TitleDisambiguator {
-    TitleDisambiguator {
-        key: item.key.clone(),
-        title: item.data.title.clone().unwrap_or_default(),
-        item_type: item.data.item_type.clone(),
-        creators: item
-            .data
+/// Builds a brief disambiguator from one candidate using the shared generated
+/// source projection, including the item's source date.
+fn disambiguator(item: &types::Item) -> Result<TitleDisambiguator, IndexingSourceError> {
+    let fields = source_projection::project_parent_fields(item)?;
+    let key = fields
+        .key
+        .ok_or_else(|| IndexingSourceError::Decode("title candidate projection omitted envelope key".to_owned()))?;
+    let item_type = fields
+        .item_type
+        .ok_or_else(|| IndexingSourceError::Decode("title candidate projection omitted itemType".to_owned()))?;
+    Ok(TitleDisambiguator {
+        key,
+        title: fields.title.unwrap_or_default(),
+        item_type,
+        creators: fields
             .creators
             .iter()
             .filter_map(|creator| {
@@ -1288,17 +1301,13 @@ fn disambiguator(item: &types::Item) -> TitleDisambiguator {
                     if let Some(last) = &creator.last_name {
                         parts.push(last.clone());
                     }
-                    if parts.is_empty() {
-                        None
-                    } else {
-                        Some(parts.join(" "))
-                    }
+                    (!parts.is_empty()).then(|| parts.join(" "))
                 })
             })
             .collect::<Vec<String>>()
             .join(", "),
-        date: String::new(),
-    }
+        date: fields.date.unwrap_or_default(),
+    })
 }
 
 /// Builds the complete readable membership records for one item's member
@@ -1313,10 +1322,11 @@ fn membership_records(member_keys: &[String], nodes: &BTreeMap<String, Collectio
             let mut visited: HashSet<&str> = HashSet::new();
             visited.insert(key.as_str());
             while let Some(parent_key) = cursor {
-                // A malformed ancestor cycle ends the walk; the membership
-                // path stays partial rather than looping forever.
+                // A malformed ancestor cycle makes this membership's path
+                // incomplete. Omit the record instead of presenting a partial
+                // path as if it were the full root-to-leaf path.
                 if !visited.insert(parent_key) {
-                    break;
+                    return None;
                 }
                 let parent = nodes.get(parent_key)?;
                 path = format!("{} / {path}", parent.name);
@@ -1371,19 +1381,23 @@ fn validate_file_redirect(location: &str) -> Result<PathBuf, SourceOutcome> {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
     use std::num::NonZeroU64;
 
     use super::IndexingSourceError;
     use super::IndexingSourceReads;
     use super::PAGE_LIMIT;
+    use super::{CollectionNode, membership_records};
     use crate::integrations::{LAST_MODIFIED_VERSION_HEADER, ZoteroConfig};
     use crate::zotero::client::{Client, Source, no_throttle_no_backoff_policies};
-    use crate::zotero::driver::LocalClient;
+    use crate::zotero::driver::{Authenticated, LocalClient, RemoteClient};
     use crate::zotero::generated::zotero_web::types;
     use crate::zotero::indexing_source::{
-        ItemSelector, LibraryIdentity, LibraryType, ObjectVersion, ServerId, SourceOutcome, TitleSelector,
+        AttachmentSource, ItemSelector, LibraryIdentity, LibraryType, ObjectVersion, ServerId, SourceOutcome,
+        TitleSelector,
     };
     use crate::zotero::service::ZoteroService;
+    use serde_json::{Map, Value, json};
 
     mod generated {
         #![expect(dead_code, clippy::all, reason = "Progenitor-generated httpmock helpers")]
@@ -1406,32 +1420,272 @@ mod tests {
         ZoteroService::new(LocalClient::from_shared_client_for_tests(client), &config_at(&server.base_url()), 0)
     }
 
+    fn remote_service(server: &httpmock::MockServer) -> ZoteroService<RemoteClient<Authenticated>> {
+        let client = Client::new(Source::Remote, &server.base_url(), &no_throttle_no_backoff_policies().remote);
+        let mut config = config_at(&server.base_url());
+        config.api_key = Some("test-api-key".to_owned());
+        ZoteroService::new(RemoteClient::from_shared_client_for_tests(client), &config, 0)
+    }
+
+    fn mock_raw_item_get(server: &httpmock::MockServer, key: &str, body: &Value) {
+        server.mock(|when, then| {
+            when.method(httpmock::Method::GET).path(format!("/users/0/items/{key}"));
+            then.status(200)
+                .header(LAST_MODIFIED_VERSION_HEADER, "11")
+                .header("Content-Type", "application/json")
+                .body(body.to_string());
+        });
+    }
+
+    fn join_json_objects(parts: impl IntoIterator<Item = Value>) -> Value {
+        let mut object = Map::new();
+        for part in parts {
+            if let Value::Object(fields) = part {
+                object.extend(fields);
+            }
+        }
+        Value::Object(object)
+    }
+
+    fn raw_parent_item(collections: &[&str]) -> Value {
+        let mut data = Map::new();
+        for group in [
+            json!({
+                "key": "PARENTAB",
+                "version": 8,
+                "itemType": "journalArticle",
+                "title": "Complete Parent",
+                "abstractNote": "Abstract source",
+                "shortTitle": "Short title",
+                "publicationTitle": "Publication",
+                "bookTitle": "Book title",
+                "conferenceName": "Conference",
+                "proceedingsTitle": "Proceedings",
+                "university": "University",
+                "publisher": "Publisher",
+                "place": "Place",
+                "date": "2024",
+                "language": "en",
+            }),
+            json!({
+                "volume": "12",
+                "issue": "3",
+                "pages": "1-9",
+                "edition": "Second",
+                "series": "Series",
+                "seriesTitle": "Series title",
+                "DOI": "10.1234/parent",
+                "ISBN": "9780000000000",
+                "ISSN": "0000-0000",
+                "url": "https://example.test/parent",
+                "rights": "CC BY",
+                "archive": "Archive",
+                "archiveLocation": "Box 3",
+                "callNumber": "QA76.9",
+                "libraryCatalog": "Catalog",
+                "extra": "Approved extra",
+            }),
+            json!({
+                "dateAdded": "2026-03-04T05:06:07Z",
+                "dateModified": "2026-03-05T05:06:07Z",
+                "accessDate": "not-approved",
+                "citationKey": "not-approved",
+                "md5": "not-model-facing",
+                "mtime": 123,
+                "unknownExtra": "not-retained"
+            }),
+            json!({
+                "creators": [
+                    {"creatorType":"author","firstName":"Ada","lastName":"Lovelace"},
+                    {"creatorType":"editor","name":"Research Group"}
+                ],
+                "tags": [
+                    {"tag":"zeta","type":1},
+                    {"tag":"alpha","type":0},
+                    {"tag":"","type":0}
+                ]
+            }),
+            json!({
+                "relations": {
+                    "dc:relation": ["https://example.test/items/RELATED02", "https://example.test/items/RELATED01", "https://example.test/items/RELATED02"],
+                    "owl:sameAs": "https://example.test/items/SAME0001"
+                }
+            }),
+        ] {
+            if let Value::Object(fields) = group {
+                data.extend(fields);
+            }
+        }
+        data.insert("collections".into(), json!(collections));
+
+        join_json_objects([
+            json!({"key":"PARENTAB","version":8}),
+            json!({
+                "links": {
+                "self": {"href":"https://api.zotero.org/users/0/items/PARENTAB","type":"application/json","length":321},
+                "alternate": {"href":"https://example.test/parent","type":"text/html"},
+                "up": {"href":"https://example.test/up","type":"application/json"}
+                }
+            }),
+            Value::Object(Map::from_iter([("data".into(), Value::Object(data))])),
+        ])
+    }
+
+    fn raw_attachment_item() -> Value {
+        let data = join_json_objects([
+            json!({
+                "key": "ATTACHAB",
+                "version": 11,
+                "itemType": "attachment",
+                "parentItem": "PARENTAB",
+                "linkMode": "imported_file",
+                "title": "Attachment title",
+                "contentType": "application/pdf",
+                "filename": "Report.pdf",
+                "charset": "UTF-8",
+            }),
+            json!({
+                "dateAdded": "2026-03-04T05:06:07Z",
+                "dateModified": "2026-03-05T05:06:07Z",
+                "tags": [{"tag":"scanned","type":0}],
+                "relations": {
+                    "dc:relation": ["https://example.test/items/RELATED02", "https://example.test/items/RELATED01"],
+                    "owl:sameAs": "https://example.test/items/SAME0001"
+                },
+                "md5": "0123456789abcdef0123456789abcdef",
+                "mtime": 123456,
+                "accessDate": "not-approved"
+            }),
+        ]);
+        join_json_objects([
+            json!({"key":"ATTACHAB","version":11}),
+            json!({
+                "links": {
+                "self": {"href":"https://api.zotero.org/users/0/items/ATTACHAB","type":"application/json"},
+                "alternate": {"href":"https://example.test/attachment","type":"text/html"},
+                "enclosure": {"href":"https://example.test/file.pdf","type":"application/pdf"}
+                }
+            }),
+            Value::Object(Map::from_iter([("data".into(), data)])),
+        ])
+    }
+
+    fn expected_parent_payload() -> Value {
+        join_json_objects([
+            json!({
+                "key":"PARENTAB",
+                "itemType":"journalArticle",
+                "title":"Complete Parent",
+                "abstractNote":"Abstract source",
+                "shortTitle":"Short title",
+                "publicationTitle":"Publication",
+                "bookTitle":"Book title",
+                "conferenceName":"Conference",
+                "proceedingsTitle":"Proceedings",
+                "university":"University",
+                "publisher":"Publisher",
+                "place":"Place",
+                "date":"2024",
+                "language":"en",
+                "volume":"12",
+                "issue":"3"
+            }),
+            json!({
+                "pages":"1-9",
+                "edition":"Second",
+                "series":"Series",
+                "seriesTitle":"Series title",
+                "DOI":"10.1234/parent",
+                "ISBN":"9780000000000",
+                "ISSN":"0000-0000",
+                "url":"https://example.test/parent",
+                "rights":"CC BY",
+                "archive":"Archive",
+                "archiveLocation":"Box 3",
+                "callNumber":"QA76.9",
+                "libraryCatalog":"Catalog",
+                "extra":"Approved extra",
+                "version":8,
+                "dateAdded":"2026-03-04T05:06:07Z",
+                "dateModified":"2026-03-05T05:06:07Z"
+            }),
+            json!({
+                "creators":[
+                    {"creatorType":"author","firstName":"Ada","lastName":"Lovelace"},
+                    {"creatorType":"editor","name":"Research Group"}
+                ],
+                "tags":[{"tag":"alpha","type":0},{"tag":"zeta","type":1}],
+                "collections":[
+                    {"name":"Another Leaf","path":"External Root / Another Leaf"},
+                    {"name":"External Leaf","path":"External Root / External Leaf"}
+                ]
+            }),
+            json!({
+                "relations":{
+                    "dc:relation":["https://example.test/items/RELATED01","https://example.test/items/RELATED02"],
+                    "owl:sameAs":["https://example.test/items/SAME0001"]
+                },
+                "links":{
+                    "self":{"href":"https://api.zotero.org/users/0/items/PARENTAB","type":"application/json"},
+                    "alternate":{"href":"https://example.test/parent","type":"text/html"}
+                }
+            }),
+        ])
+    }
+
+    fn expected_attachment_payload() -> Value {
+        join_json_objects([
+            json!({
+                "key":"ATTACHAB",
+                "itemType":"attachment",
+                "parentItem":"PARENTAB",
+                "linkMode":"imported_file",
+                "title":"Attachment title",
+                "contentType":"application/pdf",
+                "filename":"Report.pdf",
+                "charset":"UTF-8"
+            }),
+            json!({
+                "version":11,
+                "dateAdded":"2026-03-04T05:06:07Z",
+                "dateModified":"2026-03-05T05:06:07Z",
+                "tags":[{"tag":"scanned","type":0}]
+            }),
+            json!({
+                "relations":{
+                    "dc:relation":["https://example.test/items/RELATED01","https://example.test/items/RELATED02"],
+                    "owl:sameAs":["https://example.test/items/SAME0001"]
+                },
+                "links":{
+                    "self":{"href":"https://api.zotero.org/users/0/items/ATTACHAB","type":"application/json"},
+                    "alternate":{"href":"https://example.test/attachment","type":"text/html"}
+                }
+            }),
+        ])
+    }
+
+    fn mock_collection_path(server: &httpmock::MockServer, key: &str, name: &str, parent: Option<&str>) {
+        server.get_collection(|when, then| {
+            when.library_type(types::LibraryType::Users)
+                .library_id(0)
+                .collection_key(&key.parse().expect("valid collection key"))
+                .zotero_api_version(3);
+            then.ok(&collection(key, name, parent)).into_inner();
+        });
+    }
+
     fn item(key: &str, version: i64, item_type: &str, title: &str) -> types::Item {
         types::Item {
             data: types::ItemData {
-                collections: Vec::new(),
-                creators: Vec::new(),
-                date_added: None,
-                date_modified: None,
                 item_type: item_type.into(),
                 key: Some(key.into()),
-                parent_item: None,
-                relations: None,
-                tags: Vec::new(),
                 title: Some(title.into()),
                 version: Some(version),
-                note: None,
-                link_mode: None,
-                content_type: None,
-                filename: None,
-                md5: None,
-                mtime: None,
+                ..Default::default()
             },
             key: key.into(),
-            library: None,
-            links: None,
-            meta: None,
             version,
+            ..Default::default()
         }
     }
 
@@ -1443,6 +1697,53 @@ mod tests {
         item.data.md5 = Some("a1b2c3d4e5f60718293a4b5c6d7e8f90".into());
         item.data.link_mode = Some("imported_file".into());
         item
+    }
+
+    #[test]
+    fn incomplete_collection_ancestor_chains_are_not_emitted_as_full_paths() {
+        let cyclic = BTreeMap::from([
+            (
+                "COLL0001".to_owned(),
+                CollectionNode {
+                    name: "One".into(),
+                    parent_key: Some("COLL0002".into()),
+                },
+            ),
+            (
+                "COLL0002".to_owned(),
+                CollectionNode {
+                    name: "Two".into(),
+                    parent_key: Some("COLL0001".into()),
+                },
+            ),
+        ]);
+        assert!(membership_records(&["COLL0001".into()], &cyclic).is_empty());
+
+        let missing_ancestor = BTreeMap::from([(
+            "LEAF2345".to_owned(),
+            CollectionNode {
+                name: "Leaf".into(),
+                parent_key: Some("RUTA2345".into()),
+            },
+        )]);
+        assert!(membership_records(&["LEAF2345".into()], &missing_ancestor).is_empty());
+    }
+
+    #[tokio::test]
+    async fn failed_collection_ancestor_reads_never_return_partial_membership_payloads() {
+        let server = httpmock::MockServer::start();
+        let mut parent = raw_parent_item(&[]);
+        parent["data"]["collections"] = json!(["LEAF2345"]);
+        mock_raw_item_get(&server, "PARENTAB", &parent);
+        mock_collection_path(&server, "LEAF2345", "Leaf", Some("RUTA2345"));
+        server.mock(|when, then| {
+            when.method(httpmock::Method::GET).path("/users/0/collections/RUTA2345");
+            then.status(404).body("missing ancestor");
+        });
+
+        let service = local_service(&server);
+        let result = service.resolve_parent_item(&ItemSelector::Key("PARENTAB".into())).await;
+        assert!(result.is_err(), "a failed ancestor fetch must not become a partial membership path");
     }
 
     /// Builds a `format=versions` JSON body with `count` distinct canonical
@@ -1597,6 +1898,207 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn raw_local_parent_and_changed_reads_keep_all_approved_fields_and_full_off_subtree_paths() {
+        let server = httpmock::MockServer::start();
+        let parent = raw_parent_item(&["LEAF2345", "LEAF2346"]);
+        mock_raw_item_get(&server, "PARENTAB", &parent);
+        server.mock(|when, then| {
+            when.method(httpmock::Method::GET).path("/users/0/items").query_param("itemKey", "PARENTAB");
+            then.status(200)
+                .header(LAST_MODIFIED_VERSION_HEADER, "11")
+                .header("Content-Type", "application/json")
+                .body(json!([parent]).to_string());
+        });
+        mock_collection_path(&server, "LEAF2345", "External Leaf", Some("RUTA2345"));
+        mock_collection_path(&server, "LEAF2346", "Another Leaf", Some("RUTA2345"));
+        mock_collection_path(&server, "RUTA2345", "External Root", None);
+
+        let service = local_service(&server);
+        let direct = service
+            .resolve_parent_item(&ItemSelector::Key("PARENTAB".into()))
+            .await
+            .expect("raw direct item is curated");
+        let changed =
+            service.fetch_changed_items(&["PARENTAB".into()]).await.expect("raw changed item is curated and enriched");
+        let changed_parent = changed[0].payload.as_ref().expect("regular item payload");
+        let direct_payload = crate::semantic::zotero_payload::parent_item_part(&direct).expect("final part");
+        let direct_value = Value::Object(direct_payload.value);
+        let expected = expected_parent_payload();
+        assert_eq!(direct_value, changed_parent.to_payload());
+        assert_eq!(direct_value, expected);
+        assert_eq!(changed_parent.collections.len(), 2, "memberships outside any selector are enriched");
+        for forbidden in ["accessDate", "citationKey", "unknownExtra", "md5", "mtime", "LEAF2345"] {
+            assert!(!direct_value.to_string().contains(forbidden), "unapproved value {forbidden} must not leak");
+        }
+        assert!(direct_value["links"].get("up").is_none(), "unsupported link relations must not leak");
+    }
+
+    #[tokio::test]
+    async fn raw_web_direct_and_changed_reads_keep_complete_attachment_projection() {
+        let server = httpmock::MockServer::start();
+        let parent_body = raw_parent_item(&["LEAF2345", "LEAF2346"]);
+        let attachment_body = raw_attachment_item();
+        mock_raw_item_get(&server, "PARENTAB", &parent_body);
+        mock_collection_path(&server, "LEAF2345", "External Leaf", Some("RUTA2345"));
+        mock_collection_path(&server, "LEAF2346", "Another Leaf", Some("RUTA2345"));
+        mock_collection_path(&server, "RUTA2345", "External Root", None);
+        server.mock(|when, then| {
+            when.method(httpmock::Method::GET)
+                .path("/users/0/items/PARENTAB/children")
+                .query_param("itemType", "attachment");
+            then.status(200)
+                .header(LAST_MODIFIED_VERSION_HEADER, "11")
+                .header("Content-Type", "application/json")
+                .body(json!([attachment_body.clone()]).to_string());
+        });
+        server.mock(|when, then| {
+            when.method(httpmock::Method::GET).path("/users/0/items").query_param("itemKey", "PARENTAB");
+            then.status(200)
+                .header(LAST_MODIFIED_VERSION_HEADER, "11")
+                .header("Content-Type", "application/json")
+                .body(json!([parent_body]).to_string());
+        });
+        server.mock(|when, then| {
+            when.method(httpmock::Method::GET).path("/users/0/items").query_param("itemKey", "ATTACHAB");
+            then.status(200)
+                .header(LAST_MODIFIED_VERSION_HEADER, "11")
+                .header("Content-Type", "application/json")
+                .body(json!([attachment_body.clone()]).to_string());
+        });
+
+        let service = remote_service(&server);
+        let direct_parent = service
+            .resolve_parent_item(&ItemSelector::Key("PARENTAB".into()))
+            .await
+            .expect("raw web parent is curated");
+        let changed_parent =
+            service.fetch_changed_items(&["PARENTAB".into()]).await.expect("raw web changed parent is curated");
+        let direct_parent_payload = Value::Object(
+            crate::semantic::zotero_payload::parent_item_part(&direct_parent).expect("parent part").value,
+        );
+        let changed_parent_payload = changed_parent[0].payload.as_ref().expect("changed parent payload").to_payload();
+        let expected_parent = expected_parent_payload();
+        assert_eq!(direct_parent_payload, expected_parent);
+        assert_eq!(changed_parent_payload, expected_parent);
+        assert_eq!(direct_parent.payload.collections.len(), 2);
+        assert_eq!(changed_parent[0].payload.as_ref().expect("changed parent payload").collections.len(), 2);
+
+        let target = service
+            .resolve_indexing_attachment(LibraryIdentity::new(LibraryType::Users, 0), &direct_parent)
+            .await
+            .expect("raw web child is selected and curated");
+        assert!(matches!(target.source, AttachmentSource::WebBinary { .. }));
+        assert_eq!(target.parent_key, "PARENTAB");
+        assert_eq!(target.freshness.filename, "Report.pdf");
+        assert_eq!(target.freshness.md5_hex.as_deref(), Some("0123456789abcdef0123456789abcdef"));
+        assert_eq!(target.freshness.mtime_ms, Some(123456));
+        let changed_attachment =
+            service.fetch_changed_items(&["ATTACHAB".into()]).await.expect("raw web changed attachment is curated");
+        let changed_payload =
+            &changed_attachment[0].attachment.as_ref().expect("changed attachment projection").payload;
+        let changed_metadata = changed_attachment[0].attachment.as_ref().expect("changed attachment metadata");
+        assert_eq!(changed_metadata.md5.as_deref(), Some("0123456789abcdef0123456789abcdef"));
+        assert_eq!(changed_metadata.mtime_ms.as_deref(), Some("123456"));
+        let target_payload = target.payload.to_payload();
+        assert_eq!(target_payload, changed_payload.to_payload());
+        assert_eq!(target_payload, expected_attachment_payload());
+        for forbidden in ["md5", "mtime", "accessDate", "enclosure"] {
+            assert!(!target_payload.to_string().contains(forbidden), "unapproved value {forbidden} must not leak");
+        }
+    }
+
+    #[tokio::test]
+    async fn raw_local_attachment_projection_reaches_target_and_changed_payload() {
+        let server = httpmock::MockServer::start();
+        let parent_body = raw_parent_item(&[]);
+        let attachment_body = raw_attachment_item();
+        mock_raw_item_get(&server, "PARENTAB", &parent_body);
+        server.mock(|when, then| {
+            when.method(httpmock::Method::GET)
+                .path("/users/0/items/PARENTAB/children")
+                .query_param("itemType", "attachment");
+            then.status(200)
+                .header(LAST_MODIFIED_VERSION_HEADER, "11")
+                .header("Content-Type", "application/json")
+                .body(json!([attachment_body.clone()]).to_string());
+        });
+        server.mock(|when, then| {
+            when.method(httpmock::Method::GET).path("/users/0/items").query_param("itemKey", "ATTACHAB");
+            then.status(200)
+                .header(LAST_MODIFIED_VERSION_HEADER, "11")
+                .header("Content-Type", "application/json")
+                .body(json!([attachment_body]).to_string());
+        });
+
+        let existing = tempfile::NamedTempFile::new().expect("test-owned local file");
+        let existing_path = existing.path().to_owned();
+        let location = url::Url::from_file_path(&existing_path).expect("file URL").to_string();
+        server.mock(move |when, then| {
+            when.method(httpmock::Method::GET).path("/users/0/items/ATTACHAB/file");
+            then.status(302).header("Location", location.clone());
+        });
+
+        let service = local_service(&server);
+        let parent = service
+            .resolve_parent_item(&ItemSelector::Key("PARENTAB".into()))
+            .await
+            .expect("raw local parent is curated");
+        let target = service
+            .resolve_indexing_attachment(LibraryIdentity::new(LibraryType::Users, 0), &parent)
+            .await
+            .expect("raw local child is selected and curated");
+        let AttachmentSource::LocalStored {
+            path,
+        } = &target.source
+        else {
+            panic!("local file redirect should produce a local stored source");
+        };
+        assert_eq!(path, &existing_path);
+
+        let changed =
+            service.fetch_changed_items(&["ATTACHAB".into()]).await.expect("raw local changed attachment is curated");
+        let changed_metadata = changed[0].attachment.as_ref().expect("changed attachment projection");
+        assert_eq!(changed_metadata.payload.to_payload(), expected_attachment_payload());
+        assert_eq!(target.payload.to_payload(), expected_attachment_payload());
+        assert_eq!(target.payload.to_payload(), changed_metadata.payload.to_payload());
+        assert_eq!(target.freshness.md5_hex.as_deref(), Some("0123456789abcdef0123456789abcdef"));
+        assert_eq!(target.freshness.mtime_ms, Some(123456));
+    }
+
+    #[tokio::test]
+    async fn raw_item_projection_rejects_negative_or_contradictory_envelope_identity() {
+        let server = httpmock::MockServer::start();
+        let mut negative = raw_parent_item(&[]);
+        negative["key"] = json!("NEGVER23");
+        negative["version"] = json!(-1);
+        negative["data"]["key"] = json!("NEGVER23");
+        negative["data"]["version"] = json!(-1);
+        mock_raw_item_get(&server, "NEGVER23", &negative);
+
+        let mut key_mismatch = raw_parent_item(&[]);
+        key_mismatch["key"] = json!("BADKEY23");
+        key_mismatch["data"]["key"] = json!("GHER2345");
+        mock_raw_item_get(&server, "BADKEY23", &key_mismatch);
+
+        let mut version_mismatch = raw_parent_item(&[]);
+        version_mismatch["key"] = json!("VERC2345");
+        version_mismatch["data"]["key"] = json!("VERC2345");
+        version_mismatch["data"]["version"] = json!(9);
+        mock_raw_item_get(&server, "VERC2345", &version_mismatch);
+
+        let service = local_service(&server);
+        for key in ["NEGVER23", "BADKEY23", "VERC2345"] {
+            assert!(
+                matches!(
+                    service.resolve_parent_item(&ItemSelector::Key(key.into())).await,
+                    Err(IndexingSourceError::Decode(_))
+                ),
+                "invalid envelope identity for {key} must fail before projection"
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn ambiguous_titles_fail_with_disambiguators() {
         let server = httpmock::MockServer::start();
         let mut creators_one = Vec::new();
@@ -1612,11 +2114,13 @@ mod tests {
             {
                 let mut first = item("AAAA2345", 1, "journalArticle", "Twins");
                 first.data.creators = creators_one.clone();
+                first.data.date = Some("2020".into());
                 first
             },
             {
                 let mut second = item("BBBB2345", 2, "book", "Twins");
                 second.data.creators = vec![creator];
+                second.data.date = Some("2021".into());
                 second
             },
         ];
@@ -1644,6 +2148,8 @@ mod tests {
                 assert_eq!(candidates.len(), 2);
                 assert!(candidates[0].creators.contains("A. Author"));
                 assert!(candidates[1].creators.contains("B. Author"));
+                assert_eq!(candidates[0].date, "2020");
+                assert_eq!(candidates[1].date, "2021");
             }
             other => panic!("expected ambiguity, got {other:?}"),
         }
@@ -1854,14 +2360,12 @@ mod tests {
                 key: Some(key.into()),
                 name: name.into(),
                 parent_collection: parent.map(|parent| types::CollectionDataParentCollection::String(parent.into())),
-                relations: None,
                 version: Some(3),
+                ..Default::default()
             },
             key: key.into(),
-            library: None,
-            links: None,
-            meta: None,
             version: 3,
+            ..Default::default()
         }
     }
 
@@ -2393,7 +2897,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn ancestor_cycles_terminate_and_leave_partial_paths() {
+    async fn ancestor_cycles_terminate_and_omit_incomplete_memberships() {
         let server = httpmock::MockServer::start();
         // A <-> B malformed parent cycle: the item's member collection A
         // resolves, but the root-to-leaf path stays partial.
@@ -2430,25 +2934,30 @@ mod tests {
             .await
             .expect("resolution terminates despite the ancestor cycle");
         let collections = &resolved.payload.collections;
-        assert_eq!(collections.len(), 1, "the membership survives a malformed ancestor cycle");
-        assert_eq!(collections[0].name, "Cycle A");
+        assert!(collections.is_empty(), "a cycle cannot be presented as a complete membership path");
     }
 
-    #[test]
-    fn batched_fetch_projects_curated_changed_items() {
+    #[tokio::test]
+    async fn changed_item_projection_uses_generated_curated_records() {
+        let server = httpmock::MockServer::start();
+        let service = local_service(&server);
+        let mut nodes = BTreeMap::new();
         let regular = item("CURN2345", 11, "journalArticle", "Curated");
-        let changed = super::curate_changed_item(regular);
+        let changed = service.curate_changed_item(regular, &mut nodes).await.expect("regular item projection");
         assert_eq!(changed.key, "CURN2345");
         assert_eq!(changed.item_type, "journalArticle");
         assert!(changed.payload.is_some());
         assert!(changed.attachment.is_none());
         assert_eq!(changed.payload.as_ref().and_then(|payload| payload.title.as_deref()), Some("Curated"));
 
-        let changed_attachment = super::curate_changed_item(attachment("ATCH2345", "PRNT2345", "application/pdf"));
+        let changed_attachment = service
+            .curate_changed_item(attachment("ATCH2345", "PRNT2345", "application/pdf"), &mut nodes)
+            .await
+            .expect("attachment projection");
         assert!(changed_attachment.payload.is_none());
         let metadata = changed_attachment.attachment.expect("attachment metadata");
-        assert_eq!(metadata.content_type.as_deref(), Some("application/pdf"));
-        assert_eq!(metadata.link_mode.as_deref(), Some("imported_file"));
+        assert_eq!(metadata.payload.content_type.as_deref(), Some("application/pdf"));
+        assert_eq!(metadata.payload.link_mode.as_deref(), Some("imported_file"));
     }
 
     #[tokio::test]

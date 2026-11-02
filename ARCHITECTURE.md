@@ -115,7 +115,10 @@ zotero-mcp (root crate)
 │       ├── read_integration.rs    # read-path integration tests
 │       └── write_integration.rs   # write-path integration tests
 ├── openapi/               # Zotero web API OpenAPI spec (Progenitor input)
-└── build.rs               # Progenitor client + httpmock helper generation
+├── schemas/               # checked-in MinerU inputs and Zotero catalog/overlay
+├── build_support/         # focused build-time schema and client generators
+├── scripts/               # developer-only schema maintenance tools
+└── build.rs               # small build-support coordinator entry point
 ```
 
 The tests workspace member depends on the root crate via a path dependency
@@ -139,6 +142,79 @@ retrieval. Indexing, state, and retrieval responsibilities live under
 | `semantic` | one capability bundle for extraction, provider documents/chunkers, artifacts, state, orchestration, vectors, and retrieval | delivery presentation, raw Zotero clients |
 | `semantic::extraction::mineru` | MinerU CLI integration, artifact bundle, document, and native chunker | other providers' types |
 | `integrations` | shared integration support that has not moved behind a bounded module | semantic policy and MCP presentation |
+
+## Build-Time Schema Generation
+
+The root `build.rs` resolves Cargo's manifest and `OUT_DIR`, then delegates to
+the private `build_support/` tree. It does not own the generators themselves:
+
+| Module | Responsibility |
+|---|---|
+| `coordinator` | Order generation and register Cargo rerun inputs |
+| `output` | Parse, format, and write generated Rust under `OUT_DIR` |
+| `zotero` | Generate the Progenitor SDK and typed `httpmock` helpers |
+| `zotero_schema` | Validate the checked-in Zotero catalog/provenance and curated overlay; augment the read-side OpenAPI document and generate curated records/projection source |
+| `mineru` | Compose checked-in MinerU schemas and run Typify |
+| `mineru_access` | Generate private typed accessors and nested source-discriminator traversal from the same composed schema and Typify syntax |
+
+Generated outputs include `codegen.rs`, `httpmock.rs`,
+`zotero_payload_fields.rs`, `zotero_source_projection.rs`,
+`content_list_v2.rs`, and `mineru_access.rs`. They live in Cargo's `OUT_DIR`,
+not in checked-in source. The generated MinerU parser and accessors are included
+inside the private MinerU module. Zotero includes the generated records and
+SDK-to-domain source adapters in its private capability: the parent and
+attachment source paths populate the complete approved curated DTOs, including
+changed-item reads and resolved collection memberships. Generated SDK types
+remain inside Zotero and are not part of MCP or semantic DTO contracts. These
+source and payload-building foundations do not mean semantic indexing
+orchestration or end-to-end Qdrant indexing is implemented.
+
+### Zotero catalog and curated projection
+
+`schemas/zotero/api-schema.json` is a checked-in snapshot of the native catalog
+served by `https://api.zotero.org/schema`. Its paired
+`api-schema.provenance.json` records the source URL, catalog version, response
+ETag (or `null`), and SHA-256 of the response bytes. The build verifies this pair
+offline and fails closed on a mismatch. A GitHub catalog snapshot may have a
+different revision and is not interchangeable with the API-served snapshot.
+
+`payload-overlay.json` is the explicit allowlist for curated parent-item and
+attachment payload fields, their source category and shape, and nested-record
+rules. The catalog supplies native field identities; `baseField` describes a
+relationship and never renames a wire field. Catalog membership alone never
+adds a payload field. Protocol/envelope values and curated aggregates absent
+from the catalog are admitted only through explicit overlay entries. The
+generated records are concrete curated data contracts; SDK response types stay
+within Zotero.
+
+Refresh is a deliberate developer action, not part of a build. See
+[`schemas/zotero/README.md`](schemas/zotero/README.md) for the source choice,
+refresh command, review procedure, and offline-build behavior.
+
+### MinerU schema projections
+
+The checked-in `schemas/mineru/content_list_v2.schema.json` and per-content
+schemas under `schemas/mineru/content/` are inferred inputs. Build-time
+composition leaves those files unchanged, creates the discriminated schema,
+and applies a documented compatibility overlay: `bbox` is optional and nullable
+with integer-array values. The same composed schema drives Typify and generated
+accessors. Missing or null boxes mean no location; they are not replaced with
+zero coordinates. A present box is validated as exactly four coordinates
+before it is used. Generated traversal reads actual nested string `type`
+discriminators from typed source shapes (and only inspects values represented by
+an existing unconstrained schema leaf); it does not guess modality labels from
+content such as HTML or math text. Provider-specific text extraction remains
+handwritten.
+
+Parser compatibility identity and payload schema version are separate
+dimensions: the parser identity describes the schema used to decode source
+documents, while the payload version describes serialized chunk facts. The
+provider defines `MINERU_PARSER_SCHEMA_ID` as `content_list_v2/2` and sets
+`MINERU_CHUNK_PAYLOAD_VERSION` to 2; neither is the chunker algorithm version,
+which remains 1. Generic historical fixtures may still contain
+`content_list_v2/1`; that does not change the provider's current identifier.
+These provider-level version declarations and payload construction do not
+implement indexing orchestration.
 
 ## Layering
 
@@ -242,6 +318,9 @@ external integration boundaries (Zotero APIs, MinerU CLI, planned Qdrant)
 ## Build, Test, Release
 
 - Single binary: `cargo build --workspace` / `just build`
+- Build-time schema generation reads checked-in inputs; builds do not fetch the
+  Zotero catalog. Only the explicit `just refresh-zotero-schema` maintenance
+  recipe uses the network.
 - Lint: `cargo clippy --locked --all-features --all-targets -- -D warnings --no-deps`
 - Format: `cargo fmt` / `just format` (config: `rustfmt.toml`, `max_width=120`)
 - Test: `just test` (runs `cargo nextest run --workspace --no-fail-fast`)

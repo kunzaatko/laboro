@@ -7,6 +7,13 @@ mod zotero;
 #[cfg(test)]
 mod routing_boundary_tests;
 
+#[cfg(test)]
+#[allow(dead_code, reason = "unit tests exercise selected pure build generators")]
+#[path = "../build_support/mod.rs"]
+mod build_support;
+#[cfg(test)]
+mod schema_codegen_tests;
+
 use clap::Parser;
 
 /// Installs the global `tracing` subscriber for the binary boundary.

@@ -27,29 +27,14 @@ use generated::MockServerExt;
 fn sdk_item(key: &str, version: i64, title: &str) -> types::Item {
     types::Item {
         data: types::ItemData {
-            collections: Vec::new(),
-            creators: Vec::new(),
-            date_added: None,
-            date_modified: None,
             item_type: "journalArticle".to_owned(),
             key: Some(key.to_owned()),
-            parent_item: None,
-            relations: None,
-            tags: Vec::new(),
             title: Some(title.to_owned()),
-            version: None,
-            note: None,
-            link_mode: None,
-            content_type: None,
-            filename: None,
-            md5: None,
-            mtime: None,
+            ..Default::default()
         },
         key: key.to_owned(),
-        library: None,
-        links: None,
-        meta: None,
         version,
+        ..Default::default()
     }
 }
 
@@ -91,15 +76,11 @@ fn collection_and_tag_contracts_map_from_sdk() {
         data: types::CollectionData {
             key: Some("COLL01".to_owned()),
             name: "My Collection".to_owned(),
-            parent_collection: None,
-            relations: None,
-            version: None,
+            ..Default::default()
         },
         key: "COLL01".to_owned(),
-        library: None,
-        links: None,
-        meta: None,
         version: 7,
+        ..Default::default()
     });
     assert_eq!(coll.key, "COLL01");
     assert_eq!(coll.data.name, "My Collection");

@@ -257,7 +257,7 @@ typify = { version = "0.7", default-features = false }
 # the version-controlled MinerU JSON Schema files into `RootSchema`. 0.8 is the
 # version paired with typify 0.x (independent of the runtime schemars 0.1x used by
 # progenitor).
-schemars = { version = "0.8", default-features = false, features = ["derive"] }
+schemars_08 = { package = "schemars", version = "0.8", default-features = false, features = ["derive"] }
 # RFC 6902 JSON Patch for composing the discriminated MinerU `content_list_v2` schema
 # in build.rs (task 1.3c): dynamically replace `MineruElement` with a `oneOf` of
 # per-type variants before Typify. Justified by the mineru-schema-generation spec:
@@ -266,8 +266,20 @@ schemars = { version = "0.8", default-features = false, features = ["derive"] }
 # json-patch is the canonical JSON Patch implementation (RFC 6902) and is already
 # depended on elsewhere in the ecosystem.
 json-patch = "4.2.0"
+# Bind the checked-in Zotero catalog body to its refresh provenance offline.
+# Reuses the existing runtime SHA-256 crate; builds never fetch schema inputs.
+sha2 = "0.10"
 
 [dev-dependencies]
+# Exercise the actual offline build generators in unit tests rather than a
+# second test implementation. These reuse the existing build-time crates.
+progenitor = { version = "0.14", default-features = false }
+openapiv3 = "2.2"
+syn = { version = "2", features = ["full"] }
+prettyplease = "0.2"
+typify = { version = "0.7", default-features = false }
+schemars_08 = { package = "schemars", version = "0.8", default-features = false, features = ["derive"] }
+json-patch = "4.2.0"
 # HTTP mock server for unit testing the progenitor-generated Zotero client.
 # Justified by the OpenSpec spec (zotero-write-tools/spec.md): Progenitor
 # generates typed `httpmock` helpers that keep unit tests aligned with the

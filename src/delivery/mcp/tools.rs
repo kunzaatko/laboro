@@ -1513,15 +1513,12 @@ mod tests {
             data: types::CollectionData {
                 key: Some("COLL1234".into()),
                 name: "Router Collection".into(),
-                parent_collection: None,
-                relations: None,
                 version: Some(4),
+                ..Default::default()
             },
             key: "COLL1234".into(),
-            library: None,
-            links: None,
-            meta: None,
             version: 4,
+            ..Default::default()
         }];
         let collections_mock = mock_server.list_collections(|when, then| {
             when.library_type(types::LibraryType::Users).library_id(0).zotero_api_version(3);

@@ -1,16 +1,15 @@
 //! Tests for the MinerU `content_list_v2` schema-generation and build-time
 //! composition drift (tasks 1.3a-1.3c, 4.2a, 4.2b).
 //!
-//! These verify the *version-controlled* artifacts (the base schema and the
-//! per-type "content part" schemas under `schemas/mineru/`) and the structural
-//! contract the RFC 6902 composition relies on. The composition itself runs in
-//! `build.rs` (using the build-only `json-patch` crate) and its Typify output is
-//! verified by the golden deserialization test in `mod.rs`; these tests pin the
-//! deterministic artifact invariants that composition consumes.
+//! These pin the inferred input artifacts and exercise the actual Typify output
+//! included by the application, including the composition-time optional bbox
+//! widening. The raw inferred schema files remain unchanged.
 
 use std::path::PathBuf;
 
 use serde_json::Value;
+
+use super::Element;
 
 fn schema_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("schemas/mineru")
@@ -121,4 +120,71 @@ fn base_schema_is_draft06_array_of_pages() {
     let elem_ref = base["items"]["items"]["$ref"].as_str().expect("items.items.$ref");
     let elem_name = elem_ref.strip_prefix("#/definitions/").expect("definition ref");
     assert!(base["definitions"][elem_name].is_object(), "base element definition must exist");
+}
+
+#[test]
+fn generated_typify_element_accepts_absent_null_and_integer_bbox() {
+    let content = serde_json::json!({
+        "type": "paragraph",
+        "content": { "paragraph_content": [{ "type": "text", "content": "same" }] }
+    });
+    let mut without = content.clone();
+    let absent: Element = serde_json::from_value(without.clone()).expect("missing bbox is accepted");
+    assert_eq!(absent.bbox_coords(), None);
+
+    without["bbox"] = Value::Null;
+    let null: Element = serde_json::from_value(without).expect("null bbox is accepted");
+    assert_eq!(null.bbox_coords(), None);
+
+    let mut located = content;
+    located["bbox"] = serde_json::json!([0, 0, 0, 0]);
+    let zero: Element = serde_json::from_value(located).expect("integer bbox is accepted");
+    assert_eq!(zero.bbox_coords(), Some([0, 0, 0, 0].as_slice()));
+}
+
+#[test]
+fn generated_dispatch_covers_every_current_element_variant_without_location() {
+    let variants = [
+        ("algorithm", serde_json::json!({"algorithm_caption": [], "algorithm_content": []})),
+        (
+            "chart",
+            serde_json::json!({
+                "image_source": {"path": "chart.png"}, "content": "", "chart_caption": [], "chart_footnote": []
+            }),
+        ),
+        ("code", serde_json::json!({"code_caption": [], "code_content": [], "code_language": "txt"})),
+        (
+            "equation_interline",
+            serde_json::json!({"image_source": {"path": "equation.png"}, "math_content": "x", "math_type": "latex"}),
+        ),
+        (
+            "image",
+            serde_json::json!({
+                "image_source": {"path": "image.png"}, "content": "", "image_caption": [], "image_footnote": []
+            }),
+        ),
+        ("list", serde_json::json!({"list_type": "reference_list", "list_items": []})),
+        ("page_aside_text", serde_json::json!({"page_aside_text_content": []})),
+        ("page_footer", serde_json::json!({"page_footer_content": []})),
+        ("page_footnote", serde_json::json!({"page_footnote_content": []})),
+        ("page_header", serde_json::json!({"page_header_content": []})),
+        ("page_number", serde_json::json!({"page_number_content": []})),
+        ("paragraph", serde_json::json!({"paragraph_content": []})),
+        (
+            "table",
+            serde_json::json!({
+                "image_source": {"path": "table.png"}, "table_caption": [], "table_footnote": [],
+                "html": "<table></table>", "table_type": "simple_table", "table_nest_level": 0
+            }),
+        ),
+        ("title", serde_json::json!({"title_content": [], "level": 1})),
+    ];
+
+    for (kind, content) in variants {
+        let element: Element = serde_json::from_value(serde_json::json!({"type": kind, "content": content}))
+            .unwrap_or_else(|error| panic!("{kind} should deserialize with absent bbox: {error}"));
+        assert_eq!(element.kind(), kind);
+        assert_eq!(element.bbox_coords(), None);
+        assert!(element.nested_types().is_empty(), "empty nested content for {kind}");
+    }
 }

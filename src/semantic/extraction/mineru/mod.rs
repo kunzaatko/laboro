@@ -8,10 +8,10 @@
 //!
 //! ## Structure
 //!
-//! - [`generated`] — Typify-generated Rust types from version-controlled JSON
-//!   Schemas (task 1.3).
-//! - [`elements`] — the [`MineruElement`] element seam (kind/bbox/text) over the
-//!   generated discriminated element enum.
+//! - [`generated`] — Typify-generated Rust types and schema-derived structural
+//!   accessors from the version-controlled JSON Schemas.
+//! - [`elements`] — handwritten provider-specific deterministic text behavior;
+//!   structural dispatch and nested types stay generated.
 //! - [`MineruDocument`] — the concrete provider document, derived deterministically
 //!   from the retained `content_list_v2` bundle artifact (task 5.6).
 //! - [`MineruChunker`] — the provider-native chunker over [`MineruDocument`],
@@ -56,20 +56,19 @@ use generated::ContentListV2SchemaElement as Element;
 /// provider-neutral Document projection"). Built from the Typify-generated,
 /// discriminated `Element` (a `oneOf` union over per-type variants) parsed
 /// from `content_list_v2` (task 1.3d / 2.5).
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, serde::Serialize)]
 pub(crate) struct MineruDocument {
     /// Deterministic identity of the retained source document.
-    pub(crate) id: String,
-    /// Typed layout elements in reading order (page-aware, bbox-bearing),
-    /// parsed from `content_list_v2`.
-    pub(crate) elements: Vec<Element>,
+    id: String,
+    /// Typed layout elements in reading order, parsed from `content_list_v2`.
+    elements: Vec<Element>,
     /// The zero-based extracted-document page of each element (parallel to
     /// `elements`): the `content_list_v2` outer-array index the element was
     /// parsed from. MinerU emits the complete page sequence — including empty
     /// pages as empty arrays — so this index is the authoritative page order.
-    pub(crate) element_pages: Vec<usize>,
+    element_pages: Vec<usize>,
     /// Provider backend metadata (schema version, fonts, etc.).
-    pub(crate) metadata: BTreeMap<String, serde_json::Value>,
+    metadata: BTreeMap<String, serde_json::Value>,
 }
 
 impl MineruDocument {
@@ -84,24 +83,14 @@ impl MineruDocument {
     /// reading order; the document flattens them into a single ordered element
     /// list while retaining each element's originating page index (the outer
     /// array position — empty pages emit empty arrays, so positions are the
-    /// complete 0-based page order). Every element's bounding box is
-    /// length-validated here (the MinerU schemas do not enforce it), so a
-    /// malformed bbox is a structured parse failure rather than a degraded
-    /// chunk.
+    /// complete 0-based page order). Present bounding boxes are length-validated
+    /// here; absent and null locations remain unavailable rather than fabricated.
     pub(crate) fn from_content_list(id: impl Into<String>, pages: Vec<Vec<Element>>) -> Result<Self, MineruParseError> {
         let mut elements = Vec::new();
         let mut element_pages = Vec::new();
         for (page, page_elements) in pages.into_iter().enumerate() {
             for element in page_elements {
-                // Length-validate the bbox here: the MinerU schemas do not
-                // enforce the four-element shape, and a malformed box is a
-                // structured parse failure, not a degraded chunk.
-                if element.bbox_coords().len() != 4 {
-                    return Err(MineruParseError::InvalidBBox(format!(
-                        "element on page {page} has a bbox with {} coordinates",
-                        element.bbox_coords().len()
-                    )));
-                }
+                validate_element_bbox(page, &element)?;
                 elements.push(element);
                 element_pages.push(page);
             }
@@ -167,8 +156,9 @@ pub(crate) enum MineruParseError {
 /// (basename ending exactly `.md`) and exactly one `content_list_v2` artifact
 /// (basename ending exactly `_content_list_v2.json`), the Markdown decodes as
 /// UTF-8, and the structured artifact parses into the generated
-/// discriminated element shape. Extraction collection, cache publication,
-/// and cache reuse all call this so every path applies the same rule.
+/// discriminated element shape and every present bbox has exactly four
+/// coordinates. Extraction collection, cache publication, and cache reuse all
+/// call this so every path applies the same rule.
 pub(crate) fn validate_bundle_artifacts(artifacts: &BTreeMap<String, Vec<u8>>) -> Result<(), MineruParseError> {
     let markdown: Vec<&String> = artifacts.keys().filter(|n| n.ends_with(".md")).collect();
     let markdown_bytes = match markdown.as_slice() {
@@ -192,8 +182,33 @@ pub(crate) fn validate_bundle_artifacts(artifacts: &BTreeMap<String, Vec<u8>>) -
             ));
         }
     };
-    let _pages: Vec<Vec<Element>> =
+    let pages: Vec<Vec<Element>> =
         serde_json::from_slice(structured_bytes).map_err(|e| MineruParseError::ContentListV2(e.to_string()))?;
+    validate_page_bboxes(&pages)?;
+    Ok(())
+}
+
+/// Validate only present boxes. Absent/null boxes preserve all other element
+/// facts; malformed present arrays are invalid artifacts.
+fn validate_element_bbox(page: usize, element: &Element) -> Result<(), MineruParseError> {
+    if let Some(coords) = element.bbox_coords()
+        && coords.len() != 4
+    {
+        return Err(MineruParseError::InvalidBBox(format!(
+            "{} element on page {page} has {} coordinates",
+            element.kind(),
+            coords.len()
+        )));
+    }
+    Ok(())
+}
+
+fn validate_page_bboxes(pages: &[Vec<Element>]) -> Result<(), MineruParseError> {
+    for (page, elements) in pages.iter().enumerate() {
+        for element in elements {
+            validate_element_bbox(page, element)?;
+        }
+    }
     Ok(())
 }
 
@@ -344,18 +359,17 @@ pub(crate) struct MineruChunker {
 }
 
 /// One contributing source node of a specialized MinerU chunk: the page it
-/// was extracted from, its bounding box, and its structural/content types.
+/// was extracted from, its optional bounding box, and its source types.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct MineruChunkNode {
     /// Zero-based extracted-document page of the node.
     pub(crate) page: usize,
     /// The node's bounding box.
-    pub(crate) bbox: BBox,
+    pub(crate) bbox: Option<BBox>,
     /// Structural node type (e.g. `"paragraph"`, `"title"`).
     pub(crate) node_type: &'static str,
-    /// Rendering form of the content (`"text"`, `"html"`, `"image"`,
-    /// `"math"`).
-    pub(crate) content_type: &'static str,
+    /// Actual nested string-valued source `type` discriminators in encounter order.
+    pub(crate) content_types: Vec<String>,
 }
 
 /// One specialized chunk emitted by the MinerU layout-aware chunker.
@@ -417,21 +431,22 @@ impl Chunker for MineruChunker {
             .zip(input.element_pages.iter().copied())
             .enumerate()
             .map(|(ordinal, (element, page))| {
-                let (bbox, content) = element.parts();
+                let content = element.content_view();
+                let node_type = element.kind();
                 MineruChunk {
                     ordinal,
                     text: content.text(),
                     nodes: vec![MineruChunkNode {
                         page,
-                        bbox,
-                        node_type: content.kind(),
-                        content_type: content.content_type(),
+                        bbox: element.bbox_coords().and_then(|coords| BBox::try_from(coords).ok()),
+                        node_type,
+                        content_types: element.nested_types(),
                     }],
                     provenance: ChunkProvenance {
                         content: self.content.clone(),
                         extraction: self.extraction.clone(),
                         provider: MineruProvenance {
-                            kind: Some(content.kind().to_string()),
+                            kind: Some(node_type.to_string()),
                         },
                     },
                 }
@@ -488,11 +503,11 @@ pub(crate) enum MineruMaterializationError {
 /// Materialize one specialized MinerU chunk into its deterministic
 /// point-identity inputs and flat `chunk` payload part.
 ///
-/// The flat object carries `content`, `ordinal`, and the fixed-cardinality
-/// arrays `pages`, `bounding_boxes`, `semantic_paths`, `node_types`, and
-/// `content_types`. It never carries a duplicate chunk ID or operational
-/// provider/extraction/document/chunker/cache identities — those live in the
-/// point identity and ledger provenance.
+/// The flat object carries `content`, `ordinal`, `pages`, `semantic_paths` and
+/// `node_types`; it includes `bounding_boxes` and `content_types` only when
+/// those source facts exist. It never carries a duplicate chunk ID or
+/// operational provider/extraction/document/chunker/cache identities — those
+/// live in the point identity and ledger provenance.
 pub(crate) fn materialize_mineru_chunk(
     chunk: &MineruChunk,
     context: &MineruChunkMaterialization<'_>,
@@ -519,28 +534,38 @@ pub(crate) fn materialize_mineru_chunk(
     let mut bounding_boxes = Vec::with_capacity(chunk.nodes.len());
     let mut semantic_paths = Vec::with_capacity(chunk.nodes.len());
     let mut node_types = Vec::with_capacity(chunk.nodes.len());
-    let mut content_types = Vec::with_capacity(chunk.nodes.len());
+    let mut content_types: Vec<String> = Vec::new();
     for node in &chunk.nodes {
         if !pages.contains(&node.page) {
             pages.push(node.page);
         }
-        bounding_boxes.push(serde_json::json!({ "page": node.page, "bbox": node.bbox.coordinates() }));
+        if let Some(bbox) = node.bbox {
+            bounding_boxes.push(serde_json::json!({ "page": node.page, "bbox": bbox.coordinates() }));
+        }
         semantic_paths.push(serde_json::json!([node.node_type]));
         node_types.push(node.node_type);
-        content_types.push(node.content_type);
+        for content_type in &node.content_types {
+            if !content_types.contains(content_type) {
+                content_types.push(content_type.clone());
+            }
+        }
+    }
+    let mut payload = serde_json::Map::new();
+    payload.insert("content".to_owned(), serde_json::json!(chunk.text));
+    payload.insert("ordinal".to_owned(), serde_json::json!(chunk.ordinal));
+    payload.insert("pages".to_owned(), serde_json::json!(pages));
+    if !bounding_boxes.is_empty() {
+        payload.insert("bounding_boxes".to_owned(), serde_json::Value::Array(bounding_boxes));
+    }
+    payload.insert("semantic_paths".to_owned(), serde_json::json!(semantic_paths));
+    payload.insert("node_types".to_owned(), serde_json::json!(node_types));
+    if !content_types.is_empty() {
+        payload.insert("content_types".to_owned(), serde_json::json!(content_types));
     }
     let part = PayloadPart::new(
         PayloadRoot::Chunk,
         MINERU_CHUNK_PAYLOAD_VERSION,
-        serde_json::json!({
-            "content": chunk.text,
-            "ordinal": chunk.ordinal,
-            "pages": pages,
-            "bounding_boxes": bounding_boxes,
-            "semantic_paths": semantic_paths,
-            "node_types": node_types,
-            "content_types": content_types,
-        }),
+        serde_json::Value::Object(payload),
         mineru_chunk_index_declarations(),
     )?;
     Ok((inputs, part))
@@ -562,7 +587,11 @@ pub(crate) fn materialize_mineru_chunks(
 
 /// The MinerU chunk-payload version. A bump marks affected point payloads
 /// stale for deterministic replacement.
-pub(crate) const MINERU_CHUNK_PAYLOAD_VERSION: NonZeroU32 = NonZeroU32::MIN;
+pub(crate) const MINERU_CHUNK_PAYLOAD_VERSION: NonZeroU32 = NonZeroU32::MIN.saturating_add(1);
+
+/// Provider-owned parser compatibility identifier. This is intentionally
+/// distinct from the chunk payload version and is not an orchestration policy.
+pub(crate) const MINERU_PARSER_SCHEMA_ID: &str = "content_list_v2/2";
 
 #[cfg(test)]
 mod schema_tests;
@@ -583,14 +612,14 @@ mod tests {
             ExtractionProvenance {
                 provider_kind: "mineru".to_string(),
                 processing_identity: "mineru@2.6.0".to_string(),
-                parser_schema: "content_list_v2/1".to_string(),
+                parser_schema: MINERU_PARSER_SCHEMA_ID.to_string(),
             },
         )
     }
 
     fn para(text: &str, bbox: Vec<i64>) -> Element {
         Element::Paragraph {
-            bbox,
+            bbox: Some(bbox),
             content: generated::ParagraphContent {
                 paragraph_content: vec![generated::ParagraphParagraphContent {
                     content: text.to_string(),
@@ -602,7 +631,7 @@ mod tests {
 
     fn title(text: &str, bbox: Vec<i64>) -> Element {
         Element::Title {
-            bbox,
+            bbox: Some(bbox),
             content: generated::TitleContent {
                 level: 1,
                 title_content: vec![generated::TitleTitleContent {
@@ -629,21 +658,17 @@ mod tests {
         // MineruChunker consumes MineruDocument directly — no shared Document
         // projection involved (spec: rich provider content chunked natively).
         let (content, extraction) = run_provenance();
-        let doc = MineruDocument {
-            id: "doc-1".to_string(),
-            elements: vec![para("hello", vec![0, 0, 100, 20])],
-            element_pages: vec![0],
-            metadata: BTreeMap::new(),
-        };
+        let doc = MineruDocument::from_content_list("doc-1", vec![vec![para("hello", vec![0, 0, 100, 20])]])
+            .expect("document");
         let chunker = MineruChunker::new(content, extraction, "cfg");
         assert_eq!(chunker.identity().id, "mineru-layout");
         let chunks = chunker.chunk(&doc);
         assert_eq!(chunks.len(), 1);
         assert_eq!(chunks[0].text, "hello");
         assert_eq!(chunks[0].nodes.len(), 1);
-        assert_eq!(chunks[0].nodes[0].bbox, BBox::new([0, 0, 100, 20]));
+        assert_eq!(chunks[0].nodes[0].bbox, Some(BBox::new([0, 0, 100, 20])));
         assert_eq!(chunks[0].nodes[0].node_type, "paragraph");
-        assert_eq!(chunks[0].nodes[0].content_type, "text");
+        assert_eq!(chunks[0].nodes[0].content_types, ["text"]);
         assert_eq!(chunks[0].provenance.content.item_key, "ITEM");
         assert_eq!(chunks[0].provenance.provider.kind.as_deref(), Some("paragraph"));
     }
@@ -674,11 +699,160 @@ mod tests {
 
     #[test]
     fn malformed_bboxes_are_rejected_at_document_construction() {
-        // The MinerU schemas do not enforce the four-element bbox shape; the
-        // document constructor does (structured failure, never a chunk-time
-        // panic).
-        let bad = MineruDocument::from_content_list("doc-bad", vec![vec![para("x", vec![0, 0, 10])]]);
-        assert!(matches!(bad, Err(MineruParseError::InvalidBBox(_))), "expected InvalidBBox, got {bad:?}");
+        for coordinates in [vec![], vec![0, 0, 10], vec![0, 0, 10, 10, 20]] {
+            let element: Element = serde_json::from_value(serde_json::json!({
+                "type": "paragraph",
+                "bbox": coordinates,
+                "content": { "paragraph_content": [] }
+            }))
+            .expect("integer arrays of any width remain typed input");
+            let bad = MineruDocument::from_content_list("doc-bad", vec![vec![element]]);
+            assert!(matches!(bad, Err(MineruParseError::InvalidBBox(_))), "expected InvalidBBox, got {bad:?}");
+        }
+
+        // Even a manually assembled invalid test value is accessed safely:
+        // no panic and no synthesized origin box. Production construction is
+        // private and must pass through `from_content_list`.
+        let invalid = para("unsafe test input", vec![0, 0, 10]);
+        let document = MineruDocument {
+            id: "test-only-invalid".to_owned(),
+            elements: vec![invalid],
+            element_pages: vec![0],
+            metadata: BTreeMap::new(),
+        };
+        let (content, extraction) = run_provenance();
+        let chunk = MineruChunker::new(content, extraction, "cfg").chunk(&document).remove(0);
+        assert_eq!(chunk.nodes[0].bbox, None);
+    }
+
+    #[test]
+    fn optional_bbox_is_shared_by_document_bundle_and_cache_validation() {
+        use crate::semantic::storage::BundleRehydrator;
+
+        let paragraph = |bbox: Option<serde_json::Value>| {
+            let mut element = serde_json::json!({
+                "type": "paragraph",
+                "content": { "paragraph_content": [{ "type": "text", "content": "located text" }] }
+            });
+            if let Some(bbox) = bbox {
+                element["bbox"] = bbox;
+            }
+            element
+        };
+        let artifacts = |element: serde_json::Value| {
+            BTreeMap::from([
+                ("document.md".to_owned(), b"# document".to_vec()),
+                (
+                    "document_content_list_v2.json".to_owned(),
+                    serde_json::to_vec(&serde_json::json!([[element]])).expect("encode fixture"),
+                ),
+            ])
+        };
+
+        for bbox in [None, Some(serde_json::Value::Null)] {
+            let raw = paragraph(bbox);
+            let pages: Vec<Vec<Element>> =
+                serde_json::from_value(serde_json::json!([[raw.clone()]])).expect("missing/null bbox deserializes");
+            let doc = MineruDocument::from_content_list("doc", pages).expect("unlocated document");
+            let (content, extraction) = run_provenance();
+            let chunks = MineruChunker::new(content, extraction, "cfg").chunk(&doc);
+            assert_eq!(chunks[0].nodes[0].bbox, None);
+
+            let bundle = artifacts(raw);
+            assert!(validate_bundle_artifacts(&bundle).is_ok());
+            assert!(BundleRehydrator::validate(&MineruRehydrator, &bundle).is_ok());
+            let retained = MineruArtifactBundle::new("doc", bundle.clone());
+            assert!(MineruDocument::from_bundle("doc", &retained).is_ok());
+            assert!(MineruRehydrator.rehydrate_document("doc", bundle).is_ok());
+        }
+
+        let zero = paragraph(Some(serde_json::json!([0, 0, 0, 0])));
+        let pages: Vec<Vec<Element>> = serde_json::from_value(serde_json::json!([[zero.clone()]])).expect("zero bbox");
+        let doc = MineruDocument::from_content_list("zero", pages).expect("real zero location");
+        let (content, extraction) = run_provenance();
+        let chunks = MineruChunker::new(content, extraction, "cfg").chunk(&doc);
+        assert_eq!(chunks[0].nodes[0].bbox, Some(BBox::new([0, 0, 0, 0])));
+        assert!(validate_bundle_artifacts(&artifacts(zero)).is_ok());
+
+        for invalid_bbox in [serde_json::json!([]), serde_json::json!([0, 0, 1]), serde_json::json!([0, 0, 1, 2, 3])] {
+            let raw = paragraph(Some(invalid_bbox));
+            let bundle = artifacts(raw);
+            assert!(matches!(validate_bundle_artifacts(&bundle), Err(MineruParseError::InvalidBBox(_))));
+            assert!(BundleRehydrator::validate(&MineruRehydrator, &bundle).is_err());
+        }
+        for invalid_coordinate in [serde_json::json!([0, 0, "1", 2]), serde_json::json!([0, 0, 1.5, 2])] {
+            let raw = paragraph(Some(invalid_coordinate));
+            assert!(serde_json::from_value::<Element>(raw.clone()).is_err());
+            assert!(matches!(validate_bundle_artifacts(&artifacts(raw)), Err(MineruParseError::ContentListV2(_))));
+        }
+
+        let oversized = para("large", vec![i64::MAX, 0, 1, 2]);
+        let doc = MineruDocument::from_content_list("large", vec![vec![oversized]]).expect("four coordinate box");
+        let (content, extraction) = run_provenance();
+        let chunks = MineruChunker::new(content, extraction, "cfg").chunk(&doc);
+        assert_eq!(chunks[0].nodes[0].bbox, Some(BBox::new([i32::MAX, 0, 1, 2])));
+    }
+
+    #[test]
+    fn nested_type_visitors_collect_actual_discriminators_in_order() {
+        let paragraph: Element = serde_json::from_value(serde_json::json!({
+            "type": "paragraph",
+            "bbox": null,
+            "content": {"paragraph_content": [
+                {"type":"text","content":"first"},
+                {"type":"equation_inline","content":"x"},
+                {"type":"text","content":"again"}
+            ]}
+        }))
+        .expect("mixed paragraph");
+        assert_eq!(paragraph.kind(), "paragraph");
+        assert_eq!(paragraph.nested_types(), ["text", "equation_inline"]);
+
+        let list: Element = serde_json::from_value(serde_json::json!({
+            "type": "list",
+            "bbox": [0,0,1,1],
+            "content": {"list_type":"reference_list", "list_items":[
+                {"item_type":"text", "item_content":[
+                    {"type":"text","content":"one"}, {"type":"text","content":"two"}
+                ]},
+                {"item_type":"text", "item_content":[{"type":"text","content":"three"}]}
+            ]}
+        }))
+        .expect("list element");
+        assert_eq!(list.nested_types(), ["text"]);
+
+        let image: Element = serde_json::from_value(serde_json::json!({
+            "type":"image",
+            "content": {
+                "image_source":{"path":"image.png"}, "content":"",
+                "image_caption":[{"type":"text","content":"caption"}],
+                "image_footnote":[{"type":"equation_inline","content":"x"},{"type":"text","content":"note"}]
+            }
+        }))
+        .expect("image caption and footnote");
+        assert_eq!(image.nested_types(), ["text", "equation_inline"]);
+
+        let table: Element = serde_json::from_value(serde_json::json!({
+            "type":"table",
+            "content": {
+                "image_source":{"path":"table.png"},
+                "table_caption":[{"type":"text","content":"caption"}],
+                "table_footnote":[
+                    {"z_child":{"type":"nested_z"},"type":"footnote"},
+                    {"type":7,"a_child":{"type":"nested_a"}}
+                ],
+                "html":"<table></table>", "table_type":"simple_table", "table_nest_level":0
+            }
+        }))
+        .expect("table with unconstrained footnote");
+        assert_eq!(table.nested_types(), ["text", "footnote", "nested_z", "nested_a"]);
+
+        let equation: Element = serde_json::from_value(serde_json::json!({
+            "type":"equation_interline",
+            "content":{"image_source":{"path":"equation.png"},"math_content":"x","math_type":"latex"}
+        }))
+        .expect("equation with only scalar math");
+        assert!(equation.nested_types().is_empty());
     }
 
     #[test]
@@ -686,12 +860,8 @@ mod tests {
         // Explicit conversion at materialization: ChunkProvenance<MineruProvenance>
         // -> CanonicalProvenance with the tagged Mineru persisted variant.
         let (content, extraction) = run_provenance();
-        let doc = MineruDocument {
-            id: "doc-1".to_string(),
-            elements: vec![para("x", vec![0, 0, 10, 10])],
-            element_pages: vec![0],
-            metadata: BTreeMap::new(),
-        };
+        let doc =
+            MineruDocument::from_content_list("doc-1", vec![vec![para("x", vec![0, 0, 10, 10])]]).expect("document");
         let chunker = MineruChunker::new(content, extraction, "cfg");
         let chunks = chunker.chunk(&doc);
         let canonical = chunks[0].provenance.clone().into_persisted();
@@ -717,8 +887,8 @@ mod tests {
         assert_eq!(pages[0].len(), 2);
         let doc = MineruDocument::from_content_list("doc-golden", pages).expect("document");
         assert_eq!(doc.elements.len(), 2);
-        assert_eq!(doc.elements[0].parts().1.kind(), "title");
-        assert_eq!(doc.elements[1].parts().1.kind(), "paragraph");
+        assert_eq!(doc.elements[0].kind(), "title");
+        assert_eq!(doc.elements[1].kind(), "paragraph");
         // The chunker derives deterministic text + location from the parsed doc.
         let (content, extraction) = run_provenance();
         let chunker = MineruChunker::new(content, extraction, "cfg");
@@ -868,7 +1038,7 @@ mod tests {
                 ],
                 "semantic_paths": [["title"], ["paragraph"]],
                 "node_types": ["title", "paragraph"],
-                "content_types": ["text", "text"],
+                "content_types": ["text"],
             })
         );
         // Two nodes on the SAME page deduplicate `pages` but keep both
@@ -879,6 +1049,50 @@ mod tests {
             .expect("materializes");
         assert_eq!(part.value.get("pages"), Some(&serde_json::json!([0])));
         assert_eq!(part.value.get("bounding_boxes").and_then(|b| b.as_array()).map(|a| a.len()), Some(2));
+    }
+
+    #[test]
+    fn mixed_location_nodes_keep_pages_and_flatten_content_types_once() {
+        let unlocated: Element = serde_json::from_value(serde_json::json!({
+            "type":"paragraph",
+            "content":{"paragraph_content":[
+                {"type":"text","content":"first"},
+                {"type":"equation_inline","content":"x"}
+            ]}
+        }))
+        .expect("unlocated paragraph");
+        let located = para("second", vec![1, 2, 3, 4]);
+        let doc = MineruDocument::from_content_list("mixed", vec![vec![unlocated], vec![located]])
+            .expect("mixed location document");
+        let (content, extraction) = run_provenance();
+        let chunker = MineruChunker::new(content, extraction, "cfg");
+        let mut chunks = chunker.chunk(&doc);
+        let second_node = chunks[1].nodes[0].clone();
+        chunks[0].nodes.push(second_node);
+
+        let (_, part) = materialize_mineru_chunk(&chunks[0], &materialization_context(test_chunker_identity()))
+            .expect("materializes mixed locations");
+        assert_eq!(part.value.get("pages"), Some(&serde_json::json!([0, 1])));
+        assert_eq!(part.value.get("bounding_boxes"), Some(&serde_json::json!([{ "page": 1, "bbox": [1, 2, 3, 4] }])));
+        assert_eq!(part.value.get("content_types"), Some(&serde_json::json!(["text", "equation_inline"])));
+        assert_eq!(part.value.get("node_types"), Some(&serde_json::json!(["paragraph", "paragraph"])));
+
+        let equation: Element = serde_json::from_value(serde_json::json!({
+            "type":"equation_interline",
+            "content":{"image_source":{"path":"equation.png"},"math_content":"x","math_type":"latex"}
+        }))
+        .expect("equation without nested type");
+        let doc = MineruDocument::from_content_list("empty-facts", vec![vec![equation]])
+            .expect("unlocated equation document");
+        let chunks = chunker.chunk(&doc);
+        let (_, part) = materialize_mineru_chunk(&chunks[0], &materialization_context(test_chunker_identity()))
+            .expect("materializes empty facts");
+        assert_eq!(part.value.get("pages"), Some(&serde_json::json!([0])));
+        assert!(!part.value.contains_key("bounding_boxes"));
+        assert!(!part.value.contains_key("content_types"));
+        assert_eq!(part.value.get("node_types"), Some(&serde_json::json!(["equation_interline"])));
+        assert_eq!(MINERU_CHUNK_PAYLOAD_VERSION.get(), 2);
+        assert_eq!(MINERU_PARSER_SCHEMA_ID, "content_list_v2/2");
     }
 
     #[test]

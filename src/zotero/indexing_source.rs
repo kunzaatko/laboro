@@ -28,6 +28,10 @@ use std::fmt;
 use thiserror::Error;
 use unicode_normalization::UnicodeNormalization;
 
+pub(crate) use crate::zotero::payload_fields::{
+    AttachmentPayloadFields, CollectionMembership, CuratedCreator, CuratedLink, CuratedTag, ParentPayloadFields,
+};
+
 /// Canonical ASCII library-type identity values (`users` or `groups`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -104,6 +108,14 @@ pub(crate) enum FreshnessContractError {
     #[error("library type must be canonical ASCII `users` or `groups`: {value}")]
     InvalidLibraryType {
         value: String,
+    },
+    #[error("attachment payload projection conflicts with resolved {field}")]
+    AttachmentPayloadMismatch {
+        field: &'static str,
+    },
+    #[error("attachment version must be non-negative: {value}")]
+    InvalidAttachmentVersion {
+        value: i64,
     },
 }
 
@@ -547,12 +559,6 @@ impl SourceOutcome {
 /// full human-readable hierarchical path (root-to-leaf names joined with
 /// `" / "`). Used for curated payload membership metadata; internal
 /// collection keys remain resolver/ledger values.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct CollectionMembership {
-    pub(crate) name: String,
-    pub(crate) path: String,
-}
-
 impl CollectionMembership {
     pub(crate) fn new(name: String, path: String) -> Self {
         Self {
@@ -560,79 +566,6 @@ impl CollectionMembership {
             path,
         }
     }
-}
-
-/// A curated Zotero creator value (payload `creators` entries).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct CuratedCreator {
-    pub(crate) creator_type: String,
-    pub(crate) first_name: Option<String>,
-    pub(crate) last_name: Option<String>,
-    pub(crate) name: Option<String>,
-}
-
-/// A curated Zotero tag value (payload `tags` entries).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct CuratedTag {
-    pub(crate) tag: String,
-    pub(crate) tag_type: Option<i64>,
-}
-
-/// A curated Zotero link value (payload `links.self`/`links.alternate`).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct CuratedLink {
-    pub(crate) href: String,
-    pub(crate) link_type: Option<String>,
-}
-
-/// The curated, allow-listed payload field set for a resolved parent item
-/// (`zotero.parent_item` payload root). Absent/null values, empty strings,
-/// and empty collections are omitted downstream; explicit `false` and zero
-/// are preserved. Curated field casing matches Zotero's API field names.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct ParentPayloadFields {
-    pub(crate) key: Option<String>,
-    pub(crate) item_type: Option<String>,
-    pub(crate) title: Option<String>,
-    pub(crate) abstract_note: Option<String>,
-    pub(crate) short_title: Option<String>,
-    pub(crate) publication_title: Option<String>,
-    pub(crate) book_title: Option<String>,
-    pub(crate) conference_name: Option<String>,
-    pub(crate) proceedings_title: Option<String>,
-    pub(crate) university: Option<String>,
-    pub(crate) publisher: Option<String>,
-    pub(crate) place: Option<String>,
-    pub(crate) date: Option<String>,
-    pub(crate) language: Option<String>,
-    pub(crate) volume: Option<String>,
-    pub(crate) issue: Option<String>,
-    pub(crate) pages: Option<String>,
-    pub(crate) edition: Option<String>,
-    pub(crate) series: Option<String>,
-    pub(crate) series_title: Option<String>,
-    pub(crate) doi: Option<String>,
-    pub(crate) isbn: Option<String>,
-    pub(crate) issn: Option<String>,
-    pub(crate) url: Option<String>,
-    pub(crate) rights: Option<String>,
-    pub(crate) archive: Option<String>,
-    pub(crate) archive_location: Option<String>,
-    pub(crate) call_number: Option<String>,
-    pub(crate) library_catalog: Option<String>,
-    pub(crate) extra: Option<String>,
-    pub(crate) version: Option<u64>,
-    pub(crate) date_added: Option<String>,
-    pub(crate) date_modified: Option<String>,
-    pub(crate) creators: Vec<CuratedCreator>,
-    pub(crate) tags: Vec<CuratedTag>,
-    /// The complete current collection membership, emitted regardless of
-    /// which selector caused indexing.
-    pub(crate) collections: Vec<CollectionMembership>,
-    /// Relation predicate -> sorted distinct values.
-    pub(crate) relations: Vec<(String, Vec<String>)>,
-    pub(crate) links_self: Option<CuratedLink>,
-    pub(crate) links_alternate: Option<CuratedLink>,
 }
 
 /// One resolved parent item: stable identity plus its curated payload field
@@ -727,19 +660,23 @@ pub(crate) struct ResolvedAttachmentTarget {
     pub(crate) observation: ZoteroObservationIdentity,
     pub(crate) media: AttachmentMediaType,
     pub(crate) filename: Option<String>,
+    pub(crate) payload: AttachmentPayloadFields,
     pub(crate) freshness: AttachmentFreshnessIdentity,
     pub(crate) link_mode: Option<String>,
     pub(crate) source: AttachmentSource,
 }
 
 impl ResolvedAttachmentTarget {
-    /// Builds a validated target for the configured library. `filename` must
-    /// be NFC and agree with the freshness identity's canonical filename.
+    /// Builds a validated target for the configured library from the complete
+    /// generated attachment projection. `filename` must be NFC and agree with
+    /// the freshness identity's canonical filename. Duplicate identity and
+    /// transport metadata must agree with the projection rather than silently
+    /// overriding it.
     ///
     /// The argument list mirrors the adapter's decoded attachment metadata
     /// one-to-one (metadata fields are optional and independently absent).
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn new(
+    pub(crate) fn new_with_payload(
         library: LibraryIdentity,
         key: String,
         parent_key: String,
@@ -751,8 +688,27 @@ impl ResolvedAttachmentTarget {
         mtime_ms: Option<String>,
         byte_length: Option<u64>,
         link_mode: Option<String>,
+        payload: AttachmentPayloadFields,
         source: AttachmentSource,
     ) -> Result<Self, FreshnessContractError> {
+        let version_value = u64::try_from(version.0).map_err(|_| FreshnessContractError::InvalidAttachmentVersion {
+            value: version.0,
+        })?;
+        for (field, matches) in [
+            ("key", payload.key.as_deref() == Some(key.as_str())),
+            ("parentItem", payload.parent_item.as_deref() == Some(parent_key.as_str())),
+            ("itemType", payload.item_type.as_deref() == Some("attachment")),
+            ("version", payload.version == Some(version_value)),
+            ("filename", payload.filename == filename),
+            ("contentType", payload.content_type == media.declared),
+            ("linkMode", payload.link_mode == link_mode),
+        ] {
+            if !matches {
+                return Err(FreshnessContractError::AttachmentPayloadMismatch {
+                    field,
+                });
+            }
+        }
         let filename_ref = filename.as_deref();
         let freshness = AttachmentFreshnessIdentity::new(
             library,
@@ -769,10 +725,57 @@ impl ResolvedAttachmentTarget {
             observation,
             media,
             filename,
+            payload,
             freshness,
             link_mode,
             source,
         })
+    }
+
+    /// Test-only compatibility constructor for older identity-focused tests.
+    /// Production adapters must use `new_with_payload` with the generated
+    /// complete projection.
+    #[cfg(test)]
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn new(
+        library: LibraryIdentity,
+        key: String,
+        parent_key: String,
+        version: ObjectVersion,
+        observation: ZoteroObservationIdentity,
+        media: AttachmentMediaType,
+        filename: Option<String>,
+        md5: Option<String>,
+        mtime_ms: Option<String>,
+        byte_length: Option<u64>,
+        link_mode: Option<String>,
+        source: AttachmentSource,
+    ) -> Result<Self, FreshnessContractError> {
+        let payload = AttachmentPayloadFields {
+            key: Some(key.clone()),
+            item_type: Some("attachment".into()),
+            parent_item: Some(parent_key.clone()),
+            link_mode: link_mode.clone(),
+            content_type: media.declared.clone(),
+            filename: filename.clone(),
+            version: u64::try_from(version.0).ok(),
+            ..Default::default()
+        };
+        Self::new_with_payload(
+            library,
+            key,
+            parent_key,
+            version,
+            observation,
+            media,
+            filename,
+            md5,
+            mtime_ms,
+            byte_length,
+            link_mode,
+            payload,
+            source,
+        )
     }
 }
 
@@ -859,6 +862,46 @@ mod tests {
         )
         .expect_err("non-NFC filename must fail");
         assert!(matches!(error, FreshnessContractError::InvalidFilename { .. }));
+    }
+
+    #[test]
+    fn resolved_attachment_target_requires_projection_identity_to_match() {
+        let payload = AttachmentPayloadFields {
+            key: Some("ATTACH34".into()),
+            item_type: Some("attachment".into()),
+            parent_item: Some("OTHER123".into()),
+            link_mode: Some("imported_file".into()),
+            content_type: Some("application/pdf".into()),
+            filename: Some("Paper.pdf".into()),
+            version: Some(7),
+            ..Default::default()
+        };
+        let error = ResolvedAttachmentTarget::new_with_payload(
+            LibraryIdentity::new(LibraryType::Users, 42),
+            "ATTACH34".to_owned(),
+            "PARENTAB".to_owned(),
+            ObjectVersion(7),
+            ZoteroObservationIdentity::new(ObservationSource::Local, Some(ObjectVersion(7)), None),
+            AttachmentMediaType::from_declared(Some("application/pdf")),
+            Some("Paper.pdf".to_owned()),
+            None,
+            None,
+            None,
+            Some("imported_file".to_owned()),
+            payload,
+            AttachmentSource::WebBinary {
+                filename: Some("Paper.pdf".to_owned()),
+                content_type: Some("application/pdf".to_owned()),
+                byte_length: None,
+            },
+        )
+        .expect_err("duplicate parent identity must agree with the generated projection");
+        assert!(matches!(
+            error,
+            FreshnessContractError::AttachmentPayloadMismatch {
+                field: "parentItem"
+            }
+        ));
     }
 
     #[test]

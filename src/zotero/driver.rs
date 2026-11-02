@@ -1259,29 +1259,15 @@ mod tests {
     fn driver_parent_item() -> types::Item {
         types::Item {
             data: types::ItemData {
-                collections: Vec::new(),
-                creators: Vec::new(),
-                date_added: None,
-                date_modified: None,
                 item_type: "journalArticle".into(),
                 key: Some("PARENTAB".into()),
-                parent_item: None,
-                relations: None,
-                tags: Vec::new(),
                 title: Some("A paper".into()),
                 version: Some(3),
-                note: None,
-                link_mode: None,
-                content_type: None,
-                filename: None,
-                md5: None,
-                mtime: None,
+                ..Default::default()
             },
             key: "PARENTAB".into(),
-            library: None,
-            links: None,
-            meta: None,
             version: 3,
+            ..Default::default()
         }
     }
 
@@ -1290,23 +1276,16 @@ mod tests {
         item.key = "TARGET34".into();
         item.version = 2;
         item.data = types::ItemData {
-            collections: Vec::new(),
-            creators: Vec::new(),
-            date_added: None,
-            date_modified: None,
             item_type: "attachment".into(),
             key: Some("TARGET34".into()),
             parent_item: Some("PARENTAB".into()),
-            relations: None,
-            tags: Vec::new(),
             title: Some("A paper.pdf".into()),
             version: Some(2),
-            note: None,
             link_mode: Some("imported_file".into()),
             content_type: Some("application/pdf".into()),
             filename: Some("A paper.pdf".into()),
             md5: Some("a1b2c3d4e5f60718293a4b5c6d7e8f90".into()),
-            mtime: None,
+            ..Default::default()
         };
         item
     }
