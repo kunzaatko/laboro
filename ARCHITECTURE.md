@@ -46,7 +46,7 @@ are not current runtime behavior:
    and Qdrant collection. Complete payload/input snapshots are temporary
    pending/retryable job data, not steady-state duplicate payloads.
 3. Qdrant will be an externally managed Qdrant 1.19.0 service accessed through
-   the pinned `qdrant-client`; the application will not supervise the server
+   the pinned `qdrant-client` 1.20.0; the application will not supervise the server
    lifecycle.
 4. Configured collections will support arbitrarily named vectors, embedding
    profiles, and retrieval profiles. Provider payload versions and
@@ -414,7 +414,7 @@ Each dependency must be justified in its commit. Current core dependencies:
 - Zotero client: `progenitor-client` + `progenitor` (build-time generation from OpenAPI)
 - Schema/types: `schemars`, `uuid`, `chrono`, `regress` (generated type support)
 - Async streams: `futures` (progenitor paginated/binary response handling)
-- Planned vector DB: pinned `qdrant-client` 1.19 for the external Qdrant service
+- Planned vector DB: pinned `qdrant-client` 1.20.0 for the external Qdrant service
 - Planned indexing state: SQLx with SQLite, operated only by semantic orchestration
 - ZIP: `zip` (canonical OCR cache artifacts)
 - Dev: `httpmock` + `regex` (Progenitor-generated httpmock test helpers)

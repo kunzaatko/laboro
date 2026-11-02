@@ -1,21 +1,26 @@
 //! Semantic indexing and retrieval contracts.
 //!
 //! This is the root library module for all semantic indexing functionality. It
-//! owns the shared chunk, location, materialization, and provenance contracts,
+//! owns the shared chunk, grounding-value, payload-part, and provenance
+//! contracts,
 //! the extraction provider boundary, and (in later phases) storage, retrieval,
 //! and orchestration.
 //!
 //! ## Ownership
 //!
 //! - [`chunking`] — the common semantic chunk-contract module: canonical
-//!   [`Location`], [`IndexChunk`], the [`Chunker`] trait, specialized-chunk
-//!   materialization, and the chunk-metadata envelope.
+//!   grounding value types, the [`Chunker`] trait, and the chunker
+//!   identity/configuration fingerprint.
 //! - [`provenance`] — the nested provenance model: shared content provenance,
 //!   extraction provenance, provider-local `ChunkProvenance<T>` composition, and
 //!   the closed persisted provider-provenance union.
 //! - [`extraction`] — the extraction integration boundary: [`ExtractionResult`],
 //!   the [`ProviderArtifactBundle`] retention contract, and concrete providers
 //!   (each owning its document, chunker, and provenance).
+//! - [`payload`] / [`zotero_payload`] — the multiform Qdrant payload
+//!   composition boundary: provider-owned JSON fragments under the three
+//!   reserved roots (`zotero.parent_item`, `zotero.attachment`, `chunk`)
+//!   plus provider-advertised field-index declarations.
 //!
 //! ## Provider isolation (ARCHITECTURAL INVARIANT)
 //!
@@ -45,11 +50,13 @@
 pub(crate) mod cache;
 pub(crate) mod chunking;
 pub(crate) mod extraction;
+pub(crate) mod payload;
 pub(crate) mod planning;
 pub(crate) mod point_identity;
 pub(crate) mod provenance;
 pub(crate) mod provider;
 pub(crate) mod storage;
+pub(crate) mod zotero_payload;
 
 #[allow(unused_imports)]
 pub(crate) use planning::{
@@ -66,13 +73,11 @@ pub(crate) use provider::ProviderId;
 // types are intentionally NOT re-exported here — they live under `extraction`
 // for consumers that select a specific provider.
 #[allow(unused_imports)]
-pub(crate) use chunking::{
-    Chunk, ChunkIdInputs, ChunkMetadata, Chunker, ChunkerIdentity, IndexChunk, Location, MaterializationContext,
-    MaterializationError, Materializer, PayloadIndexPath, RESERVED_CANONICAL_KEYS, SchemaId, SchemaIdError,
-    derive_chunk_id, validate_chunk_metadata,
-};
+pub(crate) use chunking::{BBox, Chunker, ChunkerIdentity, ConfigHash, TextRange};
 #[allow(unused_imports)]
 pub(crate) use extraction::{ExtractionId, ExtractionResult, ProviderArtifactBundle};
+#[allow(unused_imports)]
+pub(crate) use payload::{PayloadIndexDeclaration, PayloadPart, PayloadPartProvider, PayloadRoot};
 #[allow(unused_imports)]
 pub(crate) use provenance::{
     CanonicalProvenance, ChunkProvenance, ContentProvenance, ExtractionProvenance, PersistedProviderProvenance,

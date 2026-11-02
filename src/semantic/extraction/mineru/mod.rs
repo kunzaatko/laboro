@@ -32,16 +32,20 @@
 #![expect(dead_code, reason = "Phase-2 MinerU provider contract consumed by later phases")]
 
 use std::collections::BTreeMap;
+use std::num::NonZeroU32;
 
 mod cli;
 mod elements;
 mod generated;
 
-use crate::semantic::chunking::{BBox, Chunk, Chunker, ChunkerIdentity, ConfigHash, Location};
+use crate::semantic::chunking::{BBox, Chunker, ChunkerIdentity, ConfigHash};
 use crate::semantic::extraction::ProviderArtifactBundle;
+use crate::semantic::payload::{PayloadError, PayloadIndexDeclaration, PayloadPart, PayloadRoot};
+use crate::semantic::point_identity::{PointIdentityError, PointIdentityInputs, validate_batch};
 use crate::semantic::provenance::{
     ChunkProvenance, ContentProvenance, ExtractionProvenance, PersistedProviderProvenance, ProviderProvenance,
 };
+use crate::zotero::indexing_source::{AttachmentFreshnessIdentity, LibraryIdentity};
 
 use generated::ContentListV2SchemaElement as Element;
 
@@ -59,6 +63,11 @@ pub(crate) struct MineruDocument {
     /// Typed layout elements in reading order (page-aware, bbox-bearing),
     /// parsed from `content_list_v2`.
     pub(crate) elements: Vec<Element>,
+    /// The zero-based extracted-document page of each element (parallel to
+    /// `elements`): the `content_list_v2` outer-array index the element was
+    /// parsed from. MinerU emits the complete page sequence — including empty
+    /// pages as empty arrays — so this index is the authoritative page order.
+    pub(crate) element_pages: Vec<usize>,
     /// Provider backend metadata (schema version, fonts, etc.).
     pub(crate) metadata: BTreeMap<String, serde_json::Value>,
 }
@@ -71,20 +80,38 @@ impl MineruDocument {
 
     /// Build a document from a `content_list_v2` payload (pages of elements).
     ///
-    /// `content_list_v2` is an array of pages, each an array of `Element`s
-    /// in reading order; the document flattens them into a single ordered element
-    /// list while retaining the page grouping boundary is unnecessary for the
-    /// chunker (each element carries its own layout).
-    pub(crate) fn from_content_list(id: impl Into<String>, pages: Vec<Vec<Element>>) -> Self {
+    /// `content_list_v2` is an array of pages, each an array of `Element`s in
+    /// reading order; the document flattens them into a single ordered element
+    /// list while retaining each element's originating page index (the outer
+    /// array position — empty pages emit empty arrays, so positions are the
+    /// complete 0-based page order). Every element's bounding box is
+    /// length-validated here (the MinerU schemas do not enforce it), so a
+    /// malformed bbox is a structured parse failure rather than a degraded
+    /// chunk.
+    pub(crate) fn from_content_list(id: impl Into<String>, pages: Vec<Vec<Element>>) -> Result<Self, MineruParseError> {
         let mut elements = Vec::new();
-        for page in pages {
-            elements.extend(page);
+        let mut element_pages = Vec::new();
+        for (page, page_elements) in pages.into_iter().enumerate() {
+            for element in page_elements {
+                // Length-validate the bbox here: the MinerU schemas do not
+                // enforce the four-element shape, and a malformed box is a
+                // structured parse failure, not a degraded chunk.
+                if element.bbox_coords().len() != 4 {
+                    return Err(MineruParseError::InvalidBBox(format!(
+                        "element on page {page} has a bbox with {} coordinates",
+                        element.bbox_coords().len()
+                    )));
+                }
+                elements.push(element);
+                element_pages.push(page);
+            }
         }
-        Self {
+        Ok(Self {
             id: id.into(),
             elements,
+            element_pages,
             metadata: BTreeMap::new(),
-        }
+        })
     }
 
     /// Derive a [`MineruDocument`] from a retained bundle's `content_list_v2`
@@ -100,7 +127,7 @@ impl MineruDocument {
         let artifact = bundle.content_list_v2_artifact().ok_or(MineruParseError::MissingContentListV2)?;
         let pages: Vec<Vec<Element>> =
             serde_json::from_slice(artifact).map_err(|e| MineruParseError::ContentListV2(e.to_string()))?;
-        Ok(Self::from_content_list(id, pages))
+        Self::from_content_list(id, pages)
     }
 }
 
@@ -114,6 +141,10 @@ pub(crate) enum MineruParseError {
     /// The `content_list_v2` artifact could not be parsed into supported elements.
     #[error("failed to parse `content_list_v2` artifact: {0}")]
     ContentListV2(String),
+    /// An element carried a malformed bounding box (not exactly four
+    /// coordinates).
+    #[error("malformed element bounding box: {0}")]
+    InvalidBBox(String),
     /// The bundle held no Markdown artifact.
     #[error("bundle has no Markdown artifact")]
     MissingMarkdown,
@@ -312,6 +343,43 @@ pub(crate) struct MineruChunker {
     extraction: ExtractionProvenance,
 }
 
+/// One contributing source node of a specialized MinerU chunk: the page it
+/// was extracted from, its bounding box, and its structural/content types.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct MineruChunkNode {
+    /// Zero-based extracted-document page of the node.
+    pub(crate) page: usize,
+    /// The node's bounding box.
+    pub(crate) bbox: BBox,
+    /// Structural node type (e.g. `"paragraph"`, `"title"`).
+    pub(crate) node_type: &'static str,
+    /// Rendering form of the content (`"text"`, `"html"`, `"image"`,
+    /// `"math"`).
+    pub(crate) content_type: &'static str,
+}
+
+/// One specialized chunk emitted by the MinerU layout-aware chunker.
+///
+/// Provider-owned output (`ocr-chunking-abstractions`: the chunker output
+/// "may retain MinerU-specific chunk information"). A chunk MAY aggregate
+/// multiple source nodes across multiple pages (each node preserved as its
+/// own `MineruChunkNode`); the materializer converts it into point-identity
+/// inputs and the flat `chunk` payload part.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct MineruChunk {
+    /// Deterministic zero-based output ordinal within one chunker run — the
+    /// point-identity discriminator.
+    pub(crate) ordinal: usize,
+    /// Deterministically derived plain-text content.
+    pub(crate) text: String,
+    /// The contributing source nodes (one for per-element chunks; more when
+    /// a chunker aggregates).
+    pub(crate) nodes: Vec<MineruChunkNode>,
+    /// Typed provider-local provenance (processing/ledger side; the payload
+    /// projection keeps only agent-useful facts).
+    pub(crate) provenance: ChunkProvenance<MineruProvenance>,
+}
+
 impl MineruChunker {
     /// Create the built-in MinerU chunker for one extraction run, carrying the
     /// run's content + extraction provenance. The chunker's configuration
@@ -332,28 +400,33 @@ impl MineruChunker {
 
 impl Chunker for MineruChunker {
     type Input<'a> = &'a MineruDocument;
-    type Output = Chunk<MineruProvenance>;
+    type Output = MineruChunk;
 
     fn identity(&self) -> ChunkerIdentity {
         self.identity.clone()
     }
 
     fn chunk<'a>(&self, input: Self::Input<'a>) -> Vec<Self::Output> {
-        // Emit one specialized chunk per typed element, deriving a canonical
-        // Location (ordinal + bbox) and the provider-local provenance kind.
+        // Emit one specialized chunk per typed element (one contributing
+        // node each; aggregation-capable chunkers emit multi-node chunks).
+        // The ordinal is the raw enumerate index (usize): identity conversion
+        // happens only inside PointIdentityInputs, checked, never saturating.
         input
             .elements
             .iter()
+            .zip(input.element_pages.iter().copied())
             .enumerate()
-            .map(|(i, element)| {
+            .map(|(ordinal, (element, page))| {
                 let (bbox, content) = element.parts();
-                let text = content.text();
-                let ordinal = u32::try_from(i).unwrap_or(u32::MAX);
-                let mut location = Location::flat(ordinal);
-                location.bbox = Some(BBox::new(bbox));
-                Chunk {
-                    text,
-                    location,
+                MineruChunk {
+                    ordinal,
+                    text: content.text(),
+                    nodes: vec![MineruChunkNode {
+                        page,
+                        bbox,
+                        node_type: content.kind(),
+                        content_type: content.content_type(),
+                    }],
                     provenance: ChunkProvenance {
                         content: self.content.clone(),
                         extraction: self.extraction.clone(),
@@ -361,12 +434,135 @@ impl Chunker for MineruChunker {
                             kind: Some(content.kind().to_string()),
                         },
                     },
-                    metadata: None,
                 }
             })
             .collect()
     }
 }
+
+/// Everything the MinerU chunk materializer needs beyond the chunks
+/// themselves: the deterministic identities the point UUID derives from.
+#[derive(Debug, Clone)]
+pub(crate) struct MineruChunkMaterialization<'a> {
+    /// The configured Zotero library.
+    pub(crate) library: LibraryIdentity,
+    /// The resolved parent item key.
+    pub(crate) parent_key: &'a str,
+    /// The resolved attachment key.
+    pub(crate) attachment_key: &'a str,
+    /// The deterministic Zotero-metadata freshness identity.
+    pub(crate) freshness: AttachmentFreshnessIdentity,
+    /// The extraction-processing identity (from the extraction result).
+    pub(crate) extraction_identity: &'a str,
+    /// The provider-document identity.
+    pub(crate) provider_document_id: &'a str,
+    /// The chunker identity (from the chunker that emitted the chunks).
+    pub(crate) chunker_identity: &'a ChunkerIdentity,
+}
+
+/// MinerU's V1 chunk-payload index declarations (`qdrant-point-contract`):
+/// an integer index for `chunk.pages`, keyword indexes for `chunk.node_types`
+/// and `chunk.content_types`.
+fn mineru_chunk_index_declarations() -> Vec<PayloadIndexDeclaration> {
+    use qdrant_client::qdrant::FieldType;
+    vec![
+        PayloadIndexDeclaration::new("chunk.pages", FieldType::Integer),
+        PayloadIndexDeclaration::new("chunk.node_types", FieldType::Keyword),
+        PayloadIndexDeclaration::new("chunk.content_types", FieldType::Keyword),
+    ]
+}
+
+/// Materialization failure at the MinerU chunk → point-identity/payload
+/// boundary.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum MineruMaterializationError {
+    /// Point-identity construction failed (invalid keys, empty identity
+    /// fields, or ordinal overflow).
+    #[error(transparent)]
+    PointIdentity(#[from] PointIdentityError),
+    /// The flat chunk payload part failed payload-boundary validation.
+    #[error(transparent)]
+    Payload(#[from] PayloadError),
+}
+
+/// Materialize one specialized MinerU chunk into its deterministic
+/// point-identity inputs and flat `chunk` payload part.
+///
+/// The flat object carries `content`, `ordinal`, and the fixed-cardinality
+/// arrays `pages`, `bounding_boxes`, `semantic_paths`, `node_types`, and
+/// `content_types`. It never carries a duplicate chunk ID or operational
+/// provider/extraction/document/chunker/cache identities — those live in the
+/// point identity and ledger provenance.
+pub(crate) fn materialize_mineru_chunk(
+    chunk: &MineruChunk,
+    context: &MineruChunkMaterialization<'_>,
+) -> Result<(PointIdentityInputs, PayloadPart), MineruMaterializationError> {
+    let inputs = PointIdentityInputs::new(
+        context.library,
+        context.parent_key,
+        context.attachment_key,
+        context.freshness.clone(),
+        crate::semantic::provider::ProviderId::Mineru,
+        context.extraction_identity,
+        context.provider_document_id,
+        // The chunker identity string carries id AND version: a chunker whose
+        // algorithm changes with only a version bump must produce a new point
+        // set (the config digest carries the configuration fingerprint).
+        &format!("{}@{}", context.chunker_identity.id, context.chunker_identity.version),
+        &context.chunker_identity.config_hash.to_string(),
+        chunk.ordinal,
+    )?;
+    // Aggregate the contributing nodes into the fixed-cardinality arrays:
+    // per-node {page, bbox} pairs and per-node type/path facts; `pages` lists
+    // the distinct pages in first-seen node order.
+    let mut pages: Vec<usize> = Vec::new();
+    let mut bounding_boxes = Vec::with_capacity(chunk.nodes.len());
+    let mut semantic_paths = Vec::with_capacity(chunk.nodes.len());
+    let mut node_types = Vec::with_capacity(chunk.nodes.len());
+    let mut content_types = Vec::with_capacity(chunk.nodes.len());
+    for node in &chunk.nodes {
+        if !pages.contains(&node.page) {
+            pages.push(node.page);
+        }
+        bounding_boxes.push(serde_json::json!({ "page": node.page, "bbox": node.bbox.coordinates() }));
+        semantic_paths.push(serde_json::json!([node.node_type]));
+        node_types.push(node.node_type);
+        content_types.push(node.content_type);
+    }
+    let part = PayloadPart::new(
+        PayloadRoot::Chunk,
+        MINERU_CHUNK_PAYLOAD_VERSION,
+        serde_json::json!({
+            "content": chunk.text,
+            "ordinal": chunk.ordinal,
+            "pages": pages,
+            "bounding_boxes": bounding_boxes,
+            "semantic_paths": semantic_paths,
+            "node_types": node_types,
+            "content_types": content_types,
+        }),
+        mineru_chunk_index_declarations(),
+    )?;
+    Ok((inputs, part))
+}
+
+/// Materialize a whole chunker run: batch-validates ordinal uniqueness and
+/// checked ordinal conversion before any SQLite/embedding/Qdrant work
+/// (`qdrant-point-contract`: "batch validation checks every usize ordinal").
+pub(crate) fn materialize_mineru_chunks(
+    chunks: &[MineruChunk],
+    context: &MineruChunkMaterialization<'_>,
+) -> Result<Vec<(PointIdentityInputs, PayloadPart)>, MineruMaterializationError> {
+    let materialized: Vec<(PointIdentityInputs, PayloadPart)> =
+        chunks.iter().map(|chunk| materialize_mineru_chunk(chunk, context)).collect::<Result<_, _>>()?;
+    let identities: Vec<PointIdentityInputs> = materialized.iter().map(|(inputs, _)| inputs.clone()).collect();
+    validate_batch(&identities)?;
+    Ok(materialized)
+}
+
+/// The MinerU chunk-payload version. A bump marks affected point payloads
+/// stale for deterministic replacement.
+pub(crate) const MINERU_CHUNK_PAYLOAD_VERSION: NonZeroU32 = NonZeroU32::MIN;
 
 #[cfg(test)]
 mod schema_tests;
@@ -436,6 +632,7 @@ mod tests {
         let doc = MineruDocument {
             id: "doc-1".to_string(),
             elements: vec![para("hello", vec![0, 0, 100, 20])],
+            element_pages: vec![0],
             metadata: BTreeMap::new(),
         };
         let chunker = MineruChunker::new(content, extraction, "cfg");
@@ -443,9 +640,45 @@ mod tests {
         let chunks = chunker.chunk(&doc);
         assert_eq!(chunks.len(), 1);
         assert_eq!(chunks[0].text, "hello");
-        assert_eq!(chunks[0].location.bbox, Some(BBox::new([0, 0, 100, 20])));
+        assert_eq!(chunks[0].nodes.len(), 1);
+        assert_eq!(chunks[0].nodes[0].bbox, BBox::new([0, 0, 100, 20]));
+        assert_eq!(chunks[0].nodes[0].node_type, "paragraph");
+        assert_eq!(chunks[0].nodes[0].content_type, "text");
         assert_eq!(chunks[0].provenance.content.item_key, "ITEM");
         assert_eq!(chunks[0].provenance.provider.kind.as_deref(), Some("paragraph"));
+    }
+
+    #[test]
+    fn mineru_chunker_preserves_page_order_from_the_outer_array() {
+        // Two pages: a title on page 0 and a paragraph on page 1 — the outer
+        // array position is the authoritative 0-based page order.
+        let (content, extraction) = run_provenance();
+        let doc = MineruDocument::from_content_list(
+            "doc-1",
+            vec![vec![title("Chapter", vec![0, 0, 300, 40])], vec![para("On the second page", vec![0, 0, 300, 80])]],
+        )
+        .expect("document");
+        let chunker = MineruChunker::new(content, extraction, "cfg");
+        let chunks = chunker.chunk(&doc);
+        assert_eq!(chunks[0].nodes[0].page, 0);
+        assert_eq!(chunks[1].nodes[0].page, 1);
+        // Empty leading pages still shift later elements' pages.
+        let doc_with_blank = MineruDocument::from_content_list(
+            "doc-2",
+            vec![vec![], vec![], vec![para("After blanks", vec![0, 0, 10, 10])]],
+        )
+        .expect("document");
+        let chunks = chunker.chunk(&doc_with_blank);
+        assert_eq!(chunks[0].nodes[0].page, 2, "empty pages emit empty arrays; positions stay page-true");
+    }
+
+    #[test]
+    fn malformed_bboxes_are_rejected_at_document_construction() {
+        // The MinerU schemas do not enforce the four-element bbox shape; the
+        // document constructor does (structured failure, never a chunk-time
+        // panic).
+        let bad = MineruDocument::from_content_list("doc-bad", vec![vec![para("x", vec![0, 0, 10])]]);
+        assert!(matches!(bad, Err(MineruParseError::InvalidBBox(_))), "expected InvalidBBox, got {bad:?}");
     }
 
     #[test]
@@ -456,6 +689,7 @@ mod tests {
         let doc = MineruDocument {
             id: "doc-1".to_string(),
             elements: vec![para("x", vec![0, 0, 10, 10])],
+            element_pages: vec![0],
             metadata: BTreeMap::new(),
         };
         let chunker = MineruChunker::new(content, extraction, "cfg");
@@ -481,7 +715,7 @@ mod tests {
             serde_json::from_value(fixture).expect("generated types must deserialize the content_list_v2 fixture");
         assert_eq!(pages.len(), 1);
         assert_eq!(pages[0].len(), 2);
-        let doc = MineruDocument::from_content_list("doc-golden", pages);
+        let doc = MineruDocument::from_content_list("doc-golden", pages).expect("document");
         assert_eq!(doc.elements.len(), 2);
         assert_eq!(doc.elements[0].parts().1.kind(), "title");
         assert_eq!(doc.elements[1].parts().1.kind(), "paragraph");
@@ -491,5 +725,220 @@ mod tests {
         let chunks = chunker.chunk(&doc);
         assert_eq!(chunks.len(), 2);
         assert_eq!(chunks[1].text, "Hello world.");
+    }
+
+    // ---- Task 2.6/2.11/4.4/4.13: materialization boundary -------------------
+
+    fn test_chunker_identity() -> &'static ChunkerIdentity {
+        static TEST_CHUNKER_IDENTITY: std::sync::LazyLock<ChunkerIdentity> =
+            std::sync::LazyLock::new(|| ChunkerIdentity {
+                id: "mineru-layout",
+                version: 1,
+                config_hash: ConfigHash::from_canonical(b"cfg"),
+            });
+        &TEST_CHUNKER_IDENTITY
+    }
+
+    fn materialization_context<'a>(chunker_identity: &'a ChunkerIdentity) -> MineruChunkMaterialization<'a> {
+        MineruChunkMaterialization {
+            library: LibraryIdentity::new(crate::zotero::indexing_source::LibraryType::Users, 42),
+            parent_key: "PARENT01",
+            attachment_key: "ATTACH01",
+            freshness: AttachmentFreshnessIdentity::new(
+                LibraryIdentity::new(crate::zotero::indexing_source::LibraryType::Users, 42),
+                "ATTACH01",
+                "Report.pdf",
+                None,
+                None,
+                None,
+            )
+            .expect("freshness"),
+            extraction_identity: "mineru@3.4.5::config=abc",
+            provider_document_id: "doc-1",
+            chunker_identity,
+        }
+    }
+
+    fn two_page_document() -> MineruDocument {
+        MineruDocument::from_content_list(
+            "doc-1",
+            vec![vec![title("Chapter", vec![0, 0, 300, 40])], vec![para("Body text", vec![0, 0, 300, 80])]],
+        )
+        .expect("document")
+    }
+
+    #[test]
+    fn materialized_chunk_payload_is_flat_and_carries_source_structure() {
+        let (content, extraction) = run_provenance();
+        let chunker = MineruChunker::new(content, extraction, "cfg");
+        let chunks = chunker.chunk(&two_page_document());
+        let (_, part) = materialize_mineru_chunk(&chunks[1], &materialization_context(test_chunker_identity()))
+            .expect("materializes");
+        let value = serde_json::Value::Object(part.value.clone());
+        assert_eq!(
+            value,
+            serde_json::json!({
+                "content": "Body text",
+                "ordinal": 1,
+                "pages": [1],
+                "bounding_boxes": [ { "page": 1, "bbox": [0, 0, 300, 80] } ],
+                "semantic_paths": [["paragraph"]],
+                "node_types": ["paragraph"],
+                "content_types": ["text"],
+            })
+        );
+        // No singular-key alternatives and no duplicate chunk ID.
+        assert!(!part.value.contains_key("page"));
+        assert!(!part.value.contains_key("id"));
+        assert!(!part.value.contains_key("chunk_id"));
+        // No operational identities leak into the payload.
+        for forbidden in ["provider", "extraction", "document", "chunker", "config", "cache", "artifact", "schema"] {
+            assert!(!part.value.contains_key(forbidden), "{forbidden} must not appear in the chunk payload");
+        }
+    }
+
+    #[test]
+    fn point_identity_ignores_content_and_location_but_discriminates_ordinals() {
+        let (content, extraction) = run_provenance();
+        let chunker = MineruChunker::new(content, extraction, "cfg");
+        let chunks = chunker.chunk(&two_page_document());
+        let context = materialization_context(test_chunker_identity());
+        let (first, _) = materialize_mineru_chunk(&chunks[0], &context).expect("materializes");
+        let (second, second_part) = materialize_mineru_chunk(&chunks[1], &context).expect("materializes");
+        // Different ordinals -> distinct deterministic UUIDs.
+        assert_ne!(first.point_uuid().expect("uuid"), second.point_uuid().expect("uuid"));
+
+        // Content AND location changes (same ordinal) do NOT change the UUID;
+        // the payload content does change.
+        let mut edited = two_page_document();
+        edited.elements[1] = para("Entirely different text", vec![5, 5, 250, 50]);
+        edited.element_pages[1] = 4;
+        let edited_chunks = chunker.chunk(&edited);
+        let (edited_identity, edited_part) =
+            materialize_mineru_chunk(&edited_chunks[1], &context).expect("materializes");
+        assert_eq!(second.point_uuid().expect("uuid"), edited_identity.point_uuid().expect("uuid"));
+        assert_ne!(
+            serde_json::Value::Object(second_part.value.clone()),
+            serde_json::Value::Object(edited_part.value.clone()),
+            "payload content and location do change"
+        );
+    }
+
+    #[test]
+    fn chunker_version_changes_point_identity() {
+        // The chunker identity string carries id AND version: a version-only
+        // bump (same id, same config) must produce a new point set.
+        let (content, extraction) = run_provenance();
+        let chunker = MineruChunker::new(content, extraction, "cfg");
+        let chunks = chunker.chunk(&two_page_document());
+        let (v1, _) = materialize_mineru_chunk(&chunks[0], &materialization_context(test_chunker_identity()))
+            .expect("materializes");
+        let versioned = ChunkerIdentity {
+            id: "mineru-layout",
+            version: 2,
+            config_hash: ConfigHash::from_canonical(b"cfg"),
+        };
+        let context = materialization_context(&versioned);
+        let (v2, _) = materialize_mineru_chunk(&chunks[0], &context).expect("materializes");
+        assert_ne!(v1.point_uuid().expect("uuid"), v2.point_uuid().expect("uuid"));
+    }
+
+    #[test]
+    fn multi_node_multi_page_chunks_materialize_cardinality_correct_arrays() {
+        // A chunk aggregating two nodes across two pages (the aggregation
+        // shape the point contract requires MinerU chunks to support).
+        let (content, extraction) = run_provenance();
+        let chunker = MineruChunker::new(content, extraction, "cfg");
+        let mut chunks = chunker.chunk(&two_page_document());
+        // Fold the second element's node into the first chunk.
+        let second_node = chunks[1].nodes[0].clone();
+        chunks[0].nodes.push(second_node);
+        let (_, part) = materialize_mineru_chunk(&chunks[0], &materialization_context(test_chunker_identity()))
+            .expect("materializes");
+        let value = serde_json::Value::Object(part.value.clone());
+        assert_eq!(
+            value,
+            serde_json::json!({
+                "content": "Chapter",
+                "ordinal": 0,
+                "pages": [0, 1],
+                "bounding_boxes": [
+                    { "page": 0, "bbox": [0, 0, 300, 40] },
+                    { "page": 1, "bbox": [0, 0, 300, 80] },
+                ],
+                "semantic_paths": [["title"], ["paragraph"]],
+                "node_types": ["title", "paragraph"],
+                "content_types": ["text", "text"],
+            })
+        );
+        // Two nodes on the SAME page deduplicate `pages` but keep both
+        // bounding-box pairs.
+        let mut same_page = chunks[0].clone();
+        same_page.nodes[1].page = 0;
+        let (_, part) = materialize_mineru_chunk(&same_page, &materialization_context(test_chunker_identity()))
+            .expect("materializes");
+        assert_eq!(part.value.get("pages"), Some(&serde_json::json!([0])));
+        assert_eq!(part.value.get("bounding_boxes").and_then(|b| b.as_array()).map(|a| a.len()), Some(2));
+    }
+
+    #[test]
+    fn batch_materialization_rejects_duplicate_ordinals() {
+        let (content, extraction) = run_provenance();
+        let chunker = MineruChunker::new(content, extraction, "cfg");
+        let mut chunks = chunker.chunk(&two_page_document());
+        // Forge a duplicate ordinal within one run.
+        chunks[1].ordinal = 0;
+        let err = materialize_mineru_chunks(&chunks, &materialization_context(test_chunker_identity())).unwrap_err();
+        assert!(
+            matches!(
+                err,
+                MineruMaterializationError::PointIdentity(PointIdentityError::DuplicateOrdinal {
+                    ordinal: 0,
+                    ..
+                })
+            ),
+            "expected DuplicateOrdinal, got {err}"
+        );
+    }
+
+    #[test]
+    fn materialized_chunks_compose_with_zotero_parts_into_one_payload() {
+        use crate::semantic::payload::compose_payload;
+        use crate::semantic::zotero_payload::attachment_part;
+        use crate::zotero::indexing_source::{
+            AttachmentMediaType, AttachmentSource, ObjectVersion, ObservationSource, ResolvedAttachmentTarget,
+            ZoteroObservationIdentity,
+        };
+
+        let (content, extraction) = run_provenance();
+        let chunker = MineruChunker::new(content, extraction, "cfg");
+        let chunks = chunker.chunk(&two_page_document());
+        let materialized = materialize_mineru_chunks(&chunks, &materialization_context(test_chunker_identity()))
+            .expect("materializes");
+        let (_, chunk_part) = &materialized[0];
+
+        let target = ResolvedAttachmentTarget::new(
+            LibraryIdentity::new(crate::zotero::indexing_source::LibraryType::Users, 42),
+            "ATTACH01".to_string(),
+            "PARENT01".to_string(),
+            ObjectVersion(3),
+            ZoteroObservationIdentity::new(ObservationSource::Local, Some(ObjectVersion(3)), None),
+            AttachmentMediaType::from_declared(Some("application/pdf")),
+            Some("Report.pdf".to_string()),
+            None,
+            None,
+            None,
+            None,
+            AttachmentSource::WebBinary {
+                filename: Some("Report.pdf".to_string()),
+                content_type: Some("application/pdf".to_string()),
+                byte_length: Some(2048),
+            },
+        )
+        .expect("target");
+        let attachment = attachment_part(&target).expect("part");
+        let composed = compose_payload(&[attachment, chunk_part.clone()]).expect("composes");
+        assert!(composed.get("zotero").is_some_and(|z| z.get("attachment").is_some()));
+        assert!(composed.get("chunk").is_some_and(|c| c.get("content").is_some()));
     }
 }

@@ -142,8 +142,9 @@ where
 
 impl<T: ProviderProvenance> ChunkProvenance<T> {
     /// Convert this provider-local provenance into the closed persisted union,
-    /// producing the concrete canonical provenance used by IndexChunk/SQLite/
-    /// Qdrant/retrieval.
+    /// producing the concrete canonical provenance used by the SQLite ledger
+    /// (Qdrant payloads carry provider-projected JSON facts instead — see
+    /// `zotero-payload`/`chunk` payload parts).
     pub(crate) fn into_persisted(self) -> CanonicalProvenance {
         CanonicalProvenance {
             content: self.content,
@@ -155,11 +156,10 @@ impl<T: ProviderProvenance> ChunkProvenance<T> {
 
 /// The one concrete, closed, explicitly tagged provider-provenance union.
 ///
-/// This is what [`IndexChunk`](crate::semantic::chunking::IndexChunk), SQLite,
-/// Qdrant, and retrieval persist and deserialize. It is deliberately closed —
-/// adding a provider requires an explicit new variant here plus serialization
-/// tests. Deserializing an unknown provider tag fails explicitly (no silent
-/// fallthrough, no untagged decoding).
+/// This is what the SQLite ledger persists and deserializes. It is
+/// deliberately closed — adding a provider requires an explicit new variant
+/// here plus serialization tests. Deserializing an unknown provider tag fails
+/// explicitly (no silent fallthrough, no untagged decoding).
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "provider", rename_all = "snake_case")]
 pub(crate) enum PersistedProviderProvenance {
@@ -169,11 +169,15 @@ pub(crate) enum PersistedProviderProvenance {
     TextOnly(crate::semantic::extraction::text_only::TextOnlyProvenance),
 }
 
-/// The canonical nested provenance contract shared by SQLite and Qdrant.
+/// The canonical nested provenance contract shared by the SQLite ledger.
 ///
 /// Concrete (not a trait) because it is the persisted data contract; it nests
 /// shared content provenance, extraction provenance, and the closed provider-
 /// provenance union (see `design.md` "Use one canonical provenance model").
+/// Qdrant payloads do NOT serialize this type: providers project only
+/// agent-useful facts into their flat `chunk` payload parts
+/// (`provenance-invalidation-model`: typed local/ledger forms persist, the
+/// payload carries projected JSON).
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct CanonicalProvenance {
     /// Which Zotero source identity this record depends on.

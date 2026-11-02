@@ -399,4 +399,106 @@ mod golden_tests {
         let expected = identity.point_uuid().expect("uuid");
         assert_eq!(expected, Uuid::parse_str("f453f49a-16fb-5344-a206-112374e71172").expect("golden uuid"));
     }
+
+    /// Task 4.9: optional freshness-field combinations produce distinct
+    /// UUIDs; identical combinations reproduce identical UUIDs; changing only
+    /// a present optional component changes the UUID.
+    #[test]
+    fn optional_freshness_combinations_distinguish_and_reproduce_uuids() {
+        type FreshnessCombo<'a> = (&'a str, Option<&'a str>, Option<&'a str>, Option<u64>);
+        let combos: [FreshnessCombo; 4] = [
+            ("Report.pdf", None, None, None),
+            ("Report.pdf", Some("a1b2c3d4e5f60718293a4b5c6d7e8f90"), None, None),
+            ("Report.pdf", None, Some("1699999999999"), None),
+            ("Report.pdf", None, None, Some(2048)),
+        ];
+        let mut uuids = Vec::new();
+        for (filename, md5, mtime, length) in combos {
+            let freshness = AttachmentFreshnessIdentity::new(
+                LibraryIdentity::new(LibraryType::Users, 42),
+                "ATTACH01",
+                filename,
+                md5,
+                mtime,
+                length,
+            )
+            .expect("freshness");
+            let identity = PointIdentityInputs::new(
+                LibraryIdentity::new(LibraryType::Users, 42),
+                "PARENT01",
+                "ATTACH01",
+                freshness.clone(),
+                ProviderId::Mineru,
+                "mineru@1.0.0::args=abc",
+                "doc-identity-1",
+                "native-v1",
+                "digest-1",
+                0,
+            )
+            .expect("valid inputs");
+            uuids.push(identity.point_uuid().expect("uuid"));
+            // Equal combination rebuilt -> identical UUID.
+            let rebuilt = PointIdentityInputs::new(
+                LibraryIdentity::new(LibraryType::Users, 42),
+                "PARENT01",
+                "ATTACH01",
+                freshness,
+                ProviderId::Mineru,
+                "mineru@1.0.0::args=abc",
+                "doc-identity-1",
+                "native-v1",
+                "digest-1",
+                0,
+            )
+            .expect("valid inputs");
+            assert_eq!(uuids.last().copied(), Some(rebuilt.point_uuid().expect("uuid")));
+        }
+        // Every optional combination produced a distinct UUID.
+        for i in 0..uuids.len() {
+            for j in (i + 1)..uuids.len() {
+                assert_ne!(uuids[i], uuids[j], "combinations {i} and {j} must be distinct");
+            }
+        }
+    }
+
+    /// Task 4.9: the freshness contract is NFC-by-construction — non-NFC
+    /// filenames are rejected at construction (they can never reach point
+    /// identity), and NFC filenames canonicalize deterministically.
+    #[test]
+    fn nfc_filenames_are_required_at_freshness_construction() {
+        let nfc = "café.pdf";
+        let nfd = "cafe\u{0301}.pdf";
+        assert_ne!(nfc, nfd, "fixture sanity: the two forms differ as strings");
+        let build = |filename: &str| {
+            AttachmentFreshnessIdentity::new(
+                LibraryIdentity::new(LibraryType::Users, 42),
+                "ATTACH01",
+                filename,
+                None,
+                None,
+                None,
+            )
+        };
+        assert!(build(nfc).is_ok(), "an NFC filename constructs a freshness identity");
+        assert!(build(nfd).is_err(), "a non-NFC filename is rejected before it can reach point identity");
+        // NFC input canonicalizes deterministically: equal input, equal UUID.
+        let uuid = |filename: &str| {
+            let freshness = build(filename).expect("freshness");
+            let identity = PointIdentityInputs::new(
+                LibraryIdentity::new(LibraryType::Users, 42),
+                "PARENT01",
+                "ATTACH01",
+                freshness,
+                ProviderId::Mineru,
+                "mineru@1.0.0::args=abc",
+                "doc-identity-1",
+                "native-v1",
+                "digest-1",
+                0,
+            )
+            .expect("valid inputs");
+            identity.point_uuid().expect("uuid")
+        };
+        assert_eq!(uuid(nfc), uuid(nfc), "equal NFC input reproduces the point UUID");
+    }
 }

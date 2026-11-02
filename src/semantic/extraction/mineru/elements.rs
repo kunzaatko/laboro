@@ -24,6 +24,7 @@ use super::generated::{
     ListContent, PageAsideTextContent, PageFooterContent, PageFootnoteContent, PageHeaderContent, PageNumberContent,
     ParagraphContent, TableContent, TitleContent,
 };
+use crate::semantic::chunking::BBox;
 
 /// Common seam implemented by every MinerU element content type.
 ///
@@ -36,6 +37,11 @@ pub(crate) trait MineruElement {
 
     /// Deterministically derive this element's plain-text content as chunk text.
     fn text(&self) -> String;
+
+    /// The rendering form of [`MineruElement::text`] (a stable payload fact:
+    /// `"text"` for plain text, `"html"` for HTML fragments, `"image"` for
+    /// image captions/charts, `"math"` for LaTeX fragments).
+    fn content_type(&self) -> &'static str;
 }
 
 impl MineruElement for ParagraphContent {
@@ -46,6 +52,10 @@ impl MineruElement for ParagraphContent {
     fn text(&self) -> String {
         self.paragraph_content.iter().map(|it| it.content.clone()).collect::<Vec<_>>().join(" ")
     }
+
+    fn content_type(&self) -> &'static str {
+        "text"
+    }
 }
 
 impl MineruElement for TitleContent {
@@ -55,6 +65,10 @@ impl MineruElement for TitleContent {
 
     fn text(&self) -> String {
         self.title_content.iter().map(|it| it.content.clone()).collect::<Vec<_>>().join(" ")
+    }
+
+    fn content_type(&self) -> &'static str {
+        "text"
     }
 }
 

@@ -29,6 +29,6 @@ ZoteroMCP needs a configurable Qdrant representation that preserves source-nativ
 
 - Replaces the prior typed `IndexChunk`-as-payload and single-static-vector design.
 - Requires changes to semantic chunk materialization, point identity, payload assembly, embedding configuration, Qdrant collection reconciliation, and MCP semantic-search contracts.
-- Adds or activates exact pinned and justified dependencies: `qdrant-client` 1.19.0, FastEmbed 6.0.2 with text-only Rustls/ORT-download features, `async-openai` 0.41.3 with Rustls embedding/middleware features, `tiktoken-rs` 0.12.0, Typify 0.7.0, and Schemars 1.2.2.
+- Adds or activates exact pinned and justified dependencies: `qdrant-client` 1.20.0, FastEmbed 6.0.2 with text-only Rustls/ORT-download features, `async-openai` 0.41.3 with Rustls embedding/middleware features, `tiktoken-rs` 0.12.0, Typify 0.7.0, and Schemars 1.2.2.
 - Depends on `add-rust-ocr-chunking-pipeline` for stable attachment targets, provider/extraction/chunker identities, and provider-owned chunk output.
 - Consumes the centralized typed application-configuration capability from `add-rust-ocr-chunking-pipeline`; embedding, Qdrant collection, and retrieval modules receive validated namespaced/resolved sub-configurations and never load TOML or configuration environment variables independently.
