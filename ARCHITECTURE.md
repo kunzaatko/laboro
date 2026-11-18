@@ -119,8 +119,8 @@ zotero-mcp (root crate)
 │   │   ├── support.rs     # bootstrap/sync/cleanup helpers
 │   │   └── write_guard.rs # RAII write-fixture guard
 │   └── tests/
-│       ├── read_integration.rs    # read-path integration tests
-│       └── write_integration.rs   # write-path integration tests
+│       ├── integration.rs         # integration test entry point
+│       └── integration/           # read, write, and shared helpers
 ├── openapi/               # Zotero web API OpenAPI spec (Progenitor input)
 ├── schemas/               # checked-in MinerU inputs and Zotero catalog/overlay
 ├── build_support/         # focused build-time schema and client generators
@@ -149,7 +149,6 @@ and retrieval responsibilities live under
 | `zotero` | bounded read/write contracts and API routing | semantic internals, MCP presentation |
 | `semantic` | one capability bundle for extraction, provider documents/chunkers, artifacts, state, orchestration, and planned vector/retrieval contracts | delivery presentation, raw Zotero clients |
 | `semantic::extraction::mineru` | MinerU CLI integration, artifact bundle, document, and native chunker | other providers' types |
-| `integrations` | shared integration support that has not moved behind a bounded module | semantic policy and MCP presentation |
 
 ## Build-Time Schema Generation
 
@@ -335,7 +334,7 @@ external integration boundaries (Zotero APIs, MinerU CLI, planned Qdrant)
 - Release: `just release <patch|minor|major>` (cargo-release + cargo-dist, signed
   tags, git-cliff changelog)
 - Edition: 2024, stable Rust toolchain with minimum Rust 1.94 for SQLx 0.9
-- No feature flags; workspace with root crate + tests member
+- One cargo feature, `test-support`, exposing the narrow `test_support` facade to the tests member; workspace with root crate + tests member
 
 ### Test groups
 

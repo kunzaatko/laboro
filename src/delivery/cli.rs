@@ -27,6 +27,10 @@ use std::collections::BTreeMap;
 #[command(name = "zotero-mcp")]
 #[command(about = "MCP server and RAG indexing pipeline for Zotero")]
 pub(crate) struct Cli {
+    /// Explicit configuration file; omit to use the platform default
+    /// (absent platform default is valid and means built-in defaults).
+    #[arg(long = "config", value_name = "PATH", global = true)]
+    pub(crate) config: Option<std::path::PathBuf>,
     #[command(subcommand)]
     pub(crate) command: Command,
 }
@@ -35,12 +39,7 @@ pub(crate) struct Cli {
 #[derive(Subcommand)]
 pub(crate) enum Command {
     /// Serve the MCP server over stdio.
-    Mcp {
-        /// Explicit configuration file; omit to use the platform default
-        /// (absent platform default is valid and means built-in defaults).
-        #[arg(long = "config", value_name = "PATH")]
-        config: Option<std::path::PathBuf>,
-    },
+    Mcp,
     /// Manage the semantic index.
     #[command(subcommand)]
     Index(IndexCommand),
@@ -63,12 +62,8 @@ pub(crate) enum IndexCommand {
     Add {
         #[command(flatten)]
         selectors: IndexSelectors,
-        /// Bind the operation to one configured *logical* Qdrant collection
-        /// (its `[collections.<key>]` grammar key, not the physical Qdrant
-        /// collection name). Resolved against configuration before target
-        /// resolution; the default logical collection applies when omitted.
-        #[arg(long = "into", value_name = "LOGICAL_KEY")]
-        into: Option<String>,
+        #[command(flatten)]
+        binding: CollectionBinding,
     },
     /// Synchronize tracked index state; the default scope is the full ledger
     /// subset of the selected logical Qdrant collection.
@@ -76,10 +71,20 @@ pub(crate) enum IndexCommand {
         /// Restrict synchronization to the union of these selectors.
         #[command(flatten)]
         selectors: IndexSelectors,
-        /// Bind the operation to one configured *logical* Qdrant collection.
-        #[arg(long = "into", value_name = "LOGICAL_KEY")]
-        into: Option<String>,
+        #[command(flatten)]
+        binding: CollectionBinding,
     },
+}
+
+/// Logical collection binding shared by `add` and `sync`.
+#[derive(clap::Args, Debug)]
+pub(crate) struct CollectionBinding {
+    /// Bind the operation to one configured *logical* Qdrant collection (its
+    /// `[collections.<key>]` grammar key, not the physical Qdrant collection
+    /// name). Resolved against configuration before target resolution; the
+    /// default logical collection applies when omitted.
+    #[arg(long = "into", value_name = "LOGICAL_KEY")]
+    pub(crate) into: Option<String>,
 }
 
 /// Repeatable selector flags shared by the index subcommands.
@@ -94,23 +99,12 @@ pub(crate) struct IndexSelectors {
     /// Include all indexed content in the configured library.
     #[arg(long)]
     pub(crate) all: bool,
-    /// Explicit configuration file; omit to use the platform default
-    /// (absent platform default is valid and means built-in defaults).
-    #[arg(long = "config", value_name = "PATH")]
-    pub(crate) config: Option<std::path::PathBuf>,
     /// Plan without executing; never constructs Qdrant/embedding clients.
     #[arg(long = "dry-run")]
     pub(crate) dry_run: bool,
 }
 
 impl IndexSelectors {
-    fn config_source(&self) -> ConfigSource {
-        match &self.config {
-            Some(path) => ConfigSource::Explicit(path.clone()),
-            None => ConfigSource::Default,
-        }
-    }
-
     /// Converts the repeats into the deduplicated selector union contract.
     fn union(&self) -> SelectorUnion {
         SelectorUnion::new(&self.collection, &self.item, self.all)
@@ -121,19 +115,21 @@ impl IndexSelectors {
 /// outcome to a process exit code (errors are reported on stderr).
 pub(crate) async fn run() -> std::process::ExitCode {
     let cli = Cli::parse();
+    let source = match cli.config {
+        Some(path) => ConfigSource::Explicit(path),
+        None => ConfigSource::Default,
+    };
     let result = match cli.command {
-        Command::Mcp {
-            config,
-        } => run_mcp(config).await,
-        Command::Index(IndexCommand::Extract(selectors)) => run_index_extract(selectors).await,
+        Command::Mcp => run_mcp(source).await,
+        Command::Index(IndexCommand::Extract(selectors)) => run_index_extract(source, selectors).await,
         Command::Index(IndexCommand::Add {
             selectors,
-            into,
-        }) => run_index_add(selectors, into).await,
+            binding,
+        }) => run_index_add(source, selectors, binding.into).await,
         Command::Index(IndexCommand::Sync {
             selectors,
-            into,
-        }) => run_index_sync(selectors, into).await,
+            binding,
+        }) => run_index_sync(source, selectors, binding.into).await,
     };
     match result {
         Ok(code) => code,
@@ -160,11 +156,8 @@ fn report(status: AggregateStatus, detail: &str) {
 }
 
 /// Run the MCP server until the transport closes.
-pub(crate) async fn run_mcp(config: Option<std::path::PathBuf>) -> anyhow::Result<std::process::ExitCode> {
-    let resolved = load_config(match config {
-        Some(path) => ConfigSource::Explicit(path),
-        None => ConfigSource::Default,
-    })?;
+async fn run_mcp(source: ConfigSource) -> anyhow::Result<std::process::ExitCode> {
+    let resolved = load_config(source)?;
     mcp::serve(resolved).await?;
     Ok(std::process::ExitCode::SUCCESS)
 }
@@ -173,8 +166,8 @@ pub(crate) async fn run_mcp(config: Option<std::path::PathBuf>) -> anyhow::Resul
 ///
 /// Uses the same semantic plan for preview and execution; delivery only renders
 /// safe summary facts and maps the aggregate exit status.
-pub(crate) async fn run_index_extract(selectors: IndexSelectors) -> anyhow::Result<std::process::ExitCode> {
-    let resolved = load_config(selectors.config_source())?;
+async fn run_index_extract(source: ConfigSource, selectors: IndexSelectors) -> anyhow::Result<std::process::ExitCode> {
+    let resolved = load_config(source)?;
     let union = selectors.union().require_explicit_selection()?;
     let service = indexing_service(&resolved).await?;
     let plan = service.plan(Workflow::Extract, &union, None, &BTreeMap::new()).await?;
@@ -208,11 +201,12 @@ pub(crate) async fn run_index_extract(selectors: IndexSelectors) -> anyhow::Resu
 }
 
 /// Add the selected content to the semantic index.
-pub(crate) async fn run_index_add(
+async fn run_index_add(
+    source: ConfigSource,
     selectors: IndexSelectors,
     into: Option<String>,
 ) -> anyhow::Result<std::process::ExitCode> {
-    let resolved = load_config(selectors.config_source())?;
+    let resolved = load_config(source)?;
     selectors.union().require_explicit_selection().map_err(|error| anyhow::anyhow!(error.to_string()))?;
     let selection = resolve_collection(&resolved, into.as_deref())?;
     let vectors = selected_vectors(&resolved, &selection)?;
@@ -229,11 +223,12 @@ pub(crate) async fn run_index_add(
 ///
 /// Inspect the ledger before constructing source clients. The absence of
 /// tracked scopes is genuine no-work; nonempty vector execution is deferred.
-pub(crate) async fn run_index_sync(
+async fn run_index_sync(
+    source: ConfigSource,
     selectors: IndexSelectors,
     into: Option<String>,
 ) -> anyhow::Result<std::process::ExitCode> {
-    let resolved = load_config(selectors.config_source())?;
+    let resolved = load_config(source)?;
     let selection = if into.is_some() || resolved.has_collections() {
         Some(resolve_collection(&resolved, into.as_deref())?)
     } else {

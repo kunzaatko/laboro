@@ -8,7 +8,7 @@
 //! ## Dependency direction (design decision #3)
 //!
 //! Delivery adapts shared services. It depends on [`crate::zotero`]'s curated
-//! contracts and [`crate::integrations`] configuration, but no shared service or
+//! contracts and [`crate::config`] values, but no shared service or
 //! integration layer may depend on delivery.
 
 pub(crate) mod cli;

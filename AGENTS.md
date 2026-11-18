@@ -41,8 +41,8 @@ cargo nextest run --workspace --locked --all-features
 
 ```
 src/                         # root crate: binary + lib (test_support re-exports)
-src/main.rs                  # binary entry point
-src/lib.rs                   # lib facade (narrow test_support module)
+src/main.rs                  # thin binary entry point (tracing + zotero_mcp::run)
+src/lib.rs                   # owns the module tree; narrow test_support module
 src/delivery/                # current CLI and MCP adapters
 src/zotero/                  # bounded Zotero capability (local reads, web writes)
 src/semantic/                # one semantic capability bundle: extraction,
@@ -53,7 +53,7 @@ build.rs                     # Progenitor client + httpmock helper generation
 openapi/                     # Zotero web API OpenAPI spec
 tests/                       # zotero-mcp-tests workspace member
 tests/src/                   # shared test support (fixtures, guards, helpers)
-tests/tests/                 # integration tests (read_integration, write_integration)
+tests/tests/                 # integration tests (integration/{read,write}.rs; need live Zotero)
 openspec/                    # OpenSpec changes: design, proposals, specs, tasks
 .github/workflows/           # CI: lint, unit-tests, integration-tests, release
 justfile                     # task runner (format, test, build, release)
@@ -173,8 +173,8 @@ edits:
 
 The workspace has unit tests (in-crate `#[cfg(test)] mod tests`), httpmock-based
 client unit tests (`src/httpmock_client_tests.rs`), and integration tests in
-the `zotero-mcp-tests` member (`tests/tests/read_integration.rs`,
-`tests/tests/write_integration.rs`). General guidance for adding new tests:
+the `zotero-mcp-tests` member (`tests/tests/integration/read.rs`,
+`tests/tests/integration/write.rs`; they require a live Zotero instance and API key). General guidance for adding new tests:
 
 - Unit tests live in the same file as the code they test (`#[cfg(test)] mod tests`)
 - Integration tests live in `tests/tests/` in the tests workspace member
