@@ -29,7 +29,6 @@ use crate::zotero::indexing_source::{LibraryIdentity, LibraryType};
 /// Canonical JSON serialization rules for plan snapshots: lexicographically
 /// ordered object keys, stable list order (enforced by construction), one
 /// integer/boolean/null representation, and rejection of non-finite values.
-/// The default serde_json `Map` is already lexicographically ordered.
 pub(crate) fn canonical_json(value: &serde_json::Value) -> Result<String, PlanContractError> {
     match value {
         serde_json::Value::Number(number) => {
@@ -49,9 +48,12 @@ pub(crate) fn canonical_json(value: &serde_json::Value) -> Result<String, PlanCo
             Ok(format!("[{}]", rendered.join(",")))
         }
         serde_json::Value::Object(map) => {
-            // serde_json's default map is a BTreeMap: lexicographic key order.
-            let rendered: Vec<String> = map
-                .iter()
+            // Sort explicitly: the digest must not depend on whether the
+            // dependency graph enables serde_json's `preserve_order` feature.
+            let mut entries: Vec<(&String, &serde_json::Value)> = map.iter().collect();
+            entries.sort_unstable_by(|left, right| left.0.cmp(right.0));
+            let rendered: Vec<String> = entries
+                .into_iter()
                 .map(|(key, value)| {
                     let encoded_key = serialize_value(&serde_json::Value::String(key.clone()))?;
                     Ok(format!("{}:{}", encoded_key, canonical_json(value)?))
@@ -865,6 +867,22 @@ mod tests {
         assert_eq!(canonical_json(&object).expect("canonical"), r#"{"a":true,"z":1}"#);
         let float = serde_json::json!(1.5);
         assert!(matches!(canonical_json(&float), Err(PlanContractError::NonCanonicalNumber)));
+    }
+
+    #[test]
+    fn canonical_json_is_independent_of_insertion_order() {
+        let mut forward = serde_json::Map::new();
+        let mut reverse = serde_json::Map::new();
+        for key in ["a", "b", "ä", "z"] {
+            forward.insert(key.into(), serde_json::json!({ "y": 1, "x": [{ "d": 2, "c": 3 }] }));
+        }
+        for key in ["z", "ä", "b", "a"] {
+            reverse.insert(key.into(), serde_json::json!({ "x": [{ "c": 3, "d": 2 }], "y": 1 }));
+        }
+        let forward = canonical_json(&serde_json::Value::Object(forward)).expect("canonical");
+        let reverse = canonical_json(&serde_json::Value::Object(reverse)).expect("canonical");
+        assert_eq!(forward, reverse);
+        assert!(forward.starts_with(r#"{"a":{"x":[{"c":3,"d":2}],"y":1},"b":"#));
     }
 
     // --- plan construction ---
