@@ -25,3 +25,6 @@ reqwest = { version = "0.13", features = ["json"] }
 # `Client` (initialized once, reused; Arc strong-count evidence), and makes the
 # gateway's backoff/retry/Retry-After/pause behavior observable via RUST_LOG.
 tracing = "0.1"
+
+[lints]
+workspace = true

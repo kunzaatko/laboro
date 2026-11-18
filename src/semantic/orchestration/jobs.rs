@@ -434,7 +434,8 @@ fn bounded_diagnostic(value: &str, max_bytes: usize) -> String {
     value[..end].to_owned()
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
+#[cfg(unix)]
 mod tests {
     use super::*;
 

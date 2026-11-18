@@ -22,6 +22,7 @@
 //! - **Writes**: web API (`https://api.zotero.org`) only.
 
 pub mod zotero_web {
+    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, reason = "generated code")]
     //! Generated Zotero Web API client and types.
     //!
     //! Produced by `build.rs` using progenitor; the client is written to
