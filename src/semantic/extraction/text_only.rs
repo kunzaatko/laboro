@@ -18,8 +18,6 @@
 //! SHALL support flat and layout-aware content"), so a future flat `chunk`
 //! payload would carry `content` and `ordinal` only.
 
-#![expect(dead_code, reason = "Phase-3 text-only provider consumed by source-priority pipeline code")]
-
 use crate::semantic::chunking::{Chunker, ChunkerIdentity, ConfigHash, TextRange};
 use crate::semantic::provenance::{ChunkProvenance, ContentProvenance, ExtractionProvenance, ProviderProvenance};
 
@@ -29,6 +27,7 @@ use crate::semantic::provenance::{ChunkProvenance, ContentProvenance, Extraction
 /// shared provider-neutral `Document`; the text-only provider chunks its own
 /// type directly.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(not(test), expect(dead_code, reason = "deferred integration; wire in or delete (bd ZoteroMCP-irh)"))]
 pub(crate) struct TextOnlyDocument {
     /// Stable identity of the retained source content.
     pub(crate) id: String,
@@ -38,6 +37,7 @@ pub(crate) struct TextOnlyDocument {
 
 impl TextOnlyDocument {
     /// Create a text-only document with the given identity and plain text.
+    #[cfg_attr(not(test), expect(dead_code, reason = "deferred integration; wire in or delete (bd ZoteroMCP-irh)"))]
     pub(crate) fn new(id: impl Into<String>, text: impl Into<String>) -> Self {
         Self {
             id: id.into(),
@@ -67,6 +67,7 @@ impl ProviderProvenance for TextOnlyProvenance {
 /// text, its deterministic ordinal, and its optional character range in the
 /// source text (absent when a position exceeds the range type's width).
 #[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(not(test), expect(dead_code, reason = "deferred integration; wire in or delete (bd ZoteroMCP-irh)"))]
 pub(crate) struct TextOnlyChunk {
     /// Deterministic zero-based output ordinal within one chunker run — the
     /// future point-identity discriminator.
@@ -87,6 +88,7 @@ pub(crate) struct TextOnlyChunk {
 /// its character range `[start, end)`. Boundaries are computed from the text
 /// alone, so equal input produces identical chunks and ordinals (idempotent
 /// reindexing reuses point identities).
+#[cfg_attr(not(test), expect(dead_code, reason = "deferred integration; wire in or delete (bd ZoteroMCP-irh)"))]
 pub(crate) struct TextOnlyChunker {
     identity: ChunkerIdentity,
     content: ContentProvenance,
@@ -96,6 +98,7 @@ pub(crate) struct TextOnlyChunker {
 impl TextOnlyChunker {
     /// Create a text-only chunker with the given composed provenance and a
     /// configuration string (the config identity is hashed into the identity).
+    #[cfg_attr(not(test), expect(dead_code, reason = "deferred integration; wire in or delete (bd ZoteroMCP-irh)"))]
     pub(crate) fn new(content: ContentProvenance, extraction: ExtractionProvenance, config: &str) -> Self {
         Self {
             identity: ChunkerIdentity {
@@ -174,6 +177,7 @@ impl Chunker for TextOnlyChunker {
 
 /// Find the end index of the paragraph starting at `start` (exclusive) — the
 /// first blank-line boundary, or `n` if none.
+#[cfg_attr(not(test), expect(dead_code, reason = "deferred integration; wire in or delete (bd ZoteroMCP-irh)"))]
 fn find_paragraph_end(bytes: &[u8], start: usize) -> usize {
     let n = bytes.len();
     let mut i = start;
@@ -187,6 +191,7 @@ fn find_paragraph_end(bytes: &[u8], start: usize) -> usize {
 }
 
 /// Returns true if the slice at `i` is a blank line (only whitespace until `\n`).
+#[cfg_attr(not(test), expect(dead_code, reason = "deferred integration; wire in or delete (bd ZoteroMCP-irh)"))]
 fn is_blank_line(bytes: &[u8]) -> bool {
     for &b in bytes {
         if b == b'\n' {
@@ -200,6 +205,7 @@ fn is_blank_line(bytes: &[u8]) -> bool {
 }
 
 /// Return the index just past the next `\n` (or the slice end).
+#[cfg_attr(not(test), expect(dead_code, reason = "deferred integration; wire in or delete (bd ZoteroMCP-irh)"))]
 fn next_byte_line(bytes: &[u8], mut i: usize) -> usize {
     while i < bytes.len() {
         if bytes[i] == b'\n' {

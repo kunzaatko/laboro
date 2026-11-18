@@ -717,7 +717,6 @@ fn decode_page_cursor(cursor: Option<&str>) -> Result<u64, McpError> {
 
 /// Wraps a [`WriteResultEnvelope`] into a successful [`CallToolResult`] with
 /// the payload as a JSON content block plus a text mirror.
-#[allow(dead_code)]
 fn write_result_success(envelope: WriteResultEnvelope) -> CallToolResult {
     let summary = envelope.summary.clone();
     match ContentBlock::json(envelope) {
@@ -904,7 +903,7 @@ fn map_read_error(e: ReadError) -> McpError {
 /// - `WriteError::Config` → `McpError::invalid_params`.
 /// - `WriteError::Api` with 404 → `McpError::resource_not_found`.
 /// - Other errors → `McpError::internal_error`.
-#[allow(dead_code)]
+#[expect(dead_code, reason = "deferred integration; wire in or delete (bd ZoteroMCP-irh)")]
 fn map_write_error(e: WriteError) -> McpError {
     let message = format!("{e}");
     match &e {

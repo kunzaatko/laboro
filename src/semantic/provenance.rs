@@ -31,8 +31,6 @@
 //! provider types": the union is closed and exists precisely to enumerate the
 //! built-in providers.
 
-#![expect(dead_code, reason = "Phase-1 provenance contracts consumed by later pipeline phases")]
-
 use crate::semantic::extraction::mineru::MineruProvenance;
 
 /// Which source tier produced the indexed content.
@@ -99,6 +97,7 @@ pub(crate) trait ProviderProvenance:
 {
     /// Convert this provider-local provenance into the one concrete closed
     /// persisted union, used at all durable boundaries.
+    #[cfg_attr(not(test), expect(dead_code, reason = "deferred integration; wire in or delete (bd ZoteroMCP-irh)"))]
     fn persisted(&self) -> PersistedProviderProvenance;
 }
 
@@ -144,6 +143,7 @@ impl<T: ProviderProvenance> ChunkProvenance<T> {
     /// producing the concrete canonical provenance used by the SQLite ledger
     /// (Qdrant payloads carry provider-projected JSON facts instead — see
     /// `zotero-payload`/`chunk` payload parts).
+    #[cfg_attr(not(test), expect(dead_code, reason = "deferred integration; wire in or delete (bd ZoteroMCP-irh)"))]
     pub(crate) fn into_persisted(self) -> CanonicalProvenance {
         CanonicalProvenance {
             content: self.content,

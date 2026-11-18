@@ -42,7 +42,6 @@ pub enum Source {
 
 /// HTTP method of a request, used by the gateway for policy decisions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[allow(dead_code, reason = "Head and Put is never constructed")]
 pub(crate) enum RequestMethod {
     Get,
     Head,
@@ -77,7 +76,6 @@ impl RequestClass {
     /// A retryable `HEAD`.
     ///
     /// Not yet used by current services; part of the full classification API.
-    #[allow(dead_code)]
     pub fn head() -> Self {
         Self::new(RequestMethod::Head, false, true)
     }
@@ -91,7 +89,6 @@ impl RequestClass {
     /// A `PUT`, retryable only when a Zotero version precondition is present.
     ///
     /// Not yet used by current services; part of the full classification API.
-    #[allow(dead_code)]
     pub fn put(version_preconditioned: bool) -> Self {
         Self::new(RequestMethod::Put, false, version_preconditioned)
     }
@@ -111,7 +108,6 @@ impl RequestClass {
     ///
     /// Not yet used by current services (no current request is classified
     /// dialog-bearing); part of the full classification API.
-    #[allow(dead_code)]
     pub fn with_dialog(mut self) -> Self {
         self.dialog = true;
         self

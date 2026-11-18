@@ -17,8 +17,6 @@
 //! ContentProvider owns its concrete document and chunker; generic code here
 //! consumes only the canonical contracts below.
 
-#![expect(dead_code, reason = "Phase-1 grounding/identity contracts consumed by provider chunkers and materializers")]
-
 use std::fmt;
 
 use sha2::{Digest, Sha256};
@@ -48,6 +46,7 @@ impl ConfigHash {
     }
 
     /// Borrow the raw 32-byte digest.
+    #[expect(dead_code, reason = "deferred integration; wire in or delete (bd ZoteroMCP-irh)")]
     pub(crate) fn as_bytes(&self) -> &[u8; 32] {
         &self.0
     }
@@ -61,6 +60,7 @@ impl fmt::Display for ConfigHash {
 
 /// Error produced by an invalid [`TextRange`].
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
+#[cfg_attr(not(test), expect(dead_code, reason = "deferred integration; wire in or delete (bd ZoteroMCP-irh)"))]
 pub(crate) enum RangeError {
     #[error("text range start {start} must not exceed end {end}")]
     StartAfterEnd {
@@ -74,6 +74,7 @@ pub(crate) enum RangeError {
 /// deserialization routes through the same validation via `#[serde(try_from)]`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 #[serde(try_from = "RawTextRange")]
+#[cfg_attr(not(test), expect(dead_code, reason = "deferred integration; wire in or delete (bd ZoteroMCP-irh)"))]
 pub(crate) struct TextRange {
     start: u32,
     end: u32,
@@ -81,6 +82,7 @@ pub(crate) struct TextRange {
 
 /// Raw, unvalidated deserialization shape for [`TextRange`].
 #[derive(serde::Deserialize)]
+#[cfg_attr(not(test), expect(dead_code, reason = "deferred integration; wire in or delete (bd ZoteroMCP-irh)"))]
 struct RawTextRange {
     start: u32,
     end: u32,
@@ -94,6 +96,7 @@ impl TryFrom<RawTextRange> for TextRange {
 }
 
 impl TextRange {
+    #[cfg_attr(not(test), expect(dead_code, reason = "deferred integration; wire in or delete (bd ZoteroMCP-irh)"))]
     pub(crate) fn try_new(start: u32, end: u32) -> Result<Self, RangeError> {
         if start > end {
             return Err(RangeError::StartAfterEnd {
@@ -107,10 +110,12 @@ impl TextRange {
         })
     }
 
+    #[cfg_attr(not(test), expect(dead_code, reason = "deferred integration; wire in or delete (bd ZoteroMCP-irh)"))]
     pub(crate) fn start(self) -> u32 {
         self.start
     }
 
+    #[cfg_attr(not(test), expect(dead_code, reason = "deferred integration; wire in or delete (bd ZoteroMCP-irh)"))]
     pub(crate) fn end(self) -> u32 {
         self.end
     }
@@ -144,22 +149,27 @@ impl TryFrom<&[i64]> for BBox {
 }
 
 impl BBox {
+    #[cfg_attr(not(test), expect(dead_code, reason = "deferred integration; wire in or delete (bd ZoteroMCP-irh)"))]
     pub(crate) fn new(points: [i32; 4]) -> Self {
         Self(points)
     }
 
+    #[expect(dead_code, reason = "deferred integration; wire in or delete (bd ZoteroMCP-irh)")]
     pub(crate) fn x0(self) -> i32 {
         self.0[0]
     }
 
+    #[expect(dead_code, reason = "deferred integration; wire in or delete (bd ZoteroMCP-irh)")]
     pub(crate) fn y0(self) -> i32 {
         self.0[1]
     }
 
+    #[cfg_attr(not(test), expect(dead_code, reason = "deferred integration; wire in or delete (bd ZoteroMCP-irh)"))]
     pub(crate) fn x1(self) -> i32 {
         self.0[2]
     }
 
+    #[expect(dead_code, reason = "deferred integration; wire in or delete (bd ZoteroMCP-irh)")]
     pub(crate) fn y1(self) -> i32 {
         self.0[3]
     }

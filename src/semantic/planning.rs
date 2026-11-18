@@ -15,7 +15,6 @@
 // Phase 1 ships the plan/outcome contracts ahead of their Phase 2/3
 // consumers (target resolution and orchestration); the allowance expires as
 // those consumers land.
-#![allow(dead_code)]
 
 use std::fmt;
 
@@ -158,6 +157,7 @@ pub(crate) enum PlanContractError {
 pub(crate) struct ReasonCode(&'static str);
 
 impl ReasonCode {
+    #[expect(dead_code, reason = "deferred integration; wire in or delete (bd ZoteroMCP-irh)")]
     pub(crate) const NO_VECTOR_INPUT: Self = Self("no_vector_input");
     pub(crate) const TARGET_UNAVAILABLE: Self = Self("target_unavailable");
     pub(crate) const EXTRACTION_FAILED: Self = Self("extraction_failed");
@@ -165,6 +165,7 @@ impl ReasonCode {
     pub(crate) const UNCHANGED: Self = Self("unchanged");
     pub(crate) const INCOMPATIBLE_ATTACHMENT: Self = Self("incompatible_attachment");
 
+    #[expect(dead_code, reason = "deferred integration; wire in or delete (bd ZoteroMCP-irh)")]
     pub(crate) const fn as_str(self) -> &'static str {
         self.0
     }
@@ -184,6 +185,7 @@ pub(crate) enum TargetOutcomeKind {
     Skipped,
     RetryableFailed,
     TerminalFailed,
+    #[cfg_attr(not(test), expect(dead_code, reason = "deferred integration; wire in or delete (bd ZoteroMCP-irh)"))]
     Deleted,
 }
 

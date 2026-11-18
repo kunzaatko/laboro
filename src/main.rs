@@ -1,21 +1,3 @@
-mod config;
-mod delivery;
-mod integrations;
-mod semantic;
-mod zotero;
-
-#[cfg(test)]
-mod routing_boundary_tests;
-
-#[cfg(test)]
-#[allow(dead_code, reason = "unit tests exercise selected pure build generators")]
-#[path = "../build_support/mod.rs"]
-mod build_support;
-#[cfg(test)]
-mod schema_codegen_tests;
-
-use clap::Parser;
-
 /// Installs the global `tracing` subscriber for the binary boundary.
 ///
 /// All `tracing::*` macros are no-ops until a subscriber is installed, so
@@ -42,29 +24,5 @@ fn init_tracing() {
 #[tokio::main]
 async fn main() -> std::process::ExitCode {
     init_tracing();
-    let cli = delivery::cli::Cli::parse();
-
-    let result = match cli.command {
-        delivery::cli::Command::Mcp {
-            config,
-        } => delivery::cli::run_mcp(config).await,
-        delivery::cli::Command::Index(index) => match index {
-            delivery::cli::IndexCommand::Extract(selectors) => delivery::cli::run_index_extract(selectors).await,
-            delivery::cli::IndexCommand::Add {
-                selectors,
-                into,
-            } => delivery::cli::run_index_add(selectors, into).await,
-            delivery::cli::IndexCommand::Sync {
-                selectors,
-                into,
-            } => delivery::cli::run_index_sync(selectors, into).await,
-        },
-    };
-    match result {
-        Ok(code) => code,
-        Err(error) => {
-            eprintln!("error: {error:#}");
-            std::process::ExitCode::FAILURE
-        }
-    }
+    zotero_mcp::run().await
 }

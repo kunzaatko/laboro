@@ -18,8 +18,6 @@
 //! directly (no application mirror); providers declare, they never construct
 //! clients, inspect collections, or mutate Qdrant.
 
-#![allow(dead_code, reason = "Phase-4 payload contracts consumed by pipeline orchestration phases")]
-
 use std::num::NonZeroU32;
 
 use qdrant_client::qdrant::FieldType;
@@ -192,6 +190,7 @@ pub(crate) enum PayloadError {
     },
     /// Two declarations assigned incompatible schemas to the same path.
     #[error("conflicting payload index declarations for `{field_path}`: {existing:?} vs {proposed:?}")]
+    #[cfg_attr(not(test), expect(dead_code, reason = "deferred integration; wire in or delete (bd ZoteroMCP-irh)"))]
     ConflictingIndexSchema {
         field_path: String,
         existing: FieldType,
@@ -254,6 +253,7 @@ fn insert_at_root(
 /// declarations deduplicate, and two declarations assigning incompatible
 /// schemas to the same field path fail configuration before any collection
 /// mutation (`qdrant-point-contract`).
+#[cfg_attr(not(test), expect(dead_code, reason = "deferred integration; wire in or delete (bd ZoteroMCP-irh)"))]
 pub(crate) fn merged_index_declarations(parts: &[PayloadPart]) -> Result<Vec<PayloadIndexDeclaration>, PayloadError> {
     let mut merged: Vec<PayloadIndexDeclaration> = Vec::new();
     for part in parts {

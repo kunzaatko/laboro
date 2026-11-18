@@ -190,6 +190,7 @@ impl MineruCliBackend {
     }
 
     /// Create a backend with the default pinned `uvx` configuration.
+    #[cfg_attr(not(test), expect(dead_code, reason = "deferred integration; wire in or delete (bd ZoteroMCP-irh)"))]
     pub(crate) fn default_backend() -> Self {
         Self::new(MineruCliConfig::default())
     }
@@ -299,6 +300,7 @@ impl ExtractionBackend for MineruCliBackend {
 impl MineruCliBackend {
     /// Run one extraction, terminating and reaping the child on cancellation or
     /// the configured opt-in timeout (distinct failures — task 5.4).
+    #[cfg_attr(not(test), expect(dead_code, reason = "deferred integration; wire in or delete (bd ZoteroMCP-irh)"))]
     async fn extract_with_cancel(
         &self,
         source: &Path,

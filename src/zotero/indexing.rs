@@ -3,7 +3,6 @@
 //! The facade exposes only Zotero-domain records and plain byte streams. It
 //! intentionally hides generated SDK clients, routing, and transport-specific
 //! service details from semantic orchestration.
-#![allow(dead_code)] // The semantic consumer is integrated in the coordinating P5 worktree.
 
 use std::future::Future;
 
@@ -68,6 +67,7 @@ pub(crate) trait IndexingSource: std::fmt::Debug + Send + Sync {
 /// Every call stays on the requested cursor partition; implementations must
 /// not retry a partial local pass on Web or substitute one source's cursor for
 /// another.
+#[cfg_attr(not(test), expect(dead_code, reason = "deferred integration; wire in or delete (bd ZoteroMCP-irh)"))]
 pub(crate) trait IndexingReconciliationSource: std::fmt::Debug + Send + Sync {
     /// Read one stable-version pass using exactly `source`.
     fn read_reconciliation<'a>(

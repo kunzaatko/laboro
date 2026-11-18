@@ -13,8 +13,6 @@
 //! [`BundleRehydrator`] that reconstructs a bundle without exposing its
 //! internals to other storage code.
 
-#![expect(dead_code, reason = "Phase-3 retention contracts consumed by caching and pipeline code")]
-
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -111,6 +109,7 @@ pub(crate) enum StorageError {
 #[derive(Debug, Clone)]
 pub(crate) enum ArtifactSink {
     /// An in-memory named-artifact map (contract/test doubles, derived shims).
+    #[cfg_attr(not(test), expect(dead_code, reason = "deferred integration; wire in or delete (bd ZoteroMCP-irh)"))]
     Memory(Arc<Mutex<BTreeMap<String, Vec<u8>>>>),
     /// A filesystem ZIP artifact cache rooted at `dir`, retained under the
     /// physical `key`. The cache directory is not opened, created, or swept at
@@ -126,6 +125,7 @@ pub(crate) enum ArtifactSink {
 
 impl ArtifactSink {
     /// Create an empty in-memory sink.
+    #[cfg_attr(not(test), expect(dead_code, reason = "deferred integration; wire in or delete (bd ZoteroMCP-irh)"))]
     pub(crate) fn memory() -> Self {
         ArtifactSink::Memory(Arc::new(Mutex::new(BTreeMap::new())))
     }

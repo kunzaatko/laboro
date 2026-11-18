@@ -10,14 +10,6 @@
 //! Only the verified client states are retained as accessible clients and used
 //! to construct read- or write-capable services. A disabled transport is never
 //! constructed, health-checked, selected, or used as a fallback path.
-//!
-//! # Note on dead code
-//!
-//! This module is introduced in Phase 1 of the refactor and is wired into the
-//! MCP server and service layer in later phases (tasks 2.x/3.x). Until then its
-//! items are intentionally not referenced; `dead_code` is allowed module-wide
-//! with this justification rather than suppressing each item individually.
-#![allow(dead_code)]
 
 use std::fmt;
 use std::future::Future;
@@ -64,6 +56,7 @@ pub struct LocalClient<State = Validated> {
 }
 
 /// An un-validated local client (constructed but not yet health-checked).
+#[expect(dead_code, reason = "deferred integration; wire in or delete (bd ZoteroMCP-irh)")]
 pub type LocalClientUnvalidated = LocalClient<()>;
 
 impl LocalClient<()> {
@@ -147,6 +140,7 @@ pub struct RemoteClient<State = Authenticated> {
 }
 
 /// An un-authenticated remote client (constructed but not yet verified).
+#[expect(dead_code, reason = "deferred integration; wire in or delete (bd ZoteroMCP-irh)")]
 pub type RemoteClientUnauthenticated = RemoteClient<()>;
 
 impl RemoteClient<()> {
@@ -360,6 +354,7 @@ impl<'a> SelectedReadService<'a> {
         })
     }
 
+    #[expect(dead_code, reason = "deferred integration; wire in or delete (bd ZoteroMCP-irh)")]
     pub(crate) async fn get_items(
         &self,
         item_keys: &[String],
@@ -400,6 +395,7 @@ impl<'a> SelectedReadService<'a> {
         }
     }
 
+    #[expect(dead_code, reason = "deferred integration; wire in or delete (bd ZoteroMCP-irh)")]
     pub(crate) async fn get_item_children(
         &self,
         item_key: &str,
@@ -410,6 +406,7 @@ impl<'a> SelectedReadService<'a> {
         }
     }
 
+    #[expect(dead_code, reason = "deferred integration; wire in or delete (bd ZoteroMCP-irh)")]
     pub(crate) async fn get_item_children_filtered(
         &self,
         item_key: &str,
@@ -421,6 +418,7 @@ impl<'a> SelectedReadService<'a> {
         }
     }
 
+    #[cfg_attr(not(test), expect(dead_code, reason = "deferred integration; wire in or delete (bd ZoteroMCP-irh)"))]
     pub(crate) async fn search_items(
         &self,
         query: &str,
@@ -447,6 +445,7 @@ impl<'a> SelectedReadService<'a> {
         })
     }
 
+    #[expect(dead_code, reason = "deferred integration; wire in or delete (bd ZoteroMCP-irh)")]
     pub(crate) async fn list_collections(
         &self,
     ) -> Result<VersionedResponse<Vec<zotero_web::types::Collection>>, ReadError> {
@@ -472,6 +471,7 @@ impl<'a> SelectedReadService<'a> {
         })
     }
 
+    #[expect(dead_code, reason = "deferred integration; wire in or delete (bd ZoteroMCP-irh)")]
     pub(crate) async fn get_collection_items(
         &self,
         collection_key: &str,
@@ -482,6 +482,7 @@ impl<'a> SelectedReadService<'a> {
         }
     }
 
+    #[expect(dead_code, reason = "deferred integration; wire in or delete (bd ZoteroMCP-irh)")]
     pub(crate) async fn list_tags(&self) -> Result<VersionedResponse<Vec<zotero_web::types::Tag>>, ReadError> {
         match self {
             SelectedReadService::Local(svc) => svc.list_tags().await,
@@ -624,7 +625,7 @@ pub struct ZoteroDriver {
     enablement: TransportEnablement,
 }
 
-// FIX: Is this not derivable? <12-11-2026> 
+// FIX: Is this not derivable? <12-11-2026>
 impl fmt::Debug for ZoteroDriver {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
@@ -647,8 +648,10 @@ impl fmt::Debug for ZoteroDriver {
 #[derive(Debug, Clone)]
 pub struct DriverContext {
     /// Local API base URL.
+    #[expect(dead_code, reason = "deferred integration; wire in or delete (bd ZoteroMCP-irh)")]
     pub local_base_url: String,
     /// Web API base URL.
+    #[expect(dead_code, reason = "deferred integration; wire in or delete (bd ZoteroMCP-irh)")]
     pub web_base_url: String,
     /// Library type: `"users"` or `"groups"`.
     pub library_type: String,
@@ -862,6 +865,7 @@ impl ZoteroDriver {
     /// redirect first; only after a structured local unavailability does the
     /// authenticated Web transport yield the binary source. When `allow_web`
     /// is false, a local unavailability is returned unchanged.
+    #[cfg_attr(not(test), expect(dead_code, reason = "deferred integration; wire in or delete (bd ZoteroMCP-irh)"))]
     pub(crate) async fn resolve_indexing_attachment(
         &self,
         library: crate::zotero::indexing_source::LibraryIdentity,

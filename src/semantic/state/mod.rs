@@ -5,7 +5,6 @@
 //! abstraction. All multi-row state changes use short `BEGIN IMMEDIATE`
 //! transactions; external Zotero, cache, embedding, and Qdrant work belongs
 //! outside those transactions.
-#![expect(dead_code, reason = "Phase-5 ledger APIs are consumed by the orchestrator integration lane")]
 
 mod confirmation;
 mod operations;
@@ -181,6 +180,7 @@ pub(crate) enum StateError {
     #[error("job confirmation does not match the currently active immutable job")]
     StaleConfirmation,
     #[error("collection schema confirmation does not match the active reconciliation")]
+    #[cfg_attr(not(test), expect(dead_code, reason = "deferred integration; wire in or delete (bd ZoteroMCP-irh)"))]
     StaleSchemaConfirmation,
 }
 
@@ -294,6 +294,7 @@ impl SqliteIndexState {
         }))
     }
 
+    #[cfg_attr(not(test), expect(dead_code, reason = "deferred integration; wire in or delete (bd ZoteroMCP-irh)"))]
     pub(crate) fn path(&self) -> &Path {
         &self.path
     }

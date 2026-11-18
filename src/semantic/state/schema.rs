@@ -10,6 +10,7 @@ impl SqliteIndexState {
     /// Canonicalize and claim desired collection schema. Concurrent requests
     /// for the same active digest reuse one generation; a new digest cannot
     /// replace a pending/retrying/reconciling generation.
+    #[cfg_attr(not(test), expect(dead_code, reason = "deferred integration; wire in or delete (bd ZoteroMCP-irh)"))]
     pub(crate) async fn claim_collection_schema(
         &self,
         logical_collection: &str,
@@ -186,6 +187,7 @@ impl SqliteIndexState {
     /// Record retryable or terminal reconciliation failure. Retryable state
     /// retains the active generation; terminal state releases it while keeping
     /// the desired snapshot for diagnostics and a later corrected generation.
+    #[cfg_attr(not(test), expect(dead_code, reason = "deferred integration; wire in or delete (bd ZoteroMCP-irh)"))]
     pub(crate) async fn fail_collection_schema(
         &self,
         logical_collection: &str,
@@ -232,6 +234,7 @@ impl SqliteIndexState {
     /// Atomically apply a matching collection-schema confirmation, merge the
     /// desired-vs-applied vector/index staleness into every target scope in the
     /// logical collection, and advance the applied snapshot.
+    #[cfg_attr(not(test), expect(dead_code, reason = "deferred integration; wire in or delete (bd ZoteroMCP-irh)"))]
     pub(crate) async fn confirm_collection_schema(
         &self,
         logical_collection: &str,

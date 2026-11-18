@@ -18,11 +18,6 @@ use super::tools::ZoteroMcpServer;
 /// configuration and resolves the secret reference for the web API key
 /// command-scoped (MCP always needs it when a key is configured). Returns an
 /// error if the driver cannot be constructed.
-///
-/// `#[allow(dead_code)]`: this module is compiled by both the binary crate
-/// (where `serve` is the entrypoint via `delivery::cli`) and the lib crate
-/// (where `ZoteroMcpServer::new` / `configure` are the public entry points).
-#[allow(dead_code)]
 pub(crate) async fn serve(resolved: ResolvedConfig) -> anyhow::Result<()> {
     let api_key = resolved
         .zotero_api_secret()

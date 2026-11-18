@@ -21,7 +21,6 @@
 // Phase 1 ships the curated indexing-source records (freshness identity,
 // typed MIME field) ahead of their Phase 2 consumers (target resolution and
 // eligibility); the allowance expires as those consumers land.
-#![allow(dead_code)]
 
 use std::fmt;
 
@@ -106,6 +105,7 @@ pub(crate) enum FreshnessContractError {
     #[error(transparent)]
     CanonicalEncoding(#[from] CanonicalLengthOverflow),
     #[error("library type must be canonical ASCII `users` or `groups`: {value}")]
+    #[expect(dead_code, reason = "deferred integration; wire in or delete (bd ZoteroMCP-irh)")]
     InvalidLibraryType {
         value: String,
     },
@@ -145,7 +145,7 @@ pub(crate) struct AttachmentFreshnessIdentity {
 }
 
 // FIX: Why is this necessary? Shouldn't we be able to derive the whole deserialize without creating
-// this custom implementation? <12-11-2026> 
+// this custom implementation? <12-11-2026>
 impl<'de> serde::Deserialize<'de> for AttachmentFreshnessIdentity {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         #[derive(serde::Deserialize)]
@@ -553,6 +553,7 @@ impl ZoteroObservationIdentity {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum SourceOutcome {
     /// The source resolved and its bytes/metadata are usable.
+    #[cfg_attr(not(test), expect(dead_code, reason = "deferred integration; wire in or delete (bd ZoteroMCP-irh)"))]
     Available,
     /// A transient failure (transport, rate limit, server error) that a
     /// later retry may resolve. The prior successful state is preserved.
@@ -566,6 +567,7 @@ pub(crate) enum SourceOutcome {
         reason: String,
     },
     /// Authoritative deletion synchronization reported the key deleted.
+    #[cfg_attr(not(test), expect(dead_code, reason = "deferred integration; wire in or delete (bd ZoteroMCP-irh)"))]
     ConfirmedDeleted,
     /// Fresh metadata reports the item as trashed (not permanently deleted).
     ConfirmedTrashed,
@@ -586,6 +588,7 @@ pub(crate) enum SourceOutcome {
 impl SourceOutcome {
     /// Whether this outcome permits preserving prior successful state and
     /// retrying later.
+    #[cfg_attr(not(test), expect(dead_code, reason = "deferred integration; wire in or delete (bd ZoteroMCP-irh)"))]
     pub(crate) const fn is_retryable(&self) -> bool {
         matches!(self, Self::RetryablyUnavailable { .. } | Self::MissingBytes { .. } | Self::NotConfigured)
     }
@@ -684,6 +687,7 @@ pub(crate) enum AttachmentSource {
 
 impl AttachmentSource {
     /// The stable kind label used by dry-run plan records.
+    #[cfg_attr(not(test), expect(dead_code, reason = "deferred integration; wire in or delete (bd ZoteroMCP-irh)"))]
     pub(crate) const fn kind(&self) -> &'static str {
         match self {
             Self::LocalStored {

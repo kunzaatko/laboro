@@ -87,7 +87,6 @@ impl ZoteroConfig {
     /// Retained for the config-routing boundary tests; the shared execution
     /// gateway (`crate::zotero::client::Client`) now owns transport construction
     /// via `Source`, superseding direct `ZoteroConfig` client building.
-    #[allow(dead_code)]
     pub fn local_client(&self) -> Result<zotero_web::Client, ZoteroApiError> {
         Ok(zotero_web::Client::new(&self.local_base_url))
     }
@@ -102,7 +101,6 @@ impl ZoteroConfig {
     /// Retained for the config-routing boundary tests; the shared execution
     /// gateway (`crate::zotero::client::Client`) now owns transport construction
     /// via `Source`, superseding direct `ZoteroConfig` client building.
-    #[allow(dead_code)]
     pub fn web_client(&self) -> Result<zotero_web::Client, ZoteroApiError> {
         if self.api_key.is_none() {
             return Err(ZoteroApiError::Config("API key required for web API access".into()));

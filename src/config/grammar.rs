@@ -230,7 +230,7 @@ impl VectorBindingRaw {
     /// is `cosine` when omitted. Sparse vectors never carry a distance (the
     /// loader rejects that combination during validation), so `dense=false`
     /// yields `None`.
-    #[allow(dead_code)] // consumed with collection reconciliation (phase 4)
+    #[expect(dead_code, reason = "deferred integration; wire in or delete (bd ZoteroMCP-irh)")]
     pub(crate) fn effective_distance(&self, dense: bool) -> Option<DistanceKind> {
         if dense {
             Some(self.distance.unwrap_or(DistanceKind::Cosine))

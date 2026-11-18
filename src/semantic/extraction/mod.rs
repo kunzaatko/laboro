@@ -25,8 +25,6 @@
 //! consumer sees a uniform `Box<dyn Error>`. This module must not depend on
 //! document, chunking, storage, Qdrant, or MCP internals.
 
-#![expect(dead_code, reason = "Phase-1 semantic extraction contracts consumed by later pipeline phases")]
-
 pub(crate) mod mineru;
 pub(crate) mod text_only;
 
@@ -82,6 +80,7 @@ impl ExtractionId {
     }
 
     /// Borrow the underlying id string.
+    #[cfg_attr(not(test), expect(dead_code, reason = "deferred integration; wire in or delete (bd ZoteroMCP-irh)"))]
     pub(crate) fn as_str(&self) -> &str {
         &self.0
     }
@@ -111,6 +110,7 @@ impl fmt::Display for ExtractionId {
 /// `Box<dyn std::error::Error + Send + Sync>` and provider code returns its own
 /// typed error type. This is a runtime behavior seam; implementations are
 /// `Send + Sync` so a backend value can be shared across async contexts.
+#[expect(dead_code, reason = "deferred integration; wire in or delete (bd ZoteroMCP-irh)")]
 pub(crate) trait ExtractionBackend: fmt::Debug + Send + Sync {
     /// Extract structured content from the input, returning the
     /// extraction identity and the lossless artifact bundle.
@@ -148,6 +148,7 @@ pub(crate) trait ExtractionBackend: fmt::Debug + Send + Sync {
 #[derive(Debug)]
 pub(crate) struct ExtractionResult {
     /// Deterministic identity of this extraction run.
+    #[cfg_attr(not(test), expect(dead_code, reason = "deferred integration; wire in or delete (bd ZoteroMCP-irh)"))]
     pub(crate) id: ExtractionId,
     /// Reference to the lossless provider artifact bundle.
     pub(crate) bundle: Box<dyn ProviderArtifactBundle>,

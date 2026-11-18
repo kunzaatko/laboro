@@ -56,39 +56,18 @@ mod boundary_tests;
 // Re-exported items form the curated boundary that future consumers (`indexing`)
 // will depend on. They are a deliberate API surface, so unused-by-current-code
 // re-exports are suppressed here rather than flagged as accidental imports.
-#[allow(unused_imports)]
 pub(crate) use contracts::{
-    AttachmentOperation, AttachmentSelectionMode, Collection, CollectionListParams, CollectionOperation,
-    FulltextContent, FulltextMode, Item, ItemBundle, ItemOperation, PartialFailure, PatchChanges, ReadError, Relation,
-    SearchParams, Tag, TagListParams, VersionedResponse, WriteConflict, WriteError, WriteOptions, WriteOutcome,
-    WriteOutcomeStatus, WriteResult, decode_cursor, encode_cursor,
+    AttachmentOperation, AttachmentSelectionMode, Collection, CollectionListParams, CollectionOperation, FulltextMode,
+    Item, ItemBundle, ItemOperation, PartialFailure, ReadError, SearchParams, Tag, TagListParams, WriteError,
+    WriteOptions, WriteOutcome, WriteOutcomeStatus, decode_cursor, encode_cursor,
 };
 
 // Driver / selection surface.
-#[allow(unused_imports)]
-pub(crate) use driver::{DriverError, LibraryIdentity, SelectedReadService, TransportEnablement, ZoteroDriver};
+pub(crate) use driver::{LibraryIdentity, TransportEnablement, ZoteroDriver};
 
 // Curated indexing-source records and the SDK-backed read capability
 // (`zotero-indexing-source-contract`; consumed by semantic orchestration).
-#[allow(unused_imports)]
-pub(crate) use indexing::{IndexingReconciliationSource, IndexingSource};
-#[allow(unused_imports)]
-pub(crate) use indexing_service::{
-    AttachmentMetadataResolution, ChangedCollection, ChangedItem, ChangedVersion, DeletedKeys,
-    ReconciliationObservations, VersionObservations,
-};
-#[allow(unused_imports)]
-pub(crate) use indexing_service::{IndexingSourceError, IndexingSourceReads};
-#[allow(unused_imports)]
-pub(crate) use indexing_source::{
-    AttachmentFreshnessIdentity, AttachmentMediaType, AttachmentPayloadFields, AttachmentSource, CollectionMembership,
-    CuratedCreator, CuratedLink, CuratedTag, FreshnessContractError, ItemSelector, LibraryType, ObjectVersion,
-    ObservationSource, ParentPayloadFields, ResolvedAttachmentMetadata, ResolvedAttachmentTarget, ResolvedParentItem,
-    ServerId, SourceOutcome, TitleSelector, ZoteroObservationIdentity,
-};
 
 // The MCP `LibraryIdentity` above is its serialized context envelope. This
 // alias exposes the canonical numeric identity used by semantic indexing
 // without conflating the two contracts.
-#[allow(unused_imports)]
-pub(crate) use indexing_source::LibraryIdentity as IndexingLibraryIdentity;

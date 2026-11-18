@@ -97,9 +97,11 @@ pub(crate) enum IndexingSourceError {
     ParentNotFound,
     /// No child attachment satisfied the parent/`application/pdf` contract.
     #[error("no compatible PDF attachment under parent {0}")]
+    #[cfg_attr(not(test), expect(dead_code, reason = "deferred integration; wire in or delete (bd ZoteroMCP-irh)"))]
     NoCompatibleAttachment(String),
     /// More than one child attachment satisfied the contract.
     #[error("ambiguous PDF attachments under parent {0}: {1}")]
+    #[cfg_attr(not(test), expect(dead_code, reason = "deferred integration; wire in or delete (bd ZoteroMCP-irh)"))]
     AmbiguousAttachment(String, String),
     /// A raw read could not be decoded into its expected shape.
     #[error("indexing-source decode failed: {0}")]
@@ -116,6 +118,7 @@ pub(crate) enum IndexingSourceError {
 
 /// One changed Zotero object version observation: object key and version.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(not(test), expect(dead_code, reason = "deferred integration; wire in or delete (bd ZoteroMCP-irh)"))]
 pub(crate) struct ChangedVersion {
     pub(crate) key: String,
     pub(crate) version: ObjectVersion,
@@ -125,6 +128,7 @@ pub(crate) struct ChangedVersion {
 /// response. These keys are authoritative permanent-deletion evidence; an
 /// isolated item/file 404 is never treated as deletion.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[cfg_attr(not(test), expect(dead_code, reason = "deferred integration; wire in or delete (bd ZoteroMCP-irh)"))]
 pub(crate) struct DeletedKeys {
     pub(crate) items: Vec<String>,
     pub(crate) collections: Vec<String>,
@@ -140,13 +144,14 @@ pub(crate) struct DeletedKeys {
 /// observed response reports the same version; otherwise the pass must
 /// restart from the previously committed cursor.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[cfg_attr(not(test), expect(dead_code, reason = "deferred integration; wire in or delete (bd ZoteroMCP-irh)"))]
 pub(crate) struct VersionObservations {
     observed: Vec<Option<i64>>,
 }
 
-#[allow(dead_code, reason = "consumed with Phase-5 reconciliation persistence")]
 impl VersionObservations {
     /// Records one response's `Last-Modified-Version` observation.
+    #[cfg_attr(not(test), expect(dead_code, reason = "deferred integration; wire in or delete (bd ZoteroMCP-irh)"))]
     pub(crate) fn observe(&mut self, library_version: Option<i64>) {
         self.observed.push(library_version);
     }
@@ -155,6 +160,7 @@ impl VersionObservations {
     /// reported the same version; `None` when any response omitted the
     /// header, observations disagree, or nothing was observed. A missing
     /// observation is instability, never silently skipped.
+    #[cfg_attr(not(test), expect(dead_code, reason = "deferred integration; wire in or delete (bd ZoteroMCP-irh)"))]
     pub(crate) fn stable_candidate(&self) -> Option<i64> {
         if self.observed.is_empty() {
             return None;
@@ -164,6 +170,7 @@ impl VersionObservations {
     }
 
     /// Whether responses disagreed (the pass must restart).
+    #[cfg_attr(not(test), expect(dead_code, reason = "deferred integration; wire in or delete (bd ZoteroMCP-irh)"))]
     pub(crate) fn is_unstable(&self) -> bool {
         !self.observed.is_empty() && self.stable_candidate().is_none()
     }
@@ -176,6 +183,7 @@ impl VersionObservations {
 /// jobs/cursor transaction, and dispatch belong to the semantic orchestrator
 /// (Phase 5); Zotero never writes ledger state.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[cfg_attr(not(test), expect(dead_code, reason = "deferred integration; wire in or delete (bd ZoteroMCP-irh)"))]
 pub(crate) struct ReconciliationObservations {
     pub(crate) changed_item_versions: Vec<ChangedVersion>,
     pub(crate) changed_collection_versions: Vec<ChangedVersion>,
@@ -192,13 +200,13 @@ pub(crate) struct ReconciliationObservations {
     pub(crate) server_id_stable: bool,
 }
 
-#[allow(dead_code, reason = "consumed with Phase-5 reconciliation persistence")]
 impl ReconciliationObservations {
     /// The one cursor gate for a reconciliation pass: the candidate next
     /// library version only when every version observation agrees AND the
     /// observed server identity is usable for this source's partition.
     /// Callers consume this accessor instead of testing the underlying
     /// signals independently.
+    #[cfg_attr(not(test), expect(dead_code, reason = "deferred integration; wire in or delete (bd ZoteroMCP-irh)"))]
     pub(crate) fn stable_candidate(&self) -> Option<i64> {
         if !self.server_id_stable {
             return None;
@@ -210,6 +218,7 @@ impl ReconciliationObservations {
 /// One curated changed-item record produced by batched key fetch: identity,
 /// classification, and (for regular items) the curated payload projection.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(not(test), expect(dead_code, reason = "deferred integration; wire in or delete (bd ZoteroMCP-irh)"))]
 pub(crate) struct ChangedItem {
     pub(crate) key: String,
     pub(crate) version: ObjectVersion,
@@ -227,6 +236,7 @@ pub(crate) struct ChangedItem {
 
 /// Attachment-specific metadata carried on a changed attachment record.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(not(test), expect(dead_code, reason = "deferred integration; wire in or delete (bd ZoteroMCP-irh)"))]
 pub(crate) struct ChangedAttachmentMetadata {
     pub(crate) payload: AttachmentPayloadFields,
     pub(crate) md5: Option<String>,
@@ -238,7 +248,6 @@ pub(crate) struct ChangedAttachmentMetadata {
 /// allowing the caller to report a per-target warning without aborting sibling
 /// resolution.
 #[derive(Debug)]
-#[allow(dead_code)] // Semantic planning consumes these per-target outcomes in the coordinating P5 worktree.
 pub(crate) struct AttachmentMetadataResolution {
     pub(crate) key: String,
     pub(crate) result: Result<ResolvedAttachmentMetadata, IndexingSourceError>,
@@ -246,6 +255,7 @@ pub(crate) struct AttachmentMetadataResolution {
 
 /// A curated changed collection record: key, version, name, and parent key.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(not(test), expect(dead_code, reason = "deferred integration; wire in or delete (bd ZoteroMCP-irh)"))]
 pub(crate) struct ChangedCollection {
     pub(crate) key: String,
     pub(crate) version: ObjectVersion,
@@ -260,6 +270,7 @@ const PAGE_LIMIT: u32 = 100;
 
 /// The maximum number of item keys per batched `itemKey` request
 /// (Zotero web API limit).
+#[cfg_attr(not(test), expect(dead_code, reason = "deferred integration; wire in or delete (bd ZoteroMCP-irh)"))]
 const MAX_BATCH_KEYS: usize = 50;
 
 /// Lazily-built no-redirect client for the local `file://` redirect probe.
@@ -284,7 +295,6 @@ fn local_file_probe() -> &'static reqwest::Client {
 /// `ZoteroDriver` composes this transport-local surface into the curated
 /// [`crate::zotero::indexing::IndexingSource`] facade; semantic orchestration
 /// never receives the transport-specific service directly.
-#[allow(dead_code)]
 pub(crate) trait IndexingSourceReads {
     /// Resolves one parent item by canonical key or exact normalized title.
     async fn resolve_parent_item(&self, selector: &ItemSelector) -> Result<ResolvedParentItem, IndexingSourceError>;
@@ -317,6 +327,7 @@ pub(crate) trait IndexingSourceReads {
     /// THIS transport only: a local service probes the local file redirect; a
     /// remote service yields a Web-binary source. The local-to-Web fallback
     /// policy is composed by the driver, which owns both transports.
+    #[cfg_attr(not(test), expect(dead_code, reason = "deferred integration; wire in or delete (bd ZoteroMCP-irh)"))]
     async fn resolve_indexing_attachment(
         &self,
         library: LibraryIdentity,
@@ -344,13 +355,16 @@ pub(crate) trait IndexingSourceReads {
     ) -> Result<futures::stream::BoxStream<'static, Result<bytes::Bytes, std::io::Error>>, SourceOutcome>;
 
     /// Reads one stable-version reconciliation pass from `since`.
+    #[cfg_attr(not(test), expect(dead_code, reason = "deferred integration; wire in or delete (bd ZoteroMCP-irh)"))]
     async fn read_reconciliation(&self, since: i64) -> Result<ReconciliationObservations, IndexingSourceError>;
 
     /// Fetches changed items by key in documented batch sizes (max 50 keys
     /// per request), projected into curated records.
+    #[cfg_attr(not(test), expect(dead_code, reason = "deferred integration; wire in or delete (bd ZoteroMCP-irh)"))]
     async fn fetch_changed_items(&self, keys: &[String]) -> Result<Vec<ChangedItem>, IndexingSourceError>;
 
     /// Fetches changed collections by key (one request per key).
+    #[cfg_attr(not(test), expect(dead_code, reason = "deferred integration; wire in or delete (bd ZoteroMCP-irh)"))]
     async fn fetch_changed_collections(&self, keys: &[String]) -> Result<Vec<ChangedCollection>, IndexingSourceError>;
 }
 
@@ -827,6 +841,7 @@ use crate::integrations::ZoteroApiError;
 /// One raw response observation: the `Last-Modified-Version` and
 /// `Zotero-Server-ID` header values as sent.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(not(test), expect(dead_code, reason = "deferred integration; wire in or delete (bd ZoteroMCP-irh)"))]
 pub(crate) struct PageObservation {
     pub(crate) library_version: Option<i64>,
     pub(crate) server_id: Option<ServerId>,
@@ -836,6 +851,7 @@ pub(crate) struct PageObservation {
 #[derive(Debug, Clone)]
 struct FetchedCollection {
     key: String,
+    #[cfg_attr(not(test), expect(dead_code, reason = "deferred integration; wire in or delete (bd ZoteroMCP-irh)"))]
     version: ObjectVersion,
     name: String,
     parent_key: Option<String>,
@@ -1064,6 +1080,7 @@ where
     /// Projects one changed item through the generated source adapter. Parent
     /// memberships are resolved with the same full-path enrichment as direct
     /// reads; one cache is shared across the entire changed-item batch.
+    #[cfg_attr(not(test), expect(dead_code, reason = "deferred integration; wire in or delete (bd ZoteroMCP-irh)"))]
     async fn curate_changed_item(
         &self,
         item: types::Item,
@@ -1390,6 +1407,7 @@ where
     ///
     /// Deleted items participate in reconciliation, so the read includes
     /// trashed objects (`includeTrashed=1`).
+    #[cfg_attr(not(test), expect(dead_code, reason = "deferred integration; wire in or delete (bd ZoteroMCP-irh)"))]
     async fn read_item_versions_pages(
         &self,
         since: i64,
@@ -1447,6 +1465,7 @@ where
     /// observations. Mirrors [`Self::read_item_versions_pages`] without the
     /// trashed inclusion: collection deletion is observed through the
     /// collection versions themselves.
+    #[cfg_attr(not(test), expect(dead_code, reason = "deferred integration; wire in or delete (bd ZoteroMCP-irh)"))]
     async fn read_collection_versions_pages(
         &self,
         since: i64,
@@ -1501,6 +1520,7 @@ where
     /// Reads the one non-paginated `/deleted?since=` response. Unknown keys
     /// in the live response (e.g. `settings`) are ignored by the typed
     /// decoder.
+    #[cfg_attr(not(test), expect(dead_code, reason = "deferred integration; wire in or delete (bd ZoteroMCP-irh)"))]
     async fn read_deleted(
         &self,
         since: i64,
@@ -1543,6 +1563,7 @@ where
 /// Folds one `format=versions` page into the accumulated changed-version
 /// list, ordered by key so accumulation is deterministic, and returns the
 /// page length.
+#[cfg_attr(not(test), expect(dead_code, reason = "deferred integration; wire in or delete (bd ZoteroMCP-irh)"))]
 fn fold_versions_page(page: &types::VersionMap, versions: &mut Vec<ChangedVersion>) -> u64 {
     let mut pairs: Vec<ChangedVersion> = page
         .iter()

@@ -16,7 +16,6 @@
 
 // The point-identity contract landed ahead of its remaining orchestration
 // consumers; the allowance expires as those consumers land.
-#![allow(dead_code)]
 
 use std::collections::HashSet;
 

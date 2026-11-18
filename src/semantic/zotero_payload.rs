@@ -16,8 +16,6 @@
 //! Qdrant payload is a semantic-capability contract; the Zotero capability
 //! supplies the curated values through its concrete contracts.
 
-#![allow(dead_code, reason = "Phase-4 payload parts consumed by pipeline orchestration phases")]
-
 use std::num::NonZeroU32;
 
 use qdrant_client::qdrant::FieldType;
@@ -112,9 +110,9 @@ impl PayloadPartProvider for ResolvedAttachmentMetadata {
 mod tests {
     use super::*;
     use crate::zotero::indexing_source::{
-        AttachmentFreshnessIdentity, AttachmentMediaType, AttachmentPayloadFields, AttachmentSource,
-        CollectionMembership, CuratedCreator, CuratedLink, CuratedTag, LibraryIdentity, LibraryType, ObjectVersion,
-        ObservationSource, ParentPayloadFields, ZoteroObservationIdentity,
+        AttachmentMediaType, AttachmentPayloadFields, AttachmentSource, CollectionMembership, CuratedCreator,
+        CuratedLink, CuratedTag, LibraryIdentity, LibraryType, ObjectVersion, ObservationSource, ParentPayloadFields,
+        ZoteroObservationIdentity,
     };
     use serde_json::json;
 
@@ -134,10 +132,6 @@ mod tests {
 
     fn observation() -> ZoteroObservationIdentity {
         ZoteroObservationIdentity::new(ObservationSource::Local, Some(ObjectVersion(7)), None)
-    }
-
-    fn freshness() -> AttachmentFreshnessIdentity {
-        AttachmentFreshnessIdentity::new(library(), "ATTACH01", "Report.pdf", None, None, None).expect("freshness")
     }
 
     fn parent(fields: ParentPayloadFields) -> ResolvedParentItem {

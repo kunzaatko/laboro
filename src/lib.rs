@@ -34,6 +34,25 @@ pub mod mcp_server {
 #[path = "httpmock_client_tests.rs"]
 mod httpmock_client_tests;
 
+#[cfg(test)]
+mod routing_boundary_tests;
+
+#[cfg(test)]
+#[allow(dead_code, reason = "unit tests exercise selected pure build generators")]
+#[path = "../build_support/mod.rs"]
+mod build_support;
+#[cfg(test)]
+mod schema_codegen_tests;
+
+/// Binary entry point: parses the command line and runs the selected command.
+///
+/// The binary target is a one-line wrapper over this function so the whole
+/// module tree is compiled once, as part of the library.
+#[doc(hidden)]
+pub async fn run() -> std::process::ExitCode {
+    delivery::cli::run().await
+}
+
 #[cfg(feature = "test-support")]
 #[doc(hidden)]
 /// Narrow re-exports for the `zotero-mcp-tests` workspace member.

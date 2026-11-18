@@ -400,7 +400,6 @@ pub struct WriteResult {
 // types as its tool input schemas (serialization is identical).
 
 /// Common write options for batch operations.
-#[allow(dead_code)]
 #[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct WriteOptions {
@@ -421,7 +420,6 @@ pub struct WriteOptions {
 }
 
 /// A relation reference for write operations.
-#[allow(dead_code)]
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Relation {
@@ -430,7 +428,6 @@ pub struct Relation {
 }
 
 /// Field-level patch changes for items.
-#[allow(dead_code)]
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PatchChanges {
@@ -439,7 +436,6 @@ pub struct PatchChanges {
 }
 
 /// Discriminated batch operation for `zotero_write_items`.
-#[allow(dead_code)]
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum ItemOperation {
@@ -487,7 +483,6 @@ pub enum ItemOperation {
 }
 
 /// Discriminated batch operation for `zotero_write_collections`.
-#[allow(dead_code)]
 #[allow(clippy::enum_variant_names)]
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(tag = "op", rename_all = "snake_case")]
@@ -513,7 +508,6 @@ pub enum CollectionOperation {
 }
 
 /// Discriminated batch operation for `zotero_write_attachments`.
-#[allow(dead_code)]
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum AttachmentOperation {
@@ -570,12 +564,13 @@ pub(crate) struct SearchParams<'a> {
 }
 
 /// Parameters for a paginated collection listing (domain read option).
-#[allow(dead_code)]
 #[derive(Debug, Clone)]
 pub(crate) struct CollectionListParams<'a> {
     /// List only the sub-collections of this collection, when set.
+    #[expect(dead_code, reason = "accepted but not yet honoured by the read path (bd ZoteroMCP-irh)")]
     pub root_collection_key: Option<&'a str>,
     /// Include trashed collections in the results.
+    #[expect(dead_code, reason = "accepted but not yet honoured by the read path (bd ZoteroMCP-irh)")]
     pub include_trashed: bool,
     /// Maximum number of results to return.
     pub limit: Option<usize>,
@@ -584,7 +579,6 @@ pub(crate) struct CollectionListParams<'a> {
 }
 
 /// Parameters for a paginated tag listing (domain read option).
-#[allow(dead_code)]
 #[derive(Debug, Clone)]
 pub(crate) struct TagListParams<'a> {
     /// Prefix filter applied to tag names (Zotero `q` parameter).
@@ -592,6 +586,7 @@ pub(crate) struct TagListParams<'a> {
     /// List only the tags of this collection, when set.
     pub collection_key: Option<&'a str>,
     /// Restrict to tags used by this item type, when set.
+    #[expect(dead_code, reason = "accepted but not yet honoured by the read path (bd ZoteroMCP-irh)")]
     pub item_type: Option<&'a str>,
     /// Maximum number of results to return.
     pub limit: Option<usize>,

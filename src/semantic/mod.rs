@@ -60,28 +60,7 @@ mod state;
 pub(crate) mod storage;
 pub(crate) mod zotero_payload;
 
-#[allow(unused_imports)]
-pub(crate) use planning::{
-    AggregateStatus, CollectionSelection, ConfirmedVectorSync, DesiredPoint, DesiredVectorMembership,
-    PlanContractError, PointDeletion, PriorMembership, ReasonCode, SelectorUnion, TargetOutcome, TargetOutcomeKind,
-    VectorSyncPlan,
-};
-#[allow(unused_imports)]
-pub(crate) use point_identity::PointIdentityInputs;
-#[allow(unused_imports)]
-pub(crate) use provider::ProviderId;
-
 // Curated `pub(crate)` re-exports for consumers within the crate. Provider
 // types are intentionally NOT re-exported here — they live under `extraction`
 // for consumers that select a specific provider.
-#[allow(unused_imports)]
-pub(crate) use chunking::{BBox, Chunker, ChunkerIdentity, ConfigHash, TextRange};
-#[allow(unused_imports)]
-pub(crate) use extraction::{ExtractionId, ExtractionResult, ProviderArtifactBundle};
-#[allow(unused_imports)]
-pub(crate) use payload::{PayloadIndexDeclaration, PayloadPart, PayloadPartProvider, PayloadRoot};
-#[allow(unused_imports)]
-pub(crate) use provenance::{
-    CanonicalProvenance, ChunkProvenance, ContentProvenance, ExtractionProvenance, PersistedProviderProvenance,
-    ProviderProvenance, SourceTier,
-};
+pub(crate) use chunking::Chunker;

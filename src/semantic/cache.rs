@@ -22,7 +22,6 @@
 // own tests until extraction acquisition wires it into the orchestrator
 // (task 3.6); `expect` would be flagged unfulfilled under `--all-targets`
 // since tests exercise every item.
-#![allow(dead_code)]
 
 use std::collections::BTreeMap;
 use std::io::Write;
@@ -87,6 +86,7 @@ impl ExtractionCacheKey {
 /// (`ocr-cache-key-invalidation`: "Cache entries SHALL expose
 /// filesystem-derived lifecycle states").
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(not(test), expect(dead_code, reason = "deferred integration; wire in or delete (bd ZoteroMCP-irh)"))]
 pub(crate) enum CacheEntryState {
     /// No final ZIP, live publication lock, or temporary publisher file.
     Missing,
@@ -167,6 +167,7 @@ impl ZipArtifactCache {
     /// temporary publisher files, and validation result. Path existence alone
     /// never implies validity, and a non-regular final entry (e.g. a symlink)
     /// is invalid rather than followed.
+    #[cfg_attr(not(test), expect(dead_code, reason = "deferred integration; wire in or delete (bd ZoteroMCP-irh)"))]
     pub(crate) fn state(&self, key: &ExtractionCacheKey, validator: &dyn BundleRehydrator) -> CacheEntryState {
         let path = self.path_for(key);
         if self.is_regular_final(&path) {
@@ -352,6 +353,7 @@ impl ZipArtifactCache {
     /// is removed — but only under the per-key publication lock and only after
     /// re-checking it, so a concurrently published VALID replacement is never
     /// deleted, and transient I/O failures never delete anything.
+    #[cfg_attr(not(test), expect(dead_code, reason = "deferred integration; wire in or delete (bd ZoteroMCP-irh)"))]
     pub(crate) fn load_named(
         &self,
         key: &ExtractionCacheKey,
@@ -383,6 +385,7 @@ impl ZipArtifactCache {
     /// is never deleted. If a fresh publisher holds the lock, removal is
     /// skipped: the publisher's own existing-final handling owns the
     /// decision.
+    #[cfg_attr(not(test), expect(dead_code, reason = "deferred integration; wire in or delete (bd ZoteroMCP-irh)"))]
     fn remove_under_lock(&self, key: &ExtractionCacheKey, path: &Path, still_invalid: impl Fn(&Path) -> bool) {
         let lock = self.lock_for(key);
         let token = next_lock_token();
@@ -600,6 +603,7 @@ fn next_lock_token() -> String {
 /// Whether an error confirms the entry's CONTENT is invalid (as opposed to a
 /// transient or environmental I/O failure, which must never trigger entry
 /// removal).
+#[cfg_attr(not(test), expect(dead_code, reason = "deferred integration; wire in or delete (bd ZoteroMCP-irh)"))]
 fn is_content_invalid(error: &StorageError) -> bool {
     matches!(error, StorageError::Zip(_) | StorageError::InvalidEntry(_) | StorageError::UnsafeArtifactName(_))
 }

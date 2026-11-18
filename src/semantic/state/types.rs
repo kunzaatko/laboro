@@ -279,6 +279,7 @@ impl JobFailure {
 /// Source-specific library cursor partition. Web uses the independent fixed
 /// identity `web`; local rows require the Zotero server ID.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(not(test), expect(dead_code, reason = "deferred integration; wire in or delete (bd ZoteroMCP-irh)"))]
 pub(crate) struct CursorPartition {
     pub(crate) source: ObservationSource,
     pub(crate) server_identity: String,
@@ -286,6 +287,7 @@ pub(crate) struct CursorPartition {
 }
 
 impl CursorPartition {
+    #[cfg_attr(not(test), expect(dead_code, reason = "deferred integration; wire in or delete (bd ZoteroMCP-irh)"))]
     pub(crate) fn new(
         source: ObservationSource,
         server_id: Option<&ServerId>,
@@ -313,6 +315,7 @@ impl CursorPartition {
 /// from it. Construction proves every observed library version agrees with the
 /// candidate cursor and prevents scoped intervals entering the atomic API.
 #[derive(Debug, Clone)]
+#[cfg_attr(not(test), expect(dead_code, reason = "deferred integration; wire in or delete (bd ZoteroMCP-irh)"))]
 pub(crate) struct StableSourceInterval {
     pub(crate) partition: CursorPartition,
     pub(crate) expected_cursor: Option<u64>,
@@ -321,6 +324,7 @@ pub(crate) struct StableSourceInterval {
 }
 
 impl StableSourceInterval {
+    #[cfg_attr(not(test), expect(dead_code, reason = "deferred integration; wire in or delete (bd ZoteroMCP-irh)"))]
     pub(crate) fn new(
         partition: CursorPartition,
         expected_cursor: Option<u64>,
@@ -362,6 +366,7 @@ pub(crate) struct CollectionSchemaSnapshot {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(not(test), expect(dead_code, reason = "deferred integration; wire in or delete (bd ZoteroMCP-irh)"))]
 pub(crate) enum SchemaClaimResult {
     Claimed {
         generation: u64,
@@ -407,6 +412,7 @@ pub(crate) enum SchemaReconcileState {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(not(test), expect(dead_code, reason = "deferred integration; wire in or delete (bd ZoteroMCP-irh)"))]
 pub(crate) struct SchemaFailure {
     pub(crate) category: String,
     pub(crate) message: String,
@@ -414,6 +420,7 @@ pub(crate) struct SchemaFailure {
 }
 
 impl SchemaFailure {
+    #[cfg_attr(not(test), expect(dead_code, reason = "deferred integration; wire in or delete (bd ZoteroMCP-irh)"))]
     pub(crate) fn new(
         category: impl Into<String>,
         message: impl Into<String>,

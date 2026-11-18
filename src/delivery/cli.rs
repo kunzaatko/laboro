@@ -117,6 +117,33 @@ impl IndexSelectors {
     }
 }
 
+/// Parses the command line, dispatches to the selected command, and maps the
+/// outcome to a process exit code (errors are reported on stderr).
+pub(crate) async fn run() -> std::process::ExitCode {
+    let cli = Cli::parse();
+    let result = match cli.command {
+        Command::Mcp {
+            config,
+        } => run_mcp(config).await,
+        Command::Index(IndexCommand::Extract(selectors)) => run_index_extract(selectors).await,
+        Command::Index(IndexCommand::Add {
+            selectors,
+            into,
+        }) => run_index_add(selectors, into).await,
+        Command::Index(IndexCommand::Sync {
+            selectors,
+            into,
+        }) => run_index_sync(selectors, into).await,
+    };
+    match result {
+        Ok(code) => code,
+        Err(error) => {
+            eprintln!("error: {error:#}");
+            std::process::ExitCode::FAILURE
+        }
+    }
+}
+
 /// Loads one typed configuration for an invocation.
 fn load_config(source: ConfigSource) -> anyhow::Result<ResolvedConfig> {
     crate::config::load(source).map_err(|error| anyhow::anyhow!(error.to_string()))
@@ -133,10 +160,6 @@ fn report(status: AggregateStatus, detail: &str) {
 }
 
 /// Run the MCP server until the transport closes.
-///
-/// `#[allow(dead_code)]`: called only from `main.rs` (the binary target), so
-/// this is "dead" in the lib target.
-#[allow(dead_code)]
 pub(crate) async fn run_mcp(config: Option<std::path::PathBuf>) -> anyhow::Result<std::process::ExitCode> {
     let resolved = load_config(match config {
         Some(path) => ConfigSource::Explicit(path),
@@ -150,10 +173,6 @@ pub(crate) async fn run_mcp(config: Option<std::path::PathBuf>) -> anyhow::Resul
 ///
 /// Uses the same semantic plan for preview and execution; delivery only renders
 /// safe summary facts and maps the aggregate exit status.
-///
-/// `#[allow(dead_code)]`: called only from `main.rs` (the binary target), so
-/// this is "dead" in the lib target.
-#[allow(dead_code)]
 pub(crate) async fn run_index_extract(selectors: IndexSelectors) -> anyhow::Result<std::process::ExitCode> {
     let resolved = load_config(selectors.config_source())?;
     let union = selectors.union().require_explicit_selection()?;
@@ -189,10 +208,6 @@ pub(crate) async fn run_index_extract(selectors: IndexSelectors) -> anyhow::Resu
 }
 
 /// Add the selected content to the semantic index.
-///
-/// `#[allow(dead_code)]`: called only from `main.rs` (the binary target), so
-/// this is "dead" in the lib target.
-#[allow(dead_code)]
 pub(crate) async fn run_index_add(
     selectors: IndexSelectors,
     into: Option<String>,
@@ -214,10 +229,6 @@ pub(crate) async fn run_index_add(
 ///
 /// Inspect the ledger before constructing source clients. The absence of
 /// tracked scopes is genuine no-work; nonempty vector execution is deferred.
-///
-/// `#[allow(dead_code)]`: called only from `main.rs` (the binary target), so
-/// this is "dead" in the lib target.
-#[allow(dead_code)]
 pub(crate) async fn run_index_sync(
     selectors: IndexSelectors,
     into: Option<String>,

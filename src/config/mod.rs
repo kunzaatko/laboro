@@ -68,7 +68,7 @@ pub(crate) enum ConfigError {
     #[error("secret reference {field} is unset or empty (environment variable {env_var})")]
     /// Referenced-secret failure for later-phase command-scoped semantics
     /// (embedding/Qdrant secrets resolve when their clients construct).
-    #[allow(dead_code)]
+    #[cfg_attr(not(test), expect(dead_code, reason = "deferred integration; wire in or delete (bd ZoteroMCP-irh)"))]
     MissingSecret {
         field: &'static str,
         env_var: String,
@@ -116,10 +116,11 @@ pub(crate) struct ResolvedStorage {
 /// strict validation, including unused profiles and references.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct SemanticVectorConfig {
+    #[cfg_attr(not(test), expect(dead_code, reason = "deferred integration; wire in or delete (bd ZoteroMCP-irh)"))]
     pub(crate) qdrant: Option<grammar::QdrantRaw>,
-    #[allow(dead_code)] // consumed with the embedding client construction (phase 3+)
     pub(crate) embedding: Option<grammar::EmbeddingRaw>,
     pub(crate) collections: Option<grammar::CollectionsRaw>,
+    #[cfg_attr(not(test), expect(dead_code, reason = "deferred integration; wire in or delete (bd ZoteroMCP-irh)"))]
     pub(crate) retrieval: Option<grammar::RetrievalRaw>,
 }
 
@@ -127,7 +128,7 @@ impl SemanticVectorConfig {
     /// True when the semantic search capability could activate: a complete
     /// semantic collection/retrieval configuration exists (including a Qdrant
     /// endpoint and a bound collection with at least one named vector).
-    #[allow(dead_code)] // consumed when the MCP server registers semantic search (phase 2/3)
+    #[cfg_attr(not(test), expect(dead_code, reason = "deferred integration; wire in or delete (bd ZoteroMCP-irh)"))]
     pub(crate) fn has_complete_search_configuration(&self) -> bool {
         if self.qdrant.is_none() {
             return false;
@@ -149,11 +150,9 @@ impl SemanticVectorConfig {
 }
 
 /// Immutable resolved configuration for the process lifetime.
-#[allow(dead_code)] // storage/mineru namespaces are consumed when execution phases land (phase 2+)
 #[derive(Debug, Clone)]
 pub(crate) struct ResolvedConfig {
-    #[allow(dead_code)] // consumed with the embedding client construction (phase 3+)
-    #[allow(dead_code)] // surfaced for diagnostics once delivery renders config provenance
+    #[expect(dead_code, reason = "deferred integration; wire in or delete (bd ZoteroMCP-irh)")]
     config_path: Option<PathBuf>,
     zotero: ZoteroRaw,
     storage: ResolvedStorage,
@@ -161,10 +160,8 @@ pub(crate) struct ResolvedConfig {
     semantic: SemanticVectorConfig,
 }
 
-#[allow(dead_code)] // accessors are consumed by delivery/phase-2 consumers as they land
 impl ResolvedConfig {
     /// Resolved canonical library identity for curated records.
-    #[allow(dead_code)] // consumed by phase 2 target resolution
     pub(crate) fn try_library_identity(&self) -> Result<LibraryIdentity, ConfigError> {
         let library_type =
             LibraryType::parse_canonical(&self.zotero.library_type).ok_or_else(|| ConfigError::InvalidCrossField {
@@ -176,6 +173,7 @@ impl ResolvedConfig {
         Ok(LibraryIdentity::new(library_type, self.zotero.library_id))
     }
 
+    #[cfg_attr(not(test), expect(dead_code, reason = "deferred integration; wire in or delete (bd ZoteroMCP-irh)"))]
     pub(crate) fn zotero(&self) -> &ZoteroRaw {
         &self.zotero
     }
@@ -192,6 +190,7 @@ impl ResolvedConfig {
         &self.semantic
     }
 
+    #[expect(dead_code, reason = "deferred integration; wire in or delete (bd ZoteroMCP-irh)")]
     pub(crate) fn config_path(&self) -> Option<&Path> {
         self.config_path.as_deref()
     }

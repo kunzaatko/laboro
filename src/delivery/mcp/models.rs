@@ -62,7 +62,6 @@ pub(crate) use crate::zotero::PartialFailure;
 /// Common envelope for write tool results.
 ///
 /// Every write tool returns this envelope with per-operation outcomes.
-#[allow(dead_code)]
 #[derive(Debug, Clone, serde::Serialize, schemars::JsonSchema)]
 pub(crate) struct WriteResultEnvelope {
     /// Short text summary suitable for MCP `content`.
@@ -78,7 +77,6 @@ pub(crate) struct WriteResultEnvelope {
 }
 
 /// Per-operation outcome for write tools.
-#[allow(dead_code)]
 #[derive(Debug, Clone, serde::Serialize, schemars::JsonSchema)]
 pub(crate) struct OperationResult {
     /// The operation discriminator (e.g. `"create_item"`, `"patch_item"`).
@@ -94,7 +92,6 @@ pub(crate) struct OperationResult {
 }
 
 /// Structured conflict detail for version-mismatch (HTTP 412) outcomes.
-#[allow(dead_code)]
 #[derive(Debug, Clone, serde::Serialize, schemars::JsonSchema)]
 pub(crate) struct ConflictDetail {
     /// The version the caller supplied as the precondition.
@@ -358,7 +355,7 @@ pub(crate) struct SearchFilters {
     pub item_types: Vec<String>,
     /// Only items with attachments. Not yet implemented in v1.
     #[serde(default)]
-    #[allow(dead_code)]
+    #[expect(dead_code, reason = "accepted but not yet honoured by the read path (bd ZoteroMCP-irh)")]
     pub has_attachments: Option<bool>,
     /// Include trashed items.
     #[serde(default)]
@@ -373,16 +370,16 @@ pub(crate) struct SearchFilters {
 #[serde(deny_unknown_fields)]
 pub(crate) struct SearchInclude {
     #[serde(default)]
-    #[allow(dead_code)]
+    #[expect(dead_code, reason = "accepted but not yet honoured by the read path (bd ZoteroMCP-irh)")]
     pub snippet: bool,
     #[serde(default)]
-    #[allow(dead_code)]
+    #[expect(dead_code, reason = "accepted but not yet honoured by the read path (bd ZoteroMCP-irh)")]
     pub child_counts: bool,
     #[serde(default)]
-    #[allow(dead_code)]
+    #[expect(dead_code, reason = "accepted but not yet honoured by the read path (bd ZoteroMCP-irh)")]
     pub collections: bool,
     #[serde(default)]
-    #[allow(dead_code)]
+    #[expect(dead_code, reason = "accepted but not yet honoured by the read path (bd ZoteroMCP-irh)")]
     pub tags: bool,
 }
 
@@ -397,7 +394,7 @@ pub(crate) struct SearchItemsParams {
     pub page: Option<Page>,
     /// Accepted but not yet implemented in v1.
     #[serde(default)]
-    #[allow(dead_code)]
+    #[expect(dead_code, reason = "accepted but not yet honoured by the read path (bd ZoteroMCP-irh)")]
     pub include: SearchInclude,
 }
 
@@ -419,15 +416,15 @@ pub(crate) struct GetItemsInclude {
     pub attachments: bool,
     /// Accepted but always satisfied — collections are embedded in item data.
     #[serde(default)]
-    #[allow(dead_code)]
+    #[expect(dead_code, reason = "accepted but not yet honoured by the read path (bd ZoteroMCP-irh)")]
     pub collections: bool,
     /// Accepted but always satisfied — tags are embedded in item data.
     #[serde(default)]
-    #[allow(dead_code)]
+    #[expect(dead_code, reason = "accepted but not yet honoured by the read path (bd ZoteroMCP-irh)")]
     pub tags: bool,
     /// Accepted but always satisfied — relations are embedded in item data.
     #[serde(default)]
-    #[allow(dead_code)]
+    #[expect(dead_code, reason = "accepted but not yet honoured by the read path (bd ZoteroMCP-irh)")]
     pub relations: bool,
     /// Full-text retrieval mode: `none` (default), `excerpt`, or `full`.
     #[serde(default)]
@@ -467,7 +464,7 @@ pub(crate) struct CollectionScope {
     pub root_collection_key: Option<String>,
     /// Scope mode. Accepted but not yet implemented in v1.
     #[serde(default)]
-    #[allow(dead_code)]
+    #[expect(dead_code, reason = "accepted but not yet honoured by the read path (bd ZoteroMCP-irh)")]
     pub mode: CollectionScopeMode,
     /// Include trashed collections.
     #[serde(default)]
@@ -481,13 +478,13 @@ pub(crate) struct CollectionScope {
 #[serde(deny_unknown_fields)]
 pub(crate) struct CollectionInclude {
     #[serde(default)]
-    #[allow(dead_code)]
+    #[expect(dead_code, reason = "accepted but not yet honoured by the read path (bd ZoteroMCP-irh)")]
     pub path: bool,
     #[serde(default)]
-    #[allow(dead_code)]
+    #[expect(dead_code, reason = "accepted but not yet honoured by the read path (bd ZoteroMCP-irh)")]
     pub child_counts: bool,
     #[serde(default)]
-    #[allow(dead_code)]
+    #[expect(dead_code, reason = "accepted but not yet honoured by the read path (bd ZoteroMCP-irh)")]
     pub item_counts: bool,
 }
 
@@ -498,7 +495,7 @@ pub(crate) struct ListCollectionsParams {
     pub scope: Option<CollectionScope>,
     pub page: Option<Page>,
     #[serde(default)]
-    #[allow(dead_code)]
+    #[expect(dead_code, reason = "accepted but not yet honoured by the read path (bd ZoteroMCP-irh)")]
     pub include: CollectionInclude,
 }
 
@@ -521,7 +518,7 @@ pub(crate) struct TagFilters {
 #[serde(deny_unknown_fields)]
 pub(crate) struct TagInclude {
     #[serde(default)]
-    #[allow(dead_code)]
+    #[expect(dead_code, reason = "accepted but not yet honoured by the read path (bd ZoteroMCP-irh)")]
     pub counts: bool,
 }
 
@@ -532,7 +529,7 @@ pub(crate) struct ListTagsParams {
     pub filters: Option<TagFilters>,
     pub page: Option<Page>,
     #[serde(default)]
-    #[allow(dead_code)]
+    #[expect(dead_code, reason = "accepted but not yet honoured by the read path (bd ZoteroMCP-irh)")]
     pub include: TagInclude,
 }
 
@@ -612,11 +609,9 @@ pub(crate) struct GetAttachmentContentParams {
 // [`crate::zotero::contracts`]. They are re-exported here so the MCP tool input
 // schemas and the Zotero service share one canonical set of types.
 
-#[allow(unused_imports)]
-pub(crate) use crate::zotero::{AttachmentOperation, CollectionOperation, ItemOperation, Relation, WriteOptions};
+pub(crate) use crate::zotero::{AttachmentOperation, CollectionOperation, ItemOperation, WriteOptions};
 
 /// Parameters for `zotero_write_items`.
-#[allow(dead_code)]
 #[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct WriteItemsParams {
@@ -627,7 +622,6 @@ pub(crate) struct WriteItemsParams {
 // --- Write collections operations ---
 
 /// Parameters for `zotero_write_collections`.
-#[allow(dead_code)]
 #[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct WriteCollectionsParams {
@@ -638,7 +632,6 @@ pub(crate) struct WriteCollectionsParams {
 // --- Write attachments operations ---
 
 /// Parameters for `zotero_write_attachments`.
-#[allow(dead_code)]
 #[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct WriteAttachmentsParams {

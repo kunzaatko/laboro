@@ -358,7 +358,6 @@ where
     ///
     /// Used by `zotero_get_items` with `include` expansions and by
     /// `zotero_get_attachment_content` for parent-item targeting.
-    #[allow(dead_code)]
     pub async fn get_item_children(&self, item_key: &str) -> Result<VersionedResponse<Vec<types::Item>>, ReadError> {
         let lt = parse_library_type::<types::LibraryType>(&self.library_type).map_err(ZoteroApiError::Config)?;
         let ik: types::ListItemChildrenItemKey =
@@ -431,7 +430,6 @@ where
     /// (Qdrant) — see `ARCHITECTURE.md` invariant #8.
     ///
     /// Uses the active library identity stored in the service.
-    #[allow(dead_code)]
     pub async fn search_items(&self, query: &str) -> Result<VersionedResponse<Vec<types::Item>>, ReadError> {
         let lt = parse_library_type::<types::LibraryType>(&self.library_type).map_err(ZoteroApiError::Config)?;
 
@@ -593,7 +591,6 @@ where
     /// Lists all collections in the library.
     ///
     /// Uses the active library identity stored in the service.
-    #[allow(dead_code)]
     pub async fn list_collections(&self) -> Result<VersionedResponse<Vec<types::Collection>>, ReadError> {
         let lt = parse_library_type::<types::LibraryType>(&self.library_type).map_err(ZoteroApiError::Config)?;
 
@@ -665,7 +662,6 @@ where
     /// Uses the active library identity stored in the service.
     ///
     /// Used by `zotero_list_collections` with scope expansion (group 2).
-    #[allow(dead_code)]
     pub async fn get_collection_items(
         &self,
         collection_key: &str,
@@ -701,7 +697,6 @@ where
     /// Lists all tags in the library.
     ///
     /// Uses the active library identity stored in the service.
-    #[allow(dead_code)]
     pub async fn list_tags(&self) -> Result<VersionedResponse<Vec<types::Tag>>, ReadError> {
         let lt = parse_library_type::<types::LibraryType>(&self.library_type).map_err(ZoteroApiError::Config)?;
 

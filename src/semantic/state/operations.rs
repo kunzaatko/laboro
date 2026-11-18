@@ -38,6 +38,7 @@ impl SqliteIndexState {
 
     /// Ensure a collection-target synchronization scope exists without
     /// changing successful generations or point memberships.
+    #[cfg_attr(not(test), expect(dead_code, reason = "deferred integration; wire in or delete (bd ZoteroMCP-irh)"))]
     pub(crate) async fn ensure_collection_target(
         &self,
         identity: &ScopeIdentity,
@@ -227,6 +228,7 @@ impl SqliteIndexState {
     /// Persist every required immutable job for one stable source interval and
     /// compare-and-set its cursor in the same transaction. Any rejected plan
     /// or cursor race rolls back all earlier job drafts in the interval.
+    #[cfg_attr(not(test), expect(dead_code, reason = "deferred integration; wire in or delete (bd ZoteroMCP-irh)"))]
     pub(crate) async fn commit_source_interval(
         &self,
         interval: &StableSourceInterval,
@@ -300,6 +302,7 @@ impl SqliteIndexState {
         Ok(results)
     }
 
+    #[cfg_attr(not(test), expect(dead_code, reason = "deferred integration; wire in or delete (bd ZoteroMCP-irh)"))]
     pub(crate) async fn cursor(&self, partition: &CursorPartition) -> Result<Option<u64>, StateError> {
         let source = source_text(partition.source);
         let library_type = library_type_text(partition.library.library_type);
@@ -522,6 +525,7 @@ impl SqliteIndexState {
     /// Enumerate immutable plans that can be dispatched or replayed after a
     /// restart, in stable creation/job-ID order. Snapshots remain available for
     /// every returned row by the database state constraint.
+    #[cfg_attr(not(test), expect(dead_code, reason = "deferred integration; wire in or delete (bd ZoteroMCP-irh)"))]
     pub(crate) async fn replayable_jobs(&self) -> Result<Vec<SyncJobRecord>, StateError> {
         let rows = sqlx::query!(
             "SELECT job_id FROM sync_jobs WHERE state IN ('pending', 'retryable') ORDER BY created_at_ms, job_id"
@@ -703,6 +707,7 @@ impl SqliteIndexState {
         Ok((plan.job_id, true))
     }
 
+    #[cfg_attr(not(test), expect(dead_code, reason = "deferred integration; wire in or delete (bd ZoteroMCP-irh)"))]
     async fn cursor_in_transaction(
         tx: &mut sqlx::Transaction<'_, Sqlite>,
         partition: &CursorPartition,
@@ -847,6 +852,7 @@ pub(super) fn parse_string_list(value: &str, field: &'static str) -> Result<Vec<
     Ok(list)
 }
 
+#[cfg_attr(not(test), expect(dead_code, reason = "deferred integration; wire in or delete (bd ZoteroMCP-irh)"))]
 fn source_text(source: ObservationSource) -> &'static str {
     match source {
         ObservationSource::Local => "local",

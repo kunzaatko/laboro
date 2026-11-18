@@ -32,8 +32,6 @@
 //! Consumers select MinerU via whole-provider-pipeline dispatch, not a
 //! compatibility matrix.
 
-#![expect(dead_code, reason = "Phase-2 MinerU provider contract consumed by later phases")]
-
 use std::collections::BTreeMap;
 use std::num::NonZeroU32;
 
@@ -78,6 +76,7 @@ pub(crate) struct MineruDocument {
 
 impl MineruDocument {
     /// Borrow the document identity.
+    #[cfg_attr(not(test), expect(dead_code, reason = "deferred integration; wire in or delete (bd ZoteroMCP-irh)"))]
     pub(crate) fn id(&self) -> &str {
         &self.id
     }
@@ -278,21 +277,25 @@ impl MineruArtifactBundle {
     /// MinerU names the structured output `<stem>_content_list_v2.json`; the
     /// predicate matches any name whose basename ends exactly in
     /// `_content_list_v2.json` (case-sensitive, nested paths eligible).
+    #[expect(dead_code, reason = "deferred integration; wire in or delete (bd ZoteroMCP-irh)")]
     pub(crate) fn content_list_v2_names(&self) -> Vec<String> {
         self.artifacts.keys().filter(|n| n.ends_with("_content_list_v2.json")).cloned().collect()
     }
 
     /// The single unambiguous `content_list_v2` artifact, if exactly one exists.
+    #[cfg_attr(not(test), expect(dead_code, reason = "deferred integration; wire in or delete (bd ZoteroMCP-irh)"))]
     pub(crate) fn content_list_v2_artifact(&self) -> Option<&[u8]> {
         structured_artifact(self)
     }
 
     /// All Markdown artifact names in this bundle, in canonical order.
+    #[cfg_attr(not(test), expect(dead_code, reason = "deferred integration; wire in or delete (bd ZoteroMCP-irh)"))]
     pub(crate) fn markdown_names(&self) -> Vec<String> {
         self.artifacts.keys().filter(|n| n.ends_with(".md")).cloned().collect()
     }
 
     /// The single unambiguous Markdown artifact, if exactly one exists.
+    #[cfg_attr(not(test), expect(dead_code, reason = "deferred integration; wire in or delete (bd ZoteroMCP-irh)"))]
     pub(crate) fn markdown_artifact(&self) -> Option<&[u8]> {
         let names = self.markdown_names();
         if names.len() != 1 {
@@ -327,6 +330,7 @@ pub(crate) struct MineruRehydrator;
 impl MineruRehydrator {
     /// Rehydrate the bundle and derive its [`MineruDocument`] in one step —
     /// the cached-reuse path: no extractor is contacted (task 5.6).
+    #[cfg_attr(not(test), expect(dead_code, reason = "deferred integration; wire in or delete (bd ZoteroMCP-irh)"))]
     pub(crate) fn rehydrate_document(
         &self,
         id: impl Into<String>,
