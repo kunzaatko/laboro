@@ -25,13 +25,13 @@
 
 use rmcp::{ErrorData as McpError, handler::server::wrapper::Parameters, model::*, tool, tool_router};
 
-use crate::integrations::ZoteroApiError;
-use crate::integrations::ZoteroConfig;
 use crate::zotero::ReadError;
 use crate::zotero::TransportEnablement;
 use crate::zotero::WriteError;
 use crate::zotero::ZoteroDriver;
 use crate::zotero::client::ClientPolicies;
+use crate::zotero::config::ZoteroConfig;
+use crate::zotero::transport::ZoteroApiError;
 
 use super::models::*;
 // =========================================================================
@@ -1016,10 +1016,10 @@ mod tests {
     }
 
     use super::*;
-    use crate::integrations::LAST_MODIFIED_VERSION_HEADER;
     use crate::zotero::client::no_throttle_no_backoff_policies;
     use crate::zotero::driver::TransportEnablement;
     use crate::zotero::generated::zotero_web::types;
+    use crate::zotero::transport::LAST_MODIFIED_VERSION_HEADER;
 
     mod generated {
         #![expect(dead_code, clippy::all, reason = "Progenitor-generated httpmock helpers")]
@@ -1032,8 +1032,10 @@ mod tests {
             local_base_url: local_url.to_owned(),
             web_base_url: web_url.to_owned(),
             api_key: api_key.map(str::to_owned),
-            library_id: "0".to_owned(),
-            library_type: "users".to_owned(),
+            library: crate::zotero::indexing_source::LibraryIdentity::new(
+                crate::zotero::indexing_source::LibraryType::Users,
+                0,
+            ),
         }
     }
 
@@ -1261,8 +1263,10 @@ mod tests {
             local_base_url: "http://localhost:23119/api/".into(),
             web_base_url: "https://api.zotero.org".into(),
             api_key: Some("test-key".into()),
-            library_id: "0".into(),
-            library_type: "users".into(),
+            library: crate::zotero::indexing_source::LibraryIdentity::new(
+                crate::zotero::indexing_source::LibraryType::Users,
+                0,
+            ),
         }
     }
 

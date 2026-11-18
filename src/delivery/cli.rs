@@ -268,7 +268,7 @@ fn exit_code(status: AggregateStatus) -> std::process::ExitCode {
 async fn indexing_service(resolved: &ResolvedConfig) -> anyhow::Result<IndexService<ZoteroDriver>> {
     use secrecy::ExposeSecret;
     let secret = resolved.zotero_api_secret()?.map(|secret| secret.expose_secret().to_owned());
-    let source = ZoteroDriver::new(&resolved.zotero_capability_value(secret), TransportEnablement::all()).await?;
+    let source = ZoteroDriver::new(&resolved.zotero_capability_value(secret)?, TransportEnablement::all()).await?;
     let raw = resolved.mineru();
     let config = MineruCliConfig {
         extra_args: raw.extra_args.clone(),

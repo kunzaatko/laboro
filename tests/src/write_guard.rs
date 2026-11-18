@@ -145,7 +145,7 @@ impl WriteFixtureGuard {
     }
 
     /// Returns the library type string (`"users"` or `"groups"`).
-    pub fn library_type(&self) -> &str {
+    pub fn library_type(&self) -> &'static str {
         self.client.library_type()
     }
 

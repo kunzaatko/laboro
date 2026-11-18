@@ -1,0 +1,124 @@
+//! Zotero API access configuration and the local/web routing boundary.
+//!
+//! ## Zotero Routing Boundary (ARCHITECTURAL INVARIANT)
+//!
+//! Zotero exposes two distinct API surfaces with different capabilities. The
+//! routing between them is architectural and must never be inverted:
+//!
+//! ```text
+//! LOCAL API (reads only):
+//!   - Base URL: http://localhost:23119/api/
+//!   - Auth: none
+//!   - Methods: GET only (write requests return 405/501)
+//!   - User ID: pass 0 for the locally logged-in user
+//!   - Must be enabled in Zotero preferences
+//!
+//! WEB API (reads + writes):
+//!   - Base URL: https://api.zotero.org
+//!   - Auth: Zotero-API-Key header
+//!   - Methods: GET (reads), PATCH (partial updates), POST (create), DELETE
+//!   - Version headers:
+//!       If-Unmodified-Since-Version (request, optimistic concurrency)
+//!       Last-Modified-Version (response, current object/library version)
+//!   - Conflict: 412 Precondition Failed on version mismatch
+//!
+//! ROUTING RULE: reads → local API (primary), web API (fallback).
+//!               writes → web API ONLY.
+//! ```
+//!
+//! See `ARCHITECTURE.md` invariant #3 and the `add-zotero-api-mcp-core`
+//! OpenSpec change for the full rationale.
+
+use crate::zotero::generated::zotero_web;
+use crate::zotero::indexing_source::{LibraryIdentity, LibraryType};
+use crate::zotero::transport::ZoteroApiError;
+
+/// Configuration for Zotero API access.
+///
+/// Captures the local-read / web-write routing boundary as explicit fields so
+/// that the routing decision is visible in configuration, not hidden inside
+/// client constructors.
+///
+/// ## Routing Boundary
+///
+/// Zotero reads go through the LOCAL API (`local_base_url`).
+/// Zotero writes go through the WEB API (`web_base_url`).
+/// This routing is architectural and must never be inverted — see the module
+/// docs and `ARCHITECTURE.md` invariant #3.
+#[derive(Debug, Clone)]
+pub struct ZoteroConfig {
+    /// Local API base URL (for reads). Typically `http://localhost:23119/api/`.
+    pub local_base_url: String,
+    /// Web API base URL (for reads fallback + writes). Typically
+    /// `https://api.zotero.org`.
+    pub web_base_url: String,
+    /// Zotero API key (required for web API access, especially writes).
+    /// Reads via the local API do not require a key.
+    pub api_key: Option<String>,
+    /// Active library: type plus numeric user or group ID. ID `0` selects the
+    /// locally logged-in user when targeting the local API.
+    pub library: LibraryIdentity,
+}
+
+impl ZoteroConfig {
+    /// Loads Zotero configuration from environment variables.
+    ///
+    /// Variables:
+    /// - `ZOTERO_API_KEY` — API key (for web API; not needed for local reads)
+    /// - `ZOTERO_LIBRARY_ID` — library ID (default: 0 for the local API)
+    /// - `ZOTERO_LIBRARY_TYPE` — library type (default: users)
+    /// - `ZOTERO_LOCAL_BASE_URL` — local API base URL (default: http://localhost:23119/api/)
+    /// - `ZOTERO_WEB_BASE_URL` — web API base URL (default: https://api.zotero.org)
+    ///
+    /// This is infallible — all variables have sensible defaults. It is shared
+    /// by the MCP server, the CLI, and the tests workspace member's helper binary.
+    /// Builds a progenitor-generated [`zotero_web::Client`] targeting the
+    /// **local** API base URL for reads.
+    ///
+    /// The local API requires no API key — reads are unauthenticated. The
+    /// routing boundary is enforced by the base URL (`local_base_url`), not by
+    /// a separate client type. The same generated `Client` type is used for
+    /// both reads (local) and writes (web); the difference is the base URL and
+    /// the methods called.
+    ///
+    /// Retained for the config-routing boundary tests; the shared execution
+    /// gateway (`crate::zotero::client::Client`) now owns transport construction
+    /// via `Source`, superseding direct `ZoteroConfig` client building.
+    pub fn local_client(&self) -> Result<zotero_web::Client, ZoteroApiError> {
+        Ok(zotero_web::Client::new(&self.local_base_url))
+    }
+    /// Builds a progenitor-generated web API [`zotero_web::Client`] for writes
+    /// (and read fallback).
+    ///
+    /// Requires an API key — returns [`ZoteroApiError::Config`] if missing.
+    /// The API key itself is not embedded in the client; it is passed to each
+    /// generated method call as an explicit parameter (the `Zotero-API-Key`
+    /// header parameter in the OpenAPI schema).
+    ///
+    /// Retained for the config-routing boundary tests; the shared execution
+    /// gateway (`crate::zotero::client::Client`) now owns transport construction
+    /// via `Source`, superseding direct `ZoteroConfig` client building.
+    pub fn web_client(&self) -> Result<zotero_web::Client, ZoteroApiError> {
+        if self.api_key.is_none() {
+            return Err(ZoteroApiError::Config("API key required for web API access".into()));
+        }
+        Ok(zotero_web::Client::new(&self.web_base_url))
+    }
+
+    /// Returns the configured API key, or `None` if not set.
+    ///
+    /// Used by the write service to pass the key to each progenitor-generated
+    /// method call.
+    pub fn api_key(&self) -> Option<&str> {
+        self.api_key.as_deref()
+    }
+}
+
+impl From<LibraryType> for zotero_web::types::LibraryType {
+    fn from(value: LibraryType) -> Self {
+        match value {
+            LibraryType::Users => Self::Users,
+            LibraryType::Groups => Self::Groups,
+        }
+    }
+}

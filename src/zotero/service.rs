@@ -4,7 +4,6 @@ use base64::Engine as _;
 use progenitor_client::{Error as ProgenitorError, ResponseValue};
 use std::num::NonZeroU64;
 
-use crate::integrations::{ZoteroApiError, ZoteroConfig, extract_total_results, extract_version, parse_library_type};
 use crate::zotero::client::RequestClass;
 use crate::zotero::contracts::{
     AttachmentSelectionMode, FulltextMode, ItemBundle, ReadError, VersionedResponse, WriteError, WriteOutcome,
@@ -12,7 +11,11 @@ use crate::zotero::contracts::{
 };
 use crate::zotero::driver::{ReadCapable, TransportClient, WriteCapable};
 use crate::zotero::generated::zotero_web::{self, types};
-use crate::zotero::indexing_source::ServerId;
+use crate::zotero::indexing_source::{LibraryType, ServerId};
+use crate::zotero::{
+    config::ZoteroConfig,
+    transport::{ZoteroApiError, extract_total_results, extract_version},
+};
 
 /// Default page size when the caller does not specify a limit.
 pub(crate) const DEFAULT_PAGE_SIZE: usize = 50;
@@ -31,8 +34,8 @@ use crate::zotero::contracts::{CollectionListParams, SearchParams, TagListParams
 pub struct ZoteroService<TClient> {
     /// The typed transport client through which all requests execute.
     pub(crate) client: TClient,
-    /// Active library type (`"users"` or `"groups"`).
-    pub(crate) library_type: String,
+    /// Active library type.
+    pub(crate) library_type: LibraryType,
     /// Active library ID.
     pub(crate) library_id: i64,
     /// API key for endpoints that require one (remote). Empty for local.
@@ -44,7 +47,7 @@ impl<TClient> ZoteroService<TClient> {
     pub(crate) fn new(client: TClient, config: &ZoteroConfig, library_id: i64) -> Self {
         Self {
             client,
-            library_type: config.library_type.clone(),
+            library_type: config.library.library_type,
             library_id,
             api_key: config.api_key().map(|s| s.to_owned()),
         }
@@ -55,7 +58,7 @@ impl<TClient> ZoteroService<TClient> {
     pub(crate) fn versioned<T>(rv: zotero_web::ResponseValue<T>) -> VersionedResponse<T> {
         let library_version = extract_version(rv.headers());
         let total_results = extract_total_results(rv.headers());
-        let server_id = crate::integrations::server_id_from(rv.headers()).map(ServerId);
+        let server_id = crate::zotero::transport::server_id_from(rv.headers()).map(ServerId);
         let data = rv.into_inner();
         VersionedResponse {
             data,
@@ -154,7 +157,7 @@ where
     ///
     /// Uses the active library identity stored in the service.
     pub async fn get_item(&self, item_key: &str) -> Result<VersionedResponse<types::Item>, ReadError> {
-        let lt = parse_library_type::<types::LibraryType>(&self.library_type).map_err(ZoteroApiError::Config)?;
+        let lt = types::LibraryType::from(self.library_type);
         let ik: types::GetItemItemKey =
             item_key.try_into().map_err(|_| ZoteroApiError::Config(format!("invalid item key: {item_key}")))?;
 
@@ -359,7 +362,7 @@ where
     /// Used by `zotero_get_items` with `include` expansions and by
     /// `zotero_get_attachment_content` for parent-item targeting.
     pub async fn get_item_children(&self, item_key: &str) -> Result<VersionedResponse<Vec<types::Item>>, ReadError> {
-        let lt = parse_library_type::<types::LibraryType>(&self.library_type).map_err(ZoteroApiError::Config)?;
+        let lt = types::LibraryType::from(self.library_type);
         let ik: types::ListItemChildrenItemKey =
             item_key.try_into().map_err(|_| ZoteroApiError::Config(format!("invalid item key: {item_key}")))?;
 
@@ -395,7 +398,7 @@ where
         item_key: &str,
         item_type_filter: Option<&str>,
     ) -> Result<VersionedResponse<Vec<types::Item>>, ReadError> {
-        let lt = parse_library_type::<types::LibraryType>(&self.library_type).map_err(ZoteroApiError::Config)?;
+        let lt = types::LibraryType::from(self.library_type);
         let ik: types::ListItemChildrenItemKey =
             item_key.try_into().map_err(|_| ZoteroApiError::Config(format!("invalid item key: {item_key}")))?;
 
@@ -431,7 +434,7 @@ where
     ///
     /// Uses the active library identity stored in the service.
     pub async fn search_items(&self, query: &str) -> Result<VersionedResponse<Vec<types::Item>>, ReadError> {
-        let lt = parse_library_type::<types::LibraryType>(&self.library_type).map_err(ZoteroApiError::Config)?;
+        let lt = types::LibraryType::from(self.library_type);
 
         let sdk = self.gateway().sdk().clone();
         let rv = self
@@ -480,7 +483,7 @@ where
         // Route through collection-scoped endpoint if at least one collection key is given.
         if !params.collection_keys.is_empty() {
             let ck = &params.collection_keys[0];
-            let lt = parse_library_type::<types::LibraryType>(&self.library_type).map_err(ZoteroApiError::Config)?;
+            let lt = types::LibraryType::from(self.library_type);
             let ck_enum: types::ListCollectionItemsCollectionKey =
                 ck.try_into().map_err(|_| ZoteroApiError::Config(format!("invalid collection key: {ck}")))?;
 
@@ -535,7 +538,7 @@ where
         }
 
         // Default: use the /items endpoint (no collection filter).
-        let lt = parse_library_type::<types::LibraryType>(&self.library_type).map_err(ZoteroApiError::Config)?;
+        let lt = types::LibraryType::from(self.library_type);
 
         let page_limit = NonZeroU64::new(limit as u64).unwrap_or(NonZeroU64::MIN);
         let qmode = params.qmode;
@@ -592,7 +595,7 @@ where
     ///
     /// Uses the active library identity stored in the service.
     pub async fn list_collections(&self) -> Result<VersionedResponse<Vec<types::Collection>>, ReadError> {
-        let lt = parse_library_type::<types::LibraryType>(&self.library_type).map_err(ZoteroApiError::Config)?;
+        let lt = types::LibraryType::from(self.library_type);
 
         let sdk = self.gateway().sdk().clone();
         let rv = self
@@ -626,7 +629,7 @@ where
         let limit = params.limit.unwrap_or(DEFAULT_PAGE_SIZE).min(MAX_PAGE_SIZE);
         let start = decode_cursor(params.cursor)?;
 
-        let lt = parse_library_type::<types::LibraryType>(&self.library_type).map_err(ZoteroApiError::Config)?;
+        let lt = types::LibraryType::from(self.library_type);
 
         let page_limit = NonZeroU64::new(limit as u64).unwrap_or(NonZeroU64::MIN);
 
@@ -666,7 +669,7 @@ where
         &self,
         collection_key: &str,
     ) -> Result<VersionedResponse<Vec<types::Item>>, ReadError> {
-        let lt = parse_library_type::<types::LibraryType>(&self.library_type).map_err(ZoteroApiError::Config)?;
+        let lt = types::LibraryType::from(self.library_type);
         let ck: types::ListCollectionItemsCollectionKey = collection_key
             .try_into()
             .map_err(|_| ZoteroApiError::Config(format!("invalid collection key: {collection_key}")))?;
@@ -698,7 +701,7 @@ where
     ///
     /// Uses the active library identity stored in the service.
     pub async fn list_tags(&self) -> Result<VersionedResponse<Vec<types::Tag>>, ReadError> {
-        let lt = parse_library_type::<types::LibraryType>(&self.library_type).map_err(ZoteroApiError::Config)?;
+        let lt = types::LibraryType::from(self.library_type);
 
         let sdk = self.gateway().sdk().clone();
         let rv = self
@@ -730,7 +733,7 @@ where
 
         // Route through collection-scoped endpoint if a collection key is given.
         if let Some(ck) = params.collection_key {
-            let lt = parse_library_type::<types::LibraryType>(&self.library_type).map_err(ZoteroApiError::Config)?;
+            let lt = types::LibraryType::from(self.library_type);
             let ck_enum: types::ListCollectionTagsCollectionKey =
                 ck.try_into().map_err(|_| ZoteroApiError::Config(format!("invalid collection key: {ck}")))?;
 
@@ -764,7 +767,7 @@ where
         }
 
         // Default: use the /tags endpoint.
-        let lt = parse_library_type::<types::LibraryType>(&self.library_type).map_err(ZoteroApiError::Config)?;
+        let lt = types::LibraryType::from(self.library_type);
 
         let page_limit = NonZeroU64::new(limit as u64).unwrap_or(NonZeroU64::MIN);
         let prefix = params.prefix;
@@ -804,7 +807,7 @@ where
         &self,
         item_key: &str,
     ) -> Result<VersionedResponse<types::FulltextContent>, ReadError> {
-        let lt = parse_library_type::<types::LibraryType>(&self.library_type).map_err(ZoteroApiError::Config)?;
+        let lt = types::LibraryType::from(self.library_type);
         let ik: types::GetItemFulltextItemKey =
             item_key.try_into().map_err(|_| ZoteroApiError::Config(format!("invalid item key: {item_key}")))?;
 
@@ -857,7 +860,7 @@ where
         version: i64,
         patch: types::ItemPatch,
     ) -> Result<WriteResult, WriteError> {
-        let lt = parse_library_type::<types::LibraryType>(&self.library_type).map_err(WriteError::Config)?;
+        let lt = types::LibraryType::from(self.library_type);
         let ik: types::PatchItemItemKey =
             item_key.try_into().map_err(|_| WriteError::Config(format!("invalid item key: {item_key}")))?;
 
@@ -906,7 +909,7 @@ where
         item: types::ItemData,
         library_version: Option<i64>,
     ) -> Result<WriteResult, WriteError> {
-        let lt = parse_library_type::<types::LibraryType>(&self.library_type).map_err(WriteError::Config)?;
+        let lt = types::LibraryType::from(self.library_type);
         let items = vec![item];
 
         // Generate a write token for unversioned creates to prevent duplicates.
@@ -959,7 +962,7 @@ where
     ///
     /// Uses the active library identity stored in the service.
     pub async fn delete_item(&self, item_key: &str, version: i64) -> Result<WriteResult, WriteError> {
-        let lt = parse_library_type::<types::LibraryType>(&self.library_type).map_err(WriteError::Config)?;
+        let lt = types::LibraryType::from(self.library_type);
         let ik: types::DeleteItemItemKey =
             item_key.try_into().map_err(|_| WriteError::Config(format!("invalid item key: {item_key}")))?;
 
@@ -1558,7 +1561,7 @@ where
         parent_collection_key: Option<&str>,
         library_version: Option<i64>,
     ) -> Result<WriteResult, WriteError> {
-        let lt = parse_library_type::<types::LibraryType>(&self.library_type).map_err(WriteError::Config)?;
+        let lt = types::LibraryType::from(self.library_type);
 
         let parent = parent_collection_key.map(|s| types::CollectionDataParentCollection::String(s.to_owned()));
         let collection = types::CollectionData {
@@ -1645,7 +1648,7 @@ where
         collection_key: &str,
         expected_version: i64,
     ) -> Result<WriteResult, WriteError> {
-        let lt = parse_library_type::<types::LibraryType>(&self.library_type).map_err(WriteError::Config)?;
+        let lt = types::LibraryType::from(self.library_type);
         let ck: types::DeleteCollectionCollectionKey = collection_key
             .try_into()
             .map_err(|_| WriteError::Config(format!("invalid collection key: {collection_key}")))?;
@@ -1684,7 +1687,7 @@ where
         expected_version: i64,
         patch: types::CollectionPatch,
     ) -> Result<WriteResult, WriteError> {
-        let lt = parse_library_type::<types::LibraryType>(&self.library_type).map_err(WriteError::Config)?;
+        let lt = types::LibraryType::from(self.library_type);
         let ck: types::PatchCollectionCollectionKey = collection_key
             .try_into()
             .map_err(|_| WriteError::Config(format!("invalid collection key: {collection_key}")))?;
@@ -1859,7 +1862,7 @@ where
     ///
     /// The `expected_version` is used only for conflict reporting metadata.
     async fn get_attachment_md5(&self, item_key: &str, expected_version: i64) -> Result<Option<String>, WriteError> {
-        let lt = parse_library_type::<types::LibraryType>(&self.library_type).map_err(WriteError::Config)?;
+        let lt = types::LibraryType::from(self.library_type);
         let ik: types::GetItemItemKey =
             item_key.try_into().map_err(|_| WriteError::Config(format!("invalid item key: {item_key}")))?;
 
@@ -1910,7 +1913,7 @@ where
     /// to fetch the current item state before computing incremental changes.
     /// Reads through the web API (not local) because this is part of a write flow.
     async fn get_item_web(&self, item_key: &str) -> Result<types::Item, WriteError> {
-        let lt = parse_library_type::<types::LibraryType>(&self.library_type).map_err(WriteError::Config)?;
+        let lt = types::LibraryType::from(self.library_type);
         let ik: types::GetItemItemKey =
             item_key.try_into().map_err(|_| WriteError::Config(format!("invalid item key: {item_key}")))?;
 
@@ -1948,7 +1951,7 @@ where
         items: &[types::ItemData],
         library_version: Option<i64>,
     ) -> Result<WriteResult, WriteError> {
-        let lt = parse_library_type::<types::LibraryType>(&self.library_type).map_err(WriteError::Config)?;
+        let lt = types::LibraryType::from(self.library_type);
         let write_token = if library_version.is_none() {
             Some(generate_write_token())
         } else {
@@ -1996,7 +1999,7 @@ where
         expected_version: i64,
         patch: &serde_json::Value,
     ) -> Result<WriteResult, WriteError> {
-        let lt = parse_library_type::<types::LibraryType>(&self.library_type).map_err(WriteError::Config)?;
+        let lt = types::LibraryType::from(self.library_type);
         let ik: types::PatchItemItemKey =
             item_key.try_into().map_err(|_| WriteError::Config(format!("invalid item key: {item_key}")))?;
         let patch_body = serde_json::from_value::<types::ItemPatch>(patch.clone())
@@ -2045,7 +2048,7 @@ where
         mtime: i64,
         existing_md5: Option<&str>,
     ) -> Result<types::FileUploadAuthResponse, WriteError> {
-        let lt = parse_library_type::<types::LibraryType>(&self.library_type).map_err(WriteError::Config)?;
+        let lt = types::LibraryType::from(self.library_type);
         let ik: types::AuthorizeFileUploadItemKey =
             item_key.try_into().map_err(|_| WriteError::Config(format!("invalid item key: {item_key}")))?;
 
@@ -2138,7 +2141,7 @@ where
     ///
     /// Returns the `Last-Modified-Version` header from the response, when present.
     async fn register_upload(&self, item_key: &str, upload_key: &str) -> Result<Option<i64>, WriteError> {
-        let lt = parse_library_type::<types::LibraryType>(&self.library_type).map_err(WriteError::Config)?;
+        let lt = types::LibraryType::from(self.library_type);
         let ik: types::AuthorizeFileUploadItemKey =
             item_key.try_into().map_err(|_| WriteError::Config(format!("invalid item key: {item_key}")))?;
 
@@ -2228,15 +2231,6 @@ pub(crate) fn build_item_type_query(item_types: &[String]) -> String {
 }
 
 // --- Helpers ---
-
-/// Parses a library ID string into an `i64`.
-///
-/// The local API uses `0` for the locally logged-in user. The MCP tool
-/// parameters accept strings for flexibility; this helper converts at the
-/// service boundary.
-pub(crate) fn parse_library_id(s: &str) -> Result<i64, ZoteroApiError> {
-    s.parse::<i64>().map_err(|_| ZoteroApiError::Config(format!("invalid library ID (not a number): {s}")))
-}
 
 /// Maps a progenitor [`Error<()>`] to a [`ZoteroApiError`].
 ///
@@ -2453,8 +2447,8 @@ pub(crate) fn generate_write_token() -> WriteToken {
 
 #[cfg(test)]
 mod helper_tests {
-    use crate::integrations::{ZoteroApiError, parse_library_type};
     use crate::zotero::generated::zotero_web::types;
+    use crate::zotero::transport::ZoteroApiError;
 
     use super::{
         build_item_type_query, build_tag_query, compute_md5_hex, extract_created_key, extract_error_version,
@@ -2633,15 +2627,6 @@ mod helper_tests {
             assert_eq!(mime_type_from_extension(filename), *expected, "mime for {filename:?}");
         }
     }
-
-    #[test]
-    fn parse_library_type_canonical() {
-        let r: types::LibraryType = parse_library_type("users").expect("users should parse");
-        assert!(matches!(r, types::LibraryType::Users));
-        let r: types::LibraryType = parse_library_type("groups").expect("groups should parse");
-        assert!(matches!(r, types::LibraryType::Groups));
-        assert!(parse_library_type::<types::LibraryType>("invalid").is_err());
-    }
 }
 
 #[cfg(test)]
@@ -2650,7 +2635,6 @@ mod tests {
     use std::sync::Arc;
     use std::time::{Duration, Instant};
 
-    use crate::integrations::{LAST_MODIFIED_VERSION_HEADER, ZoteroConfig};
     use crate::zotero::client::{
         Client, ClientPolicy, RetryPolicy, Source, no_throttle_no_backoff_policies, remote_policy,
     };
@@ -2660,6 +2644,7 @@ mod tests {
         Authenticated, LocalClient, RemoteClient, SelectedReadService, TransportEnablement, Validated, ZoteroDriver,
     };
     use crate::zotero::generated::zotero_web::types;
+    use crate::zotero::{config::ZoteroConfig, transport::LAST_MODIFIED_VERSION_HEADER};
     use httpmock::Method::{DELETE, GET, PATCH, POST};
     use tokio::sync::Barrier;
 
@@ -2676,8 +2661,10 @@ mod tests {
             local_base_url: url.to_owned(),
             web_base_url: url.to_owned(),
             api_key: api_key.map(str::to_owned),
-            library_id: "0".to_owned(),
-            library_type: "users".to_owned(),
+            library: crate::zotero::indexing_source::LibraryIdentity::new(
+                crate::zotero::indexing_source::LibraryType::Users,
+                0,
+            ),
         }
     }
 

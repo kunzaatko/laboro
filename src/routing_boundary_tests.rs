@@ -28,7 +28,7 @@
 
 #![cfg(test)]
 
-use crate::integrations::ZoteroConfig;
+use crate::zotero::config::ZoteroConfig;
 use crate::zotero::driver::{DriverError, TransportEnablement, ZoteroDriver};
 
 /// A config with both local and web URLs and a valid API key.
@@ -37,8 +37,10 @@ fn config_with_key() -> ZoteroConfig {
         local_base_url: "http://localhost:23119/api/".into(),
         web_base_url: "https://api.zotero.org".into(),
         api_key: Some("test-key".into()),
-        library_id: "0".into(),
-        library_type: "users".into(),
+        library: crate::zotero::indexing_source::LibraryIdentity::new(
+            crate::zotero::indexing_source::LibraryType::Users,
+            0,
+        ),
     }
 }
 
@@ -143,8 +145,10 @@ fn driver_read_service_without_verified_backends_returns_no_backend() {
         local_base_url: "http://127.0.0.1:1/api/".into(),
         web_base_url: "https://api.zotero.org".into(),
         api_key: None,
-        library_id: "0".into(),
-        library_type: "users".into(),
+        library: crate::zotero::indexing_source::LibraryIdentity::new(
+            crate::zotero::indexing_source::LibraryType::Users,
+            0,
+        ),
     };
     let rt = tokio::runtime::Runtime::new().expect("runtime should build");
     let driver = rt.block_on(ZoteroDriver::new(&config, TransportEnablement::all())).expect("driver should construct");

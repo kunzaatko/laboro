@@ -1,6 +1,5 @@
 use std::sync::Arc;
 
-use zotero_mcp::test_support::parse_library_type;
 use zotero_mcp::test_support::zotero_web::Error as WebError;
 use zotero_mcp::test_support::zotero_web::types;
 use zotero_mcp::test_support::{Client, RequestClass, TransportEnablement, ZoteroDriver};
@@ -20,19 +19,14 @@ async fn require_local_api() -> Result<(), String> {
 
 fn read_client() -> Result<(Arc<Client>, types::LibraryType, i64), String> {
     let config = zotero_mcp::test_support::zotero_config_from_default_env();
-    let library_type = parse_library_type(&config.library_type).map_err(|e| format!("Invalid library type: {e}"))?;
-    let library_id =
-        config.library_id.parse::<i64>().map_err(|e| format!("Invalid library ID '{}': {e}", config.library_id))?;
+    let library_type = types::LibraryType::from(config.library.library_type);
+    let library_id = i64::try_from(config.library.library_id)
+        .map_err(|e| format!("Invalid library ID '{}': {e}", config.library.library_id))?;
     Ok((common::shared_local_client(), library_type, library_id))
 }
 
-fn configured_library_type<T>() -> Result<T, String>
-where
-    T: std::str::FromStr,
-    T::Err: std::fmt::Display,
-{
-    let config = zotero_mcp::test_support::zotero_config_from_default_env();
-    parse_library_type::<T>(&config.library_type).map_err(|e| format!("Invalid library type: {e}"))
+fn configured_library_type() -> types::LibraryType {
+    types::LibraryType::from(zotero_mcp::test_support::zotero_config_from_default_env().library.library_type)
 }
 
 /// Unwraps the JSON-array variant of a `listItems` response. The seeded-fixture
@@ -111,8 +105,7 @@ async fn read_integration_seeded_items_are_visible() {
 
     let collection_key: types::ListCollectionItemsCollectionKey =
         collection.key.as_str().try_into().expect("collection key from API should be valid");
-    let list_lt =
-        configured_library_type::<types::LibraryType>().expect("Failed to parse list-collection-items library type");
+    let list_lt = configured_library_type();
     let sdk = client.sdk().clone();
     let resp = client
         .execute(RequestClass::get(), move || {
@@ -150,7 +143,7 @@ async fn read_integration_search_finds_seeded_items() {
         .await
         .expect("Seeded read test collection not found via local API");
 
-    let list_lt = configured_library_type::<types::LibraryType>().expect("Failed to parse list-items library type");
+    let list_lt = configured_library_type();
     let sdk = client.sdk().clone();
     let resp = client
         .execute(RequestClass::get(), move || {
@@ -186,8 +179,7 @@ async fn read_integration_get_item_by_key() {
 
     let collection_key: types::ListCollectionItemsCollectionKey =
         collection.key.as_str().try_into().expect("collection key from API should be valid");
-    let list_collection_lt =
-        configured_library_type::<types::LibraryType>().expect("Failed to parse list-collection-items type");
+    let list_collection_lt = configured_library_type();
     let sdk = client.sdk().clone();
     let items_resp = client
         .execute(RequestClass::get(), move || {
@@ -211,7 +203,7 @@ async fn read_integration_get_item_by_key() {
 
     let get_item_key: types::GetItemItemKey =
         first_item.key.as_str().try_into().expect("item key from API should be valid");
-    let get_item_lt = configured_library_type::<types::LibraryType>().expect("Failed to parse get-item library type");
+    let get_item_lt = configured_library_type();
     let sdk = client.sdk().clone();
     let resp = client
         .execute(RequestClass::get(), move || {
@@ -266,7 +258,7 @@ async fn read_integration_get_nonexistent_item_returns_error() {
     require_local_api().await.expect("Local API prerequisite check failed");
 
     let (client, _library_type, library_id) = read_client().expect("Failed to create read client");
-    let get_item_lt = configured_library_type::<types::LibraryType>().expect("Failed to parse get-item library type");
+    let get_item_lt = configured_library_type();
     let item_key: types::GetItemItemKey = "ZZZZZZZZ".try_into().expect("static test key should parse");
 
     let sdk = client.sdk().clone();
@@ -301,7 +293,7 @@ async fn read_integration_search_with_filters_returns_filtered_results() {
         .await
         .expect("Seeded read test collection not found via local API");
 
-    let list_lt = configured_library_type::<types::LibraryType>().expect("Failed to parse list-items library type");
+    let list_lt = configured_library_type();
 
     // Search constrained to the seeded item type must return the seeded items.
     let sdk = client.sdk().clone();
@@ -365,7 +357,7 @@ async fn read_integration_get_items_with_include_expansions_returns_expanded_dat
 
     let collection_key: types::ListCollectionItemsCollectionKey =
         collection.key.as_str().try_into().expect("collection key from API should be valid");
-    let list_lt = configured_library_type::<types::LibraryType>().expect("Failed to parse list-collection-items type");
+    let list_lt = configured_library_type();
     let sdk = client.sdk().clone();
     let items_resp = client
         .execute(RequestClass::get(), move || {
@@ -391,7 +383,7 @@ async fn read_integration_get_items_with_include_expansions_returns_expanded_dat
     // the response still deserializes).
     let get_item_key: types::GetItemItemKey =
         first_item.key.as_str().try_into().expect("item key from API should be valid");
-    let get_lt = configured_library_type::<types::LibraryType>().expect("Failed to parse get-item library type");
+    let get_lt = configured_library_type();
     let sdk = client.sdk().clone();
     let resp = client
         .execute(RequestClass::get(), move || {
@@ -506,8 +498,12 @@ async fn read_integration_response_envelope_includes_context_with_library_identi
     // configuration — type, id, and the read source. These must match the
     // configured library.
     let identity = driver.library_identity();
-    assert_eq!(identity.library_type, config.library_type, "library identity type should come from config");
-    assert_eq!(identity.id, config.library_id, "library identity id should come from config");
+    assert_eq!(
+        identity.library_type,
+        config.library.library_type.as_str(),
+        "library identity type should come from config"
+    );
+    assert_eq!(identity.id, config.library.library_id.to_string(), "library identity id should come from config");
 
     // Reads prefer the local API (architecture invariant #3); the selected read
     // service must advertise the local source in its context label.
@@ -530,7 +526,7 @@ async fn read_integration_get_attachment_content_resolves_target_and_content_mod
     // Pick one of the seeded items as an attachment target.
     let collection_key: types::ListCollectionItemsCollectionKey =
         collection.key.as_str().try_into().expect("collection key from API should be valid");
-    let list_lt = configured_library_type::<types::LibraryType>().expect("Failed to parse list-collection-items type");
+    let list_lt = configured_library_type();
     let sdk = client.sdk().clone();
     let items_resp = client
         .execute(RequestClass::get(), move || {
@@ -556,7 +552,7 @@ async fn read_integration_get_attachment_content_resolves_target_and_content_mod
     // maps this to a `NoAttachment` outcome rather than a hard error). This
     // proves the resolution path resolves the parent item and surfaces content
     // availability honestly.
-    let resolve_lt = configured_library_type::<types::LibraryType>().expect("Failed to parse children type");
+    let resolve_lt = configured_library_type();
     let item_key: types::ListItemChildrenItemKey =
         first_item.key.as_str().try_into().expect("item key from API should be valid");
     let sdk = client.sdk().clone();

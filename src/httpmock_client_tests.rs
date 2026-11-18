@@ -28,12 +28,12 @@
 
 #![cfg(test)]
 
-use crate::integrations::LAST_MODIFIED_VERSION_HEADER;
-use crate::integrations::ZoteroConfig;
 use crate::zotero::client::no_throttle_no_backoff_policies;
+use crate::zotero::config::ZoteroConfig;
 use crate::zotero::contracts::WriteError;
 use crate::zotero::driver::{TransportEnablement, ZoteroDriver};
 use crate::zotero::generated::zotero_web::types;
+use crate::zotero::transport::LAST_MODIFIED_VERSION_HEADER;
 
 // The Progenitor-generated httpmock helpers produce many unused methods
 // (one per OpenAPI operation) and use patterns clippy flags. These are
@@ -86,8 +86,10 @@ async fn driver_at(url: &str, with_api_key: bool) -> ZoteroDriver {
         local_base_url: url.into(),
         web_base_url: url.into(),
         api_key: with_api_key.then_some("test-key".into()),
-        library_id: "0".into(),
-        library_type: "users".into(),
+        library: crate::zotero::indexing_source::LibraryIdentity::new(
+            crate::zotero::indexing_source::LibraryType::Users,
+            0,
+        ),
     };
     let policies = no_throttle_no_backoff_policies();
     ZoteroDriver::new_with_policies(&config, TransportEnablement::all(), &policies)
@@ -155,7 +157,7 @@ async fn read_get_item_maps_404_to_api_error() {
     let err = service.get_item("NTFND9XY").await.unwrap_err();
     let inner = &err.0;
     match inner {
-        crate::integrations::ZoteroApiError::Api {
+        crate::zotero::transport::ZoteroApiError::Api {
             status,
             ..
         } => {
@@ -523,7 +525,7 @@ async fn read_get_item_forbidden_maps_to_api_error() {
     let err = service.get_item("56789ABD").await.unwrap_err();
     let inner = &err.0;
     match inner {
-        crate::integrations::ZoteroApiError::Api {
+        crate::zotero::transport::ZoteroApiError::Api {
             status,
             ..
         } => assert_eq!(*status, 403),

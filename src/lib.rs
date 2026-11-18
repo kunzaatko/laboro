@@ -10,13 +10,12 @@
 //! The public API is intentionally small (per `ARCHITECTURE.md`): it exposes the
 //! [`test_support`] module (re-exporting the minimal types the tests workspace
 //! member needs) and a narrow [`mcp_server`] compatibility facade (the server
-//! type used by `examples/list_tools.rs`). The internal modules ([`integrations`],
-//! [`zotero`], [`delivery`]) are private to the lib crate; their types reach
+//! type used by `examples/list_tools.rs`). The internal modules
+//! ([`zotero`], [`delivery`]) are private to the lib crate; their types reach
 //! external consumers only through those curated exports.
 
 mod config;
 mod delivery;
-mod integrations;
 mod semantic;
 mod zotero;
 
@@ -67,7 +66,7 @@ pub async fn run() -> std::process::ExitCode {
 /// - [`ZoteroConfig`] — configuration loaded from environment variables
 /// - [`ZoteroApiError`] — integration-layer error type
 /// - [`zotero_web`] — progenitor-generated web client and types
-/// - [`parse_library_type`] — shared library-type parsing helper
+/// - [`LibraryIdentity`] / [`LibraryType`] — typed active-library identity
 /// - [`ZoteroDriver`] / [`SelectedReadService`] — shared driver + selected read facade
 /// - [`ReadError`] — read service error type
 /// - [`VersionedResponse`] — read response with version context
@@ -75,9 +74,8 @@ pub async fn run() -> std::process::ExitCode {
 /// - [`WriteError`] — write service error type (includes `Conflict` variant)
 /// - [`WriteResult`] — write response with updated version
 pub mod test_support {
-    pub use crate::integrations::ZoteroApiError;
-    pub use crate::integrations::ZoteroConfig;
-    pub use crate::integrations::parse_library_type;
+    pub use crate::zotero::config::ZoteroConfig;
+    pub use crate::zotero::transport::ZoteroApiError;
 
     /// Test-only environment configuration loader with the historical
     /// `ZoteroConfig::from_env` defaults.
@@ -92,19 +90,19 @@ pub mod test_support {
             std::env::var("ZOTERO_LOCAL_BASE_URL").unwrap_or_else(|_| "http://localhost:23119/api/".into());
         let web_base_url = std::env::var("ZOTERO_WEB_BASE_URL").unwrap_or_else(|_| "https://api.zotero.org".into());
         let api_key = std::env::var("ZOTERO_API_KEY").ok().filter(|s| !s.is_empty());
-        let library_id = std::env::var("ZOTERO_LIBRARY_ID").unwrap_or_else(|_| "0".into());
-        let library_type = std::env::var("ZOTERO_LIBRARY_TYPE").unwrap_or_else(|_| "users".into()).to_lowercase();
-        let library_type = match library_type.as_str() {
-            "group" | "groups" => "groups".to_string(),
-            _ => "users".to_string(),
+        // Lenient like the historical helper: an unset or unparsable ID selects
+        // library `0` (the locally logged-in user) and unknown types mean `users`.
+        let library_id = std::env::var("ZOTERO_LIBRARY_ID").ok().and_then(|id| id.parse().ok()).unwrap_or(0);
+        let library_type = match std::env::var("ZOTERO_LIBRARY_TYPE").unwrap_or_default().to_lowercase().as_str() {
+            "group" | "groups" => LibraryType::Groups,
+            _ => LibraryType::Users,
         };
 
         ZoteroConfig {
             local_base_url,
             web_base_url,
             api_key,
-            library_id,
-            library_type,
+            library: LibraryIdentity::new(library_type, library_id),
         }
     }
     pub use crate::zotero::client::{
@@ -120,7 +118,7 @@ pub mod test_support {
         TransportEnablement, WriteCapable, ZoteroDriver,
     };
     pub use crate::zotero::generated::zotero_web;
-    pub use crate::zotero::indexing_source::ServerId;
+    pub use crate::zotero::indexing_source::{LibraryIdentity, LibraryType, ServerId};
     pub use crate::zotero::service::ZoteroService;
     pub use serde_json;
 }

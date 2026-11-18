@@ -193,9 +193,9 @@ fn write_conflict_contract_carries_structured_conflict_fields() {
 async fn ingest_shaped_read(
     driver: &crate::zotero::driver::ZoteroDriver,
 ) -> Result<Vec<(String, String)>, super::contracts::ReadError> {
-    let svc = driver
-        .read_service()
-        .map_err(|e| super::contracts::ReadError::from(crate::integrations::ZoteroApiError::Config(e.to_string())))?;
+    let svc = driver.read_service().map_err(|e| {
+        super::contracts::ReadError::from(crate::zotero::transport::ZoteroApiError::Config(e.to_string()))
+    })?;
     let resp = svc
         .search_items_advanced(&super::contracts::SearchParams {
             query: "rust",
@@ -240,12 +240,14 @@ async fn indexing_can_use_read_capability_without_client_access() {
         then.ok(&items.into()).into_inner().header("Last-Modified-Version", "5");
     });
 
-    let config = crate::integrations::ZoteroConfig {
+    let config = crate::zotero::config::ZoteroConfig {
         local_base_url: server.base_url(),
         web_base_url: server.base_url(),
         api_key: None,
-        library_id: "0".into(),
-        library_type: "users".into(),
+        library: crate::zotero::indexing_source::LibraryIdentity::new(
+            crate::zotero::indexing_source::LibraryType::Users,
+            0,
+        ),
     };
     let driver = crate::zotero::driver::ZoteroDriver::new(
         &config,
@@ -297,12 +299,14 @@ async fn indexing_resolution_uses_only_curated_records() {
         &server.base_url(),
         &crate::zotero::client::no_throttle_no_backoff_policies().local,
     );
-    let config = crate::integrations::ZoteroConfig {
+    let config = crate::zotero::config::ZoteroConfig {
         local_base_url: server.base_url(),
         web_base_url: server.base_url(),
         api_key: None,
-        library_id: "0".into(),
-        library_type: "users".into(),
+        library: crate::zotero::indexing_source::LibraryIdentity::new(
+            crate::zotero::indexing_source::LibraryType::Users,
+            0,
+        ),
     };
     let service = crate::zotero::service::ZoteroService::new(
         crate::zotero::driver::LocalClient::from_shared_client_for_tests(client),

@@ -669,8 +669,8 @@ mod tests {
 
     use tokio::time::Instant;
 
-    use crate::integrations::LAST_MODIFIED_VERSION_HEADER;
     use crate::zotero::generated::zotero_web::types;
+    use crate::zotero::transport::LAST_MODIFIED_VERSION_HEADER;
 
     use super::{Client, ClientPolicy, RequestClass, RetryPolicy, Source, local_policy, remote_policy};
 

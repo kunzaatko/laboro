@@ -23,7 +23,8 @@
 /// `ZOTERO_LIBRARY_TYPE` settings.
 pub async fn is_local_api_available() -> bool {
     let config = zotero_mcp::test_support::zotero_config_from_default_env();
-    let url = format!("{}{}/{}/collections", config.local_base_url, config.library_type, config.library_id);
+    let url =
+        format!("{}{}/{}/collections", config.local_base_url, config.library.library_type, config.library.library_id);
     // The local API requires no API key — reads are unauthenticated.
     match reqwest::Client::new().get(&url).header("Zotero-API-Version", "3").send().await {
         Ok(resp) => resp.status().is_success(),

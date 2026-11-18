@@ -27,6 +27,7 @@
 //! contracts (`contracts`) before they leave `zotero`.
 
 pub(crate) mod client;
+pub(crate) mod config;
 pub(crate) mod contracts;
 pub(crate) mod driver;
 pub(crate) mod generated;
@@ -35,6 +36,7 @@ pub(crate) mod indexing_service;
 pub(crate) mod indexing_source;
 mod payload_fields;
 pub(crate) mod service;
+pub(crate) mod transport;
 
 #[cfg(test)]
 pub(crate) mod test_fixtures;

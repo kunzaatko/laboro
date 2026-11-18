@@ -15,13 +15,14 @@ use std::fmt;
 use std::future::Future;
 use std::marker::PhantomData;
 
-use crate::integrations::{ZoteroConfig, extract_version};
 use crate::zotero::client::{Client, ClientPolicies, RequestClass, Source};
 use crate::zotero::contracts::{AttachmentSelectionMode, FulltextMode, ItemBundle};
 use crate::zotero::contracts::{CollectionListParams, SearchParams, TagListParams};
 use crate::zotero::contracts::{ReadError, VersionedResponse, WriteError, WriteOutcome, WriteResult};
 use crate::zotero::generated::zotero_web;
+use crate::zotero::indexing_source::LibraryType;
 use crate::zotero::service::ZoteroService;
+use crate::zotero::{config::ZoteroConfig, transport::extract_version};
 
 /// Marker for a validated local client (passed the local health check).
 #[derive(Debug, Clone)]
@@ -71,11 +72,14 @@ impl LocalClient<()> {
     /// generated SDK types this request as `Vec<Item>`, so a `versions` body
     /// (a key→version map) would fail to deserialize and break the check. The
     /// header is the only signal used here.
-    pub async fn validate(self, library_type: &str, library_id: i64) -> Result<LocalClient<Validated>, ReadError> {
-        let lt = crate::integrations::parse_library_type::<zotero_web::types::LibraryType>(library_type)
-            .map_err(crate::integrations::ZoteroApiError::Config)?;
+    pub async fn validate(
+        self,
+        library_type: LibraryType,
+        library_id: i64,
+    ) -> Result<LocalClient<Validated>, ReadError> {
+        let lt = zotero_web::types::LibraryType::from(library_type);
         let limit = std::num::NonZeroU64::new(1)
-            .ok_or_else(|| crate::integrations::ZoteroApiError::Config("invalid health-check limit".into()))?;
+            .ok_or_else(|| crate::zotero::transport::ZoteroApiError::Config("invalid health-check limit".into()))?;
         let inner = self.inner.clone();
         let sdk = inner.sdk().clone();
         let rv = inner
@@ -95,7 +99,7 @@ impl LocalClient<()> {
             .await
             .map_err(crate::zotero::contracts::map_progenitor_error)?;
         if extract_version(rv.headers()).is_none() {
-            return Err(crate::integrations::ZoteroApiError::Config(
+            return Err(crate::zotero::transport::ZoteroApiError::Config(
                 "local health check: missing or unparseable Last-Modified-Version header".into(),
             )
             .into());
@@ -154,7 +158,7 @@ impl RemoteClient<()> {
     pub async fn authenticate(
         self,
         api_key: &str,
-        library_type: &str,
+        library_type: LibraryType,
         library_id: i64,
     ) -> Result<RemoteClient<Authenticated>, ReadError> {
         // 1) Prove the key is valid via /keys/current.
@@ -173,10 +177,9 @@ impl RemoteClient<()> {
         //    `format=json` rather than `versions`: the SDK types this as
         //    `Vec<Item>`, so a `versions` body (key→version map) would fail to
         //    deserialize and spuriously fail the check.
-        let lt = crate::integrations::parse_library_type::<zotero_web::types::LibraryType>(library_type)
-            .map_err(crate::integrations::ZoteroApiError::Config)?;
+        let lt = zotero_web::types::LibraryType::from(library_type);
         let limit = std::num::NonZeroU64::new(1)
-            .ok_or_else(|| crate::integrations::ZoteroApiError::Config("invalid health-check limit".into()))?;
+            .ok_or_else(|| crate::zotero::transport::ZoteroApiError::Config("invalid health-check limit".into()))?;
         let inner = self.inner.clone();
         let sdk = inner.sdk().clone();
         let rv = inner
@@ -198,7 +201,7 @@ impl RemoteClient<()> {
             .await
             .map_err(crate::zotero::contracts::map_progenitor_error)?;
         if extract_version(rv.headers()).is_none() {
-            return Err(crate::integrations::ZoteroApiError::Config(
+            return Err(crate::zotero::transport::ZoteroApiError::Config(
                 "remote verification: missing or unparseable Last-Modified-Version header".into(),
             )
             .into());
@@ -619,8 +622,6 @@ pub struct ZoteroDriver {
     /// Retained non-secret interaction configuration and library identity for
     /// this driver (the single source of library context).
     context: DriverContext,
-    /// Validated domain identity used by the semantic indexing facade.
-    indexing_library: crate::zotero::indexing_source::LibraryIdentity,
     /// The transport enablement the driver was constructed with.
     enablement: TransportEnablement,
 }
@@ -630,7 +631,7 @@ impl fmt::Debug for ZoteroDriver {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
             .debug_struct("ZoteroDriver")
-            .field("library", &self.indexing_library)
+            .field("library", &self.context.library)
             .field("local_read_available", &self.local.is_some())
             .field("web_read_available", &self.remote.is_some())
             .field("enablement", &self.enablement)
@@ -653,18 +654,16 @@ pub struct DriverContext {
     /// Web API base URL.
     #[expect(dead_code, reason = "deferred integration; wire in or delete (bd ZoteroMCP-irh)")]
     pub web_base_url: String,
-    /// Library type: `"users"` or `"groups"`.
-    pub library_type: String,
-    /// Library ID.
-    pub library_id: String,
+    /// Active library identity (validated domain form).
+    pub library: crate::zotero::indexing_source::LibraryIdentity,
 }
 
 impl DriverContext {
-    /// The active library identity, derived from this retained context.
+    /// The active library identity in its serialized `context` envelope form.
     pub fn library_identity(&self) -> LibraryIdentity {
         LibraryIdentity {
-            library_type: self.library_type.clone(),
-            id: self.library_id.clone(),
+            library_type: self.library.library_type.to_string(),
+            id: self.library.library_id.to_string(),
         }
     }
 }
@@ -694,24 +693,20 @@ impl ZoteroDriver {
         enablement: TransportEnablement,
         policies: &ClientPolicies,
     ) -> Result<Self, DriverError> {
-        let library_id = crate::zotero::contracts::parse_library_id(&config.library_id)
-            .map_err(|e| DriverError::Config(e.to_string()))?;
-        let library_type = crate::zotero::indexing_source::LibraryType::parse_canonical(&config.library_type)
-            .ok_or_else(|| DriverError::Config("library type must be users or groups".to_owned()))?;
-        let indexing_library_id = u64::try_from(library_id)
-            .map_err(|error| DriverError::Config(format!("library ID is not a non-negative integer: {error}")))?;
-        let indexing_library = crate::zotero::indexing_source::LibraryIdentity::new(library_type, indexing_library_id);
+        let library = config.library;
+        let library_type = library.library_type;
+        let library_id = i64::try_from(library.library_id)
+            .map_err(|error| DriverError::Config(format!("library ID exceeds the supported range: {error}")))?;
         let context = DriverContext {
             local_base_url: config.local_base_url.clone(),
             web_base_url: config.web_base_url.clone(),
-            library_type: config.library_type.clone(),
-            library_id: config.library_id.clone(),
+            library,
         };
         // Structured fields attached to every verification log so the startup
         // state is debuggable in context. The API key is never logged verbatim;
         // only its cloaked form (first 3 chars) may appear, and only in the
         // summary, never in per-backend failure logs.
-        let scope = (tracing::field::display(&config.library_type), tracing::field::display(&config.library_id));
+        let scope = (tracing::field::display(&library.library_type), tracing::field::display(&library.library_id));
 
         let mut local = None;
         let mut remote = None;
@@ -723,7 +718,7 @@ impl ZoteroDriver {
                 inner,
                 _state: PhantomData,
             };
-            match client.validate(&config.library_type, library_id).await {
+            match client.validate(library_type, library_id).await {
                 Ok(validated) => {
                     tracing::debug!(
                         source = "local",
@@ -757,7 +752,7 @@ impl ZoteroDriver {
                     inner,
                     _state: PhantomData,
                 };
-                match client.authenticate(api_key, &config.library_type, library_id).await {
+                match client.authenticate(api_key, library_type, library_id).await {
                     Ok(authenticated) => {
                         tracing::debug!(
                             source = "remote",
@@ -793,7 +788,7 @@ impl ZoteroDriver {
         tracing::info!(
             library_type = scope.0,
             library_id = scope.1,
-            api_key = %crate::integrations::cloak_secret(config.api_key()),
+            api_key = %crate::zotero::transport::cloak_secret(config.api_key()),
             local = local_state,
             remote = remote_state,
             read = local_state || remote_state,
@@ -805,7 +800,6 @@ impl ZoteroDriver {
             local,
             remote,
             context,
-            indexing_library,
             enablement,
         })
     }
@@ -878,7 +872,7 @@ impl ZoteroDriver {
         use crate::zotero::indexing::IndexingSource;
         use crate::zotero::indexing_service::IndexingSourceError;
 
-        if library != self.indexing_library {
+        if library != self.context.library {
             return Err(IndexingSourceError::Decode(
                 "attachment resolution library does not match the configured Zotero driver".to_owned(),
             ));
@@ -924,14 +918,14 @@ impl ZoteroDriver {
 }
 
 fn indexing_no_read_backend() -> crate::zotero::indexing_service::IndexingSourceError {
-    crate::zotero::indexing_service::IndexingSourceError::Api(crate::integrations::ZoteroApiError::Config(
+    crate::zotero::indexing_service::IndexingSourceError::Api(crate::zotero::transport::ZoteroApiError::Config(
         "no usable Zotero indexing read backend".to_owned(),
     ))
 }
 
 fn indexing_read_may_fallback_to_web(error: &crate::zotero::indexing_service::IndexingSourceError) -> bool {
-    use crate::integrations::ZoteroApiError;
     use crate::zotero::indexing_service::IndexingSourceError;
+    use crate::zotero::transport::ZoteroApiError;
 
     fn api_failure_may_fallback(error: &ZoteroApiError) -> bool {
         match error {
@@ -968,7 +962,7 @@ fn source_outcome_may_fallback_to_web(outcome: &crate::zotero::indexing_source::
 #[allow(clippy::manual_async_fn)]
 impl crate::zotero::indexing::IndexingSource for ZoteroDriver {
     fn library(&self) -> crate::zotero::indexing_source::LibraryIdentity {
-        self.indexing_library
+        self.context.library
     }
 
     fn resolve_parent<'a>(
@@ -1047,14 +1041,14 @@ impl crate::zotero::indexing::IndexingSource for ZoteroDriver {
         async move {
             use crate::zotero::indexing_service::IndexingSourceReads;
             if let Some(local) = &self.local {
-                match local.resolve_attachment_metadata(self.indexing_library, parent).await {
+                match local.resolve_attachment_metadata(self.context.library, parent).await {
                     Ok(metadata) => return Ok(metadata),
                     Err(error) if self.remote.is_some() && indexing_read_may_fallback_to_web(&error) => {}
                     Err(error) => return Err(error),
                 }
             }
             match &self.remote {
-                Some(remote) => remote.resolve_attachment_metadata(self.indexing_library, parent).await,
+                Some(remote) => remote.resolve_attachment_metadata(self.context.library, parent).await,
                 None => Err(indexing_no_read_backend()),
             }
         }
@@ -1074,7 +1068,7 @@ impl crate::zotero::indexing::IndexingSource for ZoteroDriver {
             use crate::zotero::indexing_service::{IndexingSourceError, IndexingSourceReads};
             use crate::zotero::indexing_source::SourceOutcome;
 
-            if metadata.freshness.library != self.indexing_library
+            if metadata.freshness.library != self.context.library
                 || metadata.key != metadata.freshness.attachment_key
                 || metadata.payload.key.as_deref() != Some(metadata.key.as_str())
                 || metadata.payload.parent_item.as_deref() != Some(metadata.parent_key.as_str())
@@ -1085,7 +1079,7 @@ impl crate::zotero::indexing::IndexingSource for ZoteroDriver {
             }
             let web_eligible = matches!(metadata.payload.link_mode.as_deref(), Some("imported_file" | "imported_url"));
             if let Some(local) = &self.local {
-                match local.resolve_attachment_bytes(self.indexing_library, metadata).await {
+                match local.resolve_attachment_bytes(self.context.library, metadata).await {
                     Ok(target) => return Ok(target),
                     Err(error)
                         if web_eligible && self.remote.is_some() && indexing_read_may_fallback_to_web(&error) => {}
@@ -1093,7 +1087,7 @@ impl crate::zotero::indexing::IndexingSource for ZoteroDriver {
                 }
             }
             match &self.remote {
-                Some(remote) if web_eligible => remote.resolve_attachment_bytes(self.indexing_library, metadata).await,
+                Some(remote) if web_eligible => remote.resolve_attachment_bytes(self.context.library, metadata).await,
                 Some(_) => Err(IndexingSourceError::SourceUnavailable {
                     outcome: SourceOutcome::NotConfigured,
                 }),
@@ -1134,7 +1128,7 @@ impl crate::zotero::indexing::IndexingSource for ZoteroDriver {
                 } => false,
             };
             let valid = web_descriptor_matches
-                && target.freshness.library == self.indexing_library
+                && target.freshness.library == self.context.library
                 && target.freshness.attachment_key == target.key
                 && target.freshness.filename == target.filename.as_deref().unwrap_or_default()
                 && target.payload.key.as_deref() == Some(target.key.as_str())
@@ -1256,8 +1250,9 @@ mod tests {
     use std::marker::PhantomData;
     use std::num::NonZeroU64;
 
-    use crate::integrations::{LAST_MODIFIED_VERSION_HEADER, ZoteroConfig};
     use crate::zotero::generated::zotero_web::types;
+    use crate::zotero::indexing_source::LibraryType;
+    use crate::zotero::{config::ZoteroConfig, transport::LAST_MODIFIED_VERSION_HEADER};
 
     use crate::zotero::client::no_throttle_no_backoff_policies;
     use tracing_test::traced_test;
@@ -1282,8 +1277,10 @@ mod tests {
             local_base_url: local_url.to_owned(),
             web_base_url: web_url.to_owned(),
             api_key: api_key.map(str::to_owned),
-            library_id: "0".to_owned(),
-            library_type: "users".to_owned(),
+            library: crate::zotero::indexing_source::LibraryIdentity::new(
+                crate::zotero::indexing_source::LibraryType::Users,
+                0,
+            ),
         }
     }
 
@@ -1359,7 +1356,7 @@ mod tests {
             _state: PhantomData,
         };
         let _ = local
-            .validate("users", 0)
+            .validate(LibraryType::Users, 0)
             .await
             .expect("local health check must succeed against a populated format=json array");
     }
@@ -1373,7 +1370,7 @@ mod tests {
             _state: PhantomData,
         };
         local_unvalidated
-            .validate("users", 0)
+            .validate(LibraryType::Users, 0)
             .await
             .expect("local validation should succeed with 200 + version header");
 
@@ -1392,7 +1389,7 @@ mod tests {
             inner: build_client(Source::Local, &missing_header_server.base_url(), &no_throttle_no_backoff_policies()),
             _state: PhantomData,
         };
-        let missing_header_err = match missing_header_client.validate("users", 0).await {
+        let missing_header_err = match missing_header_client.validate(LibraryType::Users, 0).await {
             Ok(_) => panic!("missing Last-Modified-Version must fail local validation"),
             Err(err) => err,
         };
@@ -1411,7 +1408,7 @@ mod tests {
             inner: build_client(Source::Local, &status_fail_server.base_url(), &no_throttle_no_backoff_policies()),
             _state: PhantomData,
         };
-        assert!(status_fail_client.validate("users", 0).await.is_err());
+        assert!(status_fail_client.validate(LibraryType::Users, 0).await.is_err());
     }
 
     #[tokio::test]
@@ -1426,7 +1423,7 @@ mod tests {
             _state: PhantomData,
         };
         remote_unauthed
-            .authenticate(api_key, "users", 0)
+            .authenticate(api_key, LibraryType::Users, 0)
             .await
             .expect("remote auth should succeed with key check and versions check");
 
@@ -1439,7 +1436,7 @@ mod tests {
             inner: build_client(Source::Remote, &key_fail_server.base_url(), &no_throttle_no_backoff_policies()),
             _state: PhantomData,
         };
-        assert!(key_fail_client.authenticate(api_key, "users", 0).await.is_err());
+        assert!(key_fail_client.authenticate(api_key, LibraryType::Users, 0).await.is_err());
 
         let library_fail_server = httpmock::MockServer::start();
         mock_get_current_key_ok(&library_fail_server, api_key);
@@ -1456,7 +1453,7 @@ mod tests {
             inner: build_client(Source::Remote, &library_fail_server.base_url(), &no_throttle_no_backoff_policies()),
             _state: PhantomData,
         };
-        assert!(library_fail_client.authenticate(api_key, "users", 0).await.is_err());
+        assert!(library_fail_client.authenticate(api_key, LibraryType::Users, 0).await.is_err());
 
         let missing_header_server = httpmock::MockServer::start();
         mock_get_current_key_ok(&missing_header_server, api_key);
@@ -1474,7 +1471,7 @@ mod tests {
             inner: build_client(Source::Remote, &missing_header_server.base_url(), &no_throttle_no_backoff_policies()),
             _state: PhantomData,
         };
-        let err = match missing_header_client.authenticate(api_key, "users", 0).await {
+        let err = match missing_header_client.authenticate(api_key, LibraryType::Users, 0).await {
             Ok(_) => panic!("missing Last-Modified-Version must fail remote auth"),
             Err(err) => err,
         };

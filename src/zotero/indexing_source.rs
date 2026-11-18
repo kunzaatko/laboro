@@ -34,7 +34,7 @@ pub(crate) use crate::zotero::payload_fields::{
 /// Canonical ASCII library-type identity values (`users` or `groups`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
-pub(crate) enum LibraryType {
+pub enum LibraryType {
     Users,
     Groups,
 }
@@ -50,7 +50,7 @@ impl LibraryType {
         }
     }
 
-    pub(crate) const fn as_str(self) -> &'static str {
+    pub const fn as_str(self) -> &'static str {
         match self {
             Self::Users => "users",
             Self::Groups => "groups",
@@ -66,15 +66,15 @@ impl fmt::Display for LibraryType {
 
 /// The configured Zotero library identity in validated canonical form.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
-pub(crate) struct LibraryIdentity {
-    pub(crate) library_type: LibraryType,
-    pub(crate) library_id: u64,
+pub struct LibraryIdentity {
+    pub library_type: LibraryType,
+    pub library_id: u64,
 }
 
 impl LibraryIdentity {
     /// Builds the identity from an already-validated canonical library type
     /// and non-negative numeric library ID.
-    pub(crate) const fn new(library_type: LibraryType, library_id: u64) -> Self {
+    pub const fn new(library_type: LibraryType, library_id: u64) -> Self {
         Self {
             library_type,
             library_id,

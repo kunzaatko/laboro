@@ -29,9 +29,9 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::integrations::ZoteroApiError;
 use crate::zotero::generated::zotero_web;
 use crate::zotero::indexing_source::ServerId;
+use crate::zotero::transport::ZoteroApiError;
 
 // =========================================================================
 // Read contracts
@@ -608,11 +608,6 @@ pub(crate) fn decode_cursor(cursor: Option<&str>) -> Result<u64, ReadError> {
     crate::zotero::service::decode_cursor(cursor)
 }
 
-/// Parses a library ID string into an `i64`.
-pub(crate) fn parse_library_id(s: &str) -> Result<i64, ZoteroApiError> {
-    crate::zotero::service::parse_library_id(s)
-}
-
 /// Maps a progenitor error to a [`ZoteroApiError`].
 pub(crate) fn map_progenitor_error(e: zotero_web::Error<()>) -> ZoteroApiError {
     crate::zotero::service::map_progenitor_error(e)
@@ -623,18 +618,6 @@ mod tests {
     use super::*;
 
     // --- cursor helpers ---
-
-    #[test]
-    fn parse_library_id_valid() {
-        assert_eq!(parse_library_id("0").unwrap(), 0);
-        assert_eq!(parse_library_id("12345").unwrap(), 12345);
-    }
-
-    #[test]
-    fn parse_library_id_invalid() {
-        assert!(parse_library_id("abc").is_err());
-        assert!(parse_library_id("").is_err());
-    }
 
     #[test]
     fn cursor_roundtrip() {

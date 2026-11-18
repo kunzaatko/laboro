@@ -40,7 +40,6 @@ use std::sync::OnceLock;
 use futures::StreamExt;
 use thiserror::Error;
 
-use crate::integrations::{extract_version, parse_library_type, server_id_from};
 use crate::zotero::client::{RequestClass, Source};
 use crate::zotero::contracts::{ReadError, map_progenitor_error};
 use crate::zotero::driver::{ReadCapable, TransportClient};
@@ -52,6 +51,7 @@ use crate::zotero::indexing_source::{
     ZoteroObservationIdentity, is_canonical_attachment_key,
 };
 use crate::zotero::service::ZoteroService;
+use crate::zotero::transport::{extract_version, server_id_from};
 
 mod source_projection {
     use super::{IndexingSourceError, validate_item, zotero_datetime};
@@ -401,7 +401,7 @@ where
     }
 
     async fn resolve_all_parent_items(&self) -> Result<Vec<ResolvedParentItem>, IndexingSourceError> {
-        let lt = parse_library_type::<types::LibraryType>(&self.library_type).map_err(config_error)?;
+        let lt = types::LibraryType::from(self.library_type);
         let mut items = Vec::new();
         let mut start = 0_u32;
         loop {
@@ -701,11 +701,7 @@ where
             attachment_key.try_into().map_err(|_| SourceOutcome::IncompatibleAttachment {
                 reason: "invalid attachment key".to_owned(),
             })?;
-        let lt = parse_library_type::<types::LibraryType>(&self.library_type).map_err(|error| {
-            SourceOutcome::RetryablyUnavailable {
-                reason: error,
-            }
-        })?;
+        let lt = types::LibraryType::from(self.library_type);
         let sdk = self.gateway().sdk().clone();
         let library_id = self.library_id;
         let api_key = self.api_key.clone().unwrap_or_default();
@@ -776,7 +772,7 @@ where
     }
 
     async fn fetch_changed_items(&self, keys: &[String]) -> Result<Vec<ChangedItem>, IndexingSourceError> {
-        let lt = parse_library_type::<types::LibraryType>(&self.library_type).map_err(config_error)?;
+        let lt = types::LibraryType::from(self.library_type);
         let mut items = Vec::with_capacity(keys.len());
         let mut collection_nodes = BTreeMap::new();
         for batch in keys.chunks(MAX_BATCH_KEYS) {
@@ -831,12 +827,7 @@ where
     }
 }
 
-/// Maps a library-type parse failure into a config read error.
-fn config_error(error: String) -> ZoteroApiError {
-    ZoteroApiError::Config(error)
-}
-
-use crate::integrations::ZoteroApiError;
+use crate::zotero::transport::ZoteroApiError;
 
 /// One raw response observation: the `Last-Modified-Version` and
 /// `Zotero-Server-ID` header values as sent.
@@ -874,7 +865,7 @@ where
         &self,
         parent_key: &str,
     ) -> Result<(Vec<types::Item>, Option<ServerId>), IndexingSourceError> {
-        let lt = parse_library_type::<types::LibraryType>(&self.library_type).map_err(config_error)?;
+        let lt = types::LibraryType::from(self.library_type);
         let item_key: types::ListItemChildrenItemKey = parent_key
             .try_into()
             .map_err(|_| IndexingSourceError::Decode(format!("invalid parent item key {parent_key}")))?;
@@ -935,7 +926,7 @@ where
 
     /// Reads every collection page for exact-name selector resolution.
     async fn list_all_collections(&self) -> Result<Vec<types::Collection>, IndexingSourceError> {
-        let lt = parse_library_type::<types::LibraryType>(&self.library_type).map_err(config_error)?;
+        let lt = types::LibraryType::from(self.library_type);
         let mut collections = Vec::new();
         let mut start = 0_u32;
         loop {
@@ -975,7 +966,7 @@ where
 
     /// Fetches one collection by key through the typed SDK.
     async fn fetch_collection(&self, key: &str) -> Result<FetchedCollection, IndexingSourceError> {
-        let lt = parse_library_type::<types::LibraryType>(&self.library_type).map_err(config_error)?;
+        let lt = types::LibraryType::from(self.library_type);
         let collection_key: types::GetCollectionCollectionKey =
             key.try_into().map_err(|_| IndexingSourceError::Decode(format!("invalid collection key {key}")))?;
         let sdk = self.gateway().sdk().clone();
@@ -1131,7 +1122,7 @@ where
     /// Lists the direct child collections of one collection, following
     /// ordinary pagination.
     async fn list_subcollections(&self, collection_key: &str) -> Result<Vec<types::Collection>, IndexingSourceError> {
-        let lt = parse_library_type::<types::LibraryType>(&self.library_type).map_err(config_error)?;
+        let lt = types::LibraryType::from(self.library_type);
         let key: types::ListSubcollectionsCollectionKey = collection_key
             .try_into()
             .map_err(|_| IndexingSourceError::Decode(format!("invalid collection key {collection_key}")))?;
@@ -1175,7 +1166,7 @@ where
     /// Lists one collection's directly associated top-level item keys,
     /// following ordinary pagination.
     async fn collection_item_keys(&self, collection_key: &str) -> Result<Vec<String>, IndexingSourceError> {
-        let lt = parse_library_type::<types::LibraryType>(&self.library_type).map_err(config_error)?;
+        let lt = types::LibraryType::from(self.library_type);
         let key: types::ListCollectionItemsCollectionKey = collection_key
             .try_into()
             .map_err(|_| IndexingSourceError::Decode(format!("invalid collection key {collection_key}")))?;
@@ -1335,7 +1326,7 @@ where
     /// curated record's observation.
     async fn resolve_parent_by_title(&self, selector: &str) -> Result<ResolvedParentItem, IndexingSourceError> {
         let normalized = TitleSelector::normalize(selector);
-        let lt = parse_library_type::<types::LibraryType>(&self.library_type).map_err(config_error)?;
+        let lt = types::LibraryType::from(self.library_type);
         let mut matches: Vec<types::Item> = Vec::new();
         let mut start: u32 = 0;
         let final_page_server_id = loop {
@@ -1412,7 +1403,7 @@ where
         &self,
         since: i64,
     ) -> Result<(Vec<ChangedVersion>, Vec<PageObservation>), IndexingSourceError> {
-        let lt = parse_library_type::<types::LibraryType>(&self.library_type).map_err(config_error)?;
+        let lt = types::LibraryType::from(self.library_type);
         let mut versions: Vec<ChangedVersion> = Vec::new();
         let mut observations: Vec<PageObservation> = Vec::new();
         let mut start: u64 = 0;
@@ -1470,7 +1461,7 @@ where
         &self,
         since: i64,
     ) -> Result<(Vec<ChangedVersion>, Vec<PageObservation>), IndexingSourceError> {
-        let lt = parse_library_type::<types::LibraryType>(&self.library_type).map_err(config_error)?;
+        let lt = types::LibraryType::from(self.library_type);
         let mut versions: Vec<ChangedVersion> = Vec::new();
         let mut observations: Vec<PageObservation> = Vec::new();
         let mut start: u64 = 0;
@@ -1525,7 +1516,7 @@ where
         &self,
         since: i64,
     ) -> Result<(DeletedKeys, Option<i64>, Option<ServerId>), IndexingSourceError> {
-        let lt = parse_library_type::<types::LibraryType>(&self.library_type).map_err(config_error)?;
+        let lt = types::LibraryType::from(self.library_type);
         let sdk = self.gateway().sdk().clone();
         let library_id = self.library_id;
         let rv = self
@@ -1829,7 +1820,6 @@ mod tests {
     use super::IndexingSourceReads;
     use super::PAGE_LIMIT;
     use super::{CollectionNode, membership_records};
-    use crate::integrations::{LAST_MODIFIED_VERSION_HEADER, ZoteroConfig};
     use crate::zotero::client::{Client, Source, no_throttle_no_backoff_policies};
     use crate::zotero::driver::{Authenticated, LocalClient, RemoteClient};
     use crate::zotero::generated::zotero_web::types;
@@ -1838,6 +1828,7 @@ mod tests {
         ParentPayloadFields, ResolvedParentItem, ServerId, SourceOutcome, TitleSelector, ZoteroObservationIdentity,
     };
     use crate::zotero::service::ZoteroService;
+    use crate::zotero::{config::ZoteroConfig, transport::LAST_MODIFIED_VERSION_HEADER};
     use serde_json::{Map, Value, json};
 
     mod generated {
@@ -1851,8 +1842,7 @@ mod tests {
             local_base_url: url.to_owned(),
             web_base_url: url.to_owned(),
             api_key: None,
-            library_id: "0".to_owned(),
-            library_type: "users".to_owned(),
+            library: LibraryIdentity::new(LibraryType::Users, 0),
         }
     }
 

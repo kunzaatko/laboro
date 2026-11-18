@@ -210,14 +210,16 @@ impl ResolvedConfig {
     /// Composes the typed Zotero capability value from the resolved
     /// configuration and an already-resolved API key (the Zotero capability
     /// never reads configuration sources itself).
-    pub(crate) fn zotero_capability_value(&self, api_key: Option<String>) -> crate::integrations::ZoteroConfig {
-        crate::integrations::ZoteroConfig {
+    pub(crate) fn zotero_capability_value(
+        &self,
+        api_key: Option<String>,
+    ) -> Result<crate::zotero::config::ZoteroConfig, ConfigError> {
+        Ok(crate::zotero::config::ZoteroConfig {
             local_base_url: self.zotero.local_base_url.clone(),
             web_base_url: self.zotero.web_base_url.clone(),
             api_key,
-            library_id: self.zotero.library_id.to_string(),
-            library_type: self.zotero.library_type.clone(),
-        }
+            library: self.try_library_identity()?,
+        })
     }
 
     /// Resolves `--into` (or the configured default) to a case-sensitive

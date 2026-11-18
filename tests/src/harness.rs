@@ -37,7 +37,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use anyhow::{Context, Result};
-use zotero_mcp::test_support::parse_library_type;
+use zotero_mcp::test_support::LibraryType;
 use zotero_mcp::test_support::zotero_web::types;
 use zotero_mcp::test_support::{Client, RequestClass, Source, WriteError, WriteResult, ZoteroConfig, remote_policy};
 
@@ -96,7 +96,7 @@ pub fn shared_remote_client() -> Arc<Client> {
 pub struct FixtureClient {
     client: Arc<Client>,
     api_key: String,
-    library_type: String,
+    library_type: LibraryType,
     library_id: i64,
 }
 
@@ -113,12 +113,12 @@ impl FixtureClient {
             .api_key()
             .ok_or_else(|| anyhow::anyhow!("ZOTERO_API_KEY is required for fixture management (web API writes)"))?
             .to_owned();
-        let library_id: i64 =
-            config.library_id.parse().with_context(|| format!("invalid ZOTERO_LIBRARY_ID: {}", config.library_id))?;
+        let library_id = i64::try_from(config.library.library_id)
+            .with_context(|| format!("invalid ZOTERO_LIBRARY_ID: {}", config.library.library_id))?;
         Ok(Self {
             client,
             api_key,
-            library_type: config.library_type.clone(),
+            library_type: config.library.library_type,
             library_id,
         })
     }
@@ -128,7 +128,7 @@ impl FixtureClient {
     /// Used by bootstrap to find the existing seeded collection and by cleanup
     /// to locate it for deletion.
     pub async fn list_collections(&self) -> Result<Vec<types::Collection>> {
-        let lt: types::LibraryType = parse_library_type(&self.library_type).map_err(|e| anyhow::anyhow!(e))?;
+        let lt = types::LibraryType::from(self.library_type);
         let sdk = self.client.sdk().clone();
         let api_key = self.api_key.clone();
         let library_id = self.library_id;
@@ -192,7 +192,7 @@ impl FixtureClient {
             name: name.to_string(),
             ..Default::default()
         };
-        let lt: types::LibraryType = parse_library_type(&self.library_type).map_err(|e| anyhow::anyhow!(e))?;
+        let lt = types::LibraryType::from(self.library_type);
         let sdk = self.client.sdk().clone();
         let api_key = self.api_key.clone();
         let library_id = self.library_id;
@@ -237,7 +237,7 @@ impl FixtureClient {
             collections: vec![collection_key.to_string()],
             ..Default::default()
         };
-        let lt: types::LibraryType = parse_library_type(&self.library_type).map_err(|e| anyhow::anyhow!(e))?;
+        let lt = types::LibraryType::from(self.library_type);
         let sdk = self.client.sdk().clone();
         let api_key = self.api_key.clone();
         let library_id = self.library_id;
@@ -277,7 +277,7 @@ impl FixtureClient {
     /// Used by cleanup to read the collection version before deleting it
     /// (the Zotero API requires `If-Unmodified-Since-Version` for deletes).
     pub async fn get_collection(&self, collection_key: &str) -> Result<types::Collection> {
-        let lt: types::LibraryType = parse_library_type(&self.library_type).map_err(|e| anyhow::anyhow!(e))?;
+        let lt = types::LibraryType::from(self.library_type);
         let ck: types::GetCollectionCollectionKey =
             collection_key.try_into().map_err(|_| anyhow::anyhow!("invalid collection key: {collection_key}"))?;
 
@@ -314,7 +314,7 @@ impl FixtureClient {
     pub async fn delete_collection_versioned(&self, collection_key: &str) -> Result<()> {
         let collection = self.get_collection(collection_key).await?;
         let version = collection.version;
-        let lt: types::LibraryType = parse_library_type(&self.library_type).map_err(|e| anyhow::anyhow!(e))?;
+        let lt = types::LibraryType::from(self.library_type);
         let ck: types::DeleteCollectionCollectionKey =
             collection_key.try_into().map_err(|_| anyhow::anyhow!("invalid collection key: {collection_key}"))?;
         let sdk = self.client.sdk().clone();
@@ -346,7 +346,7 @@ impl FixtureClient {
     ///
     /// Used by cleanup to find and delete items before removing the collection.
     pub async fn list_collection_items(&self, collection_key: &str) -> Result<Vec<types::Item>> {
-        let lt: types::LibraryType = parse_library_type(&self.library_type).map_err(|e| anyhow::anyhow!(e))?;
+        let lt = types::LibraryType::from(self.library_type);
         let ck: types::ListCollectionItemsCollectionKey =
             collection_key.try_into().map_err(|_| anyhow::anyhow!("invalid collection key: {collection_key}"))?;
         let sdk = self.client.sdk().clone();
@@ -382,7 +382,7 @@ impl FixtureClient {
     pub async fn delete_item_versioned(&self, item_key: &str) -> Result<()> {
         let item = self.get_item(item_key).await?;
         let version = item.version;
-        let lt: types::LibraryType = parse_library_type(&self.library_type).map_err(|e| anyhow::anyhow!(e))?;
+        let lt = types::LibraryType::from(self.library_type);
         let ik: types::DeleteItemItemKey =
             item_key.try_into().map_err(|_| anyhow::anyhow!("invalid item key: {item_key}"))?;
         let sdk = self.client.sdk().clone();
@@ -416,7 +416,7 @@ impl FixtureClient {
     /// back the item after a PATCH and asserting that only the patched fields
     /// changed.
     pub async fn get_item(&self, item_key: &str) -> Result<types::Item> {
-        let lt: types::LibraryType = parse_library_type(&self.library_type).map_err(|e| anyhow::anyhow!(e))?;
+        let lt = types::LibraryType::from(self.library_type);
         let ik: types::GetItemItemKey =
             item_key.try_into().map_err(|_| anyhow::anyhow!("invalid item key: {item_key}"))?;
         let sdk = self.client.sdk().clone();
@@ -451,8 +451,7 @@ impl FixtureClient {
         expected_version: i64,
         patch: types::ItemPatch,
     ) -> Result<WriteResult, WriteError> {
-        let lt: types::LibraryType =
-            parse_library_type(&self.library_type).map_err(|e| WriteError::Config(e.to_string()))?;
+        let lt = types::LibraryType::from(self.library_type);
         let ik: types::PatchItemItemKey =
             item_key.try_into().map_err(|_| WriteError::Config(format!("invalid item key: {item_key}")))?;
 
@@ -514,8 +513,8 @@ impl FixtureClient {
     }
 
     /// Returns the library type string (`"users"` or `"groups"`).
-    pub fn library_type(&self) -> &str {
-        &self.library_type
+    pub fn library_type(&self) -> &'static str {
+        self.library_type.as_str()
     }
 
     /// Returns the library ID as `i64`.
