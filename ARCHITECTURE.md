@@ -1,11 +1,13 @@
 # Architecture
 
 ZoteroMCP is a single Rust binary that exposes Zotero research assistant
-workflows via MCP tools. Its implemented foundation includes the Zotero
-bounded context and the first semantic extraction, document, chunking,
-provenance, and artifact-cache contracts. Semantic orchestration, embeddings,
-and Qdrant ingestion/retrieval are planned capabilities, not yet implemented
-end-to-end.
+workflows via MCP tools and an `index` CLI. Its implemented foundation includes
+the Zotero bounded context and semantic extraction, document, chunking,
+provenance, and artifact-cache contracts. The Phase-5 foundation is implemented:
+the CLI has extraction-stage execution and read-only add/sync planning backed by
+SQLx state. This is not end-to-end vector indexing. Embedding and physical
+Qdrant execution, vector writes, and semantic retrieval remain unavailable or
+planned.
 
 The semantic capability is intentionally one bundle under `src/semantic/`.
 It owns shared contracts and provider-specific implementations. The current
@@ -30,41 +32,47 @@ those are not alternate indexing paths.
   is no provider-neutral `Document` or canonical `IndexChunk` persistence
   contract.
 
-### Planned semantic orchestration and vector capability
+### Current Phase-5 extraction and planning scope
 
-The active semantic changes define the next implementation stages, but these
-are not current runtime behavior:
+- `index extract` resolves curated Zotero source metadata, checks the artifact
+  cache, and can execute the pinned MinerU provider on a cache miss. Successful
+  execution retains and validates the complete provider bundle, then records
+  extraction-stage SQLx state. Real extraction does **not** chunk, embed, or
+  write vectors.
+- `index add --dry-run` and `index sync --dry-run` plan from current source
+  metadata, the read-only ledger, and cache observations. When a valid bundle is
+  available, a plan may parse it and materialize provider chunks in memory; a
+  dry-run does not execute extraction, download Web bytes, write cache/state,
+  allocate jobs, or call embedding/Qdrant services.
+- A valid artifact-cache hit is checked before source-byte resolution. Planning
+  therefore avoids local-file lookup and Web-byte access when the bundle is
+  reusable.
+- Non-dry add/sync work that requires vector execution is rejected before job
+   queueing or source/state/cache mutations. Read-only planning can return
+   no-work for empty or unchanged selections. An actually empty sync is
+  ledger-first and returns no-work without constructing Zotero runtime clients
+  or creating a ledger, even when vector runtime configuration is absent.
+- The CLI is the only new delivery surface in this stage; no semantic MCP tools
+  have been added. Physical Qdrant access, embedding runtime, vector writes, and
+  semantic retrieval remain planned, not implemented.
 
-1. Semantic orchestration will resolve targets, build immutable plans, operate
-   the SQLx SQLite ledger, and coordinate extraction, chunk materialization, and
-   vector synchronization. Orchestration, indexing state, Qdrant integration,
-   and semantic retrieval are owned by the `semantic` capability bundle.
-2. The orchestrator will pass a concrete `VectorSyncPlan` to Qdrant ingestion
-   and receive a `ConfirmedVectorSync`. Only the orchestrator will operate the
-   SQLx ledger; the Qdrant integration will not read or write it. Immutable
-   jobs and memberships are scoped by configured library, attachment target,
-   and Qdrant collection. Complete payload/input snapshots are temporary
-   pending/retryable job data, not steady-state duplicate payloads.
-3. Qdrant will be an externally managed Qdrant 1.19.0 service accessed through
-   the pinned `qdrant-client` 1.20.0; the application will not supervise the server
-   lifecycle.
-4. Configured collections will support arbitrarily named vectors, embedding
-   profiles, and retrieval profiles. Provider payload versions and
-   provider-owned Qdrant index declarations will drive payload reconciliation.
-   An additive named vector will mark existing collection-scoped targets stale
-   for that vector and guide `index sync`; it will not block current work.
-   These profiles and semantic retrieval are planned and are not currently
-   exposed by the MCP server.
+The SQLx adapter uses bundled SQLite, embedded migrations, and checked-query
+metadata. Its six table groups are `targets`, `collection_targets`,
+`point_memberships`, `sync_jobs`, `zotero_sync_cursors`, and
+`collection_schema_state`. Writable opens use WAL, `FULL` synchronous mode,
+foreign keys, a five-second busy timeout, and a single-connection pool. V1 is
+limited to one writable process per ledger. An OS-held writer guard spans
+writable open, recovery, execution, and graceful SQLite close. Read-only
+planning is independent of that guard and must not
+perform writer recovery or other writes. The OS guard protects the writable
+process lifetime; it is not a SQLite transaction held across external awaits.
 
-   Planned Qdrant points are multiform JSON payloads composed from disjoint
-   roots: `zotero.parent_item`, `zotero.attachment`, and `chunk`. The roots are
-   owned by the Zotero and selected provider/chunker payload parts; there is no
-   global full-payload Rust struct.
-
-   Planned point IDs use `PointIdentityInputs`: a deterministic UUIDv5 derived
-   from the configured library identity, stable target/provider/chunker
-   identities, and ordinal. The collection scopes ledger jobs and memberships
-   but does not enter the point UUID.
+The immutable `VectorSyncPlan` / `ConfirmedVectorSync` handoff and transactional
+job lifecycle are implemented and tested with controlled callbacks. The semantic
+orchestrator is the sole ledger operator. There is no production vector executor
+behind this seam yet. Stable source-reconciliation reads are also not connected
+to runtime job-batch/cursor advancement; that integration remains pending under
+task 1.10. Neither foundation means physical Qdrant execution is available now.
 
 ### Planned semantic MCP response
 
@@ -79,24 +87,23 @@ details, vectors themselves, and per-item partial failures.
 
 ## Top-Level Shape
 
-Single binary with the current `mcp` CLI and planned semantic `index`
+Single binary with the current `mcp` and semantic `index`
 subcommands, organized as a Cargo workspace with
 a root crate (`zotero-mcp`) and a tests member (`zotero-mcp-tests` at
 `tests/`):
 
 - `mcp` — serves the MCP server (stdio transport in the current implementation)
-- `index` — planned semantic indexing entry point; `extract`, `add`, and `sync`
-  are defined by the active change but are not end-to-end implemented
+- `index` — extraction and plan-oriented workflows; `extract`, `add`, and `sync`
+  are not all executable end-to-end because vector execution is unavailable
 
 ```
 zotero-mcp
 ├── mcp                    # serves MCP tools (thin handlers over shared services)
-└── index                  # planned semantic indexing entry point
+└── index                  # extraction and plan-oriented workflows
 ```
 
-When the planned `index` entry point is implemented, both subcommands **must**
-reuse semantic capability modules — they are thin adapters over the same
-contracts, never calling MCP tools internally.
+Both entry points reuse semantic capability modules — they are thin adapters
+over the same contracts, never calling MCP tools internally.
 
 ### Workspace structure
 
@@ -131,15 +138,16 @@ rather than from internal modules directly.
 
 The current source layout has delivery, Zotero, and semantic capability
 boundaries. The semantic bundle is the sole ownership location for indexing,
-extraction, chunking, artifact storage, future vector synchronization, and
-retrieval. Indexing, state, and retrieval responsibilities live under
+extraction, chunking, artifact storage, SQLx state, orchestration, and the
+planned vector synchronization and retrieval capabilities. Indexing, state,
+and retrieval responsibilities live under
 `src/semantic/` and the Zotero-side curated contracts under `src/zotero/`.
 
 | Module | Owns | Must not know about |
 |---|---|---|
 | `delivery` | CLI and MCP adapters | semantic/Zotero implementation details |
 | `zotero` | bounded read/write contracts and API routing | semantic internals, MCP presentation |
-| `semantic` | one capability bundle for extraction, provider documents/chunkers, artifacts, state, orchestration, vectors, and retrieval | delivery presentation, raw Zotero clients |
+| `semantic` | one capability bundle for extraction, provider documents/chunkers, artifacts, state, orchestration, and planned vector/retrieval contracts | delivery presentation, raw Zotero clients |
 | `semantic::extraction::mineru` | MinerU CLI integration, artifact bundle, document, and native chunker | other providers' types |
 | `integrations` | shared integration support that has not moved behind a bounded module | semantic policy and MCP presentation |
 
@@ -166,8 +174,8 @@ SDK-to-domain source adapters in its private capability: the parent and
 attachment source paths populate the complete approved curated DTOs, including
 changed-item reads and resolved collection memberships. Generated SDK types
 remain inside Zotero and are not part of MCP or semantic DTO contracts. These
-source and payload-building foundations do not mean semantic indexing
-orchestration or end-to-end Qdrant indexing is implemented.
+source and payload-building foundations are separate from physical Qdrant and
+embedding execution, which remain unavailable in this phase.
 
 ### Zotero catalog and curated projection
 
@@ -310,7 +318,7 @@ external integration boundaries (Zotero APIs, MinerU CLI, planned Qdrant)
 - MinerU V1 has one CLI transport; do not reintroduce sync/async provider modes
   or HTTP/session lifecycle into the architecture
   ([Tokio: Bridging with sync code](https://tokio.rs/tokio/topics/bridging))
-- SQLx SQLite is the planned durable state adapter; its async database I/O is an
+- SQLx SQLite is the durable state adapter; its async database I/O is an
   integration-boundary concern and must not be replaced with an embedded
   synchronous SQLite client. Isolate other blocking work (file I/O) from async
   contexts with `spawn_blocking` when calling from async.
@@ -326,7 +334,7 @@ external integration boundaries (Zotero APIs, MinerU CLI, planned Qdrant)
 - Test: `just test` (runs `cargo nextest run --workspace --no-fail-fast`)
 - Release: `just release <patch|minor|major>` (cargo-release + cargo-dist, signed
   tags, git-cliff changelog)
-- Edition: 2024, stable Rust toolchain
+- Edition: 2024, stable Rust toolchain with minimum Rust 1.94 for SQLx 0.9
 - No feature flags; workspace with root crate + tests member
 
 ### Test groups
@@ -381,7 +389,8 @@ These rules must hold even if implementation details change:
 4. MinerU V1 is a one-shot `uvx` provider with no fallback or HTTP/session supervision
 5. Provider-owned documents and chunk payloads are not flattened into a global `IndexChunk`
 6. Provenance serves invalidation/synchronization decisions, not artifact paths
-7. Planned SQLx indexing state is operated exclusively by the semantic orchestrator
+7. SQLx indexing state is operated exclusively by the semantic orchestrator;
+   Phase-5 read-only plans do not create/migrate a ledger or run writer recovery
 8. Planned Qdrant writes use library-scoped UUIDv5 `PointIdentityInputs` and the `VectorSyncPlan` /
    `ConfirmedVectorSync` handoff
 9. Planned semantic search (Qdrant) and Zotero-native search remain separate paths
