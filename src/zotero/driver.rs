@@ -19,6 +19,8 @@
 //! with this justification rather than suppressing each item individually.
 #![allow(dead_code)]
 
+use std::fmt;
+use std::future::Future;
 use std::marker::PhantomData;
 
 use crate::integrations::{ZoteroConfig, extract_version};
@@ -612,11 +614,27 @@ pub struct ZoteroDriver {
     /// Authenticated remote service, when the remote transport is enabled and
     /// verified. Serves both read fallback and writes.
     remote: Option<ZoteroService<RemoteClient<Authenticated>>>,
+    // FIX: This should be held by the services instead or a config field. This seems to be a duplication. <12-11-2026>
     /// Retained non-secret interaction configuration and library identity for
     /// this driver (the single source of library context).
     context: DriverContext,
+    /// Validated domain identity used by the semantic indexing facade.
+    indexing_library: crate::zotero::indexing_source::LibraryIdentity,
     /// The transport enablement the driver was constructed with.
     enablement: TransportEnablement,
+}
+
+// FIX: Is this not derivable? <12-11-2026> 
+impl fmt::Debug for ZoteroDriver {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("ZoteroDriver")
+            .field("library", &self.indexing_library)
+            .field("local_read_available", &self.local.is_some())
+            .field("web_read_available", &self.remote.is_some())
+            .field("enablement", &self.enablement)
+            .finish()
+    }
 }
 
 /// Non-secret Zotero interaction configuration retained by the driver.
@@ -675,6 +693,11 @@ impl ZoteroDriver {
     ) -> Result<Self, DriverError> {
         let library_id = crate::zotero::contracts::parse_library_id(&config.library_id)
             .map_err(|e| DriverError::Config(e.to_string()))?;
+        let library_type = crate::zotero::indexing_source::LibraryType::parse_canonical(&config.library_type)
+            .ok_or_else(|| DriverError::Config("library type must be users or groups".to_owned()))?;
+        let indexing_library_id = u64::try_from(library_id)
+            .map_err(|error| DriverError::Config(format!("library ID is not a non-negative integer: {error}")))?;
+        let indexing_library = crate::zotero::indexing_source::LibraryIdentity::new(library_type, indexing_library_id);
         let context = DriverContext {
             local_base_url: config.local_base_url.clone(),
             web_base_url: config.web_base_url.clone(),
@@ -779,6 +802,7 @@ impl ZoteroDriver {
             local,
             remote,
             context,
+            indexing_library,
             enablement,
         })
     }
@@ -820,13 +844,16 @@ impl ZoteroDriver {
     ) -> Result<crate::zotero::indexing_source::ResolvedParentItem, crate::zotero::indexing_service::IndexingSourceError>
     {
         use crate::zotero::indexing_service::IndexingSourceReads;
-        match self.read_service().map_err(|error| {
-            crate::zotero::indexing_service::IndexingSourceError::Api(crate::integrations::ZoteroApiError::Config(
-                error.to_string(),
-            ))
-        })? {
-            SelectedReadService::Local(service) => service.resolve_parent_item(selector).await,
-            SelectedReadService::Remote(service) => service.resolve_parent_item(selector).await,
+        if let Some(local) = &self.local {
+            match local.resolve_parent_item(selector).await {
+                Ok(parent) => return Ok(parent),
+                Err(error) if self.remote.is_some() && indexing_read_may_fallback_to_web(&error) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        match &self.remote {
+            Some(remote) => remote.resolve_parent_item(selector).await,
+            None => Err(indexing_no_read_backend()),
         }
     }
 
@@ -844,27 +871,378 @@ impl ZoteroDriver {
         crate::zotero::indexing_source::ResolvedAttachmentTarget,
         crate::zotero::indexing_service::IndexingSourceError,
     > {
-        use crate::zotero::indexing_service::{IndexingSourceError, IndexingSourceReads};
-        if let Some(local) = &self.local {
-            match local.resolve_indexing_attachment(library, parent).await {
-                Ok(target) => return Ok(target),
-                Err(IndexingSourceError::SourceUnavailable {
-                    outcome,
-                }) => {
-                    if !allow_web {
-                        return Err(IndexingSourceError::SourceUnavailable {
-                            outcome,
-                        });
-                    }
+        use crate::zotero::indexing::IndexingSource;
+        use crate::zotero::indexing_service::IndexingSourceError;
+
+        if library != self.indexing_library {
+            return Err(IndexingSourceError::Decode(
+                "attachment resolution library does not match the configured Zotero driver".to_owned(),
+            ));
+        }
+        let resolutions = self.attachment_metadata(parent).await?;
+        let selected = if parent.selected_attachment_key.is_some() {
+            let resolution = resolutions.into_iter().next().ok_or_else(|| IndexingSourceError::SourceUnavailable {
+                outcome: crate::zotero::indexing_source::SourceOutcome::RetryablyUnavailable {
+                    reason: format!(
+                        "pinned attachment {} has no fresh metadata outcome",
+                        parent.selected_attachment_key.as_deref().unwrap_or("<unknown>")
+                    ),
+                },
+            })?;
+            resolution.result?
+        } else {
+            let mut compatible: Vec<_> =
+                resolutions.into_iter().filter_map(|resolution| resolution.result.ok()).collect();
+            compatible.sort_by(|left, right| left.key.cmp(&right.key));
+            match compatible.as_slice() {
+                [] => return Err(IndexingSourceError::NoCompatibleAttachment(parent.key.clone())),
+                [one] => one.clone(),
+                many => {
+                    return Err(IndexingSourceError::AmbiguousAttachment(
+                        parent.key.clone(),
+                        many.iter().map(|metadata| metadata.key.as_str()).collect::<Vec<_>>().join(", "),
+                    ));
                 }
-                Err(other) => return Err(other),
+            }
+        };
+
+        if allow_web {
+            self.resolve_attachment_bytes(&selected).await
+        } else if let Some(local) = &self.local {
+            use crate::zotero::indexing_service::IndexingSourceReads;
+            local.resolve_attachment_bytes(library, &selected).await
+        } else {
+            Err(IndexingSourceError::SourceUnavailable {
+                outcome: crate::zotero::indexing_source::SourceOutcome::NotConfigured,
+            })
+        }
+    }
+}
+
+fn indexing_no_read_backend() -> crate::zotero::indexing_service::IndexingSourceError {
+    crate::zotero::indexing_service::IndexingSourceError::Api(crate::integrations::ZoteroApiError::Config(
+        "no usable Zotero indexing read backend".to_owned(),
+    ))
+}
+
+fn indexing_read_may_fallback_to_web(error: &crate::zotero::indexing_service::IndexingSourceError) -> bool {
+    use crate::integrations::ZoteroApiError;
+    use crate::zotero::indexing_service::IndexingSourceError;
+
+    fn api_failure_may_fallback(error: &ZoteroApiError) -> bool {
+        match error {
+            ZoteroApiError::Http(_) => true,
+            ZoteroApiError::Api {
+                status,
+                ..
+            } => *status == 401 || *status == 403 || *status == 404 || *status == 429 || *status >= 500,
+            ZoteroApiError::Config(_) => false,
+        }
+    }
+
+    match error {
+        IndexingSourceError::Read(error) => api_failure_may_fallback(&error.0),
+        IndexingSourceError::Api(error) => api_failure_may_fallback(error),
+        IndexingSourceError::Transport(_) => true,
+        IndexingSourceError::SourceUnavailable {
+            outcome,
+        } => source_outcome_may_fallback_to_web(outcome),
+        _ => false,
+    }
+}
+
+fn source_outcome_may_fallback_to_web(outcome: &crate::zotero::indexing_source::SourceOutcome) -> bool {
+    use crate::zotero::indexing_source::SourceOutcome;
+    matches!(
+        outcome,
+        SourceOutcome::RetryablyUnavailable { .. } | SourceOutcome::MissingBytes { .. } | SourceOutcome::NotConfigured
+    )
+}
+
+// RPITIT signatures preserve the explicit `Send` contract required by the
+// runtime facade; writing `async fn` here would erase that bound.
+#[allow(clippy::manual_async_fn)]
+impl crate::zotero::indexing::IndexingSource for ZoteroDriver {
+    fn library(&self) -> crate::zotero::indexing_source::LibraryIdentity {
+        self.indexing_library
+    }
+
+    fn resolve_parent<'a>(
+        &'a self,
+        selector: &'a crate::zotero::indexing_source::ItemSelector,
+    ) -> impl Future<
+        Output = Result<
+            crate::zotero::indexing_source::ResolvedParentItem,
+            crate::zotero::indexing_service::IndexingSourceError,
+        >,
+    > + Send
+    + 'a {
+        async move { self.resolve_indexing_parent(selector).await }
+    }
+
+    fn collection_parents<'a>(
+        &'a self,
+        name: &'a str,
+    ) -> impl Future<
+        Output = Result<
+            Vec<crate::zotero::indexing_source::ResolvedParentItem>,
+            crate::zotero::indexing_service::IndexingSourceError,
+        >,
+    > + Send
+    + 'a {
+        async move {
+            use crate::zotero::indexing_service::IndexingSourceReads;
+            if let Some(local) = &self.local {
+                match local.resolve_collection_parents_by_name(name).await {
+                    Ok(parents) => return Ok(parents),
+                    Err(error) if self.remote.is_some() && indexing_read_may_fallback_to_web(&error) => {}
+                    Err(error) => return Err(error),
+                }
+            }
+            match &self.remote {
+                Some(remote) => remote.resolve_collection_parents_by_name(name).await,
+                None => Err(indexing_no_read_backend()),
             }
         }
-        match &self.remote {
-            Some(remote) if allow_web => remote.resolve_indexing_attachment(library, parent).await,
-            _ => Err(IndexingSourceError::SourceUnavailable {
-                outcome: crate::zotero::indexing_source::SourceOutcome::NotConfigured,
-            }),
+    }
+
+    fn all_parents(
+        &self,
+    ) -> impl Future<
+        Output = Result<
+            Vec<crate::zotero::indexing_source::ResolvedParentItem>,
+            crate::zotero::indexing_service::IndexingSourceError,
+        >,
+    > + Send {
+        async move {
+            use crate::zotero::indexing_service::IndexingSourceReads;
+            if let Some(local) = &self.local {
+                match local.resolve_all_parent_items().await {
+                    Ok(parents) => return Ok(parents),
+                    Err(error) if self.remote.is_some() && indexing_read_may_fallback_to_web(&error) => {}
+                    Err(error) => return Err(error),
+                }
+            }
+            match &self.remote {
+                Some(remote) => remote.resolve_all_parent_items().await,
+                None => Err(indexing_no_read_backend()),
+            }
+        }
+    }
+
+    fn attachment_metadata<'a>(
+        &'a self,
+        parent: &'a crate::zotero::indexing_source::ResolvedParentItem,
+    ) -> impl Future<
+        Output = Result<
+            Vec<crate::zotero::indexing_service::AttachmentMetadataResolution>,
+            crate::zotero::indexing_service::IndexingSourceError,
+        >,
+    > + Send
+    + 'a {
+        async move {
+            use crate::zotero::indexing_service::IndexingSourceReads;
+            if let Some(local) = &self.local {
+                match local.resolve_attachment_metadata(self.indexing_library, parent).await {
+                    Ok(metadata) => return Ok(metadata),
+                    Err(error) if self.remote.is_some() && indexing_read_may_fallback_to_web(&error) => {}
+                    Err(error) => return Err(error),
+                }
+            }
+            match &self.remote {
+                Some(remote) => remote.resolve_attachment_metadata(self.indexing_library, parent).await,
+                None => Err(indexing_no_read_backend()),
+            }
+        }
+    }
+
+    fn resolve_attachment_bytes<'a>(
+        &'a self,
+        metadata: &'a crate::zotero::indexing_source::ResolvedAttachmentMetadata,
+    ) -> impl Future<
+        Output = Result<
+            crate::zotero::indexing_source::ResolvedAttachmentTarget,
+            crate::zotero::indexing_service::IndexingSourceError,
+        >,
+    > + Send
+    + 'a {
+        async move {
+            use crate::zotero::indexing_service::{IndexingSourceError, IndexingSourceReads};
+            use crate::zotero::indexing_source::SourceOutcome;
+
+            if metadata.freshness.library != self.indexing_library
+                || metadata.key != metadata.freshness.attachment_key
+                || metadata.payload.key.as_deref() != Some(metadata.key.as_str())
+                || metadata.payload.parent_item.as_deref() != Some(metadata.parent_key.as_str())
+            {
+                return Err(IndexingSourceError::Decode(
+                    "attachment metadata does not belong to this configured library".to_owned(),
+                ));
+            }
+            let web_eligible = matches!(metadata.payload.link_mode.as_deref(), Some("imported_file" | "imported_url"));
+            if let Some(local) = &self.local {
+                match local.resolve_attachment_bytes(self.indexing_library, metadata).await {
+                    Ok(target) => return Ok(target),
+                    Err(error)
+                        if web_eligible && self.remote.is_some() && indexing_read_may_fallback_to_web(&error) => {}
+                    Err(error) => return Err(error),
+                }
+            }
+            match &self.remote {
+                Some(remote) if web_eligible => remote.resolve_attachment_bytes(self.indexing_library, metadata).await,
+                Some(_) => Err(IndexingSourceError::SourceUnavailable {
+                    outcome: SourceOutcome::NotConfigured,
+                }),
+                None => Err(IndexingSourceError::SourceUnavailable {
+                    outcome: SourceOutcome::NotConfigured,
+                }),
+            }
+        }
+    }
+
+    fn open_web_stream<'a>(
+        &'a self,
+        target: &'a crate::zotero::indexing_source::ResolvedAttachmentTarget,
+    ) -> impl Future<
+        Output = Result<
+            futures::stream::BoxStream<'static, Result<bytes::Bytes, std::io::Error>>,
+            crate::zotero::indexing_source::SourceOutcome,
+        >,
+    > + Send
+    + 'a {
+        async move {
+            use crate::zotero::indexing_service::IndexingSourceReads;
+            use crate::zotero::indexing_source::{AttachmentSource, SourceOutcome};
+
+            let version = u64::try_from(target.version.0).ok();
+            let web_descriptor_matches = match &target.source {
+                AttachmentSource::WebBinary {
+                    filename,
+                    content_type,
+                    byte_length,
+                } => {
+                    filename == &target.filename
+                        && content_type == &target.media.declared
+                        && byte_length == &target.freshness.byte_length
+                }
+                AttachmentSource::LocalStored {
+                    ..
+                } => false,
+            };
+            let valid = web_descriptor_matches
+                && target.freshness.library == self.indexing_library
+                && target.freshness.attachment_key == target.key
+                && target.freshness.filename == target.filename.as_deref().unwrap_or_default()
+                && target.payload.key.as_deref() == Some(target.key.as_str())
+                && target.payload.parent_item.as_deref() == Some(target.parent_key.as_str())
+                && target.payload.item_type.as_deref() == Some("attachment")
+                && target.payload.version == version
+                && target.payload.link_mode == target.link_mode
+                && target.payload.content_type == target.media.declared
+                && target.media.is_pdf_extraction_target()
+                && matches!(target.link_mode.as_deref(), Some("imported_file" | "imported_url"));
+            if !valid {
+                return Err(SourceOutcome::IncompatibleAttachment {
+                    reason: "Web stream descriptor does not match an eligible stored attachment".to_owned(),
+                });
+            }
+            match &self.remote {
+                Some(remote) => remote.open_web_binary_stream(&target.key).await,
+                None => Err(SourceOutcome::NotConfigured),
+            }
+        }
+    }
+}
+
+#[allow(clippy::manual_async_fn)]
+impl crate::zotero::indexing::IndexingReconciliationSource for ZoteroDriver {
+    fn read_reconciliation<'a>(
+        &'a self,
+        source: crate::zotero::indexing_source::ObservationSource,
+        since: i64,
+    ) -> impl Future<
+        Output = Result<
+            crate::zotero::indexing_service::ReconciliationObservations,
+            crate::zotero::indexing_service::IndexingSourceError,
+        >,
+    > + Send
+    + 'a {
+        async move {
+            use crate::zotero::indexing_service::{IndexingSourceError, IndexingSourceReads};
+            match source {
+                crate::zotero::indexing_source::ObservationSource::Local => match &self.local {
+                    Some(local) => local.read_reconciliation(since).await,
+                    None => Err(IndexingSourceError::SourceUnavailable {
+                        outcome: crate::zotero::indexing_source::SourceOutcome::NotConfigured,
+                    }),
+                },
+                crate::zotero::indexing_source::ObservationSource::Web => match &self.remote {
+                    Some(remote) => remote.read_reconciliation(since).await,
+                    None => Err(IndexingSourceError::SourceUnavailable {
+                        outcome: crate::zotero::indexing_source::SourceOutcome::NotConfigured,
+                    }),
+                },
+            }
+        }
+    }
+
+    fn fetch_changed_items<'a>(
+        &'a self,
+        source: crate::zotero::indexing_source::ObservationSource,
+        keys: &'a [String],
+    ) -> impl Future<
+        Output = Result<
+            Vec<crate::zotero::indexing_service::ChangedItem>,
+            crate::zotero::indexing_service::IndexingSourceError,
+        >,
+    > + Send
+    + 'a {
+        async move {
+            use crate::zotero::indexing_service::{IndexingSourceError, IndexingSourceReads};
+            match source {
+                crate::zotero::indexing_source::ObservationSource::Local => match &self.local {
+                    Some(local) => local.fetch_changed_items(keys).await,
+                    None => Err(IndexingSourceError::SourceUnavailable {
+                        outcome: crate::zotero::indexing_source::SourceOutcome::NotConfigured,
+                    }),
+                },
+                crate::zotero::indexing_source::ObservationSource::Web => match &self.remote {
+                    Some(remote) => remote.fetch_changed_items(keys).await,
+                    None => Err(IndexingSourceError::SourceUnavailable {
+                        outcome: crate::zotero::indexing_source::SourceOutcome::NotConfigured,
+                    }),
+                },
+            }
+        }
+    }
+
+    fn fetch_changed_collections<'a>(
+        &'a self,
+        source: crate::zotero::indexing_source::ObservationSource,
+        keys: &'a [String],
+    ) -> impl Future<
+        Output = Result<
+            Vec<crate::zotero::indexing_service::ChangedCollection>,
+            crate::zotero::indexing_service::IndexingSourceError,
+        >,
+    > + Send
+    + 'a {
+        async move {
+            use crate::zotero::indexing_service::{IndexingSourceError, IndexingSourceReads};
+            match source {
+                crate::zotero::indexing_source::ObservationSource::Local => match &self.local {
+                    Some(local) => local.fetch_changed_collections(keys).await,
+                    None => Err(IndexingSourceError::SourceUnavailable {
+                        outcome: crate::zotero::indexing_source::SourceOutcome::NotConfigured,
+                    }),
+                },
+                crate::zotero::indexing_source::ObservationSource::Web => match &self.remote {
+                    Some(remote) => remote.fetch_changed_collections(keys).await,
+                    None => Err(IndexingSourceError::SourceUnavailable {
+                        outcome: crate::zotero::indexing_source::SourceOutcome::NotConfigured,
+                    }),
+                },
+            }
         }
     }
 }
@@ -1256,9 +1634,167 @@ mod tests {
         local_file_mock.assert();
     }
 
+    #[tokio::test]
+    async fn indexing_source_facade_separates_metadata_resolution_and_web_stream_execution() {
+        use crate::zotero::indexing::IndexingSource;
+        use crate::zotero::indexing_source::{AttachmentSource, ItemSelector};
+        use futures::StreamExt;
+
+        let api_key = "facade-test-secret";
+        let local_server = httpmock::MockServer::start();
+        mock_versions_ok_local(&local_server);
+        local_server.get_item(|when, then| {
+            when.library_type(types::LibraryType::Users)
+                .library_id(0)
+                .item_key(&"PARENTAB".parse().expect("valid key"))
+                .zotero_api_version(3);
+            then.ok(&driver_parent_item()).into_inner();
+        });
+        local_server.list_item_children(|when, then| {
+            when.library_type(types::LibraryType::Users)
+                .library_id(0)
+                .item_key(&"PARENTAB".parse().expect("valid key"))
+                .item_type("attachment")
+                .zotero_api_version(3);
+            then.ok(&vec![driver_pdf_attachment()]).into_inner();
+        });
+        let local_file_probe = local_server.mock(|when, then| {
+            when.method(httpmock::Method::GET).path("/users/0/items/TARGET34/file");
+            then.status(404);
+        });
+
+        let web_server = httpmock::MockServer::start();
+        mock_get_current_key_ok(&web_server, api_key);
+        mock_versions_ok_remote(&web_server, api_key);
+        let web_download = web_server.mock(|when, then| {
+            when.method(httpmock::Method::GET).path("/users/0/items/TARGET34/file");
+            then.status(200).header("Content-Type", "application/pdf").body("%PDF-from-web");
+        });
+        let driver = ZoteroDriver::new(
+            &config_at_urls(&local_server.base_url(), &web_server.base_url(), Some(api_key)),
+            TransportEnablement::all(),
+        )
+        .await
+        .expect("both configured source transports validate");
+
+        assert_eq!(IndexingSource::library(&driver).library_id, 0);
+        assert!(!format!("{driver:?}").contains(api_key), "Debug output must not reveal API credentials");
+        let parent = driver
+            .resolve_parent(&ItemSelector::Key("PARENTAB".to_owned()))
+            .await
+            .expect("parent metadata resolves locally");
+        let mut attachment_metadata = driver.attachment_metadata(&parent).await.expect("metadata read succeeds");
+        assert_eq!(attachment_metadata.len(), 1);
+        let metadata = attachment_metadata
+            .pop()
+            .expect("one attachment resolution")
+            .result
+            .expect("fresh attachment metadata is valid");
+        local_file_probe.assert_calls(0);
+        web_download.assert_calls(0);
+
+        let target = driver
+            .resolve_attachment_bytes(&metadata)
+            .await
+            .expect("local missing bytes fall back to a deferred Web descriptor");
+        assert!(matches!(target.source, AttachmentSource::WebBinary { .. }));
+        local_file_probe.assert_calls(1);
+        web_download.assert_calls(0);
+
+        let stream = driver.open_web_stream(&target).await.expect("execution opens the Web stream");
+        let chunks = stream.collect::<Vec<_>>().await;
+        let bytes = chunks.into_iter().collect::<Result<Vec<_>, _>>().expect("plain byte chunks");
+        assert_eq!(bytes.concat(), b"%PDF-from-web");
+        web_download.assert_calls(1);
+    }
+
+    #[tokio::test]
+    async fn indexing_parent_ambiguity_does_not_fall_back_to_a_different_web_match() {
+        use crate::zotero::indexing::IndexingSource;
+        use crate::zotero::indexing_source::ItemSelector;
+
+        let api_key = "ambiguity-test-secret";
+        let local_server = httpmock::MockServer::start();
+        mock_versions_ok_local(&local_server);
+        let second = types::Item {
+            key: "PARENTXY".to_owned(),
+            data: types::ReadItemData {
+                key: Some("PARENTXY".to_owned()),
+                ..driver_parent_item().data
+            },
+            ..driver_parent_item()
+        };
+        local_server.mock(|when, then| {
+            when.method(httpmock::Method::GET)
+                .path("/users/0/items")
+                .query_param("q", "a paper")
+                .query_param("qmode", "titleCreatorYear")
+                .query_param("start", "0");
+            then.status(200)
+                .header("Total-Results", "2")
+                .header("Content-Type", "application/json")
+                .json_body(serde_json::to_value(vec![driver_parent_item(), second]).expect("serialize title results"));
+        });
+
+        let web_server = httpmock::MockServer::start();
+        mock_get_current_key_ok(&web_server, api_key);
+        mock_versions_ok_remote(&web_server, api_key);
+        let web_search = web_server.mock(|when, then| {
+            when.method(httpmock::Method::GET).path("/users/0/items").query_param("q", "a paper");
+            then.status(200)
+                .header("Content-Type", "application/json")
+                .json_body(serde_json::to_value(vec![driver_parent_item()]).expect("serialize title result"));
+        });
+        let driver = ZoteroDriver::new(
+            &config_at_urls(&local_server.base_url(), &web_server.base_url(), Some(api_key)),
+            TransportEnablement::all(),
+        )
+        .await
+        .expect("both configured source transports validate");
+
+        let error = driver
+            .resolve_parent(&ItemSelector::parse("A paper"))
+            .await
+            .expect_err("local title ambiguity is a domain result, not a transport failure");
+        assert!(matches!(error, crate::zotero::indexing_service::IndexingSourceError::AmbiguousTitle { .. }));
+        web_search.assert_calls(0);
+    }
+
+    #[tokio::test]
+    async fn reconciliation_forwarding_never_switches_an_unavailable_source_partition() {
+        use crate::zotero::indexing::IndexingReconciliationSource;
+        use crate::zotero::indexing_source::ObservationSource;
+
+        let api_key = "partition-test-secret";
+        let web_server = httpmock::MockServer::start();
+        mock_get_current_key_ok(&web_server, api_key);
+        mock_versions_ok_remote(&web_server, api_key);
+        let driver = ZoteroDriver::new(
+            &config_at(&web_server.base_url(), Some(api_key)),
+            TransportEnablement {
+                local: false,
+                remote: true,
+            },
+        )
+        .await
+        .expect("Web source validates");
+
+        fn unavailable<T>(result: Result<T, crate::zotero::indexing_service::IndexingSourceError>) -> bool {
+            matches!(
+                result,
+                Err(crate::zotero::indexing_service::IndexingSourceError::SourceUnavailable {
+                    outcome: crate::zotero::indexing_source::SourceOutcome::NotConfigured
+                })
+            )
+        }
+        assert!(unavailable(driver.read_reconciliation(ObservationSource::Local, 17).await));
+        assert!(unavailable(driver.fetch_changed_items(ObservationSource::Local, &[]).await));
+        assert!(unavailable(driver.fetch_changed_collections(ObservationSource::Local, &[]).await));
+    }
+
     fn driver_parent_item() -> types::Item {
         types::Item {
-            data: types::ItemData {
+            data: types::ReadItemData {
                 item_type: "journalArticle".into(),
                 key: Some("PARENTAB".into()),
                 title: Some("A paper".into()),
@@ -1275,7 +1811,7 @@ mod tests {
         let mut item = driver_parent_item();
         item.key = "TARGET34".into();
         item.version = 2;
-        item.data = types::ItemData {
+        item.data = types::ReadItemData {
             item_type: "attachment".into(),
             key: Some("TARGET34".into()),
             parent_item: Some("PARENTAB".into()),

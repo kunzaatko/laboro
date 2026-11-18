@@ -15,8 +15,11 @@
 //! - [`MineruDocument`] — the concrete provider document, derived deterministically
 //!   from the retained `content_list_v2` bundle artifact (task 5.6).
 //! - [`MineruChunker`] — the provider-native chunker over [`MineruDocument`],
-//!   producing the unified [`Chunk<MineruProvenance>`] seam.
+//!   producing provider-owned [`MineruChunk`] values.
 //! - [`MineruProvenance`] — provider-local typed provenance.
+//! - [`MineruChunkMaterialization`] / [`materialize_mineru_chunks`] — the flat
+//!   `chunk` payload-part and deterministic [`PointIdentityInputs`]
+//!   materialization boundary (tasks 2.6/2.11).
 //! - [`MineruArtifactBundle`] — the retention/retrieval artifact bundle.
 //! - [`cli`] — the bundle-first [`ExtractionBackend`] that invokes the pinned
 //!   `uvx --from mineru[all]==<version> mineru` CLI for one source (tasks 5.2–5.5).
@@ -37,6 +40,8 @@ use std::num::NonZeroU32;
 mod cli;
 mod elements;
 mod generated;
+
+pub(crate) use cli::{MineruCliBackend, MineruCliConfig, MineruCliError, PINNED_MINERU_VERSION};
 
 use crate::semantic::chunking::{BBox, Chunker, ChunkerIdentity, ConfigHash};
 use crate::semantic::extraction::ProviderArtifactBundle;
@@ -112,12 +117,23 @@ impl MineruDocument {
     /// cached bundle rehydrate a `MineruDocument` without rerunning MinerU
     /// (spec: "A cached bundle is reused → the provider derives the same
     /// supported concrete document without contacting the extraction backend again").
-    pub(crate) fn from_bundle(id: impl Into<String>, bundle: &MineruArtifactBundle) -> Result<Self, MineruParseError> {
-        let artifact = bundle.content_list_v2_artifact().ok_or(MineruParseError::MissingContentListV2)?;
+    pub(crate) fn from_bundle(
+        id: impl Into<String>,
+        bundle: &dyn ProviderArtifactBundle,
+    ) -> Result<Self, MineruParseError> {
+        let artifact = structured_artifact(bundle).ok_or(MineruParseError::MissingContentListV2)?;
         let pages: Vec<Vec<Element>> =
             serde_json::from_slice(artifact).map_err(|e| MineruParseError::ContentListV2(e.to_string()))?;
         Self::from_content_list(id, pages)
     }
+}
+
+fn structured_artifact(bundle: &dyn ProviderArtifactBundle) -> Option<&[u8]> {
+    let names: Vec<_> = bundle.manifest().into_iter().filter(|name| name.ends_with("_content_list_v2.json")).collect();
+    let [name] = names.as_slice() else {
+        return None;
+    };
+    bundle.artifact(name)
 }
 
 /// A failure while deriving a [`MineruDocument`] from a retained bundle's
@@ -268,11 +284,7 @@ impl MineruArtifactBundle {
 
     /// The single unambiguous `content_list_v2` artifact, if exactly one exists.
     pub(crate) fn content_list_v2_artifact(&self) -> Option<&[u8]> {
-        let names = self.content_list_v2_names();
-        if names.len() != 1 {
-            return None;
-        }
-        self.artifact(&names[0])
+        structured_artifact(self)
     }
 
     /// All Markdown artifact names in this bundle, in canonical order.
@@ -593,11 +605,36 @@ pub(crate) const MINERU_CHUNK_PAYLOAD_VERSION: NonZeroU32 = NonZeroU32::MIN.satu
 /// distinct from the chunk payload version and is not an orchestration policy.
 pub(crate) const MINERU_PARSER_SCHEMA_ID: &str = "content_list_v2/2";
 
+/// Identity for a newly materialized provider document. The caller supplies
+/// opaque canonical source-identity bytes, not source content or storage paths.
+/// Keep an established ledger identity verbatim when reusing the same document.
+pub(crate) fn derive_document_identity(
+    source_identity: &[u8],
+    processing_identity: &str,
+) -> Result<String, crate::semantic::extraction::LengthPrefixError> {
+    use crate::semantic::extraction::hash_u32_prefixed;
+    use sha2::Digest;
+    let mut digest = sha2::Sha256::new();
+    digest.update(b"zotero-mcp/mineru-document/v1\0");
+    hash_u32_prefixed(&mut digest, "source identity", source_identity)?;
+    hash_u32_prefixed(&mut digest, "extraction processing identity", processing_identity.as_bytes())?;
+    hash_u32_prefixed(&mut digest, "parser schema identity", MINERU_PARSER_SCHEMA_ID.as_bytes())?;
+    Ok(hex::encode(digest.finalize()))
+}
+
 #[cfg(test)]
 mod schema_tests;
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn provider_document_identity_has_a_golden_path_independent_encoding() {
+        let expected = "99a4eee029d32895e31cbb5457152b15ac5326e11e217c0a477ddf9a13ebae5c";
+        assert_eq!(super::derive_document_identity(&[1, 2, 3], "processing").expect("identity"), expected);
+        assert_eq!(super::derive_document_identity(&[1, 2, 3], "processing").expect("same source"), expected);
+        assert_ne!(super::derive_document_identity(&[1, 2, 4], "processing").expect("new source"), expected);
+        assert_ne!(super::derive_document_identity(&[1, 2, 3], "new processing").expect("new processing"), expected);
+    }
     use super::*;
     use crate::semantic::provenance::SourceTier;
 

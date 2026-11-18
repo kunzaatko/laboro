@@ -4,9 +4,9 @@
 //! (task 1.2). It owns:
 //!
 //! - [`ExtractionBackend`] — the bundle-first runtime behavior seam that
-//!   accepts a source input (`&Path`) and returns an extraction identity with a
-//!   lossless [`ProviderArtifactBundle`]. It does NOT return a parsed provider
-//!   document (task 5.1).
+//!   accepts a local path or streamed byte source and returns an extraction
+//!   identity with a lossless [`ProviderArtifactBundle`]. It does NOT return a
+//!   parsed provider document (task 5.1).
 //! - [`ExtractionResult`] — the non-generic, provider-normalized outcome of an
 //!   extraction run: an extraction identity and a reference to a lossless
 //!   [`ProviderArtifactBundle`].
@@ -19,7 +19,7 @@
 //! from the retained bundle before chunking (not from the backend).
 //!
 //! The seam is deliberately provider-agnostic: [`ExtractionBackend`] takes only
-//! a source path and returns an extraction identity + bundle. Extractor
+//! a process-boundary input and returns an extraction identity + bundle. Extractor
 //! configuration and provider-specific failure types live on each provider (e.g.
 //! [`mineru::cli::MineruCliError`]); the shared seam boxes provider errors so a
 //! consumer sees a uniform `Box<dyn Error>`. This module must not depend on
@@ -31,7 +31,41 @@ pub(crate) mod mineru;
 pub(crate) mod text_only;
 
 use std::fmt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::pin::Pin;
+
+/// A bounded-lifetime input for one extraction execution.
+///
+/// This remains a process-boundary input contract: it carries either an
+/// already-resolved local path or a stream of source bytes, not a document or
+/// SDK/provider-neutral attachment model.
+pub(crate) enum ExtractionInput {
+    /// An existing local source path which the provider must privately stage.
+    LocalPath(PathBuf),
+    /// Source bytes streamed into the provider's execution workspace.
+    ByteStream {
+        /// Original source filename, preserved for the extractor.
+        filename: String,
+        /// The byte stream; it is consumed exactly once and is not clonable.
+        stream: ExtractionByteStream,
+    },
+}
+
+/// A one-shot stream of source byte chunks with source-chain-preserving errors.
+pub(crate) type ExtractionByteStream =
+    Pin<Box<dyn futures::Stream<Item = Result<bytes::Bytes, Box<dyn std::error::Error + Send + Sync>>> + Send>>;
+
+impl fmt::Debug for ExtractionInput {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::LocalPath(path) => f.debug_tuple("LocalPath").field(path).finish(),
+            Self::ByteStream {
+                filename,
+                ..
+            } => f.debug_struct("ByteStream").field("filename", filename).finish_non_exhaustive(),
+        }
+    }
+}
 
 /// Identifies a single extraction run deterministically.
 ///
@@ -61,13 +95,13 @@ impl fmt::Display for ExtractionId {
 
 /// The bundle-first extraction backend runtime seam (task 5.1).
 ///
-/// A backend accepts a source input path and returns an extraction identity
-/// plus a lossless provider artifact bundle. It deliberately does NOT return a
-/// parsed provider document: provider-local code derives its concrete document
-/// deterministically from the retained bundle.
+/// A backend accepts a local path or one streamed byte source and returns an
+/// extraction identity plus a lossless provider artifact bundle. It deliberately
+/// does NOT return a parsed provider document: provider-local code derives its
+/// concrete document deterministically from the retained bundle.
 ///
-/// The request is intentionally minimal: the shared seam is `source` input in
-/// and an extraction identity + bundle out. Extractor configuration (ordered CLI
+/// The request is intentionally minimal: an extraction process input goes in,
+/// and an extraction identity + bundle comes out. Extractor configuration (ordered CLI
 /// tokens, execution timeout, provider-specific options) lives on the extractor
 /// itself (its config), NOT in the request — the receiver gets only what it
 /// needs to execute, and Zotero item/attachment identity is handled upward in
@@ -78,16 +112,28 @@ impl fmt::Display for ExtractionId {
 /// typed error type. This is a runtime behavior seam; implementations are
 /// `Send + Sync` so a backend value can be shared across async contexts.
 pub(crate) trait ExtractionBackend: fmt::Debug + Send + Sync {
-    /// Extract structured content from the source input, returning the
+    /// Extract structured content from the input, returning the
     /// extraction identity and the lossless artifact bundle.
     ///
     /// Implementations own a private temporary workspace for the run and must
     /// terminate and reap any launched child on cancellation or a configured
     /// execution timeout so no orphan process remains.
+    fn extract_input(
+        &self,
+        input: ExtractionInput,
+    ) -> impl std::future::Future<Output = Result<ExtractionResult, Box<dyn std::error::Error + Send + Sync>>> + Send;
+
+    /// Extract structured content from a local path.
+    ///
+    /// This compatibility convenience forwards to the richer input seam so
+    /// existing path-based callers retain their behavior.
     fn extract(
         &self,
         source: &Path,
-    ) -> impl std::future::Future<Output = Result<ExtractionResult, Box<dyn std::error::Error + Send + Sync>>> + Send;
+    ) -> impl std::future::Future<Output = Result<ExtractionResult, Box<dyn std::error::Error + Send + Sync>>> + Send
+    {
+        self.extract_input(ExtractionInput::LocalPath(source.to_path_buf()))
+    }
 }
 
 /// The non-generic, bundle-first outcome of an extraction run.
@@ -117,9 +163,10 @@ pub(crate) struct ExtractionResult {
 ///
 /// This trait is intended to be used as a trait object (`dyn
 /// ProviderArtifactBundle`) by storage dispatch and is therefore object-safe by
-/// design. It extends [`std::fmt::Debug`] so trait objects remain inspectable
-/// during debugging.
-pub(crate) trait ProviderArtifactBundle: std::fmt::Debug {
+/// design. Immutable bundles are `Send + Sync` so extraction results can move
+/// from the async process boundary to blocking artifact-retention workers
+/// without copying their complete byte contents. `Debug` remains inspectable.
+pub(crate) trait ProviderArtifactBundle: std::fmt::Debug + Send + Sync {
     /// Stable identity of this artifact bundle (used as the cache key).
     fn identity(&self) -> &str;
 
@@ -293,5 +340,17 @@ mod tests {
         for good in ["paper.md", "paper_content_list_v2.json", "nested/dir/image.png", "a"] {
             assert!(validate_artifact_name(good).is_ok(), "expected `{good}` to be accepted");
         }
+    }
+
+    #[test]
+    fn extraction_input_debug_does_not_expose_stream_contents() {
+        let input = ExtractionInput::ByteStream {
+            filename: "paper.pdf".to_string(),
+            stream: Box::pin(futures::stream::iter([Ok(bytes::Bytes::from_static(b"secret bytes"))])),
+        };
+        let debug = format!("{input:?}");
+        assert!(debug.contains("paper.pdf"));
+        assert!(!debug.contains("secret bytes"));
+        assert!(!debug.contains("stream:"), "stream internals are omitted");
     }
 }

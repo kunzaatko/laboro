@@ -10,7 +10,7 @@
 //! runtime dependencies beyond the crate's existing `serde`/`serde_json` are
 //! required for these types.
 
-#![expect(dead_code, reason = "Generated provider artifact types referenced by MinerU parsing")]
+#![allow(dead_code, reason = "Generated type usage depends on the composed schema and compiler analysis")]
 #![allow(clippy::all)]
 
 include!(concat!(env!("OUT_DIR"), "/content_list_v2.rs"));

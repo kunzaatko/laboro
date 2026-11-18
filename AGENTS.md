@@ -1,8 +1,11 @@
 # Agent Instructions
 
 ZoteroMCP is a single Rust binary exposing Zotero research assistant workflows
-via MCP tools and a semantic RAG indexing pipeline. Issues are tracked with
-**bd** (beads); architectural rules live in `ARCHITECTURE.md`.
+via MCP tools and a semantic indexing CLI. It provides
+extraction-stage execution and add/sync dry-run planning; embedding,
+physical Qdrant execution, vector writes, and retrieval remain unavailable.
+Issues are tracked with **bd** (beads); architectural rules live in
+`ARCHITECTURE.md`.
 
 ## Build / Test / Lint
 
@@ -29,6 +32,7 @@ cargo nextest run --workspace --locked --all-features
 
 - Edition: **2024** (see `Cargo.toml`)
 - Rust: **stable** (CI uses `dtolnay/rust-toolchain@stable`)
+- Minimum Rust version: **1.94** (required by the approved SQLx 0.9 dependency)
 - Formatting: `rustfmt.toml` — `max_width = 120`, stable rustfmt (nightly options commented out, not active)
 - Linting: clippy with `-D warnings` (warnings are errors in CI)
 - No `rust-toolchain.toml` pinning file — uses installed stable
@@ -36,30 +40,30 @@ cargo nextest run --workspace --locked --all-features
 ## Repo Layout
 
 ```
-src/                        # root crate: binary + lib (test_support re-exports)
-src/main.rs                 # binary entry point
-src/lib.rs                  # lib facade (narrow test_support module)
+src/                         # root crate: binary + lib (test_support re-exports)
+src/main.rs                  # binary entry point
+src/lib.rs                   # lib facade (narrow test_support module)
 src/delivery/                # current CLI and MCP adapters
 src/zotero/                  # bounded Zotero capability (local reads, web writes)
 src/semantic/                # one semantic capability bundle: extraction,
                              # provider documents/chunkers, cache, state,
                              # orchestration, and planned vectors/retrieval
 src/httpmock_client_tests.rs # unit tests with Progenitor-generated httpmock helpers
-build.rs                    # Progenitor client + httpmock helper generation
-openapi/                    # Zotero web API OpenAPI spec
-tests/                      # zotero-mcp-tests workspace member
-tests/src/                  # shared test support (fixtures, guards, helpers)
-tests/tests/                # integration tests (read_integration, write_integration)
-openspec/                   # OpenSpec changes: design, proposals, specs, tasks
-.github/workflows/          # CI: lint, unit-tests, integration-tests, release
-justfile                    # task runner (format, test, build, release)
-Cargo.toml                  # workspace root + root crate manifest (edition 2024)
+build.rs                     # Progenitor client + httpmock helper generation
+openapi/                     # Zotero web API OpenAPI spec
+tests/                       # zotero-mcp-tests workspace member
+tests/src/                   # shared test support (fixtures, guards, helpers)
+tests/tests/                 # integration tests (read_integration, write_integration)
+openspec/                    # OpenSpec changes: design, proposals, specs, tasks
+.github/workflows/           # CI: lint, unit-tests, integration-tests, release
+justfile                     # task runner (format, test, build, release)
+Cargo.toml                   # workspace root + root crate manifest (edition 2024)
 tests/Cargo.toml             # tests workspace member manifest
-rustfmt.toml                # rustfmt config (max_width=120)
-dist-workspace.toml         # cargo-dist release configuration
-release.toml                # cargo-release configuration (signed tags)
-cliff.toml                  # git-cliff changelog template
-.env.example                # environment variable template (empty placeholder)
+rustfmt.toml                 # rustfmt config (max_width=120)
+dist-workspace.toml          # cargo-dist release configuration
+release.toml                 # cargo-release configuration (signed tags)
+cliff.toml                   # git-cliff changelog template
+.env.example                 # environment variable template (empty placeholder)
 ```
 
 The root crate exposes a narrow `test_support` module re-exporting the
@@ -72,9 +76,9 @@ and invariants.
 See `ARCHITECTURE.md` for the full system map. The rules that directly affect
 edits:
 
-- Single binary with a current `mcp` command and a planned semantic `index`
-  command; both must reuse semantic/Zotero capability modules — MCP handlers are
-  thin adapters and never call MCP tools internally
+- Single binary with current `mcp` and `index` commands; both reuse
+  semantic/Zotero capability modules. MCP handlers are thin adapters and never
+  call MCP tools internally.
 - Traits are for runtime behavior seams only (extraction backends, chunkers,
   focused payload-part providers, storage/service adapters); shared data contracts are concrete structs/enums
 - Zotero reads are local-first with authenticated web fallback; Zotero writes use the web API (hybrid routing)
@@ -83,10 +87,18 @@ edits:
   metadata-only provider, HTTP/session supervision, or fallback provider
 - Providers own their documents and chunk payloads; planned Qdrant IDs use
   library-scoped UUIDv5 `PointIdentityInputs`.
-- The `semantic` capability owns orchestration, SQLx state, Qdrant integration,
-  and retrieval. The orchestrator alone operates the ledger and hands concrete
-  `VectorSyncPlan` values to Qdrant ingestion, which returns
-  `ConfirmedVectorSync`; jobs and memberships are collection-scoped
+- The `semantic` capability owns orchestration and SQLx state. The orchestrator
+  alone operates the ledger. Real embedding/Qdrant execution and retrieval are
+  not implemented; future vector work uses the approved
+  `VectorSyncPlan`/`ConfirmedVectorSync` boundary and collection-scoped jobs.
+- Phase-5 `index extract` retains validated MinerU bundles and extraction-stage
+  state only; it does not chunk or write vectors. Add/sync dry-runs inspect
+  source metadata, cache, and ledger; non-empty non-dry vector work is explicitly
+  unavailable. Empty sync is ledger-first and must not create state.
+- V1 permits one writable process per ledger, while read-only planning may be
+  concurrent. Writable state holds an OS writer guard until graceful SQLite
+  close; read-only planning neither acquires it nor performs recovery. The
+  guard is not a SQLite transaction held across external awaits.
 - Provider payload versions and index declarations belong to payload providers.
   Adding a named vector marks existing collection-scoped targets stale for
   that vector and guides `index sync` without blocking current work
@@ -112,7 +124,7 @@ edits:
   stays synchronous — do not introduce `async` into domain logic
 - MinerU V1 has one CLI transport; do not add HTTP/session lifecycle or fallback
   behavior without an approved architecture change
-- SQLx is the planned SQLite adapter; do not introduce an embedded synchronous
+- SQLx is the SQLite state adapter; do not introduce an embedded synchronous
   SQLite client or add state responsibilities outside the semantic capability.
   Isolate other blocking work (file
   I/O) from async contexts with `spawn_blocking` when calling from async

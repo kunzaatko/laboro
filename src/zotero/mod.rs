@@ -30,6 +30,7 @@ pub(crate) mod client;
 pub(crate) mod contracts;
 pub(crate) mod driver;
 pub(crate) mod generated;
+pub(crate) mod indexing;
 pub(crate) mod indexing_service;
 pub(crate) mod indexing_source;
 mod payload_fields;
@@ -70,10 +71,24 @@ pub(crate) use driver::{DriverError, LibraryIdentity, SelectedReadService, Trans
 // Curated indexing-source records and the SDK-backed read capability
 // (`zotero-indexing-source-contract`; consumed by semantic orchestration).
 #[allow(unused_imports)]
+pub(crate) use indexing::{IndexingReconciliationSource, IndexingSource};
+#[allow(unused_imports)]
+pub(crate) use indexing_service::{
+    AttachmentMetadataResolution, ChangedCollection, ChangedItem, ChangedVersion, DeletedKeys,
+    ReconciliationObservations, VersionObservations,
+};
+#[allow(unused_imports)]
 pub(crate) use indexing_service::{IndexingSourceError, IndexingSourceReads};
 #[allow(unused_imports)]
 pub(crate) use indexing_source::{
-    AttachmentFreshnessIdentity, AttachmentMediaType, AttachmentSource, CollectionMembership, CuratedCreator,
-    CuratedLink, CuratedTag, FreshnessContractError, ItemSelector, LibraryType, ObservationSource, ParentPayloadFields,
-    ResolvedAttachmentTarget, ResolvedParentItem, SourceOutcome, TitleSelector, ZoteroObservationIdentity,
+    AttachmentFreshnessIdentity, AttachmentMediaType, AttachmentPayloadFields, AttachmentSource, CollectionMembership,
+    CuratedCreator, CuratedLink, CuratedTag, FreshnessContractError, ItemSelector, LibraryType, ObjectVersion,
+    ObservationSource, ParentPayloadFields, ResolvedAttachmentMetadata, ResolvedAttachmentTarget, ResolvedParentItem,
+    ServerId, SourceOutcome, TitleSelector, ZoteroObservationIdentity,
 };
+
+// The MCP `LibraryIdentity` above is its serialized context envelope. This
+// alias exposes the canonical numeric identity used by semantic indexing
+// without conflating the two contracts.
+#[allow(unused_imports)]
+pub(crate) use indexing_source::LibraryIdentity as IndexingLibraryIdentity;

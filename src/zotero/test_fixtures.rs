@@ -7,11 +7,11 @@
 
 use crate::zotero::generated::zotero_web::types;
 
-/// Constructs a minimal `ItemData` with the given item type and title.
+/// Constructs read-side item data with the given item type and title.
 ///
 /// All other fields are left at their `Default` values.
-pub(crate) fn item_data(item_type: &str, title: &str) -> types::ItemData {
-    types::ItemData {
+pub(crate) fn item_data(item_type: &str, title: &str) -> types::ReadItemData {
+    types::ReadItemData {
         item_type: item_type.into(),
         title: Some(title.into()),
         ..Default::default()

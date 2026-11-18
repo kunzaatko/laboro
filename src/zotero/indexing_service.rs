@@ -47,9 +47,9 @@ use crate::zotero::driver::{ReadCapable, TransportClient};
 use crate::zotero::generated::zotero_web::types;
 use crate::zotero::indexing_source::{
     AttachmentMediaType, AttachmentPayloadFields, AttachmentSource, CollectionMembership, ItemSelector,
-    LibraryIdentity, ObjectVersion, ObservationSource, ParentPayloadFields, ResolvedAttachmentTarget,
-    ResolvedParentItem, ServerId, SourceOutcome, TitleDisambiguator, TitleSelector, ZoteroObservationIdentity,
-    is_canonical_attachment_key,
+    LibraryIdentity, ObjectVersion, ObservationSource, ParentPayloadFields, ResolvedAttachmentMetadata,
+    ResolvedAttachmentTarget, ResolvedParentItem, ServerId, SourceOutcome, TitleDisambiguator, TitleSelector,
+    ZoteroObservationIdentity, is_canonical_attachment_key,
 };
 use crate::zotero::service::ZoteroService;
 
@@ -82,6 +82,15 @@ pub(crate) enum IndexingSourceError {
         selector: String,
         count: usize,
         candidates: Vec<TitleDisambiguator>,
+    },
+    /// No collection has the exact requested name.
+    #[error("no collection has the exact name {0:?}")]
+    CollectionNotFound(String),
+    /// More than one collection has the exact requested name.
+    #[error("ambiguous collection name {name:?}: matching keys {candidates:?}")]
+    AmbiguousCollection {
+        name: String,
+        candidates: Vec<String>,
     },
     /// No parent item matched the key or normalized title.
     #[error("no parent item matches the selector")]
@@ -206,6 +215,9 @@ pub(crate) struct ChangedItem {
     pub(crate) version: ObjectVersion,
     pub(crate) item_type: String,
     pub(crate) parent_item: Option<String>,
+    /// Positive operational evidence only; false does not assert that a Web
+    /// response with an omitted flag proves the item is not trashed.
+    pub(crate) confirmed_trashed: bool,
     /// Curated payload projection for regular (non-attachment) items.
     pub(crate) payload: Option<ParentPayloadFields>,
     /// Attachment metadata for attachment items (filename is NFC-validated
@@ -219,6 +231,17 @@ pub(crate) struct ChangedAttachmentMetadata {
     pub(crate) payload: AttachmentPayloadFields,
     pub(crate) md5: Option<String>,
     pub(crate) mtime_ms: Option<String>,
+}
+
+/// One child-attachment metadata result. The key is retained even when the
+/// individual attachment is incompatible or its metadata cannot be curated,
+/// allowing the caller to report a per-target warning without aborting sibling
+/// resolution.
+#[derive(Debug)]
+#[allow(dead_code)] // Semantic planning consumes these per-target outcomes in the coordinating P5 worktree.
+pub(crate) struct AttachmentMetadataResolution {
+    pub(crate) key: String,
+    pub(crate) result: Result<ResolvedAttachmentMetadata, IndexingSourceError>,
 }
 
 /// A curated changed collection record: key, version, name, and parent key.
@@ -258,12 +281,37 @@ fn local_file_probe() -> &'static reqwest::Client {
 /// The indexing-source read surface implemented by any read-capable Zotero
 /// service transport.
 ///
-/// Phase-5 semantic orchestration consumes this surface; until that wiring
-/// lands the trait methods are exercised by tests only.
+/// `ZoteroDriver` composes this transport-local surface into the curated
+/// [`crate::zotero::indexing::IndexingSource`] facade; semantic orchestration
+/// never receives the transport-specific service directly.
 #[allow(dead_code)]
 pub(crate) trait IndexingSourceReads {
     /// Resolves one parent item by canonical key or exact normalized title.
     async fn resolve_parent_item(&self, selector: &ItemSelector) -> Result<ResolvedParentItem, IndexingSourceError>;
+
+    /// Resolves an exact collection name and traverses its descendants.
+    async fn resolve_collection_parents_by_name(
+        &self,
+        name: &str,
+    ) -> Result<Vec<ResolvedParentItem>, IndexingSourceError>;
+
+    /// Enumerates all top-level parent items through ordinary pagination.
+    async fn resolve_all_parent_items(&self) -> Result<Vec<ResolvedParentItem>, IndexingSourceError>;
+
+    /// Reads all direct attachment-child metadata without probing local files
+    /// or requesting Web bytes.
+    async fn resolve_attachment_metadata(
+        &self,
+        library: LibraryIdentity,
+        parent: &ResolvedParentItem,
+    ) -> Result<Vec<AttachmentMetadataResolution>, IndexingSourceError>;
+
+    /// Resolves the byte source only after metadata planning has requested it.
+    async fn resolve_attachment_bytes(
+        &self,
+        library: LibraryIdentity,
+        metadata: &ResolvedAttachmentMetadata,
+    ) -> Result<ResolvedAttachmentTarget, IndexingSourceError>;
 
     /// Resolves the compatible PDF attachment under a verified parent using
     /// THIS transport only: a local service probes the local file redirect; a
@@ -321,13 +369,173 @@ where
         }
     }
 
+    async fn resolve_collection_parents_by_name(
+        &self,
+        name: &str,
+    ) -> Result<Vec<ResolvedParentItem>, IndexingSourceError> {
+        let collections = self.list_all_collections().await?;
+        let mut matches: Vec<_> = collections.into_iter().filter(|item| item.data.name == name).collect();
+        matches.sort_by(|left, right| left.key.cmp(&right.key));
+        match matches.as_slice() {
+            [] => Err(IndexingSourceError::CollectionNotFound(name.to_owned())),
+            [collection] => self.resolve_collection_parents(std::slice::from_ref(&collection.key)).await,
+            _ => Err(IndexingSourceError::AmbiguousCollection {
+                name: name.to_owned(),
+                candidates: matches.into_iter().map(|collection| collection.key).collect(),
+            }),
+        }
+    }
+
+    async fn resolve_all_parent_items(&self) -> Result<Vec<ResolvedParentItem>, IndexingSourceError> {
+        let lt = parse_library_type::<types::LibraryType>(&self.library_type).map_err(config_error)?;
+        let mut items = Vec::new();
+        let mut start = 0_u32;
+        loop {
+            let sdk = self.gateway().sdk().clone();
+            let library_id = self.library_id;
+            let page_start = start;
+            let rv = self
+                .gateway()
+                .execute(RequestClass::get(), move || {
+                    let sdk = sdk.clone();
+                    async move {
+                        sdk.list_items()
+                            .library_type(lt)
+                            .library_id(library_id)
+                            .start(page_start)
+                            .limit(page_limit())
+                            .zotero_api_version(3)
+                            .send()
+                            .await
+                    }
+                })
+                .await
+                .map_err(map_progenitor_error)?;
+            let versioned = ZoteroService::<TClient>::versioned(rv);
+            let total = versioned.total_results;
+            let server_id = versioned.server_id;
+            let page = match versioned.data {
+                types::ItemsResponse::ItemArray(page) => page,
+                types::ItemsResponse::VersionMap(_) => {
+                    return Err(IndexingSourceError::Decode(
+                        "all-parent listing unexpectedly returned a versions map".to_owned(),
+                    ));
+                }
+            };
+            let page_len = page.len() as u32;
+            for item in page {
+                // `/items` lists top-level records. Keep the explicit checks so
+                // malformed or unusual responses cannot turn notes/children
+                // into indexing parents.
+                if item.data.item_type == "attachment" || item.data.parent_item.is_some() {
+                    continue;
+                }
+                items.push((item, server_id.clone()));
+            }
+            if page_len == 0
+                || total.map(|total| u64::from(start) + u64::from(page_len) >= total).unwrap_or(page_len < PAGE_LIMIT)
+            {
+                break;
+            }
+            start += page_len;
+        }
+
+        let mut parents = Vec::with_capacity(items.len());
+        for (item, server_id) in items {
+            parents.push(self.curate_parent(item, server_id).await?);
+        }
+        Ok(parents)
+    }
+
+    async fn resolve_attachment_metadata(
+        &self,
+        library: LibraryIdentity,
+        parent: &ResolvedParentItem,
+    ) -> Result<Vec<AttachmentMetadataResolution>, IndexingSourceError> {
+        let (mut children, server_id) = self.list_attachment_children(parent.key.as_str()).await?;
+
+        if let Some(selected) = parent.selected_attachment_key.as_deref() {
+            let Some(child) = children.into_iter().find(|item| item.key == selected) else {
+                return Ok(vec![AttachmentMetadataResolution {
+                    key: selected.to_owned(),
+                    result: Err(IndexingSourceError::SourceUnavailable {
+                        outcome: SourceOutcome::RetryablyUnavailable {
+                            reason: format!("pinned attachment {selected} is absent from the fresh child listing"),
+                        },
+                    }),
+                }]);
+            };
+            let key = child.key.clone();
+            return Ok(vec![AttachmentMetadataResolution {
+                key,
+                result: self.curate_attachment_metadata(library, parent, &child, server_id),
+            }]);
+        }
+
+        children.sort_by(|left, right| left.key.cmp(&right.key));
+        let mut resolutions = Vec::new();
+        for child in children {
+            let key = child.key.clone();
+            let result = self.curate_attachment_metadata(library, parent, &child, server_id.clone());
+            resolutions.push(AttachmentMetadataResolution {
+                key,
+                result,
+            });
+        }
+        Ok(resolutions)
+    }
+
+    async fn resolve_attachment_bytes(
+        &self,
+        library: LibraryIdentity,
+        metadata: &ResolvedAttachmentMetadata,
+    ) -> Result<ResolvedAttachmentTarget, IndexingSourceError> {
+        let link_mode = metadata.payload.link_mode.as_deref();
+        let source = match (self.gateway().source, link_mode) {
+            (Source::Local, Some("imported_file" | "imported_url" | "linked_file")) => {
+                let path = self.probe_local_attachment_path(&metadata.key).await.map_err(|outcome| {
+                    IndexingSourceError::SourceUnavailable {
+                        outcome,
+                    }
+                })?;
+                AttachmentSource::LocalStored {
+                    path,
+                }
+            }
+            (Source::Remote, Some("imported_file" | "imported_url")) => AttachmentSource::WebBinary {
+                filename: metadata.payload.filename.clone(),
+                content_type: metadata.payload.content_type.clone(),
+                byte_length: metadata.freshness.byte_length,
+            },
+            (Source::Remote, Some("linked_file")) => {
+                return Err(IndexingSourceError::SourceUnavailable {
+                    outcome: SourceOutcome::NotConfigured,
+                });
+            }
+            (_, Some("linked_url")) => {
+                return Err(IndexingSourceError::SourceUnavailable {
+                    outcome: SourceOutcome::IncompatibleAttachment {
+                        reason: "linked_url attachments are not downloaded by Zotero indexing".to_owned(),
+                    },
+                });
+            }
+            _ => {
+                return Err(IndexingSourceError::SourceUnavailable {
+                    outcome: SourceOutcome::IncompatibleAttachment {
+                        reason: format!("unsupported Zotero attachment linkMode {link_mode:?}"),
+                    },
+                });
+            }
+        };
+        attachment_target_from_metadata(library, metadata, source)
+    }
+
     async fn resolve_indexing_attachment(
         &self,
         library: LibraryIdentity,
         parent: &ResolvedParentItem,
     ) -> Result<ResolvedAttachmentTarget, IndexingSourceError> {
-        let children_versioned = self.get_item_children_filtered(parent.key.as_str(), Some("attachment")).await?;
-        let children = children_versioned.data;
+        let (mut children, server_id) = self.list_attachment_children(parent.key.as_str()).await?;
 
         // Attachment-first observation: when the parent record carries the
         // attachment key whose `parentItem` pointed at it, that key pins the
@@ -335,43 +543,35 @@ where
         // satisfy the compatibility contract, where key-sorted selection
         // would otherwise be arbitrary.
         if let Some(selected) = parent.selected_attachment_key.as_deref() {
-            match children.iter().find(|item| item.key.as_str() == selected) {
-                Some(child) if is_compatible_pdf_attachment(child, parent.key.as_str()) => {
-                    let server_id = children_versioned.server_id.clone();
-                    return self.build_attachment_target(library, parent, child, server_id).await;
-                }
-                Some(_) => {
-                    return Err(IndexingSourceError::SourceUnavailable {
-                        outcome: SourceOutcome::IncompatibleAttachment {
-                            reason: format!(
-                                "attachment-first selected attachment {selected} no longer satisfies the parent/PDF contract under parent {}",
-                                parent.key
-                            ),
-                        },
-                    });
-                }
-                // The selected key is absent from the freshly observed child
-                // list (a race between successive observations); ordinary
-                // selection below reports the normal outcome for that set.
-                None => {}
-            }
+            let Some(child) = children.into_iter().find(|item| item.key == selected) else {
+                return Err(IndexingSourceError::SourceUnavailable {
+                    outcome: SourceOutcome::RetryablyUnavailable {
+                        reason: format!("pinned attachment {selected} is absent from the fresh child listing"),
+                    },
+                });
+            };
+            let metadata = self.curate_attachment_metadata(library, parent, &child, server_id)?;
+            return self.resolve_attachment_bytes(library, &metadata).await;
         }
 
-        let mut compatible: Vec<&types::Item> =
-            children.iter().filter(|item| is_compatible_pdf_attachment(item, parent.key.as_str())).collect();
-        compatible.sort_by(|a, b| a.key.cmp(&b.key));
+        children.sort_by(|left, right| left.key.cmp(&right.key));
+        let mut compatible = Vec::new();
+        for child in children {
+            if let Ok(metadata) = self.curate_attachment_metadata(library, parent, &child, server_id.clone()) {
+                compatible.push(metadata);
+            }
+        }
         let attachment = match compatible.as_slice() {
             [] => return Err(IndexingSourceError::NoCompatibleAttachment(parent.key.clone())),
-            [one] => *one,
+            [one] => one,
             many => {
                 return Err(IndexingSourceError::AmbiguousAttachment(
                     parent.key.clone(),
-                    many.iter().map(|item| item.key.as_str()).collect::<Vec<_>>().join(", "),
+                    many.iter().map(|metadata| metadata.key.as_str()).collect::<Vec<_>>().join(", "),
                 ));
             }
         };
-        let server_id = children_versioned.server_id.clone();
-        self.build_attachment_target(library, parent, attachment, server_id).await
+        self.resolve_attachment_bytes(library, attachment).await
     }
 
     async fn resolve_collection_parents(
@@ -652,6 +852,111 @@ impl<TClient> ZoteroService<TClient>
 where
     TClient: TransportClient + ReadCapable,
 {
+    /// Reads all direct child attachments through the SDK's ordinary paging
+    /// controls, retaining one stable server identity across the observation.
+    async fn list_attachment_children(
+        &self,
+        parent_key: &str,
+    ) -> Result<(Vec<types::Item>, Option<ServerId>), IndexingSourceError> {
+        let lt = parse_library_type::<types::LibraryType>(&self.library_type).map_err(config_error)?;
+        let item_key: types::ListItemChildrenItemKey = parent_key
+            .try_into()
+            .map_err(|_| IndexingSourceError::Decode(format!("invalid parent item key {parent_key}")))?;
+        let mut children = Vec::new();
+        let mut start = 0_u32;
+        let mut observed_server_id = None;
+        loop {
+            let sdk = self.gateway().sdk().clone();
+            let library_id = self.library_id;
+            let page_start = start;
+            let page_item_key = item_key.clone();
+            let rv = self
+                .gateway()
+                .execute(RequestClass::get(), move || {
+                    let sdk = sdk.clone();
+                    let page_item_key = page_item_key.clone();
+                    async move {
+                        sdk.list_item_children()
+                            .library_type(lt)
+                            .library_id(library_id)
+                            .item_key(page_item_key)
+                            .item_type("attachment")
+                            .start(page_start)
+                            .limit(page_limit())
+                            .zotero_api_version(3)
+                            .send()
+                            .await
+                    }
+                })
+                .await
+                .map_err(map_progenitor_error)?;
+            let versioned = ZoteroService::<TClient>::versioned(rv);
+            match &observed_server_id {
+                Some(expected) if expected != &versioned.server_id => {
+                    return Err(IndexingSourceError::SourceUnavailable {
+                        outcome: SourceOutcome::RetryablyUnavailable {
+                            reason: "Zotero server identity changed during attachment-child pagination".to_owned(),
+                        },
+                    });
+                }
+                None => observed_server_id = Some(versioned.server_id.clone()),
+                _ => {}
+            }
+            let total = versioned.total_results;
+            let page_len = versioned.data.len() as u32;
+            children.extend(versioned.data);
+            if page_len == 0
+                || !total.map(|total| u64::from(start) + u64::from(page_len) < total).unwrap_or(page_len == PAGE_LIMIT)
+            {
+                break;
+            }
+            start = start
+                .checked_add(page_len)
+                .ok_or_else(|| IndexingSourceError::Decode("attachment-child pagination offset overflow".to_owned()))?;
+        }
+        Ok((children, observed_server_id.flatten()))
+    }
+
+    /// Reads every collection page for exact-name selector resolution.
+    async fn list_all_collections(&self) -> Result<Vec<types::Collection>, IndexingSourceError> {
+        let lt = parse_library_type::<types::LibraryType>(&self.library_type).map_err(config_error)?;
+        let mut collections = Vec::new();
+        let mut start = 0_u32;
+        loop {
+            let sdk = self.gateway().sdk().clone();
+            let library_id = self.library_id;
+            let page_start = start;
+            let rv = self
+                .gateway()
+                .execute(RequestClass::get(), move || {
+                    let sdk = sdk.clone();
+                    async move {
+                        sdk.list_collections()
+                            .library_type(lt)
+                            .library_id(library_id)
+                            .start(page_start)
+                            .limit(page_limit())
+                            .zotero_api_version(3)
+                            .send()
+                            .await
+                    }
+                })
+                .await
+                .map_err(map_progenitor_error)?;
+            let versioned = ZoteroService::<TClient>::versioned_collections(rv)?;
+            let total = versioned.total_results;
+            let page_len = versioned.data.len() as u32;
+            collections.extend(versioned.data);
+            if page_len == 0
+                || total.map(|total| u64::from(start) + u64::from(page_len) >= total).unwrap_or(page_len < PAGE_LIMIT)
+            {
+                break;
+            }
+            start += page_len;
+        }
+        Ok(collections)
+    }
+
     /// Fetches one collection by key through the typed SDK.
     async fn fetch_collection(&self, key: &str) -> Result<FetchedCollection, IndexingSourceError> {
         let lt = parse_library_type::<types::LibraryType>(&self.library_type).map_err(config_error)?;
@@ -688,6 +993,74 @@ where
         })
     }
 
+    /// Curates one compatible child attachment without touching its bytes.
+    fn curate_attachment_metadata(
+        &self,
+        library: LibraryIdentity,
+        parent: &ResolvedParentItem,
+        item: &types::Item,
+        server_id: Option<ServerId>,
+    ) -> Result<ResolvedAttachmentMetadata, IndexingSourceError> {
+        validate_item(item)?;
+        validate_item_type(item)?;
+        require_not_trashed(item)?;
+        if item.data.item_type != "attachment" {
+            return Err(IndexingSourceError::SourceUnavailable {
+                outcome: SourceOutcome::ConfirmedIncompatibleAttachment {
+                    reason: format!("item {} is no longer an attachment", item.key),
+                },
+            });
+        }
+        let Some(current_parent) = item.data.parent_item.as_deref() else {
+            return Err(IndexingSourceError::SourceUnavailable {
+                outcome: SourceOutcome::RetryablyUnavailable {
+                    reason: format!("attachment {} has no current parentItem metadata", item.key),
+                },
+            });
+        };
+        if !is_canonical_attachment_key(current_parent) {
+            return Err(IndexingSourceError::SourceUnavailable {
+                outcome: SourceOutcome::RetryablyUnavailable {
+                    reason: format!("attachment {} has invalid current parentItem metadata", item.key),
+                },
+            });
+        }
+        if current_parent != parent.key {
+            return Err(IndexingSourceError::SourceUnavailable {
+                outcome: SourceOutcome::ConfirmedDetached,
+            });
+        }
+        let media = AttachmentMediaType::from_declared(item.data.content_type.as_deref());
+        let Some(typed_media) = media.typed.as_ref() else {
+            return Err(IndexingSourceError::SourceUnavailable {
+                outcome: SourceOutcome::IncompatibleAttachment {
+                    reason: format!("attachment {} has missing or invalid contentType metadata", item.key),
+                },
+            });
+        };
+        if !media.is_pdf_extraction_target() {
+            return Err(IndexingSourceError::SourceUnavailable {
+                outcome: SourceOutcome::ConfirmedIncompatibleAttachment {
+                    reason: format!("attachment {} has known non-PDF contentType {typed_media}", item.key),
+                },
+            });
+        }
+        let payload = source_projection::project_attachment_fields(item)?;
+        let version = ObjectVersion(item.version);
+        ResolvedAttachmentMetadata::new(
+            library,
+            item.key.clone(),
+            parent.key.clone(),
+            version,
+            ZoteroObservationIdentity::new(observation_source(self.gateway().source), Some(version), server_id),
+            payload,
+            item.data.md5.as_deref(),
+            item.data.mtime.map(|value| value.to_string()).as_deref(),
+            None,
+        )
+        .map_err(|error| IndexingSourceError::Decode(error.to_string()))
+    }
+
     /// Projects one changed item through the generated source adapter. Parent
     /// memberships are resolved with the same full-path enrichment as direct
     /// reads; one cache is shared across the entire changed-item batch.
@@ -696,6 +1069,9 @@ where
         item: types::Item,
         collection_nodes: &mut BTreeMap<String, CollectionNode>,
     ) -> Result<ChangedItem, IndexingSourceError> {
+        validate_item(&item)?;
+        validate_item_type(&item)?;
+        let confirmed_trashed = confirmed_trashed(&item.data)?;
         if item.data.item_type == "attachment" {
             let payload = source_projection::project_attachment_fields(&item)?;
             let item_type = payload
@@ -704,6 +1080,7 @@ where
                 .ok_or_else(|| IndexingSourceError::Decode("attachment projection omitted itemType".to_owned()))?;
             let parent_item = payload.parent_item.clone();
             Ok(ChangedItem {
+                confirmed_trashed,
                 key: item.key.clone(),
                 version: ObjectVersion(item.version),
                 item_type,
@@ -723,6 +1100,7 @@ where
                 .clone()
                 .ok_or_else(|| IndexingSourceError::Decode("parent projection omitted itemType".to_owned()))?;
             Ok(ChangedItem {
+                confirmed_trashed,
                 key: item.key.clone(),
                 version: ObjectVersion(item.version),
                 item_type,
@@ -731,50 +1109,6 @@ where
                 attachment: None,
             })
         }
-    }
-
-    /// Materializes the resolved attachment target from one already selected
-    /// compatible child: resolves the byte source for this transport and the
-    /// freshness/observation identities from the child page observation.
-    async fn build_attachment_target(
-        &self,
-        library: LibraryIdentity,
-        parent: &ResolvedParentItem,
-        attachment: &types::Item,
-        server_id: Option<ServerId>,
-    ) -> Result<ResolvedAttachmentTarget, IndexingSourceError> {
-        let payload = source_projection::project_attachment_fields(attachment)?;
-        let source = match self.resolve_attachment_source(attachment).await {
-            Ok(source) => source,
-            Err(outcome) => {
-                // A structured source unavailability keeps the outcome intact
-                // for the driver's local-to-Web fallback and the orchestrator's
-                // outcome classification.
-                return Err(IndexingSourceError::SourceUnavailable {
-                    outcome,
-                });
-            }
-        };
-        let version = ObjectVersion(attachment.version);
-        let media = AttachmentMediaType::from_declared(payload.content_type.as_deref());
-        let filename = payload.filename.clone();
-        let link_mode = payload.link_mode.clone();
-        ResolvedAttachmentTarget::new_with_payload(
-            library,
-            attachment.key.clone(),
-            parent.key.clone(),
-            version,
-            ZoteroObservationIdentity::new(observation_source(self.gateway().source), Some(version), server_id),
-            media,
-            filename,
-            attachment.data.md5.clone(),
-            attachment.data.mtime.map(|value| value.to_string()),
-            None,
-            link_mode,
-            payload,
-            source,
-        )
-        .map_err(|error| IndexingSourceError::Decode(error.to_string()))
     }
 
     /// Lists the direct child collections of one collection, following
@@ -865,23 +1199,6 @@ where
         Ok(keys)
     }
 
-    /// Resolves the byte source for one compatible attachment: local-first
-    /// through the file redirect probe, then the Web binary when permitted.
-    async fn resolve_attachment_source(&self, attachment: &types::Item) -> Result<AttachmentSource, SourceOutcome> {
-        if self.gateway().source == Source::Local {
-            let path = self.probe_local_attachment_path(&attachment.key).await?;
-            Ok(AttachmentSource::LocalStored {
-                path,
-            })
-        } else {
-            Ok(AttachmentSource::WebBinary {
-                filename: attachment.data.filename.clone(),
-                content_type: attachment.data.content_type.clone(),
-                byte_length: None,
-            })
-        }
-    }
-
     /// Curates one generated item into a resolved parent record. An
     /// attachment item with a present `parentItem` redirects to that parent
     /// (attachment-first resolution).
@@ -891,8 +1208,17 @@ where
         server_id: Option<ServerId>,
     ) -> Result<ResolvedParentItem, IndexingSourceError> {
         validate_item(&item)?;
+        validate_item_type(&item)?;
+        require_not_trashed(&item)?;
         if item.data.item_type == "attachment" {
             if let Some(parent_key) = item.data.parent_item.clone() {
+                if !is_canonical_attachment_key(&parent_key) {
+                    return Err(IndexingSourceError::SourceUnavailable {
+                        outcome: SourceOutcome::RetryablyUnavailable {
+                            reason: format!("attachment {} has invalid current parentItem metadata", item.key),
+                        },
+                    });
+                }
                 let versioned = self.get_item(&parent_key).await?;
                 let server_id = versioned.server_id;
                 // Attachment-first: record which attachment pointed at the
@@ -900,10 +1226,11 @@ where
                 // instead of an arbitrary compatible sibling.
                 return self.curate_regular_parent(versioned.data, server_id, Some(item.key.clone())).await;
             }
-            return Err(IndexingSourceError::Decode(format!(
-                "attachment {} has no parentItem and cannot be a parent target",
-                item.key
-            )));
+            return Err(IndexingSourceError::SourceUnavailable {
+                outcome: SourceOutcome::RetryablyUnavailable {
+                    reason: format!("attachment {} has no current parentItem metadata", item.key),
+                },
+            });
         }
         self.curate_regular_parent(item, server_id, None).await
     }
@@ -918,6 +1245,9 @@ where
         server_id: Option<ServerId>,
         selected_attachment_key: Option<String>,
     ) -> Result<ResolvedParentItem, IndexingSourceError> {
+        validate_item(&item)?;
+        validate_item_type(&item)?;
+        require_not_trashed(&item)?;
         let mut payload = source_projection::project_parent_fields(&item)?;
         let mut nodes: BTreeMap<String, CollectionNode> = BTreeMap::new();
         payload.collections = self.resolve_membership_records(&item.data.collections, &mut nodes).await?;
@@ -1235,12 +1565,55 @@ const fn observation_source(source: Source) -> ObservationSource {
     }
 }
 
+/// Adds the byte-source descriptor to an already validated metadata-only
+/// attachment observation.
+fn attachment_target_from_metadata(
+    library: LibraryIdentity,
+    metadata: &ResolvedAttachmentMetadata,
+    source: AttachmentSource,
+) -> Result<ResolvedAttachmentTarget, IndexingSourceError> {
+    let media = AttachmentMediaType::from_declared(metadata.payload.content_type.as_deref());
+    ResolvedAttachmentTarget::new_with_payload(
+        library,
+        metadata.key.clone(),
+        metadata.parent_key.clone(),
+        metadata.version,
+        metadata.observation.clone(),
+        media,
+        metadata.payload.filename.clone(),
+        metadata.freshness.md5_hex.clone(),
+        metadata.freshness.mtime_ms.map(|value| value.to_string()),
+        metadata.freshness.byte_length,
+        metadata.payload.link_mode.clone(),
+        metadata.payload.clone(),
+        source,
+    )
+    .map_err(|error| IndexingSourceError::Decode(error.to_string()))
+}
+
 /// The builder-typed page limit for list operations.
 fn page_limit() -> std::num::NonZeroU64 {
     std::num::NonZeroU64::new(u64::from(PAGE_LIMIT)).unwrap_or(std::num::NonZeroU64::MIN)
 }
 
 /// Validates the Zotero item envelope before any generated source projection.
+fn confirmed_trashed(data: &types::ReadItemData) -> Result<bool, IndexingSourceError> {
+    match data.deleted.as_ref() {
+        None | Some(types::ReadTrashFlag::Boolean(false)) | Some(types::ReadTrashFlag::Integer(0)) => Ok(false),
+        Some(types::ReadTrashFlag::Boolean(true)) | Some(types::ReadTrashFlag::Integer(1)) => Ok(true),
+        Some(types::ReadTrashFlag::Integer(_)) => Err(IndexingSourceError::Decode("invalid binary trash flag".into())),
+    }
+}
+
+fn require_not_trashed(item: &types::Item) -> Result<(), IndexingSourceError> {
+    if confirmed_trashed(&item.data)? {
+        return Err(IndexingSourceError::SourceUnavailable {
+            outcome: SourceOutcome::ConfirmedTrashed,
+        });
+    }
+    Ok(())
+}
+
 fn validate_item(item: &types::Item) -> Result<u64, IndexingSourceError> {
     if !is_canonical_attachment_key(&item.key) {
         return Err(IndexingSourceError::Decode(format!(
@@ -1267,6 +1640,65 @@ fn validate_item(item: &types::Item) -> Result<u64, IndexingSourceError> {
         )));
     }
     Ok(version)
+}
+
+/// Validates the closed Zotero item-type vocabulary used to authorize positive
+/// lifecycle proofs. Unknown strings remain retryable source uncertainty; they
+/// cannot prove that a formerly indexed attachment changed type.
+fn validate_item_type(item: &types::Item) -> Result<(), IndexingSourceError> {
+    let known = matches!(
+        item.data.item_type.as_str(),
+        "annotation"
+            | "attachment"
+            | "artwork"
+            | "audioRecording"
+            | "bill"
+            | "blogPost"
+            | "book"
+            | "bookSection"
+            | "case"
+            | "computerProgram"
+            | "conferencePaper"
+            | "dataset"
+            | "dictionaryEntry"
+            | "document"
+            | "email"
+            | "encyclopediaArticle"
+            | "film"
+            | "forumPost"
+            | "hearing"
+            | "instantMessage"
+            | "interview"
+            | "journalArticle"
+            | "letter"
+            | "magazineArticle"
+            | "manuscript"
+            | "map"
+            | "newspaperArticle"
+            | "note"
+            | "patent"
+            | "podcast"
+            | "preprint"
+            | "presentation"
+            | "radioBroadcast"
+            | "report"
+            | "software"
+            | "standard"
+            | "statute"
+            | "thesis"
+            | "tvBroadcast"
+            | "videoRecording"
+            | "webpage"
+    );
+    if known {
+        Ok(())
+    } else {
+        Err(IndexingSourceError::SourceUnavailable {
+            outcome: SourceOutcome::RetryablyUnavailable {
+                reason: format!("item {} has unknown itemType metadata", item.key),
+            },
+        })
+    }
 }
 
 /// Renders a typed Zotero date-time as the API's second-precision `Z`
@@ -1337,19 +1769,6 @@ fn membership_records(member_keys: &[String], nodes: &BTreeMap<String, Collectio
         .collect()
 }
 
-/// Whether one child item satisfies the attachment contract: `itemType` is
-/// `attachment`, its `parentItem` names the selected parent, and its typed
-/// content type is `application/pdf`.
-fn is_compatible_pdf_attachment(item: &types::Item, parent_key: &str) -> bool {
-    if item.data.item_type != "attachment" {
-        return false;
-    }
-    if item.data.parent_item.as_deref() != Some(parent_key) {
-        return false;
-    }
-    AttachmentMediaType::from_declared(item.data.content_type.as_deref()).is_pdf_extraction_target()
-}
-
 /// Proves a local redirect path is an existing, actually openable regular
 /// file: `is_file()` alone cannot distinguish a readable file from a
 /// permission-denied directory entry. Runs on the blocking thread pool per
@@ -1381,6 +1800,7 @@ fn validate_file_redirect(location: &str) -> Result<PathBuf, SourceOutcome> {
 
 #[cfg(test)]
 mod tests {
+    use super::confirmed_trashed;
     use std::collections::BTreeMap;
     use std::num::NonZeroU64;
 
@@ -1393,8 +1813,8 @@ mod tests {
     use crate::zotero::driver::{Authenticated, LocalClient, RemoteClient};
     use crate::zotero::generated::zotero_web::types;
     use crate::zotero::indexing_source::{
-        AttachmentSource, ItemSelector, LibraryIdentity, LibraryType, ObjectVersion, ServerId, SourceOutcome,
-        TitleSelector,
+        AttachmentSource, ItemSelector, LibraryIdentity, LibraryType, ObjectVersion, ObservationSource,
+        ParentPayloadFields, ResolvedParentItem, ServerId, SourceOutcome, TitleSelector, ZoteroObservationIdentity,
     };
     use crate::zotero::service::ZoteroService;
     use serde_json::{Map, Value, json};
@@ -1676,7 +2096,7 @@ mod tests {
 
     fn item(key: &str, version: i64, item_type: &str, title: &str) -> types::Item {
         types::Item {
-            data: types::ItemData {
+            data: types::ReadItemData {
                 item_type: item_type.into(),
                 key: Some(key.into()),
                 title: Some(title.into()),
@@ -1696,6 +2116,35 @@ mod tests {
         item.data.filename = Some("paper.pdf".into());
         item.data.md5 = Some("a1b2c3d4e5f60718293a4b5c6d7e8f90".into());
         item.data.link_mode = Some("imported_file".into());
+        item
+    }
+
+    fn raw_attachment(key: &str, parent_key: &str, content_type: Option<&str>, link_mode: &str) -> Value {
+        let mut item = raw_attachment_item();
+        item["key"] = json!(key);
+        item["data"]["key"] = json!(key);
+        item["data"]["parentItem"] = json!(parent_key);
+        item["data"]["linkMode"] = json!(link_mode);
+        item["data"]["contentType"] = content_type.map_or(Value::Null, |value| json!(value));
+        item
+    }
+
+    fn parent_with_selected_attachment(selected_attachment_key: Option<&str>) -> ResolvedParentItem {
+        let version = ObjectVersion(8);
+        ResolvedParentItem::new(
+            "PARENTAB".to_owned(),
+            version,
+            ZoteroObservationIdentity::new(ObservationSource::Local, Some(version), None),
+            ParentPayloadFields::default(),
+            selected_attachment_key.map(str::to_owned),
+        )
+    }
+
+    fn raw_parent_with_key(key: &str, title: &str) -> Value {
+        let mut item = raw_parent_item(&[]);
+        item["key"] = json!(key);
+        item["data"]["key"] = json!(key);
+        item["data"]["title"] = json!(title);
         item
     }
 
@@ -1770,6 +2219,49 @@ mod tests {
 
     // --- pure helpers ---
 
+    #[tokio::test]
+    async fn operational_trash_flags_are_positive_evidence_and_never_payload_fields() {
+        let server = httpmock::MockServer::start_async().await;
+        let service = local_service(&server);
+        let library = LibraryIdentity::new(LibraryType::Users, 42);
+        let parent = parent_with_selected_attachment(None);
+        for flag in [json!(true), json!(1)] {
+            let mut raw = raw_attachment_item();
+            raw["data"]["deleted"] = flag;
+            let item: types::Item = serde_json::from_value(raw).expect("typed read flag");
+            assert!(confirmed_trashed(&item.data).expect("positive flag"));
+            assert!(matches!(
+                service.curate_attachment_metadata(library, &parent, &item, None),
+                Err(IndexingSourceError::SourceUnavailable {
+                    outcome: SourceOutcome::ConfirmedTrashed
+                })
+            ));
+            let changed = service.curate_changed_item(item, &mut BTreeMap::new()).await.expect("changed metadata");
+            assert!(changed.confirmed_trashed);
+            let payload = changed.attachment.expect("attachment").payload.to_payload();
+            assert!(payload.get("deleted").is_none());
+        }
+        for flag in [Value::Null, json!(false), json!(0)] {
+            let mut raw = raw_attachment_item();
+            raw["data"]["deleted"] = flag;
+            let item: types::Item = serde_json::from_value(raw).expect("optional read flag");
+            assert!(!confirmed_trashed(&item.data).expect("no positive proof"));
+        }
+        let mut raw = raw_attachment_item();
+        raw["data"]["deleted"] = json!(2);
+        let item: types::Item = serde_json::from_value(raw).expect("integer is validated at source boundary");
+        assert!(confirmed_trashed(&item.data).is_err());
+        let mut raw = raw_parent_item(&[]);
+        raw["data"]["deleted"] = json!(true);
+        let item: types::Item = serde_json::from_value(raw).expect("parent read");
+        assert!(matches!(
+            service.curate_regular_parent(item, None, None).await,
+            Err(IndexingSourceError::SourceUnavailable {
+                outcome: SourceOutcome::ConfirmedTrashed
+            })
+        ));
+    }
+
     #[test]
     fn normalization_applies_nfc_whitespace_and_default_case_folding() {
         // NFC: composed e-acute vs decomposed
@@ -1823,26 +2315,35 @@ mod tests {
     }
 
     #[test]
-    fn attachment_compatibility_requires_parent_item_and_typed_pdf() {
-        assert!(crate::zotero::indexing_service::is_compatible_pdf_attachment(
-            &attachment("ATTACH34", "PARENTAB", "application/pdf"),
-            "PARENTAB"
-        ));
-        // wrong parent
-        assert!(!crate::zotero::indexing_service::is_compatible_pdf_attachment(
-            &attachment("ATTACH34", "PARENTXY", "application/pdf"),
-            "PARENTAB"
-        ));
-        // non-pdf content type
-        assert!(!crate::zotero::indexing_service::is_compatible_pdf_attachment(
-            &attachment("ATTACH34", "PARENTAB", "text/html"),
-            "PARENTAB"
-        ));
-        // not an attachment item at all
-        assert!(!crate::zotero::indexing_service::is_compatible_pdf_attachment(
-            &item("PARENTAB", 1, "journalArticle", "A paper"),
-            "PARENTAB"
-        ));
+    fn source_outcomes_separate_retryability_from_removal_confirmation() {
+        for outcome in [
+            SourceOutcome::RetryablyUnavailable {
+                reason: "unknown".to_owned(),
+            },
+            SourceOutcome::MissingBytes {
+                reason: "missing".to_owned(),
+            },
+            SourceOutcome::NotConfigured,
+        ] {
+            assert!(outcome.is_retryable());
+            assert!(!outcome.confirms_removal());
+        }
+        let generic = SourceOutcome::IncompatibleAttachment {
+            reason: "metadata is insufficient".to_owned(),
+        };
+        assert!(!generic.is_retryable());
+        assert!(!generic.confirms_removal());
+        for outcome in [
+            SourceOutcome::ConfirmedDeleted,
+            SourceOutcome::ConfirmedTrashed,
+            SourceOutcome::ConfirmedDetached,
+            SourceOutcome::ConfirmedIncompatibleAttachment {
+                reason: "positive current metadata".to_owned(),
+            },
+        ] {
+            assert!(!outcome.is_retryable());
+            assert!(outcome.confirms_removal());
+        }
     }
 
     // --- SDK-backed reads over httpmock ---
@@ -2099,6 +2600,405 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn attachment_metadata_resolution_returns_all_pdf_metadata_without_resolving_bytes() {
+        let server = httpmock::MockServer::start();
+        let mut invalid_digest = raw_attachment("BADMD501", "PARENTAB", Some("application/pdf"), "imported_file");
+        invalid_digest["data"]["md5"] = json!("not-an-md5");
+        let first_page = json!([
+            raw_attachment("PDF00001", "PARENTAB", Some("application/pdf"), "imported_file"),
+            raw_attachment("PDF00002", "PARENTAB", Some("application/pdf"), "imported_url"),
+            raw_attachment("HTML0001", "PARENTAB", Some("text/html"), "linked_url"),
+            raw_attachment("NOMIME01", "PARENTAB", None, "imported_file"),
+            invalid_digest
+        ]);
+        server.mock(|when, then| {
+            when.method(httpmock::Method::GET)
+                .path("/users/0/items/PARENTAB/children")
+                .query_param("itemType", "attachment")
+                .query_param("start", "0");
+            then.status(200)
+                .header("Total-Results", "6")
+                .header(LAST_MODIFIED_VERSION_HEADER, "11")
+                .header("Content-Type", "application/json")
+                .body(first_page.to_string());
+        });
+        let second_page = json!([raw_attachment("PDF00003", "PARENTAB", Some("application/pdf"), "imported_file")]);
+        server.mock(|when, then| {
+            when.method(httpmock::Method::GET)
+                .path("/users/0/items/PARENTAB/children")
+                .query_param("itemType", "attachment")
+                .query_param("start", "5");
+            then.status(200)
+                .header("Total-Results", "6")
+                .header(LAST_MODIFIED_VERSION_HEADER, "11")
+                .header("Content-Type", "application/json")
+                .body(second_page.to_string());
+        });
+        let file_probes = server.mock(|when, then| {
+            when.method(httpmock::Method::GET).path_matches(
+                regex::Regex::new(r"^/users/0/items/(BADMD501|PDF00001|PDF00002|PDF00003|HTML0001|NOMIME01)/file$")
+                    .expect("valid regex"),
+            );
+            then.status(404);
+        });
+
+        let service = local_service(&server);
+        let resolutions = service
+            .resolve_attachment_metadata(
+                LibraryIdentity::new(LibraryType::Users, 0),
+                &parent_with_selected_attachment(None),
+            )
+            .await
+            .expect("metadata is available independent of local bytes");
+        assert_eq!(
+            resolutions.iter().map(|resolution| resolution.key.as_str()).collect::<Vec<_>>(),
+            ["BADMD501", "HTML0001", "NOMIME01", "PDF00001", "PDF00002", "PDF00003"]
+        );
+        assert_eq!(
+            resolutions.iter().filter(|resolution| resolution.result.is_ok()).count(),
+            3,
+            "all compatible PDFs across pages are returned independently"
+        );
+        for resolution in resolutions.iter().filter(|resolution| resolution.result.is_err()) {
+            if resolution.key == "BADMD501" {
+                assert!(matches!(&resolution.result, Err(IndexingSourceError::Decode(_))));
+            } else if resolution.key == "HTML0001" {
+                assert!(matches!(
+                    &resolution.result,
+                    Err(IndexingSourceError::SourceUnavailable {
+                        outcome: SourceOutcome::ConfirmedIncompatibleAttachment { .. }
+                    })
+                ));
+            } else {
+                assert!(matches!(
+                    &resolution.result,
+                    Err(IndexingSourceError::SourceUnavailable {
+                        outcome: SourceOutcome::IncompatibleAttachment { .. }
+                    })
+                ));
+            }
+        }
+        file_probes.assert_calls(0);
+    }
+
+    #[tokio::test]
+    async fn raw_child_metadata_distinguishes_unknown_fields_from_removal_proof() {
+        use super::AttachmentMetadataResolution;
+
+        fn outcome_for<'a>(items: &'a [AttachmentMetadataResolution], key: &str) -> &'a SourceOutcome {
+            let resolution = items.iter().find(|item| item.key == key).expect("resolution exists");
+            match &resolution.result {
+                Err(IndexingSourceError::SourceUnavailable {
+                    outcome,
+                }) => outcome,
+                other => panic!("expected a structured source outcome for {key}, got {other:?}"),
+            }
+        }
+
+        let server = httpmock::MockServer::start();
+        let mut missing_parent = raw_attachment("NPRN2345", "PARENTAB", Some("application/pdf"), "imported_file");
+        missing_parent["data"]["parentItem"] = Value::Null;
+        let malformed_parent = raw_attachment("BADPAR23", "not-a-key", Some("application/pdf"), "imported_file");
+        let different_parent = raw_attachment("DETACH01", "OTHERPAR", Some("application/pdf"), "imported_file");
+        let missing_mime = raw_attachment("NOMIME01", "PARENTAB", None, "imported_file");
+        let invalid_mime = raw_attachment("BADMIME1", "PARENTAB", Some("not-a-valid-mime"), "imported_file");
+        let known_non_pdf = raw_attachment("TEXTPLN1", "PARENTAB", Some("text/plain"), "imported_file");
+        let mut trashed = raw_attachment("TRASHED1", "PARENTAB", Some("application/pdf"), "imported_file");
+        trashed["data"]["deleted"] = json!(true);
+        let mut changed_type = raw_attachment("NONTYPE1", "PARENTAB", Some("application/pdf"), "imported_file");
+        changed_type["data"]["itemType"] = json!("journalArticle");
+        let mut unknown_type = raw_attachment("UNKNOWN1", "PARENTAB", Some("application/pdf"), "imported_file");
+        unknown_type["data"]["itemType"] = json!("unknownFutureKind");
+        unknown_type["data"]["deleted"] = json!(true);
+        let mut invalid_envelope = raw_attachment("BADVER01", "PARENTAB", Some("application/pdf"), "imported_file");
+        invalid_envelope["data"]["version"] = json!(99);
+        invalid_envelope["data"]["deleted"] = json!(true);
+        mock_raw_item_get(&server, "NPRN2345", &missing_parent);
+        mock_raw_item_get(&server, "BADPAR23", &malformed_parent);
+        let children = json!([
+            missing_parent,
+            malformed_parent,
+            different_parent,
+            missing_mime,
+            invalid_mime,
+            known_non_pdf,
+            trashed,
+            changed_type,
+            unknown_type,
+            invalid_envelope
+        ]);
+        server.mock(|when, then| {
+            when.method(httpmock::Method::GET)
+                .path("/users/0/items/PARENTAB/children")
+                .query_param("itemType", "attachment")
+                .query_param("start", "0");
+            then.status(200)
+                .header(LAST_MODIFIED_VERSION_HEADER, "11")
+                .header("Content-Type", "application/json")
+                .body(children.to_string());
+        });
+
+        let service = local_service(&server);
+        let resolutions = service
+            .resolve_attachment_metadata(
+                LibraryIdentity::new(LibraryType::Users, 0),
+                &parent_with_selected_attachment(None),
+            )
+            .await
+            .expect("one malformed/unknown child does not abort metadata enumeration");
+
+        for key in ["NPRN2345", "BADPAR23", "UNKNOWN1"] {
+            let outcome = outcome_for(&resolutions, key);
+            assert!(matches!(outcome, SourceOutcome::RetryablyUnavailable { .. }), "{key}: {outcome:?}");
+            assert!(outcome.is_retryable());
+            assert!(!outcome.confirms_removal());
+        }
+        assert!(outcome_for(&resolutions, "DETACH01").confirms_removal());
+        assert!(matches!(outcome_for(&resolutions, "DETACH01"), SourceOutcome::ConfirmedDetached));
+        for key in ["NOMIME01", "BADMIME1"] {
+            let outcome = outcome_for(&resolutions, key);
+            assert!(matches!(outcome, SourceOutcome::IncompatibleAttachment { .. }), "{key}: {outcome:?}");
+            assert!(!outcome.confirms_removal());
+        }
+        for key in ["TEXTPLN1", "NONTYPE1", "TRASHED1"] {
+            assert!(outcome_for(&resolutions, key).confirms_removal(), "{key} has positive current evidence");
+        }
+        assert!(matches!(outcome_for(&resolutions, "TEXTPLN1"), SourceOutcome::ConfirmedIncompatibleAttachment { .. }));
+        assert!(matches!(outcome_for(&resolutions, "NONTYPE1"), SourceOutcome::ConfirmedIncompatibleAttachment { .. }));
+        assert!(matches!(outcome_for(&resolutions, "TRASHED1"), SourceOutcome::ConfirmedTrashed));
+        assert!(matches!(
+            &resolutions.iter().find(|item| item.key == "BADVER01").expect("envelope row").result,
+            Err(IndexingSourceError::Decode(_))
+        ));
+        for key in ["NPRN2345", "BADPAR23"] {
+            let result = service.resolve_parent_item(&ItemSelector::Key(key.to_owned())).await;
+            assert!(
+                matches!(
+                    &result,
+                    Err(IndexingSourceError::SourceUnavailable {
+                        outcome: SourceOutcome::RetryablyUnavailable { .. }
+                    })
+                ),
+                "{key}: {result:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn metadata_resolution_keeps_only_the_pinned_attachment_when_siblings_exist() {
+        let server = httpmock::MockServer::start();
+        let children = json!([
+            raw_attachment("PDF00001", "PARENTAB", Some("application/pdf"), "imported_file"),
+            raw_attachment("PDF00002", "PARENTAB", Some("application/pdf"), "imported_file")
+        ]);
+        server.mock(|when, then| {
+            when.method(httpmock::Method::GET)
+                .path("/users/0/items/PARENTAB/children")
+                .query_param("itemType", "attachment");
+            then.status(200).header(LAST_MODIFIED_VERSION_HEADER, "11").body(children.to_string());
+        });
+
+        let service = local_service(&server);
+        let resolutions = service
+            .resolve_attachment_metadata(
+                LibraryIdentity::new(LibraryType::Users, 0),
+                &parent_with_selected_attachment(Some("PDF00002")),
+            )
+            .await
+            .expect("pinned metadata resolves");
+        assert_eq!(resolutions.len(), 1);
+        assert_eq!(resolutions[0].key, "PDF00002");
+        assert!(resolutions[0].result.is_ok());
+    }
+
+    #[tokio::test]
+    async fn metadata_resolution_keeps_missing_pin_as_an_explicit_outcome() {
+        let server = httpmock::MockServer::start();
+        let children = json!([raw_attachment("PDF00001", "PARENTAB", Some("application/pdf"), "imported_file")]);
+        server.mock(|when, then| {
+            when.method(httpmock::Method::GET)
+                .path("/users/0/items/PARENTAB/children")
+                .query_param("itemType", "attachment");
+            then.status(200).header(LAST_MODIFIED_VERSION_HEADER, "11").body(children.to_string());
+        });
+
+        let service = local_service(&server);
+        let resolutions = service
+            .resolve_attachment_metadata(
+                LibraryIdentity::new(LibraryType::Users, 0),
+                &parent_with_selected_attachment(Some("PDF00002")),
+            )
+            .await
+            .expect("a missing pin is represented per target");
+        assert_eq!(resolutions.len(), 1);
+        assert_eq!(resolutions[0].key, "PDF00002");
+        assert!(matches!(
+            &resolutions[0].result,
+            Err(IndexingSourceError::SourceUnavailable {
+                outcome: SourceOutcome::RetryablyUnavailable { .. }
+            })
+        ));
+    }
+
+    #[tokio::test]
+    async fn legacy_byte_resolver_keeps_missing_parent_metadata_retryable() {
+        let server = httpmock::MockServer::start();
+        let sibling = raw_attachment("PDF00001", "PARENTAB", Some("application/pdf"), "imported_file");
+        let mut pinned = raw_attachment("PDF00002", "PARENTAB", Some("application/pdf"), "imported_file");
+        pinned["data"]["parentItem"] = Value::Null;
+        let children = json!([sibling, pinned]);
+        server.mock(|when, then| {
+            when.method(httpmock::Method::GET)
+                .path("/users/0/items/PARENTAB/children")
+                .query_param("itemType", "attachment")
+                .query_param("start", "0");
+            then.status(200).header(LAST_MODIFIED_VERSION_HEADER, "11").body(children.to_string());
+        });
+        let file_probe = server.mock(|when, then| {
+            when.method(httpmock::Method::GET).path("/users/0/items/PDF00001/file");
+            then.status(404);
+        });
+
+        let service = local_service(&server);
+        let error = service
+            .resolve_indexing_attachment(
+                LibraryIdentity::new(LibraryType::Users, 0),
+                &parent_with_selected_attachment(Some("PDF00002")),
+            )
+            .await
+            .expect_err("legacy byte resolution must honor the pin's unknown metadata");
+        assert!(matches!(
+            error,
+            IndexingSourceError::SourceUnavailable {
+                outcome: SourceOutcome::RetryablyUnavailable { .. }
+            }
+        ));
+        file_probe.assert_calls(0);
+    }
+
+    #[tokio::test]
+    async fn fresh_pinned_attachment_metadata_confirms_detachment_without_sibling_fallback() {
+        let server = httpmock::MockServer::start();
+        let children = json!([raw_attachment("PDF00002", "OTHERPAR", Some("application/pdf"), "imported_file")]);
+        server.mock(|when, then| {
+            when.method(httpmock::Method::GET)
+                .path("/users/0/items/PARENTAB/children")
+                .query_param("itemType", "attachment");
+            then.status(200).header(LAST_MODIFIED_VERSION_HEADER, "11").body(children.to_string());
+        });
+
+        let service = local_service(&server);
+        let resolutions = service
+            .resolve_attachment_metadata(
+                LibraryIdentity::new(LibraryType::Users, 0),
+                &parent_with_selected_attachment(Some("PDF00002")),
+            )
+            .await
+            .expect("detachment is a per-target outcome");
+        assert_eq!(resolutions.len(), 1);
+        assert_eq!(resolutions[0].key, "PDF00002");
+        assert!(matches!(
+            &resolutions[0].result,
+            Err(IndexingSourceError::SourceUnavailable {
+                outcome: SourceOutcome::ConfirmedDetached
+            })
+        ));
+    }
+
+    #[tokio::test]
+    async fn stored_and_linked_attachment_modes_follow_local_and_web_byte_policy() {
+        let server = httpmock::MockServer::start();
+        let children = json!([
+            raw_attachment("IMPFILE1", "PARENTAB", Some("application/pdf"), "imported_file"),
+            raw_attachment("IMPURL01", "PARENTAB", Some("application/pdf"), "imported_url"),
+            raw_attachment("LINKFL01", "PARENTAB", Some("application/pdf"), "linked_file"),
+            raw_attachment("LINKURL1", "PARENTAB", Some("application/pdf"), "linked_url")
+        ]);
+        server.mock(|when, then| {
+            when.method(httpmock::Method::GET)
+                .path("/users/0/items/PARENTAB/children")
+                .query_param("itemType", "attachment");
+            then.status(200).header(LAST_MODIFIED_VERSION_HEADER, "11").body(children.to_string());
+        });
+        let stored = tempfile::NamedTempFile::new().expect("temp file");
+        let stored_url = url::Url::from_file_path(stored.path()).expect("file url").to_string();
+        let local_probes = server.mock(move |when, then| {
+            when.method(httpmock::Method::GET).path_matches(
+                regex::Regex::new(r"^/users/0/items/(IMPFILE1|IMPURL01|LINKFL01|LINKURL1)/file$").expect("valid regex"),
+            );
+            then.status(302).header("Location", stored_url.clone());
+        });
+
+        let library = LibraryIdentity::new(LibraryType::Users, 0);
+        let parent = parent_with_selected_attachment(None);
+        let local = local_service(&server);
+        let metadata =
+            local.resolve_attachment_metadata(library, &parent).await.expect("all attachment metadata resolves");
+        for resolution in &metadata {
+            let metadata = resolution.result.as_ref().expect("PDF metadata is valid");
+            let result = local.resolve_attachment_bytes(library, metadata).await;
+            match resolution.key.as_str() {
+                "IMPFILE1" | "IMPURL01" | "LINKFL01" => {
+                    assert!(matches!(
+                        result.expect("local file redirect resolves").source,
+                        AttachmentSource::LocalStored { .. }
+                    ));
+                }
+                "LINKURL1" => assert!(matches!(
+                    result,
+                    Err(IndexingSourceError::SourceUnavailable {
+                        outcome: SourceOutcome::IncompatibleAttachment { .. }
+                    })
+                )),
+                other => panic!("unexpected attachment key {other}"),
+            }
+        }
+        local_probes.assert_calls(3);
+
+        let remote = remote_service(&server);
+        for resolution in &metadata {
+            let metadata = resolution.result.as_ref().expect("PDF metadata is valid");
+            let result = remote.resolve_attachment_bytes(library, metadata).await;
+            match resolution.key.as_str() {
+                "IMPFILE1" | "IMPURL01" => assert!(matches!(
+                    result.expect("stored Web bytes are deferred").source,
+                    AttachmentSource::WebBinary { .. }
+                )),
+                "LINKFL01" => assert!(matches!(
+                    result,
+                    Err(IndexingSourceError::SourceUnavailable {
+                        outcome: SourceOutcome::NotConfigured
+                    })
+                )),
+                "LINKURL1" => assert!(matches!(
+                    result,
+                    Err(IndexingSourceError::SourceUnavailable {
+                        outcome: SourceOutcome::IncompatibleAttachment { .. }
+                    })
+                )),
+                other => panic!("unexpected attachment key {other}"),
+            }
+        }
+        local_probes.assert_calls(3);
+    }
+
+    #[tokio::test]
+    async fn web_binary_stream_returns_plain_bytes_from_raw_response() {
+        use futures::StreamExt;
+
+        let server = httpmock::MockServer::start();
+        server.mock(|when, then| {
+            when.method(httpmock::Method::GET).path("/users/0/items/PDF22222/file");
+            then.status(200).header("Content-Type", "application/pdf").body("%PDF-data");
+        });
+        let service = remote_service(&server);
+        let stream = service.open_web_binary_stream("PDF22222").await.expect("authenticated Web binary stream opens");
+        let chunks = stream.collect::<Vec<_>>().await;
+        let bytes = chunks.into_iter().collect::<Result<Vec<_>, _>>().expect("stream chunks contain bytes");
+        assert_eq!(bytes.concat(), b"%PDF-data");
+    }
+
+    #[tokio::test]
     async fn ambiguous_titles_fail_with_disambiguators() {
         let server = httpmock::MockServer::start();
         let mut creators_one = Vec::new();
@@ -2153,6 +3053,69 @@ mod tests {
             }
             other => panic!("expected ambiguity, got {other:?}"),
         }
+    }
+
+    #[tokio::test]
+    async fn collection_name_resolution_pages_exact_matches_and_reports_stable_ambiguity() {
+        let server = httpmock::MockServer::start();
+        let first = serde_json::to_value(collection("COLL0001", "Research", None)).expect("serialize collection");
+        let second = serde_json::to_value(collection("COLL0002", "Research", None)).expect("serialize collection");
+        server.mock(|when, then| {
+            when.method(httpmock::Method::GET).path("/users/0/collections").query_param("start", "0");
+            then.status(200)
+                .header("Total-Results", "2")
+                .header("Content-Type", "application/json")
+                .body(json!([first]).to_string());
+        });
+        server.mock(|when, then| {
+            when.method(httpmock::Method::GET).path("/users/0/collections").query_param("start", "1");
+            then.status(200)
+                .header("Total-Results", "2")
+                .header("Content-Type", "application/json")
+                .body(json!([second]).to_string());
+        });
+
+        let service = local_service(&server);
+        let error = service
+            .resolve_collection_parents_by_name("Research")
+            .await
+            .expect_err("exact duplicate names across pages are ambiguous");
+        assert!(matches!(
+            error,
+            IndexingSourceError::AmbiguousCollection {
+                name,
+                candidates
+            } if name == "Research" && candidates == ["COLL0001", "COLL0002"]
+        ));
+    }
+
+    #[tokio::test]
+    async fn all_parent_enumeration_pages_and_curates_top_level_items() {
+        let server = httpmock::MockServer::start();
+        let first = raw_parent_with_key("PARENTAB", "First parent");
+        let second = raw_parent_with_key("PARENTXY", "Second parent");
+        server.mock(|when, then| {
+            when.method(httpmock::Method::GET).path("/users/0/items").query_param("start", "0");
+            then.status(200)
+                .header("Total-Results", "2")
+                .header(LAST_MODIFIED_VERSION_HEADER, "11")
+                .header("Content-Type", "application/json")
+                .body(json!([first]).to_string());
+        });
+        server.mock(|when, then| {
+            when.method(httpmock::Method::GET).path("/users/0/items").query_param("start", "1");
+            then.status(200)
+                .header("Total-Results", "2")
+                .header(LAST_MODIFIED_VERSION_HEADER, "11")
+                .header("Content-Type", "application/json")
+                .body(json!([second]).to_string());
+        });
+
+        let service = local_service(&server);
+        let parents = service.resolve_all_parent_items().await.expect("all parent pages resolve");
+        assert_eq!(parents.iter().map(|parent| parent.key.as_str()).collect::<Vec<_>>(), ["PARENTAB", "PARENTXY"]);
+        assert_eq!(parents[0].payload.title.as_deref(), Some("First parent"));
+        assert_eq!(parents[1].payload.title.as_deref(), Some("Second parent"));
     }
 
     #[tokio::test]
@@ -2608,7 +3571,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn attachment_first_selected_incompatible_child_is_a_structured_unavailability() {
+    async fn attachment_first_selected_known_non_pdf_child_is_confirmed_incompatible() {
         let server = httpmock::MockServer::start();
         let parent = item("PARENTAB", 3, "journalArticle", "A paper");
         server.get_item(|when, then| {
@@ -2650,16 +3613,16 @@ mod tests {
             .expect_err("the pinned child no longer satisfies the compatibility contract");
         match error {
             IndexingSourceError::SourceUnavailable {
-                outcome: SourceOutcome::IncompatibleAttachment {
+                outcome: SourceOutcome::ConfirmedIncompatibleAttachment {
                     reason,
                 },
             } => assert!(reason.contains("DECAY234"), "the reason names the pin: {reason}"),
-            other => panic!("expected a structured IncompatibleAttachment outcome, got {other:?}"),
+            other => panic!("expected a positive known non-PDF outcome, got {other:?}"),
         }
     }
 
     #[tokio::test]
-    async fn attachment_first_selected_absent_child_falls_back_to_ordinary_selection() {
+    async fn attachment_first_selected_absent_child_does_not_fall_back_to_sibling() {
         let server = httpmock::MockServer::start();
         let parent = item("PARENTAB", 3, "journalArticle", "A paper");
         server.get_item(|when, then| {
@@ -2669,9 +3632,8 @@ mod tests {
                 .zotero_api_version(3);
             then.ok(&parent).into_inner();
         });
-        // The vanished pin is still a fetchable attachment record (it was
-        // observed and marked before this run) — only the freshly observed
-        // child list no longer contains it.
+        // The pin resolves through its parent, but the fresh child list does
+        // not contain it. Its 404/departure cannot select a sibling.
         server.get_item(|when, then| {
             when.library_type(types::LibraryType::Users)
                 .library_id(0)
@@ -2691,7 +3653,7 @@ mod tests {
         let stored = tempfile::NamedTempFile::new().expect("temp file");
         let stored_path = stored.path().to_owned();
         let stored_url = url::Url::from_file_path(&stored_path).expect("file url").as_str().to_owned();
-        server.mock(move |when, then| {
+        let sibling_file = server.mock(move |when, then| {
             when.method(httpmock::Method::GET).path("/users/0/items/TARGET34/file");
             then.status(302).header("Location", stored_url.clone());
         });
@@ -2704,11 +3666,19 @@ mod tests {
         assert_eq!(resolved_parent.selected_attachment_key.as_deref(), Some("ZZZZZZZZ"));
 
         let library = LibraryIdentity::new(LibraryType::Users, 0);
-        let target = service
+        let error = service
             .resolve_indexing_attachment(library, &resolved_parent)
             .await
-            .expect("a vanished pin falls back to ordinary selection");
-        assert_eq!(target.key, "TARGET34");
+            .expect_err("a vanished pin remains an explicit target outcome");
+        match error {
+            IndexingSourceError::SourceUnavailable {
+                outcome: SourceOutcome::RetryablyUnavailable {
+                    reason,
+                },
+            } => assert!(reason.contains("ZZZZZZZZ"), "the outcome names the pinned key: {reason}"),
+            other => panic!("expected a retryable pinned-key outcome, got {other:?}"),
+        }
+        sibling_file.assert_calls(0);
     }
 
     #[tokio::test]

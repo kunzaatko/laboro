@@ -30,7 +30,15 @@ pub(crate) fn input_paths(root: &std::path::Path) -> BuildResult<Vec<std::path::
         Ok(())
     }
     let mut paths = Vec::new();
-    for path in ["build.rs", "build_support", "openapi/zotero-web-api.json", "schemas/mineru", "schemas/zotero"] {
+    for path in [
+        "build.rs",
+        "build_support",
+        "openapi/zotero-web-api.json",
+        "schemas/mineru",
+        "schemas/zotero",
+        "migrations",
+        ".sqlx",
+    ] {
         collect(root.join(path), &mut paths)?;
     }
     paths.sort();

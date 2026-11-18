@@ -2,9 +2,9 @@
 //!
 //! This is the root library module for all semantic indexing functionality. It
 //! owns the shared chunk, grounding-value, payload-part, and provenance
-//! contracts,
-//! the extraction provider boundary, and (in later phases) storage, retrieval,
-//! and orchestration.
+//! contracts, the extraction provider boundary, artifact retention/cache, and
+//! the deterministic point-identity/payload materialization boundary. Durable
+//! indexing state, retrieval, and orchestration arrive in later phases.
 //!
 //! ## Ownership
 //!
@@ -50,11 +50,13 @@
 pub(crate) mod cache;
 pub(crate) mod chunking;
 pub(crate) mod extraction;
+pub(crate) mod orchestration;
 pub(crate) mod payload;
 pub(crate) mod planning;
 pub(crate) mod point_identity;
 pub(crate) mod provenance;
 pub(crate) mod provider;
+mod state;
 pub(crate) mod storage;
 pub(crate) mod zotero_payload;
 

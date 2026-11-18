@@ -2,7 +2,7 @@
 name = "zotero-mcp-tests"
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.88"
+rust-version = "1.94"
 publish = false
 description = "Integration test harness, helper binaries, and shared test support for ZoteroMCP"
 

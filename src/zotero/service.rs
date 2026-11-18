@@ -2687,7 +2687,11 @@ mod tests {
     }
 
     fn item_data(item_type: &str, title: &str) -> types::ItemData {
-        crate::zotero::test_fixtures::item_data(item_type, title)
+        types::ItemData {
+            item_type: item_type.into(),
+            title: Some(title.into()),
+            ..Default::default()
+        }
     }
 
     fn item(key: &str, version: i64, item_type: &str, title: &str) -> types::Item {

@@ -115,6 +115,35 @@ pub(crate) struct ZipArtifactCache {
 }
 
 impl ZipArtifactCache {
+    /// Validates and reads a cache entry without creating its directory,
+    /// reclaiming locks, or removing invalid files. Used by non-mutating plans.
+    pub(crate) fn peek_named(
+        dir: &Path,
+        key: &ExtractionCacheKey,
+        validator: &dyn BundleRehydrator,
+    ) -> RouteResult<Option<BTreeMap<String, Vec<u8>>>> {
+        let view = Self {
+            dir: dir.to_path_buf(),
+            stale_after: DEFAULT_STALE_AFTER,
+        };
+        let path = view.path_for(key);
+        match std::fs::symlink_metadata(&path) {
+            Ok(metadata) if !metadata.file_type().is_file() => {
+                return Err(StorageError::InvalidEntry(format!("non-regular cache entry for `{}`", key.hex())));
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return if view.lock_is_live(key) || view.has_live_temp(key) {
+                    Err(StorageError::LockHeld(key.hex()))
+                } else {
+                    Ok(None)
+                };
+            }
+            Err(error) => return Err(StorageError::Io(error)),
+        }
+        view.validated_read(&path, validator).map(Some)
+    }
+
     /// Open a cache rooted at the given directory, creating it if absent and
     /// sweeping publication locks and temporary ZIPs that exceeded the default
     /// stale threshold.
@@ -605,6 +634,29 @@ mod tests {
     }
 
     const STRUCTURED: &[u8] = br#"[[]]"#;
+
+    #[test]
+    fn readonly_cache_lookup_never_creates_or_repairs_files() {
+        let temporary = tempfile::tempdir().expect("temporary directory");
+        let absent = temporary.path().join("not-created");
+        let key = test_key(71);
+        assert!(ZipArtifactCache::peek_named(&absent, &key, &MineruRehydrator).expect("missing cache").is_none());
+        assert!(!absent.exists());
+        let cache = ZipArtifactCache::open(&absent).expect("write cache");
+        let path = cache.path_for(&key);
+        std::fs::write(&path, b"not a ZIP").expect("invalid entry");
+        assert!(ZipArtifactCache::peek_named(&absent, &key, &MineruRehydrator).is_err());
+        assert_eq!(std::fs::read(&path).expect("invalid entry remains"), b"not a ZIP");
+        std::fs::remove_file(&path).expect("test replaces invalid entry");
+        let bundle = mineru_bundle("readonly", b"text", STRUCTURED);
+        cache.publish(&key, &bundle, &MineruRehydrator).expect("publish validated bundle");
+        let before = std::fs::read(&path).expect("ZIP");
+        let artifacts = ZipArtifactCache::peek_named(&absent, &key, &MineruRehydrator)
+            .expect("readonly validation")
+            .expect("cache hit");
+        assert_eq!(artifacts["paper.md"], b"text");
+        assert_eq!(std::fs::read(&path).expect("same ZIP"), before);
+    }
 
     #[test]
     fn cache_key_is_deterministic_and_distinguishes_dimensions() {

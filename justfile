@@ -344,6 +344,23 @@ gen-mineru-content-list corpus:
 @refresh-zotero-schema:
     uv run --script scripts/refresh_zotero_schema.py
 
+# Developer-only maintenance of the committed SQLx offline query metadata.
+#
+# The helper is a self-contained PEP 723 uv script (no third-party Python
+# dependencies). It requires the pinned `cargo sqlx` CLI 0.9.0 and never
+# installs it; it creates an ephemeral SQLite database, runs the committed
+# migrations into it, and regenerates (or verifies) `.sqlx/`. Normal Rust
+# builds never run it and never contact a database.
+[doc("Regenerate the committed SQLx offline query metadata (developer-only, requires uv and cargo sqlx 0.9.0)")]
+[group("schema")]
+@prepare-state-queries:
+    uv run --script scripts/prepare_state_queries.py --prepare
+
+[doc("Verify the committed SQLx offline query metadata without changing it")]
+[group("schema")]
+@check-state-queries:
+    uv run --script scripts/prepare_state_queries.py --check
+
 [doc("List every MCP tool the server exposes (name, description, parameters)")]
 [group("example")]
 list-tools:

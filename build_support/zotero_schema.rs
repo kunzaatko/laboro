@@ -218,7 +218,7 @@ fn valid_etag(value: &str) -> bool {
     })
 }
 
-/// Augment only read-side ItemData; shared patch/write components remain intact.
+/// Build a read-only item data model while leaving every write-side schema intact.
 pub(crate) fn augment_openapi(spec: &mut Value, registry: &Registry) -> BuildResult<()> {
     let original = spec.clone();
     for fields in registry.roots.values() {
@@ -250,13 +250,25 @@ pub(crate) fn augment_openapi(spec: &mut Value, registry: &Registry) -> BuildRes
             }
         }
     }
-    let schemas = spec
-        .pointer_mut("/components/schemas")
-        .and_then(Value::as_object_mut)
-        .ok_or("OpenAPI components.schemas missing")?;
-    let data = schemas
-        .get_mut("ItemData")
-        .and_then(|v| v.get_mut("properties"))
+
+    let original_item_data =
+        original.pointer("/components/schemas/ItemData").ok_or("OpenAPI ItemData schema missing")?.clone();
+    if original.pointer("/components/schemas/Item/properties/data/$ref").and_then(Value::as_str)
+        != Some("#/components/schemas/ItemData")
+    {
+        return Err("OpenAPI Item.data must reference the original ItemData schema before read augmentation".into());
+    }
+    for reserved in ["ReadItemData", "ReadTrashFlag", "ReadRelationValue", "ReadRelations"] {
+        if original.pointer(&format!("/components/schemas/{reserved}")).is_some() {
+            return Err(format!("OpenAPI schema {reserved} conflicts with the generated read-only Zotero model").into());
+        }
+    }
+
+    // Keep ItemData as the canonical create/update input. Only this clone gets
+    // the read-side source fields and operational flag.
+    let mut read_item_data = original_item_data;
+    let data = read_item_data
+        .get_mut("properties")
         .and_then(Value::as_object_mut)
         .ok_or("OpenAPI ItemData.properties missing")?;
     for fields in registry.roots.values() {
@@ -266,10 +278,10 @@ pub(crate) fn augment_openapi(spec: &mut Value, registry: &Registry) -> BuildRes
             match data.get(&field.wire) {
                 Some(existing) => {
                     let kind = underlying_type(existing, &original)
-                        .map_err(|error| format!("OpenAPI ItemData.{}: {error}", field.wire))?;
+                        .map_err(|error| format!("OpenAPI ReadItemData.{}: {error}", field.wire))?;
                     if kind != "string" {
                         return Err(format!(
-                            "OpenAPI /components/schemas/ItemData/properties/{} conflicts with payload string",
+                            "OpenAPI /components/schemas/ReadItemData/properties/{} conflicts with payload string",
                             field.wire
                         )
                         .into());
@@ -282,9 +294,26 @@ pub(crate) fn augment_openapi(spec: &mut Value, registry: &Registry) -> BuildRes
         }
     }
     if data.get("relations") != Some(&json!({"$ref":"#/components/schemas/Relations"})) {
-        return Err("unexpected original ItemData.relations definition".into());
+        return Err("unexpected cloned ItemData.relations definition".into());
     }
     data.insert("relations".into(), json!({"$ref":"#/components/schemas/ReadRelations"}));
+    // Operational read metadata is deliberately not a curated payload field.
+    // Current local Zotero uses booleans; accept the legacy binary integer
+    // representation conservatively, without changing any write component.
+    if data.contains_key("deleted") {
+        return Err("ItemData.deleted now exists upstream; review the operational read projection".into());
+    }
+    data.insert("deleted".into(), json!({"$ref":"#/components/schemas/ReadTrashFlag"}));
+
+    let schemas = spec
+        .pointer_mut("/components/schemas")
+        .and_then(Value::as_object_mut)
+        .ok_or("OpenAPI components.schemas missing")?;
+    schemas.insert("ReadItemData".into(), read_item_data);
+    schemas.insert(
+        "ReadTrashFlag".into(),
+        json!({"oneOf":[{"type":"boolean"},{"type":"integer","minimum":0,"maximum":1}]}),
+    );
     schemas.insert(
         "ReadRelationValue".into(),
         json!({"oneOf":[{"type":"string"},{"type":"array","items":{"type":"string"}}]}),
@@ -293,6 +322,12 @@ pub(crate) fn augment_openapi(spec: &mut Value, registry: &Registry) -> BuildRes
         "ReadRelations".into(),
         json!({"type":"object","additionalProperties":{"$ref":"#/components/schemas/ReadRelationValue"}}),
     );
+    let item_data = schemas
+        .get_mut("Item")
+        .and_then(|item| item.get_mut("properties"))
+        .and_then(|properties| properties.get_mut("data"))
+        .ok_or("OpenAPI Item.data property missing")?;
+    *item_data = json!({"$ref":"#/components/schemas/ReadItemData"});
     Ok(())
 }
 
@@ -413,6 +448,7 @@ impl Registry {
     /// Rust keywords, rather than maintaining a second generator naming scheme.
     pub(crate) fn adapters_source(&self, sdk_source: &str) -> BuildResult<String> {
         let syntax = syn::parse_file(sdk_source)?;
+        let item_data_type = sdk_member_type(&syntax.items, "Item", "data")?;
         let mut code = String::new();
         for (root, fields) in &self.roots {
             let (function, record) = if root == "parent_item" {
@@ -430,7 +466,7 @@ impl Registry {
                             let (member, _) = sdk_member(&syntax.items, "Item", &field.wire)?;
                             format!("Some(item.{member}.clone())")
                         } else {
-                            let (member, optional) = sdk_member(&syntax.items, "ItemData", &field.wire)?;
+                            let (member, optional) = sdk_member(&syntax.items, &item_data_type, &field.wire)?;
                             if optional {
                                 format!("item.data.{member}.clone()")
                             } else {
@@ -440,25 +476,25 @@ impl Registry {
                     }
                     "u64" => "Some(version)".into(),
                     "datetime" => {
-                        let (member, _) = sdk_member(&syntax.items, "ItemData", &field.wire)?;
+                        let (member, _) = sdk_member(&syntax.items, &item_data_type, &field.wire)?;
                         format!("item.data.{member}.map(zotero_datetime)")
                     }
                     "creators" => {
-                        let (member, _) = sdk_member(&syntax.items, "ItemData", &field.wire)?;
+                        let (member, _) = sdk_member(&syntax.items, &item_data_type, &field.wire)?;
                         let fields = self.record_adapter(&syntax, "CuratedCreator", "Creator")?;
                         format!("item.data.{member}.iter().map(|value|CuratedCreator{{{fields}}}).collect()")
                     }
                     "tags" => {
-                        let (member, _) = sdk_member(&syntax.items, "ItemData", &field.wire)?;
+                        let (member, _) = sdk_member(&syntax.items, &item_data_type, &field.wire)?;
                         let fields = self.record_adapter(&syntax, "CuratedTag", "Tag")?;
                         format!("item.data.{member}.iter().map(|value|CuratedTag{{{fields}}}).collect()")
                     }
                     "memberships" => {
-                        sdk_member(&syntax.items, "ItemData", &field.wire)?;
+                        sdk_member(&syntax.items, &item_data_type, &field.wire)?;
                         "Vec::new()".into()
                     }
                     "relations" => {
-                        let (member, _) = sdk_member(&syntax.items, "ItemData", &field.wire)?;
+                        let (member, _) = sdk_member(&syntax.items, &item_data_type, &field.wire)?;
                         format!(
                             "item.data.{member}.as_ref().map(|relations|relations.0.iter().map(|(key,value)|(key.clone(),read_relation_targets(value))).collect()).unwrap_or_default()"
                         )
@@ -652,6 +688,34 @@ mod tests {
                 .to_string()
                 .contains("ItemData.missing")
         );
+    }
+
+    #[test]
+    fn schema_codegen_read_adapter_uses_the_generated_item_data_type() {
+        let registry = Registry {
+            roots: BTreeMap::from([(
+                "parent_item".to_owned(),
+                vec![Field {
+                    wire: "title".to_owned(),
+                    rust: "title".to_owned(),
+                    shape: "string".to_owned(),
+                    source: "catalog".to_owned(),
+                }],
+            )]),
+            records: BTreeMap::new(),
+            base_fields: BTreeMap::new(),
+        };
+        let sdk = r#"
+            mod types {
+                struct Item { data: ReadItemData }
+                struct ReadItemData { #[serde(rename = "title")] title: Option<String> }
+                enum ReadRelationValue { Text(String), Texts(Vec<String>) }
+            }
+        "#;
+
+        let generated = registry.adapters_source(sdk).expect("read adapter source");
+        assert!(generated.contains("item.data.title.clone()"), "{generated}");
+        assert!(!generated.contains("ItemData.title"), "read adapter must follow Item.data's generated type");
     }
 
     #[test]

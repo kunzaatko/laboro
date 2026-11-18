@@ -7,7 +7,7 @@ license = "MIT"
 description = "MCP server and RAG indexing pipeline for Zotero"
 repository = "https://github.com/kunzaatko/zotero-mcp"
 homepage = "https://github.com/kunzaatko/zotero-mcp"
-rust-version = "1.88"
+rust-version = "1.94"
 
 [workspace]
 members = ["tests"]
@@ -39,6 +39,8 @@ tokio = { version = "1.52", features = [
   "rt-multi-thread",
   "process",
   "io-util",
+  "fs",
+  "signal",
   "sync",
   "time",
 ] }
@@ -73,6 +75,17 @@ uuid = { version = "1.23.4", features = ["serde", "v4", "v5"] }
 # Async stream support required by progenitor's generated paginated/binaries
 # response handling.
 futures = "0.3"
+
+# Orchestrator-owned durable indexing state (approved SQLx 0.9 contract).
+# Bundled SQLite avoids a system database dependency; checked query macros and
+# embedded migrations support reproducible offline single-binary builds.
+sqlx = { version = "=0.9.0", default-features = false, features = [
+  "runtime-tokio",
+  "sqlite",
+  "sqlite-bundled",
+  "migrate",
+  "macros",
+] }
 
 # `date-time` format support for Zotero timestamp fields in the generated
 # types (e.g. ItemData.createdByUser, KeyInfo.accessedAt).

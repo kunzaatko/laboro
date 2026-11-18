@@ -23,7 +23,9 @@ use std::num::NonZeroU32;
 use qdrant_client::qdrant::FieldType;
 
 use crate::semantic::payload::{PayloadError, PayloadIndexDeclaration, PayloadPart, PayloadPartProvider, PayloadRoot};
-use crate::zotero::indexing_source::{ResolvedAttachmentTarget, ResolvedParentItem};
+use crate::zotero::indexing_source::{
+    AttachmentPayloadFields, ResolvedAttachmentMetadata, ResolvedAttachmentTarget, ResolvedParentItem,
+};
 
 /// The V1 Zotero payload version (both roots). A bump marks affected point
 /// payloads stale for deterministic replacement.
@@ -43,10 +45,14 @@ pub(crate) fn parent_item_part(parent: &ResolvedParentItem) -> Result<PayloadPar
 /// attachment target.
 ///
 pub(crate) fn attachment_part(target: &ResolvedAttachmentTarget) -> Result<PayloadPart, PayloadError> {
+    attachment_fields_part(&target.payload)
+}
+
+fn attachment_fields_part(fields: &AttachmentPayloadFields) -> Result<PayloadPart, PayloadError> {
     PayloadPart::new(
         PayloadRoot::ZoteroAttachment,
         ZOTERO_PAYLOAD_VERSION,
-        target.payload.to_payload(),
+        fields.to_payload(),
         attachment_index_declarations(),
     )
 }
@@ -93,6 +99,12 @@ impl PayloadPartProvider for ResolvedParentItem {
 impl PayloadPartProvider for ResolvedAttachmentTarget {
     fn payload_part(&self) -> Result<PayloadPart, PayloadError> {
         attachment_part(self)
+    }
+}
+
+impl PayloadPartProvider for ResolvedAttachmentMetadata {
+    fn payload_part(&self) -> Result<PayloadPart, PayloadError> {
+        attachment_fields_part(&self.payload)
     }
 }
 

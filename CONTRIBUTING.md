@@ -2,6 +2,9 @@
 
 ## Getting Started
 
+See the [README](README.md) for user-facing MCP and `index` command examples and
+the current extraction/planning boundary.
+
 ```bash
 git clone https://github.com/kunzaatko/zotero-mcp.git
 cd zotero-mcp
@@ -10,10 +13,13 @@ just build         # verify the build works
 ```
 
 Prerequisites:
-- Rust stable toolchain (edition 2024)
+- Rust stable toolchain, minimum 1.94 (edition 2024; required by SQLx 0.9)
 - [`just`](https://github.com/casey/just) task runner
-- [`uv`](https://docs.astral.sh/uv/) (pre-commit hooks and the `refresh-zotero-schema` helper script)
+- [`uv`](https://docs.astral.sh/uv/) (pre-commit hooks and the developer-only
+  `refresh-zotero-schema` / `prepare-state-queries` helper scripts)
 - [`cargo-nextest`](https://nexte.st/) (for tests)
+- [`cargo-sqlx`](https://github.com/launchbadge/sqlx/tree/main/sqlx-cli) 0.9.0,
+  installed pinned (see [SQLx offline query metadata](#sqlx-offline-query-metadata))
 - [`git-cliff`](https://git-cliff.org/) (for changelog, release only)
 - [`cargo-release`](https://github.com/crate-ci/cargo-release) (release only)
 
@@ -96,6 +102,47 @@ nullable bbox compatibility in memory and leaves the inferred schema files
 unchanged. Do not edit generated files under `OUT_DIR` or infer content labels
 from guessed modalities; accessors collect the actual nested source
 discriminators defined by the composed schema.
+
+### SQLx offline query metadata
+
+The indexing-state adapter uses checked SQLx macros (`query!`/`query_as!`).
+Their compile-time verification reads the committed metadata in `.sqlx/`. The
+repository Cargo config sets `SQLX_OFFLINE=true` by default, so a normal build
+uses the committed metadata and needs no database, credentials, or network. The
+`.sqlx/` metadata is regenerated only by an explicit developer action.
+
+Install the pinned CLI once (it is never installed automatically):
+
+```bash
+cargo install sqlx-cli --version 0.9.0 --no-default-features --features sqlite --locked
+```
+
+After changing a checked query, a query shape, or a migration, regenerate the
+metadata and commit the resulting `.sqlx/` diff together with the code:
+
+```bash
+just prepare-state-queries   # regenerate .sqlx/ (bootstraps it if missing)
+just check-state-queries     # verify .sqlx/ is current without changing it
+```
+
+Both recipes run `scripts/prepare_state_queries.py` through `uv` (PEP 723, no
+third-party Python dependencies). The helper creates an ephemeral SQLite
+database in a temporary directory, runs the committed `migrations/` into it,
+and drives `cargo sqlx prepare --workspace` with `--all-targets --all-features
+--locked`. It overrides `DATABASE_URL` and sets `SQLX_OFFLINE=false` only for
+its own child processes, passes `--no-dotenv`, never reads or writes `.env`, and
+removes the temporary database afterwards. `--check` fails when `.sqlx/` is
+missing or stale; it never creates or repairs metadata.
+
+When a migration or query change is expected, a normal build fails on
+missing/stale offline metadata rather than falling back to runtime-only
+queries. The helper's isolated tests need no database, CLI, or network:
+
+```bash
+./scripts/tests/test_prepare_state_queries.py -q
+# or, equivalently:
+uv run --script scripts/tests/test_prepare_state_queries.py -q
+```
 
 #### Integration tests
 

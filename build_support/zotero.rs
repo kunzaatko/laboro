@@ -37,7 +37,7 @@ fn generation_settings() -> GenerationSettings {
         .with_derive("schemars::JsonSchema");
     let mut defaults = progenitor::TypePatch::default();
     defaults.with_derive("Default");
-    for name in ["ItemData", "Item", "CollectionData", "Collection"] {
+    for name in ["ItemData", "ReadItemData", "Item", "CollectionData", "Collection"] {
         settings.with_patch(name, &defaults);
     }
     settings

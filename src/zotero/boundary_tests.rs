@@ -26,7 +26,7 @@ use generated::MockServerExt;
 /// Builds an SDK `Item` with a known shape for mapping tests.
 fn sdk_item(key: &str, version: i64, title: &str) -> types::Item {
     types::Item {
-        data: types::ItemData {
+        data: types::ReadItemData {
             item_type: "journalArticle".to_owned(),
             key: Some(key.to_owned()),
             title: Some(title.to_owned()),

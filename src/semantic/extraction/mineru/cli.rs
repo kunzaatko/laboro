@@ -7,10 +7,9 @@
 //!    override the application-owned source/output path or redirect to an
 //!    existing MinerU API service (task 5.2).
 //! 2. Creates a private temporary workspace owned by the application (task 5.3)
-//!    and stages a private copy of the source file into it, so the child reads
-//!    an execution-scoped snapshot rather than a shared mutable path
-//!    (zotero-indexing-source-contract: one execution-scoped local path for
-//!    MinerU).
+//!    and stages either a private local-file copy or a streamed byte source into
+//!    it, so the child reads one execution-scoped local path rather than a shared
+//!    mutable source (zotero-indexing-source-contract).
 //! 3. Invokes the pinned `uvx --from mineru[all]==<version> mineru` CLI for one
 //!    source input with no shell, forwarding supported caller tokens literally
 //!    in order (task 5.2).
@@ -37,14 +36,15 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
+use futures::StreamExt;
 use tempfile::TempDir;
-use tokio::io::AsyncReadExt;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::{Child, Command};
 use tokio_util::sync::CancellationToken;
 
 use crate::semantic::extraction::mineru::MineruArtifactBundle;
 use crate::semantic::extraction::{
-    ExtractionBackend, ExtractionId, ExtractionResult, hash_u32_prefixed, validate_artifact_name,
+    ExtractionBackend, ExtractionId, ExtractionInput, ExtractionResult, hash_u32_prefixed, validate_artifact_name,
 };
 
 /// The pinned MinerU package/version supported by this backend.
@@ -120,6 +120,15 @@ pub(crate) enum MineruCliError {
     /// The output tree contained a file whose name is not valid UTF-8.
     #[error("extraction output has a non-UTF-8 artifact name: {0}")]
     NonUtf8ArtifactName(String),
+    /// A streamed input filename was not a safe single basename.
+    #[error("extraction input filename must be a safe basename: {0:?}")]
+    UnsafeInputFilename(String),
+    /// The SDK/source stream failed while being staged.
+    #[error("failed to read extraction input stream: {source}")]
+    InputStream {
+        #[source]
+        source: Box<dyn std::error::Error + Send + Sync>,
+    },
     /// The canonical extraction-identity encoding failed (a field exceeded
     /// its `u32` length prefix).
     #[error(transparent)]
@@ -274,12 +283,15 @@ impl MineruCliBackend {
 }
 
 impl ExtractionBackend for MineruCliBackend {
-    async fn extract(&self, source: &Path) -> Result<ExtractionResult, Box<dyn std::error::Error + Send + Sync>> {
+    async fn extract_input(
+        &self,
+        input: ExtractionInput,
+    ) -> Result<ExtractionResult, Box<dyn std::error::Error + Send + Sync>> {
         // A never-fired token for the plain trait surface; callers that need
-        // cooperative cancellation use `extract_with_cancel`. The provider-specific
-        // error is boxed across the shared seam.
+        // cooperative cancellation use `extract_input_with_cancel`. The
+        // provider-specific error is boxed across the shared seam.
         let cancel = CancellationToken::new();
-        let result = self.extract_with_cancel(source, &cancel).await;
+        let result = self.extract_input_with_cancel(input, &cancel).await;
         result.map_err(|e| Box::new(e) as Box<dyn std::error::Error + Send + Sync>)
     }
 }
@@ -292,6 +304,17 @@ impl MineruCliBackend {
         source: &Path,
         cancel: &CancellationToken,
     ) -> Result<ExtractionResult, MineruCliError> {
+        self.extract_input_with_cancel(ExtractionInput::LocalPath(source.to_path_buf()), cancel).await
+    }
+
+    /// Run one extraction for either a local path or a streamed source, keeping
+    /// staging, child lifecycle, output collection, and workspace ownership in
+    /// this single execution path.
+    pub(crate) async fn extract_input_with_cancel(
+        &self,
+        input: ExtractionInput,
+        cancel: &CancellationToken,
+    ) -> Result<ExtractionResult, MineruCliError> {
         self.validate_extra_args(&self.config.extra_args)?;
 
         // Private, application-owned temporary workspace for this extraction; a
@@ -299,19 +322,28 @@ impl MineruCliBackend {
         // (task 5.3).
         let workspace = TempDir::new()?;
         let output_dir = workspace.path().join("out");
-        std::fs::create_dir_all(&output_dir)?;
+        tokio::fs::create_dir_all(&output_dir).await?;
 
-        // Stage a private copy of the source into the workspace so the child
-        // reads an execution-scoped snapshot, never a shared mutable path
-        // (zotero-indexing-source-contract: one execution-scoped local path
-        // for MinerU). Staging is blocking file I/O, isolated from the async
-        // context; the workspace — and with it the staged copy — is removed
-        // only after the child has terminated and reaped.
-        let ws_root = workspace.path().to_path_buf();
-        let source_path = source.to_path_buf();
-        let staged = tokio::task::spawn_blocking(move || stage_source(&ws_root, &source_path))
-            .await
-            .map_err(|e| MineruCliError::Io(std::io::Error::other(e.to_string())))??;
+        // Both input forms produce the one private path consumed by MinerU.
+        // Local path copying stays isolated from the async executor; stream I/O
+        // uses Tokio's filesystem boundary and is complete before process launch.
+        let workspace_root = workspace.path().to_path_buf();
+        let staged = match input {
+            ExtractionInput::LocalPath(source) => {
+                tokio::task::spawn_blocking(move || stage_source(&workspace_root, &source))
+                    .await
+                    .map_err(|e| MineruCliError::Io(std::io::Error::other(e.to_string())))??
+            }
+            ExtractionInput::ByteStream {
+                filename,
+                stream,
+            } => stage_stream_source(&workspace_root, filename, stream, cancel).await?,
+        };
+
+        // A cancellation which arrived during staging must not start a child.
+        if cancel.is_cancelled() {
+            return Err(MineruCliError::Cancelled);
+        }
 
         let mut child = self.spawn(&staged, &output_dir)?;
 
@@ -490,6 +522,55 @@ fn stage_source(workspace_root: &Path, source: &Path) -> Result<PathBuf, MineruC
         std::fs::create_dir_all(parent)?;
     }
     std::fs::copy(source, &staged)?;
+    Ok(staged)
+}
+
+/// Stream source chunks into a private workspace file, then atomically expose
+/// the completed file under the source filename used by MinerU.
+async fn stage_stream_source(
+    workspace_root: &Path,
+    filename: String,
+    mut stream: crate::semantic::extraction::ExtractionByteStream,
+    cancel: &CancellationToken,
+) -> Result<PathBuf, MineruCliError> {
+    validate_artifact_name(&filename)?;
+    if filename.contains('/') {
+        return Err(MineruCliError::UnsafeInputFilename(filename));
+    }
+
+    let source_dir = workspace_root.join("source");
+    tokio::fs::create_dir_all(&source_dir).await?;
+    let staged = source_dir.join(&filename);
+    // Keep an incomplete stream distinct from the final path, including if its
+    // original filename happens to resemble a staging filename.
+    let partial = workspace_root.join(".stream-input.part");
+    let mut file = tokio::fs::OpenOptions::new().write(true).create_new(true).open(&partial).await?;
+
+    loop {
+        let next = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => return Err(MineruCliError::Cancelled),
+            item = stream.next() => item,
+        };
+        match next {
+            Some(Ok(chunk)) => file.write_all(&chunk).await?,
+            Some(Err(source)) => {
+                return Err(MineruCliError::InputStream {
+                    source,
+                });
+            }
+            None => break,
+        }
+    }
+
+    // Each write and flush is awaited to completion, and the handle is closed
+    // before the completed input becomes visible at the path passed to MinerU.
+    file.flush().await?;
+    drop(file);
+    if cancel.is_cancelled() {
+        return Err(MineruCliError::Cancelled);
+    }
+    tokio::fs::rename(&partial, &staged).await?;
     Ok(staged)
 }
 
@@ -1008,7 +1089,7 @@ mod tests {
         let script = script_dir.path().join("fake-uvx.sh");
         std::fs::write(
             &script,
-            "#!/bin/sh\nprintf '%s' \"$5\" > \"$(dirname \"$0\")/recorded-source\"\ncp \"$5\" \"$(dirname \"$0\")/recorded-copy\"\nmkdir -p \"$7\"\nprintf '# t' > \"$7/paper.md\"\nprintf '[]' > \"$7/paper_content_list_v2.json\"\nexit 0\n",
+            "#!/bin/sh\nprintf '%s' \"$5\" > \"$(dirname \"$0\")/recorded-source\"\nif test -f \"$5\" && test -d \"$(dirname \"$(dirname \"$5\")\")\"; then printf yes > \"$(dirname \"$0\")/source-exists-during-child\"; fi\ncp \"$5\" \"$(dirname \"$0\")/recorded-copy\"\nmkdir -p \"$7\"\nprintf '# t' > \"$7/paper.md\"\nprintf '[]' > \"$7/paper_content_list_v2.json\"\nexit 0\n",
         )
         .expect("writes script");
         use std::os::unix::fs::PermissionsExt;
@@ -1029,10 +1110,12 @@ mod tests {
         // caller's path: a different directory, the same preserved file name,
         // under the workspace's `source` staging directory.
         let recorded = std::fs::read_to_string(script_dir.path().join("recorded-source")).expect("reads record");
+        let staged_path = Path::new(&recorded);
         assert_ne!(recorded, source.to_string_lossy(), "the child must receive the staged copy");
-        assert!(Path::new(&recorded).ends_with("source/orig.pdf"), "staged name preserved: {recorded}");
+        assert!(staged_path.ends_with("source/orig.pdf"), "staged name preserved: {recorded}");
+        assert!(script_dir.path().join("source-exists-during-child").exists());
         assert_eq!(
-            Path::new(&recorded).parent().and_then(|p| p.file_name()).and_then(|n| n.to_str()),
+            staged_path.parent().and_then(|p| p.file_name()).and_then(|n| n.to_str()),
             Some("source"),
             "the staged copy lives in the workspace's staging directory"
         );
@@ -1041,11 +1124,191 @@ mod tests {
         // snapshot, not a reference to the caller's file).
         let staged_bytes = std::fs::read(script_dir.path().join("recorded-copy")).expect("reads staged copy");
         assert_eq!(staged_bytes, b"%PDF-fixture-bytes");
+        let workspace_path = staged_path.parent().and_then(Path::parent).expect("workspace root");
+        assert!(!workspace_path.exists(), "workspace is removed after child completion");
 
         // The required artifacts were collected from the output tree.
         let manifest = result.bundle.manifest();
         assert!(manifest.contains(&"paper.md".to_string()));
         assert!(manifest.contains(&"paper_content_list_v2.json".to_string()));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn byte_stream_is_staged_chunkwise_under_its_preserved_filename() {
+        let script_dir = tempfile::TempDir::new().expect("script dir");
+        let script = script_dir.path().join("fake-uvx.sh");
+        std::fs::write(
+            &script,
+            "#!/bin/sh\nprintf '%s' \"$5\" > \"$(dirname \"$0\")/recorded-source\"\nif test -f \"$5\" && test -d \"$(dirname \"$(dirname \"$5\")\")\"; then printf yes > \"$(dirname \"$0\")/source-exists-during-child\"; fi\ncp \"$5\" \"$(dirname \"$0\")/recorded-copy\"\nmkdir -p \"$7\"\nprintf '# t' > \"$7/paper.md\"\nprintf '[]' > \"$7/paper_content_list_v2.json\"\nexit 0\n",
+        )
+        .expect("writes fake uvx");
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+
+        let backend = MineruCliBackend::new(MineruCliConfig {
+            program: script.to_string_lossy().into_owned(),
+            ..MineruCliConfig::default()
+        });
+        let cancel = CancellationToken::new();
+        let filename = "paper-é-文.pdf";
+        let input = ExtractionInput::ByteStream {
+            filename: filename.to_string(),
+            stream: Box::pin(futures::stream::iter([
+                Ok(bytes::Bytes::from_static(b"%PDF first \xc3\xa9")),
+                Ok(bytes::Bytes::from_static(b" and second \xe6\x96\x87 chunk")),
+            ])),
+        };
+
+        let result = backend.extract_input_with_cancel(input, &cancel).await.expect("extraction succeeds");
+        let recorded = std::fs::read_to_string(script_dir.path().join("recorded-source")).expect("reads path");
+        let staged_path = Path::new(&recorded);
+        assert!(staged_path.ends_with(format!("source/{filename}")));
+        assert!(script_dir.path().join("source-exists-during-child").exists());
+        assert_eq!(
+            std::fs::read(script_dir.path().join("recorded-copy")).expect("reads staged bytes"),
+            b"%PDF first \xc3\xa9 and second \xe6\x96\x87 chunk"
+        );
+        let workspace_path = staged_path.parent().and_then(Path::parent).expect("workspace root");
+        assert!(!workspace_path.exists(), "workspace is removed after child completion");
+        assert!(result.bundle.manifest().contains(&"paper.md".to_string()));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn streamed_input_error_preserves_its_source_and_does_not_launch_child() {
+        let script_dir = tempfile::TempDir::new().expect("script dir");
+        let script = script_dir.path().join("fake-uvx.sh");
+        std::fs::write(&script, "#!/bin/sh\nprintf started > \"$(dirname \"$0\")/child-started\"\nexit 0\n")
+            .expect("writes fake uvx");
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        let backend = MineruCliBackend::new(MineruCliConfig {
+            program: script.to_string_lossy().into_owned(),
+            ..MineruCliConfig::default()
+        });
+        let cancel = CancellationToken::new();
+        let input = ExtractionInput::ByteStream {
+            filename: "paper.pdf".to_string(),
+            stream: Box::pin(futures::stream::iter([
+                Ok(bytes::Bytes::from_static(b"partial input")),
+                Err(Box::new(std::io::Error::other("fixture stream failure"))
+                    as Box<dyn std::error::Error + Send + Sync>),
+            ])),
+        };
+
+        let err = backend.extract_input_with_cancel(input, &cancel).await.unwrap_err();
+        match err {
+            MineruCliError::InputStream {
+                source,
+            } => {
+                assert_eq!(source.to_string(), "fixture stream failure");
+                assert!(source.downcast_ref::<std::io::Error>().is_some(), "the original error type is preserved");
+            }
+            other => panic!("expected InputStream, got {other}"),
+        }
+        assert!(!script_dir.path().join("child-started").exists());
+    }
+
+    #[tokio::test]
+    async fn failed_stream_stage_never_publishes_final_path_and_workspace_cleans_partial() {
+        let workspace = TempDir::new().expect("workspace");
+        let workspace_path = workspace.path().to_path_buf();
+        let stream = Box::pin(futures::stream::iter([
+            Ok(bytes::Bytes::from_static(b"partial input")),
+            Err(Box::new(std::io::Error::other("fixture stream failure")) as Box<dyn std::error::Error + Send + Sync>),
+        ]));
+
+        let err = stage_stream_source(&workspace_path, "paper.pdf".to_string(), stream, &CancellationToken::new())
+            .await
+            .unwrap_err();
+        assert!(matches!(err, MineruCliError::InputStream { .. }));
+        assert!(!workspace_path.join("source/paper.pdf").exists(), "partial content is never published");
+        assert!(workspace_path.join(".stream-input.part").exists(), "incomplete data remains isolated");
+
+        drop(workspace);
+        assert!(!workspace_path.exists(), "dropping the owner removes the partial stream file");
+    }
+
+    #[tokio::test]
+    async fn cancellation_during_stream_stage_cleans_partial_workspace() {
+        let workspace = TempDir::new().expect("workspace");
+        let workspace_path = workspace.path().to_path_buf();
+        let stream: crate::semantic::extraction::ExtractionByteStream = Box::pin(
+            futures::stream::iter([Ok(bytes::Bytes::from_static(b"partial input"))])
+                .chain(futures::stream::pending::<Result<bytes::Bytes, Box<dyn std::error::Error + Send + Sync>>>()),
+        );
+        let cancel = CancellationToken::new();
+        let cancel_task_token = cancel.clone();
+        let cancel_task = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            cancel_task_token.cancel();
+        });
+
+        let err = stage_stream_source(&workspace_path, "paper.pdf".to_string(), stream, &cancel).await.unwrap_err();
+        cancel_task.await.expect("cancellation task completes");
+        assert!(matches!(err, MineruCliError::Cancelled));
+        assert!(!workspace_path.join("source/paper.pdf").exists(), "partial content is never published");
+        assert!(workspace_path.join(".stream-input.part").exists(), "incomplete data remains isolated");
+
+        drop(workspace);
+        assert!(!workspace_path.exists(), "dropping the owner removes the partial stream file");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn streamed_input_rejects_empty_absolute_and_non_basename_filenames() {
+        let script_dir = tempfile::TempDir::new().expect("script dir");
+        let script = script_dir.path().join("fake-uvx.sh");
+        std::fs::write(&script, "#!/bin/sh\nprintf started > \"$(dirname \"$0\")/child-started\"\nexit 0\n")
+            .expect("writes fake uvx");
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        let backend = MineruCliBackend::new(MineruCliConfig {
+            program: script.to_string_lossy().into_owned(),
+            ..MineruCliConfig::default()
+        });
+
+        for filename in ["", "/absolute.pdf", "nested/paper.pdf"] {
+            let input = ExtractionInput::ByteStream {
+                filename: filename.to_string(),
+                stream: Box::pin(futures::stream::empty()),
+            };
+            let err = backend.extract_input_with_cancel(input, &CancellationToken::new()).await.unwrap_err();
+            assert!(
+                matches!(err, MineruCliError::UnsafeArtifactName(_) | MineruCliError::UnsafeInputFilename(_)),
+                "expected unsafe filename rejection for {filename:?}, got {err}"
+            );
+        }
+        assert!(!script_dir.path().join("child-started").exists());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn cancellation_while_stream_waits_does_not_launch_child() {
+        let script_dir = tempfile::TempDir::new().expect("script dir");
+        let script = script_dir.path().join("fake-uvx.sh");
+        std::fs::write(&script, "#!/bin/sh\nprintf started > \"$(dirname \"$0\")/child-started\"\nexit 0\n")
+            .expect("writes fake uvx");
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        let backend = MineruCliBackend::new(MineruCliConfig {
+            program: script.to_string_lossy().into_owned(),
+            ..MineruCliConfig::default()
+        });
+        let cancel = CancellationToken::new();
+        let cancel_task = cancel.clone();
+        let input = ExtractionInput::ByteStream {
+            filename: "paper.pdf".to_string(),
+            stream: Box::pin(futures::stream::pending()),
+        };
+        let task = tokio::spawn(async move { backend.extract_input_with_cancel(input, &cancel_task).await });
+
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        cancel.cancel();
+        let err = task.await.expect("extraction task completes").unwrap_err();
+        assert!(matches!(err, MineruCliError::Cancelled), "expected cancellation, got {err}");
+        assert!(!script_dir.path().join("child-started").exists());
     }
 
     #[tokio::test]

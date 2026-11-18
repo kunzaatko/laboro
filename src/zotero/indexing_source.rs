@@ -117,6 +117,8 @@ pub(crate) enum FreshnessContractError {
     InvalidAttachmentVersion {
         value: i64,
     },
+    #[error("attachment observation version must match its metadata version")]
+    AttachmentObservationVersionMismatch,
 }
 
 /// Transport-independent Zotero attachment file freshness identity.
@@ -127,8 +129,9 @@ pub(crate) enum FreshnessContractError {
 /// invalidates extraction reuse. Local/Web source kind and server observations
 /// are deliberately excluded (they belong to `ZoteroObservationIdentity`).
 ///
-/// `Deserialize` is deliberately absent: the validating constructor `new`
-/// enforces canonical forms, and raw field decoding would bypass them.
+/// Deserialization goes through the validating constructor, including NFC,
+/// canonical key, digest and timestamp validation; it never decodes unchecked
+/// fields directly into the domain value.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub(crate) struct AttachmentFreshnessIdentity {
     pub(crate) library: LibraryIdentity,
@@ -139,6 +142,34 @@ pub(crate) struct AttachmentFreshnessIdentity {
     pub(crate) md5_hex: Option<String>,
     pub(crate) mtime_ms: Option<u64>,
     pub(crate) byte_length: Option<u64>,
+}
+
+// FIX: Why is this necessary? Shouldn't we be able to derive the whole deserialize without creating
+// this custom implementation? <12-11-2026> 
+impl<'de> serde::Deserialize<'de> for AttachmentFreshnessIdentity {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Snapshot {
+            library: LibraryIdentity,
+            attachment_key: String,
+            filename: String,
+            md5_hex: Option<String>,
+            mtime_ms: Option<u64>,
+            byte_length: Option<u64>,
+        }
+        let value = <Snapshot as serde::Deserialize>::deserialize(deserializer)?;
+        let mtime = value.mtime_ms.map(|value| value.to_string());
+        Self::new(
+            value.library,
+            &value.attachment_key,
+            &value.filename,
+            value.md5_hex.as_deref(),
+            mtime.as_deref(),
+            value.byte_length,
+        )
+        .map_err(serde::de::Error::custom)
+    }
 }
 
 impl AttachmentFreshnessIdentity {
@@ -540,8 +571,13 @@ pub(crate) enum SourceOutcome {
     ConfirmedTrashed,
     /// Fresh attachment metadata no longer names the indexed parent.
     ConfirmedDetached,
-    /// The attachment is real but not an indexing-compatible target
-    /// (e.g. non-PDF content type).
+    /// Fresh, validated attachment metadata proves that the item is no longer
+    /// indexing-compatible (known non-attachment item type or parsed non-PDF MIME).
+    ConfirmedIncompatibleAttachment {
+        reason: String,
+    },
+    /// Attachment metadata is insufficient to establish eligibility, but does
+    /// not prove that a previously indexed target should be removed.
     IncompatibleAttachment {
         reason: String,
     },
@@ -552,6 +588,18 @@ impl SourceOutcome {
     /// retrying later.
     pub(crate) const fn is_retryable(&self) -> bool {
         matches!(self, Self::RetryablyUnavailable { .. } | Self::MissingBytes { .. } | Self::NotConfigured)
+    }
+
+    /// Whether this outcome contains positive source evidence that permits
+    /// removing a previously successful target.
+    pub(crate) const fn confirms_removal(&self) -> bool {
+        matches!(
+            self,
+            Self::ConfirmedDeleted
+                | Self::ConfirmedTrashed
+                | Self::ConfirmedDetached
+                | Self::ConfirmedIncompatibleAttachment { .. }
+        )
     }
 }
 
@@ -645,6 +693,73 @@ impl AttachmentSource {
                 ..
             } => "web-binary",
         }
+    }
+}
+
+/// A metadata-only observation of one attachment under a verified parent.
+///
+/// This deliberately carries no local path or byte stream: the semantic
+/// planner can compare freshness and reuse cached extraction before asking the
+/// source to resolve bytes for an actual cache miss or execution.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ResolvedAttachmentMetadata {
+    pub(crate) key: String,
+    pub(crate) parent_key: String,
+    pub(crate) version: ObjectVersion,
+    pub(crate) observation: ZoteroObservationIdentity,
+    pub(crate) freshness: AttachmentFreshnessIdentity,
+    pub(crate) payload: AttachmentPayloadFields,
+}
+
+impl ResolvedAttachmentMetadata {
+    // TODO: The method should use return types of the caller supplied parameter "fetchers" so that
+    // there doesn't need to be double deconstruction and construction. <05-11-2026>
+    /// Validates source identity and its generated attachment projection while
+    /// retaining only the fields needed for cache planning and later byte
+    /// resolution.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn new(
+        library: LibraryIdentity,
+        key: String,
+        parent_key: String,
+        version: ObjectVersion,
+        observation: ZoteroObservationIdentity,
+        payload: AttachmentPayloadFields,
+        md5: Option<&str>,
+        mtime_ms: Option<&str>,
+        byte_length: Option<u64>,
+    ) -> Result<Self, FreshnessContractError> {
+        let version_value = u64::try_from(version.0).map_err(|_| FreshnessContractError::InvalidAttachmentVersion {
+            value: version.0,
+        })?;
+        if observation.object_version != Some(version) {
+            return Err(FreshnessContractError::AttachmentObservationVersionMismatch);
+        }
+        for (field, matches) in [
+            ("key", is_canonical_attachment_key(&key) && payload.key.as_deref() == Some(key.as_str())),
+            (
+                "parentItem",
+                is_canonical_attachment_key(&parent_key) && payload.parent_item.as_deref() == Some(parent_key.as_str()),
+            ),
+            ("itemType", payload.item_type.as_deref() == Some("attachment")),
+            ("version", payload.version == Some(version_value)),
+        ] {
+            if !matches {
+                return Err(FreshnessContractError::AttachmentPayloadMismatch {
+                    field,
+                });
+            }
+        }
+        let filename = payload.filename.as_deref().unwrap_or("");
+        let freshness = AttachmentFreshnessIdentity::new(library, &key, filename, md5, mtime_ms, byte_length)?;
+        Ok(Self {
+            key,
+            parent_key,
+            version,
+            observation,
+            freshness,
+            payload,
+        })
     }
 }
 

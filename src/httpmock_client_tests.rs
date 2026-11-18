@@ -97,10 +97,14 @@ async fn driver_at(url: &str, with_api_key: bool) -> ZoteroDriver {
 
 /// Constructs a minimal `ItemData` with the given item type and title.
 ///
-/// The shared fixture supplies the required item type explicitly and uses the
+/// The write SDK type receives the required item type explicitly and uses the
 /// generated `Default` implementation for absent optional fields.
 fn item_data(item_type: &str, title: &str) -> types::ItemData {
-    crate::zotero::test_fixtures::item_data(item_type, title)
+    types::ItemData {
+        item_type: item_type.into(),
+        title: Some(title.into()),
+        ..Default::default()
+    }
 }
 
 /// Constructs a minimal `Item` with the given key, version, type, and title.

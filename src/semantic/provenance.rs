@@ -15,13 +15,12 @@
 //! paths** — it is never used at a durable boundary where `T` would be unknown
 //! at deserialization.
 //!
-//! Before SQLite, Qdrant, or retrieval consumes a chunk, the provider converts
-//! its `T` into the one concrete, explicitly tagged
-//! [`PersistedProviderProvenance`] union. That union is deliberately **closed**
-//! for built-in providers: adding a provider requires an explicit new variant
-//! and serialization tests (see `ocr-chunking-abstractions` spec, "Provider-
-//! specific provenance SHALL use typed local composition and a concrete durable
-//! union").
+//! For orchestrator-owned persisted invalidation state, the provider converts
+//! its `T` into the concrete, explicitly tagged [`PersistedProviderProvenance`]
+//! union. That union is deliberately **closed** for built-in providers: adding
+//! a provider requires an explicit variant and serialization tests. It is not a
+//! Qdrant payload contract: payload parts project independently owned JSON facts,
+//! and retrieval does not deserialize those facts through this union.
 //!
 //! ## Isolation note
 //!

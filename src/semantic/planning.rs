@@ -128,6 +128,27 @@ pub(crate) enum PlanContractError {
         uuid: Uuid,
         vector: String,
     },
+    #[error("{field} must be a positive synchronization generation")]
+    InvalidGeneration {
+        field: &'static str,
+    },
+    #[error("desired point {uuid} belongs to another library or attachment target")]
+    ForeignPoint {
+        uuid: Uuid,
+    },
+    #[error("deletion contradicts desired membership for point {uuid}")]
+    ConflictingDeletion {
+        uuid: Uuid,
+    },
+    #[error("confirmed memberships do not match the complete planned result")]
+    IncompleteConfirmation,
+    #[error("selected input digest does not match input bytes for point {uuid}, vector {vector}")]
+    InputDigestMismatch {
+        uuid: Uuid,
+        vector: String,
+    },
+    #[error("invalid immutable plan snapshot: {0}")]
+    InvalidSnapshot(String),
 }
 
 /// Stable reason codes for target outcomes (open set; new reasons are added,
@@ -140,6 +161,9 @@ impl ReasonCode {
     pub(crate) const NO_VECTOR_INPUT: Self = Self("no_vector_input");
     pub(crate) const TARGET_UNAVAILABLE: Self = Self("target_unavailable");
     pub(crate) const EXTRACTION_FAILED: Self = Self("extraction_failed");
+    pub(crate) const EXTRACTED: Self = Self("extracted");
+    pub(crate) const UNCHANGED: Self = Self("unchanged");
+    pub(crate) const INCOMPATIBLE_ATTACHMENT: Self = Self("incompatible_attachment");
 
     pub(crate) const fn as_str(self) -> &'static str {
         self.0
@@ -220,9 +244,25 @@ impl AggregateStatus {
             return Self::NoWork;
         }
         let failures = outcomes.iter().filter(|o| o.kind.is_failure()).count();
+        let successes = outcomes
+            .iter()
+            .filter(|outcome| {
+                matches!(
+                    outcome.kind,
+                    TargetOutcomeKind::Applied | TargetOutcomeKind::Unchanged | TargetOutcomeKind::Deleted
+                )
+            })
+            .count();
         if failures == 0 {
-            Self::Complete
-        } else if failures == outcomes.len() {
+            if outcomes
+                .iter()
+                .any(|outcome| matches!(outcome.kind, TargetOutcomeKind::Applied | TargetOutcomeKind::Deleted))
+            {
+                Self::Complete
+            } else {
+                Self::NoWork
+            }
+        } else if successes == 0 {
             Self::Failed
         } else {
             Self::Partial
@@ -294,14 +334,17 @@ fn dedup_preserve_order(values: &[String]) -> Vec<String> {
 pub(crate) struct DesiredVectorMembership {
     pub(crate) name: String,
     pub(crate) embedding_profile: String,
+    pub(crate) embedding_profile_digest: [u8; 32],
     pub(crate) payload_path: String,
+    pub(crate) input: String,
     pub(crate) input_digest: [u8; 32],
 }
 
 /// One desired point in the plan: identity inputs plus the complete multiform
-/// payload snapshot and its desired vector memberships. Snapshot persistence
-/// is serialize-only (`ConfirmedVectorSync` rehydrates from the ledger).
-#[derive(Debug, Clone, PartialEq, Serialize)]
+/// payload snapshot and its desired vector inputs. Immutable replay decodes
+/// identities through their validating constructors.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct DesiredPoint {
     pub(crate) inputs: PointIdentityInputs,
     pub(crate) payload: serde_json::Value,
@@ -328,7 +371,8 @@ pub(crate) struct PointDeletion {
 /// identities, so two processes building the same desired state from different
 /// iteration orders produce byte-identical canonical JSON and digests. The
 /// plan carries the applied collection-schema generation and digest.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(try_from = "VectorSyncPlanSnapshot")]
 pub(crate) struct VectorSyncPlan {
     pub(crate) job_id: Uuid,
     pub(crate) library: LibraryIdentity,
@@ -336,11 +380,52 @@ pub(crate) struct VectorSyncPlan {
     pub(crate) attachment_key: String,
     pub(crate) logical_collection: String,
     pub(crate) qdrant_collection: String,
+    pub(crate) target_generation: u64,
     pub(crate) schema_generation: u64,
     pub(crate) schema_digest: [u8; 32],
     pub(crate) desired_points: Vec<DesiredPoint>,
     pub(crate) prior_memberships: Vec<PriorMembership>,
     pub(crate) deletions: Vec<PointDeletion>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct VectorSyncPlanSnapshot {
+    job_id: Uuid,
+    library: LibraryIdentity,
+    parent_key: String,
+    attachment_key: String,
+    logical_collection: String,
+    qdrant_collection: String,
+    target_generation: u64,
+    schema_generation: u64,
+    schema_digest: [u8; 32],
+    desired_points: Vec<DesiredPoint>,
+    prior_memberships: Vec<PriorMembership>,
+    deletions: Vec<PointDeletion>,
+}
+
+impl TryFrom<VectorSyncPlanSnapshot> for VectorSyncPlan {
+    type Error = PlanContractError;
+
+    fn try_from(value: VectorSyncPlanSnapshot) -> Result<Self, Self::Error> {
+        Self::build(
+            value.job_id,
+            value.library,
+            value.parent_key,
+            value.attachment_key,
+            CollectionSelection {
+                logical_key: value.logical_collection,
+                qdrant_name: value.qdrant_collection,
+            },
+            value.target_generation,
+            value.schema_generation,
+            value.schema_digest,
+            value.desired_points,
+            value.prior_memberships,
+            value.deletions,
+        )
+    }
 }
 
 impl VectorSyncPlan {
@@ -353,12 +438,21 @@ impl VectorSyncPlan {
         parent_key: String,
         attachment_key: String,
         selection: CollectionSelection,
+        target_generation: u64,
         schema_generation: u64,
         schema_digest: [u8; 32],
         desired_points: Vec<DesiredPoint>,
         mut prior_memberships: Vec<PriorMembership>,
         mut deletions: Vec<PointDeletion>,
     ) -> Result<Self, PlanContractError> {
+        for (field, generation) in [("target_generation", target_generation), ("schema_generation", schema_generation)]
+        {
+            if generation == 0 {
+                return Err(PlanContractError::InvalidGeneration {
+                    field,
+                });
+            }
+        }
         // Desired points are keyed by the derived point UUID: reject
         // duplicates, then sort deterministically so identical desired state
         // built from different iteration orders serializes identically.
@@ -378,9 +472,21 @@ impl VectorSyncPlan {
         }
         keyed_points.sort_by(|a, b| a.0.as_bytes().cmp(b.0.as_bytes()));
         for (uuid, point) in &mut keyed_points {
+            if !point.inputs.is_for_target(library, &parent_key, &attachment_key) {
+                return Err(PlanContractError::ForeignPoint {
+                    uuid: *uuid,
+                });
+            }
             point.vectors.sort_by(|a, b| a.name.cmp(&b.name));
             let mut seen_vectors = std::collections::HashSet::new();
             for vector in &point.vectors {
+                let expected: [u8; 32] = Sha256::digest(vector.input.as_bytes()).into();
+                if vector.input_digest != expected {
+                    return Err(PlanContractError::InputDigestMismatch {
+                        uuid: *uuid,
+                        vector: vector.name.clone(),
+                    });
+                }
                 if !seen_vectors.insert(vector.name.clone()) {
                     return Err(PlanContractError::DuplicateMembership {
                         collection: selection.logical_key.clone(),
@@ -412,6 +518,17 @@ impl VectorSyncPlan {
         {
             let mut seen = std::collections::HashSet::new();
             for deletion in &deletions {
+                if keyed_points.iter().any(|(uuid, point)| {
+                    *uuid == deletion.point_uuid
+                        && deletion
+                            .vector_name
+                            .as_ref()
+                            .is_none_or(|name| point.vectors.iter().any(|vector| &vector.name == name))
+                }) {
+                    return Err(PlanContractError::ConflictingDeletion {
+                        uuid: deletion.point_uuid,
+                    });
+                }
                 if !seen.insert((deletion.point_uuid, deletion.vector_name.clone())) {
                     return Err(PlanContractError::DuplicateDeletion {
                         uuid: deletion.point_uuid,
@@ -448,6 +565,7 @@ impl VectorSyncPlan {
             attachment_key,
             logical_collection: selection.logical_key,
             qdrant_collection: selection.qdrant_name,
+            target_generation,
             schema_generation,
             schema_digest,
             desired_points,
@@ -467,6 +585,40 @@ impl VectorSyncPlan {
         let canonical = self.snapshot()?;
         Ok(plan_digest(canonical.as_bytes()))
     }
+
+    /// Replays only canonical snapshots through all domain constructors.
+    pub(crate) fn from_snapshot(snapshot: &str) -> Result<Self, PlanContractError> {
+        let value: Self =
+            serde_json::from_str(snapshot).map_err(|error| PlanContractError::InvalidSnapshot(error.to_string()))?;
+        if value.snapshot()? != snapshot {
+            return Err(PlanContractError::InvalidSnapshot("snapshot is not canonically encoded".into()));
+        }
+        Ok(value)
+    }
+
+    /// Complete result: prior pairs minus explicit removals, plus desired pairs.
+    pub(crate) fn expected_memberships(&self) -> Result<Vec<PriorMembership>, PlanContractError> {
+        let mut pairs: std::collections::BTreeSet<(Uuid, String)> =
+            self.prior_memberships.iter().map(|member| (member.point_uuid, member.vector_name.clone())).collect();
+        for deletion in &self.deletions {
+            pairs.retain(|(point, vector)| {
+                *point != deletion.point_uuid || deletion.vector_name.as_ref().is_some_and(|removed| removed != vector)
+            });
+        }
+        for point in &self.desired_points {
+            let uuid = point.inputs.point_uuid()?;
+            for vector in &point.vectors {
+                pairs.insert((uuid, vector.name.clone()));
+            }
+        }
+        Ok(pairs
+            .into_iter()
+            .map(|(point_uuid, vector_name)| PriorMembership {
+                point_uuid,
+                vector_name,
+            })
+            .collect())
+    }
 }
 
 /// The confirmation returned by vector ingestion for one plan.
@@ -479,7 +631,9 @@ pub(crate) struct ConfirmedVectorSync {
     pub(crate) attachment_key: String,
     pub(crate) logical_collection: String,
     pub(crate) qdrant_collection: String,
+    pub(crate) target_generation: u64,
     pub(crate) schema_generation: u64,
+    pub(crate) schema_digest: [u8; 32],
     pub(crate) plan_digest: [u8; 32],
     pub(crate) resulting_memberships: Vec<PriorMembership>,
 }
@@ -488,8 +642,8 @@ impl ConfirmedVectorSync {
     /// Validates the confirmation against its plan (`sqlite-index-state-
     /// contract`): identity, target, collection, job, generation, and digest
     /// must match before the orchestrator commits the ledger transition.
-    /// Resulting memberships must be unique and refer either to a desired
-    /// point/vector pair in the plan or to a retained prior membership.
+    /// Resulting memberships must be unique and equal the complete desired and
+    /// retained result after explicit deletions, not merely a valid subset.
     pub(crate) fn validate_against(&self, plan: &VectorSyncPlan) -> Result<(), PlanContractError> {
         let mismatch = |field| PlanContractError::StaleConfirmation {
             field,
@@ -514,6 +668,12 @@ impl ConfirmedVectorSync {
         }
         if self.schema_generation != plan.schema_generation {
             return Err(mismatch("schema_generation"));
+        }
+        if self.target_generation != plan.target_generation {
+            return Err(mismatch("target_generation"));
+        }
+        if self.schema_digest != plan.schema_digest {
+            return Err(mismatch("schema_digest"));
         }
         if self.plan_digest != plan.digest()? {
             return Err(mismatch("plan_digest"));
@@ -555,6 +715,13 @@ impl ConfirmedVectorSync {
                     });
                 }
             }
+        }
+        let mut result = self.resulting_memberships.clone();
+        result.sort_by(|left, right| {
+            left.point_uuid.cmp(&right.point_uuid).then_with(|| left.vector_name.cmp(&right.vector_name))
+        });
+        if result != plan.expected_memberships()? {
+            return Err(PlanContractError::IncompleteConfirmation);
         }
         Ok(())
     }
@@ -625,8 +792,10 @@ mod tests {
             vectors: vec![DesiredVectorMembership {
                 name: vector_name.to_owned(),
                 embedding_profile: embedding_profile.to_owned(),
+                embedding_profile_digest: [5; 32],
                 payload_path: format!("chunk.{vector_name}"),
-                input_digest: [0u8; 32],
+                input: "example".to_owned(),
+                input_digest: Sha256::digest(b"example").into(),
             }],
         }
     }
@@ -717,13 +886,14 @@ mod tests {
     #[test]
     fn plan_construction_sorts_points_deterministically() {
         let first = fixture_point("ABCD1234", 0, "content", "dense");
-        let second = fixture_point("WXYZ9876", 0, "content", "dense");
+        let second = fixture_point("ABCD1234", 1, "content", "dense");
         let plan_a = VectorSyncPlan::build(
             Uuid::nil(),
             library(),
             "ZPARENT1".to_owned(),
             "ABCD1234".to_owned(),
             collection_selection(),
+            1,
             1,
             digest(),
             vec![point(&first), point(&second)],
@@ -737,6 +907,7 @@ mod tests {
             "ZPARENT1".to_owned(),
             "ABCD1234".to_owned(),
             collection_selection(),
+            1,
             1,
             digest(),
             vec![point(&second), point(&first)],
@@ -811,8 +982,10 @@ mod confirm_tests {
             vectors: vec![DesiredVectorMembership {
                 name: "content".to_owned(),
                 embedding_profile: "dense".to_owned(),
+                embedding_profile_digest: [5; 32],
                 payload_path: "chunk.content".to_owned(),
-                input_digest: [0u8; 32],
+                input: "example".to_owned(),
+                input_digest: Sha256::digest(b"example").into(),
             }],
         }];
         let plan = VectorSyncPlan::build(
@@ -821,6 +994,7 @@ mod confirm_tests {
             "ZPARENT1".to_owned(),
             "ABCD1234".to_owned(),
             collection_selection(),
+            1,
             1,
             [7u8; 32],
             desired,
@@ -854,9 +1028,11 @@ mod confirm_tests {
             attachment_key: plan.attachment_key.clone(),
             logical_collection: plan.logical_collection.clone(),
             qdrant_collection: plan.qdrant_collection.clone(),
+            target_generation: plan.target_generation,
             schema_generation: plan.schema_generation,
+            schema_digest: plan.schema_digest,
             plan_digest: plan.digest().expect("digest"),
-            resulting_memberships: vec![],
+            resulting_memberships: plan.expected_memberships().expect("complete result"),
         }
     }
 
@@ -908,6 +1084,22 @@ mod confirm_tests {
     #[test]
     fn stale_confirmation_fields_are_reported() {
         let (plan, _) = plan_fixture();
+        let mut stale = confirmation(&plan);
+        stale.target_generation += 1;
+        assert!(matches!(
+            stale.validate_against(&plan),
+            Err(PlanContractError::StaleConfirmation {
+                field: "target_generation"
+            })
+        ));
+        let mut stale = confirmation(&plan);
+        stale.schema_digest = [0; 32];
+        assert!(matches!(
+            stale.validate_against(&plan),
+            Err(PlanContractError::StaleConfirmation {
+                field: "schema_digest"
+            })
+        ));
         // stale digest
         let mut stale = confirmation(&plan);
         stale.plan_digest = [0u8; 32];
@@ -968,6 +1160,7 @@ mod confirm_tests {
                 plan.attachment_key.clone(),
                 collection_selection(),
                 1,
+                1,
                 [7u8; 32],
                 vec![],
                 duplicated_prior,
@@ -987,6 +1180,7 @@ mod confirm_tests {
                 plan.parent_key.clone(),
                 plan.attachment_key.clone(),
                 collection_selection(),
+                1,
                 1,
                 [7u8; 32],
                 vec![],
@@ -1014,6 +1208,7 @@ mod confirm_tests {
                 plan.attachment_key.clone(),
                 collection_selection(),
                 1,
+                1,
                 [7u8; 32],
                 vec![],
                 vec![],
@@ -1021,5 +1216,115 @@ mod confirm_tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn immutable_snapshots_roundtrip_with_complete_inputs_and_validated_identities() {
+        let (plan, _) = plan_fixture();
+        let snapshot = plan.snapshot().expect("snapshot");
+        assert_eq!(VectorSyncPlan::from_snapshot(&snapshot).expect("validated replay"), plan);
+        assert_eq!(
+            VectorSyncPlan::from_snapshot(&snapshot).expect("replay").desired_points[0].vectors[0].input,
+            "example"
+        );
+        assert!(
+            VectorSyncPlan::from_snapshot(&format!(" {snapshot}")).is_err(),
+            "noncanonical bytes cannot be replayed as a different digest"
+        );
+        let mut value: serde_json::Value = serde_json::from_str(&snapshot).expect("JSON");
+        value["desired_points"][0]["inputs"]["freshness"]["filename"] = serde_json::json!("cafe\u{301}.pdf");
+        assert!(
+            VectorSyncPlan::from_snapshot(&canonical_json(&value).expect("canonical JSON")).is_err(),
+            "NFC validation cannot be bypassed by snapshots"
+        );
+        let mut value: serde_json::Value = serde_json::from_str(&snapshot).expect("JSON");
+        value["desired_points"][0]["inputs"]["freshness"]["library"]["library_id"] = serde_json::json!(999);
+        assert!(
+            VectorSyncPlan::from_snapshot(&canonical_json(&value).expect("JSON")).is_err(),
+            "freshness and point library must agree"
+        );
+        let mut value: serde_json::Value = serde_json::from_str(&snapshot).expect("JSON");
+        value["target_generation"] = serde_json::json!(0);
+        assert!(VectorSyncPlan::from_snapshot(&canonical_json(&value).expect("JSON")).is_err());
+        let mut value: serde_json::Value = serde_json::from_str(&snapshot).expect("JSON");
+        value.as_object_mut().expect("object").remove("target_generation");
+        assert!(VectorSyncPlan::from_snapshot(&canonical_json(&value).expect("JSON")).is_err());
+    }
+
+    #[test]
+    fn confirmations_cannot_omit_desired_or_resurrect_deleted_memberships() {
+        let (mut plan, keys) = plan_fixture();
+        let mut incomplete = confirmation(&plan);
+        incomplete.resulting_memberships.clear();
+        assert!(matches!(incomplete.validate_against(&plan), Err(PlanContractError::IncompleteConfirmation)));
+        plan.deletions.push(PointDeletion {
+            point_uuid: keys.uuid_b,
+            vector_name: None,
+        });
+        let complete = confirmation(&plan);
+        assert_eq!(complete.resulting_memberships, vec![membership(keys.uuid_a, "content")]);
+        assert!(complete.validate_against(&plan).is_ok());
+        let mut resurrected = complete;
+        resurrected.resulting_memberships.push(membership(keys.uuid_b, "legacy"));
+        assert!(matches!(resurrected.validate_against(&plan), Err(PlanContractError::IncompleteConfirmation)));
+    }
+
+    #[test]
+    fn input_bytes_and_digests_are_validated_at_construction_and_replay() {
+        let (mut plan, _) = plan_fixture();
+        let mut snapshot: serde_json::Value = serde_json::from_str(&plan.snapshot().expect("snapshot")).expect("JSON");
+        snapshot["desired_points"][0]["vectors"][0]["input"] = serde_json::json!("different input bytes");
+        assert!(VectorSyncPlan::from_snapshot(&canonical_json(&snapshot).expect("canonical JSON")).is_err());
+        plan.desired_points[0].vectors[0].input = "different input bytes".into();
+        let rebuilt = VectorSyncPlan::build(
+            plan.job_id,
+            plan.library,
+            plan.parent_key,
+            plan.attachment_key,
+            collection_selection(),
+            plan.target_generation,
+            plan.schema_generation,
+            plan.schema_digest,
+            plan.desired_points,
+            plan.prior_memberships,
+            plan.deletions,
+        );
+        assert!(matches!(rebuilt, Err(PlanContractError::InputDigestMismatch { .. })));
+    }
+
+    #[test]
+    fn foreign_target_points_and_contradictory_deletions_are_rejected() {
+        let (plan, keys) = plan_fixture();
+        let contradictory = VectorSyncPlan::build(
+            plan.job_id,
+            plan.library,
+            plan.parent_key.clone(),
+            plan.attachment_key.clone(),
+            collection_selection(),
+            plan.target_generation,
+            plan.schema_generation,
+            plan.schema_digest,
+            plan.desired_points.clone(),
+            plan.prior_memberships.clone(),
+            vec![PointDeletion {
+                point_uuid: keys.uuid_a,
+                vector_name: None,
+            }],
+        );
+        assert!(matches!(contradictory, Err(PlanContractError::ConflictingDeletion { .. })));
+        let foreign = VectorSyncPlan::build(
+            plan.job_id,
+            plan.library,
+            "PARENT02".into(),
+            plan.attachment_key.clone(),
+            collection_selection(),
+            plan.target_generation,
+            plan.schema_generation,
+            plan.schema_digest,
+            plan.desired_points,
+            plan.prior_memberships,
+            vec![],
+        );
+        assert!(matches!(foreign, Err(PlanContractError::ForeignPoint { .. })));
     }
 }

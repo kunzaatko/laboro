@@ -9,13 +9,13 @@
 //! canonical byte preimage in the fixed application namespace; the schema is
 //! deliberately versionless (no point-identity version field).
 //!
-//! This capability owns the contract and derivation; provider-side production
-//! of the inputs (ordinal discrimination from provider outputs) and checked-in
-//! golden fixture coverage arrive with the point-identity phase.
+//! This capability owns the contract and derivation. Provider-side production of
+//! the inputs (ordinal discrimination from provider outputs) and the checked-in
+//! golden fixture coverage are implemented (tasks 2.6/4.9); remaining
+//! consumers are plan construction and orchestration.
 
-// Phase 1 ships the point-identity contract ahead of its Phase 2/4
-// consumers (plan construction and provider-side identity production); the
-// allowance expires as those consumers land.
+// The point-identity contract landed ahead of its remaining orchestration
+// consumers; the allowance expires as those consumers land.
 #![allow(dead_code)]
 
 use std::collections::HashSet;
@@ -41,6 +41,8 @@ pub(crate) enum PointIdentityError {
     InvalidParentKey(String),
     #[error("attachment key must be exactly eight canonical uppercase ASCII alphanumeric characters: {0:?}")]
     InvalidAttachmentKey(String),
+    #[error("point-identity library does not match attachment freshness library")]
+    LibraryMismatch,
     #[error("point-identity field {field} must be a non-empty canonical string")]
     EmptyIdentityField {
         field: &'static str,
@@ -60,11 +62,8 @@ pub(crate) enum PointIdentityError {
 
 /// The complete deterministic identity of one Qdrant point.
 ///
-/// Serialization is snapshot-only (`Serialize` for immutable plan snapshots);
-/// `Deserialize` is deliberately absent because rehydrating a point identity
-/// without its validating constructor would bypass the canonical-form
-/// guarantees. Later phases that persist identities must add validating
-/// deserialization, not raw field decoding.
+/// Immutable snapshots serialize the identity; rehydration always routes
+/// through its validating constructor rather than decoding unchecked fields.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub(crate) struct PointIdentityInputs {
     library: LibraryIdentity,
@@ -77,6 +76,39 @@ pub(crate) struct PointIdentityInputs {
     chunker_identity: String,
     chunker_config_digest: String,
     ordinal: usize,
+}
+
+impl<'de> serde::Deserialize<'de> for PointIdentityInputs {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Snapshot {
+            library: LibraryIdentity,
+            parent_key: String,
+            attachment_key: String,
+            freshness: AttachmentFreshnessIdentity,
+            provider: ProviderId,
+            extraction_identity: String,
+            provider_document_identity: String,
+            chunker_identity: String,
+            chunker_config_digest: String,
+            ordinal: usize,
+        }
+        let value = <Snapshot as serde::Deserialize>::deserialize(deserializer)?;
+        Self::new(
+            value.library,
+            &value.parent_key,
+            &value.attachment_key,
+            value.freshness,
+            value.provider,
+            &value.extraction_identity,
+            &value.provider_document_identity,
+            &value.chunker_identity,
+            &value.chunker_config_digest,
+            value.ordinal,
+        )
+        .map_err(serde::de::Error::custom)
+    }
 }
 
 impl PointIdentityInputs {
@@ -96,6 +128,9 @@ impl PointIdentityInputs {
         chunker_config_digest: &str,
         ordinal: usize,
     ) -> Result<Self, PointIdentityError> {
+        if library != freshness.library {
+            return Err(PointIdentityError::LibraryMismatch);
+        }
         if !is_canonical_attachment_key(parent_key) {
             return Err(PointIdentityError::InvalidParentKey(parent_key.to_owned()));
         }
@@ -121,6 +156,11 @@ impl PointIdentityInputs {
             chunker_config_digest,
             ordinal,
         })
+    }
+
+    /// Checks ownership without exposing mutable canonical identity fields.
+    pub(crate) fn is_for_target(&self, library: LibraryIdentity, parent_key: &str, attachment_key: &str) -> bool {
+        self.library == library && self.parent_key == parent_key && self.attachment_key == attachment_key
     }
 
     /// Encodes the canonical point-identity byte preimage in the fixed field
