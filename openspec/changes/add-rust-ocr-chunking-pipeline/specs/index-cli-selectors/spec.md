@@ -1,5 +1,58 @@
 ## ADDED Requirements
 
+### Requirement: Full vector command semantics SHALL follow executor rollout
+Add/upsert and vector-sync execution scenarios SHALL describe the eventual runtime enabled by later add-qdrant-semantic-ingestion-retrieval phases. Phase 5 SHALL implement real extract and pure/dry-run vector planning under the guards below, without claiming full add/sync execution is complete.
+
+#### Scenario: The later vector executor is enabled
+- **WHEN** later Qdrant phases implement and enable real vector execution
+- **THEN** add/sync retain the specified eventual upsert/synchronization behavior rather than treating the Phase-5 fail-fast boundary as their permanent semantics
+
+### Requirement: Phase-5 vector workflows SHALL remain plans-only
+Phase 5 SHALL support pure/dry-run add/sync plans without real embedding or Qdrant execution. Planning SHALL NOT enqueue jobs, mutate state/cache, advance cursors, download source/models, or initialize vector services. Read-only observations and local in-memory reconstruction MAY inform plans without creating writable state or triggering migrations/recovery. Real extract SHALL remain executable separately.
+
+#### Scenario: Dry-run inspects reusable extraction
+- **WHEN** Phase-5 add/sync planning observes an existing ledger and retained bundle
+- **THEN** it may read and reconstruct plan facts in memory without opening writable state, claiming work, downloading or mutating services
+
+#### Scenario: Real extraction is requested
+- **WHEN** Phase-5 `index extract` executes for an available compatible source
+- **THEN** it may stage its source, run MinerU, persist validated artifacts and extraction-stage state without claiming vector-sync completion
+
+### Requirement: Phase-5 deferred execution SHALL fail before side effects
+Non-dry add/sync requiring deferred vector execution SHALL fail explicitly before writable ledger opening, migrations, jobs/claims, cursor or stage advancement, cache changes, source/model downloads, embedding or Qdrant mutation. It SHALL NOT report queued, applied or synchronized success. This guard SHALL remain until later Qdrant phases implement the real executor; it SHALL NOT be bypassed with production confirmation doubles.
+
+#### Scenario: Non-dry invocation first determines whether work is needed
+- **WHEN** a valid non-dry add/sync request has not yet established whether it needs the deferred executor
+- **THEN** it may resolve targets and build a read-only plan before applying the execution guard, without state/cache writes, downloads, jobs or embedding/Qdrant credential resolution, model loading, clients or mutations
+- **AND** ordinary Zotero metadata reads and their existing authentication remain permitted
+
+#### Scenario: Non-dry add needs vector work
+- **WHEN** a Phase-5 add invocation requires the deferred executor
+- **THEN** it returns a clear unsupported-execution error and nonzero status with no job/state/cache/download or external mutation side effects
+
+#### Scenario: Non-dry sync has vector or deletion work
+- **WHEN** a Phase-5 sync requires payload/vector reconciliation, removal or point deletion
+- **THEN** it fails at the same guard before side effects rather than advancing jobs/cursors or reporting synchronization success
+
+### Requirement: Phase-5 read-only no-op plans SHALL remain genuine no-work
+Non-dry add/sync MAY run read-only planning and SHALL reject only invocations needing deferred vector work. Empty compatible selections, empty scoped intersections and current unchanged targets MAY return no_work with exit zero when no operations remain. Planning SHALL NOT construct embedding/Qdrant capabilities or resolve their credentials. Required work SHALL NOT be hidden as no_work; a no-op result SHALL NOT imply vector writes occurred.
+
+#### Scenario: Compatible selection or scoped intersection is empty
+- **WHEN** read-only planning resolves no compatible targets or no targets in the selected ledger intersection
+- **THEN** non-dry add/sync may return `no_work` without creating state/cache, allocating jobs or invoking the deferred executor
+
+#### Scenario: Existing targets are current and unchanged
+- **WHEN** read-only source/cache/ledger comparison establishes that every selected target is current with no required operation
+- **THEN** non-dry add/sync may return `no_work` without vector credentials, clients, downloads or mutations rather than rejecting solely because targets were selected
+
+#### Scenario: Selected ledger scope is empty
+- **WHEN** Phase-5 sync finds no tracked targets or operations in its scope through read-only observation
+- **THEN** it reports `no_work` without creating or migrating a ledger, enqueuing jobs or mutating cache/vector state
+
+#### Scenario: Empty ledger sync needs no runtime
+- **WHEN** ledger-first sync establishes an empty tracked scope
+- **THEN** it returns `no_work` without constructing the Zotero/provider/embedding/Qdrant runtime or acquiring/creating writer ownership artifacts
+
 ### Requirement: The Rust application SHALL separate `mcp` and `index` concerns by subcommand
 The Rust application SHALL expose an `mcp` subcommand for serving the MCP interface and an `index` subcommand for managing the RAG index.
 
@@ -19,11 +72,11 @@ The phase-1 indexing surface SHALL expose explicit extraction, add/upsert planni
 - **THEN** the application resolves the same targets used by indexing, persists successful extraction artifacts and extraction-stage state, and does not chunk, embed, or vector-upsert solely because of that command
 
 #### Scenario: Explicit indexing request
-- **WHEN** the user invokes `index add` with one or more target selectors
+- **WHEN** the user invokes `index add` with one or more target selectors after the later Qdrant executor is enabled
 - **THEN** the application performs explicit indexing or upsert behavior for the union in the explicitly selected or configured default Qdrant collection
 
 #### Scenario: Synchronize existing index state
-- **WHEN** the user invokes `index sync`
+- **WHEN** the user invokes `index sync` after the later Qdrant executor is enabled
 - **THEN** the application synchronizes content that is already represented in local indexing state
 
 #### Scenario: Explicit workflow has no selector

@@ -66,6 +66,17 @@ UUID point IDs SHALL use 16-byte BLOB values and SHA-256 digests SHALL use 32-by
 - **WHEN** an applied desired result would insert a duplicate `(collection target, point ID, vector name)`
 - **THEN** validation or the unique constraint rejects it rather than producing ambiguous membership state
 
+### Requirement: Vector memberships SHALL retain semantic profile digests
+Each desired vector and normalized point_membership SHALL retain embedding_profile_digest, persisted as a 32-byte BLOB, alongside profile identifier and selected-input digest. It SHALL identify semantic embedding configuration, not merely its name; unchanged name/input SHALL NOT hide changed semantics. Ordinary sync SHALL preserve retired vectors and SHALL NOT delete a point with retired memberships.
+
+#### Scenario: A profile name remains unchanged while its semantics change
+- **WHEN** semantic embedding configuration changes under the same profile identifier and selected input
+- **THEN** its semantic profile digest distinguishes the new desired vector from applied membership rather than treating it as unchanged
+
+#### Scenario: An applied vector is retired
+- **WHEN** ordinary sync compares active desired vectors with prior active and retired memberships
+- **THEN** absence from active desired work does not authorize removal of the retired vector or deletion of its point
+
 ### Requirement: Immutable job snapshots SHALL use canonical JSON plus a fixed digest
 `sync_jobs` SHALL store pending/retryable desired work as UTF-8 JSON TEXT, a 32-byte SHA-256 digest BLOB, and `snapshot_schema_version = 1`. Canonicalization SHALL use lexicographically ordered object keys, the already defined stable ordering for every list, one integer/boolean/null representation, and rejection of non-finite values. The digest SHALL be SHA-256 of the ASCII domain prefix `zotero-mcp.sync-plan.v1\0` followed by the canonical JSON bytes. Rust map iteration order and SQL row order SHALL NOT affect the snapshot or digest.
 
@@ -80,6 +91,31 @@ Before canonical serialization, every plan collection SHALL reject duplicate ide
 #### Scenario: Equivalent plans are built from different map or SQL row order
 - **WHEN** two processes construct the same desired points, vectors, memberships, deletions, indexes, and payloads in different iteration order
 - **THEN** duplicate validation and canonical sorting produce byte-identical snapshot JSON and plan digests
+
+### Requirement: Immutable vector input digests SHALL match their strings
+Plan construction and snapshot replay SHALL validate input_digest equals SHA-256 of the exact input string's UTF-8 bytes for every desired vector. Canonical outer snapshot hashing SHALL NOT substitute for this field-level check. A mismatched input/digest pair SHALL be rejected before new job persistence or dispatch, not silently trusted or rewritten during replay.
+
+#### Scenario: A canonical snapshot contains a contradictory input digest
+- **WHEN** a vector's input string and input_digest disagree even though the outer snapshot digest matches its bytes
+- **THEN** construction or replay rejects it before enqueue/dispatch without altering the immutable input or digest
+
+### Requirement: New jobs SHALL fence prior memberships to their exact scope
+Before a NEW job is enqueued, its prior point/vector pairs SHALL equal the persisted membership set for that exact collection target, including retired pairs. A mismatch SHALL reject the draft without allocating a successor or changing state. Idempotent reuse of an existing job, including an applied job, SHALL preserve its immutable historical priors rather than replacing them with current memberships.
+
+#### Scenario: A draft has missing or foreign prior memberships
+- **WHEN** a new job's prior pairs omit persisted pairs or include pairs not persisted for its exact collection target
+- **THEN** enqueue rejects it even if those pairs exist in another collection target
+
+#### Scenario: An already-applied job is reused
+- **WHEN** the same immutable applied job is idempotently requested after its result replaced current memberships
+- **THEN** reuse retains its original prior-history binding and does not rewrite it to the newer membership set
+
+### Requirement: Source interval fences SHALL roll back atomically
+If any draft in one SourceInterval fails input-digest, prior-membership or other required enqueue validation, the entire interval transaction SHALL roll back. Cursor advancement, target changes and every new job from that interval SHALL remain uncommitted. Existing immutable job reuse SHALL retain its historical binding without waiving validation of other new drafts.
+
+#### Scenario: A later draft fails after earlier drafts were accepted
+- **WHEN** one SourceInterval contains multiple drafts and any draft fails an enqueue fence
+- **THEN** no new job, target update or cursor advancement from that interval commits
 
 ### Requirement: Collection-schema reconciliation SHALL use durable desired-versus-applied generations
 Before Qdrant schema mutation, orchestration SHALL canonicalize the desired collection vector/index schema and use a short `BEGIN IMMEDIATE` transaction to allocate/persist a desired schema generation/digest/snapshot. One caller SHALL compare-and-set that generation from `pending` or `retryable` to `reconciling`; concurrent callers for the same desired digest SHALL reuse or wait for that generation rather than create independent reconciliation. A different desired digest SHALL allocate a newer generation only after the active generation reaches a terminal state.
@@ -119,6 +155,35 @@ After validated `ConfirmedVectorSync`, one transaction SHALL compare collection 
 - **WHEN** startup finds a `dispatching` job whose process no longer owns execution
 - **THEN** it changes that same immutable job to `retryable` and does not allocate a successor generation first
 
+### Requirement: V1 ledger writers SHALL hold native OS ownership
+V1 SHALL allow one writable process per ledger, guarded by native OS ownership acquired before database mutation or recovery and held through graceful SQLite close. A second writer SHALL receive retryable busy and SHALL NOT reset live dispatching/reconciling work. Read-only planning SHALL NOT acquire/create ownership artifacts or recover jobs. PID-staleness heuristics, leases, distributed workers and SQLite transactions across external awaits SHALL NOT implement this guard.
+
+#### Scenario: Another writer still owns live work
+- **WHEN** a second writable process opens the same ledger while its owner is alive
+- **THEN** it reports retryable busy before migration/recovery or state mutation and leaves live dispatching/reconciling rows unchanged
+
+#### Scenario: Writer ownership is handed over
+- **WHEN** the owning writer gracefully closes SQLite and releases native OS ownership
+- **THEN** a successor may acquire ownership before writable opening/recovery; read-only planners never create or acquire the guard
+
+### Requirement: Vector handoffs SHALL distinguish target and schema generations
+The authoritative concrete VectorSyncPlan and ConfirmedVectorSync SHALL carry separate target_generation and schema_generation fields plus schema_digest. Target generation SHALL identify the immutable collection-target job for completion CAS; schema generation/digest SHALL bind the applied collection schema. One SHALL NOT substitute for the other. Consumers SHALL reuse this handoff rather than create parallel contracts.
+
+#### Scenario: Several target jobs share one schema
+- **WHEN** target job generations change while the applied collection schema remains unchanged
+- **THEN** plans and confirmations retain that schema generation but carry each job's distinct target_generation, which completion validates against the active job and plan digest
+
+#### Scenario: Either generation guard is stale
+- **WHEN** a confirmation has the wrong target_generation or the plan's schema binding is no longer applied
+- **THEN** target completion CAS or separate schema validation rejects it without advancing target memberships or successful generation
+
+### Requirement: Phase-5 ledger tests SHALL NOT imply production vector success
+Phase 5 MAY implement ledger lifecycle APIs and exercise job allocation, claims, recovery, confirmation CAS and pruning with controlled test-double confirmations. Those tests SHALL NOT enable production vector execution, manufacture production confirmations or justify queued/applied add/sync success. Real embedding/Qdrant execution SHALL remain deferred behind the index-cli-selectors execution guard.
+
+#### Scenario: A controlled confirmation exercises completion
+- **WHEN** a Phase-5 test supplies a confirmation matching its seeded job and both generation guards
+- **THEN** the ledger may prove its transactional completion rules while production add/sync still rejects required deferred execution before persisting jobs
+
 ### Requirement: The ledger SHALL retain the prior deterministic point and embedding-profile membership for a vector-synchronized target
 For every library/target/Qdrant-collection synchronization scope whose vector synchronization has completed, the ledger SHALL retain or be able to enumerate its prior deterministic point IDs and associated named vectors as well as a manifest identity for the complete set. A manifest identity alone SHALL NOT be the sole retained representation of point membership. Memberships, generations, jobs, and confirmations for one Qdrant collection SHALL NOT overwrite those for another collection.
 
@@ -148,6 +213,13 @@ The system SHALL store the SQLite ledger in the OS state directory when availabl
 - **WHEN** the target platform does not provide a usable state directory
 - **THEN** the SQLite ledger is placed in the configured local data directory instead
 
+### Requirement: The ledger toolchain SHALL honor pinned SQLx requirements
+The adapter SHALL use SQLx 0.9.0 with default features disabled and the approved runtime-tokio, sqlite, sqlite-bundled, migrate and macros features. Cargo MSRV SHALL be raised from 1.88 to 1.94 for this release. The valid sqlite-bundled feature SHALL NOT be removed or declared unsupported; existing SQLite durability and offline checked-query requirements SHALL remain intact.
+
+#### Scenario: The SQLx adapter dependency is introduced
+- **WHEN** the ledger implementation adds the pinned release
+- **THEN** the Cargo toolchain floor is 1.94 and the approved feature set is retained rather than attempting the release under the old 1.88 floor
+
 ### Requirement: The SQLite ledger SHALL be schema-versioned
 The SQLite ledger SHALL use embedded SQLx migrations from `./migrations`, checked-in `.sqlx` offline query metadata, and build rerun tracking for migration changes. It SHALL open bundled SQLite with WAL journal mode, a five-second busy timeout, foreign keys enabled, `FULL` synchronous mode, and an initial maximum pool size of one. Migrations SHALL complete before stateful indexing work begins.
 
@@ -158,6 +230,10 @@ The SQLite ledger SHALL use embedded SQLx migrations from `./migrations`, checke
 #### Scenario: Normal build has no live ledger database
 - **WHEN** CI compiles checked SQLx queries without a running database
 - **THEN** committed `.sqlx` offline metadata validates those queries and stale metadata fails the verification gate
+
+#### Scenario: Runtime queries are considered instead of checked-query coverage
+- **WHEN** an adapter implementation would remove the required checked queries or `.sqlx` metadata in favor of runtime-only queries
+- **THEN** it fails the existing offline checked-query contract; migration support and working runtime queries do not waive metadata verification
 
 ### Requirement: The orchestrator SHALL exclusively operate the ledger
 The semantic indexing orchestrator SHALL be the only capability that reads or writes ledger state and decides stage transitions. It SHALL persist the desired vector-sync job, dispatch its concrete `VectorSyncPlan` to Qdrant ingestion, receive a `ConfirmedVectorSync`, and commit the corresponding ledger transition only after validating matching job identity, target, generation, plan digest, and confirmed resulting memberships. The Qdrant capability SHALL NOT persist synchronization jobs or read/write the ledger directly.

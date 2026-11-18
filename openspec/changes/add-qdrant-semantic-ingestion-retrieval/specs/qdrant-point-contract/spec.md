@@ -222,6 +222,13 @@ After confirmed collection reconciliation and persisted staleness, Qdrant ingest
 - **WHEN** the returned confirmation has a different job ID, target, generation, or plan digest
 - **THEN** the orchestrator rejects it and does not advance ledger state
 
+### Requirement: Qdrant handoffs SHALL consume the authoritative generation guards
+Vector ingestion SHALL consume the distinct target_generation and applied schema_generation/schema_digest fields defined by the prerequisite sqlite-index-state-contract handoff. Its confirmation SHALL preserve both bindings; collection-schema generation SHALL NOT stand in for the target-job generation used by orchestrator completion CAS. This SHALL NOT introduce a duplicate Qdrant-owned ledger or handoff contract.
+
+#### Scenario: A target generation changes without schema reconciliation
+- **WHEN** later-phase vector execution receives another target job under the same applied schema
+- **THEN** it returns that job's target_generation and the unchanged schema binding for the orchestrator's independent validations, without reading or writing SQLx
+
 ### Requirement: Qdrant SHALL be externally managed in V1
 The application SHALL connect using `qdrant.grpc_url`, MAY load credentials from the environment variable named by `qdrant.api_key_env`, and SHALL apply `qdrant.request_timeout_seconds` with a default of 30 seconds. It SHALL NOT manage the Qdrant process or container lifecycle. Repository development recipes SHALL provide local start, readiness, and stop operations through Podman using the official pinned Qdrant 1.19.0 image, loopback REST/gRPC ports, and the named volume `zotero-mcp-qdrant-data`. Stop SHALL remove the disposable container without deleting that volume.
 

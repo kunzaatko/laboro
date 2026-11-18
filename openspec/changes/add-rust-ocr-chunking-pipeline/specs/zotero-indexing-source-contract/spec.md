@@ -110,7 +110,7 @@ When `AttachmentFreshnessIdentity` enters `PointIdentityInputs`, its complete ca
 - **THEN** the planner may reuse extraction artifacts without hashing the full PDF
 
 ### Requirement: Source outcomes SHALL distinguish retryable unavailability from confirmed removal
-The Zotero capability SHALL classify source resolution as available, retryably unavailable, unauthorized/not configured, missing bytes, confirmed trashed, confirmed deleted, confirmed detached, or incompatible attachment. Timeouts, connection failure, rate limits, server errors, authorization failure, missing local files, and an isolated file/item `404` SHALL NOT by themselves confirm deletion. Confirmed deletion requires authoritative Zotero deletion synchronization or equivalent fresh evidence; confirmed detachment requires fresh attachment metadata whose `parentItem` no longer names the indexed parent.
+The Zotero capability SHALL classify source resolution as available, retryably unavailable, unauthorized/not configured, missing bytes, confirmed trashed, confirmed deleted, confirmed detached, or incompatible attachment. Timeouts, connection failure, rate limits, server errors, authorization failure, missing local files, and an isolated file/item `404` SHALL NOT by themselves confirm deletion. Confirmed deletion requires authoritative Zotero deletion synchronization or equivalent fresh evidence; confirmed detachment requires fresh valid attachment metadata naming a known canonical `parentItem` different from the indexed parent, not an omitted relationship.
 
 #### Scenario: Local file path is temporarily absent
 - **WHEN** attachment metadata still exists but its local file cannot currently be read
@@ -119,6 +119,21 @@ The Zotero capability SHALL classify source resolution as available, retryably u
 #### Scenario: Deleted endpoint confirms the key
 - **WHEN** Zotero deletion synchronization authoritatively reports the attachment key
 - **THEN** orchestration may create the collection-scoped deletion job
+
+### Requirement: Removal evidence SHALL be positive and authoritative
+Missing parentItem or absent/unrecognized MIME SHALL NOT prove removal. ConfirmedDetached SHALL require fresh metadata naming a known canonical parent different from the indexed parent. ConfirmedIncompatible SHALL require valid explicit evidence of known non-PDF MIME or an incompatible item-type change, distinct from an unknown-eligibility warning. Relationship, trash and MIME/type proof SHALL remain source-domain evidence, not inferred from curated payload omissions.
+
+#### Scenario: Parent or MIME metadata is incomplete
+- **WHEN** an indexed target observation omits parentItem or has missing/unrecognized MIME without other positive removal evidence
+- **THEN** source resolution reports unknown eligibility/unavailability as appropriate and preserves prior successful memberships rather than creating a removal job
+
+#### Scenario: A different parent is positively known
+- **WHEN** fresh valid attachment metadata names a known canonical parent different from the indexed parent
+- **THEN** source resolution may classify ConfirmedDetached for the old target relationship
+
+#### Scenario: Incompatibility is positively known
+- **WHEN** fresh valid source metadata explicitly establishes known non-PDF MIME or an incompatible item-type change
+- **THEN** source resolution may classify ConfirmedIncompatible rather than treating a generic unknown-eligibility warning as removal proof
 
 ### Requirement: Unscoped sync SHALL reconcile authoritative Zotero deletions from a source-partitioned cursor
 An unscoped `index sync` SHALL reconcile changed/trash state and call the generated SDK operation corresponding to `GET /deleted?since=<cursor>` for the selected Zotero read source. V1 SHALL treat the documented deleted response as one non-paginated object and SHALL NOT invent or follow page traversal for that endpoint. Its item keys are authoritative permanent-deletion evidence. The candidate next cursor SHALL come from `Last-Modified-Version` and SHALL be committed only after changed objects, trash state, deleted keys, and dependent semantic plans have been reconciled successfully against one stable library version.

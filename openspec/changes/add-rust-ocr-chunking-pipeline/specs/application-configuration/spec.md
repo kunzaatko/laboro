@@ -194,15 +194,19 @@ V1 SHALL load and resolve configuration once during process startup. Dynamic fil
 - **THEN** running services continue using the immutable resolved configuration until restart
 
 ### Requirement: Commands SHALL validate configuration broadly but construct only required runtime capabilities
-Every command SHALL parse the complete root configuration and validate all configured local fields and cross-references, including valid unused profiles. Secret resolution and runtime construction SHALL be command-scoped. `index extract` and every `--dry-run` SHALL NOT resolve embedding/Qdrant secrets, initialize FastEmbed, connect to Qdrant, or construct remote embedding clients. `index add` execution SHALL resolve and construct only the selected collection's provider, embedding, SQLx, and Qdrant dependencies. `index sync` SHALL open the ledger first: without semantic collection configuration it returns `no_work` only when no tracked scopes exist, and otherwise fails configuration validation; with configuration it constructs only the selected collection's dependencies. `mcp` SHALL always construct Zotero delivery and SHALL construct/register semantic-search services only when complete semantic collection/retrieval configuration is present; Qdrant connection and FastEmbed initialization MAY remain deferred until tool invocation.
+Every command SHALL parse the complete root configuration and validate all configured local fields and cross-references, including valid unused profiles. Secret resolution and runtime construction SHALL be command-scoped. `index extract` and every `--dry-run` SHALL NOT resolve embedding/Qdrant secrets, initialize FastEmbed, connect to Qdrant, or construct remote embedding clients. When later-phase real vector execution is enabled and needed, `index add` SHALL resolve and construct only the selected collection's required dependencies; Phase-5 non-dry read-only planning SHALL NOT require vector secrets or services. `index sync` SHALL inspect the ledger read-only first: without semantic collection configuration it returns `no_work` only when no tracked scopes exist, and otherwise fails configuration validation; with configuration it constructs only dependencies required for the permitted stage, never vector runtime for a no-op or Phase-5 plan. Empty-ledger sync SHALL return without constructing any capability runtime. `mcp` SHALL always construct Zotero delivery and SHALL construct/register semantic-search services only when complete semantic collection/retrieval configuration is present; Qdrant connection and FastEmbed initialization MAY remain deferred until tool invocation.
 
 #### Scenario: Extraction dry-run has invalid remote credentials
 - **WHEN** static profile references are valid but a remote embedding secret is absent and the user invokes `index extract --dry-run`
 - **THEN** planning succeeds without resolving that secret or constructing the remote embedding backend
 
 #### Scenario: Add execution selects a remote embedding profile
-- **WHEN** `index add` executes for a collection whose vector references a remote backend
+- **WHEN** later-phase real `index add` vector execution is enabled and needed for a collection whose vector references a remote backend
 - **THEN** the loader resolves only that required backend secret and runtime construction fails safely if it is absent
+
+#### Scenario: Non-dry planning proves no vector work
+- **WHEN** Phase-5 non-dry add/sync read-only planning establishes an empty compatible selection, empty scoped intersection or current unchanged targets
+- **THEN** it may return `no_work` without resolving embedding/Qdrant secrets or constructing their runtime; existing Zotero metadata authentication is unaffected
 
 #### Scenario: Unused profile is structurally invalid
 - **WHEN** an unused configured profile contains an unknown field or unresolved profile reference
