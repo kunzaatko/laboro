@@ -57,6 +57,16 @@ pub(crate) const PINNED_MINERU_VERSION: &str = "3.4.5";
 /// The `uvx --from` package specification for the pinned MinerU release.
 pub(crate) const PINNED_MINERU_SPEC: &str = "mineru[all]==3.4.5";
 
+/// The CPython minor version `uvx` runs the pinned MinerU release under.
+///
+/// Without a pin `uvx` selects the newest installed interpreter, which can
+/// break a MinerU dependency. For `mineru[all]==3.4.5` on macOS arm64: 3.15
+/// cannot resolve (no `mlx` wheels) and 3.14 installs but fails at import (the
+/// `fasttext` cp314 wheel is x86_64-only). 3.13 is the highest version that
+/// installs and starts. Re-evaluate this whenever the pinned MinerU version
+/// changes. It participates in the extraction identity.
+pub(crate) const PINNED_MINERU_PYTHON: &str = "3.13";
+
 /// The default `uvx` executable name resolved from `PATH`.
 pub(crate) const DEFAULT_UVX_PROGRAM: &str = "uvx";
 
@@ -228,6 +238,8 @@ impl MineruCliBackend {
     /// order.
     fn build_command_argv(&self, source: &Path, output_dir: &Path) -> Vec<String> {
         let mut argv = vec![
+            "--python".to_string(),
+            PINNED_MINERU_PYTHON.to_string(),
             "--from".to_string(),
             PINNED_MINERU_SPEC.to_string(),
             "mineru".to_string(),
@@ -262,7 +274,8 @@ impl MineruCliBackend {
     /// ordered effective caller arguments, suitable for
     /// [`crate::semantic::cache::ExtractionCacheKey::derive`] (task 5.7):
     /// `ocr-cache-key-invalidation` requires the identity to include the
-    /// canonical package-coordinate bytes `mineru[all]==3.4.5` and every
+    /// canonical package-coordinate bytes `mineru[all]==3.4.5` (plus the pinned
+    /// Python version, which can change resolved dependencies) and every
     /// accepted argument token byte-for-byte in original order with `u32`
     /// big-endian length prefixes. The pinned version is carried separately
     /// by the cache key; timeout, generated paths, and diagnostics are
@@ -276,6 +289,7 @@ impl MineruCliBackend {
         let mut hasher = sha2::Sha256::new();
         hasher.update(b"zotero-mcp/mineru-cli-config/v1\0");
         hash_u32_prefixed(&mut hasher, "package coordinate", PINNED_MINERU_SPEC.as_bytes())?;
+        hash_u32_prefixed(&mut hasher, "python version", PINNED_MINERU_PYTHON.as_bytes())?;
         for arg in extra_args {
             hash_u32_prefixed(&mut hasher, "argument token", arg.as_bytes())?;
         }
@@ -700,6 +714,8 @@ mod tests {
         assert_eq!(
             argv,
             vec![
+                "--python".to_string(),
+                "3.13".to_string(),
                 "--from".to_string(),
                 "mineru[all]==3.4.5".to_string(),
                 "mineru".to_string(),
@@ -1086,12 +1102,12 @@ mod tests {
     async fn source_is_staged_into_the_execution_workspace() {
         // A fake "uvx": records the `-p` path it received next to itself and
         // writes the required output artifacts into the `-o` directory.
-        // argv: --from <spec> mineru -p SRC -o OUT  →  $5 = SRC, $7 = OUT.
+        // argv: --python V --from <spec> mineru -p SRC -o OUT  →  $7 = SRC, $9 = OUT.
         let script_dir = tempfile::TempDir::new().expect("script dir");
         let script = script_dir.path().join("fake-uvx.sh");
         std::fs::write(
             &script,
-            "#!/bin/sh\nprintf '%s' \"$5\" > \"$(dirname \"$0\")/recorded-source\"\nif test -f \"$5\" && test -d \"$(dirname \"$(dirname \"$5\")\")\"; then printf yes > \"$(dirname \"$0\")/source-exists-during-child\"; fi\ncp \"$5\" \"$(dirname \"$0\")/recorded-copy\"\nmkdir -p \"$7\"\nprintf '# t' > \"$7/paper.md\"\nprintf '[]' > \"$7/paper_content_list_v2.json\"\nexit 0\n",
+            "#!/bin/sh\nprintf '%s' \"$7\" > \"$(dirname \"$0\")/recorded-source\"\nif test -f \"$7\" && test -d \"$(dirname \"$(dirname \"$7\")\")\"; then printf yes > \"$(dirname \"$0\")/source-exists-during-child\"; fi\ncp \"$7\" \"$(dirname \"$0\")/recorded-copy\"\nmkdir -p \"$9\"\nprintf '# t' > \"$9/paper.md\"\nprintf '[]' > \"$9/paper_content_list_v2.json\"\nexit 0\n",
         )
         .expect("writes script");
         use std::os::unix::fs::PermissionsExt;
@@ -1142,7 +1158,7 @@ mod tests {
         let script = script_dir.path().join("fake-uvx.sh");
         std::fs::write(
             &script,
-            "#!/bin/sh\nprintf '%s' \"$5\" > \"$(dirname \"$0\")/recorded-source\"\nif test -f \"$5\" && test -d \"$(dirname \"$(dirname \"$5\")\")\"; then printf yes > \"$(dirname \"$0\")/source-exists-during-child\"; fi\ncp \"$5\" \"$(dirname \"$0\")/recorded-copy\"\nmkdir -p \"$7\"\nprintf '# t' > \"$7/paper.md\"\nprintf '[]' > \"$7/paper_content_list_v2.json\"\nexit 0\n",
+            "#!/bin/sh\nprintf '%s' \"$7\" > \"$(dirname \"$0\")/recorded-source\"\nif test -f \"$7\" && test -d \"$(dirname \"$(dirname \"$7\")\")\"; then printf yes > \"$(dirname \"$0\")/source-exists-during-child\"; fi\ncp \"$7\" \"$(dirname \"$0\")/recorded-copy\"\nmkdir -p \"$9\"\nprintf '# t' > \"$9/paper.md\"\nprintf '[]' > \"$9/paper_content_list_v2.json\"\nexit 0\n",
         )
         .expect("writes fake uvx");
         use std::os::unix::fs::PermissionsExt;
