@@ -16,7 +16,7 @@ use thiserror::Error;
 use tokio_util::sync::CancellationToken;
 
 use crate::config::ResolvedStorage;
-use crate::config::grammar::{BackendKind, EmbeddingRaw, VectorBindingRaw};
+use crate::config::VectorBinding;
 use crate::semantic::cache::ExtractionCacheKey;
 use crate::semantic::extraction::mineru::{MINERU_PARSER_SCHEMA_ID, derive_document_identity};
 use crate::semantic::extraction::mineru::{MineruCliBackend, MineruCliConfig, MineruCliError, PINNED_MINERU_VERSION};
@@ -180,32 +180,26 @@ pub(crate) struct VectorInput {
     pub(crate) required: bool,
 }
 
-// FIX: This should be the responsibility of the implementers of the embedding providers in the code. <04-11-2026>
-/// Static profile identity calculation never resolves credential references or
-/// initializes embedding models. Operational timeout/batch/retry settings do
-/// not change embedding semantics and are excluded.
-pub(crate) fn vector_inputs(
-    bindings: &BTreeMap<String, VectorBindingRaw>,
-    embedding: &EmbeddingRaw,
-) -> Result<BTreeMap<String, VectorInput>, IndexError> {
-    bindings.iter().map(|(name,binding)| {
-        let descriptor=if let Some(profile)=embedding.dense.get(&binding.embedding) {
-            let backend=if profile.backend=="fastembed" {
-                serde_json::json!({"kind":"fastembed","implementation":"6.0.2"})
-            } else {
-                let backend=embedding.backends.get(&profile.backend).ok_or_else(||IndexError::Configuration("embedding backend is not configured".into()))?;
-                let kind=match backend.kind {BackendKind::OpenAiCompatible=>"openai_compatible",BackendKind::AzureOpenAi=>"azure_openai"};
-                serde_json::json!({"kind":kind,"base_url":backend.base_url,"endpoint":backend.endpoint,"deployment":backend.deployment,"api_version":backend.api_version})
-            };
-            serde_json::json!({"kind":"dense","model":profile.model,"dimension":profile.dimension,"backend":backend})
-        } else if let Some(profile)=embedding.sparse.get(&binding.embedding) {
-            serde_json::json!({"kind":"sparse","model":profile.model,"implementation":"fastembed/6.0.2"})
-        } else {return Err(IndexError::Configuration("embedding profile is not configured".into()));};
-        let mut digest=Sha256::new();
-        digest.update(b"zotero-mcp.embedding-profile.v1\0");
-        digest.update(canonical_json(&descriptor)?.as_bytes());
-        Ok((name.clone(),VectorInput{path:binding.input.clone(),profile:binding.embedding.clone(),profile_digest:digest.finalize().into(),required:binding.required}))
-    }).collect()
+/// Derives each vector's embedding-profile identity from the configuration
+/// descriptor (static: no credential resolution or model initialization).
+pub(crate) fn vector_inputs(bindings: &[VectorBinding]) -> Result<BTreeMap<String, VectorInput>, IndexError> {
+    bindings
+        .iter()
+        .map(|binding| {
+            let mut digest = Sha256::new();
+            digest.update(b"zotero-mcp.embedding-profile.v1\0");
+            digest.update(canonical_json(&binding.descriptor)?.as_bytes());
+            Ok((
+                binding.name.clone(),
+                VectorInput {
+                    path: binding.input.clone(),
+                    profile: binding.profile.clone(),
+                    profile_digest: digest.finalize().into(),
+                    required: binding.required,
+                },
+            ))
+        })
+        .collect()
 }
 
 #[derive(Debug)]

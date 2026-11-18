@@ -2,7 +2,7 @@
 source: src/config/mod.rs
 expression: resolved.mineru()
 ---
-MineruRaw {
+MineruSettings {
     extra_args: [],
-    timeout_seconds: 0,
+    timeout: None,
 }

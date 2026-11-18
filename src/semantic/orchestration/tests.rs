@@ -414,51 +414,17 @@ async fn web_bytes_are_opened_only_for_execution_and_retained_in_the_same_pipeli
 }
 
 #[test]
-fn semantic_profile_fingerprints_track_models_but_not_runtime_budgets_or_secret_values() {
-    use crate::config::grammar::{DenseProfileRaw, EmbeddingBackendRaw};
-    let mut embedding = EmbeddingRaw {
-        dense: BTreeMap::from([(
-            "dense".into(),
-            DenseProfileRaw {
-                backend: "remote".into(),
-                model: "model-one".into(),
-                dimension: Some(4),
-            },
-        )]),
-        sparse: BTreeMap::new(),
-        backends: BTreeMap::from([(
-            "remote".into(),
-            EmbeddingBackendRaw {
-                kind: BackendKind::OpenAiCompatible,
-                api_key_env: "UNRESOLVED_TEST_SECRET".into(),
-                base_url: Some("https://example.invalid/v1".into()),
-                endpoint: None,
-                deployment: None,
-                api_version: None,
-                request_timeout_seconds: 30,
-                concurrency: 1,
-                max_attempts: 1,
-                max_batch_inputs: 2,
-                max_input_tokens: 100,
-                max_batch_tokens: 200,
-            },
-        )]),
+fn vector_profile_digest_tracks_the_embedding_descriptor() {
+    let binding = |model: &str| VectorBinding {
+        name: "text".into(),
+        input: "chunk.content".into(),
+        profile: "dense".into(),
+        descriptor: serde_json::json!({"kind": "dense", "model": model}),
+        required: true,
     };
-    let bindings = BTreeMap::from([(
-        "text".into(),
-        VectorBindingRaw {
-            input: "chunk.content".into(),
-            embedding: "dense".into(),
-            required: true,
-            distance: None,
-        },
-    )]);
-    let first = vector_inputs(&bindings, &embedding).expect("pure profile descriptor")["text"].profile_digest;
-    embedding.backends.get_mut("remote").expect("backend").request_timeout_seconds = 45;
-    embedding.backends.get_mut("remote").expect("backend").api_key_env = "ANOTHER_UNRESOLVED_SECRET".into();
-    assert_eq!(vector_inputs(&bindings, &embedding).expect("operational changes")["text"].profile_digest, first);
-    embedding.dense.get_mut("dense").expect("profile").model = "model-two".into();
-    assert_ne!(vector_inputs(&bindings, &embedding).expect("semantic change")["text"].profile_digest, first);
+    let digest = |model: &str| vector_inputs(&[binding(model)]).expect("digest")["text"].profile_digest;
+    assert_eq!(digest("model-one"), digest("model-one"));
+    assert_ne!(digest("model-one"), digest("model-two"));
 }
 
 #[cfg(unix)]

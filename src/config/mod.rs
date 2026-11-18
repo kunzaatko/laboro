@@ -10,7 +10,7 @@
 //! validation, reference resolution, and command-scoped secret resolution.
 //! Configuration is immutable for the process lifetime once resolved.
 
-pub(crate) mod grammar;
+mod grammar;
 
 use std::path::{Path, PathBuf};
 
@@ -149,6 +149,66 @@ impl SemanticVectorConfig {
     }
 }
 
+/// Resolved MinerU execution settings.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct MineruSettings {
+    pub(crate) extra_args: Vec<String>,
+    /// `None` waits for the extraction to complete.
+    pub(crate) timeout: Option<std::time::Duration>,
+}
+
+/// One named vector of a logical collection resolved against the embedding
+/// configuration.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct VectorBinding {
+    pub(crate) name: String,
+    /// Canonical payload path the vector embeds.
+    pub(crate) input: String,
+    /// Configured embedding profile key.
+    pub(crate) profile: String,
+    /// Static, secret-free description of the embedding semantics; identical
+    /// descriptors mean identical embeddings.
+    pub(crate) descriptor: serde_json::Value,
+    pub(crate) required: bool,
+}
+
+fn embedding_descriptor(
+    embedding: &grammar::EmbeddingRaw,
+    profile_key: &str,
+) -> Result<serde_json::Value, ConfigError> {
+    if let Some(profile) = embedding.dense.get(profile_key) {
+        let backend = if profile.backend == "fastembed" {
+            serde_json::json!({"kind": "fastembed", "implementation": "6.0.2"})
+        } else {
+            let backend = embedding.backends.get(&profile.backend).ok_or_else(|| ConfigError::UnresolvedReference {
+                kind: "embedding backend",
+                value: profile.backend.clone(),
+            })?;
+            let kind = match backend.kind {
+                BackendKind::OpenAiCompatible => "openai_compatible",
+                BackendKind::AzureOpenAi => "azure_openai",
+            };
+            serde_json::json!({
+                "kind": kind,
+                "base_url": backend.base_url,
+                "endpoint": backend.endpoint,
+                "deployment": backend.deployment,
+                "api_version": backend.api_version,
+            })
+        };
+        Ok(
+            serde_json::json!({"kind": "dense", "model": profile.model, "dimension": profile.dimension, "backend": backend}),
+        )
+    } else if let Some(profile) = embedding.sparse.get(profile_key) {
+        Ok(serde_json::json!({"kind": "sparse", "model": profile.model, "implementation": "fastembed/6.0.2"}))
+    } else {
+        Err(ConfigError::UnresolvedReference {
+            kind: "embedding profile",
+            value: profile_key.to_owned(),
+        })
+    }
+}
+
 /// Immutable resolved configuration for the process lifetime.
 #[derive(Debug, Clone)]
 pub(crate) struct ResolvedConfig {
@@ -182,12 +242,56 @@ impl ResolvedConfig {
         &self.storage
     }
 
-    pub(crate) fn mineru(&self) -> &grammar::MineruRaw {
-        &self.mineru
+    /// Resolved MinerU execution settings (`timeout_seconds = 0` means no
+    /// application-imposed deadline).
+    pub(crate) fn mineru(&self) -> MineruSettings {
+        MineruSettings {
+            extra_args: self.mineru.extra_args.clone(),
+            timeout: (self.mineru.timeout_seconds != 0)
+                .then(|| std::time::Duration::from_secs(self.mineru.timeout_seconds)),
+        }
     }
 
-    pub(crate) fn semantic_vector(&self) -> &SemanticVectorConfig {
+    #[cfg(test)]
+    fn semantic_vector(&self) -> &SemanticVectorConfig {
         &self.semantic
+    }
+
+    /// True when a `[collections]` namespace is configured.
+    pub(crate) fn has_collections(&self) -> bool {
+        self.semantic.collections.is_some()
+    }
+
+    /// The named vector bindings of one logical collection, each with its
+    /// static embedding-profile descriptor. Resolution never reads credential
+    /// references or initializes embedding models; operational timeout, batch
+    /// and retry settings are excluded from the descriptor because they do not
+    /// change embedding semantics.
+    pub(crate) fn vector_bindings(&self, logical_key: &str) -> Result<Vec<VectorBinding>, ConfigError> {
+        let collection =
+            self.semantic.collections.as_ref().and_then(|collections| collections.entries.get(logical_key));
+        let collection = collection.ok_or_else(|| ConfigError::UnresolvedReference {
+            kind: "logical collection",
+            value: logical_key.to_owned(),
+        })?;
+        let Some(bindings) = &collection.vectors else {
+            return Ok(Vec::new());
+        };
+        let embedding = self.semantic.embedding.as_ref().ok_or_else(|| ConfigError::InvalidCrossField {
+            message: "vector profiles require embedding configuration".into(),
+        })?;
+        bindings
+            .iter()
+            .map(|(name, binding)| {
+                Ok(VectorBinding {
+                    name: name.clone(),
+                    input: binding.input.clone(),
+                    profile: binding.embedding.clone(),
+                    descriptor: embedding_descriptor(embedding, &binding.embedding)?,
+                    required: binding.required,
+                })
+            })
+            .collect()
     }
 
     #[expect(dead_code, reason = "deferred integration; wire in or delete (bd ZoteroMCP-irh)")]
@@ -751,8 +855,53 @@ api_key_env = "QDRANT_API_KEY"
         assert_eq!(resolved.zotero().library_type, "users");
         assert_eq!(resolved.zotero().library_id, 0);
         assert_eq!(resolved.zotero().local_base_url, "http://localhost:23119/api/");
-        assert_eq!(resolved.mineru().timeout_seconds, 0);
+        assert_eq!(resolved.mineru().timeout, None);
         assert!(!resolved.semantic_vector().has_complete_search_configuration());
+    }
+
+    fn remote_binding_config(model: &str, timeout_seconds: u32, api_key_env: &str) -> String {
+        format!(
+            r#"
+[embedding.backends.openai]
+type = "openai_compatible"
+base_url = "https://api.openai.com/v1"
+api_key_env = "{api_key_env}"
+request_timeout_seconds = {timeout_seconds}
+
+[embedding.dense.remote_small]
+backend = "openai"
+model = "{model}"
+dimension = 4
+
+[collections]
+default = "papers"
+
+[collections.papers]
+qdrant_name = "zotero-papers"
+provider = "mineru"
+
+[collections.papers.vectors.text]
+input = "chunk.content"
+embedding = "remote_small"
+"#
+        )
+    }
+
+    #[test]
+    fn vector_binding_descriptors_track_models_but_not_runtime_budgets_or_secret_references() {
+        let descriptor = |model, timeout, key| {
+            let resolved = ok(Some(&remote_binding_config(model, timeout, key)), &[]);
+            resolved.vector_bindings("papers").expect("bindings").remove(0).descriptor
+        };
+        let first = descriptor("model-one", 30, "UNRESOLVED_TEST_SECRET");
+        assert_eq!(descriptor("model-one", 45, "ANOTHER_UNRESOLVED_SECRET"), first);
+        assert_ne!(descriptor("model-two", 30, "UNRESOLVED_TEST_SECRET"), first);
+    }
+
+    #[test]
+    fn vector_bindings_reject_unknown_logical_collections() {
+        let resolved = ok(Some(&remote_binding_config("m", 30, "K")), &[]);
+        assert!(matches!(resolved.vector_bindings("missing"), Err(ConfigError::UnresolvedReference { .. })));
     }
 
     #[test]

@@ -234,7 +234,7 @@ pub(crate) async fn run_index_sync(
     into: Option<String>,
 ) -> anyhow::Result<std::process::ExitCode> {
     let resolved = load_config(selectors.config_source())?;
-    let selection = if into.is_some() || resolved.semantic_vector().collections.is_some() {
+    let selection = if into.is_some() || resolved.has_collections() {
         Some(resolve_collection(&resolved, into.as_deref())?)
     } else {
         None
@@ -269,14 +269,10 @@ async fn indexing_service(resolved: &ResolvedConfig) -> anyhow::Result<IndexServ
     use secrecy::ExposeSecret;
     let secret = resolved.zotero_api_secret()?.map(|secret| secret.expose_secret().to_owned());
     let source = ZoteroDriver::new(&resolved.zotero_capability_value(secret)?, TransportEnablement::all()).await?;
-    let raw = resolved.mineru();
+    let mineru = resolved.mineru();
     let config = MineruCliConfig {
-        extra_args: raw.extra_args.clone(),
-        timeout: if raw.timeout_seconds == 0 {
-            None
-        } else {
-            Some(std::time::Duration::from_secs(raw.timeout_seconds))
-        },
+        extra_args: mineru.extra_args,
+        timeout: mineru.timeout,
         ..Default::default()
     };
     Ok(IndexService::new(source, resolved.storage().clone(), config)?)
@@ -286,20 +282,7 @@ fn selected_vectors(
     resolved: &ResolvedConfig,
     selection: &CollectionSelection,
 ) -> anyhow::Result<BTreeMap<String, VectorInput>> {
-    let semantic = resolved.semantic_vector();
-    let collection = semantic
-        .collections
-        .as_ref()
-        .and_then(|collections| collections.entries.get(&selection.logical_key))
-        .ok_or_else(|| anyhow::anyhow!("unknown logical collection"))?;
-    let Some(bindings) = &collection.vectors else {
-        return Ok(BTreeMap::new());
-    };
-    let embedding = semantic
-        .embedding
-        .as_ref()
-        .ok_or_else(|| anyhow::anyhow!("vector profiles require embedding configuration"))?;
-    Ok(orchestration::vector_inputs(bindings, embedding)?)
+    Ok(orchestration::vector_inputs(&resolved.vector_bindings(&selection.logical_key)?)?)
 }
 
 fn safe_text(value: &str) -> String {

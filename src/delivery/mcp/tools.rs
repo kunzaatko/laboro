@@ -41,87 +41,50 @@ use super::models::*;
 /// MCP server exposing Zotero read and write tools as thin adapters over the
 /// shared [`ZoteroDriver`] and its selected services.
 ///
-/// The server holds one configured driver built from environment configuration.
-/// Tool handlers delegate through that driver and wrap results into structured
-/// MCP responses that preserve Zotero version context. Read handlers use the
-/// actual selected backend (`local-api` when available, otherwise `web-api`);
-/// write handlers always route through `web-api` (ARCHITECTURE.md invariant
-/// #3).
+/// The server holds one verified driver. Tool handlers delegate through that
+/// driver and wrap results into structured MCP responses that preserve Zotero
+/// version context. Read handlers use the actual selected backend (`local-api`
+/// when available, otherwise `web-api`); write handlers always route through
+/// `web-api` (ARCHITECTURE.md invariant #3).
 ///
 /// ## Active Library Context
 ///
-/// The active Zotero library identity is sourced from [`ZoteroConfig`] at
-/// [`configure`](Self::configure) time. Core tool inputs do NOT accept
-/// per-call `library_id` or `library_type`. Every tool result includes the
-/// active library identity in its `context` field.
+/// The active Zotero library identity is owned by the driver. Core tool inputs
+/// do NOT accept per-call `library_id` or `library_type`. Every tool result
+/// includes the active library identity in its `context` field.
 ///
-/// ## Two-Stage Construction
+/// ## Construction
 ///
-/// 1. [`new`](ZoteroMcpServer::new) builds the server cheaply — tool metadata is
-///    compiled by the `#[tool_router]` macro and is available immediately. No
-///    environment variables, network, or config are needed.
-/// 2. [`configure`](ZoteroMcpServer::configure) constructs a [`ZoteroDriver`]
-///    (async — it verifies local/remote transports) and retains it. Until this
-///    is called, tool handlers return an "unconfigured" MCP error rather than
-///    panicking.
+/// A server only exists with a driver: [`new`](ZoteroMcpServer::new) takes an
+/// already-built [`ZoteroDriver`], and [`connect`](ZoteroMcpServer::connect)
+/// builds one from a [`ZoteroConfig`] (async — it verifies the local and
+/// remote transports). Tool metadata is compiled by the `#[tool_router]` macro
+/// and is available without a server via
+/// [`ZoteroLibraryTools::tool_router()`].
 #[derive(Clone)]
 pub struct ZoteroLibraryTools {
     /// The [`ZoteroDriver`] that owns the verified typed clients and read/write
-    /// service selection, injected by [`configure`](ZoteroLibraryTools::configure).
-    /// `None` until configured — tool handlers return an error in that state.
-    driver: Option<ZoteroDriver>,
+    /// service selection.
+    driver: ZoteroDriver,
 }
 
 impl ZoteroLibraryTools {
-    /// Creates a new, unconfigured MCP server.
-    ///
-    /// Tool metadata (names, descriptions, parameter schemas) is compiled
-    /// statically by the `#[tool_router]` macro and is available immediately
-    /// via [`ZoteroLibraryTools::tool_router()`]. Tool handlers are NOT
-    /// operational until [`configure`](Self::configure) is called.
-    pub fn new() -> Self {
+    /// Creates a server over an already-constructed driver.
+    pub const fn new(driver: ZoteroDriver) -> Self {
         Self {
-            driver: None,
+            driver,
         }
     }
 
-    /// Configures the server with a [`ZoteroConfig`], building a [`ZoteroDriver`]
-    /// and retaining it for all tool interactions.
-    ///
-    /// The driver validates the enabled local transport (health check) and
-    /// authenticates the enabled remote transport (key + library check)
-    /// asynchronously, retaining only verified typed clients. It owns the
-    /// active library identity used in every tool result's `context`.
-    ///
-    /// Returns `anyhow::Result` because construction may fail at this wiring
-    /// boundary (e.g. an unparseable library ID); a `None` driver state is left
-    /// to the caller only via [`new`](Self::new) + error here.
-    pub async fn configure(self, config: &ZoteroConfig) -> anyhow::Result<Self> {
-        self.configure_with_enablement(config, TransportEnablement::all()).await
+    /// Builds a driver from a [`ZoteroConfig`] with all transports enabled and
+    /// default client policies, then wraps it in a server.
+    pub async fn connect(config: &ZoteroConfig) -> anyhow::Result<Self> {
+        Self::connect_with_policies(config, TransportEnablement::all(), &ClientPolicies::default()).await
     }
 
-    /// Configures the server with an explicit transport enablement policy.
-    ///
-    /// This provides a construction seam for independently enabling local and
-    /// remote transports while preserving [`configure`](Self::configure) as the
-    /// default-all behavior.
-    pub async fn configure_with_enablement(
-        self,
-        config: &ZoteroConfig,
-        enablement: TransportEnablement,
-    ) -> anyhow::Result<Self> {
-        let policies = ClientPolicies::default();
-        self.configure_with_policies(config, enablement, &policies).await
-    }
-
-    /// Configures the server with explicit transport enablement and client
-    /// execution policies.
-    ///
-    /// This exposes the policy-injection seam from the MCP router boundary so
-    /// future app configuration can wire non-default transport policies without
-    /// bypassing this adapter layer.
-    pub async fn configure_with_policies(
-        mut self,
+    /// Builds a driver with explicit transport enablement and client execution
+    /// policies, then wraps it in a server.
+    pub async fn connect_with_policies(
         config: &ZoteroConfig,
         enablement: TransportEnablement,
         policies: &ClientPolicies,
@@ -129,35 +92,26 @@ impl ZoteroLibraryTools {
         let driver = ZoteroDriver::new_with_policies(config, enablement, policies)
             .await
             .map_err(|e| anyhow::anyhow!("failed to configure Zotero driver: {e}"))?;
-        self.driver = Some(driver);
-        Ok(self)
-    }
-
-    /// Returns the configured [`ZoteroDriver`], or an MCP error if
-    /// [`configure`](Self::configure) has not been called.
-    fn driver(&self) -> Result<&ZoteroDriver, McpError> {
-        self.driver
-            .as_ref()
-            .ok_or_else(|| McpError::internal_error("server is not configured — call configure() first", None))
+        Ok(Self::new(driver))
     }
 
     /// Returns the selected read service (local-first, remote fallback), or an
     /// MCP error when no usable read backend exists.
     fn read_service(&self) -> Result<crate::zotero::driver::SelectedReadService<'_>, McpError> {
-        self.driver()?.read_service().map_err(|e| McpError::internal_error(e.to_string(), None))
+        self.driver.read_service().map_err(|e| McpError::internal_error(e.to_string(), None))
     }
 
     /// Returns the remote write facade, or an MCP error when no authenticated
     /// remote backend is available.
     fn write_service(&self) -> Result<crate::zotero::driver::SelectedWriteService<'_>, McpError> {
-        self.driver()?.write_service().map_err(|e| McpError::internal_error(e.to_string(), None))
+        self.driver.write_service().map_err(|e| McpError::internal_error(e.to_string(), None))
     }
 
     /// Returns the active library identity for tool result context, or an
     /// MCP error if the server is not configured.
     fn library_context(&self, source: &str, library_version: Option<i64>) -> Result<ToolContext, McpError> {
         Ok(ToolContext {
-            library: self.driver()?.library_identity(),
+            library: self.driver.library_identity(),
             source: source.to_owned(),
             library_version,
         })
@@ -186,12 +140,6 @@ impl ZoteroLibraryTools {
             partial_failures: Vec::new(),
         };
         Ok(read_result_success(result))
-    }
-}
-
-impl Default for ZoteroLibraryTools {
-    fn default() -> Self {
-        Self::new()
     }
 }
 
@@ -1270,25 +1218,11 @@ mod tests {
         }
     }
 
-    #[test]
-    fn mcp_server_new_leaves_driver_unconfigured() {
-        let server = ZoteroMcpServer::new();
-        assert!(server.driver.is_none(), "new() must leave driver unconfigured");
-    }
-
     #[tokio::test]
-    async fn mcp_server_configure_populates_driver() {
-        let server = ZoteroMcpServer::new().configure(&test_config()).await.expect("configure should succeed");
-        assert!(server.driver.is_some(), "driver must be configured");
-    }
-
-    #[tokio::test]
-    async fn mcp_server_configure_without_api_key_still_populates_driver() {
+    async fn mcp_server_connects_without_an_api_key() {
         let mut config = test_config();
         config.api_key = None;
-        let server =
-            ZoteroMcpServer::new().configure(&config).await.expect("configure should succeed even without API key");
-        assert!(server.driver.is_some(), "driver must still be configured without an API key");
+        ZoteroMcpServer::connect(&config).await.expect("connect should succeed even without API key");
     }
 
     // ===================================================================
@@ -1301,7 +1235,7 @@ mod tests {
 
     #[tokio::test]
     async fn library_context_for_reads_sets_local_api_source() {
-        let server = ZoteroMcpServer::new().configure(&test_config()).await.expect("configure should succeed");
+        let server = ZoteroMcpServer::connect(&test_config()).await.expect("configure should succeed");
         let ctx = server
             .library_context("local-api", Some(42))
             .expect("library_context should succeed on a configured server");
@@ -1313,7 +1247,7 @@ mod tests {
 
     #[tokio::test]
     async fn library_context_for_writes_sets_web_api_source() {
-        let server = ZoteroMcpServer::new().configure(&test_config()).await.expect("configure should succeed");
+        let server = ZoteroMcpServer::connect(&test_config()).await.expect("configure should succeed");
         let ctx =
             server.library_context("web-api", Some(99)).expect("library_context should succeed on a configured server");
         assert_eq!(ctx.source, "web-api");
@@ -1324,19 +1258,10 @@ mod tests {
 
     #[tokio::test]
     async fn library_context_supports_missing_version() {
-        let server = ZoteroMcpServer::new().configure(&test_config()).await.expect("configure should succeed");
+        let server = ZoteroMcpServer::connect(&test_config()).await.expect("configure should succeed");
         let ctx =
             server.library_context("local-api", None).expect("library_context should succeed on a configured server");
         assert!(ctx.library_version.is_none(), "library_version should be None when not provided");
-    }
-
-    #[test]
-    fn library_context_fails_on_unconfigured_server() {
-        let server = ZoteroMcpServer::new();
-        assert!(
-            server.library_context("local-api", None).is_err(),
-            "library_context must fail on an unconfigured server"
-        );
     }
 
     // ===================================================================
@@ -1346,7 +1271,7 @@ mod tests {
 
     #[tokio::test]
     async fn build_write_envelope_sets_web_api_source() {
-        let server = ZoteroMcpServer::new().configure(&test_config()).await.expect("configure should succeed");
+        let server = ZoteroMcpServer::connect(&test_config()).await.expect("configure should succeed");
         let envelope =
             build_write_envelope(&server, &[], &WriteOptions::default(), "items").expect("envelope should build");
         assert_eq!(envelope.context.source, "web-api", "write envelope must route through web-api");
@@ -1354,7 +1279,7 @@ mod tests {
 
     #[tokio::test]
     async fn build_write_envelope_with_empty_outcomes_has_zero_results() {
-        let server = ZoteroMcpServer::new().configure(&test_config()).await.expect("configure should succeed");
+        let server = ZoteroMcpServer::connect(&test_config()).await.expect("configure should succeed");
         let envelope =
             build_write_envelope(&server, &[], &WriteOptions::default(), "items").expect("envelope should build");
         assert!(envelope.results.is_empty());
@@ -1557,14 +1482,13 @@ mod tests {
 
         // Mock-server tests must not inherit the production throttle/backoff
         // policies — they exercise routing/dispatch, not rate limiting.
-        let server = ZoteroMcpServer::new()
-            .configure_with_policies(
-                &config_at_urls(&mock_server.base_url(), &mock_server.base_url(), Some(api_key)),
-                TransportEnablement::all(),
-                &no_throttle_no_backoff_policies(),
-            )
-            .await
-            .expect("configure should succeed");
+        let server = ZoteroMcpServer::connect_with_policies(
+            &config_at_urls(&mock_server.base_url(), &mock_server.base_url(), Some(api_key)),
+            TransportEnablement::all(),
+            &no_throttle_no_backoff_policies(),
+        )
+        .await
+        .expect("configure should succeed");
 
         let search_result = server
             .zotero_search_items(Parameters(SearchItemsParams {
@@ -1651,14 +1575,13 @@ mod tests {
             then.not_found();
         });
 
-        let server = ZoteroMcpServer::new()
-            .configure_with_policies(
-                &config_at_urls(&mock_server.base_url(), &mock_server.base_url(), Some(api_key)),
-                TransportEnablement::all(),
-                &no_throttle_no_backoff_policies(),
-            )
-            .await
-            .expect("configure should succeed");
+        let server = ZoteroMcpServer::connect_with_policies(
+            &config_at_urls(&mock_server.base_url(), &mock_server.base_url(), Some(api_key)),
+            TransportEnablement::all(),
+            &no_throttle_no_backoff_policies(),
+        )
+        .await
+        .expect("configure should succeed");
 
         let result = server
             .zotero_get_attachment_content(Parameters(GetAttachmentContentParams {
@@ -1715,14 +1638,13 @@ mod tests {
                 .header(LAST_MODIFIED_VERSION_HEADER, "11");
         });
 
-        let server = ZoteroMcpServer::new()
-            .configure_with_policies(
-                &config_at_urls(&mock_server.base_url(), &mock_server.base_url(), Some(api_key)),
-                TransportEnablement::all(),
-                &no_throttle_no_backoff_policies(),
-            )
-            .await
-            .expect("configure should succeed");
+        let server = ZoteroMcpServer::connect_with_policies(
+            &config_at_urls(&mock_server.base_url(), &mock_server.base_url(), Some(api_key)),
+            TransportEnablement::all(),
+            &no_throttle_no_backoff_policies(),
+        )
+        .await
+        .expect("configure should succeed");
 
         let result = server
             .zotero_get_attachment_content(Parameters(GetAttachmentContentParams {
@@ -1773,14 +1695,13 @@ mod tests {
             then.ok(&empty).into_inner().header(LAST_MODIFIED_VERSION_HEADER, "20");
         });
 
-        let server = ZoteroMcpServer::new()
-            .configure_with_policies(
-                &config_at_urls(&mock_server.base_url(), &mock_server.base_url(), Some(api_key)),
-                TransportEnablement::all(),
-                &no_throttle_no_backoff_policies(),
-            )
-            .await
-            .expect("configure should succeed");
+        let server = ZoteroMcpServer::connect_with_policies(
+            &config_at_urls(&mock_server.base_url(), &mock_server.base_url(), Some(api_key)),
+            TransportEnablement::all(),
+            &no_throttle_no_backoff_policies(),
+        )
+        .await
+        .expect("configure should succeed");
 
         let result = server
             .zotero_get_attachment_content(Parameters(GetAttachmentContentParams {
@@ -1821,17 +1742,16 @@ mod tests {
             then.ok(&empty.into()).into_inner().header(LAST_MODIFIED_VERSION_HEADER, "21");
         });
 
-        let local_router = ZoteroMcpServer::new()
-            .configure_with_policies(
-                &config_at_urls(&local_server.base_url(), &local_server.base_url(), Some(api_key)),
-                TransportEnablement {
-                    local: true,
-                    remote: false,
-                },
-                &no_throttle_no_backoff_policies(),
-            )
-            .await
-            .expect("local-only configure should succeed");
+        let local_router = ZoteroMcpServer::connect_with_policies(
+            &config_at_urls(&local_server.base_url(), &local_server.base_url(), Some(api_key)),
+            TransportEnablement {
+                local: true,
+                remote: false,
+            },
+            &no_throttle_no_backoff_policies(),
+        )
+        .await
+        .expect("local-only configure should succeed");
 
         let local_result = local_router
             .zotero_search_items(Parameters(SearchItemsParams {
@@ -1859,17 +1779,16 @@ mod tests {
             then.ok(&empty.into()).into_inner().header(LAST_MODIFIED_VERSION_HEADER, "31");
         });
 
-        let remote_router = ZoteroMcpServer::new()
-            .configure_with_policies(
-                &config_at_urls(&remote_server.base_url(), &remote_server.base_url(), Some(api_key)),
-                TransportEnablement {
-                    local: false,
-                    remote: true,
-                },
-                &no_throttle_no_backoff_policies(),
-            )
-            .await
-            .expect("remote-only configure should succeed");
+        let remote_router = ZoteroMcpServer::connect_with_policies(
+            &config_at_urls(&remote_server.base_url(), &remote_server.base_url(), Some(api_key)),
+            TransportEnablement {
+                local: false,
+                remote: true,
+            },
+            &no_throttle_no_backoff_policies(),
+        )
+        .await
+        .expect("remote-only configure should succeed");
 
         let remote_result = remote_router
             .zotero_search_items(Parameters(SearchItemsParams {
@@ -1891,17 +1810,16 @@ mod tests {
 
     #[tokio::test]
     async fn read_handler_returns_error_when_no_backend_is_usable() {
-        let router = ZoteroMcpServer::new()
-            .configure_with_policies(
-                &config_at_urls("http://127.0.0.1:1", "http://127.0.0.1:2", None),
-                TransportEnablement {
-                    local: false,
-                    remote: false,
-                },
-                &no_throttle_no_backoff_policies(),
-            )
-            .await
-            .expect("configure should succeed with transports disabled");
+        let router = ZoteroMcpServer::connect_with_policies(
+            &config_at_urls("http://127.0.0.1:1", "http://127.0.0.1:2", None),
+            TransportEnablement {
+                local: false,
+                remote: false,
+            },
+            &no_throttle_no_backoff_policies(),
+        )
+        .await
+        .expect("configure should succeed with transports disabled");
 
         let result = router
             .zotero_search_items(Parameters(SearchItemsParams {
@@ -1939,14 +1857,13 @@ mod tests {
             then.ok(&empty.into()).into_inner().header(LAST_MODIFIED_VERSION_HEADER, "40");
         });
 
-        let router = ZoteroMcpServer::new()
-            .configure_with_policies(
-                &config_at_urls(&local_server.base_url(), &remote_server.base_url(), Some(api_key)),
-                TransportEnablement::all(),
-                &no_throttle_no_backoff_policies(),
-            )
-            .await
-            .expect("configure should succeed");
+        let router = ZoteroMcpServer::connect_with_policies(
+            &config_at_urls(&local_server.base_url(), &remote_server.base_url(), Some(api_key)),
+            TransportEnablement::all(),
+            &no_throttle_no_backoff_policies(),
+        )
+        .await
+        .expect("configure should succeed");
 
         let result = router
             .zotero_search_items(Parameters(SearchItemsParams {
