@@ -34,7 +34,6 @@ pub(crate) mod generated;
 pub(crate) mod indexing;
 pub(crate) mod indexing_service;
 pub(crate) mod indexing_source;
-mod payload_fields;
 pub(crate) mod service;
 pub(crate) mod transport;
 

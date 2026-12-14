@@ -1,16 +1,14 @@
-use std::collections::BTreeMap;
 use std::num::NonZeroU64;
 
 use super::IndexingSourceError;
 use super::IndexingSourceReads;
 use super::PAGE_LIMIT;
-use super::{CollectionNode, membership_records};
 use crate::zotero::client::{Client, Source, no_throttle_no_backoff_policies};
 use crate::zotero::driver::{LocalClient, RemoteClient};
 use crate::zotero::generated::zotero_web::types;
 use crate::zotero::indexing_source::{
-    AttachmentSource, ItemSelector, LibraryIdentity, LibraryType, ObjectVersion, ObservationSource,
-    ParentPayloadFields, ResolvedParentItem, SourceOutcome, TitleSelector, ZoteroObservationIdentity,
+    AttachmentSource, ItemSelector, LibraryIdentity, LibraryType, ObjectVersion, ObservationSource, ResolvedParentItem,
+    SourceOutcome, TitleSelector, ZoteroObservationIdentity,
 };
 use crate::zotero::service::ZoteroService;
 use crate::zotero::{config::ZoteroConfig, transport::LAST_MODIFIED_VERSION_HEADER};
@@ -186,16 +184,6 @@ fn raw_attachment_item() -> Value {
     ])
 }
 
-fn mock_collection_path(server: &httpmock::MockServer, key: &str, name: &str, parent: Option<&str>) {
-    server.get_collection(|when, then| {
-        when.library_type(types::LibraryType::Users)
-            .library_id(0)
-            .collection_key(&key.parse().expect("valid collection key"))
-            .zotero_api_version(3);
-        then.ok(&collection(key, name, parent)).into_inner();
-    });
-}
-
 fn item(key: &str, version: i64, item_type: &str, title: &str) -> types::Item {
     types::Item {
         data: types::ReadItemData {
@@ -227,7 +215,7 @@ fn parent_with_selected_attachment(selected_attachment_key: Option<&str>) -> Res
         "PARENTAB".to_owned(),
         version,
         ZoteroObservationIdentity::new(ObservationSource::Local, Some(version), None),
-        ParentPayloadFields::default(),
+        serde_json::Value::Null,
         selected_attachment_key.map(str::to_owned),
     )
 }
@@ -238,53 +226,6 @@ fn raw_parent_with_key(key: &str, title: &str) -> Value {
     item["data"]["key"] = json!(key);
     item["data"]["title"] = json!(title);
     item
-}
-
-#[test]
-fn incomplete_collection_ancestor_chains_are_not_emitted_as_full_paths() {
-    let cyclic = BTreeMap::from([
-        (
-            "COLL0001".to_owned(),
-            CollectionNode {
-                name: "One".into(),
-                parent_key: Some("COLL0002".into()),
-            },
-        ),
-        (
-            "COLL0002".to_owned(),
-            CollectionNode {
-                name: "Two".into(),
-                parent_key: Some("COLL0001".into()),
-            },
-        ),
-    ]);
-    assert!(membership_records(&["COLL0001".into()], &cyclic).is_empty());
-
-    let missing_ancestor = BTreeMap::from([(
-        "LEAF2345".to_owned(),
-        CollectionNode {
-            name: "Leaf".into(),
-            parent_key: Some("RUTA2345".into()),
-        },
-    )]);
-    assert!(membership_records(&["LEAF2345".into()], &missing_ancestor).is_empty());
-}
-
-#[tokio::test]
-async fn failed_collection_ancestor_reads_never_return_partial_membership_payloads() {
-    let server = httpmock::MockServer::start();
-    let mut parent = raw_parent_item(&[]);
-    parent["data"]["collections"] = json!(["LEAF2345"]);
-    mock_raw_item_get(&server, "PARENTAB", &parent);
-    mock_collection_path(&server, "LEAF2345", "Leaf", Some("RUTA2345"));
-    server.mock(|when, then| {
-        when.method(httpmock::Method::GET).path("/users/0/collections/RUTA2345");
-        then.status(404).body("missing ancestor");
-    });
-
-    let service = local_service(&server);
-    let result = service.resolve_parent_item(&ItemSelector::Key("PARENTAB".into())).await;
-    assert!(result.is_err(), "a failed ancestor fetch must not become a partial membership path");
 }
 
 // --- pure helpers ---
@@ -370,7 +311,7 @@ async fn title_resolution_pages_all_results_and_matches_exactly() {
         .await
         .expect("unique title match");
     assert_eq!(resolved.key, "BBBB2345");
-    assert_eq!(resolved.payload.title.as_deref(), Some("Distributed"));
+    assert_eq!(resolved.title(), Some("Distributed"));
     assert_eq!(resolved.version, ObjectVersion(2));
 }
 
@@ -867,8 +808,8 @@ async fn all_parent_enumeration_pages_and_curates_top_level_items() {
     let service = local_service(&server);
     let parents = service.resolve_all_parent_items().await.expect("all parent pages resolve");
     assert_eq!(parents.iter().map(|parent| parent.key.as_str()).collect::<Vec<_>>(), ["PARENTAB", "PARENTXY"]);
-    assert_eq!(parents[0].payload.title.as_deref(), Some("First parent"));
-    assert_eq!(parents[1].payload.title.as_deref(), Some("Second parent"));
+    assert_eq!(parents[0].title(), Some("First parent"));
+    assert_eq!(parents[1].title(), Some("Second parent"));
 }
 
 #[tokio::test]
@@ -972,12 +913,7 @@ async fn collection_traversal_reaches_descendants_and_deduplicates() {
         .expect("traversal succeeds through the cycle");
     assert_eq!(resolved.len(), 1, "the descendant item resolves exactly once");
     assert_eq!(resolved[0].key, "DCMT2345");
-    let collections = &resolved[0].payload.collections;
-    assert_eq!(collections.len(), 1);
-    assert_eq!(
-        collections[0].path, "Root Collection / Child Collection / Grandchild",
-        "membership path spans the full ancestor chain"
-    );
+    assert_eq!(resolved[0].data["collections"], json!(["GRND2345"]), "collections are carried as keys");
 }
 
 #[tokio::test]
@@ -1065,9 +1001,7 @@ async fn subcollection_listing_paginates_before_traversal() {
     page2_mock.assert();
     assert_eq!(resolved.len(), 1, "the deep item resolves exactly once");
     assert_eq!(resolved[0].key, "DEEP2234");
-    let collections = &resolved[0].payload.collections;
-    assert_eq!(collections.len(), 1);
-    assert_eq!(collections[0].path, "Root Collection / Deep Child");
+    assert_eq!(resolved[0].data["collections"], json!([deep_child_key]));
 }
 
 fn collection(key: &str, name: &str, parent: Option<&str>) -> types::Collection {
@@ -1162,45 +1096,4 @@ async fn local_probe_classifies_a_dangling_redirect_as_missing_bytes() {
         .await
         .expect_err("a redirect to a nonexistent file is missing bytes");
     assert!(matches!(outcome, SourceOutcome::MissingBytes { .. }));
-}
-
-#[tokio::test]
-async fn ancestor_cycles_terminate_and_omit_incomplete_memberships() {
-    let server = httpmock::MockServer::start();
-    // A <-> B malformed parent cycle: the item's member collection A
-    // resolves, but the root-to-leaf path stays partial.
-    server.get_collection(|when, then| {
-        when.library_type(types::LibraryType::Users)
-            .library_id(0)
-            .collection_key(&"CYCLAA23".parse().expect("valid key"))
-            .zotero_api_version(3);
-        then.ok(&collection("CYCLAA23", "Cycle A", Some("CYCLBB23"))).into_inner();
-    });
-    server.get_collection(|when, then| {
-        when.library_type(types::LibraryType::Users)
-            .library_id(0)
-            .collection_key(&"CYCLBB23".parse().expect("valid key"))
-            .zotero_api_version(3);
-        then.ok(&collection("CYCLBB23", "Cycle B", Some("CYCLAA23"))).into_inner();
-    });
-    server.get_item(|when, then| {
-        when.library_type(types::LibraryType::Users)
-            .library_id(0)
-            .item_key(&"CYCLIT23".parse().expect("valid key"))
-            .zotero_api_version(3);
-        then.ok(&{
-            let mut parent = item("CYCLIT23", 2, "journalArticle", "Cycled Item");
-            parent.data.collections = vec!["CYCLAA23".into()];
-            parent
-        })
-        .into_inner();
-    });
-
-    let service = local_service(&server);
-    let resolved = service
-        .resolve_parent_item(&ItemSelector::Key("CYCLIT23".to_owned()))
-        .await
-        .expect("resolution terminates despite the ancestor cycle");
-    let collections = &resolved.payload.collections;
-    assert!(collections.is_empty(), "a cycle cannot be presented as a complete membership path");
 }

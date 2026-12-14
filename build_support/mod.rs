@@ -13,7 +13,6 @@ use std::path::PathBuf;
 pub(crate) mod coordinator;
 pub(crate) mod output;
 pub(crate) mod zotero;
-pub(crate) mod zotero_schema;
 
 /// Shared error type for every build-support generator.
 ///

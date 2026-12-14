@@ -44,13 +44,10 @@ fn generation_settings() -> GenerationSettings {
 }
 
 /// Read and parse the Zotero web API OpenAPI schema.
-pub(crate) fn load_document(spec_path: &Path) -> BuildResult<serde_json::Value> {
+pub(crate) fn load_spec(spec_path: &Path) -> BuildResult<OpenAPI> {
     let schema_content = fs::read_to_string(spec_path).map_err(|e| format!("failed to read OpenAPI schema: {e}"))?;
     eprintln!("[INFO] Schema size: {} bytes", schema_content.len());
-
-    let schema: serde_json::Value =
-        serde_json::from_str(&schema_content).map_err(|e| format!("failed to parse JSON: {e}"))?;
-    Ok(schema)
+    Ok(serde_json::from_str(&schema_content).map_err(|e| format!("failed to parse OpenAPI schema: {e}"))?)
 }
 
 /// Generate the builder-pattern client into `dest`.

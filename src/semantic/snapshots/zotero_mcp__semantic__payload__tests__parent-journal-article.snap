@@ -1,0 +1,35 @@
+---
+source: src/semantic/payload.rs
+expression: "serde_json::to_string_pretty(&parent_item_payload(&data)).expect(\"serializes\")"
+---
+{
+  "DOI": "10.1000/jml.2019.3",
+  "ISSN": "1532-4435",
+  "abstractNote": "We revisit the transformer architecture.",
+  "collections": [
+    "COLL0001",
+    "COLL0002"
+  ],
+  "creators": [
+    "Lovelace, Ada",
+    "The Editorial Board"
+  ],
+  "date": "March 2019",
+  "dateAdded": "2024-01-02T03:04:05Z",
+  "dateModified": "2024-02-03T04:05:06Z",
+  "issue": "3",
+  "itemType": "journalArticle",
+  "key": "ABCD2345",
+  "language": "en",
+  "pages": "1-35",
+  "publicationTitle": "Journal of Machine Learning",
+  "tags": [
+    "transformers",
+    "nlp"
+  ],
+  "title": "Attention Is All You Need Revisited",
+  "url": "https://example.org/jml/2019/3",
+  "version": 412,
+  "volume": "20",
+  "year": 2019
+}

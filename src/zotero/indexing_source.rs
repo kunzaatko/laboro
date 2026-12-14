@@ -27,10 +27,6 @@ use std::fmt;
 use thiserror::Error;
 use unicode_normalization::UnicodeNormalization;
 
-pub(crate) use crate::zotero::payload_fields::{
-    AttachmentPayloadFields, CollectionMembership, CuratedCreator, CuratedLink, CuratedTag, ParentPayloadFields,
-};
-
 /// Canonical ASCII library-type identity values (`users` or `groups`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -455,21 +451,8 @@ pub(crate) enum SourceOutcome {
     },
 }
 
-/// One readable collection membership: the collection's display name and its
-/// full human-readable hierarchical path (root-to-leaf names joined with
-/// `" / "`). Used for curated payload membership metadata; internal
-/// collection keys remain resolver/ledger values.
-impl CollectionMembership {
-    pub(crate) fn new(name: String, path: String) -> Self {
-        Self {
-            name,
-            path,
-        }
-    }
-}
-
-/// One resolved parent item: stable identity plus its curated payload field
-/// set. Local numeric database IDs never cross this boundary; item keys are
+/// One resolved parent item: stable identity plus its item `data` JSON (with
+/// the envelope `key` and `version` merged in). Local numeric database IDs never cross this boundary; item keys are
 /// the persisted identity.
 ///
 /// The optional `selected_attachment_key` records an attachment-first
@@ -482,25 +465,30 @@ pub(crate) struct ResolvedParentItem {
     pub(crate) key: String,
     pub(crate) version: ObjectVersion,
     pub(crate) observation: ZoteroObservationIdentity,
-    pub(crate) payload: ParentPayloadFields,
+    pub(crate) data: serde_json::Value,
     /// The attachment key that referred to this parent during an
     /// attachment-first resolution, when one did.
     pub(crate) selected_attachment_key: Option<String>,
 }
 
 impl ResolvedParentItem {
+    /// The parent's title, when it has one.
+    pub(crate) fn title(&self) -> Option<&str> {
+        self.data.get("title").and_then(serde_json::Value::as_str)
+    }
+
     pub(crate) fn new(
         key: String,
         version: ObjectVersion,
         observation: ZoteroObservationIdentity,
-        payload: ParentPayloadFields,
+        data: serde_json::Value,
         selected_attachment_key: Option<String>,
     ) -> Self {
         Self {
             key,
             version,
             observation,
-            payload,
+            data,
             selected_attachment_key,
         }
     }
@@ -548,15 +536,36 @@ pub(crate) struct ResolvedAttachmentMetadata {
     pub(crate) version: ObjectVersion,
     pub(crate) observation: ZoteroObservationIdentity,
     pub(crate) freshness: AttachmentFreshnessIdentity,
-    pub(crate) payload: AttachmentPayloadFields,
+    /// The attachment's item `data` JSON (with the envelope `key` and `version` merged in).
+    pub(crate) data: serde_json::Value,
 }
 
 impl ResolvedAttachmentMetadata {
+    fn text(&self, field: &str) -> Option<&str> {
+        self.data.get(field).and_then(serde_json::Value::as_str)
+    }
+
+    pub(crate) fn title(&self) -> Option<&str> {
+        self.text("title")
+    }
+
+    pub(crate) fn filename(&self) -> Option<&str> {
+        self.text("filename")
+    }
+
+    pub(crate) fn content_type(&self) -> Option<&str> {
+        self.text("contentType")
+    }
+
+    pub(crate) fn link_mode(&self) -> Option<&str> {
+        self.text("linkMode")
+    }
+
     // TODO: The method should use return types of the caller supplied parameter "fetchers" so that
     // there doesn't need to be double deconstruction and construction. <05-11-2026>
     /// Validates the freshness identity (key, NFC filename, md5, mtime) while retaining only the
     /// fields needed for cache planning and later byte resolution. `key`, `parent_key` and
-    /// `version` come from the same source item as `payload`; the adapter, not this constructor,
+    /// `version` come from the same source item as `data`; the adapter, not this constructor,
     /// guarantees they agree.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
@@ -565,12 +574,12 @@ impl ResolvedAttachmentMetadata {
         parent_key: String,
         version: ObjectVersion,
         observation: ZoteroObservationIdentity,
-        payload: AttachmentPayloadFields,
+        data: serde_json::Value,
         md5: Option<&str>,
         mtime_ms: Option<&str>,
         byte_length: Option<u64>,
     ) -> Result<Self, FreshnessContractError> {
-        let filename = payload.filename.as_deref().unwrap_or("");
+        let filename = data.get("filename").and_then(serde_json::Value::as_str).unwrap_or("");
         let freshness = AttachmentFreshnessIdentity::new(library, &key, filename, md5, mtime_ms, byte_length)?;
         Ok(Self {
             key,
@@ -578,7 +587,7 @@ impl ResolvedAttachmentMetadata {
             version,
             observation,
             freshness,
-            payload,
+            data,
         })
     }
 }
@@ -595,7 +604,6 @@ pub(crate) struct ResolvedAttachmentTarget {
     pub(crate) observation: ZoteroObservationIdentity,
     pub(crate) media: AttachmentMediaType,
     pub(crate) filename: Option<String>,
-    pub(crate) payload: AttachmentPayloadFields,
     pub(crate) freshness: AttachmentFreshnessIdentity,
     pub(crate) link_mode: Option<String>,
     pub(crate) source: AttachmentSource,
@@ -610,11 +618,10 @@ impl ResolvedAttachmentTarget {
             parent_key: metadata.parent_key.clone(),
             version: metadata.version,
             observation: metadata.observation.clone(),
-            media: AttachmentMediaType::from_declared(metadata.payload.content_type.as_deref()),
-            filename: metadata.payload.filename.clone(),
-            payload: metadata.payload.clone(),
+            media: AttachmentMediaType::from_declared(metadata.content_type()),
+            filename: metadata.filename().map(str::to_owned),
             freshness: metadata.freshness.clone(),
-            link_mode: metadata.payload.link_mode.clone(),
+            link_mode: metadata.link_mode().map(str::to_owned),
             source,
         }
     }
@@ -637,23 +644,22 @@ impl ResolvedAttachmentTarget {
         link_mode: Option<String>,
         source: AttachmentSource,
     ) -> Result<Self, FreshnessContractError> {
-        let payload = AttachmentPayloadFields {
-            key: Some(key.clone()),
-            item_type: Some("attachment".into()),
-            parent_item: Some(parent_key.clone()),
-            link_mode: link_mode.clone(),
-            content_type: media.declared.clone(),
-            filename: filename.clone(),
-            version: u64::try_from(version.0).ok(),
-            ..Default::default()
-        };
+        let data = serde_json::json!({
+            "key": key,
+            "itemType": "attachment",
+            "parentItem": parent_key,
+            "linkMode": link_mode,
+            "contentType": media.declared,
+            "filename": filename,
+            "version": version.0,
+        });
         let metadata = ResolvedAttachmentMetadata::new(
             library,
             key,
             parent_key,
             version,
             observation,
-            payload,
+            data,
             md5.as_deref(),
             mtime_ms.as_deref(),
             byte_length,

@@ -27,9 +27,7 @@ jobs:
               - '**/*.rs'
               - '**/Cargo.toml'
               - '**/Cargo.lock'
-              - 'schemas/**'
               - 'openapi/**'
-              - 'scripts/**'
               - 'justfile'
               - '.github/workflows/unit-tests.yml'
               - '.github/workflows/lint.yml'
@@ -49,17 +47,6 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Check formatting
         run: cargo fmt -- --check
-      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
-        with:
-          version: "0.13.7"
-      - name: Install pinned schema-maintenance tools
-        run: |
-          cargo install just --version 1.59.0 --locked
-          sudo apt-get update
-          sudo apt-get install --yes fish
-      - name: Test native maintenance scripts
-        run: |
-          uv run --script scripts/tests/test_refresh_zotero_schema.py -q
       - name: Run clippy
         run: cargo clippy --locked --workspace --all-features --all-targets -- -D warnings --no-deps
 

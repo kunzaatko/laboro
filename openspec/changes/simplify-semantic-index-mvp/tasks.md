@@ -19,8 +19,8 @@
 
 ## 3. Zotero field allowlist
 
-- [ ] 3.1 Implement parent and attachment projection from item `data` JSON with a constant allowlist and derived fields.
-- [ ] 3.2 Delete the catalog snapshot, provenance, overlay, `build_support/zotero_schema.rs`, `refresh_zotero_schema.py` and its tests. Fold any fields the MCP tools need into `openapi/zotero-web-api.json`.
+- [x] 3.1 Implement parent and attachment projection from item `data` JSON with a constant allowlist and derived fields.
+- [x] 3.2 Delete the catalog snapshot, provenance, overlay, `build_support/zotero_schema.rs`, `refresh_zotero_schema.py` and its tests. Fold any fields the MCP tools need into `openapi/zotero-web-api.json`.
 
 ## 4. Vector sync
 

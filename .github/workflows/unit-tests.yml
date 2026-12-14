@@ -28,7 +28,6 @@ jobs:
               - '**/*.rs'
               - '**/Cargo.toml'
               - '**/Cargo.lock'
-              - 'schemas/**'
               - 'openapi/**'
               - '.github/workflows/unit-tests.yml'
               - '.github/workflows/lint.yml'

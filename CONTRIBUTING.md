@@ -15,8 +15,7 @@ just build         # verify the build works
 Prerequisites:
 - Rust stable toolchain, minimum 1.94 (edition 2024)
 - [`just`](https://github.com/casey/just) task runner
-- [`uv`](https://docs.astral.sh/uv/) (pre-commit hooks and the developer-only
-  `refresh-zotero-schema` helper script)
+- [`uv`](https://docs.astral.sh/uv/) (pre-commit hooks)
 - [`cargo-nextest`](https://nexte.st/) (for tests)
 - Podman, only if using the optional local Qdrant service and native schema smoke
   test (see [Local Qdrant schema smoke test](#local-qdrant-schema-smoke-test))
@@ -65,36 +64,10 @@ just test-integration           # all integration tests
 
 ### Maintaining generated schemas
 
-Build-time generators consume checked-in schema inputs and write generated Rust
-to Cargo's `OUT_DIR`. A normal build does not contact Zotero to fetch a
-catalog. The API catalog snapshot, its provenance, and the curated payload
-allowlist live under `schemas/zotero/`; see
-[`schemas/zotero/README.md`](schemas/zotero/README.md) for their roles and
-refresh/review steps.
-
-To intentionally refresh the Zotero snapshot, use the developer-only recipe:
-
-```bash
-just refresh-zotero-schema
-```
-
-This command requires `uv` (the helper is a PEP 723 inline-script-metadata
-script with no third-party dependencies) and network access to the official
-Zotero API; it does not need a separate Python install. Review both changed
-snapshot files and their SHA-256/version/ETag provenance together. A catalog
-update does not expand the payload allowlist: edit `payload-overlay.json` only
-for an explicitly reviewed field-scope change, then review the generated
-contract/test diffs. Never accept new catalog fields as automatic payload
-additions.
-
-The refresh helper's isolated tests can be run without a live Zotero library or
-the public catalog:
-
-```bash
-./scripts/tests/test_refresh_zotero_schema.py -q
-# or, equivalently:
-uv run --script scripts/tests/test_refresh_zotero_schema.py -q
-```
+The Zotero SDK is generated at build time from `openapi/zotero-web-api.json`
+alone; a normal build never contacts Zotero. Fields that MCP read tools need are
+declared directly in that document. Generated Rust is written to Cargo's
+`OUT_DIR`.
 
 Review the resulting build and test changes with the usual quality gates. MinerU
 schemas are also checked-in inputs: build-time composition applies optional

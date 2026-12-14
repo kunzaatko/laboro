@@ -5234,7 +5234,7 @@
             "$ref": "#/components/schemas/Meta"
           },
           "data": {
-            "$ref": "#/components/schemas/ItemData"
+            "$ref": "#/components/schemas/ReadItemData"
           }
         },
         "required": [
@@ -6057,6 +6057,205 @@
           1
         ],
         "default": 0
+      },
+      "ReadItemData": {
+        "type": "object",
+        "description": "Editable JSON for an item. Fields depend on itemType; additionalProperties captures type-specific fields.",
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "version": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "itemType": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "creators": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Creator"
+            }
+          },
+          "tags": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Tag"
+            }
+          },
+          "collections": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "relations": {
+            "$ref": "#/components/schemas/ReadRelations"
+          },
+          "parentItem": {
+            "type": "string",
+            "nullable": true
+          },
+          "dateAdded": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "dateModified": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "note": {
+            "type": "string",
+            "description": "Note HTML content (note and note-like items)."
+          },
+          "linkMode": {
+            "type": "string",
+            "description": "Attachment link mode."
+          },
+          "contentType": {
+            "type": "string",
+            "description": "Attachment MIME content type."
+          },
+          "filename": {
+            "type": "string",
+            "description": "Attachment filename."
+          },
+          "md5": {
+            "type": "string",
+            "description": "MD5 hash of the attachment file content."
+          },
+          "mtime": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Attachment file modification time in milliseconds since epoch."
+          },
+          "abstractNote": {
+            "type": "string"
+          },
+          "shortTitle": {
+            "type": "string"
+          },
+          "publicationTitle": {
+            "type": "string"
+          },
+          "bookTitle": {
+            "type": "string"
+          },
+          "conferenceName": {
+            "type": "string"
+          },
+          "proceedingsTitle": {
+            "type": "string"
+          },
+          "university": {
+            "type": "string"
+          },
+          "publisher": {
+            "type": "string"
+          },
+          "place": {
+            "type": "string"
+          },
+          "date": {
+            "type": "string"
+          },
+          "language": {
+            "type": "string"
+          },
+          "volume": {
+            "type": "string"
+          },
+          "issue": {
+            "type": "string"
+          },
+          "pages": {
+            "type": "string"
+          },
+          "edition": {
+            "type": "string"
+          },
+          "series": {
+            "type": "string"
+          },
+          "seriesTitle": {
+            "type": "string"
+          },
+          "DOI": {
+            "type": "string"
+          },
+          "ISBN": {
+            "type": "string"
+          },
+          "ISSN": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          },
+          "rights": {
+            "type": "string"
+          },
+          "archive": {
+            "type": "string"
+          },
+          "archiveLocation": {
+            "type": "string"
+          },
+          "callNumber": {
+            "type": "string"
+          },
+          "libraryCatalog": {
+            "type": "string"
+          },
+          "extra": {
+            "type": "string"
+          },
+          "charset": {
+            "type": "string"
+          },
+          "deleted": {
+            "$ref": "#/components/schemas/ReadTrashFlag"
+          }
+        },
+        "required": [
+          "itemType"
+        ],
+        "additionalProperties": true
+      },
+      "ReadTrashFlag": {
+        "oneOf": [
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 1
+          }
+        ]
+      },
+      "ReadRelationValue": {
+        "oneOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        ]
+      },
+      "ReadRelations": {
+        "type": "object",
+        "additionalProperties": {
+          "$ref": "#/components/schemas/ReadRelationValue"
+        }
       }
     }
   }

@@ -11,8 +11,6 @@
 //!   key set,
 //! - parent/attachment relationship verification against typed
 //!   `parentItem`/`contentType` metadata (never filename suffixes),
-//! - complete readable collection-membership metadata with ancestor
-//!   resolution,
 //! - local-first attachment-byte resolution with a `file://` redirect probe
 //!   and Web-binary fallback streams,
 //! - stable-version reconciliation reads: paginated `format=versions` maps
@@ -25,14 +23,11 @@
 //! hands observations plus a candidate library version to the Phase-5
 //! orchestrator, which owns all persistence and cursor advancement.
 //!
-//! The generated SDK `ItemData` includes the approved catalog-backed strings
-//! and attachment charset, plus the read-specific scalar-or-array relations
-//! shape. A generated private projection maps those typed source values into
-//! curated parent/attachment records for direct, title, child, and changed-item
-//! reads. Parent collection keys are enriched before return with every readable
-//! full ancestor path; memberships with incomplete paths are omitted.
+//! Resolved parents and attachments carry the item `data` as JSON (with the
+//! envelope `key` and `version` merged in) so the semantic capability can
+//! project payloads from a constant field allowlist.
 
-use std::collections::{BTreeMap, HashSet, VecDeque};
+use std::collections::{HashSet, VecDeque};
 use std::convert::TryInto;
 use std::future::Future;
 use std::path::PathBuf;
@@ -46,21 +41,11 @@ use crate::zotero::contracts::{ReadError, map_progenitor_error};
 use crate::zotero::driver::{ReadCapable, TransportClient};
 use crate::zotero::generated::zotero_web::types;
 use crate::zotero::indexing_source::{
-    AttachmentMediaType, AttachmentSource, CollectionMembership, ItemSelector, LibraryIdentity, ObjectVersion,
-    ObservationSource, ResolvedAttachmentMetadata, ResolvedAttachmentTarget, ResolvedParentItem, ServerId,
-    SourceOutcome, TitleDisambiguator, TitleSelector, ZoteroObservationIdentity, is_canonical_attachment_key,
+    AttachmentMediaType, AttachmentSource, ItemSelector, LibraryIdentity, ObjectVersion, ObservationSource,
+    ResolvedAttachmentMetadata, ResolvedAttachmentTarget, ResolvedParentItem, ServerId, SourceOutcome,
+    TitleDisambiguator, TitleSelector, ZoteroObservationIdentity, is_canonical_attachment_key,
 };
 use crate::zotero::service::ZoteroService;
-
-mod source_projection {
-    use super::{IndexingSourceError, validate_item, zotero_datetime};
-    use crate::zotero::generated::zotero_web::types;
-    use crate::zotero::indexing_source::{
-        AttachmentPayloadFields, CuratedCreator, CuratedLink, CuratedTag, ParentPayloadFields,
-    };
-
-    include!(concat!(env!("OUT_DIR"), "/zotero_source_projection.rs"));
-}
 
 /// Errors raised while resolving indexing sources.
 #[derive(Debug, Error)]
@@ -173,7 +158,7 @@ pub(crate) trait IndexingSourceReads {
 
     /// Resolves the parent items reachable through the union of the selected
     /// collections and all their descendant collections, deduplicated by
-    /// stable item key, with complete readable membership paths.
+    /// stable item key.
     async fn resolve_collection_parents(
         &self,
         collection_keys: &[String],
@@ -328,7 +313,7 @@ where
         &self,
         metadata: &ResolvedAttachmentMetadata,
     ) -> Result<ResolvedAttachmentTarget, IndexingSourceError> {
-        let link_mode = metadata.payload.link_mode.as_deref();
+        let link_mode = metadata.link_mode();
         let source = match (self.gateway().source, link_mode) {
             (Source::Local, Some("imported_file" | "imported_url" | "linked_file")) => {
                 let path = self.probe_local_attachment_path(&metadata.key).await.map_err(|outcome| {
@@ -341,8 +326,8 @@ where
                 }
             }
             (Source::Remote, Some("imported_file" | "imported_url")) => AttachmentSource::WebBinary {
-                filename: metadata.payload.filename.clone(),
-                content_type: metadata.payload.content_type.clone(),
+                filename: metadata.filename().map(str::to_owned),
+                content_type: metadata.content_type().map(str::to_owned),
                 byte_length: metadata.freshness.byte_length,
             },
             (Source::Remote, Some("linked_file")) => {
@@ -516,22 +501,6 @@ where
 
 use crate::zotero::transport::ZoteroApiError;
 
-/// One fetched collection: key, name, and parent key (used for ancestor-path
-/// resolution).
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct FetchedCollection {
-    key: String,
-    name: String,
-    parent_key: Option<String>,
-}
-
-/// One node of the resolved collection graph with its readable path.
-#[derive(Debug, Clone)]
-struct CollectionNode {
-    name: String,
-    parent_key: Option<String>,
-}
-
 impl<TClient> ZoteroService<TClient>
 where
     TClient: TransportClient + ReadCapable,
@@ -697,7 +666,7 @@ where
                 },
             });
         }
-        let payload = source_projection::project_attachment_fields(item)?;
+        let data = item_data_json(item)?;
         let version = ObjectVersion(item.version);
         ResolvedAttachmentMetadata::new(
             library,
@@ -705,47 +674,12 @@ where
             parent.key.clone(),
             version,
             ZoteroObservationIdentity::new(observation_source(self.gateway().source), Some(version), server_id),
-            payload,
+            data,
             item.data.md5.as_deref(),
             item.data.mtime.map(|value| value.to_string()).as_deref(),
             None,
         )
         .map_err(|error| IndexingSourceError::Decode(error.to_string()))
-    }
-
-    /// Fetches one collection by key through the typed SDK.
-    async fn fetch_collection(&self, key: &str) -> Result<FetchedCollection, IndexingSourceError> {
-        let lt = types::LibraryType::from(self.library_type);
-        let collection_key: types::GetCollectionCollectionKey =
-            key.try_into().map_err(|_| IndexingSourceError::Decode(format!("invalid collection key {key}")))?;
-        let sdk = self.gateway().sdk().clone();
-        let library_id = self.library_id;
-        let rv = self
-            .gateway()
-            .execute(RequestClass::get(), move || {
-                let sdk = sdk.clone();
-                let collection_key = collection_key.clone();
-                async move {
-                    sdk.get_collection()
-                        .library_type(lt)
-                        .library_id(library_id)
-                        .collection_key(collection_key)
-                        .zotero_api_version(3)
-                        .send()
-                        .await
-                }
-            })
-            .await
-            .map_err(map_progenitor_error)?;
-        let versioned = ZoteroService::<TClient>::versioned(rv);
-        Ok(FetchedCollection {
-            key: versioned.data.key,
-            name: versioned.data.data.name,
-            parent_key: versioned.data.data.parent_collection.and_then(|parent| match parent {
-                types::CollectionDataParentCollection::String(key) => Some(key),
-                types::CollectionDataParentCollection::Boolean(_) => None,
-            }),
-        })
     }
 
     /// Lists the direct child collections of one collection, following
@@ -895,66 +829,15 @@ where
         server_id: Option<ServerId>,
         selected_attachment_key: Option<String>,
     ) -> Result<ResolvedParentItem, IndexingSourceError> {
-        let mut payload = source_projection::project_parent_fields(&item)?;
-        let mut nodes: BTreeMap<String, CollectionNode> = BTreeMap::new();
-        payload.collections = self.resolve_membership_records(&item.data.collections, &mut nodes).await?;
+        let data = item_data_json(&item)?;
         let version = ObjectVersion(item.version);
         Ok(ResolvedParentItem::new(
             item.key.clone(),
             version,
             ZoteroObservationIdentity::new(observation_source(self.gateway().source), Some(version), server_id),
-            payload,
+            data,
             selected_attachment_key,
         ))
-    }
-
-    /// Ensures the collection and all of its ancestors are present in the
-    /// node map, fetching them on demand. The pending-key set terminates a
-    /// malformed ancestor cycle; membership assembly omits that incomplete
-    /// record instead of presenting a partial path as complete.
-    async fn ensure_collection_path(
-        &self,
-        key: &str,
-        nodes: &mut BTreeMap<String, CollectionNode>,
-    ) -> Result<(), IndexingSourceError> {
-        let mut pending: Vec<FetchedCollection> = Vec::new();
-        let mut seen: HashSet<String> = HashSet::new();
-        let mut current = key.to_owned();
-        loop {
-            if nodes.contains_key(&current) || !seen.insert(current.clone()) {
-                break;
-            }
-            let fetched = self.fetch_collection(&current).await?;
-            let parent = fetched.parent_key.clone();
-            pending.push(fetched);
-            match parent {
-                Some(parent_key) => current = parent_key,
-                None => break,
-            }
-        }
-        for fetched in pending {
-            nodes.insert(
-                fetched.key.clone(),
-                CollectionNode {
-                    name: fetched.name,
-                    parent_key: fetched.parent_key,
-                },
-            );
-        }
-        Ok(())
-    }
-
-    /// Resolves every source membership into a readable full path, adding
-    /// fetched nodes to the caller's cache so batch parents can share work.
-    async fn resolve_membership_records(
-        &self,
-        member_keys: &[String],
-        nodes: &mut BTreeMap<String, CollectionNode>,
-    ) -> Result<Vec<CollectionMembership>, IndexingSourceError> {
-        for key in member_keys {
-            self.ensure_collection_path(key, nodes).await?;
-        }
-        Ok(membership_records(member_keys, nodes))
     }
 
     /// Resolves a parent by exact normalized title: retrieves every result
@@ -1099,7 +982,18 @@ where
     }
 }
 
-/// Validates the Zotero item envelope before any generated source projection.
+/// Serializes an envelope-checked item's `data` with the envelope `key` and `version` merged in.
+fn item_data_json(item: &types::Item) -> Result<serde_json::Value, IndexingSourceError> {
+    let version = validate_item(item)?;
+    let mut data = serde_json::to_value(&item.data).map_err(|error| IndexingSourceError::Decode(error.to_string()))?;
+    if let Some(object) = data.as_object_mut() {
+        object.insert("key".into(), item.key.clone().into());
+        object.insert("version".into(), version.into());
+    }
+    Ok(data)
+}
+
+/// Validates the Zotero item envelope before any source projection.
 fn confirmed_trashed(data: &types::ReadItemData) -> Result<bool, IndexingSourceError> {
     match data.deleted.as_ref() {
         None | Some(types::ReadTrashFlag::Boolean(false)) | Some(types::ReadTrashFlag::Integer(0)) => Ok(false),
@@ -1209,21 +1103,16 @@ fn validate_item_type(item: &types::Item) -> Result<(), IndexingSourceError> {
     }
 }
 
-/// Renders a typed Zotero date-time as the API's second-precision `Z`
-/// form used by date-time payload fields.
-fn zotero_datetime(value: chrono::DateTime<chrono::offset::Utc>) -> String {
-    value.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
-}
-
 /// Builds a brief disambiguator from one candidate using the shared generated
 /// source projection, including the item's source date.
 fn disambiguator(item: &types::Item) -> Result<TitleDisambiguator, IndexingSourceError> {
-    let fields = source_projection::project_parent_fields(item)?;
+    validate_item(item)?;
     Ok(TitleDisambiguator {
         key: item.key.clone(),
-        title: fields.title.unwrap_or_default(),
+        title: item.data.title.clone().unwrap_or_default(),
         item_type: item.data.item_type.clone(),
-        creators: fields
+        creators: item
+            .data
             .creators
             .iter()
             .filter_map(|creator| {
@@ -1240,35 +1129,8 @@ fn disambiguator(item: &types::Item) -> Result<TitleDisambiguator, IndexingSourc
             })
             .collect::<Vec<String>>()
             .join(", "),
-        date: fields.date.unwrap_or_default(),
+        date: item.data.date.clone().unwrap_or_default(),
     })
-}
-
-/// Builds the complete readable membership records for one item's member
-/// collection keys from the resolved node map.
-fn membership_records(member_keys: &[String], nodes: &BTreeMap<String, CollectionNode>) -> Vec<CollectionMembership> {
-    member_keys
-        .iter()
-        .filter_map(|key| {
-            let node = nodes.get(key)?;
-            let mut path = node.name.clone();
-            let mut cursor = node.parent_key.as_deref();
-            let mut visited: HashSet<&str> = HashSet::new();
-            visited.insert(key.as_str());
-            while let Some(parent_key) = cursor {
-                // A malformed ancestor cycle makes this membership's path
-                // incomplete. Omit the record instead of presenting a partial
-                // path as if it were the full root-to-leaf path.
-                if !visited.insert(parent_key) {
-                    return None;
-                }
-                let parent = nodes.get(parent_key)?;
-                path = format!("{} / {path}", parent.name);
-                cursor = parent.parent_key.as_deref();
-            }
-            Some(CollectionMembership::new(node.name.clone(), path))
-        })
-        .collect()
 }
 
 /// Proves a local redirect path is an existing, actually openable regular

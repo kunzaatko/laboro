@@ -279,7 +279,7 @@ async fn indexing_shaped_parent_resolution<S: crate::zotero::indexing_service::I
     let selector = crate::zotero::indexing_source::ItemSelector::parse(selector_value);
     let parent = source.resolve_parent_item(&selector).await.map_err(|error| error.to_string())?;
     // Curated values only: stable key + curated title.
-    Ok(format!("{}:{}", parent.key, parent.payload.title.as_deref().unwrap_or("")))
+    Ok(format!("{}:{}", parent.key, parent.title().unwrap_or("")))
 }
 
 #[tokio::test]

@@ -880,7 +880,7 @@ impl crate::zotero::indexing::IndexingSource for ZoteroDriver {
                     "attachment metadata does not belong to this configured library".to_owned(),
                 ));
             }
-            let web_eligible = matches!(metadata.payload.link_mode.as_deref(), Some("imported_file" | "imported_url"));
+            let web_eligible = matches!(metadata.link_mode(), Some("imported_file" | "imported_url"));
             if let Some(local) = &self.local {
                 match local.resolve_attachment_bytes(metadata).await {
                     Ok(target) => return Ok(target),

@@ -10,3 +10,6 @@
 pub(crate) mod cache;
 pub(crate) mod extract;
 pub(crate) mod mineru;
+// Consumed by the payload builder in a later phase.
+#[allow(dead_code, reason = "no production consumer until points are built")]
+pub(crate) mod payload;

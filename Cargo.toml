@@ -197,9 +197,6 @@ serde_json = "1.0"
 syn = { version = "2", features = ["full"] }
 # Pretty-printing the generated Rust source.
 prettyplease = "0.2"
-# Bind the checked-in Zotero catalog body to its refresh provenance offline.
-# Reuses the existing runtime SHA-256 crate; builds never fetch schema inputs.
-sha2 = "0.10"
 
 [dev-dependencies]
 # Required by Progenitor-generated httpmock helpers (they reference
@@ -210,7 +207,7 @@ regex = "1"
 progenitor = { version = "0.14", default-features = false }
 openapiv3 = "2.2"
 # AST boundary checks reuse Syn's visitor instead of maintaining a token parser.
-syn = { version = "2", features = ["full", "visit"] }
+syn = { version = "2", features = ["full"] }
 prettyplease = "0.2"
 # HTTP mock server for unit testing the progenitor-generated Zotero client.
 # Justified by the OpenSpec spec (zotero-write-tools/spec.md): Progenitor

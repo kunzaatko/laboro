@@ -297,7 +297,7 @@ impl<S: IndexingSource> ExtractService<S> {
         result: Result<ResolvedAttachmentMetadata, IndexingSourceError>,
     ) -> TargetRow {
         let mut row = TargetRow::new(parent.key.clone(), key);
-        row.parent_title = parent.payload.title.clone();
+        row.parent_title = parent.title().map(str::to_owned);
         let metadata = match result {
             Ok(metadata) => metadata,
             Err(IndexingSourceError::SourceUnavailable {
@@ -312,7 +312,7 @@ impl<S: IndexingSource> ExtractService<S> {
         };
         match self.inspect(&metadata).await {
             Ok((status, key)) => {
-                row.attachment_title = metadata.payload.title.clone();
+                row.attachment_title = metadata.title().map(str::to_owned);
                 row.filename = Some(metadata.freshness.filename.clone());
                 row.byte_length = metadata.freshness.byte_length;
                 row.status = status;

@@ -7,7 +7,6 @@
 use crate::build_support::BuildContext;
 use crate::build_support::BuildResult;
 use crate::build_support::zotero;
-use crate::build_support::zotero_schema;
 
 /// Explicit directories plus their sorted contents ensure Cargo observes both
 /// file changes and additions/removals. Shared with generator input tests.
@@ -29,7 +28,7 @@ pub(crate) fn input_paths(root: &std::path::Path) -> BuildResult<Vec<std::path::
         Ok(())
     }
     let mut paths = Vec::new();
-    for path in ["build.rs", "build_support", "openapi/zotero-web-api.json", "schemas/zotero"] {
+    for path in ["build.rs", "build_support", "openapi/zotero-web-api.json"] {
         collect(root.join(path), &mut paths)?;
     }
     paths.sort();
@@ -43,15 +42,9 @@ pub(crate) fn run(ctx: &BuildContext) -> BuildResult<()> {
     }
 
     let spec_path = ctx.manifest_dir.join(zotero::ZOTERO_WEB_API_SCHEMA_FILE);
-    let schema_dir = ctx.manifest_dir.join("schemas/zotero");
-    let registry = zotero_schema::load(&schema_dir)?;
-    let mut document = zotero::load_document(&spec_path)?;
-    zotero_schema::augment_openapi(&mut document, &registry)?;
-    let spec = serde_json::from_value(document)?;
+    let spec = zotero::load_spec(&spec_path)?;
     zotero::generate_client(&spec, &ctx.out_dir.join("codegen.rs"))?;
     zotero::generate_httpmock(&spec, &ctx.out_dir.join("httpmock.rs"))?;
-    registry.write_records(&ctx.out_dir.join("zotero_payload_fields.rs"))?;
-    registry.write_adapters(&ctx.out_dir.join("codegen.rs"), &ctx.out_dir.join("zotero_source_projection.rs"))?;
 
     Ok(())
 }

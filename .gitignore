@@ -232,3 +232,6 @@ poetry.toml
 pyrightconfig.json
 
 # End of https://www.toptal.com/developers/gitignore/api/python
+# MinerU API server working files when run via `just mineru-serve`
+/blobs/
+/.mineru-service.lock

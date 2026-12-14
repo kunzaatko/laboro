@@ -285,21 +285,6 @@ mineru-ready:
 @lint:
     cargo clippy --all-targets --all-features -- --deny warnings --no-deps
 
-# Refresh the checked-in Zotero API catalog snapshot and its provenance.
-#
-# Developer-only maintenance step: it performs a conditional GET against the
-# official `https://api.zotero.org/schema` endpoint, validates the response and
-# publishes `schemas/zotero/api-schema.json` together with
-# `api-schema.provenance.json` (source URL, version, ETag, SHA-256). The build
-# never fetches schemas; it only reads the committed pair. The helper is a
-# self-contained PEP 723 uv script with no third-party dependencies, so it needs
-# `uv` but no separate Python install. Review and commit the resulting pair
-# explicitly.
-[doc("Refresh the checked-in Zotero API catalog snapshot (developer-only, requires uv and network)")]
-[group("schema")]
-@refresh-zotero-schema:
-    uv run --script scripts/refresh_zotero_schema.py
-
 [doc("List every MCP tool the server exposes (name, description, parameters)")]
 [group("example")]
 list-tools:
