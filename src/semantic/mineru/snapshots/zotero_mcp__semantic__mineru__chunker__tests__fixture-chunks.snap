@@ -1,0 +1,170 @@
+---
+source: src/semantic/mineru/chunker.rs
+expression: "serde_json::to_string_pretty(&summary).expect(\"serializes\")"
+---
+[
+  {
+    "block_types": [
+      "text"
+    ],
+    "boxes": 1,
+    "chars": 42,
+    "heading_path": [
+      "A Study of Things"
+    ],
+    "images": [],
+    "ordinal": 0,
+    "pages": [
+      1
+    ],
+    "text": "Jane Doe, John Roe. Institute of Examples."
+  },
+  {
+    "block_types": [
+      "text"
+    ],
+    "boxes": 2,
+    "chars": 187,
+    "heading_path": [
+      "A Study of Things",
+      "1 Introduction"
+    ],
+    "images": [],
+    "ordinal": 1,
+    "pages": [
+      1
+    ],
+    "text": "Things matter. We study them with care, and we cite prior work [1]. The energy i"
+  },
+  {
+    "block_types": [
+      "text"
+    ],
+    "boxes": 1,
+    "chars": 59,
+    "heading_path": [
+      "A Study of Things",
+      "2 Methods"
+    ],
+    "images": [],
+    "ordinal": 2,
+    "pages": [
+      2
+    ],
+    "text": "We describe the apparatus and the protocol in this section."
+  },
+  {
+    "block_types": [
+      "text"
+    ],
+    "boxes": 1,
+    "chars": 1773,
+    "heading_path": [
+      "A Study of Things",
+      "2 Methods",
+      "2.1 Data"
+    ],
+    "images": [],
+    "ordinal": 3,
+    "pages": [
+      2
+    ],
+    "text": "Step 0 of the procedure examines calibration under condition 0, and the result i"
+  },
+  {
+    "block_types": [
+      "text"
+    ],
+    "boxes": 1,
+    "chars": 1793,
+    "heading_path": [
+      "A Study of Things",
+      "2 Methods",
+      "2.1 Data"
+    ],
+    "images": [],
+    "ordinal": 4,
+    "pages": [
+      2
+    ],
+    "text": "Step 16 of the procedure examines calibration under condition 16, and the result"
+  },
+  {
+    "block_types": [
+      "text"
+    ],
+    "boxes": 1,
+    "chars": 1793,
+    "heading_path": [
+      "A Study of Things",
+      "2 Methods",
+      "2.1 Data"
+    ],
+    "images": [],
+    "ordinal": 5,
+    "pages": [
+      2
+    ],
+    "text": "Step 32 of the procedure examines calibration under condition 32, and the result"
+  },
+  {
+    "block_types": [
+      "text"
+    ],
+    "boxes": 1,
+    "chars": 1793,
+    "heading_path": [
+      "A Study of Things",
+      "2 Methods",
+      "2.1 Data"
+    ],
+    "images": [],
+    "ordinal": 6,
+    "pages": [
+      2
+    ],
+    "text": "Step 48 of the procedure examines calibration under condition 48, and the result"
+  },
+  {
+    "block_types": [
+      "table"
+    ],
+    "boxes": 2,
+    "chars": 152,
+    "heading_path": [
+      "A Study of Things",
+      "2 Methods",
+      "2.1 Data"
+    ],
+    "images": [],
+    "ordinal": 7,
+    "pages": [
+      2
+    ],
+    "text": "<table><tr><th>Setting</th><th>Value</th></tr><tr><td>alpha</td><td>0.5</td></tr"
+  },
+  {
+    "block_types": [
+      "image",
+      "equation",
+      "chart",
+      "pull_quote",
+      "page_footnote"
+    ],
+    "boxes": 6,
+    "chars": 131,
+    "heading_path": [
+      "A Study of Things",
+      "3 Results"
+    ],
+    "images": [
+      "images/page_2_image_0.jpg",
+      "images/equation.png"
+    ],
+    "ordinal": 8,
+    "pages": [
+      3
+    ],
+    "text": "Figure 1: Measured response.\nData from run 7.\n\nx^2+y^2=z^2\n\nThroughput by tier\n\n"
+  }
+]

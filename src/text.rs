@@ -19,17 +19,3 @@ pub(crate) fn safe_text(value: &str) -> String {
         })
         .collect()
 }
-
-/// Sanitize `value` and bound it to `max_bytes` without splitting a UTF-8
-/// scalar.
-pub(crate) fn safe_text_bounded(value: &str, max_bytes: usize) -> String {
-    let mut bounded = safe_text(value);
-    if bounded.len() > max_bytes {
-        let mut end = max_bytes;
-        while !bounded.is_char_boundary(end) {
-            end -= 1;
-        }
-        bounded.truncate(end);
-    }
-    bounded
-}

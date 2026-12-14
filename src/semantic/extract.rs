@@ -8,15 +8,16 @@ use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use bytes::Bytes;
+
 use thiserror::Error;
 use tokio_util::sync::CancellationToken;
 
-use crate::semantic::cache::{CacheError, ExtractionCacheKey, ZipArtifactCache};
-use crate::semantic::extraction::ExtractionInput;
-use crate::semantic::extraction::mineru::{
-    MINERU_PARSER_SCHEMA_ID, MineruCliBackend, MineruCliConfig, MineruCliError, PINNED_MINERU_VERSION,
-};
-use crate::semantic::provider::ProviderId;
+use crate::semantic::cache::{self, CacheError, CacheKey, MineruCache};
+use crate::semantic::mineru::MineruConfig;
+use crate::semantic::mineru::chunker::chunk_document;
+use crate::semantic::mineru::client::{MineruClient, MineruError};
+use crate::semantic::mineru::document::{self, DocumentError};
 use crate::zotero::indexing::IndexingSource;
 use crate::zotero::indexing_service::IndexingSourceError;
 use crate::zotero::indexing_source::{
@@ -34,11 +35,17 @@ pub(crate) enum ExtractError {
     #[error(transparent)]
     Cache(#[from] CacheError),
     #[error(transparent)]
-    Extraction(#[from] MineruCliError),
+    Mineru(#[from] MineruError),
+    #[error("MinerU result is unusable: {0}")]
+    Document(#[from] DocumentError),
     #[error("source metadata identity does not match the selected target")]
     IdentityMismatch,
-    #[error(transparent)]
-    Freshness(#[from] crate::zotero::indexing_source::FreshnessContractError),
+    #[error("reading attachment bytes failed: {0}")]
+    Bytes(String),
+    #[error("{0}")]
+    Server(String),
+    #[error("cancelled")]
+    Cancelled,
     #[error("attachment changed after planning; retry")]
     SourceChanged,
     #[error("blocking operation failed: {0}")]
@@ -107,7 +114,7 @@ pub(crate) struct TargetRow {
 #[derive(Debug)]
 struct Prepared {
     metadata: ResolvedAttachmentMetadata,
-    key: ExtractionCacheKey,
+    key: CacheKey,
 }
 
 impl TargetRow {
@@ -135,6 +142,11 @@ impl ExtractPlan {
     /// True when any target could not be inspected.
     pub(crate) fn has_failures(&self) -> bool {
         self.rows.iter().any(|row| matches!(row.status, TargetStatus::Unavailable(_)))
+    }
+
+    /// True when at least one target is a cache miss that extraction would process.
+    pub(crate) fn needs_extraction(&self) -> bool {
+        self.rows.iter().any(|row| matches!(row.status, TargetStatus::NeedsExtraction(_)))
     }
 }
 
@@ -168,21 +180,33 @@ impl TargetOutcome {
 
 pub(crate) struct ExtractService<S> {
     source: S,
-    cache: Arc<ZipArtifactCache>,
-    backend: MineruCliBackend,
-    config_digest: [u8; 32],
+    cache: Arc<MineruCache>,
+    client: MineruClient,
+    config: MineruConfig,
 }
 
 impl<S: IndexingSource> ExtractService<S> {
-    pub(crate) fn new(source: S, cache_dir: PathBuf, config: MineruCliConfig) -> Result<Self, ExtractError> {
-        let backend = MineruCliBackend::new(config);
-        let config_digest = backend.config_digest(&backend.config().extra_args).map_err(CacheError::from)?;
+    pub(crate) fn new(
+        source: S,
+        cache_dir: PathBuf,
+        config: MineruConfig,
+        api_key: Option<secrecy::SecretString>,
+    ) -> Result<Self, ExtractError> {
         Ok(Self {
             source,
-            cache: Arc::new(ZipArtifactCache::new(cache_dir)),
-            backend,
-            config_digest,
+            cache: Arc::new(MineruCache::new(cache_dir)),
+            client: MineruClient::new(&config, api_key)?,
+            config,
         })
+    }
+
+    /// Fails before any attachment is processed when the MinerU server is not
+    /// usable. Only call it when the plan has cache misses.
+    pub(crate) async fn ensure_server(&self) -> Result<(), ExtractError> {
+        self.client
+            .health()
+            .await
+            .map_err(|error| ExtractError::Server(format!("{error}; start one with `just mineru-serve`")))
     }
 
     /// Resolves the selectors into targets and inspects each one's cache
@@ -304,20 +328,17 @@ impl<S: IndexingSource> ExtractService<S> {
         row
     }
 
-    async fn inspect(
-        &self,
-        metadata: &ResolvedAttachmentMetadata,
-    ) -> Result<(TargetStatus, ExtractionCacheKey), ExtractError> {
+    async fn inspect(&self, metadata: &ResolvedAttachmentMetadata) -> Result<(TargetStatus, CacheKey), ExtractError> {
         if metadata.freshness.library != self.source.library() {
             return Err(ExtractError::IdentityMismatch);
         }
-        let key = ExtractionCacheKey::derive(
-            &metadata.freshness.canonical_bytes()?,
-            ProviderId::Mineru,
-            PINNED_MINERU_VERSION,
-            &self.config_digest,
-            MINERU_PARSER_SCHEMA_ID,
-        )?;
+        let md5 = metadata.freshness.md5.map(hex::encode);
+        let key = CacheKey::derive(
+            &metadata.freshness.attachment_key,
+            md5.as_deref(),
+            self.config.tier.map(|tier| tier.as_str()),
+            self.config.ocr_mode.as_str(),
+        );
         if self.cached(&key).await? {
             return Ok((TargetStatus::Cached, key));
         }
@@ -339,20 +360,13 @@ impl<S: IndexingSource> ExtractService<S> {
     }
 
     /// Whether a valid cache entry exists. An invalid entry is a miss.
-    async fn cached(&self, key: &ExtractionCacheKey) -> Result<bool, ExtractError> {
+    async fn cached(&self, key: &CacheKey) -> Result<bool, ExtractError> {
         let cache = Arc::clone(&self.cache);
-        let key = *key;
-        let result = tokio::task::spawn_blocking(move || cache.contains(&key))
+        let key = key.clone();
+        tokio::task::spawn_blocking(move || cache.contains(&key))
             .await
-            .map_err(|error| ExtractError::Blocking(error.to_string()))?;
-        match result {
-            Ok(present) => Ok(present),
-            Err(CacheError::Io(error)) => Err(CacheError::Io(error).into()),
-            Err(error) => {
-                tracing::warn!(cache_key = %key.hex(), %error, "cached extraction bundle cannot be reused");
-                Ok(false)
-            }
-        }
+            .map_err(|error| ExtractError::Blocking(error.to_string()))?
+            .map_err(ExtractError::from)
     }
 
     /// Extracts every target that needs it, forwarding each terminal outcome
@@ -379,7 +393,9 @@ impl<S: IndexingSource> ExtractService<S> {
                     TargetOutcome::new(row, OutcomeKind::Failed, "cancelled before this target")
                 }
                 (TargetStatus::NeedsExtraction(_), Some(prepared)) => match self.extract_one(prepared, cancel).await {
-                    Ok(()) => TargetOutcome::new(row, OutcomeKind::Extracted, "extraction cached"),
+                    Ok(chunks) => {
+                        TargetOutcome::new(row, OutcomeKind::Extracted, format!("extraction cached ({chunks} chunks)"))
+                    }
                     Err(error) => TargetOutcome::new(row, OutcomeKind::Failed, format!("extraction failed: {error}")),
                 },
             };
@@ -389,15 +405,17 @@ impl<S: IndexingSource> ExtractService<S> {
         outcomes
     }
 
-    async fn extract_one(&self, prepared: &Prepared, cancel: &CancellationToken) -> Result<(), ExtractError> {
+    /// Downloads the PDF, runs it through MinerU, validates the result and
+    /// publishes it. Returns the number of chunks the result yields.
+    async fn extract_one(&self, prepared: &Prepared, cancel: &CancellationToken) -> Result<usize, ExtractError> {
         let resolved = self.source.resolve_attachment_bytes(&prepared.metadata).await?;
         if resolved.freshness != prepared.metadata.freshness {
             return Err(ExtractError::SourceChanged);
         }
-        let input = match &resolved.source {
+        let pdf = match &resolved.source {
             AttachmentSource::LocalStored {
                 path,
-            } => ExtractionInput::LocalPath(path.clone()),
+            } => tokio::fs::read(path).await.map_err(|error| ExtractError::Bytes(error.to_string()))?.into(),
             AttachmentSource::WebBinary {
                 ..
             } => {
@@ -407,20 +425,28 @@ impl<S: IndexingSource> ExtractService<S> {
                         outcome,
                     }
                 })?;
-                ExtractionInput::ByteStream {
-                    filename: prepared.metadata.freshness.filename.clone(),
-                    stream: Box::pin(
-                        stream.map_err(|error| Box::new(error) as Box<dyn std::error::Error + Send + Sync>),
-                    ),
-                }
+                let chunks: Vec<Bytes> =
+                    stream.try_collect().await.map_err(|error| ExtractError::Bytes(error.to_string()))?;
+                chunks.concat().into()
             }
         };
-        let bundle = self.backend.extract_input_with_cancel(input, cancel).await?;
+        let file_name = match prepared.metadata.freshness.filename.rsplit(['/', '\\']).next() {
+            Some(name) if !name.is_empty() => name.to_owned(),
+            _ => "document.pdf".to_owned(),
+        };
+        let zip = tokio::select! {
+            result = self.client.extract(&file_name, pdf) => result?,
+            () = cancel.cancelled() => return Err(ExtractError::Cancelled),
+        };
         let cache = Arc::clone(&self.cache);
-        let key = prepared.key;
-        tokio::task::spawn_blocking(move || cache.publish(&key, &bundle))
-            .await
-            .map_err(|error| ExtractError::Blocking(error.to_string()))??;
-        Ok(())
+        let key = prepared.key.clone();
+        tokio::task::spawn_blocking(move || -> Result<usize, ExtractError> {
+            let structured = cache::read_structured_content(std::io::Cursor::new(&zip))?;
+            let chunks = chunk_document(&document::parse(&structured)?).len();
+            cache.publish(&key, &zip)?;
+            Ok(chunks)
+        })
+        .await
+        .map_err(|error| ExtractError::Blocking(error.to_string()))?
     }
 }

@@ -47,8 +47,8 @@ pub(crate) enum Command {
 /// optional; at least one selector is required.
 #[derive(Subcommand)]
 pub(crate) enum IndexCommand {
-    /// Extract attachments into validated cached artifact bundles (no
-    /// chunking, embedding or vector writes).
+    /// Extract attachments through the MinerU server into cached result ZIPs
+    /// (no embedding or vector writes).
     Extract(IndexSelectors),
     /// Synchronize the semantic index (not yet available).
     Sync(IndexSelectors),
@@ -111,18 +111,21 @@ async fn run_mcp(source: ConfigSource) -> anyhow::Result<std::process::ExitCode>
     Ok(std::process::ExitCode::SUCCESS)
 }
 
-/// Extract selected attachments with the built-in MinerU provider defaults.
+/// Extract selected attachments through the configured MinerU server.
 ///
 /// `--dry-run` only lists targets and their cache status. Delivery renders
 /// safe summary facts and maps failures to the exit code (0 = all targets
 /// extracted, cached or skipped; 1 = at least one failure).
 async fn run_index_extract(source: ConfigSource, selectors: IndexSelectors) -> anyhow::Result<std::process::ExitCode> {
     let resolved = load_config(source)?;
-    let service = extract_service(&resolved).await?;
+    let service = extract_service(&resolved, !selectors.dry_run).await?;
     let plan = service.plan(&selectors.union()).await?;
     print!("{}", render_plan(&plan));
     if selectors.dry_run {
         return Ok(exit_code(plan.has_failures()));
+    }
+    if plan.needs_extraction() {
+        service.ensure_server().await?;
     }
     let cancel = tokio_util::sync::CancellationToken::new();
     let signal = cancel.clone();
@@ -157,11 +160,20 @@ fn exit_code(failed: bool) -> std::process::ExitCode {
     }
 }
 
-async fn extract_service(resolved: &ResolvedConfig) -> anyhow::Result<ExtractService<ZoteroDriver>> {
+async fn extract_service(
+    resolved: &ResolvedConfig,
+    with_mineru_key: bool,
+) -> anyhow::Result<ExtractService<ZoteroDriver>> {
     use secrecy::ExposeSecret;
     let secret = resolved.zotero_api_key()?.map(|secret| secret.expose_secret().to_owned());
     let source = ZoteroDriver::new(&resolved.zotero_capability_value(secret), TransportEnablement::all()).await?;
-    Ok(ExtractService::new(source, resolved.storage().cache_dir.clone(), resolved.mineru())?)
+    // Dry runs never contact MinerU, so they do not require its key.
+    let mineru_key = if with_mineru_key {
+        resolved.mineru_api_key()?
+    } else {
+        None
+    };
+    Ok(ExtractService::new(source, resolved.storage().cache_dir.clone(), resolved.mineru(), mineru_key)?)
 }
 
 fn safe_filename(value: &str) -> String {

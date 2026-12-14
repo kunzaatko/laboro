@@ -1,11 +1,11 @@
 ## ADDED Requirements
 
 ### Requirement: MinerU SHALL be a separately operated API server
-ZoteroMCP SHALL NOT start, supervise or install MinerU. It SHALL act as an HTTP client of a MinerU 4.x API server (`mineru-api` / `mineru-kit api-server`) at the configured `[mineru].url`. The repository SHALL provide developer recipes to start and stop a pinned server locally, using a pinned `mineru` version through `uvx`.
+ZoteroMCP SHALL NOT start, supervise or install MinerU. It SHALL act as an HTTP client of a MinerU 4.x API server (`mineru-api` / `mineru-kit api-server`) at the configured `[mineru].url`. The repository SHALL provide a developer recipe (`just mineru-serve`) that runs a pinned server locally in the foreground, using a pinned `mineru` version through `uvx`.
 
 #### Scenario: Server is not running
 - **WHEN** a writing index command needs extraction and `GET {url}/v1/health` fails or does not report status `ok`
-- **THEN** the command fails before processing any attachment, with an error naming the URL and pointing at `just mineru-start`
+- **THEN** the command fails before processing any attachment, with an error naming the URL and pointing at `just mineru-serve`
 
 #### Scenario: Everything is already cached
 - **WHEN** every selected attachment has a valid cached result

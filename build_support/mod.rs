@@ -7,12 +7,10 @@
 // |---|---|---|
 // | `output` | validate/format generated syntax, write OUT_DIR files | shared writer |
 // | `zotero` | read the OpenAPI schema, fresh Progenitor instances for SDK/mocks | `codegen.rs`, `httpmock.rs` |
-// | `mineru` | schema composition and Typify generation | `content_list_v2.rs` |
 
 use std::path::PathBuf;
 
 pub(crate) mod coordinator;
-pub(crate) mod mineru;
 pub(crate) mod output;
 pub(crate) mod zotero;
 pub(crate) mod zotero_schema;

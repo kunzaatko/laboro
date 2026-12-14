@@ -6,7 +6,6 @@
 //
 // - `build_support/coordinator.rs` — ordered orchestration and rerun inputs
 // - `build_support/zotero.rs` — Progenitor client (`codegen.rs`) and `httpmock.rs`
-// - `build_support/mineru.rs` — schema composition + Typify (`content_list_v2.rs`)
 // - `build_support/output.rs` — shared format/write helper
 //
 // The generated client is written to `OUT_DIR/codegen.rs` and included via

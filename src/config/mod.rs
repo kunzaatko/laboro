@@ -20,7 +20,7 @@ use serde::Deserialize;
 use thiserror::Error;
 
 use self::grammar::{RootRaw, ZoteroRaw};
-use crate::semantic::extraction::mineru::MineruCliConfig;
+use crate::semantic::mineru::MineruConfig;
 use crate::zotero::indexing_source::LibraryIdentity;
 
 // TODO: library_id="0" is a bit weird. How is it used later in the pipeline? <17-09-2026>
@@ -35,6 +35,9 @@ library_id = "0"
 local_base_url = "http://localhost:23119/api/"
 web_base_url = "https://api.zotero.org"
 api_key_env = "ZOTERO_API_KEY"
+
+[mineru]
+url = "http://127.0.0.1:8000"
 "#;
 
 /// The configuration source selected by the caller. An explicit path must be
@@ -100,7 +103,7 @@ pub(crate) struct ResolvedStorage {
 pub(crate) struct ResolvedConfig {
     zotero: ZoteroRaw,
     storage: ResolvedStorage,
-    mineru: MineruCliConfig,
+    mineru: MineruConfig,
 }
 
 impl ResolvedConfig {
@@ -118,10 +121,23 @@ impl ResolvedConfig {
         &self.storage
     }
 
-    /// Resolved MinerU execution settings (`timeout_seconds = 0` means no
-    /// application-imposed deadline).
-    pub(crate) fn mineru(&self) -> MineruCliConfig {
+    /// Resolved MinerU server settings.
+    pub(crate) fn mineru(&self) -> MineruConfig {
         self.mineru.clone()
+    }
+
+    /// Resolves the optional MinerU bearer key. A configured `api_key_env`
+    /// naming an unset or empty variable is an error naming the variable
+    /// (never a value).
+    pub(crate) fn mineru_api_key(&self) -> Result<Option<SecretString>, ConfigError> {
+        let Some(name) = &self.mineru.api_key_env else {
+            return Ok(None);
+        };
+        resolve_secret("mineru.api_key", name, |name| std::env::var(name))?.map(Some).ok_or_else(|| {
+            ConfigError::InvalidCrossField {
+                message: format!("mineru.api_key_env: environment variable {name} is not set"),
+            }
+        })
     }
 
     /// Resolves the Zotero remote API key lazily for commands that construct
@@ -263,13 +279,7 @@ fn load_from_sources(source: Option<(&Path, &str)>, env: &[(String, String)]) ->
 
     let zotero = validate_zotero(raw.zotero.clone())?;
     let storage = resolve_storage(raw.storage.as_ref(), project_dirs().as_ref())?;
-    let mineru = raw.providers.and_then(|providers| providers.mineru).unwrap_or_default();
-    // `timeout_seconds = 0` means no application-imposed deadline.
-    let mineru = MineruCliConfig {
-        extra_args: mineru.extra_args,
-        timeout: (mineru.timeout_seconds != 0).then(|| std::time::Duration::from_secs(mineru.timeout_seconds)),
-        ..Default::default()
-    };
+    let mineru = validate_mineru(raw.mineru)?;
 
     Ok(ResolvedConfig {
         zotero,
@@ -336,6 +346,32 @@ fn validate_zotero(raw: ZoteroRaw) -> Result<ZoteroRaw, ConfigError> {
     Ok(raw)
 }
 
+fn validate_mineru(raw: grammar::MineruRaw) -> Result<MineruConfig, ConfigError> {
+    let field = |message: &str| ConfigError::InvalidCrossField {
+        message: message.to_owned(),
+    };
+    if !matches!(raw.url.scheme(), "http" | "https") {
+        return Err(field("mineru.url must be http(s)"));
+    }
+    if raw.api_key_env.as_deref().is_some_and(str::is_empty) {
+        return Err(field("mineru.api_key_env must be non-empty when set"));
+    }
+    if raw.timeout_seconds == 0 {
+        return Err(field("mineru.timeout_seconds must be positive"));
+    }
+    if raw.poll_interval_ms == 0 {
+        return Err(field("mineru.poll_interval_ms must be positive"));
+    }
+    Ok(MineruConfig {
+        url: raw.url,
+        api_key_env: raw.api_key_env,
+        tier: raw.tier,
+        ocr_mode: raw.ocr_mode,
+        timeout: std::time::Duration::from_secs(raw.timeout_seconds),
+        poll_interval: std::time::Duration::from_millis(raw.poll_interval_ms),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -356,7 +392,7 @@ mod tests {
         assert_eq!(resolved.zotero().library_type, LibraryType::Users);
         assert_eq!(resolved.zotero().library_id, 0);
         assert_eq!(resolved.zotero().local_base_url.as_str(), "http://localhost:23119/api/");
-        assert_eq!(resolved.mineru().timeout, None);
+        assert_eq!(resolved.mineru().timeout, std::time::Duration::from_secs(1800));
     }
 
     #[test]
@@ -366,6 +402,35 @@ mod tests {
         assert!(matches!(error, ConfigError::InvalidField { .. }));
         let message = format!("{error}");
         assert!(message.contains("unknown"), "message: {message}");
+    }
+
+    #[test]
+    fn mineru_namespace_is_strict_and_validated() {
+        let load = |text: &str| load_from_sources(Some((Path::new("<test>"), text)), &[]);
+        let configured = load(
+            "[mineru]\nurl = \"https://mineru.example:9000\"\ntier = \"basic\"\nocr_mode = \"ocr\"\n\
+             api_key_env = \"MINERU_KEY\"\ntimeout_seconds = 60\npoll_interval_ms = 250\n",
+        )
+        .expect("valid mineru namespace")
+        .mineru();
+        assert_eq!(configured.tier, Some(crate::semantic::mineru::MineruTier::Basic));
+        assert_eq!(configured.ocr_mode, crate::semantic::mineru::MineruOcrMode::Ocr);
+        assert_eq!(configured.poll_interval, std::time::Duration::from_millis(250));
+
+        let tier = load("[mineru]\ntier = \"fast\"\n").expect_err("invalid tier");
+        let message = tier.to_string();
+        assert!(message.contains("flash") && message.contains("advanced"), "message: {message}");
+        for bad in [
+            "[mineru]\nextra_args = []\n",
+            "[providers.mineru]\ntimeout_seconds = 1\n",
+            "[mineru]\nurl = \"ftp://x\"\n",
+            "[mineru]\nurl = \"not a url\"\n",
+            "[mineru]\nocr_mode = \"fast\"\n",
+            "[mineru]\ntimeout_seconds = 0\n",
+        ] {
+            assert!(load(bad).is_err(), "{bad} must be rejected");
+        }
+        assert!(matches!(load("[mineru]\nextra_args = []\n"), Err(ConfigError::InvalidField { .. })));
     }
 
     #[test]

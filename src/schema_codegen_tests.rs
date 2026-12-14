@@ -362,18 +362,18 @@ fn schema_codegen_snapshot_digest_mismatch_fails_closed() {
 #[test]
 fn schema_codegen_inputs_track_add_remove_and_content_changes() {
     let directory = tempfile::tempdir().expect("directory");
-    for path in ["build_support", "openapi", "schemas/mineru/content", "schemas/zotero"] {
+    for path in ["build_support", "openapi", "schemas/zotero"] {
         std::fs::create_dir_all(directory.path().join(path)).expect("create input directories");
     }
     for path in ["build.rs", "openapi/zotero-web-api.json"] {
         std::fs::write(directory.path().join(path), b"baseline").expect("write input");
     }
     let initial = coordinator::input_paths(directory.path()).expect("inputs");
-    let added = directory.path().join("schemas/mineru/content/added.schema.json");
+    let added = directory.path().join("schemas/zotero/added.schema.json");
     std::fs::write(&added, b"{}").expect("new schema");
     let changed = coordinator::input_paths(directory.path()).expect("new inputs");
     assert!(changed.contains(&added));
-    assert!(changed.contains(&directory.path().join("schemas/mineru/content")));
+    assert!(changed.contains(&directory.path().join("schemas/zotero")));
     assert_eq!(changed.len(), initial.len() + 1);
     std::fs::write(&added, b"{\"type\":\"string\"}").expect("change schema");
     assert!(coordinator::input_paths(directory.path()).expect("inputs").contains(&added));
@@ -383,41 +383,6 @@ fn schema_codegen_inputs_track_add_remove_and_content_changes() {
     std::fs::remove_dir(directory.path().join("schemas/zotero")).expect("remove required input");
     let error = coordinator::input_paths(directory.path()).expect_err("missing required input");
     assert!(error.to_string().contains(&directory.path().join("schemas/zotero").display().to_string()));
-}
-
-#[test]
-fn schema_codegen_changed_schema_content_changes_actual_output() {
-    fn copy_tree(source: &std::path::Path, destination: &std::path::Path) {
-        std::fs::create_dir_all(destination).expect("directory");
-        for entry in std::fs::read_dir(source).expect("input directory") {
-            let entry = entry.expect("entry");
-            if entry.file_type().expect("type").is_dir() {
-                copy_tree(&entry.path(), &destination.join(entry.file_name()));
-            } else {
-                std::fs::copy(entry.path(), destination.join(entry.file_name())).expect("copy schema");
-            }
-        }
-    }
-    let temporary = tempfile::tempdir().expect("temporary inputs");
-    let inputs = temporary.path().join("schemas");
-    let outputs = temporary.path().join("output");
-    copy_tree(&root().join("schemas/mineru"), &inputs);
-    std::fs::create_dir(&outputs).expect("outputs");
-    let destination = outputs.join("content_list_v2.rs");
-    crate::build_support::mineru::generate_types(&inputs, &destination).expect("baseline generator");
-    let before = std::fs::read(&destination).expect("baseline");
-    let path = inputs.join("content/paragraph.schema.json");
-    let mut schema: Value = serde_json::from_slice(&std::fs::read(&path).expect("paragraph")).expect("JSON");
-    schema["definitions"]["ParagraphContentType"]["enum"]
-        .as_array_mut()
-        .expect("run type enum")
-        .push(json!("emphasis"));
-    std::fs::write(path, serde_json::to_vec(&schema).expect("serialize")).expect("change source schema");
-    crate::build_support::mineru::generate_types(&inputs, &destination).expect("changed generator");
-    let after = std::fs::read(&destination).expect("changed output");
-    assert_ne!(before, after, "changed input must regenerate actual parser output");
-    let types = std::fs::read_to_string(&destination).expect("types output");
-    assert!(types.contains("\"emphasis\""), "new enum wire value must reach the generated types");
 }
 
 #[test]

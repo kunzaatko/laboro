@@ -1,146 +1,120 @@
-//! Extraction artifact cache.
+//! MinerU result-ZIP cache.
 //!
-//! A deterministic cache key plus a filesystem ZIP cache for the provider
-//! artifact bundle. The key combines attachment freshness identity with the
-//! provider version, extraction configuration, and parser schema identity, so
-//! metadata-only Zotero changes do not invalidate extraction artifacts while
-//! attachment or processing changes do.
+//! The server's result ZIP is stored unchanged at `<cache_dir>/mineru/<key>.zip`.
+//! The key is SHA-256 over canonical JSON of the attachment key, the Zotero
+//! attachment `md5`, and the requested `tier` and `ocr_mode`, so metadata-only
+//! Zotero changes keep the entry while a replaced PDF or changed options do not.
 //!
-//! Extraction success is simply the presence of a valid entry: publication
-//! writes a temporary ZIP in the cache directory, `sync_all`s it, validates it
-//! completely, and atomically renames it into place. A reader therefore never
-//! observes a partial entry, and an invalid entry is treated as a miss.
+//! Publication writes a temporary file in the same directory, `sync_all`s it
+//! and renames it into place, so a reader never observes a partial entry. A
+//! hit requires the ZIP to open and to contain `structured_content.json`; an
+//! invalid entry is a miss and is overwritten by the next publication.
 //!
 //! This module is synchronous; async callers run it on a blocking executor.
 
-use std::collections::BTreeMap;
 use std::fs::File;
-use std::io::Write;
+use std::io::{Cursor, Read, Seek, Write};
 use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
 
-use crate::semantic::extraction::mineru::{MineruArtifactBundle, MineruParseError, validate_bundle_artifacts};
-use crate::semantic::extraction::{ArtifactName, LengthPrefixError, UnsafeArtifactName, hash_u32_prefixed};
-use crate::semantic::provider::ProviderId;
+/// The member every usable result ZIP must contain.
+pub(crate) const STRUCTURED_CONTENT: &str = "structured_content.json";
 
-/// Cache failure. `InvalidEntry`, `Zip`, and `UnsafeArtifactName` describe the
-/// stored content and mean the entry must be regenerated; `Io` is operational.
+/// Upper bound for the decompressed `structured_content.json` (defends against ZIP bombs).
+const MAX_STRUCTURED_CONTENT_BYTES: u64 = 512 * 1024 * 1024;
+
+/// Cache failure. `InvalidEntry` and `Zip` describe ZIP content; `Io` is operational.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum CacheError {
     #[error("zip archive error: {0}")]
     Zip(String),
     #[error("cache I/O error: {0}")]
     Io(#[from] std::io::Error),
-    #[error("invalid cache entry: {0}")]
+    #[error("invalid result zip: {0}")]
     InvalidEntry(String),
-    #[error(transparent)]
-    LengthPrefix(#[from] LengthPrefixError),
-    #[error(transparent)]
-    UnsafeArtifactName(#[from] UnsafeArtifactName),
 }
 
-impl From<MineruParseError> for CacheError {
-    fn from(error: MineruParseError) -> Self {
-        Self::InvalidEntry(error.to_string())
+/// A deterministic cache key (lowercase hex SHA-256).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CacheKey(String);
+
+impl CacheKey {
+    /// Derives the key. Fields are declared in alphabetical order so the JSON
+    /// serialization is canonical.
+    pub(crate) fn derive(attachment_key: &str, md5: Option<&str>, tier: Option<&str>, ocr_mode: &str) -> Self {
+        #[derive(serde::Serialize)]
+        struct Identity<'a> {
+            attachment_key: &'a str,
+            md5: Option<&'a str>,
+            ocr_mode: &'a str,
+            tier: Option<&'a str>,
+        }
+        let canonical = serde_json::to_vec(&Identity {
+            attachment_key,
+            md5,
+            ocr_mode,
+            tier,
+        })
+        // Serializing strings and options into JSON cannot fail.
+        .unwrap_or_default();
+        Self(hex::encode(Sha256::digest(canonical)))
+    }
+
+    pub(crate) fn hex(&self) -> &str {
+        &self.0
     }
 }
 
-/// A deterministic extraction-artifact cache key.
-///
-/// SHA-256 over a domain-separated, length-prefixed composite of the identity
-/// dimensions, so equal inputs give equal keys with no concatenation
-/// ambiguity.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct ExtractionCacheKey([u8; 32]);
-
-impl ExtractionCacheKey {
-    /// Derive a cache key from the identity dimensions. `freshness` is the
-    /// canonical byte encoding of the attachment freshness identity; complete
-    /// PDF bytes are deliberately not hashed.
-    pub(crate) fn derive(
-        freshness: &[u8],
-        provider: ProviderId,
-        provider_version: &str,
-        config_digest: &[u8; 32],
-        schema_id: &str,
-    ) -> Result<Self, CacheError> {
-        let mut hasher = Sha256::new();
-        hasher.update(b"zotero-mcp/artifact-cache/v1\0");
-        hash_u32_prefixed(&mut hasher, "attachment freshness", freshness)?;
-        hash_u32_prefixed(&mut hasher, "provider kind", provider.to_string().as_bytes())?;
-        hash_u32_prefixed(&mut hasher, "provider version", provider_version.as_bytes())?;
-        // A fixed-width digest needs no length prefix.
-        hasher.update(config_digest);
-        hash_u32_prefixed(&mut hasher, "parser schema identity", schema_id.as_bytes())?;
-        Ok(Self(hasher.finalize().into()))
-    }
-
-    /// The hex-encoded cache key, used as the ZIP file name.
-    pub(crate) fn hex(&self) -> String {
-        hex::encode(self.0)
-    }
-}
-
-/// A filesystem cache of provider ZIP bundles at `<dir>/<hex>.zip`.
+/// A filesystem cache of MinerU result ZIPs.
 #[derive(Debug, Clone)]
-pub(crate) struct ZipArtifactCache {
+pub(crate) struct MineruCache {
     dir: PathBuf,
 }
 
-impl ZipArtifactCache {
-    /// A cache rooted at `dir`; the directory is created on first publication.
-    pub(crate) fn new(dir: impl Into<PathBuf>) -> Self {
+impl MineruCache {
+    /// A cache below `cache_dir`; `<cache_dir>/mineru` is created on first publication.
+    pub(crate) fn new(cache_dir: impl AsRef<Path>) -> Self {
         Self {
-            dir: dir.into(),
+            dir: cache_dir.as_ref().join("mineru"),
         }
     }
 
-    /// Whether a completely valid entry exists for the key. A missing entry is
-    /// `Ok(false)`; invalid content is an error describing why. Never mutates.
-    pub(crate) fn contains(&self, key: &ExtractionCacheKey) -> Result<bool, CacheError> {
+    /// Whether a valid entry exists. Missing and invalid entries are `Ok(false)`;
+    /// only operational I/O failures are errors. Never mutates.
+    pub(crate) fn contains(&self, key: &CacheKey) -> Result<bool, CacheError> {
         let path = self.path_for(key);
-        match std::fs::symlink_metadata(&path) {
-            Ok(metadata) if metadata.file_type().is_file() => {}
-            Ok(_) => return Err(CacheError::InvalidEntry(format!("non-regular cache entry for `{}`", key.hex()))),
+        let file = match File::open(&path) {
+            Ok(file) => file,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
             Err(error) => return Err(error.into()),
+        };
+        match validate_zip(file) {
+            Ok(()) => Ok(true),
+            Err(CacheError::Io(error)) => Err(error.into()),
+            Err(error) => {
+                tracing::warn!(cache_key = key.hex(), %error, "cached MinerU result cannot be reused");
+                Ok(false)
+            }
         }
-        validated_archive(File::open(&path)?).map(|_| true)
     }
 
-    /// Store a bundle as a validated ZIP under the key. A valid existing entry
-    /// is kept; an invalid one is replaced.
-    pub(crate) fn publish(&self, key: &ExtractionCacheKey, bundle: &MineruArtifactBundle) -> Result<(), CacheError> {
-        let artifacts = bundle.artifacts();
-        validate_bundle_artifacts(artifacts)?;
-
-        if matches!(self.contains(key), Ok(true)) {
-            return Ok(());
-        }
+    /// Validates `zip` and stores it unchanged under the key, replacing any
+    /// existing (invalid) entry.
+    pub(crate) fn publish(&self, key: &CacheKey, zip: &[u8]) -> Result<(), CacheError> {
+        validate_zip(Cursor::new(zip))?;
         std::fs::create_dir_all(&self.dir)?;
-        let path = self.path_for(key);
-
-        // Temporary ZIP in the final directory so the rename is atomic.
+        // Temporary file in the final directory so the rename is atomic.
         let mut tmp =
             tempfile::Builder::new().prefix(&format!(".{}.", key.hex())).suffix(".tmp").tempfile_in(&self.dir)?;
-        {
-            let mut writer = zip::ZipWriter::new(std::io::BufWriter::new(tmp.as_file_mut()));
-            let options = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
-            for (name, bytes) in artifacts {
-                writer.start_file(name.as_str(), options).map_err(|e| CacheError::Zip(e.to_string()))?;
-                writer.write_all(bytes)?;
-            }
-            writer.finish().map_err(|e| CacheError::Zip(e.to_string()))?;
-        }
+        tmp.write_all(zip)?;
         tmp.as_file().sync_all()?;
-        validated_archive(tmp.reopen()?)?;
-        tmp.persist(&path).map_err(|e| CacheError::Io(std::io::Error::other(e.to_string())))?;
+        tmp.persist(self.path_for(key)).map_err(|error| CacheError::Io(error.error))?;
         sync_directory(&self.dir)?;
         Ok(())
     }
 
-    fn path_for(&self, key: &ExtractionCacheKey) -> PathBuf {
+    fn path_for(&self, key: &CacheKey) -> PathBuf {
         self.dir.join(format!("{}.zip", key.hex()))
     }
 }
@@ -158,45 +132,50 @@ fn sync_directory(_dir: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Read and completely validate a ZIP: safe normalized names, no duplicates,
-/// regular-file entries only, every entry read to EOF (exercising the CRC),
-/// and the provider's required-artifact rules.
-fn validated_archive(file: File) -> Result<BTreeMap<ArtifactName, Vec<u8>>, CacheError> {
-    let mut archive = zip::ZipArchive::new(file).map_err(classify_zip_read_error)?;
-    let mut out = BTreeMap::new();
-    for i in 0..archive.len() {
-        let mut entry = archive.by_index(i).map_err(classify_zip_read_error)?;
-        // When Unix type bits are present, anything other than a regular file
-        // (symlink, FIFO, socket, device) is rejected.
-        if let Some(mode) = entry.unix_mode()
-            && mode & 0o170000 != 0o100000
-            && mode & 0o170000 != 0
-        {
-            return Err(CacheError::InvalidEntry(format!(
-                "non-regular zip entry `{}` (unix mode {mode:o})",
-                entry.name()
-            )));
-        }
-        let name = ArtifactName::try_from(entry.name())?;
-        let mut bytes = Vec::new();
-        // A CRC mismatch surfaces as `InvalidData`: corrupt content, not an
-        // operational I/O failure.
-        std::io::Read::read_to_end(&mut entry, &mut bytes).map_err(|error| {
-            if error.kind() == std::io::ErrorKind::InvalidData {
-                CacheError::InvalidEntry(format!("corrupt zip entry `{name}`: {error}"))
-            } else {
-                CacheError::Io(error)
-            }
-        })?;
-        if out.insert(name, bytes).is_some() {
-            return Err(CacheError::InvalidEntry("duplicate zip entry names after normalization".to_string()));
-        }
-    }
-    validate_bundle_artifacts(&out)?;
-    Ok(out)
+/// An entry name is unsafe when it is absolute (Unix, Windows or drive-letter)
+/// or has a `..` component.
+fn is_unsafe_name(name: &str) -> bool {
+    name.starts_with(['/', '\\'])
+        || name.as_bytes().get(1) == Some(&b':')
+        || name.split(['/', '\\']).any(|component| component == "..")
 }
 
-fn classify_zip_read_error(error: zip::result::ZipError) -> CacheError {
+/// Opens the archive, rejects unsafe entry names, and requires `structured_content.json`.
+fn open_validated<R: Read + Seek>(reader: R) -> Result<zip::ZipArchive<R>, CacheError> {
+    let archive = zip::ZipArchive::new(reader).map_err(classify_zip_error)?;
+    let mut found = false;
+    for name in archive.file_names() {
+        if is_unsafe_name(name) {
+            return Err(CacheError::InvalidEntry(format!("unsafe entry name {name:?}")));
+        }
+        found |= name == STRUCTURED_CONTENT;
+    }
+    if !found {
+        return Err(CacheError::InvalidEntry(format!("missing {STRUCTURED_CONTENT}")));
+    }
+    Ok(archive)
+}
+
+fn validate_zip<R: Read + Seek>(reader: R) -> Result<(), CacheError> {
+    open_validated(reader).map(drop)
+}
+
+/// Reads `structured_content.json` from a validated result ZIP.
+pub(crate) fn read_structured_content<R: Read + Seek>(reader: R) -> Result<Vec<u8>, CacheError> {
+    let mut archive = open_validated(reader)?;
+    let entry = archive.by_name(STRUCTURED_CONTENT).map_err(classify_zip_error)?;
+    let mut bytes = Vec::new();
+    entry.take(MAX_STRUCTURED_CONTENT_BYTES).read_to_end(&mut bytes).map_err(|error| {
+        if error.kind() == std::io::ErrorKind::InvalidData {
+            CacheError::InvalidEntry(format!("corrupt {STRUCTURED_CONTENT}: {error}"))
+        } else {
+            CacheError::Io(error)
+        }
+    })?;
+    Ok(bytes)
+}
+
+fn classify_zip_error(error: zip::result::ZipError) -> CacheError {
     match error {
         zip::result::ZipError::Io(error) if error.kind() == std::io::ErrorKind::UnexpectedEof => {
             CacheError::InvalidEntry("truncated ZIP archive".into())
@@ -207,92 +186,85 @@ fn classify_zip_read_error(error: zip::result::ZipError) -> CacheError {
 }
 
 #[cfg(test)]
+pub(crate) fn test_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    let options = zip::write::SimpleFileOptions::default();
+    for (name, bytes) in entries {
+        writer.start_file(*name, options).expect("starts entry");
+        writer.write_all(bytes).expect("writes entry");
+    }
+    writer.finish().expect("finishes").into_inner()
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
-    use crate::semantic::extraction::artifact_map;
-    use crate::semantic::extraction::mineru::MineruArtifactBundle;
 
-    const STRUCTURED: &[u8] = br#"[[]]"#;
-
-    fn test_key(tag: u8) -> ExtractionCacheKey {
-        ExtractionCacheKey::derive(&[tag; 32], ProviderId::Mineru, "3.4.5", &[9u8; 32], "content_list_v2/1")
-            .expect("test key derives")
-    }
-
-    fn bundle(markdown: &[u8]) -> MineruArtifactBundle {
-        MineruArtifactBundle::new(artifact_map(&[
-            ("paper.md", markdown),
-            ("paper_content_list_v2.json", STRUCTURED),
-            ("paper_middle.json", b"{}"),
-        ]))
+    fn valid_zip(content: &[u8]) -> Vec<u8> {
+        test_zip(&[("markdown.md", b"# hi"), (STRUCTURED_CONTENT, content), ("images/page_0_image_0.png", b"png")])
     }
 
     #[test]
-    fn cache_key_is_deterministic_and_distinguishes_dimensions() {
-        let cfg = [9u8; 32];
-        let derive = |fresh: u8, version: &str, schema: &str| {
-            ExtractionCacheKey::derive(&[fresh; 32], ProviderId::Mineru, version, &cfg, schema).expect("derives")
-        };
-        let a = derive(7, "2.6.0", "content_list_v2/1");
-        assert_eq!(a, derive(7, "2.6.0", "content_list_v2/1"));
-        assert_ne!(a, derive(7, "2.6.0", "content_list_v2/2"));
-        assert_ne!(a, derive(8, "2.6.0", "content_list_v2/1"));
-        assert_ne!(a, derive(7, "2.7.0", "content_list_v2/1"));
-        assert_eq!(a.hex().len(), 64);
+    fn key_is_deterministic_and_covers_every_dimension() {
+        let base = CacheKey::derive("ATT1", Some("abc"), Some("flash"), "auto");
+        assert_eq!(base, CacheKey::derive("ATT1", Some("abc"), Some("flash"), "auto"));
+        assert_eq!(base.hex().len(), 64);
+        assert_ne!(base, CacheKey::derive("ATT2", Some("abc"), Some("flash"), "auto"));
+        assert_ne!(base, CacheKey::derive("ATT1", Some("abd"), Some("flash"), "auto"), "md5 change re-extracts");
+        assert_ne!(base, CacheKey::derive("ATT1", None, Some("flash"), "auto"));
+        assert_ne!(base, CacheKey::derive("ATT1", Some("abc"), None, "auto"));
+        assert_ne!(base, CacheKey::derive("ATT1", Some("abc"), Some("flash"), "ocr"));
     }
 
     #[test]
-    fn contains_never_creates_the_directory_and_publish_round_trips() {
+    fn contains_never_creates_the_directory_and_publish_stores_the_zip_unchanged() {
         let temporary = tempfile::tempdir().expect("temporary directory");
-        let dir = temporary.path().join("not-created");
-        let cache = ZipArtifactCache::new(&dir);
-        let key = test_key(1);
+        let cache = MineruCache::new(temporary.path().join("not-created"));
+        let key = CacheKey::derive("A", Some("m"), None, "auto");
         assert!(!cache.contains(&key).expect("missing entry"));
-        assert!(!dir.exists());
+        assert!(!temporary.path().join("not-created").exists());
 
-        cache.publish(&key, &bundle(b"# hi")).expect("publishes");
+        let zip = valid_zip(b"{}");
+        cache.publish(&key, &zip).expect("publishes");
         assert!(cache.contains(&key).expect("valid entry"));
-        let original = std::fs::read(cache.path_for(&key)).expect("final zip");
-        cache.publish(&key, &bundle(b"# other")).expect("republish keeps the valid entry");
-        assert_eq!(std::fs::read(cache.path_for(&key)).expect("final zip"), original);
-        let leftovers = std::fs::read_dir(&dir).expect("dir").count();
-        assert_eq!(leftovers, 1, "no temporary file remains");
+        assert_eq!(std::fs::read(cache.path_for(&key)).expect("zip"), zip);
+        assert!(cache.path_for(&key).starts_with(temporary.path().join("not-created/mineru")));
+        assert_eq!(std::fs::read_dir(&cache.dir).expect("dir").count(), 1, "no temporary file remains");
     }
 
     #[test]
-    fn invalid_entries_are_reported_and_replaced_on_publish() {
+    fn corrupt_entries_are_misses_and_are_overwritten() {
         let temporary = tempfile::tempdir().expect("temporary directory");
-        let cache = ZipArtifactCache::new(temporary.path());
-        let key = test_key(2);
+        let cache = MineruCache::new(temporary.path());
+        let key = CacheKey::derive("A", None, None, "auto");
+        std::fs::create_dir_all(&cache.dir).expect("dir");
         std::fs::write(cache.path_for(&key), b"not a zip at all").expect("writes");
-        assert!(cache.contains(&key).is_err(), "an invalid entry is never served");
+        assert!(!cache.contains(&key).expect("corrupt entry is a miss"));
 
-        cache.publish(&key, &bundle(b"# ok")).expect("replaces the invalid entry");
+        cache.publish(&key, &valid_zip(b"{}")).expect("overwrites");
         assert!(cache.contains(&key).expect("valid entry"));
     }
 
     #[test]
-    fn unsafe_zip_entries_and_missing_required_artifacts_are_rejected() {
+    fn unsafe_names_and_missing_structured_content_are_rejected() {
         let temporary = tempfile::tempdir().expect("temporary directory");
-        let cache = ZipArtifactCache::new(temporary.path());
-        let key = test_key(3);
-        let cases: [(&str, Option<&str>); 3] =
-            [("../escape.txt", None), ("link.md", Some("target.pdf")), ("orphan.txt", None)];
-        for (name, symlink_target) in cases {
-            let mut file = tempfile::tempfile().expect("temp");
-            {
-                let mut writer = zip::ZipWriter::new(std::io::BufWriter::new(&mut file));
-                let options = zip::write::SimpleFileOptions::default();
-                if let Some(target) = symlink_target {
-                    writer.add_symlink(name, target, options).expect("starts symlink entry");
-                } else {
-                    writer.start_file(name, options).expect("starts entry");
-                    writer.write_all(b"x").expect("writes entry");
-                }
-                writer.finish().expect("finishes");
-            }
-            assert!(validated_archive(file).is_err(), "{name} must invalidate the entry");
+        let cache = MineruCache::new(temporary.path());
+        let key = CacheKey::derive("A", None, None, "auto");
+        for entries in [
+            vec![(STRUCTURED_CONTENT, &b"{}"[..]), ("../escape.txt", b"x")],
+            vec![(STRUCTURED_CONTENT, &b"{}"[..]), ("/abs.txt", b"x")],
+            vec![(STRUCTURED_CONTENT, &b"{}"[..]), ("images/../../x.png", b"x")],
+            vec![(STRUCTURED_CONTENT, &b"{}"[..]), ("C:/x.png", b"x")],
+            vec![("markdown.md", &b"# only"[..])],
+        ] {
+            assert!(cache.publish(&key, &test_zip(&entries)).is_err(), "{entries:?} must be rejected");
         }
         assert!(!cache.contains(&key).expect("nothing was written"));
+    }
+
+    #[test]
+    fn structured_content_is_read_from_the_zip() {
+        let bytes = read_structured_content(Cursor::new(valid_zip(b"{\"pages\":[]}"))).expect("reads");
+        assert_eq!(bytes, b"{\"pages\":[]}");
     }
 }

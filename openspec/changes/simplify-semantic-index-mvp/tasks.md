@@ -1,21 +1,21 @@
 ## 1. Shear unreachable machinery
 
-- [ ] 1.1 Delete the SQLx state module, migrations, `.sqlx/`, the `sqlx` dependency, the writer guard and the catalog replay.
-- [ ] 1.2 Delete job orchestration, `VectorSyncPlan`/confirmation, collection-schema state, Qdrant reconcile, and the provenance/document-identity models.
-- [ ] 1.3 Delete Zotero reconciliation: changed/deleted fetches, cursors, removal evidence, and stable-version retry.
-- [ ] 1.4 Delete cache per-key locks and entry lifecycle states, keeping temp-file-plus-rename publication and safe artifact names.
-- [ ] 1.5 Delete `index add`, `--into`, the Phase-5 guards, and single-implementation traits (`ExtractionBackend`, `Chunker`, and `BundleRehydrator` where unneeded).
-- [ ] 1.6 Delete `deferred-qdrant-filter/`, `scripts/prepare_state_queries.py`, `scripts/tests/test_qdrant_recipes.py`, and related justfile recipes.
-- [ ] 1.7 Remove the now-unused dependencies (`sqlx`, `tonic`, and others left without users) and the `ZoteroMCP-irh` dead-code allowances.
+- [x] 1.1 Delete the SQLx state module, migrations, `.sqlx/`, the `sqlx` dependency, the writer guard and the catalog replay.
+- [x] 1.2 Delete job orchestration, `VectorSyncPlan`/confirmation, collection-schema state, Qdrant reconcile, and the provenance/document-identity models.
+- [x] 1.3 Delete Zotero reconciliation: changed/deleted fetches, cursors, removal evidence, and stable-version retry.
+- [x] 1.4 Delete cache per-key locks and entry lifecycle states, keeping temp-file-plus-rename publication and safe artifact names.
+- [x] 1.5 Delete `index add`, `--into`, the Phase-5 guards, and single-implementation traits (`ExtractionBackend`, `Chunker`, and `BundleRehydrator` where unneeded).
+- [x] 1.6 Delete `deferred-qdrant-filter/`, `scripts/prepare_state_queries.py`, `scripts/tests/test_qdrant_recipes.py`, and related justfile recipes.
+- [x] 1.7 Remove the now-unused dependencies (`sqlx`, `tonic`, and others left without users) and the `ZoteroMCP-irh` dead-code allowances.
 
 ## 2. MinerU service provider
 
-- [ ] 2.1 Replace the `[providers.mineru]` grammar with the `[mineru]` server namespace.
-- [ ] 2.2 Implement the `/v1/tasks` client (create, upload, poll, download, cancel) with origin-scoped bearer auth, plus a health check.
-- [ ] 2.3 Implement the result-ZIP cache key, validation, and atomic publication.
-- [ ] 2.4 Write hand-written `structured_content.json` types and a parser; delete the uvx CLI provider, `build_support/mineru.rs`, the MinerU schema inputs, and the Typify output.
-- [ ] 2.5 Implement the structure-aware chunker and contextual embed text.
-- [ ] 2.6 Rewire `index extract` to the service provider and add the `just mineru-start`/`mineru-stop` recipes.
+- [x] 2.1 Replace the `[providers.mineru]` grammar with the `[mineru]` server namespace.
+- [x] 2.2 Implement the `/v1/tasks` client (create, upload, poll, download, cancel) with origin-scoped bearer auth, plus a health check.
+- [x] 2.3 Implement the result-ZIP cache key, validation, and atomic publication.
+- [x] 2.4 Write hand-written `structured_content.json` types and a parser; delete the uvx CLI provider, `build_support/mineru.rs`, the MinerU schema inputs, and the Typify output.
+- [x] 2.5 Implement the structure-aware chunker and contextual embed text.
+- [x] 2.6 Rewire `index extract` to the service provider and add the `just mineru-serve` recipe.
 
 ## 3. Zotero field allowlist
 

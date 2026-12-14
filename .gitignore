@@ -38,14 +38,13 @@ TODO.md
 .opencode/skills/openspec-new-change
 .opencode/skills/openspec-verify-change
 # A top-level vendor/checkout directory named MinerU (case-sensitive). Root-
-# anchored so it does NOT match the lowercase `mineru` source/schema directories:
-# src/semantic/extraction/mineru/ and schemas/mineru/ (and because git matches
+# anchored so it does NOT match the lowercase `mineru` source directory:
+# src/semantic/mineru/ (and because git matches
 # paths case-insensitively when core.ignorecase=true).
 /MinerU/
 .ignore
 .beads.gate.lock
 .beads/interactions.jsonl
-schemas/mineru/middle.schema.json
 .beads/
 .cortexkit/
 opencode.jsonc

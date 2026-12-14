@@ -20,6 +20,12 @@ QDRANT_VERSION := "1.19.0"
 QDRANT_CONTAINER := "zotero-mcp-qdrant"
 QDRANT_VOLUME := "zotero-mcp-qdrant-data"
 
+# Pinned MinerU API server (external runtime, developer-only). ZoteroMCP is an
+# HTTP client of it and never starts it.
+MINERU_VERSION := "4.4.6"
+MINERU_HOST := "127.0.0.1"
+MINERU_PORT := "8000"
+
 [doc("Verify environment variables required for backend")]
 [private]
 [script("fish")]
@@ -110,12 +116,6 @@ test-snapshots:
 test: test-examples test-snapshots
     echo "{{ progress }} Running all tests..." >&2
     cargo nextest run --workspace --no-fail-fast
-
-[doc("Start the pinned MinerU CLI with --help; uvx may download Python and packages")]
-[group("test")]
-[script("sh")]
-smoke-mineru-toolchain:
-    cargo nextest run --package zotero-mcp --locked --all-features --run-ignored ignored-only -E 'test(pinned_mineru_toolchain_starts)'
 
 [doc("Run unit tests (main crate only, no integration; excludes snapshot tests)")]
 [group("test")]
@@ -267,74 +267,18 @@ gen-schema output +files:
         echo "{{ fail }} Schema generation failed." >&2
     end
 
-# Deterministically regenerate the MinerU `content_list_v2` base ("global") and
-# per-type ("content part") schemas from a developer-local corpus of
-# `content_list_v2.json` output files. Only the derived schemas (base + per-type
-# in schemas/mineru/content/) are version-controlled; the source corpus is NOT.
-#
-# Steps (conduct, docstring): (1) run quicktype over the complete corpus to
-# produce the base schema; (2) use jq to enumerate the sorted distinct top-level
-# `type` values (never from `content.type`); (3) for each type write a single
-# JSON block-array sample and run quicktype again to produce one per-type schema;
-# (4) write the base + per-type schemas to the version-controlled location.
-#
-# Fails loudly when the corpus is malformed, a block lacks `type`, the discovered
-# type set is empty, or a type group has no blocks.
-[doc("Regenerate the MinerU content_list_v2 base + per-type schemas from a local corpus directory")]
-[group("schema")]
-[positional-arguments]
-[script("fish")]
-gen-mineru-content-list corpus:
-    set -l SCHEMA_DIR schemas/mineru
-    set -l CONTENT_DIR $SCHEMA_DIR/content
-    mkdir -p $CONTENT_DIR
+# Local MinerU API server. Runs in the foreground until interrupted; the first
+# start downloads Python, MinerU and its models. `flash` and `basic` are the
+# small-model tiers that run on CPU.
+[doc("Run the pinned MinerU API server in the foreground (tier: flash|basic|standard|advanced)")]
+[group("mineru")]
+mineru-serve tier="flash":
+    uvx --python 3.12 --from "mineru=={{ MINERU_VERSION }}" mineru-api --host {{ MINERU_HOST }} --port {{ MINERU_PORT }} --tier {{ tier }}
 
-    # Collect corpus files (all *content_list_v2.json under the corpus dir).
-    set -l corpus_files (find "{{ corpus }}" -type f -name "*content_list_v2.json" | sort)
-    if test (count $corpus_files) -eq 0
-        echo "{{ fail }} No content_list_v2.json files found under {{ corpus }}" >&2
-        exit 1
-    end
-    echo "{{ progress }} Regenerating MinerU content_list_v2 schemas from $(count $corpus_files) corpus file(s)..." >&2
-
-    # 1. Base / global schema from the complete corpus.
-    quicktype -o $SCHEMA_DIR/content_list_v2.schema.json --src-lang json --lang schema $corpus_files
-    or exit 1
-
-    # 2. Discover the sorted distinct top-level `type` values across the whole
-    #    corpus (slurp all files, then file->page->block, collect `.type`).
-    set -l types (jq -s -r '[.[][][].type] | unique | sort[]' $corpus_files | string match -r '.+')
-    if test (count $types) -eq 0
-        echo "{{ fail }} No top-level type values discovered; is the corpus well-formed page/block arrays?" >&2
-        exit 1
-    end
-    echo "{{ progress }} Discovered types: $types" >&2
-
-    # 3. One schema per type.
-    set -l TMP (mktemp -d)
-    for t in $types
-        # Filter the matching blocks (flatten all files/pages) into one JSON array.
-        jq -s -c "[.[][][] | select(.type == \"$t\")]" $corpus_files > $TMP/$t.json
-        or begin
-            echo "{{ fail }} Invalid block array for type $t" >&2
-            rm -rf $TMP
-            exit 1
-        end
-        if test (jq length $TMP/$t.json) -eq 0
-            echo "{{ fail }} Type group $t inferred no blocks (missing discriminator or empty group)" >&2
-            rm -rf $TMP
-            exit 1
-        end
-        quicktype -o $CONTENT_DIR/$t.schema.json --src-lang json --lang schema $TMP/$t.json
-        or begin
-            echo "{{ fail }} quicktype failed for type $t" >&2
-            rm -rf $TMP
-            exit 1
-        end
-    end
-    rm -rf $TMP
-
-    echo "{{ ok }} Regenerated base and $(count $types) per-type schemas under $SCHEMA_DIR" >&2
+[doc("Check that the local MinerU API server is ready")]
+[group("mineru")]
+mineru-ready:
+    curl --fail --silent --show-error http://{{ MINERU_HOST }}:{{ MINERU_PORT }}/v1/health
 
 [doc("Run clippy")]
 [group("dev")]

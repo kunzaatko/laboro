@@ -37,7 +37,6 @@ thiserror = "2.0"
 tokio = { version = "1.52", features = [
   "macros",
   "rt-multi-thread",
-  "process",
   "io-util",
   "fs",
   "signal",
@@ -124,11 +123,8 @@ unicode-casefold = "0.2"
 # stream capability passed to materialization is typed with it.
 bytes = "1"
 
-# ZIP archive handling for canonical OCR cache artifacts (task 3.3).
-# Justified: the cache stores provider ZIP artifact bundles as canonical cached
-# artifacts and rehydrates named entries from ZIPs; the `zip` crate is the
-# standard, pure-Rust archive reader/writer for this. Hand-rolling Zip is
-# infeasible.
+# Reads the MinerU result ZIP (cache validation and `structured_content.json`).
+# Hand-rolling ZIP is infeasible.
 zip = { version = "8.6", default-features = false, features = ["deflate"] }
 
 # MD5 hashing for Zotero file upload protocol (authorization requires file MD5).
@@ -137,16 +133,10 @@ zip = { version = "8.6", default-features = false, features = ["deflate"] }
 # this crate is small, focused, and well-maintained.
 md-5 = "0.11"
 
-# SHA-256 for deterministic chunker-configuration and chunk identities.
-# Justified: chunk configuration identity and canonical `derive_chunk_id` sit at
-# the persistence/idempotence boundary, where a stable, collision-resistant hash
-# across processes and toolchains is required (the std `Hash` trait output is
-# explicitly not portable; MD5 has known collision weaknesses unsuitable for
-# durable identities). `sha2` is a focused, pure-Rust, widely-audited
-# implementation; hand-rolling SHA-256 would be error-prone.
+# SHA-256 for MinerU cache keys and the task upload checksum (`sha256sum`).
 sha2 = "0.10"
 
-# Hex encoding for extraction cache keys (lowercase hex file names).
+# Lowercase hex for cache keys and the MinerU upload checksum.
 hex = "0.4.3"
 # Per-client rate limiting for the Zotero API execution gateway.
 # Justified by the OpenSpec change (zotero-library-driver/spec.md): the remote
@@ -181,20 +171,10 @@ tracing-subscriber = { version = "0.3", features = [
   "registry",
 ] }
 
-# Unique, auto-deleting private temporary workspace for each MinerU CLI
-# extraction (task 5.3). Justified: the one-shot backend needs an application-
-# owned scratch directory that is uniquely named, safely created, and removed on
-# Drop even on panic; `tempfile::TempDir` is the standard, widely-adopted
-# implementation (already vendored in Cargo.lock) and avoids reimplementing
-# secure unique-name generation and RAII cleanup. Hand-rolling that is
-# error-prone (name-race/symlink issues).
+# Same-directory temporary files for atomic cache publication (temp + fsync + rename).
 tempfile = "3.27"
 
-# Cooperative cancellation of a running MinerU CLI child (task 5.4). Justified:
-# `tokio_util::sync::CancellationToken` is the official Tokio-ecosystem
-# cancellation primitive with correct lost-wakeup handling (already vendored in
-# Cargo.lock via the reqwest `stream` feature), replacing a hand-rolled
-# `Notify`+atomic token. `default-features = false` keeps the dependency minimal.
+# `CancellationToken` for Ctrl-C handling during extraction.
 tokio-util = { version = "0.7.19", default-features = false }
 
 [features]
@@ -217,26 +197,6 @@ serde_json = "1.0"
 syn = { version = "2", features = ["full"] }
 # Pretty-printing the generated Rust source.
 prettyplease = "0.2"
-# Build-time generation of private MinerU parsing types (content_list_v2 channels)
-# from version-controlled JSON Schemas (task 1.3). Justified by the exec spec:
-# MinerU output schemas are large/structured and Typify keeps the provider-native
-# document contract tied to reviewed schemas rather than hand-duplicated structs.
-# `default-features = false` excludes the `macro`/`typify-macro` feature (only the
-# programmatic TypeSpace API is needed).
-typify = { version = "=0.7.0", default-features = false }
-# JSON-Schema model consumed by Typify's `TypeSpace::add_root_schema`; deserialize
-# the version-controlled MinerU JSON Schema files into `RootSchema`. 0.8 is the
-# version paired with typify 0.x (independent of the runtime schemars 0.1x used by
-# progenitor).
-schemars_08 = { package = "schemars", version = "0.8", default-features = false, features = ["derive"] }
-# RFC 6902 JSON Patch for composing the discriminated MinerU `content_list_v2` schema
-# in build.rs (task 1.3c): dynamically replace `MineruElement` with a `oneOf` of
-# per-type variants before Typify. Justified by the mineru-schema-generation spec:
-# applying the established patch standard atomically to an owned `serde_json::Value`
-# in Rust avoids a Python build-time dependency and hand-rolling a patch engine.
-# json-patch is the canonical JSON Patch implementation (RFC 6902) and is already
-# depended on elsewhere in the ecosystem.
-json-patch = "4.2.0"
 # Bind the checked-in Zotero catalog body to its refresh provenance offline.
 # Reuses the existing runtime SHA-256 crate; builds never fetch schema inputs.
 sha2 = "0.10"
@@ -252,9 +212,6 @@ openapiv3 = "2.2"
 # AST boundary checks reuse Syn's visitor instead of maintaining a token parser.
 syn = { version = "2", features = ["full", "visit"] }
 prettyplease = "0.2"
-typify = { version = "=0.7.0", default-features = false }
-schemars_08 = { package = "schemars", version = "0.8", default-features = false, features = ["derive"] }
-json-patch = "4.2.0"
 # HTTP mock server for unit testing the progenitor-generated Zotero client.
 # Justified by the OpenSpec spec (zotero-write-tools/spec.md): Progenitor
 # generates typed `httpmock` helpers that keep unit tests aligned with the

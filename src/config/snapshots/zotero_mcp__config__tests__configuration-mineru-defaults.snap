@@ -2,8 +2,27 @@
 source: src/config/mod.rs
 expression: resolved.mineru()
 ---
-MineruCliConfig {
-    program: "uvx",
-    extra_args: [],
-    timeout: None,
+MineruConfig {
+    url: Url {
+        scheme: "http",
+        cannot_be_a_base: false,
+        username: "",
+        password: None,
+        host: Some(
+            Ipv4(
+                127.0.0.1,
+            ),
+        ),
+        port: Some(
+            8000,
+        ),
+        path: "/",
+        query: None,
+        fragment: None,
+    },
+    api_key_env: None,
+    tier: None,
+    ocr_mode: Auto,
+    timeout: 1800s,
+    poll_interval: 1s,
 }

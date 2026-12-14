@@ -92,8 +92,6 @@ pub(crate) enum FreshnessContractError {
     InvalidMtime {
         value: String,
     },
-    #[error(transparent)]
-    CanonicalEncoding(#[from] CanonicalLengthOverflow),
 }
 
 /// Transport-independent Zotero attachment file freshness identity.
@@ -194,53 +192,6 @@ impl AttachmentFreshnessIdentity {
             byte_length,
         })
     }
-
-    /// Encodes the canonical freshness byte sequence fixed by
-    /// `zotero-indexing-source-contract`:
-    ///
-    /// | Field | Bytes |
-    /// |---|---|
-    /// | library type | `users`/`groups` ASCII, u32 big-endian length prefix |
-    /// | library ID | u64 big-endian |
-    /// | attachment key | 8 canonical uppercase ASCII bytes, u32 BE length prefix |
-    /// | filename | NFC UTF-8, u32 BE length prefix |
-    /// | `md5` | presence byte then decoded 16 bytes |
-    /// | `mtime` | presence byte then u64 big-endian milliseconds |
-    /// | byte length | presence byte then u64 big-endian |
-    ///
-    /// Absent optional values encode a zero presence byte; invalid present
-    /// values never reach this point because construction validates them.
-    /// The only failure is a field exceeding a `u32` length prefix, which is
-    /// checked, never saturated.
-    pub(crate) fn canonical_bytes(&self) -> Result<Vec<u8>, FreshnessContractError> {
-        let mut out = Vec::new();
-        encode_length_prefixed_ascii(&mut out, "library type", self.library.library_type.as_str())?;
-        out.extend_from_slice(&self.library.library_id.to_be_bytes());
-        encode_length_prefixed_ascii(&mut out, "attachment key", &self.attachment_key)?;
-        encode_length_prefixed_ascii(&mut out, "filename", &self.filename)?;
-        match &self.md5 {
-            None => out.push(0u8),
-            Some(digest) => {
-                out.push(1u8);
-                out.extend_from_slice(digest);
-            }
-        }
-        match self.mtime_ms {
-            None => out.push(0u8),
-            Some(value) => {
-                out.push(1u8);
-                out.extend_from_slice(&value.to_be_bytes());
-            }
-        }
-        match self.byte_length {
-            None => out.push(0u8),
-            Some(value) => {
-                out.push(1u8);
-                out.extend_from_slice(&value.to_be_bytes());
-            }
-        }
-        Ok(out)
-    }
 }
 
 /// Returns true when `value` is exactly eight canonical uppercase ASCII
@@ -293,38 +244,6 @@ fn serialize_md5_hex<S: serde::Serializer>(md5: &Option<[u8; 16]>, serializer: S
         Some(digest) => serializer.serialize_str(&hex::encode(digest)),
         None => serializer.serialize_none(),
     }
-}
-
-/// Appends one `u32 big-endian length prefix + raw bytes` pair to a canonical
-/// contract preimage. This primitive is shared by the freshness and point
-/// identity contracts, which must produce identical byte shapes. The prefix
-/// is checked, never saturating; an oversized field is a contract encoding
-/// error.
-#[derive(Debug, Error, PartialEq, Eq)]
-#[error("canonical field {field:?} exceeds the u32 length prefix")]
-pub(crate) struct CanonicalLengthOverflow {
-    pub(crate) field: &'static str,
-}
-
-pub(crate) fn encode_length_prefixed_ascii(
-    out: &mut Vec<u8>,
-    field: &'static str,
-    value: &str,
-) -> Result<(), CanonicalLengthOverflow> {
-    encode_length_prefixed_bytes(out, field, value.as_bytes())
-}
-
-pub(crate) fn encode_length_prefixed_bytes(
-    out: &mut Vec<u8>,
-    field: &'static str,
-    bytes: &[u8],
-) -> Result<(), CanonicalLengthOverflow> {
-    let len = u32::try_from(bytes.len()).map_err(|_| CanonicalLengthOverflow {
-        field,
-    })?;
-    out.extend_from_slice(&len.to_be_bytes());
-    out.extend_from_slice(bytes);
-    Ok(())
 }
 
 /// Parses a curated Zotero attachment `contentType` metadata string into a
@@ -853,26 +772,7 @@ mod tests {
     }
 
     #[test]
-    fn encodes_canonical_freshness_bytes_with_absent_optionals() {
-        let identity = identity("ABCD1234", "Report.pdf");
-        let bytes = identity.canonical_bytes().expect("valid canonical bytes");
-        // library type "users" prefixed by u32 BE length 5
-        assert_eq!(&bytes[0..4], &[0, 0, 0, 5]);
-        assert_eq!(&bytes[4..9], b"users");
-        // library id 42 as u64 BE
-        assert_eq!(&bytes[9..17], &42u64.to_be_bytes());
-        // attachment key "ABCD1234" prefixed by u32 BE length 8
-        assert_eq!(&bytes[17..21], &[0, 0, 0, 8]);
-        assert_eq!(&bytes[21..29], b"ABCD1234");
-        // filename "Report.pdf" (NFC, 10 bytes) prefixed by u32 BE length 10
-        assert_eq!(&bytes[29..33], &[0, 0, 0, 10]);
-        assert_eq!(&bytes[33..43], b"Report.pdf");
-        // md5 absent, mtime absent, byte length absent
-        assert_eq!(&bytes[43..], &[0, 0, 0]);
-    }
-
-    #[test]
-    fn freshness_golden_bytes_and_json_layout_are_stable() {
+    fn freshness_json_layout_is_stable() {
         let identity = AttachmentFreshnessIdentity::new(
             LibraryIdentity::new(LibraryType::Users, 42),
             "ABCD1234",
@@ -882,11 +782,6 @@ mod tests {
             Some(2048),
         )
         .expect("valid identity");
-        assert_eq!(
-            hex::encode(identity.canonical_bytes().expect("canonical bytes")),
-            "000000057573657273000000000000002a0000000841424344313233340000000a5265706f72742e70646601\
-             a1b2c3d4e5f60718293a4b5c6d7e8f90010000018bcfe567ff010000000000000800"
-        );
         let json = serde_json::to_value(&identity).expect("serializes");
         assert_eq!(json["md5_hex"], "a1b2c3d4e5f60718293a4b5c6d7e8f90");
         let round_trip: AttachmentFreshnessIdentity = serde_json::from_value(json).expect("deserializes");
@@ -896,20 +791,7 @@ mod tests {
     }
 
     #[test]
-    fn canonicalizes_uppercase_md5_and_differs_from_absent() {
-        let absent_a = identity("ABCD1234", "Report.pdf").canonical_bytes().expect("valid canonical bytes");
-        let present = AttachmentFreshnessIdentity::new(
-            LibraryIdentity::new(LibraryType::Users, 42),
-            "ABCD1234",
-            "Report.pdf",
-            Some("A1B2C3D4E5F60718293A4B5C6D7E8F90"),
-            None,
-            None,
-        )
-        .expect("valid md5")
-        .canonical_bytes()
-        .expect("valid canonical bytes");
-        assert_ne!(absent_a, present);
+    fn canonicalizes_uppercase_md5() {
         // local representation decodes to 16 lowercase-canonical bytes
         let with_md5 = AttachmentFreshnessIdentity::new(
             LibraryIdentity::new(LibraryType::Users, 42),

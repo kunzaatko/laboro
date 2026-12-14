@@ -7,6 +7,7 @@
 use reqwest::Url;
 use serde::Deserialize;
 
+use crate::semantic::mineru::{MineruOcrMode, MineruTier};
 use crate::zotero::indexing_source::LibraryType;
 
 /// Whole-root TOML view.
@@ -17,8 +18,8 @@ pub(crate) struct RootRaw {
     pub(crate) zotero: ZoteroRaw,
     #[serde(default)]
     pub(crate) storage: Option<StorageRaw>,
-    #[serde(default)]
-    pub(crate) providers: Option<ProvidersRaw>,
+    /// Always present: the built-in defaults supply the server URL.
+    pub(crate) mineru: MineruRaw,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -43,23 +44,23 @@ pub(crate) struct StorageRaw {
     pub(crate) cache_dir: Option<String>,
 }
 
+/// The `[mineru]` namespace describes a separately operated MinerU API server;
+/// there is no executable, argument passthrough or uvx setting.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct ProvidersRaw {
-    #[serde(default)]
-    pub(crate) mineru: Option<MineruRaw>,
-}
-
-/// The pinned MinerU namespace never exposes an executable/program override;
-/// the application-owned pinned `uvx` invocation is fixed.
-#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub(crate) struct MineruRaw {
+    #[serde(deserialize_with = "absolute_url")]
+    pub(crate) url: Url,
     #[serde(default)]
-    pub(crate) extra_args: Vec<String>,
-    /// `0` (the default) means no application-imposed execution deadline.
+    pub(crate) api_key_env: Option<String>,
     #[serde(default)]
+    pub(crate) tier: Option<MineruTier>,
+    #[serde(default)]
+    pub(crate) ocr_mode: MineruOcrMode,
+    #[serde(default = "default_mineru_timeout_seconds")]
     pub(crate) timeout_seconds: u64,
+    #[serde(default = "default_mineru_poll_interval_ms")]
+    pub(crate) poll_interval_ms: u64,
 }
 
 // --- built-in Zotero defaults (lowest precedence) ---
@@ -70,6 +71,14 @@ pub(crate) fn default_library_type() -> LibraryType {
 
 pub(crate) fn default_library_id() -> u64 {
     0
+}
+
+fn default_mineru_timeout_seconds() -> u64 {
+    1800
+}
+
+fn default_mineru_poll_interval_ms() -> u64 {
+    1000
 }
 
 pub(crate) fn default_api_key_env() -> String {
