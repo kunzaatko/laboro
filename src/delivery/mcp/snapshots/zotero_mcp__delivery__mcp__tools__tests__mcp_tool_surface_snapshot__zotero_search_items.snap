@@ -1,6 +1,6 @@
 ---
 source: src/delivery/mcp/tools.rs
-assertion_line: 968
+assertion_line: 785
 expression: definition
 ---
 {
@@ -172,13 +172,9 @@ expression: definition
           "journal_abbreviation",
           "language",
           "rights",
-          "date_added_asc",
-          "date_modified_asc",
           "library_catalog",
           "call_number",
-          "access_date",
-          "dateAdded",
-          "dateModified"
+          "access_date"
         ],
         "type": "string"
       }

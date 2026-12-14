@@ -2,7 +2,8 @@
 source: src/config/mod.rs
 expression: resolved.mineru()
 ---
-MineruSettings {
+MineruCliConfig {
+    program: "uvx",
     extra_args: [],
     timeout: None,
 }

@@ -241,8 +241,8 @@ async fn indexing_can_use_read_capability_without_client_access() {
     });
 
     let config = crate::zotero::config::ZoteroConfig {
-        local_base_url: server.base_url(),
-        web_base_url: server.base_url(),
+        local_base_url: server.base_url().parse().expect("valid base URL"),
+        web_base_url: server.base_url().parse().expect("valid base URL"),
         api_key: None,
         library: crate::zotero::indexing_source::LibraryIdentity::new(
             crate::zotero::indexing_source::LibraryType::Users,
@@ -300,8 +300,8 @@ async fn indexing_resolution_uses_only_curated_records() {
         &crate::zotero::client::no_throttle_no_backoff_policies().local,
     );
     let config = crate::zotero::config::ZoteroConfig {
-        local_base_url: server.base_url(),
-        web_base_url: server.base_url(),
+        local_base_url: server.base_url().parse().expect("valid base URL"),
+        web_base_url: server.base_url().parse().expect("valid base URL"),
         api_key: None,
         library: crate::zotero::indexing_source::LibraryIdentity::new(
             crate::zotero::indexing_source::LibraryType::Users,

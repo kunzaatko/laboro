@@ -188,3 +188,74 @@ fn generated_dispatch_covers_every_current_element_variant_without_location() {
         assert!(element.nested_types().is_empty(), "empty nested content for {kind}");
     }
 }
+
+/// Pins `kind`, `bbox_coords` and `nested_types` for one populated element per variant.
+#[test]
+fn accessors_report_kind_bbox_and_nested_types_for_every_variant() {
+    let eq = serde_json::json!({"type": "equation_inline", "content": "x"});
+    let text = serde_json::json!({"type": "text", "content": "t"});
+    let both = serde_json::json!([eq, text]);
+    let only_text = serde_json::json!([text]);
+    let variants = [
+        (
+            "algorithm",
+            serde_json::json!({"algorithm_caption": [eq], "algorithm_content": both}),
+            vec!["equation_inline", "text"],
+        ),
+        (
+            "chart",
+            serde_json::json!({
+                "image_source": {"path": "c.png"}, "content": "", "chart_caption": both, "chart_footnote": [text]
+            }),
+            vec!["equation_inline", "text"],
+        ),
+        (
+            "code",
+            serde_json::json!({"code_caption": only_text, "code_content": only_text, "code_language": "txt"}),
+            vec!["text"],
+        ),
+        (
+            "equation_interline",
+            serde_json::json!({"image_source": {"path": "e.png"}, "math_content": "x", "math_type": "latex"}),
+            vec![],
+        ),
+        (
+            "image",
+            serde_json::json!({
+                "image_source": {"path": "i.png"}, "content": "", "image_caption": both, "image_footnote": only_text
+            }),
+            vec!["equation_inline", "text"],
+        ),
+        (
+            "list",
+            serde_json::json!({
+                "list_type": "reference_list", "list_items": [{"item_type": "text", "item_content": only_text}]
+            }),
+            vec!["text"],
+        ),
+        ("page_aside_text", serde_json::json!({"page_aside_text_content": only_text}), vec!["text"]),
+        ("page_footer", serde_json::json!({"page_footer_content": only_text}), vec!["text"]),
+        ("page_footnote", serde_json::json!({"page_footnote_content": both}), vec!["equation_inline", "text"]),
+        ("page_header", serde_json::json!({"page_header_content": only_text}), vec!["text"]),
+        ("page_number", serde_json::json!({"page_number_content": only_text}), vec!["text"]),
+        ("paragraph", serde_json::json!({"paragraph_content": both}), vec!["equation_inline", "text"]),
+        (
+            "table",
+            serde_json::json!({
+                "image_source": {"path": "t.png"}, "table_caption": both, "table_footnote": [text],
+                "html": "<table></table>", "table_type": "simple_table", "table_nest_level": 0
+            }),
+            vec!["equation_inline", "text"],
+        ),
+        ("title", serde_json::json!({"title_content": both, "level": 1}), vec!["equation_inline", "text"]),
+    ];
+
+    for (kind, content, expected) in variants {
+        let element: Element =
+            serde_json::from_value(serde_json::json!({"type": kind, "bbox": [1, 2, 3, 4], "content": content}))
+                .unwrap_or_else(|error| panic!("{kind} should deserialize: {error}"));
+        assert_eq!(element.kind(), kind);
+        assert_eq!(element.bbox_coords(), Some([1, 2, 3, 4].as_slice()));
+        assert_eq!(element.nested_types(), expected, "nested types for {kind}");
+    }
+}

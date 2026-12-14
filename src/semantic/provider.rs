@@ -38,15 +38,6 @@ impl ProviderId {
     pub(crate) const fn all() -> [Self; 1] {
         [Self::Mineru]
     }
-
-    /// Parses the stable serialized identity; the sole canonical inverse of
-    /// [`ProviderId::as_str`].
-    pub(crate) fn parse(value: &str) -> Option<Self> {
-        match value {
-            "mineru" => Some(Self::Mineru),
-            _ => None,
-        }
-    }
 }
 
 impl fmt::Display for ProviderId {
@@ -64,9 +55,6 @@ mod tests {
         assert_eq!(ProviderId::Mineru.as_str(), "mineru");
         assert_eq!(ProviderId::Mineru.to_string(), "mineru");
         assert_eq!(serde_json::to_string(&ProviderId::Mineru).expect("serialization"), "\"mineru\"");
-        assert_eq!(ProviderId::parse("mineru"), Some(ProviderId::Mineru));
-        assert_eq!(ProviderId::parse("Mineru"), None);
-        assert_eq!(ProviderId::parse("ocr"), None);
         assert_eq!(ProviderId::all(), [ProviderId::Mineru]);
     }
 }

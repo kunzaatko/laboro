@@ -2,18 +2,18 @@
 //!
 //! This module owns the `ZoteroDriver` (sole owner of Zotero interaction
 //! configuration, verified typed clients, and read/write service selection),
-//! the parametric typed client wrappers (`LocalClient<Validated>` and
-//! `RemoteClient<Authenticated>`) that encode verified transport state in
-//! their types, and the transport-capability marker traits that bound service
-//! method surfaces (see the `zotero-library-driver` OpenSpec spec).
+//! the typed client wrappers (`LocalClient`, `RemoteClient`) whose only
+//! constructors run the health check / authentication, and the
+//! transport-capability marker traits that bound service method surfaces
+//! (see the `zotero-library-driver` OpenSpec spec).
 //!
-//! Only the verified client states are retained as accessible clients and used
-//! to construct read- or write-capable services. A disabled transport is never
+//! Only verified clients exist and are used to construct read- or
+//! write-capable services. A disabled transport is never
 //! constructed, health-checked, selected, or used as a fallback path.
 
 use std::fmt;
 use std::future::Future;
-use std::marker::PhantomData;
+use std::num::NonZeroU64;
 
 use crate::zotero::client::{Client, ClientPolicies, RequestClass, Source};
 use crate::zotero::contracts::{AttachmentSelectionMode, FulltextMode, ItemBundle};
@@ -23,15 +23,6 @@ use crate::zotero::generated::zotero_web;
 use crate::zotero::indexing_source::LibraryType;
 use crate::zotero::service::ZoteroService;
 use crate::zotero::{config::ZoteroConfig, transport::extract_version};
-
-/// Marker for a validated local client (passed the local health check).
-#[derive(Debug, Clone)]
-pub struct Validated;
-
-/// Marker for an authenticated remote client (API key validated + library
-/// access verified).
-#[derive(Debug, Clone)]
-pub struct Authenticated;
 
 /// Read-capable transport. Implemented for validated local and authenticated
 /// remote clients.
@@ -49,19 +40,15 @@ pub trait TransportClient {
     }
 }
 
-/// Typed local transport wrapper. Only `Validated` states are usable.
+/// Local transport wrapper. Its only non-test constructor is [`LocalClient::validate`], so a
+/// `LocalClient` always passed the local health check.
 #[derive(Clone)]
-pub struct LocalClient<State = Validated> {
+pub struct LocalClient {
     inner: Client,
-    _state: PhantomData<State>,
 }
 
-/// An un-validated local client (constructed but not yet health-checked).
-#[expect(dead_code, reason = "deferred integration; wire in or delete (bd ZoteroMCP-irh)")]
-pub type LocalClientUnvalidated = LocalClient<()>;
-
-impl LocalClient<()> {
-    /// Runs the local library-version health check and, on success, returns a
+impl LocalClient {
+    /// Runs the local library-version health check on `inner` and, on success, returns a
     /// validated [`LocalClient`].
     ///
     /// The check succeeds only when `GET /{library_type}/{library_id}/items/top
@@ -72,15 +59,8 @@ impl LocalClient<()> {
     /// generated SDK types this request as `Vec<Item>`, so a `versions` body
     /// (a key→version map) would fail to deserialize and break the check. The
     /// header is the only signal used here.
-    pub async fn validate(
-        self,
-        library_type: LibraryType,
-        library_id: i64,
-    ) -> Result<LocalClient<Validated>, ReadError> {
+    pub async fn validate(inner: Client, library_type: LibraryType, library_id: i64) -> Result<Self, ReadError> {
         let lt = zotero_web::types::LibraryType::from(library_type);
-        let limit = std::num::NonZeroU64::new(1)
-            .ok_or_else(|| crate::zotero::transport::ZoteroApiError::Config("invalid health-check limit".into()))?;
-        let inner = self.inner.clone();
         let sdk = inner.sdk().clone();
         let rv = inner
             .execute(RequestClass::get(), move || {
@@ -89,7 +69,7 @@ impl LocalClient<()> {
                     sdk.list_top_items()
                         .library_type(lt)
                         .library_id(library_id)
-                        .limit(limit)
+                        .limit(NonZeroU64::MIN)
                         .format(zotero_web::types::OutputFormat::Json)
                         .zotero_api_version(3)
                         .send()
@@ -104,51 +84,36 @@ impl LocalClient<()> {
             )
             .into());
         }
-        Ok(LocalClient {
+        Ok(Self {
             inner,
-            _state: PhantomData,
         })
     }
-}
 
-impl TransportClient for LocalClient<Validated> {
-    fn inner(&self) -> &Client {
-        &self.inner
-    }
-}
-
-impl TransportClient for LocalClient<()> {
-    fn inner(&self) -> &Client {
-        &self.inner
-    }
-}
-impl ReadCapable for LocalClient<Validated> {}
-
-#[cfg(test)]
-impl LocalClient<Validated> {
-    /// Constructs a validated local typed client around an already-built shared
-    /// gateway client for test-only cross-service wiring.
+    /// Wraps an already-built shared gateway client for test-only cross-service wiring.
+    #[cfg(test)]
     pub(crate) fn from_shared_client_for_tests(inner: Client) -> Self {
         Self {
             inner,
-            _state: PhantomData,
         }
     }
 }
 
-/// Typed remote transport wrapper. Only `Authenticated` states are usable.
+impl TransportClient for LocalClient {
+    fn inner(&self) -> &Client {
+        &self.inner
+    }
+}
+impl ReadCapable for LocalClient {}
+
+/// Remote transport wrapper. Its only non-test constructor is [`RemoteClient::authenticate`], so
+/// a `RemoteClient` always has a valid API key and verified library access.
 #[derive(Clone)]
-pub struct RemoteClient<State = Authenticated> {
+pub struct RemoteClient {
     inner: Client,
-    _state: PhantomData<State>,
 }
 
-/// An un-authenticated remote client (constructed but not yet verified).
-#[expect(dead_code, reason = "deferred integration; wire in or delete (bd ZoteroMCP-irh)")]
-pub type RemoteClientUnauthenticated = RemoteClient<()>;
-
-impl RemoteClient<()> {
-    /// Validates the API key and configured-library access and, on success,
+impl RemoteClient {
+    /// Validates the API key and configured-library access on `inner` and, on success,
     /// returns an authenticated [`RemoteClient`].
     ///
     /// Requires both `GET /keys/current` to return HTTP 200 (proving key
@@ -156,13 +121,12 @@ impl RemoteClient<()> {
     /// 200 with a parseable `Last-Modified-Version` header (proving library
     /// access). A remote transport without an API key fails authentication.
     pub async fn authenticate(
-        self,
+        inner: Client,
         api_key: &str,
         library_type: LibraryType,
         library_id: i64,
-    ) -> Result<RemoteClient<Authenticated>, ReadError> {
+    ) -> Result<Self, ReadError> {
         // 1) Prove the key is valid via /keys/current.
-        let inner = self.inner.clone();
         let sdk = inner.sdk().clone();
         inner
             .execute(RequestClass::get(), move || {
@@ -178,9 +142,6 @@ impl RemoteClient<()> {
         //    `Vec<Item>`, so a `versions` body (key→version map) would fail to
         //    deserialize and spuriously fail the check.
         let lt = zotero_web::types::LibraryType::from(library_type);
-        let limit = std::num::NonZeroU64::new(1)
-            .ok_or_else(|| crate::zotero::transport::ZoteroApiError::Config("invalid health-check limit".into()))?;
-        let inner = self.inner.clone();
         let sdk = inner.sdk().clone();
         let rv = inner
             .execute(RequestClass::get(), move || {
@@ -190,7 +151,7 @@ impl RemoteClient<()> {
                     sdk.list_top_items()
                         .library_type(lt)
                         .library_id(library_id)
-                        .limit(limit)
+                        .limit(NonZeroU64::MIN)
                         .format(zotero_web::types::OutputFormat::Json)
                         .zotero_api_version(3)
                         .zotero_api_key(api_key)
@@ -206,40 +167,29 @@ impl RemoteClient<()> {
             )
             .into());
         }
-        Ok(RemoteClient {
+        Ok(Self {
             inner,
-            _state: PhantomData,
         })
     }
-}
 
-impl TransportClient for RemoteClient<Authenticated> {
-    fn inner(&self) -> &Client {
-        &self.inner
+    /// Wraps an already-built shared gateway client for test-only cross-service wiring.
+    #[cfg(test)]
+    pub(crate) fn from_shared_client_for_tests(inner: Client) -> Self {
+        Self {
+            inner,
+        }
     }
 }
 
-impl TransportClient for RemoteClient<()> {
+impl TransportClient for RemoteClient {
     fn inner(&self) -> &Client {
         &self.inner
     }
 }
 // Authenticated remote clients support both reads (remote read fallback) and
 // writes; the driver retains them for both service surfaces.
-impl ReadCapable for RemoteClient<Authenticated> {}
-impl WriteCapable for RemoteClient<Authenticated> {}
-
-#[cfg(test)]
-impl RemoteClient<Authenticated> {
-    /// Constructs an authenticated remote typed client around an already-built
-    /// shared gateway client for test-only cross-service wiring.
-    pub(crate) fn from_shared_client_for_tests(inner: Client) -> Self {
-        Self {
-            inner,
-            _state: PhantomData,
-        }
-    }
-}
+impl ReadCapable for RemoteClient {}
+impl WriteCapable for RemoteClient {}
 
 /// Whether a transport is enabled. Both local and remote are independently
 /// configurable.
@@ -319,13 +269,13 @@ pub struct LibraryIdentity {
 ///
 /// `read_service()` returns one of these rather than a bare
 /// `ZoteroService<_>` because Rust cannot directly return either
-/// `ZoteroService<LocalClient<Validated>>` or `ZoteroService<RemoteClient<...>>`
+/// `ZoteroService<LocalClient>` or `ZoteroService<RemoteClient>`
 /// from a single method without an enum facade.
 pub enum SelectedReadService<'a> {
     /// A local-API-backed read service.
-    Local(&'a ZoteroService<LocalClient<Validated>>),
+    Local(&'a ZoteroService<LocalClient>),
     /// A web-API-backed read service (fallback).
-    Remote(&'a ZoteroService<RemoteClient<Authenticated>>),
+    Remote(&'a ZoteroService<RemoteClient>),
 }
 
 impl<'a> SelectedReadService<'a> {
@@ -357,18 +307,6 @@ impl<'a> SelectedReadService<'a> {
         })
     }
 
-    #[expect(dead_code, reason = "deferred integration; wire in or delete (bd ZoteroMCP-irh)")]
-    pub(crate) async fn get_items(
-        &self,
-        item_keys: &[String],
-    ) -> Result<(Vec<zotero_web::types::Item>, Vec<crate::zotero::contracts::PartialFailure>, Option<i64>), ReadError>
-    {
-        match self {
-            SelectedReadService::Local(svc) => svc.get_items(item_keys).await,
-            SelectedReadService::Remote(svc) => svc.get_items(item_keys).await,
-        }
-    }
-
     pub(crate) async fn get_items_with_expansions(
         &self,
         item_keys: &[String],
@@ -398,30 +336,7 @@ impl<'a> SelectedReadService<'a> {
         }
     }
 
-    #[expect(dead_code, reason = "deferred integration; wire in or delete (bd ZoteroMCP-irh)")]
-    pub(crate) async fn get_item_children(
-        &self,
-        item_key: &str,
-    ) -> Result<VersionedResponse<Vec<zotero_web::types::Item>>, ReadError> {
-        match self {
-            SelectedReadService::Local(svc) => svc.get_item_children(item_key).await,
-            SelectedReadService::Remote(svc) => svc.get_item_children(item_key).await,
-        }
-    }
-
-    #[expect(dead_code, reason = "deferred integration; wire in or delete (bd ZoteroMCP-irh)")]
-    pub(crate) async fn get_item_children_filtered(
-        &self,
-        item_key: &str,
-        item_type_filter: Option<&str>,
-    ) -> Result<VersionedResponse<Vec<zotero_web::types::Item>>, ReadError> {
-        match self {
-            SelectedReadService::Local(svc) => svc.get_item_children_filtered(item_key, item_type_filter).await,
-            SelectedReadService::Remote(svc) => svc.get_item_children_filtered(item_key, item_type_filter).await,
-        }
-    }
-
-    #[cfg_attr(not(test), expect(dead_code, reason = "deferred integration; wire in or delete (bd ZoteroMCP-irh)"))]
+    #[cfg(test)]
     pub(crate) async fn search_items(
         &self,
         query: &str,
@@ -448,16 +363,6 @@ impl<'a> SelectedReadService<'a> {
         })
     }
 
-    #[expect(dead_code, reason = "deferred integration; wire in or delete (bd ZoteroMCP-irh)")]
-    pub(crate) async fn list_collections(
-        &self,
-    ) -> Result<VersionedResponse<Vec<zotero_web::types::Collection>>, ReadError> {
-        match self {
-            SelectedReadService::Local(svc) => svc.list_collections().await,
-            SelectedReadService::Remote(svc) => svc.list_collections().await,
-        }
-    }
-
     pub(crate) async fn list_collections_paged(
         &self,
         params: &CollectionListParams<'_>,
@@ -472,25 +377,6 @@ impl<'a> SelectedReadService<'a> {
             total_results: resp.total_results,
             server_id: resp.server_id,
         })
-    }
-
-    #[expect(dead_code, reason = "deferred integration; wire in or delete (bd ZoteroMCP-irh)")]
-    pub(crate) async fn get_collection_items(
-        &self,
-        collection_key: &str,
-    ) -> Result<VersionedResponse<Vec<zotero_web::types::Item>>, ReadError> {
-        match self {
-            SelectedReadService::Local(svc) => svc.get_collection_items(collection_key).await,
-            SelectedReadService::Remote(svc) => svc.get_collection_items(collection_key).await,
-        }
-    }
-
-    #[expect(dead_code, reason = "deferred integration; wire in or delete (bd ZoteroMCP-irh)")]
-    pub(crate) async fn list_tags(&self) -> Result<VersionedResponse<Vec<zotero_web::types::Tag>>, ReadError> {
-        match self {
-            SelectedReadService::Local(svc) => svc.list_tags().await,
-            SelectedReadService::Remote(svc) => svc.list_tags().await,
-        }
     }
 
     pub(crate) async fn list_tags_paged(
@@ -532,10 +418,10 @@ impl<'a> SelectedReadService<'a> {
 /// batch write operations through a concrete remote-only facade without seeing
 /// the underlying client or generic service types. Writes are remote-only
 /// (`ARCHITECTURE.md` invariant #3).
-pub struct SelectedWriteService<'a>(&'a ZoteroService<RemoteClient<Authenticated>>);
+pub struct SelectedWriteService<'a>(&'a ZoteroService<RemoteClient>);
 
 impl<'a> SelectedWriteService<'a> {
-    pub(crate) fn new(svc: &'a ZoteroService<RemoteClient<Authenticated>>) -> Self {
+    pub(crate) fn new(svc: &'a ZoteroService<RemoteClient>) -> Self {
         Self(svc)
     }
 
@@ -605,8 +491,8 @@ impl<'a> SelectedWriteService<'a> {
 /// read/write service selection.
 ///
 /// `ZoteroDriver` owns the active configuration-derived interaction state,
-/// constructs and caches only verified typed clients (`LocalClient<Validated>`
-/// / `RemoteClient<Authenticated>`) that are valid for the active
+/// constructs and caches only verified typed clients (`LocalClient`
+/// / `RemoteClient`) that are valid for the active
 /// configuration, retains the active library identity, and exposes
 /// `read_service()` / `write_service()` selection used by the MCP layer and
 /// future Zotero-backed tool modules.
@@ -614,10 +500,10 @@ impl<'a> SelectedWriteService<'a> {
 pub struct ZoteroDriver {
     /// Validated local read service, when the local transport is enabled and
     /// health-checked.
-    local: Option<ZoteroService<LocalClient<Validated>>>,
+    local: Option<ZoteroService<LocalClient>>,
     /// Authenticated remote service, when the remote transport is enabled and
     /// verified. Serves both read fallback and writes.
-    remote: Option<ZoteroService<RemoteClient<Authenticated>>>,
+    remote: Option<ZoteroService<RemoteClient>>,
     // FIX: This should be held by the services instead or a config field. This seems to be a duplication. <12-11-2026>
     /// Retained non-secret interaction configuration and library identity for
     /// this driver (the single source of library context).
@@ -639,21 +525,14 @@ impl fmt::Debug for ZoteroDriver {
     }
 }
 
-/// Non-secret Zotero interaction configuration retained by the driver.
+/// Non-secret Zotero interaction context retained by the driver.
 ///
-/// Deliberately excludes the API key (secret) while retaining the transport
-/// and library context that future Zotero-backed tool families need to reuse.
-/// This is the single retained representation of the active library and
-/// transport configuration; library identity is derived from it (see
-/// [`DriverContext::library_identity`]).
+/// Deliberately excludes the API key (secret) and the transport base URLs,
+/// which live in the configured clients; this retains the active library
+/// context that future Zotero-backed tool families need to reuse. Library
+/// identity is derived from it (see [`DriverContext::library_identity`]).
 #[derive(Debug, Clone)]
 pub struct DriverContext {
-    /// Local API base URL.
-    #[expect(dead_code, reason = "deferred integration; wire in or delete (bd ZoteroMCP-irh)")]
-    pub local_base_url: String,
-    /// Web API base URL.
-    #[expect(dead_code, reason = "deferred integration; wire in or delete (bd ZoteroMCP-irh)")]
-    pub web_base_url: String,
     /// Active library identity (validated domain form).
     pub library: crate::zotero::indexing_source::LibraryIdentity,
 }
@@ -698,8 +577,6 @@ impl ZoteroDriver {
         let library_id = i64::try_from(library.library_id)
             .map_err(|error| DriverError::Config(format!("library ID exceeds the supported range: {error}")))?;
         let context = DriverContext {
-            local_base_url: config.local_base_url.clone(),
-            web_base_url: config.web_base_url.clone(),
             library,
         };
         // Structured fields attached to every verification log so the startup
@@ -713,12 +590,8 @@ impl ZoteroDriver {
 
         // Local transport: validate if enabled.
         if enablement.local {
-            let inner = build_client(Source::Local, &config.local_base_url, policies);
-            let client: LocalClient<()> = LocalClient {
-                inner,
-                _state: PhantomData,
-            };
-            match client.validate(library_type, library_id).await {
+            let inner = build_client(Source::Local, config.local_sdk_base(), policies);
+            match LocalClient::validate(inner, library_type, library_id).await {
                 Ok(validated) => {
                     tracing::debug!(
                         source = "local",
@@ -747,12 +620,8 @@ impl ZoteroDriver {
         // Remote transport: authenticate if enabled and an API key is present.
         if enablement.remote {
             if let Some(api_key) = config.api_key() {
-                let inner = build_client(Source::Remote, &config.web_base_url, policies);
-                let client: RemoteClient<()> = RemoteClient {
-                    inner,
-                    _state: PhantomData,
-                };
-                match client.authenticate(api_key, library_type, library_id).await {
+                let inner = build_client(Source::Remote, config.web_sdk_base(), policies);
+                match RemoteClient::authenticate(inner, api_key, library_type, library_id).await {
                     Ok(authenticated) => {
                         tracing::debug!(
                             source = "remote",
@@ -851,68 +720,6 @@ impl ZoteroDriver {
         match &self.remote {
             Some(remote) => remote.resolve_parent_item(selector).await,
             None => Err(indexing_no_read_backend()),
-        }
-    }
-
-    /// Resolves the compatible PDF attachment for one parent with the
-    /// local-to-Web fallback policy: the local transport probes the file
-    /// redirect first; only after a structured local unavailability does the
-    /// authenticated Web transport yield the binary source. When `allow_web`
-    /// is false, a local unavailability is returned unchanged.
-    #[cfg_attr(not(test), expect(dead_code, reason = "deferred integration; wire in or delete (bd ZoteroMCP-irh)"))]
-    pub(crate) async fn resolve_indexing_attachment(
-        &self,
-        library: crate::zotero::indexing_source::LibraryIdentity,
-        parent: &crate::zotero::indexing_source::ResolvedParentItem,
-        allow_web: bool,
-    ) -> Result<
-        crate::zotero::indexing_source::ResolvedAttachmentTarget,
-        crate::zotero::indexing_service::IndexingSourceError,
-    > {
-        use crate::zotero::indexing::IndexingSource;
-        use crate::zotero::indexing_service::IndexingSourceError;
-
-        if library != self.context.library {
-            return Err(IndexingSourceError::Decode(
-                "attachment resolution library does not match the configured Zotero driver".to_owned(),
-            ));
-        }
-        let resolutions = self.attachment_metadata(parent).await?;
-        let selected = if parent.selected_attachment_key.is_some() {
-            let resolution = resolutions.into_iter().next().ok_or_else(|| IndexingSourceError::SourceUnavailable {
-                outcome: crate::zotero::indexing_source::SourceOutcome::RetryablyUnavailable {
-                    reason: format!(
-                        "pinned attachment {} has no fresh metadata outcome",
-                        parent.selected_attachment_key.as_deref().unwrap_or("<unknown>")
-                    ),
-                },
-            })?;
-            resolution.result?
-        } else {
-            let mut compatible: Vec<_> =
-                resolutions.into_iter().filter_map(|resolution| resolution.result.ok()).collect();
-            compatible.sort_by(|left, right| left.key.cmp(&right.key));
-            match compatible.as_slice() {
-                [] => return Err(IndexingSourceError::NoCompatibleAttachment(parent.key.clone())),
-                [one] => one.clone(),
-                many => {
-                    return Err(IndexingSourceError::AmbiguousAttachment(
-                        parent.key.clone(),
-                        many.iter().map(|metadata| metadata.key.as_str()).collect::<Vec<_>>().join(", "),
-                    ));
-                }
-            }
-        };
-
-        if allow_web {
-            self.resolve_attachment_bytes(&selected).await
-        } else if let Some(local) = &self.local {
-            use crate::zotero::indexing_service::IndexingSourceReads;
-            local.resolve_attachment_bytes(library, &selected).await
-        } else {
-            Err(IndexingSourceError::SourceUnavailable {
-                outcome: crate::zotero::indexing_source::SourceOutcome::NotConfigured,
-            })
         }
     }
 }
@@ -1068,18 +875,14 @@ impl crate::zotero::indexing::IndexingSource for ZoteroDriver {
             use crate::zotero::indexing_service::{IndexingSourceError, IndexingSourceReads};
             use crate::zotero::indexing_source::SourceOutcome;
 
-            if metadata.freshness.library != self.context.library
-                || metadata.key != metadata.freshness.attachment_key
-                || metadata.payload.key.as_deref() != Some(metadata.key.as_str())
-                || metadata.payload.parent_item.as_deref() != Some(metadata.parent_key.as_str())
-            {
+            if metadata.freshness.library != self.context.library {
                 return Err(IndexingSourceError::Decode(
                     "attachment metadata does not belong to this configured library".to_owned(),
                 ));
             }
             let web_eligible = matches!(metadata.payload.link_mode.as_deref(), Some("imported_file" | "imported_url"));
             if let Some(local) = &self.local {
-                match local.resolve_attachment_bytes(self.context.library, metadata).await {
+                match local.resolve_attachment_bytes(metadata).await {
                     Ok(target) => return Ok(target),
                     Err(error)
                         if web_eligible && self.remote.is_some() && indexing_read_may_fallback_to_web(&error) => {}
@@ -1087,7 +890,7 @@ impl crate::zotero::indexing::IndexingSource for ZoteroDriver {
                 }
             }
             match &self.remote {
-                Some(remote) if web_eligible => remote.resolve_attachment_bytes(self.context.library, metadata).await,
+                Some(remote) if web_eligible => remote.resolve_attachment_bytes(metadata).await,
                 Some(_) => Err(IndexingSourceError::SourceUnavailable {
                     outcome: SourceOutcome::NotConfigured,
                 }),
@@ -1112,31 +915,8 @@ impl crate::zotero::indexing::IndexingSource for ZoteroDriver {
             use crate::zotero::indexing_service::IndexingSourceReads;
             use crate::zotero::indexing_source::{AttachmentSource, SourceOutcome};
 
-            let version = u64::try_from(target.version.0).ok();
-            let web_descriptor_matches = match &target.source {
-                AttachmentSource::WebBinary {
-                    filename,
-                    content_type,
-                    byte_length,
-                } => {
-                    filename == &target.filename
-                        && content_type == &target.media.declared
-                        && byte_length == &target.freshness.byte_length
-                }
-                AttachmentSource::LocalStored {
-                    ..
-                } => false,
-            };
-            let valid = web_descriptor_matches
+            let valid = matches!(target.source, AttachmentSource::WebBinary { .. })
                 && target.freshness.library == self.context.library
-                && target.freshness.attachment_key == target.key
-                && target.freshness.filename == target.filename.as_deref().unwrap_or_default()
-                && target.payload.key.as_deref() == Some(target.key.as_str())
-                && target.payload.parent_item.as_deref() == Some(target.parent_key.as_str())
-                && target.payload.item_type.as_deref() == Some("attachment")
-                && target.payload.version == version
-                && target.payload.link_mode == target.link_mode
-                && target.payload.content_type == target.media.declared
                 && target.media.is_pdf_extraction_target()
                 && matches!(target.link_mode.as_deref(), Some("imported_file" | "imported_url"));
             if !valid {
@@ -1147,99 +927,6 @@ impl crate::zotero::indexing::IndexingSource for ZoteroDriver {
             match &self.remote {
                 Some(remote) => remote.open_web_binary_stream(&target.key).await,
                 None => Err(SourceOutcome::NotConfigured),
-            }
-        }
-    }
-}
-
-#[allow(clippy::manual_async_fn)]
-impl crate::zotero::indexing::IndexingReconciliationSource for ZoteroDriver {
-    fn read_reconciliation<'a>(
-        &'a self,
-        source: crate::zotero::indexing_source::ObservationSource,
-        since: i64,
-    ) -> impl Future<
-        Output = Result<
-            crate::zotero::indexing_service::ReconciliationObservations,
-            crate::zotero::indexing_service::IndexingSourceError,
-        >,
-    > + Send
-    + 'a {
-        async move {
-            use crate::zotero::indexing_service::{IndexingSourceError, IndexingSourceReads};
-            match source {
-                crate::zotero::indexing_source::ObservationSource::Local => match &self.local {
-                    Some(local) => local.read_reconciliation(since).await,
-                    None => Err(IndexingSourceError::SourceUnavailable {
-                        outcome: crate::zotero::indexing_source::SourceOutcome::NotConfigured,
-                    }),
-                },
-                crate::zotero::indexing_source::ObservationSource::Web => match &self.remote {
-                    Some(remote) => remote.read_reconciliation(since).await,
-                    None => Err(IndexingSourceError::SourceUnavailable {
-                        outcome: crate::zotero::indexing_source::SourceOutcome::NotConfigured,
-                    }),
-                },
-            }
-        }
-    }
-
-    fn fetch_changed_items<'a>(
-        &'a self,
-        source: crate::zotero::indexing_source::ObservationSource,
-        keys: &'a [String],
-    ) -> impl Future<
-        Output = Result<
-            Vec<crate::zotero::indexing_service::ChangedItem>,
-            crate::zotero::indexing_service::IndexingSourceError,
-        >,
-    > + Send
-    + 'a {
-        async move {
-            use crate::zotero::indexing_service::{IndexingSourceError, IndexingSourceReads};
-            match source {
-                crate::zotero::indexing_source::ObservationSource::Local => match &self.local {
-                    Some(local) => local.fetch_changed_items(keys).await,
-                    None => Err(IndexingSourceError::SourceUnavailable {
-                        outcome: crate::zotero::indexing_source::SourceOutcome::NotConfigured,
-                    }),
-                },
-                crate::zotero::indexing_source::ObservationSource::Web => match &self.remote {
-                    Some(remote) => remote.fetch_changed_items(keys).await,
-                    None => Err(IndexingSourceError::SourceUnavailable {
-                        outcome: crate::zotero::indexing_source::SourceOutcome::NotConfigured,
-                    }),
-                },
-            }
-        }
-    }
-
-    fn fetch_changed_collections<'a>(
-        &'a self,
-        source: crate::zotero::indexing_source::ObservationSource,
-        keys: &'a [String],
-    ) -> impl Future<
-        Output = Result<
-            Vec<crate::zotero::indexing_service::ChangedCollection>,
-            crate::zotero::indexing_service::IndexingSourceError,
-        >,
-    > + Send
-    + 'a {
-        async move {
-            use crate::zotero::indexing_service::{IndexingSourceError, IndexingSourceReads};
-            match source {
-                crate::zotero::indexing_source::ObservationSource::Local => match &self.local {
-                    Some(local) => local.fetch_changed_collections(keys).await,
-                    None => Err(IndexingSourceError::SourceUnavailable {
-                        outcome: crate::zotero::indexing_source::SourceOutcome::NotConfigured,
-                    }),
-                },
-                crate::zotero::indexing_source::ObservationSource::Web => match &self.remote {
-                    Some(remote) => remote.fetch_changed_collections(keys).await,
-                    None => Err(IndexingSourceError::SourceUnavailable {
-                        outcome: crate::zotero::indexing_source::SourceOutcome::NotConfigured,
-                    }),
-                },
             }
         }
     }

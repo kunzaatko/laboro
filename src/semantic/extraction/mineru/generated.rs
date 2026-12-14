@@ -1,4 +1,4 @@
-//! Typify-generated MinerU parsing types followed by schema-derived accessors.
+//! Typify-generated MinerU parsing types.
 //!
 //! These are private provider implementation details generated from the
 //! version-controlled JSON Schemas under `schemas/mineru/`. The build script
@@ -14,4 +14,3 @@
 #![allow(clippy::all)]
 
 include!(concat!(env!("OUT_DIR"), "/content_list_v2.rs"));
-include!(concat!(env!("OUT_DIR"), "/mineru_access.rs"));

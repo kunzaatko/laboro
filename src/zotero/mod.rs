@@ -60,8 +60,8 @@ mod boundary_tests;
 // re-exports are suppressed here rather than flagged as accidental imports.
 pub(crate) use contracts::{
     AttachmentOperation, AttachmentSelectionMode, Collection, CollectionListParams, CollectionOperation, FulltextMode,
-    Item, ItemBundle, ItemOperation, PartialFailure, ReadError, SearchParams, Tag, TagListParams, WriteError,
-    WriteOptions, WriteOutcome, WriteOutcomeStatus, decode_cursor, encode_cursor,
+    Item, ItemBundle, ItemOperation, PartialFailure, ReadError, SearchParams, Tag, TagListParams, WriteOptions,
+    WriteOutcome, WriteOutcomeStatus, decode_cursor, encode_cursor,
 };
 
 // Driver / selection surface.

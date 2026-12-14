@@ -49,19 +49,10 @@ tokio = { version = "1.52", features = [
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 
-# Base64 encoding for opaque pagination cursors. Already present in the
-# transitive dependency tree (via reqwest/httpmock); adding as a direct
-# dependency for cursor encode/decode in the read service.
-base64 = "0.23"
-
 # HTTP client for Zotero web API and other REST integrations.
 # The `query` and `stream` features are required by progenitor's generated
 # client code (query parameter encoding and binary stream downloads).
 reqwest = { version = "0.13", features = ["json", "query", "stream"] }
-
-# Required by Progenitor-generated httpmock helpers (they reference
-# `regex::Regex` directly for path-matching patterns).
-regex = "1"
 
 # Runtime support crate for the progenitor-generated client. The generated
 # code (included via `include!` from `OUT_DIR/codegen.rs`) references
@@ -69,23 +60,12 @@ regex = "1"
 # must be a regular dependency. The schema itself is the single source of
 # truth for the web API surface — generation happens in `build.rs`.
 progenitor-client = "0.14"
-schemars = { version = "1.2.1", features = ["uuid1"] }
+schemars = { version = "=1.2.2", features = ["uuid1"] }
 uuid = { version = "1.23.4", features = ["serde", "v4", "v5"] }
 
 # Async stream support required by progenitor's generated paginated/binaries
 # response handling.
 futures = "0.3"
-
-# Orchestrator-owned durable indexing state (approved SQLx 0.9 contract).
-# Bundled SQLite avoids a system database dependency; checked query macros and
-# embedded migrations support reproducible offline single-binary builds.
-sqlx = { version = "=0.9.0", default-features = false, features = [
-  "runtime-tokio",
-  "sqlite",
-  "sqlite-bundled",
-  "migrate",
-  "macros",
-] }
 
 # `date-time` format support for Zotero timestamp fields in the generated
 # types (e.g. ItemData.createdByUser, KeyInfo.accessedAt).
@@ -99,7 +79,6 @@ chrono = { version = "0.4", default-features = false, features = [
 # validation. Required because progenitor's generated `types` module references
 # `::regress::Regex` directly for schemas that carry `pattern` constraints.
 regress = "0.11"
-
 
 # Typed user-facing TOML configuration parsing (Phase 1 of
 # add-rust-ocr-chunking-pipeline; task 1.7 pins `toml = 1.1`). Justified: the
@@ -140,11 +119,6 @@ unicode-normalization = "0.1"
 # not provide folding. `unicode-casefold` implements the full Unicode default
 # case-folding table (e.g. `ß` folds to `ss`) with no other dependencies.
 unicode-casefold = "0.2"
-# Justified: the local attachment-file probe validates the Zotero local API's
-# `file://` redirect target. `url::Url` (already in the dependency tree via
-# `reqwest`) provides scheme validation and `to_file_path` percent-decoding;
-# hand-rolling that parsing would duplicate a security-sensitive operation.
-url = "2"
 # Justified: the Web-binary attachment stream yields `bytes::Bytes` chunks
 # (the wire type of both reqwest and the progenitor ByteStream); the byte
 # stream capability passed to materialization is typed with it.
@@ -172,20 +146,8 @@ md-5 = "0.11"
 # implementation; hand-rolling SHA-256 would be error-prone.
 sha2 = "0.10"
 
-# Qdrant client (exactly 1.20.0): V1's only vector database. The externally
-# managed server remains at 1.19.0. Phase 4 uses the generated `FieldType`
-# field-index types directly in provider payload-index declarations (the
-# qdrant-point-contract forbids an application mirror of those types); later
-# phases use the client for collection reconciliation and point ingestion.
-# Default features are off: Phase 4 needs only the generated declaration
-# types, not the snapshot-download/client execution extras.
-qdrant-client = { version = "=1.20.0", default-features = false }
-
-# Hex encoding for the ConfigHash display/wire form (lowercase hex).
-# Justified: formatting/parsing 64-hex digests is routine and error-prone to
-# hand-roll alongside serde; `hex::serde` serializes `[u8; 32]` as hex without
-# a custom serde impl.
-hex = { version = "0.4.3", features = ["serde"] }
+# Hex encoding for extraction cache keys (lowercase hex file names).
+hex = "0.4.3"
 # Per-client rate limiting for the Zotero API execution gateway.
 # Justified by the OpenSpec change (zotero-library-driver/spec.md): the remote
 # transport enforces Zotero's four-request concurrency guideline and the local
@@ -196,15 +158,6 @@ hex = { version = "0.4.3", features = ["serde"] }
 # error-prone and unverified; this crate is the standard Rust rate-limiting
 # implementation.
 governor = "0.10"
-
-# Randomness for full-jitter exponential backoff in the Zotero API execution
-# gateway. Justified by the OpenSpec change (zotero-library-driver/spec.md):
-# the gateway uses capped exponential backoff with full jitter for retries
-# (remote: 250ms base / max 2s cap; local: 100ms base / max 500ms cap). Full
-# jitter picks a delay uniformly in [0, backoff_cap], which avoids thundering-
-# herd retry storms. `rand` provides the CSPRNG-backed uniform sampling needed
-# for this; hand-rolling a PRNG would be unverified.
-rand = "0.10"
 
 # Structured logging for driver verification and integration events.
 # Justified by the OpenSpec change (zotero-library-driver/spec.md): enabled
@@ -247,6 +200,11 @@ tokio-util = { version = "0.7.19", default-features = false }
 [features]
 test-support = []
 
+[target.'cfg(unix)'.dependencies]
+# Open cache files without following final symlinks or blocking on a swapped FIFO,
+# and signal the MinerU child's whole process group on timeout/cancel.
+rustix = { version = "1.1", features = ["fs", "process"] }
+
 [build-dependencies]
 # OpenAPI client generator (build-time only). `default-features = false`
 # avoids pulling in the proc-macro crate — we only need `Generator`.
@@ -265,7 +223,7 @@ prettyplease = "0.2"
 # document contract tied to reviewed schemas rather than hand-duplicated structs.
 # `default-features = false` excludes the `macro`/`typify-macro` feature (only the
 # programmatic TypeSpace API is needed).
-typify = { version = "0.7", default-features = false }
+typify = { version = "=0.7.0", default-features = false }
 # JSON-Schema model consumed by Typify's `TypeSpace::add_root_schema`; deserialize
 # the version-controlled MinerU JSON Schema files into `RootSchema`. 0.8 is the
 # version paired with typify 0.x (independent of the runtime schemars 0.1x used by
@@ -284,13 +242,17 @@ json-patch = "4.2.0"
 sha2 = "0.10"
 
 [dev-dependencies]
+# Required by Progenitor-generated httpmock helpers (they reference
+# `regex::Regex` directly for path-matching patterns).
+regex = "1"
 # Exercise the actual offline build generators in unit tests rather than a
 # second test implementation. These reuse the existing build-time crates.
 progenitor = { version = "0.14", default-features = false }
 openapiv3 = "2.2"
-syn = { version = "2", features = ["full"] }
+# AST boundary checks reuse Syn's visitor instead of maintaining a token parser.
+syn = { version = "2", features = ["full", "visit"] }
 prettyplease = "0.2"
-typify = { version = "0.7", default-features = false }
+typify = { version = "=0.7.0", default-features = false }
 schemars_08 = { package = "schemars", version = "0.8", default-features = false, features = ["derive"] }
 json-patch = "4.2.0"
 # HTTP mock server for unit testing the progenitor-generated Zotero client.

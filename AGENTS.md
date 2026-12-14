@@ -2,8 +2,9 @@
 
 ZoteroMCP is a single Rust binary exposing Zotero research assistant workflows
 via MCP tools and a semantic indexing CLI. It provides
-extraction-stage execution and add/sync dry-run planning; embedding,
-physical Qdrant execution, vector writes, and retrieval remain unavailable.
+extraction-stage execution and add/sync dry-run planning. Internal Qdrant
+collection-schema reconciliation is implemented;
+embedding, point/vector writes, and retrieval remain unavailable.
 Issues are tracked with **bd** (beads); architectural rules live in
 `ARCHITECTURE.md`.
 
@@ -88,9 +89,11 @@ edits:
 - Providers own their documents and chunk payloads; planned Qdrant IDs use
   library-scoped UUIDv5 `PointIdentityInputs`.
 - The `semantic` capability owns orchestration and SQLx state. The orchestrator
-  alone operates the ledger. Real embedding/Qdrant execution and retrieval are
-  not implemented; future vector work uses the approved
-  `VectorSyncPlan`/`ConfirmedVectorSync` boundary and collection-scoped jobs.
+  alone operates the ledger. Qdrant collection-schema reconciliation uses
+  concrete plans and confirmations without ledger access in the adapter; it is
+  not wired into production add/sync yet. Future embedding and point execution
+  use the approved `VectorSyncPlan`/`ConfirmedVectorSync` boundary and
+  collection-scoped jobs; retrieval remains unavailable.
 - Phase-5 `index extract` retains validated MinerU bundles and extraction-stage
   state only; it does not chunk or write vectors. Add/sync dry-runs inspect
   source metadata, cache, and ledger; non-empty non-dry vector work is explicitly

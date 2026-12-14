@@ -5,9 +5,11 @@ workflows via MCP tools and an `index` CLI. Its implemented foundation includes
 the Zotero bounded context and semantic extraction, document, chunking,
 provenance, and artifact-cache contracts. The Phase-5 foundation is implemented:
 the CLI has extraction-stage execution and read-only add/sync planning backed by
-SQLx state. This is not end-to-end vector indexing. Embedding and physical
-Qdrant execution, vector writes, and semantic retrieval remain unavailable or
-planned.
+SQLx state. An internal Qdrant integration can preflight and reconcile
+native collection schemas from a confirmed internal plan, but it is not wired
+into the production `index` CLI. This is not end-to-end vector indexing:
+embedding, point writes, and semantic retrieval remain unavailable, and
+production `index add`/`index sync` do not yet call the Qdrant schema integration.
 
 The semantic capability is intentionally one bundle under `src/semantic/`.
 It owns shared contracts and provider-specific implementations. The current
@@ -31,6 +33,16 @@ those are not alternate indexing paths.
 - Provider-owned documents and chunk payloads remain provider-specific. There
   is no provider-neutral `Document` or canonical `IndexChunk` persistence
   contract.
+- The internal Qdrant integration has typed resolved settings and collection
+  shapes. It can inspect and create collections, add configured named vectors,
+  and reconcile declared payload indexes. The integration is not composed into
+  the CLI or production add/sync flow; these capabilities do not enable point
+  writes or embedding.
+- Qdrant's optional `api_key_env` is a reference to an environment variable,
+  not the secret itself. Omitting it configures an unauthenticated server. A
+  supplied reference that is unset or empty fails only when a Qdrant client is
+  activated; configuration loading and dry-run planning do not resolve the
+  secret, model, or connection.
 
 ### Current Phase-5 extraction and planning scope
 
@@ -48,13 +60,16 @@ those are not alternate indexing paths.
   therefore avoids local-file lookup and Web-byte access when the bundle is
   reusable.
 - Non-dry add/sync work that requires vector execution is rejected before job
-   queueing or source/state/cache mutations. Read-only planning can return
-   no-work for empty or unchanged selections. An actually empty sync is
-  ledger-first and returns no-work without constructing Zotero runtime clients
-  or creating a ledger, even when vector runtime configuration is absent.
+  queueing or source/state/cache mutations. The internal Qdrant schema
+  integration does not change this guard: production add/sync do not yet invoke
+  it. Read-only planning can return no-work for empty or unchanged selections.
+  An actually empty sync is ledger-first and returns no-work without
+  constructing Zotero runtime clients or creating a ledger, even when vector
+  runtime configuration is absent.
 - The CLI is the only new delivery surface in this stage; no semantic MCP tools
-  have been added. Physical Qdrant access, embedding runtime, vector writes, and
-  semantic retrieval remain planned, not implemented.
+  have been added. Embedding runtime, Qdrant point writes, and semantic
+  retrieval remain unavailable. The Qdrant schema adapter is an internal seam
+  not yet composed by the CLI; it is not a production add/sync executor.
 
 The SQLx adapter uses bundled SQLite, embedded migrations, and checked-query
 metadata. Its six table groups are `targets`, `collection_targets`,
@@ -69,10 +84,13 @@ process lifetime; it is not a SQLite transaction held across external awaits.
 
 The immutable `VectorSyncPlan` / `ConfirmedVectorSync` handoff and transactional
 job lifecycle are implemented and tested with controlled callbacks. The semantic
-orchestrator is the sole ledger operator. There is no production vector executor
-behind this seam yet. Stable source-reconciliation reads are also not connected
-to runtime job-batch/cursor advancement; that integration remains pending under
-task 1.10. Neither foundation means physical Qdrant execution is available now.
+orchestrator is the sole ledger operator. The internal Qdrant collection-schema
+adapter can preflight/create collections and reconcile named-vector and payload
+index schemas, but is not wired to the CLI or a production vector executor.
+Stable source-reconciliation reads are also not connected to runtime
+job-batch/cursor advancement; that integration remains pending under task 1.10.
+Embedding, point writes, and retrieval are unavailable. The existing non-dry
+add/sync guard remains in force.
 
 ### Planned semantic MCP response
 
@@ -162,13 +180,12 @@ the private `build_support/` tree. It does not own the generators themselves:
 | `zotero` | Generate the Progenitor SDK and typed `httpmock` helpers |
 | `zotero_schema` | Validate the checked-in Zotero catalog/provenance and curated overlay; augment the read-side OpenAPI document and generate curated records/projection source |
 | `mineru` | Compose checked-in MinerU schemas and run Typify |
-| `mineru_access` | Generate private typed accessors and nested source-discriminator traversal from the same composed schema and Typify syntax |
 
 Generated outputs include `codegen.rs`, `httpmock.rs`,
 `zotero_payload_fields.rs`, `zotero_source_projection.rs`,
-`content_list_v2.rs`, and `mineru_access.rs`. They live in Cargo's `OUT_DIR`,
-not in checked-in source. The generated MinerU parser and accessors are included
-inside the private MinerU module. Zotero includes the generated records and
+and `content_list_v2.rs`. They live in Cargo's `OUT_DIR`,
+not in checked-in source. The generated MinerU parser types are included
+inside the private MinerU module; handwritten exhaustive accessors live beside them. Zotero includes the generated records and
 SDK-to-domain source adapters in its private capability: the parent and
 attachment source paths populate the complete approved curated DTOs, including
 changed-item reads and resolved collection memberships. Generated SDK types
@@ -239,8 +256,9 @@ external integration boundaries (Zotero APIs, MinerU CLI, planned Qdrant)
   bundle will be reused by `mcp` and `index` without routing internal calls
   through MCP.
 - **Integration boundaries**: transport/process clients for external services;
-  MinerU V1 is a one-shot process boundary. Qdrant is a planned external
-  service boundary, not an application-managed server.
+  MinerU V1 is a one-shot process boundary. Qdrant is an operator-managed
+  external service; the application contains a schema-only integration, not a
+  production point-write or retrieval path.
 
 ## Internal Architecture Rules
 
@@ -348,6 +366,10 @@ filter expressions:
 | `just test-integration-read` | Read integration tests | `cargo nextest run --package zotero-mcp-tests -E 'test(read_integration)' --no-fail-fast` |
 | `just test-integration-write` | Write integration tests | `cargo nextest run -E 'package(zotero-mcp-tests) & test(write_integration)' --no-fail-fast` |
 | `just test-integration` | All integration tests | `cargo nextest run --package zotero-mcp-tests --no-fail-fast` |
+
+The Qdrant native schema smoke test is ignored by default and never starts a
+service as part of the test suite. For its explicit local-service setup and
+command, see [Contributing](CONTRIBUTING.md#local-qdrant-schema-smoke-test).
 
 ### Read-fixture bootstrap/sync/cleanup
 

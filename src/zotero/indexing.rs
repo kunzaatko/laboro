@@ -9,12 +9,10 @@ use std::future::Future;
 use bytes::Bytes;
 use futures::stream::BoxStream;
 
-use crate::zotero::indexing_service::{
-    AttachmentMetadataResolution, ChangedCollection, ChangedItem, IndexingSourceError, ReconciliationObservations,
-};
+use crate::zotero::indexing_service::{AttachmentMetadataResolution, IndexingSourceError};
 use crate::zotero::indexing_source::{
-    ItemSelector, LibraryIdentity, ObservationSource, ResolvedAttachmentMetadata, ResolvedAttachmentTarget,
-    ResolvedParentItem, SourceOutcome,
+    ItemSelector, LibraryIdentity, ResolvedAttachmentMetadata, ResolvedAttachmentTarget, ResolvedParentItem,
+    SourceOutcome,
 };
 
 /// Generic runtime IO capability consumed by semantic orchestration.
@@ -60,33 +58,4 @@ pub(crate) trait IndexingSource: std::fmt::Debug + Send + Sync {
         &'a self,
         target: &'a ResolvedAttachmentTarget,
     ) -> impl Future<Output = Result<BoxStream<'static, Result<Bytes, std::io::Error>>, SourceOutcome>> + Send + 'a;
-}
-
-/// Explicit-source forwarding surface for reconciliation.
-///
-/// Every call stays on the requested cursor partition; implementations must
-/// not retry a partial local pass on Web or substitute one source's cursor for
-/// another.
-#[cfg_attr(not(test), expect(dead_code, reason = "deferred integration; wire in or delete (bd ZoteroMCP-irh)"))]
-pub(crate) trait IndexingReconciliationSource: std::fmt::Debug + Send + Sync {
-    /// Read one stable-version pass using exactly `source`.
-    fn read_reconciliation<'a>(
-        &'a self,
-        source: ObservationSource,
-        since: i64,
-    ) -> impl Future<Output = Result<ReconciliationObservations, IndexingSourceError>> + Send + 'a;
-
-    /// Fetch changed items using exactly `source`.
-    fn fetch_changed_items<'a>(
-        &'a self,
-        source: ObservationSource,
-        keys: &'a [String],
-    ) -> impl Future<Output = Result<Vec<ChangedItem>, IndexingSourceError>> + Send + 'a;
-
-    /// Fetch changed collections using exactly `source`.
-    fn fetch_changed_collections<'a>(
-        &'a self,
-        source: ObservationSource,
-        keys: &'a [String],
-    ) -> impl Future<Output = Result<Vec<ChangedCollection>, IndexingSourceError>> + Send + 'a;
 }

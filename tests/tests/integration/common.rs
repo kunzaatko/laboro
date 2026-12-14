@@ -6,8 +6,8 @@ use zotero_mcp_tests::harness::{FixtureClient, shared_remote_client};
 pub static SHARED_CLIENT: LazyLock<Arc<Client>> = LazyLock::new(shared_remote_client);
 
 static SHARED_LOCAL_CLIENT: LazyLock<Arc<Client>> = LazyLock::new(|| {
-    let config = zotero_mcp::test_support::zotero_config_from_default_env();
-    Arc::new(Client::new(Source::Local, &config.local_base_url, &local_policy()))
+    let config = zotero_mcp::test_support::zotero_config_from_default_env().expect("valid ZOTERO_* base URLs");
+    Arc::new(Client::new(Source::Local, config.local_sdk_base(), &local_policy()))
 });
 
 pub fn shared_client() -> Arc<Client> {
@@ -19,7 +19,7 @@ pub fn shared_local_client() -> Arc<Client> {
 }
 
 pub fn fixture_client() -> Result<FixtureClient, String> {
-    let config = zotero_mcp::test_support::zotero_config_from_default_env();
+    let config = zotero_mcp::test_support::zotero_config_from_default_env().expect("valid ZOTERO_* base URLs");
     FixtureClient::from_shared_client(&config, shared_client())
         .map_err(|e| format!("failed to create fixture client: {e}"))
 }

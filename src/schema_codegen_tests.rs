@@ -362,10 +362,10 @@ fn schema_codegen_snapshot_digest_mismatch_fails_closed() {
 #[test]
 fn schema_codegen_inputs_track_add_remove_and_content_changes() {
     let directory = tempfile::tempdir().expect("directory");
-    for path in ["build_support", "openapi", "schemas/mineru/content", "schemas/zotero", "migrations", ".sqlx"] {
+    for path in ["build_support", "openapi", "schemas/mineru/content", "schemas/zotero"] {
         std::fs::create_dir_all(directory.path().join(path)).expect("create input directories");
     }
-    for path in ["build.rs", "openapi/zotero-web-api.json", "migrations/0001_state.sql", ".sqlx/query-baseline.json"] {
+    for path in ["build.rs", "openapi/zotero-web-api.json"] {
         std::fs::write(directory.path().join(path), b"baseline").expect("write input");
     }
     let initial = coordinator::input_paths(directory.path()).expect("inputs");
@@ -379,40 +379,6 @@ fn schema_codegen_inputs_track_add_remove_and_content_changes() {
     assert!(coordinator::input_paths(directory.path()).expect("inputs").contains(&added));
     std::fs::remove_file(added).expect("remove schema");
     assert_eq!(coordinator::input_paths(directory.path()).expect("inputs"), initial);
-
-    // Migrations and committed offline metadata are build inputs: adding or
-    // removing either file must change the observed input set.
-    for (added, removed) in [
-        ("migrations/0002_more.sql", "migrations/0001_state.sql"),
-        (".sqlx/query-added.json", ".sqlx/query-baseline.json"),
-    ] {
-        let added = directory.path().join(added);
-        let removed = directory.path().join(removed);
-        let directory_name = added.parent().expect("state input parent").to_path_buf();
-        std::fs::write(&added, b"baseline").expect("new state input");
-        let changed = coordinator::input_paths(directory.path()).expect("new state inputs");
-        assert!(changed.contains(&added), "{} is tracked", added.display());
-        assert!(changed.contains(&directory_name));
-        assert_eq!(changed.len(), initial.len() + 1);
-        std::fs::remove_file(&added).expect("remove state input");
-        assert_eq!(coordinator::input_paths(directory.path()).expect("inputs"), initial);
-        std::fs::remove_file(&removed).expect("remove baseline state input");
-        let changed = coordinator::input_paths(directory.path()).expect("inputs after removal");
-        assert!(!changed.contains(&removed), "{} removal is tracked", removed.display());
-        assert_eq!(changed.len(), initial.len() - 1);
-        std::fs::write(&removed, b"baseline").expect("restore baseline state input");
-        assert_eq!(coordinator::input_paths(directory.path()).expect("inputs"), initial);
-    }
-
-    for (required, entry) in [("migrations", "0001_state.sql"), (".sqlx", "query-baseline.json")] {
-        let path = directory.path().join(required);
-        std::fs::remove_dir_all(&path).expect("remove required input");
-        let error = coordinator::input_paths(directory.path()).expect_err("missing required input");
-        assert!(error.to_string().contains(&path.display().to_string()));
-        std::fs::create_dir(&path).expect("restore required input");
-        std::fs::write(path.join(entry), b"baseline").expect("restore required input file");
-        assert_eq!(coordinator::input_paths(directory.path()).expect("inputs"), initial);
-    }
 
     std::fs::remove_dir(directory.path().join("schemas/zotero")).expect("remove required input");
     let error = coordinator::input_paths(directory.path()).expect_err("missing required input");
@@ -450,8 +416,8 @@ fn schema_codegen_changed_schema_content_changes_actual_output() {
     crate::build_support::mineru::generate_types(&inputs, &destination).expect("changed generator");
     let after = std::fs::read(&destination).expect("changed output");
     assert_ne!(before, after, "changed input must regenerate actual parser output");
-    let access = std::fs::read_to_string(outputs.join("mineru_access.rs")).expect("access output");
-    assert!(access.contains("\"emphasis\""), "new enum wire value must reach the generated visitor");
+    let types = std::fs::read_to_string(&destination).expect("types output");
+    assert!(types.contains("\"emphasis\""), "new enum wire value must reach the generated types");
 }
 
 #[test]

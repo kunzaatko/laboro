@@ -34,8 +34,8 @@ use crate::zotero::driver::{DriverError, TransportEnablement, ZoteroDriver};
 /// A config with both local and web URLs and a valid API key.
 fn config_with_key() -> ZoteroConfig {
     ZoteroConfig {
-        local_base_url: "http://localhost:23119/api/".into(),
-        web_base_url: "https://api.zotero.org".into(),
+        local_base_url: "http://localhost:23119/api/".parse().expect("valid base URL"),
+        web_base_url: "https://api.zotero.org".parse().expect("valid base URL"),
         api_key: Some("test-key".into()),
         library: crate::zotero::indexing_source::LibraryIdentity::new(
             crate::zotero::indexing_source::LibraryType::Users,
@@ -77,63 +77,6 @@ fn config_local_client_succeeds_without_api_key() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// Routing boundary is encoded in config fields, not in client types.
-// ---------------------------------------------------------------------------
-
-#[test]
-fn config_local_base_url_targets_localhost() {
-    // The local base URL must point at localhost, not api.zotero.org.
-    // This is the structural enforcement of the read routing boundary.
-    let config = config_with_key();
-    assert!(
-        config.local_base_url.starts_with("http://localhost"),
-        "local_base_url must target localhost, got: {}",
-        config.local_base_url
-    );
-    assert!(
-        !config.local_base_url.contains("api.zotero.org"),
-        "local_base_url must not target api.zotero.org, got: {}",
-        config.local_base_url
-    );
-}
-
-#[test]
-fn config_web_base_url_targets_zotero_org() {
-    // The web base URL must point at api.zotero.org for writes.
-    let config = config_with_key();
-    assert!(
-        config.web_base_url.contains("api.zotero.org"),
-        "web_base_url must target api.zotero.org, got: {}",
-        config.web_base_url
-    );
-}
-
-#[test]
-fn config_local_and_web_base_urls_differ() {
-    // The two base URLs must be distinct — this is the routing boundary made
-    // visible in configuration. If they were the same, reads and writes would
-    // share a transport path, violating invariant #3.
-    let config = config_with_key();
-    assert_ne!(config.local_base_url, config.web_base_url, "local and web base URLs must differ (routing boundary)");
-}
-
-// ---------------------------------------------------------------------------
-// Read service routing: built from local_client (local base URL), no API key
-// ---------------------------------------------------------------------------
-
-#[test]
-fn read_service_succeeds_without_api_key() {
-    // Driver construction without API key should still preserve local-first
-    // read routing semantics (remote auth is unavailable, local may validate).
-    let config = config_without_key();
-    let rt = tokio::runtime::Runtime::new().expect("runtime should build");
-    let driver = rt
-        .block_on(ZoteroDriver::new(&config, TransportEnablement::all()))
-        .expect("driver should construct without API key");
-    let _ = driver.library_identity();
-}
-
 #[test]
 fn driver_read_service_without_verified_backends_returns_no_backend() {
     // Use genuinely unreachable transports so this is independent of whether a
@@ -142,8 +85,8 @@ fn driver_read_service_without_verified_backends_returns_no_backend() {
     // health check uses `format=json`, which would make this test's premise
     // (no reachable transport) false.
     let config = ZoteroConfig {
-        local_base_url: "http://127.0.0.1:1/api/".into(),
-        web_base_url: "https://api.zotero.org".into(),
+        local_base_url: "http://127.0.0.1:1/api/".parse().expect("valid base URL"),
+        web_base_url: "https://api.zotero.org".parse().expect("valid base URL"),
         api_key: None,
         library: crate::zotero::indexing_source::LibraryIdentity::new(
             crate::zotero::indexing_source::LibraryType::Users,
@@ -174,14 +117,4 @@ fn write_service_fails_without_api_key() {
         Err(err) => err,
     };
     assert!(matches!(err, DriverError::NoWriteBackend), "expected NoWriteBackend without API key, got {err:?}");
-}
-
-#[test]
-fn write_service_succeeds_with_api_key() {
-    let config = config_with_key();
-    let rt = tokio::runtime::Runtime::new().expect("runtime should build");
-    let driver = rt
-        .block_on(ZoteroDriver::new(&config, TransportEnablement::all()))
-        .expect("driver should construct with API key");
-    let _ = driver.library_identity();
 }

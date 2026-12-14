@@ -1,106 +1,141 @@
-//! Handwritten MinerU text behavior for generated typed content structs.
-//!
-//! Structural access (`kind`, bbox and nested source discriminators) is included
-//! from the schema-driven output in [`super::generated`]. This module keeps only
-//! the provider-specific deterministic text projection.
+//! Handwritten structural accessors for the generated `content_list_v2`
+//! element union.
 
-use super::generated::{
-    AlgorithmContent, ChartContent, CodeContent, EquationInterlineContent, ImageContent, ListContent,
-    PageAsideTextContent, PageFooterContent, PageFootnoteContent, PageHeaderContent, PageNumberContent,
-    ParagraphContent, TableContent, TitleContent,
-};
+use super::generated::ContentListV2SchemaElement as Element;
 
-/// Common behavior seam for typed MinerU content payloads.
-pub(crate) trait MineruElement {
-    /// Deterministically derive this element's plain-text chunk content.
-    fn text(&self) -> String;
-}
-
-impl MineruElement for ParagraphContent {
-    fn text(&self) -> String {
-        self.paragraph_content.iter().map(|it| it.content.clone()).collect::<Vec<_>>().join(" ")
+impl Element {
+    /// The element's `type` discriminator.
+    pub(crate) fn kind(&self) -> &'static str {
+        match self {
+            Self::Algorithm {
+                ..
+            } => "algorithm",
+            Self::Chart {
+                ..
+            } => "chart",
+            Self::Code {
+                ..
+            } => "code",
+            Self::EquationInterline {
+                ..
+            } => "equation_interline",
+            Self::Image {
+                ..
+            } => "image",
+            Self::List {
+                ..
+            } => "list",
+            Self::PageAsideText {
+                ..
+            } => "page_aside_text",
+            Self::PageFooter {
+                ..
+            } => "page_footer",
+            Self::PageFootnote {
+                ..
+            } => "page_footnote",
+            Self::PageHeader {
+                ..
+            } => "page_header",
+            Self::PageNumber {
+                ..
+            } => "page_number",
+            Self::Paragraph {
+                ..
+            } => "paragraph",
+            Self::Table {
+                ..
+            } => "table",
+            Self::Title {
+                ..
+            } => "title",
+        }
     }
-}
 
-impl MineruElement for TitleContent {
-    fn text(&self) -> String {
-        self.title_content.iter().map(|it| it.content.clone()).collect::<Vec<_>>().join(" ")
+    /// The raw bounding-box coordinates, when present.
+    pub(crate) fn bbox_coords(&self) -> Option<&[i64]> {
+        match self {
+            Self::Algorithm {
+                bbox,
+                ..
+            }
+            | Self::Chart {
+                bbox,
+                ..
+            }
+            | Self::Code {
+                bbox,
+                ..
+            }
+            | Self::EquationInterline {
+                bbox,
+                ..
+            }
+            | Self::Image {
+                bbox,
+                ..
+            }
+            | Self::List {
+                bbox,
+                ..
+            }
+            | Self::PageAsideText {
+                bbox,
+                ..
+            }
+            | Self::PageFooter {
+                bbox,
+                ..
+            }
+            | Self::PageFootnote {
+                bbox,
+                ..
+            }
+            | Self::PageHeader {
+                bbox,
+                ..
+            }
+            | Self::PageNumber {
+                bbox,
+                ..
+            }
+            | Self::Paragraph {
+                bbox,
+                ..
+            }
+            | Self::Table {
+                bbox,
+                ..
+            }
+            | Self::Title {
+                bbox,
+                ..
+            } => bbox.as_deref(),
+        }
     }
-}
 
-impl MineruElement for CodeContent {
-    fn text(&self) -> String {
-        self.code_content.iter().map(|it| it.content.clone()).collect::<Vec<_>>().join(" ")
-    }
-}
-
-impl MineruElement for AlgorithmContent {
-    fn text(&self) -> String {
-        self.algorithm_content.iter().map(|it| it.content.clone()).collect::<Vec<_>>().join(" ")
-    }
-}
-
-impl MineruElement for PageAsideTextContent {
-    fn text(&self) -> String {
-        self.page_aside_text_content.iter().map(|it| it.content.clone()).collect::<Vec<_>>().join(" ")
-    }
-}
-
-impl MineruElement for PageFooterContent {
-    fn text(&self) -> String {
-        self.page_footer_content.iter().map(|it| it.content.clone()).collect::<Vec<_>>().join(" ")
-    }
-}
-
-impl MineruElement for PageFootnoteContent {
-    fn text(&self) -> String {
-        self.page_footnote_content.iter().map(|it| it.content.clone()).collect::<Vec<_>>().join(" ")
-    }
-}
-
-impl MineruElement for PageHeaderContent {
-    fn text(&self) -> String {
-        self.page_header_content.iter().map(|it| it.content.clone()).collect::<Vec<_>>().join(" ")
-    }
-}
-
-impl MineruElement for PageNumberContent {
-    fn text(&self) -> String {
-        self.page_number_content.iter().map(|it| it.content.clone()).collect::<Vec<_>>().join(" ")
-    }
-}
-
-impl MineruElement for ListContent {
-    fn text(&self) -> String {
-        self.list_items
-            .iter()
-            .flat_map(|item| item.item_content.iter())
-            .map(|it| it.content.clone())
-            .collect::<Vec<_>>()
-            .join(" ")
-    }
-}
-
-impl MineruElement for ChartContent {
-    fn text(&self) -> String {
-        self.content.clone()
-    }
-}
-
-impl MineruElement for ImageContent {
-    fn text(&self) -> String {
-        self.content.clone()
-    }
-}
-
-impl MineruElement for EquationInterlineContent {
-    fn text(&self) -> String {
-        self.math_content.clone()
-    }
-}
-
-impl MineruElement for TableContent {
-    fn text(&self) -> String {
-        self.html.clone()
+    /// Sorted, deduplicated string `type` discriminators found anywhere in the
+    /// element's `content`.
+    #[cfg(test)]
+    pub(crate) fn nested_types(&self) -> Vec<String> {
+        fn collect(value: &serde_json::Value, found: &mut std::collections::BTreeSet<String>) {
+            match value {
+                serde_json::Value::Object(map) => {
+                    for (key, child) in map {
+                        if let ("type", Some(name)) = (key.as_str(), child.as_str()) {
+                            found.insert(name.to_owned());
+                        }
+                        collect(child, found);
+                    }
+                }
+                serde_json::Value::Array(items) => items.iter().for_each(|item| collect(item, found)),
+                _ => {}
+            }
+        }
+        let mut found = std::collections::BTreeSet::new();
+        if let Some(content) = serde_json::to_value(self).ok().and_then(|value| value.get("content").cloned()) {
+            collect(&content, &mut found);
+        }
+        found.into_iter().collect()
     }
 }

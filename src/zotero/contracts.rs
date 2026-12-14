@@ -194,7 +194,8 @@ pub enum AttachmentSelectionMode {
 // =========================================================================
 
 /// Status of a single operation within a batch.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
 pub enum WriteOutcomeStatus {
     /// Operation succeeded.
     Success,
@@ -202,44 +203,6 @@ pub enum WriteOutcomeStatus {
     Conflict,
     /// Operation failed for other reasons.
     Error,
-}
-
-/// A `Zotero-Write-Token` value sent with unversioned writes so the server can
-/// deduplicate retries.
-///
-/// The type exists so that a write token is structurally guaranteed to be a
-/// well-formed 32-character hex string: the only way to obtain one is via
-/// [`crate::zotero::service::generate_write_token`], which constructs it once
-/// at the source. Callers that only need to read the token treat it as a
-/// `&str` through `Deref`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct WriteToken(String);
-
-impl WriteToken {
-    /// Constructs a token from an already-valid 32-char hex string.
-    ///
-    /// This is the invariant guarantee point. It is `pub(crate)` and used only
-    /// by the generator; a token is either well-formed or does not exist as a
-    /// [`WriteToken`].
-    pub(crate) fn from_well_formed(hex: String) -> WriteToken {
-        assert_eq!(hex.len(), 32, "write token must be exactly 32 characters");
-        assert!(hex.bytes().all(|c| c.is_ascii_hexdigit()), "write token must be hex");
-        WriteToken(hex)
-    }
-}
-
-impl std::ops::Deref for WriteToken {
-    type Target = str;
-
-    fn deref(&self) -> &str {
-        &self.0
-    }
-}
-
-impl AsRef<str> for WriteToken {
-    fn as_ref(&self) -> &str {
-        &self.0
-    }
 }
 
 /// Structured conflict detail from a version-mismatch outcome.
@@ -257,8 +220,9 @@ pub struct WriteConflict {
 
 /// Per-operation outcome from a batch write.
 ///
-/// The MCP handler maps this to `OperationResult` in the structured response.
-#[derive(Debug, Clone)]
+/// Serialized as-is into the MCP write-tool `results`; `error_message` is
+/// reported through `partial_failures` instead.
+#[derive(Debug, Clone, Serialize, JsonSchema)]
 pub struct WriteOutcome {
     /// The operation discriminator (e.g. `"create_item"`, `"patch_item"`).
     pub op: String,
@@ -271,6 +235,7 @@ pub struct WriteOutcome {
     /// Conflict details, when `status` is `Conflict`.
     pub conflict: Option<WriteConflict>,
     /// Error message, when `status` is `Error`.
+    #[serde(skip)]
     pub error_message: Option<String>,
 }
 
@@ -375,6 +340,22 @@ pub enum WriteError {
     /// Configuration is missing or invalid for the requested operation.
     #[error("Configuration error: {0}")]
     Config(String),
+}
+
+impl From<ZoteroApiError> for WriteError {
+    fn from(e: ZoteroApiError) -> Self {
+        match e {
+            ZoteroApiError::Http(e) => Self::Http(e),
+            ZoteroApiError::Api {
+                status,
+                message,
+            } => Self::Api {
+                status,
+                message,
+            },
+            ZoteroApiError::Config(message) => Self::Config(message),
+        }
+    }
 }
 
 /// Result of a successful write operation.
@@ -559,7 +540,7 @@ pub(crate) struct SearchParams<'a> {
     /// Maximum number of results to return (clamped to the API page-size
     /// bounds).
     pub limit: Option<usize>,
-    /// Opaque cursor to resume a previous page (base64-encoded offset).
+    /// Opaque cursor to resume a previous page (hex-encoded offset).
     pub cursor: Option<&'a str>,
 }
 
@@ -567,10 +548,10 @@ pub(crate) struct SearchParams<'a> {
 #[derive(Debug, Clone)]
 pub(crate) struct CollectionListParams<'a> {
     /// List only the sub-collections of this collection, when set.
-    #[expect(dead_code, reason = "accepted but not yet honoured by the read path (bd ZoteroMCP-irh)")]
+    #[allow(dead_code, reason = "accepted but not yet honoured by the read path (bd ZoteroMCP-irh)")]
     pub root_collection_key: Option<&'a str>,
     /// Include trashed collections in the results.
-    #[expect(dead_code, reason = "accepted but not yet honoured by the read path (bd ZoteroMCP-irh)")]
+    #[allow(dead_code, reason = "accepted but not yet honoured by the read path (bd ZoteroMCP-irh)")]
     pub include_trashed: bool,
     /// Maximum number of results to return.
     pub limit: Option<usize>,
@@ -586,7 +567,7 @@ pub(crate) struct TagListParams<'a> {
     /// List only the tags of this collection, when set.
     pub collection_key: Option<&'a str>,
     /// Restrict to tags used by this item type, when set.
-    #[expect(dead_code, reason = "accepted but not yet honoured by the read path (bd ZoteroMCP-irh)")]
+    #[allow(dead_code, reason = "accepted but not yet honoured by the read path (bd ZoteroMCP-irh)")]
     pub item_type: Option<&'a str>,
     /// Maximum number of results to return.
     pub limit: Option<usize>,
@@ -594,24 +575,8 @@ pub(crate) struct TagListParams<'a> {
     pub cursor: Option<&'a str>,
 }
 
-// =========================================================================
-// Helper functions shared across the zotero module (cursor, library id, errors)
-// =========================================================================
-
-/// Encodes a pagination offset as an opaque base64 cursor.
-pub(crate) fn encode_cursor(offset: u64) -> String {
-    crate::zotero::service::encode_cursor(offset)
-}
-
-/// Decodes an opaque base64 cursor back to a `u64` offset.
-pub(crate) fn decode_cursor(cursor: Option<&str>) -> Result<u64, ReadError> {
-    crate::zotero::service::decode_cursor(cursor)
-}
-
-/// Maps a progenitor error to a [`ZoteroApiError`].
-pub(crate) fn map_progenitor_error(e: zotero_web::Error<()>) -> ZoteroApiError {
-    crate::zotero::service::map_progenitor_error(e)
-}
+// Cursor and error-mapping helpers live with the service; re-exported for the facade and sibling modules.
+pub(crate) use crate::zotero::service::{decode_cursor, encode_cursor, map_progenitor_error};
 
 #[cfg(test)]
 mod tests {
@@ -634,22 +599,18 @@ mod tests {
     }
 
     #[test]
-    fn cursor_invalid_base64() {
-        assert!(decode_cursor(Some("!!!not-base64!!!")).is_err());
+    fn cursor_invalid_hex() {
+        assert!(decode_cursor(Some("!!!not-hex!!!")).is_err());
     }
 
     #[test]
     fn cursor_invalid_utf8() {
-        use base64::Engine as _;
-        let bad = base64::engine::general_purpose::STANDARD.encode([0xFF, 0xFE]);
-        assert!(decode_cursor(Some(&bad)).is_err());
+        assert!(decode_cursor(Some(&hex::encode([0xFF, 0xFE]))).is_err());
     }
 
     #[test]
     fn cursor_not_a_number() {
-        use base64::Engine as _;
-        let cursor = base64::engine::general_purpose::STANDARD.encode("not-a-number");
-        assert!(decode_cursor(Some(&cursor)).is_err());
+        assert!(decode_cursor(Some(&hex::encode("not-a-number"))).is_err());
     }
 
     // --- WriteError ---

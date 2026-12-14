@@ -1,3 +1,7 @@
+#![allow(
+    dead_code,
+    reason = "the generated payload projections have no consumer until the field allowlist replaces them (task 3.2)"
+)]
 //! Concrete curated records generated from the offline catalog and allowlist.
 //! No SDK or Qdrant types cross this domain boundary.
 

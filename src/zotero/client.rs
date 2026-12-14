@@ -25,7 +25,6 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use governor::{Quota, RateLimiter};
-use rand::RngExt;
 use tokio::sync::Mutex;
 
 use crate::zotero::generated::zotero_web;
@@ -40,17 +39,6 @@ pub enum Source {
     Remote,
 }
 
-/// HTTP method of a request, used by the gateway for policy decisions.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum RequestMethod {
-    Get,
-    Head,
-    Put,
-    Patch,
-    Post,
-    Delete,
-}
-
 /// Classification of a request for the execution gateway.
 ///
 /// Its fields are private and can only be set through the safe constructors, so
@@ -60,7 +48,6 @@ pub(crate) enum RequestMethod {
 /// in line with the OpenSpec retry policy.
 #[derive(Debug, Clone, Copy)]
 pub struct RequestClass {
-    method: RequestMethod,
     /// Whether the request is "dialog-bearing" for local rate limiting.
     dialog: bool,
     /// Whether the request may be retried after a transient failure.
@@ -70,38 +57,38 @@ pub struct RequestClass {
 impl RequestClass {
     /// A retryable `GET` (reads and health checks).
     pub fn get() -> Self {
-        Self::new(RequestMethod::Get, false, true)
+        Self::new(true)
     }
 
     /// A retryable `HEAD`.
     ///
     /// Not yet used by current services; part of the full classification API.
     pub fn head() -> Self {
-        Self::new(RequestMethod::Head, false, true)
+        Self::new(true)
     }
 
     /// A `POST`. Never retried: item creates and attachment uploads are not
     /// safe to resend without an explicit Zotero idempotency contract.
     pub fn post() -> Self {
-        Self::new(RequestMethod::Post, false, false)
+        Self::new(false)
     }
 
     /// A `PUT`, retryable only when a Zotero version precondition is present.
     ///
     /// Not yet used by current services; part of the full classification API.
     pub fn put(version_preconditioned: bool) -> Self {
-        Self::new(RequestMethod::Put, false, version_preconditioned)
+        Self::new(version_preconditioned)
     }
 
     /// A `PATCH`, retryable only when a Zotero version precondition is present.
     pub fn patch(version_preconditioned: bool) -> Self {
-        Self::new(RequestMethod::Patch, false, version_preconditioned)
+        Self::new(version_preconditioned)
     }
 
     /// A `DELETE`, retryable only when a Zotero version precondition is
     /// present.
     pub fn delete(version_preconditioned: bool) -> Self {
-        Self::new(RequestMethod::Delete, false, version_preconditioned)
+        Self::new(version_preconditioned)
     }
 
     /// Marks this request as dialog-bearing (local rate limiting).
@@ -113,16 +100,9 @@ impl RequestClass {
         self
     }
 
-    /// Returns whether this request is `POST` (never retried, even as a
-    /// defensive guard in the gateway).
-    pub fn is_post(&self) -> bool {
-        self.method == RequestMethod::Post
-    }
-
-    fn new(method: RequestMethod, dialog: bool, retryable: bool) -> Self {
+    fn new(retryable: bool) -> Self {
         Self {
-            method,
-            dialog,
+            dialog: false,
             retryable,
         }
     }
@@ -399,11 +379,7 @@ impl Client {
                             self.set_pause(dur).await;
                         }
                     }
-                    // FIX: Should instead be unpresentable instead of defence in depth <17-08-2026>
-                    // Defence-in-depth: never retry a `POST` even if a caller
-                    // mis-constructs a class; retryability is derived from the
-                    // method plus version-precondition flag.
-                    if attempt < total && class.retryable && !class.is_post() && is_transient(&err) {
+                    if attempt < total && class.retryable && is_transient(&err) {
                         let delay = self.backoff_delay(attempt);
                         tokio::time::sleep(delay).await;
                         // Loop again for the next attempt.
@@ -590,7 +566,8 @@ impl Client {
             self.retry.base_delay.as_millis().saturating_mul(self.retry.multiplier.saturating_pow(exponent) as u128);
         let cap_ms = self.retry.cap.as_millis();
         let upper_ms = scaled.min(cap_ms).max(1);
-        let ms = rand::rng().random_range(0..=upper_ms);
+        // Full jitter needs no statistical quality; a random UUID is an existing entropy source.
+        let ms = uuid::Uuid::new_v4().as_u128() % (upper_ms + 1);
         Duration::from_millis(ms as u64)
     }
 }

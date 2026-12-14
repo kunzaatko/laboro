@@ -83,8 +83,8 @@ fn mock_remote_auth(server: &httpmock::MockServer) {
 /// policies.
 async fn driver_at(url: &str, with_api_key: bool) -> ZoteroDriver {
     let config = ZoteroConfig {
-        local_base_url: url.into(),
-        web_base_url: url.into(),
+        local_base_url: url.parse().expect("valid base URL"),
+        web_base_url: url.parse().expect("valid base URL"),
         api_key: with_api_key.then_some("test-key".into()),
         library: crate::zotero::indexing_source::LibraryIdentity::new(
             crate::zotero::indexing_source::LibraryType::Users,
@@ -95,6 +95,52 @@ async fn driver_at(url: &str, with_api_key: bool) -> ZoteroDriver {
     ZoteroDriver::new_with_policies(&config, TransportEnablement::all(), &policies)
         .await
         .expect("driver should construct")
+}
+
+/// A mock server with the health and remote-auth mocks registered, plus an
+/// authenticated driver on it. Tests register their operation mock on the
+/// returned server.
+async fn write_fixture() -> (httpmock::MockServer, ZoteroDriver) {
+    let server = httpmock::MockServer::start();
+    mock_health_check(&server);
+    mock_remote_auth(&server);
+    let driver = driver_at(&server.base_url(), true).await;
+    (server, driver)
+}
+
+/// Asserts a write error is the generic `WriteError::Api` with this status.
+fn assert_api_status(err: WriteError, expected: u16) {
+    match err {
+        WriteError::Api {
+            status,
+            ..
+        } => assert_eq!(status, expected),
+        other => panic!("expected WriteError::Api for {expected}, got {other:?}"),
+    }
+}
+
+/// Asserts a write error is the `412` `WriteError::Conflict` with these facts.
+fn assert_conflict(err: WriteError, key: &str, expected_version: i64, server_version: Option<i64>) {
+    match err {
+        WriteError::Conflict {
+            item_key,
+            expected_version: expected,
+            server_version: server,
+        } => {
+            assert_eq!(item_key, key);
+            assert_eq!(expected, expected_version);
+            assert_eq!(server, server_version);
+        }
+        other => panic!("expected WriteError::Conflict for 412, got {other:?}"),
+    }
+}
+
+/// A patch changing only the title.
+fn title_patch(title: &str) -> types::ItemPatch {
+    types::ItemPatch {
+        title: Some(title.into()),
+        ..Default::default()
+    }
 }
 
 /// Constructs a minimal `ItemData` with the given item type and title.
@@ -279,15 +325,8 @@ async fn write_patch_item_returns_new_version() {
 
 #[tokio::test]
 async fn write_patch_item_412_maps_to_conflict() {
-    let server = httpmock::MockServer::start();
-    mock_health_check(&server);
-    mock_remote_auth(&server);
-
-    let patch = types::ItemPatch {
-        title: Some("Conflicting Update".into()),
-        ..Default::default()
-    };
-
+    let (server, driver) = write_fixture().await;
+    let patch = title_patch("Conflicting Update");
     server.patch_item(|when, then| {
         when.library_type(types::LibraryType::Users)
             .library_id(0)
@@ -300,22 +339,9 @@ async fn write_patch_item_412_maps_to_conflict() {
         then.precondition_failed().into_inner().header(LAST_MODIFIED_VERSION_HEADER, "15");
     });
 
-    let driver = driver_at(&server.base_url(), true).await;
     let service = driver.write_service().expect("write service should be available");
     let err = service.patch_item("ABCD2345", 10, patch).await.unwrap_err();
-
-    match err {
-        WriteError::Conflict {
-            item_key,
-            expected_version,
-            server_version,
-        } => {
-            assert_eq!(item_key, "ABCD2345");
-            assert_eq!(expected_version, 10);
-            assert_eq!(server_version, Some(15));
-        }
-        other => panic!("expected WriteError::Conflict for 412, got {other:?}"),
-    }
+    assert_conflict(err, "ABCD2345", 10, Some(15));
 }
 
 #[tokio::test]
@@ -344,10 +370,7 @@ async fn write_delete_item_returns_new_version() {
 
 #[tokio::test]
 async fn write_delete_item_412_maps_to_conflict() {
-    let server = httpmock::MockServer::start();
-    mock_health_check(&server);
-    mock_remote_auth(&server);
-
+    let (server, driver) = write_fixture().await;
     server.delete_item(|when, then| {
         when.library_type(types::LibraryType::Users)
             .library_id(0)
@@ -358,23 +381,10 @@ async fn write_delete_item_412_maps_to_conflict() {
         then.precondition_failed();
     });
 
-    let driver = driver_at(&server.base_url(), true).await;
     let service = driver.write_service().expect("write service should be available");
     let err = service.delete_item("DEL2345X", 5).await.unwrap_err();
-
-    match err {
-        WriteError::Conflict {
-            item_key,
-            expected_version,
-            server_version,
-        } => {
-            assert_eq!(item_key, "DEL2345X");
-            assert_eq!(expected_version, 5);
-            // No Last-Modified-Version header on this 412 → None.
-            assert_eq!(server_version, None);
-        }
-        other => panic!("expected WriteError::Conflict for 412, got {other:?}"),
-    }
+    // No Last-Modified-Version header on this 412 -> no server version.
+    assert_conflict(err, "DEL2345X", 5, None);
 }
 
 #[tokio::test]
@@ -414,15 +424,8 @@ async fn write_create_item_returns_key_and_version() {
 
 #[tokio::test]
 async fn write_patch_item_403_maps_to_api_error() {
-    let server = httpmock::MockServer::start();
-    mock_health_check(&server);
-    mock_remote_auth(&server);
-
-    let patch = types::ItemPatch {
-        title: Some("Forbidden Update".into()),
-        ..Default::default()
-    };
-
+    let (server, driver) = write_fixture().await;
+    let patch = title_patch("Forbidden Update");
     server.patch_item(|when, then| {
         when.library_type(types::LibraryType::Users)
             .library_id(0)
@@ -435,25 +438,13 @@ async fn write_patch_item_403_maps_to_api_error() {
         then.forbidden();
     });
 
-    let driver = driver_at(&server.base_url(), true).await;
     let service = driver.write_service().expect("write service should be available");
-    let err = service.patch_item("2345678A", 2, patch).await.unwrap_err();
-
-    match err {
-        WriteError::Api {
-            status,
-            ..
-        } => assert_eq!(status, 403),
-        other => panic!("expected WriteError::Api for 403, got {other:?}"),
-    }
+    assert_api_status(service.patch_item("2345678A", 2, patch).await.unwrap_err(), 403);
 }
 
 #[tokio::test]
 async fn write_delete_item_409_maps_to_api_error() {
-    let server = httpmock::MockServer::start();
-    mock_health_check(&server);
-    mock_remote_auth(&server);
-
+    let (server, driver) = write_fixture().await;
     server.delete_item(|when, then| {
         when.library_type(types::LibraryType::Users)
             .library_id(0)
@@ -465,25 +456,13 @@ async fn write_delete_item_409_maps_to_api_error() {
         then.conflict();
     });
 
-    let driver = driver_at(&server.base_url(), true).await;
     let service = driver.write_service().expect("write service should be available");
-    let err = service.delete_item("3456789B", 3).await.unwrap_err();
-
-    match err {
-        WriteError::Api {
-            status,
-            ..
-        } => assert_eq!(status, 409),
-        other => panic!("expected WriteError::Api for 409, got {other:?}"),
-    }
+    assert_api_status(service.delete_item("3456789B", 3).await.unwrap_err(), 409);
 }
 
 #[tokio::test]
 async fn write_delete_item_428_maps_to_api_error() {
-    let server = httpmock::MockServer::start();
-    mock_health_check(&server);
-    mock_remote_auth(&server);
-
+    let (server, driver) = write_fixture().await;
     server.delete_item(|when, then| {
         when.library_type(types::LibraryType::Users)
             .library_id(0)
@@ -496,17 +475,8 @@ async fn write_delete_item_428_maps_to_api_error() {
         then.precondition_required();
     });
 
-    let driver = driver_at(&server.base_url(), true).await;
     let service = driver.write_service().expect("write service should be available");
-    let err = service.delete_item("456789AC", 1).await.unwrap_err();
-
-    match err {
-        WriteError::Api {
-            status,
-            ..
-        } => assert_eq!(status, 428),
-        other => panic!("expected WriteError::Api for 428, got {other:?}"),
-    }
+    assert_api_status(service.delete_item("456789AC", 1).await.unwrap_err(), 428);
 }
 
 #[tokio::test]
@@ -535,12 +505,7 @@ async fn read_get_item_forbidden_maps_to_api_error() {
 
 #[tokio::test]
 async fn write_create_item_412_maps_to_conflict() {
-    let server = httpmock::MockServer::start();
-    mock_health_check(&server);
-    mock_remote_auth(&server);
-
-    let item = item_data("book", "Conflicting Create");
-
+    let (server, driver) = write_fixture().await;
     server.create_items(|when, then| {
         when.library_type(types::LibraryType::Users)
             .library_id(0)
@@ -550,35 +515,15 @@ async fn write_create_item_412_maps_to_conflict() {
         then.precondition_failed().into_inner().header(LAST_MODIFIED_VERSION_HEADER, "5");
     });
 
-    let driver = driver_at(&server.base_url(), true).await;
     let service = driver.write_service().expect("write service should be available");
-    let err = service.create_item(item, Some(3)).await.unwrap_err();
-
-    match err {
-        WriteError::Conflict {
-            item_key,
-            expected_version,
-            server_version,
-        } => {
-            assert_eq!(item_key, "new-item");
-            assert_eq!(expected_version, 3);
-            assert_eq!(server_version, Some(5));
-        }
-        other => panic!("expected WriteError::Conflict for 412 on create, got {other:?}"),
-    }
+    let err = service.create_item(item_data("book", "Conflicting Create"), Some(3)).await.unwrap_err();
+    assert_conflict(err, "new-item", 3, Some(5));
 }
 
 #[tokio::test]
 async fn write_patch_item_400_maps_to_api_error() {
-    let server = httpmock::MockServer::start();
-    mock_health_check(&server);
-    mock_remote_auth(&server);
-
-    let patch = types::ItemPatch {
-        title: Some("Bad Request".into()),
-        ..Default::default()
-    };
-
+    let (server, driver) = write_fixture().await;
+    let patch = title_patch("Bad Request");
     server.patch_item(|when, then| {
         when.library_type(types::LibraryType::Users)
             .library_id(0)
@@ -590,17 +535,6 @@ async fn write_patch_item_400_maps_to_api_error() {
         then.bad_request();
     });
 
-    let driver = driver_at(&server.base_url(), true).await;
     let service = driver.write_service().expect("write service should be available");
-    let err = service.patch_item("BADRQS9X", 1, patch).await.unwrap_err();
-
-    match err {
-        WriteError::Api {
-            status,
-            ..
-        } => {
-            assert_eq!(status, 400);
-        }
-        other => panic!("expected WriteError::Api for 400, got {other:?}"),
-    }
+    assert_api_status(service.patch_item("BADRQS9X", 1, patch).await.unwrap_err(), 400);
 }

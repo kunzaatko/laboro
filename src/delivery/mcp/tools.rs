@@ -4,8 +4,8 @@
 //! [`ZoteroMcpServer`]) and its router handlers — the thin adapters that parse
 //! typed request parameters, delegate to the shared [`ZoteroDriver`] selection
 //! boundary, and wrap results into structured MCP responses. It also owns the
-//! result-shaping helpers (`read_result_success`, `write_result_success`,
-//! cursor/error mapping, write envelope construction).
+//! result-shaping helpers (`success`, cursor/error mapping, write envelope
+//! construction).
 //!
 //! ## Thin Adapter Rule (ARCHITECTURE.md invariant #1)
 //!
@@ -25,13 +25,12 @@
 
 use rmcp::{ErrorData as McpError, handler::server::wrapper::Parameters, model::*, tool, tool_router};
 
-use crate::zotero::ReadError;
 use crate::zotero::TransportEnablement;
-use crate::zotero::WriteError;
 use crate::zotero::ZoteroDriver;
 use crate::zotero::client::ClientPolicies;
 use crate::zotero::config::ZoteroConfig;
 use crate::zotero::transport::ZoteroApiError;
+use crate::zotero::{ReadError, WriteOutcome, WriteOutcomeStatus};
 
 use super::models::*;
 // =========================================================================
@@ -107,39 +106,52 @@ impl ZoteroLibraryTools {
         self.driver.write_service().map_err(|e| McpError::internal_error(e.to_string(), None))
     }
 
-    /// Returns the active library identity for tool result context, or an
-    /// MCP error if the server is not configured.
-    fn library_context(&self, source: &str, library_version: Option<i64>) -> Result<ToolContext, McpError> {
-        Ok(ToolContext {
+    /// Returns the active library identity for tool result context.
+    fn library_context(&self, source: &str, library_version: Option<i64>) -> ToolContext {
+        ToolContext {
             library: self.driver.library_identity(),
             source: source.to_owned(),
             library_version,
-        })
+        }
     }
 
-    /// Builds a graceful, non-error [`GetAttachmentContentResult`] indicating
-    /// that the request did not resolve to an attachment item.
+    /// Builds a [`GetAttachmentContentResult`] response. `warnings` is empty for a
+    /// normal result; the graceful "nothing to return" outcomes carry their
+    /// reason as a warning.
+    fn attachment_response(
+        &self,
+        source: &str,
+        library_version: Option<i64>,
+        summary: String,
+        attachment: AttachmentResult,
+        warnings: Vec<String>,
+    ) -> CallToolResult {
+        let result = GetAttachmentContentResult {
+            envelope: Envelope {
+                warnings,
+                ..Envelope::new(summary, self.library_context(source, library_version))
+            },
+            attachment,
+        };
+        success(&result.envelope.summary, &result)
+    }
+
+    /// Builds a graceful, non-error response indicating that the request did not
+    /// resolve to an attachment item.
     ///
     /// Used when the supplied `attachment_key` names a non-attachment item or a
     /// parent item has no attachment children. Lets callers treat "no attachment
     /// available" as a normal outcome rather than a hard MCP error.
-    fn no_attachment_result(
-        &self,
-        source: &str,
-        requested_key: &str,
-        reason: &str,
-    ) -> Result<CallToolResult, McpError> {
-        let context = self.library_context(source, None)?;
-        let result = GetAttachmentContentResult {
-            summary: format!("No attachment available for {requested_key}"),
-            context,
-            attachment: AttachmentResult::NoAttachment {
+    fn no_attachment_result(&self, source: &str, requested_key: &str, reason: &str) -> CallToolResult {
+        self.attachment_response(
+            source,
+            None,
+            format!("No attachment available for {requested_key}"),
+            AttachmentResult::NoAttachment {
                 message: reason.to_owned(),
             },
-            warnings: vec![reason.to_owned()],
-            partial_failures: Vec::new(),
-        };
-        Ok(read_result_success(result))
+            vec![reason.to_owned()],
+        )
     }
 }
 
@@ -189,22 +201,16 @@ impl ZoteroLibraryTools {
             include_trashed: params.filters.include_trashed,
             sort_field,
             sort_direction,
-            limit: params.page.as_ref().and_then(|p| p.limit),
-            cursor: params.page.as_ref().and_then(|p| p.cursor.as_deref()),
+            limit: params.page.as_ref().and_then(Page::limit),
+            cursor: params.page.as_ref().and_then(Page::cursor),
         };
 
         let svc = self.read_service()?;
         let source = svc.source_label();
         let resp = svc.search_items_advanced(&search_params).await.map_err(map_read_error)?;
 
-        let context = self.library_context(source, resp.library_version)?;
-
-        // Determine next cursor: if total_results is known and there are more
-        // results beyond this page, encode the next offset.
-        let limit = params.page.as_ref().and_then(|p| p.limit).unwrap_or(50);
-        let current_offset = decode_page_cursor(params.page.as_ref().and_then(|p| p.cursor.as_deref()))?;
-
-        let next_cursor = compute_next_cursor(resp.total_results, resp.data.len(), limit, current_offset);
+        let context = self.library_context(source, resp.library_version);
+        let page = page_info(params.page.as_ref(), resp.total_results, resp.data.len())?;
 
         let mut warnings = Vec::new();
         if params.filters.collection_keys.len() > 1 {
@@ -214,19 +220,15 @@ impl ZoteroLibraryTools {
         ));
         }
 
-        let returned_count = resp.data.len();
         let result = SearchItemsResult {
-            summary: format!("Found {} item(s) matching '{}'", returned_count, params.query.text),
-            context,
+            envelope: Envelope {
+                warnings,
+                ..Envelope::new(format!("Found {} item(s) matching '{}'", page.returned, params.query.text), context)
+            },
             items: resp.data,
-            page: Some(PageInfo {
-                returned: returned_count,
-                next_cursor,
-            }),
-            warnings,
-            partial_failures: Vec::new(),
+            page: Some(page),
         };
-        Ok(read_result_success(result))
+        Ok(success(&result.envelope.summary, &result))
     }
 
     /// Gets one or more Zotero items by key with optional expansions.
@@ -254,20 +256,24 @@ impl ZoteroLibraryTools {
             .await
             .map_err(map_read_error)?;
 
-        let context = self.library_context(source, library_version)?;
+        let context = self.library_context(source, library_version);
 
         // Note: tags, collections, and relations are already embedded in the
         // item's `data` field — no extra API call needed. The include flags
         // for those are effectively always satisfied.
 
         let result = GetItemsResult {
-            summary: format!("Retrieved {} of {} requested item(s)", bundles.len(), params.item_keys.len()),
-            context,
+            envelope: Envelope {
+                warnings,
+                partial_failures: failures,
+                ..Envelope::new(
+                    format!("Retrieved {} of {} requested item(s)", bundles.len(), params.item_keys.len()),
+                    context,
+                )
+            },
             items: bundles,
-            warnings,
-            partial_failures: failures,
         };
-        Ok(read_result_success(result))
+        Ok(success(&result.envelope.summary, &result))
     }
 
     /// Lists Zotero collections with scope and pagination.
@@ -293,33 +299,23 @@ impl ZoteroLibraryTools {
         let list_params = crate::zotero::CollectionListParams {
             root_collection_key: None,
             include_trashed: scope.map(|s| s.include_trashed).unwrap_or(false),
-            limit: params.page.as_ref().and_then(|p| p.limit),
-            cursor: params.page.as_ref().and_then(|p| p.cursor.as_deref()),
+            limit: params.page.as_ref().and_then(Page::limit),
+            cursor: params.page.as_ref().and_then(Page::cursor),
         };
 
         let svc = self.read_service()?;
         let source = svc.source_label();
         let resp = svc.list_collections_paged(&list_params).await.map_err(map_read_error)?;
 
-        let context = self.library_context(source, resp.library_version)?;
+        let context = self.library_context(source, resp.library_version);
+        let page = page_info(params.page.as_ref(), resp.total_results, resp.data.len())?;
 
-        let limit = params.page.as_ref().and_then(|p| p.limit).unwrap_or(50);
-        let current_offset = decode_page_cursor(params.page.as_ref().and_then(|p| p.cursor.as_deref()))?;
-        let next_cursor = compute_next_cursor(resp.total_results, resp.data.len(), limit, current_offset);
-
-        let returned_count = resp.data.len();
         let result = ListCollectionsResult {
-            summary: format!("Found {} collection(s)", returned_count),
-            context,
+            envelope: Envelope::new(format!("Found {} collection(s)", page.returned), context),
             collections: resp.data,
-            page: Some(PageInfo {
-                returned: returned_count,
-                next_cursor,
-            }),
-            warnings: Vec::new(),
-            partial_failures: Vec::new(),
+            page: Some(page),
         };
-        Ok(read_result_success(result))
+        Ok(success(&result.envelope.summary, &result))
     }
 
     /// Lists Zotero tags with filters and pagination.
@@ -335,38 +331,31 @@ impl ZoteroLibraryTools {
             prefix: filters.and_then(|f| f.prefix.as_deref()),
             collection_key: filters.and_then(|f| f.collection_key.as_deref()),
             item_type: filters.and_then(|f| f.item_type.as_deref()),
-            limit: params.page.as_ref().and_then(|p| p.limit),
-            cursor: params.page.as_ref().and_then(|p| p.cursor.as_deref()),
+            limit: params.page.as_ref().and_then(Page::limit),
+            cursor: params.page.as_ref().and_then(Page::cursor),
         };
 
         let svc = self.read_service()?;
         let source = svc.source_label();
         let resp = svc.list_tags_paged(&list_params).await.map_err(map_read_error)?;
 
-        let context = self.library_context(source, resp.library_version)?;
-
-        let limit = params.page.as_ref().and_then(|p| p.limit).unwrap_or(50);
-        let current_offset = decode_page_cursor(params.page.as_ref().and_then(|p| p.cursor.as_deref()))?;
-        let next_cursor = compute_next_cursor(resp.total_results, resp.data.len(), limit, current_offset);
+        let context = self.library_context(source, resp.library_version);
+        let page = page_info(params.page.as_ref(), resp.total_results, resp.data.len())?;
 
         let mut warnings = Vec::new();
         if filters.and_then(|f| f.item_type.as_ref()).is_some() {
             warnings.push("item_type filter on tags is not supported in v1 — filter ignored".to_string());
         }
 
-        let returned_count = resp.data.len();
         let result = ListTagsResult {
-            summary: format!("Found {} tag(s)", returned_count),
-            context,
+            envelope: Envelope {
+                warnings,
+                ..Envelope::new(format!("Found {} tag(s)", page.returned), context)
+            },
             tags: resp.data,
-            page: Some(PageInfo {
-                returned: returned_count,
-                next_cursor,
-            }),
-            warnings,
-            partial_failures: Vec::new(),
+            page: Some(page),
         };
-        Ok(read_result_success(result))
+        Ok(success(&result.envelope.summary, &result))
     }
 
     /// Gets attachment content (metadata, fulltext, file reference, or page text).
@@ -419,7 +408,7 @@ impl ZoteroLibraryTools {
                     // error — report it gracefully.
                     Err(e) if is_no_attachment(&e) => {
                         let reason = format!("No attachment resolved for parent item {parent_key}: {}", e.0);
-                        return self.no_attachment_result(source, &parent_key, &reason);
+                        return Ok(self.no_attachment_result(source, &parent_key, &reason));
                     }
                     Err(e) => return Err(map_read_error(e)),
                 }
@@ -428,21 +417,26 @@ impl ZoteroLibraryTools {
 
         // Fetch content based on content.kind.
         let (attachment_result, library_version) = match params.content.kind {
-            AttachmentContentKind::Metadata => {
+            kind @ (AttachmentContentKind::Metadata | AttachmentContentKind::FileReference) => {
                 let resp = svc.get_item(&attachment_key).await.map_err(map_read_error)?;
                 if resp.data.data.item_type != "attachment" {
                     let reason = format!(
                         "Item {attachment_key} is of type '{}' and is not an attachment",
                         resp.data.data.item_type
                     );
-                    return self.no_attachment_result(source, &attachment_key, &reason);
+                    return Ok(self.no_attachment_result(source, &attachment_key, &reason));
                 }
-                (
+                let item = resp.data;
+                let attachment = if matches!(kind, AttachmentContentKind::Metadata) {
                     AttachmentResult::Metadata {
-                        item: resp.data,
-                    },
-                    resp.library_version,
-                )
+                        item,
+                    }
+                } else {
+                    AttachmentResult::FileReference {
+                        item,
+                    }
+                };
+                (attachment, resp.library_version)
             }
 
             AttachmentContentKind::Fulltext => {
@@ -471,65 +465,44 @@ impl ZoteroLibraryTools {
                     // `include.fulltext` downgrades the same condition to a
                     // warning.
                     Err(e) if is_no_fulltext(&e) => {
-                        let context = self.library_context(source, None)?;
-                        let result = GetAttachmentContentResult {
-                            summary: format!("No full-text content is indexed for attachment {attachment_key}"),
-                            context,
-                            attachment: AttachmentResult::NoFulltext {
+                        let summary = format!("No full-text content is indexed for attachment {attachment_key}");
+                        return Ok(self.attachment_response(
+                            source,
+                            None,
+                            summary.clone(),
+                            AttachmentResult::NoFulltext {
                                 message: format!(
                                     "No full-text content was found for attachment {attachment_key} \
                                      (the Zotero API returned 404). The PDF may not have been OCR'd/indexed yet."
                                 ),
                             },
-                            warnings: vec![format!("No full-text content is indexed for attachment {attachment_key}")],
-                            partial_failures: Vec::new(),
-                        };
-                        return Ok(read_result_success(result));
+                            vec![summary],
+                        ));
                     }
                     Err(e) => return Err(map_read_error(e)),
                 }
             }
 
-            AttachmentContentKind::FileReference => {
-                let resp = svc.get_item(&attachment_key).await.map_err(map_read_error)?;
-                if resp.data.data.item_type != "attachment" {
-                    let reason = format!(
-                        "Item {attachment_key} is of type '{}' and is not an attachment",
-                        resp.data.data.item_type
-                    );
-                    return self.no_attachment_result(source, &attachment_key, &reason);
-                }
-                (
-                    AttachmentResult::FileReference {
-                        item: resp.data,
-                    },
-                    resp.library_version,
-                )
-            }
             AttachmentContentKind::PageText => {
-                let context = self.library_context(source, None)?;
-                let result = GetAttachmentContentResult {
-                    summary: "Page text extraction not yet supported".to_string(),
-                    context,
-                    attachment: AttachmentResult::PageText {
+                return Ok(self.attachment_response(
+                    source,
+                    None,
+                    "Page text extraction not yet supported".to_string(),
+                    AttachmentResult::PageText {
                         message: "page_text content mode requires the OCR pipeline (not yet implemented)".to_string(),
                     },
-                    warnings: vec!["page_text not yet supported — OCR pipeline pending".to_string()],
-                    partial_failures: Vec::new(),
-                };
-                return Ok(read_result_success(result));
+                    vec!["page_text not yet supported — OCR pipeline pending".to_string()],
+                ));
             }
         };
 
-        let context = self.library_context(source, library_version)?;
-        let result = GetAttachmentContentResult {
-            summary: format!("Retrieved attachment content for {attachment_key}"),
-            context,
-            attachment: attachment_result,
-            warnings: Vec::new(),
-            partial_failures: Vec::new(),
-        };
-        Ok(read_result_success(result))
+        Ok(self.attachment_response(
+            source,
+            library_version,
+            format!("Retrieved attachment content for {attachment_key}"),
+            attachment_result,
+            Vec::new(),
+        ))
     }
 
     // --- V1 Write tools ---
@@ -552,8 +525,8 @@ impl ZoteroLibraryTools {
         let options = params.options.unwrap_or_default();
         let outcomes = svc.execute_item_operations(&params.operations, &options).await;
 
-        let envelope = build_write_envelope(self, &outcomes, &options, "items")?;
-        Ok(write_result_success(envelope))
+        let envelope = build_write_envelope(self, &outcomes, &options, "items");
+        Ok(success(&envelope.envelope.summary, &envelope))
     }
 
     /// Batch collection mutations: create, rename, reparent, trash.
@@ -569,8 +542,8 @@ impl ZoteroLibraryTools {
         let options = params.options.unwrap_or_default();
         let outcomes = svc.execute_collection_operations(&params.operations, &options).await;
 
-        let envelope = build_write_envelope(self, &outcomes, &options, "collections")?;
-        Ok(write_result_success(envelope))
+        let envelope = build_write_envelope(self, &outcomes, &options, "collections");
+        Ok(success(&envelope.envelope.summary, &envelope))
     }
 
     /// Batch attachment operations: attach file, replace file, trash.
@@ -586,8 +559,8 @@ impl ZoteroLibraryTools {
         let options = params.options.unwrap_or_default();
         let outcomes = svc.execute_attachment_operations(&params.operations, &options).await;
 
-        let envelope = build_write_envelope(self, &outcomes, &options, "attachments")?;
-        Ok(write_result_success(envelope))
+        let envelope = build_write_envelope(self, &outcomes, &options, "attachments");
+        Ok(success(&envelope.envelope.summary, &envelope))
     }
 }
 
@@ -595,43 +568,27 @@ impl ZoteroLibraryTools {
 // Helpers
 // =========================================================================
 
-/// Wraps a read result into a successful [`CallToolResult`] with the payload
-/// as a JSON content block (structured content) plus a text mirror using the
-/// result's `summary` field.
-fn read_result_success<T: serde::Serialize + SummaryProvider>(result: T) -> CallToolResult {
-    let summary = result.summary();
+/// Wraps a result into a successful [`CallToolResult`] with a text mirror of
+/// `summary` followed by the payload as a JSON content block.
+fn success(summary: &str, result: &impl serde::Serialize) -> CallToolResult {
     match ContentBlock::json(result) {
         Ok(content) => CallToolResult::success(vec![ContentBlock::text(summary), content]),
         Err(e) => CallToolResult::error(vec![ContentBlock::text(format!("Failed to serialize response: {e}"))]),
     }
 }
 
-/// Provides a human-readable summary for the text content mirror.
-///
-/// Implemented by all result types that have a `summary` field.
-trait SummaryProvider {
-    fn summary(&self) -> String;
+/// Builds the pagination metadata for a page of `returned` results: decodes the
+/// request cursor (invalid cursors are MCP invalid-params errors, never page 0)
+/// and computes the next cursor from the page limit (default 50).
+fn page_info(page: Option<&Page>, total_results: Option<u64>, returned: usize) -> Result<PageInfo, McpError> {
+    let limit = page.and_then(Page::limit).unwrap_or(50);
+    let current_offset = crate::zotero::decode_cursor(page.and_then(Page::cursor))
+        .map_err(|e| McpError::invalid_params(format!("invalid cursor: {e}"), None))?;
+    Ok(PageInfo {
+        returned,
+        next_cursor: compute_next_cursor(total_results, returned, limit, current_offset),
+    })
 }
-
-macro_rules! impl_summary_provider {
-    ($($ty:ty),* $(,)?) => {
-        $(
-            impl SummaryProvider for $ty {
-                fn summary(&self) -> String {
-                    self.summary.clone()
-                }
-            }
-        )*
-    };
-}
-
-impl_summary_provider!(
-    SearchItemsResult,
-    GetItemsResult,
-    ListCollectionsResult,
-    ListTagsResult,
-    GetAttachmentContentResult,
-);
 
 /// Computes the next-page cursor from the total result count, the number of
 /// items returned in this page, the page limit, and the current offset.
@@ -653,24 +610,6 @@ fn compute_next_cursor(
         return Some(crate::zotero::encode_cursor(next_offset));
     }
     None
-}
-
-/// Decodes an opaque page cursor into an offset.
-///
-/// Invalid cursors are reported as MCP invalid-params errors instead of
-/// silently defaulting to page 0.
-fn decode_page_cursor(cursor: Option<&str>) -> Result<u64, McpError> {
-    crate::zotero::decode_cursor(cursor).map_err(|e| McpError::invalid_params(format!("invalid cursor: {e}"), None))
-}
-
-/// Wraps a [`WriteResultEnvelope`] into a successful [`CallToolResult`] with
-/// the payload as a JSON content block plus a text mirror.
-fn write_result_success(envelope: WriteResultEnvelope) -> CallToolResult {
-    let summary = envelope.summary.clone();
-    match ContentBlock::json(envelope) {
-        Ok(content) => CallToolResult::success(vec![ContentBlock::text(summary), content]),
-        Err(e) => CallToolResult::error(vec![ContentBlock::text(format!("Failed to serialize write response: {e}"))]),
-    }
 }
 
 /// Validates that `set` and `add`/`remove` are not both present for the same
@@ -705,93 +644,69 @@ fn validate_set_vs_incremental(op: &ItemOperation) -> Result<(), McpError> {
 
 /// Builds a [`WriteResultEnvelope`] from service-layer outcomes.
 ///
-/// Maps `WriteOutcome` to `OperationResult`, collects partial failures, and
-/// determines the highest new version for the context.
+/// Collects partial failures and determines the highest new version for the
+/// context.
 fn build_write_envelope(
     server: &ZoteroLibraryTools,
-    outcomes: &[crate::zotero::WriteOutcome],
+    outcomes: &[WriteOutcome],
     options: &WriteOptions,
     tool_name: &str,
-) -> Result<WriteResultEnvelope, McpError> {
-    let mut results = Vec::with_capacity(outcomes.len());
+) -> WriteResultEnvelope {
     let mut partial_failures = Vec::new();
-    let mut warnings = Vec::new();
     let mut latest_version: Option<i64> = None;
+    let (mut success_count, mut conflict_count, mut error_count) = (0, 0, 0);
 
     for outcome in outcomes {
-        let (status_str, conflict) = match &outcome.status {
-            crate::zotero::WriteOutcomeStatus::Success => ("success", None),
-            crate::zotero::WriteOutcomeStatus::Conflict => {
-                let conflict = outcome.conflict.as_ref().map(|c| ConflictDetail {
-                    expected_version: c.expected_version,
-                    server_version: c.server_version,
-                    message: c.message.clone(),
-                    retryable: c.retryable,
-                });
-                ("conflict", conflict)
+        latest_version = latest_version.max(outcome.new_version);
+        match (&outcome.status, &outcome.error_message, &outcome.conflict) {
+            (WriteOutcomeStatus::Success, ..) => success_count += 1,
+            (WriteOutcomeStatus::Conflict, _, conflict) => {
+                conflict_count += 1;
+                if let Some(conf) = conflict {
+                    partial_failures.push(PartialFailure {
+                        target: outcome.target_key.clone().unwrap_or_default(),
+                        message: conf.message.clone(),
+                        retryable: conf.retryable,
+                    });
+                }
             }
-            crate::zotero::WriteOutcomeStatus::Error => ("error", None),
-        };
-
-        if let Some(v) = outcome.new_version {
-            latest_version = Some(latest_version.map_or(v, |prev: i64| prev.max(v)));
+            (WriteOutcomeStatus::Error, message, _) => {
+                error_count += 1;
+                if let Some(msg) = message {
+                    partial_failures.push(PartialFailure {
+                        target: outcome.target_key.clone().unwrap_or_default(),
+                        message: msg.clone(),
+                        // The client already retried what is safe to retry; a surfaced error is final.
+                        retryable: false,
+                    });
+                }
+            }
         }
-
-        if matches!(outcome.status, crate::zotero::WriteOutcomeStatus::Error)
-            && let Some(msg) = &outcome.error_message
-        {
-            partial_failures.push(PartialFailure {
-                target: outcome.target_key.clone().unwrap_or_default(),
-                message: msg.clone(),
-                retryable: !matches!(outcome.status, crate::zotero::WriteOutcomeStatus::Error),
-            });
-        }
-
-        if matches!(outcome.status, crate::zotero::WriteOutcomeStatus::Conflict)
-            && let Some(conf) = &outcome.conflict
-        {
-            partial_failures.push(PartialFailure {
-                target: outcome.target_key.clone().unwrap_or_default(),
-                message: conf.message.clone(),
-                retryable: conf.retryable,
-            });
-        }
-
-        results.push(OperationResult {
-            op: outcome.op.clone(),
-            status: status_str.to_owned(),
-            target_key: outcome.target_key.clone(),
-            new_version: outcome.new_version,
-            conflict,
-        });
     }
 
-    if options.dry_run {
-        warnings.push("dry_run mode — operations were validated but not executed".to_string());
-    }
-
-    let success_count = results.iter().filter(|r| r.status == "success").count();
-    let conflict_count = results.iter().filter(|r| r.status == "conflict").count();
-    let error_count = results.iter().filter(|r| r.status == "error").count();
+    let warnings = if options.dry_run {
+        vec!["dry_run mode — operations were validated but not executed".to_string()]
+    } else {
+        Vec::new()
+    };
 
     let summary = if options.dry_run {
-        format!("Dry run: {success_count} of {} {tool_name} operation(s) would succeed", results.len())
+        format!("Dry run: {success_count} of {} {tool_name} operation(s) would succeed", outcomes.len())
     } else {
         format!(
             "{success_count} succeeded, {conflict_count} conflicted, {error_count} failed of {} {tool_name} operation(s)",
-            results.len()
+            outcomes.len()
         )
     };
 
-    let context = server.library_context("web-api", latest_version)?;
-
-    Ok(WriteResultEnvelope {
-        summary,
-        context,
-        results,
-        warnings,
-        partial_failures,
-    })
+    WriteResultEnvelope {
+        envelope: Envelope {
+            warnings,
+            partial_failures,
+            ..Envelope::new(summary, server.library_context("web-api", latest_version))
+        },
+        results: outcomes.to_vec(),
+    }
 }
 
 /// Returns `true` when a read error is the documented Zotero "no full-text
@@ -844,43 +759,6 @@ fn map_read_error(e: ReadError) -> McpError {
     }
 }
 
-/// Maps a [`WriteError`] to an MCP error response.
-///
-/// - `WriteError::Conflict` → structured conflict data in the error's `data`
-///   field.
-/// - `WriteError::Config` → `McpError::invalid_params`.
-/// - `WriteError::Api` with 404 → `McpError::resource_not_found`.
-/// - Other errors → `McpError::internal_error`.
-#[expect(dead_code, reason = "deferred integration; wire in or delete (bd ZoteroMCP-irh)")]
-fn map_write_error(e: WriteError) -> McpError {
-    let message = format!("{e}");
-    match &e {
-        WriteError::Conflict {
-            item_key,
-            expected_version,
-            server_version,
-        } => {
-            let conflict = ConflictDetail {
-                expected_version: *expected_version,
-                server_version: *server_version,
-                message: format!(
-                    "Version conflict: item {item_key} changed since version {expected_version}. \
-                     Retry with fresh version information."
-                ),
-                retryable: true,
-            };
-            let data = serde_json::to_value(&conflict).ok();
-            McpError::internal_error(message, data)
-        }
-        WriteError::Config(_) => McpError::invalid_params(message, None),
-        WriteError::Api {
-            status,
-            ..
-        } if *status == 404 => McpError::resource_not_found(message, None),
-        _ => McpError::internal_error(message, None),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::num::NonZeroU64;
@@ -888,78 +766,23 @@ mod tests {
     /// Locks the versioned contract of each MCP tool the server exposes.
     ///
     /// The `#[tool_router]` macro compiles the static tool metadata (names,
-    /// descriptions, parameter JSON schemas) at build time, so these tests need
+    /// descriptions, parameter JSON schemas) at build time, so this test needs
     /// no server instance, env vars, or network — mirroring `examples/list_tools.rs`.
     ///
-    /// Each tool has its own explicit [`#[test]`](std::test) with its own `insta`
-    /// snapshot, so a contract change (a renamed/added/removed tool, an altered
-    /// description, a shifted parameter schema) fails the specific tool's test and
-    /// is deliberately reviewed via `cargo insta review`. Adding a new tool is a
-    /// deliberate act: add a test here for it.
+    /// Every tool in the router is snapshotted under its own name with `insta`, so
+    /// a contract change (a renamed/added/removed tool, an altered description, a
+    /// shifted parameter schema) fails here and is deliberately reviewed via
+    /// `cargo insta review`. The expected tool count makes adding or removing a
+    /// tool a deliberate act.
     ///
     /// See ARCHITECTURE.md §V1 MCP Tool Catalog for the intended tool set.
-    #[cfg(test)]
-    mod mcp_tool_surface_snapshot {
-        use super::super::ZoteroMcpServer;
-
-        /// Serialize one tool's full definition — exactly the object handed to an
-        /// MCP client — and assert it matches the tool's own snapshot.
-        ///
-        /// Fails loudly (rather than silently) if the named tool is no longer
-        /// exposed, which catches removals/renames even before the snapshot diff.
-        fn assert_tool_snapshot(name: &str) {
-            let tools = ZoteroMcpServer::tool_router().list_all();
-            let tool = tools
-                .iter()
-                .find(|t| t.name.as_ref() == name)
-                .unwrap_or_else(|| panic!("tool {name:?} is not exposed by the server"));
+    #[test]
+    fn mcp_tool_surface_snapshot() {
+        let tools = ZoteroMcpServer::tool_router().list_all();
+        assert_eq!(tools.len(), 9, "tool set changed: add/remove snapshots deliberately");
+        for tool in &tools {
             let definition = serde_json::to_string_pretty(tool).expect("tool definition serializes");
-            insta::assert_snapshot!(name, definition);
-        }
-
-        #[test]
-        fn ping() {
-            assert_tool_snapshot("ping");
-        }
-
-        #[test]
-        fn zotero_search_items() {
-            assert_tool_snapshot("zotero_search_items");
-        }
-
-        #[test]
-        fn zotero_get_items() {
-            assert_tool_snapshot("zotero_get_items");
-        }
-
-        #[test]
-        fn zotero_list_collections() {
-            assert_tool_snapshot("zotero_list_collections");
-        }
-
-        #[test]
-        fn zotero_list_tags() {
-            assert_tool_snapshot("zotero_list_tags");
-        }
-
-        #[test]
-        fn zotero_get_attachment_content() {
-            assert_tool_snapshot("zotero_get_attachment_content");
-        }
-
-        #[test]
-        fn zotero_write_items() {
-            assert_tool_snapshot("zotero_write_items");
-        }
-
-        #[test]
-        fn zotero_write_collections() {
-            assert_tool_snapshot("zotero_write_collections");
-        }
-
-        #[test]
-        fn zotero_write_attachments() {
-            assert_tool_snapshot("zotero_write_attachments");
+            insta::assert_snapshot!(format!("mcp_tool_surface_snapshot__{}", tool.name), definition);
         }
     }
 
@@ -977,8 +800,8 @@ mod tests {
 
     fn config_at_urls(local_url: &str, web_url: &str, api_key: Option<&str>) -> ZoteroConfig {
         ZoteroConfig {
-            local_base_url: local_url.to_owned(),
-            web_base_url: web_url.to_owned(),
+            local_base_url: local_url.parse().expect("valid base URL"),
+            web_base_url: web_url.parse().expect("valid base URL"),
             api_key: api_key.map(str::to_owned),
             library: crate::zotero::indexing_source::LibraryIdentity::new(
                 crate::zotero::indexing_source::LibraryType::Users,
@@ -1165,40 +988,30 @@ mod tests {
         }
     }
 
-    // --- WriteResultEnvelope structure ---
+    // --- WriteResultEnvelope wire shape ---
 
     #[test]
-    fn write_result_envelope_serializes_populated_operation_result() {
+    fn write_result_envelope_serializes_flattened_outcomes() {
         let envelope = WriteResultEnvelope {
-            summary: "1 succeeded".into(),
-            context: ToolContext {
-                library: LibraryIdentity {
-                    library_type: "users".into(),
-                    id: "123".into(),
-                },
-                source: "web-api".into(),
-                library_version: Some(42),
-            },
-            results: vec![OperationResult {
-                op: "create_item".into(),
-                status: "success".into(),
-                target_key: Some("KEY".into()),
-                new_version: Some(42),
-                conflict: None,
-            }],
-            warnings: vec![],
-            partial_failures: vec![],
+            envelope: Envelope::new("1 succeeded", test_context("web-api")),
+            results: vec![WriteOutcome::success("create_item", Some("KEY".into()), Some(42))],
         };
         let json: serde_json::Value = serde_json::to_value(&envelope).expect("should serialize");
         assert_eq!(json["summary"], "1 succeeded");
         assert_eq!(json["context"]["source"], "web-api");
-        assert_eq!(json["context"]["library"]["id"], "123");
         assert_eq!(json["context"]["library_version"], 42);
-        let operation = &json["results"][0];
-        assert_eq!(operation["op"], "create_item");
-        assert_eq!(operation["target_key"], "KEY");
-        assert_eq!(operation["new_version"], 42);
-        assert!(operation.get("conflict").expect("conflict field").is_null());
+        assert!(json["warnings"].as_array().expect("warnings").is_empty());
+        assert!(json["partial_failures"].as_array().expect("partial_failures").is_empty());
+        assert_eq!(
+            json["results"][0],
+            serde_json::json!({
+                "op": "create_item",
+                "status": "success",
+                "target_key": "KEY",
+                "new_version": 42,
+                "conflict": null,
+            })
+        );
     }
 
     // ===================================================================
@@ -1208,8 +1021,8 @@ mod tests {
 
     fn test_config() -> ZoteroConfig {
         ZoteroConfig {
-            local_base_url: "http://localhost:23119/api/".into(),
-            web_base_url: "https://api.zotero.org".into(),
+            local_base_url: "http://localhost:23119/api/".parse().expect("valid base URL"),
+            web_base_url: "https://api.zotero.org".parse().expect("valid base URL"),
             api_key: Some("test-key".into()),
             library: crate::zotero::indexing_source::LibraryIdentity::new(
                 crate::zotero::indexing_source::LibraryType::Users,
@@ -1236,9 +1049,7 @@ mod tests {
     #[tokio::test]
     async fn library_context_for_reads_sets_local_api_source() {
         let server = ZoteroMcpServer::connect(&test_config()).await.expect("configure should succeed");
-        let ctx = server
-            .library_context("local-api", Some(42))
-            .expect("library_context should succeed on a configured server");
+        let ctx = server.library_context("local-api", Some(42));
         assert_eq!(ctx.source, "local-api");
         assert_eq!(ctx.library.library_type, "users");
         assert_eq!(ctx.library.id, "0");
@@ -1248,8 +1059,7 @@ mod tests {
     #[tokio::test]
     async fn library_context_for_writes_sets_web_api_source() {
         let server = ZoteroMcpServer::connect(&test_config()).await.expect("configure should succeed");
-        let ctx =
-            server.library_context("web-api", Some(99)).expect("library_context should succeed on a configured server");
+        let ctx = server.library_context("web-api", Some(99));
         assert_eq!(ctx.source, "web-api");
         assert_eq!(ctx.library.library_type, "users");
         assert_eq!(ctx.library.id, "0");
@@ -1259,8 +1069,7 @@ mod tests {
     #[tokio::test]
     async fn library_context_supports_missing_version() {
         let server = ZoteroMcpServer::connect(&test_config()).await.expect("configure should succeed");
-        let ctx =
-            server.library_context("local-api", None).expect("library_context should succeed on a configured server");
+        let ctx = server.library_context("local-api", None);
         assert!(ctx.library_version.is_none(), "library_version should be None when not provided");
     }
 
@@ -1272,19 +1081,17 @@ mod tests {
     #[tokio::test]
     async fn build_write_envelope_sets_web_api_source() {
         let server = ZoteroMcpServer::connect(&test_config()).await.expect("configure should succeed");
-        let envelope =
-            build_write_envelope(&server, &[], &WriteOptions::default(), "items").expect("envelope should build");
-        assert_eq!(envelope.context.source, "web-api", "write envelope must route through web-api");
+        let envelope = build_write_envelope(&server, &[], &WriteOptions::default(), "items");
+        assert_eq!(envelope.envelope.context.source, "web-api", "write envelope must route through web-api");
     }
 
     #[tokio::test]
     async fn build_write_envelope_with_empty_outcomes_has_zero_results() {
         let server = ZoteroMcpServer::connect(&test_config()).await.expect("configure should succeed");
-        let envelope =
-            build_write_envelope(&server, &[], &WriteOptions::default(), "items").expect("envelope should build");
+        let envelope = build_write_envelope(&server, &[], &WriteOptions::default(), "items");
         assert!(envelope.results.is_empty());
-        assert!(envelope.partial_failures.is_empty());
-        assert!(!envelope.summary.is_empty(), "summary must be non-empty even with zero operations");
+        assert!(envelope.envelope.partial_failures.is_empty());
+        assert!(!envelope.envelope.summary.is_empty(), "summary must be non-empty even with zero operations");
     }
 
     // ===================================================================
@@ -1308,92 +1115,24 @@ mod tests {
     }
 
     #[test]
-    fn read_result_success_text_mirror_equals_summary() {
-        let summary = "Found 3 items";
+    fn success_mirrors_summary_and_flattens_envelope_fields() {
         let result = SearchItemsResult {
-            summary: summary.into(),
-            context: test_context("local-api"),
+            envelope: Envelope::new("Found 3 items", test_context("local-api")),
             items: vec![],
             page: None,
-            warnings: vec![],
-            partial_failures: vec![],
         };
-        let tool_result = read_result_success(result);
-        assert_eq!(tool_result.content.len(), 2, "read result must have exactly text + JSON");
-        // First block: text mirror — must equal the summary.
+        let tool_result = success(&result.envelope.summary, &result);
+        assert_eq!(tool_result.content.len(), 2, "result must have exactly text + JSON");
         match &tool_result.content[0] {
-            ContentBlock::Text(tc) => assert_eq!(tc.text, summary, "text mirror must equal summary"),
+            ContentBlock::Text(tc) => assert_eq!(tc.text, "Found 3 items", "text mirror must equal summary"),
             other => panic!("expected Text content block, got {other:?}"),
         }
-    }
-
-    #[test]
-    fn read_result_success_json_block_contains_required_fields() {
-        let result = SearchItemsResult {
-            summary: "Found 3 items".into(),
-            context: test_context("local-api"),
-            items: vec![],
-            page: None,
-            warnings: vec![],
-            partial_failures: vec![],
-        };
-        let tool_result = read_result_success(result);
-        // Second block: JSON-serialized structured result.
-        let json_text = match &tool_result.content[1] {
-            ContentBlock::Text(tc) => &tc.text,
-            other => panic!("expected Text content block (JSON), got {other:?}"),
-        };
-        let json: serde_json::Value = serde_json::from_str(json_text).expect("second content block must be valid JSON");
-        // Verify required top-level fields per the spec.
-        assert!(json.get("summary").is_some(), "JSON must have 'summary'");
-        assert!(json.get("context").is_some(), "JSON must have 'context'");
-        assert!(json.get("items").is_some(), "JSON must have 'items'");
-        assert!(json.get("warnings").is_some(), "JSON must have 'warnings'");
-        assert!(json.get("partial_failures").is_some(), "JSON must have 'partial_failures'");
-        // Verify context sub-fields.
-        let context = json.get("context").expect("context must exist");
-        assert!(context.get("library").is_some(), "context must have 'library'");
-        assert!(context.get("source").is_some(), "context must have 'source'");
-    }
-
-    #[test]
-    fn write_result_success_text_mirror_equals_summary() {
-        let summary = "1 succeeded, 0 conflicted, 0 failed of 1 items operation(s)";
-        let envelope = WriteResultEnvelope {
-            summary: summary.into(),
-            context: test_context("web-api"),
-            results: vec![],
-            warnings: vec![],
-            partial_failures: vec![],
-        };
-        let tool_result = write_result_success(envelope);
-        assert_eq!(tool_result.content.len(), 2, "write result must have exactly text + JSON");
-        match &tool_result.content[0] {
-            ContentBlock::Text(tc) => assert_eq!(tc.text, summary, "text mirror must equal summary"),
-            other => panic!("expected Text content block, got {other:?}"),
+        let json = structured_json(&tool_result);
+        for field in ["summary", "context", "items", "warnings", "partial_failures"] {
+            assert!(json.get(field).is_some(), "JSON must have '{field}'");
         }
-    }
-
-    #[test]
-    fn write_result_success_json_block_contains_required_fields() {
-        let envelope = WriteResultEnvelope {
-            summary: "1 succeeded".into(),
-            context: test_context("web-api"),
-            results: vec![],
-            warnings: vec![],
-            partial_failures: vec![],
-        };
-        let tool_result = write_result_success(envelope);
-        let json_text = match &tool_result.content[1] {
-            ContentBlock::Text(tc) => &tc.text,
-            other => panic!("expected Text content block (JSON), got {other:?}"),
-        };
-        let json: serde_json::Value = serde_json::from_str(json_text).expect("second content block must be valid JSON");
-        assert!(json.get("summary").is_some(), "JSON must have 'summary'");
-        assert!(json.get("context").is_some(), "JSON must have 'context'");
-        assert!(json.get("results").is_some(), "JSON must have 'results'");
-        assert!(json.get("warnings").is_some(), "JSON must have 'warnings'");
-        assert!(json.get("partial_failures").is_some(), "JSON must have 'partial_failures'");
+        assert!(json.get("page").is_none(), "absent page must be omitted");
+        assert!(json["context"].get("library").is_some() && json["context"].get("source").is_some());
     }
 
     // ===================================================================
@@ -1410,12 +1149,9 @@ mod tests {
         // imports. Its serialized form must not contain Qdrant, embedding,
         // or vector references.
         let result = SearchItemsResult {
-            summary: "test".into(),
-            context: test_context("local-api"),
+            envelope: Envelope::new("test", test_context("local-api")),
             items: vec![],
             page: None,
-            warnings: vec![],
-            partial_failures: vec![],
         };
         let json = serde_json::to_string(&result).expect("should serialize");
         assert!(!json.contains("qdrant"), "search result must not reference Qdrant");

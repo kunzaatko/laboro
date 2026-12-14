@@ -17,6 +17,7 @@
 mod config;
 mod delivery;
 mod semantic;
+mod text;
 mod zotero;
 
 /// Narrow public facade for the MCP server surface.
@@ -74,6 +75,8 @@ pub async fn run() -> std::process::ExitCode {
 /// - [`WriteError`] — write service error type (includes `Conflict` variant)
 /// - [`WriteResult`] — write response with updated version
 pub mod test_support {
+    use anyhow::Context as _;
+
     pub use crate::zotero::config::ZoteroConfig;
     pub use crate::zotero::transport::ZoteroApiError;
 
@@ -85,10 +88,13 @@ pub mod test_support {
     /// keeps its fixture behavior when the real environment provides the
     /// allowlisted `ZOTERO_*` variables. Only configuration-value setup; no
     /// networking.
-    pub fn zotero_config_from_default_env() -> ZoteroConfig {
-        let local_base_url =
-            std::env::var("ZOTERO_LOCAL_BASE_URL").unwrap_or_else(|_| "http://localhost:23119/api/".into());
-        let web_base_url = std::env::var("ZOTERO_WEB_BASE_URL").unwrap_or_else(|_| "https://api.zotero.org".into());
+    pub fn zotero_config_from_default_env() -> anyhow::Result<ZoteroConfig> {
+        let base_url = |variable: &str, default: &str| {
+            reqwest::Url::parse(&std::env::var(variable).unwrap_or_else(|_| default.into()))
+                .with_context(|| format!("{variable} is not an absolute URL"))
+        };
+        let local_base_url = base_url("ZOTERO_LOCAL_BASE_URL", "http://localhost:23119/api/")?;
+        let web_base_url = base_url("ZOTERO_WEB_BASE_URL", "https://api.zotero.org")?;
         let api_key = std::env::var("ZOTERO_API_KEY").ok().filter(|s| !s.is_empty());
         // Lenient like the historical helper: an unset or unparsable ID selects
         // library `0` (the locally logged-in user) and unknown types mean `users`.
@@ -98,12 +104,12 @@ pub mod test_support {
             _ => LibraryType::Users,
         };
 
-        ZoteroConfig {
+        Ok(ZoteroConfig {
             local_base_url,
             web_base_url,
             api_key,
             library: LibraryIdentity::new(library_type, library_id),
-        }
+        })
     }
     pub use crate::zotero::client::{
         Client, ClientPolicies, ClientPolicy, RequestClass, Source, local_policy, remote_policy,
@@ -114,8 +120,8 @@ pub mod test_support {
     };
     pub use crate::zotero::contracts::{ReadError, VersionedResponse};
     pub use crate::zotero::driver::{
-        Authenticated, LocalClient, ReadCapable, RemoteClient, SelectedReadService, SelectedWriteService,
-        TransportEnablement, WriteCapable, ZoteroDriver,
+        LocalClient, ReadCapable, RemoteClient, SelectedReadService, SelectedWriteService, TransportEnablement,
+        WriteCapable, ZoteroDriver,
     };
     pub use crate::zotero::generated::zotero_web;
     pub use crate::zotero::indexing_source::{LibraryIdentity, LibraryType, ServerId};

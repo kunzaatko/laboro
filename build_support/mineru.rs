@@ -1,6 +1,6 @@
 // MinerU schema composition and Typify generation.
 //
-// Generates private MinerU parsing types and schema-aligned accessors from the
+// Generates private MinerU parsing types from the
 // version-controlled JSON Schemas into `OUT_DIR/`.
 //
 // For `content_list_v2`, the base schema and the per-type ("content part")
@@ -8,13 +8,12 @@
 // discriminated schema: `MineruElement` becomes a `oneOf` of per-type variants,
 // each requiring `type` constrained to exactly one observed value and carrying
 // the type-specific content shape. A composition-time compatibility overlay
-// makes bbox nullable and optional before both Typify and access generation.
+// makes bbox nullable and optional before Typify generation.
 
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::build_support::BuildResult;
-use crate::build_support::mineru_access;
 use crate::build_support::output::write_generated_file;
 
 /// Directory holding the MinerU JSON Schemas, relative to the repository root.
@@ -29,9 +28,7 @@ pub(crate) fn generate_types(schema_dir: &Path, dest: &Path) -> BuildResult<()> 
     // in-memory document, then generate Rust types from it.
     let composed = compose_content_list_schema(schema_dir)?;
     let types = generate_typify_types(&composed)?;
-    let access = mineru_access::generate_access(&composed, &types)?;
-    write_generated_file(types, dest, "Typify output")?;
-    write_generated_file(access, &dest.with_file_name("mineru_access.rs"), "MinerU typed access output")
+    write_generated_file(types, dest, "Typify output")
 }
 
 fn generate_typify_types(composed: &serde_json::Value) -> BuildResult<syn::File> {
@@ -272,9 +269,7 @@ mod tests {
 
     use serde_json::{Value, json};
 
-    use super::{MINERU_SCHEMA_DIR, compose_content_list_schema, generate_typify_types};
-    use crate::build_support::BuildResult;
-    use crate::build_support::mineru_access;
+    use super::{MINERU_SCHEMA_DIR, compose_content_list_schema};
 
     fn schema_dir() -> PathBuf {
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(MINERU_SCHEMA_DIR)
@@ -295,97 +290,6 @@ mod tests {
             .expect("root definition")
     }
 
-    fn root_definition_mut(schema: &mut Value) -> &mut Value {
-        let reference = schema
-            .get("items")
-            .and_then(|pages| pages.get("items"))
-            .and_then(|item| item.get("$ref"))
-            .and_then(Value::as_str)
-            .expect("root page-item ref")
-            .to_owned();
-        let name = reference.strip_prefix("#/definitions/").expect("definition reference").to_owned();
-        schema
-            .get_mut("definitions")
-            .and_then(Value::as_object_mut)
-            .and_then(|definitions| definitions.get_mut(&name))
-            .expect("root definition")
-    }
-
-    fn definition<'a>(schema: &'a Value, name: &str) -> &'a Value {
-        schema
-            .get("definitions")
-            .and_then(Value::as_object)
-            .and_then(|definitions| definitions.get(name))
-            .expect("schema definition")
-    }
-
-    fn definition_mut<'a>(schema: &'a mut Value, name: &str) -> &'a mut Value {
-        schema
-            .get_mut("definitions")
-            .and_then(Value::as_object_mut)
-            .and_then(|definitions| definitions.get_mut(name))
-            .expect("schema definition")
-    }
-
-    fn struct_field<'a>(file: &'a syn::File, name: &str) -> Option<&'a syn::Field> {
-        file.items.iter().find_map(|item| {
-            let syn::Item::Struct(item_struct) = item else {
-                return None;
-            };
-            let syn::Fields::Named(fields) = &item_struct.fields else {
-                return None;
-            };
-            fields.named.iter().find(|field| field.ident.as_ref().is_some_and(|ident| ident == name))
-        })
-    }
-
-    fn struct_field_mut<'a>(file: &'a mut syn::File, name: &str) -> Option<&'a mut syn::Field> {
-        file.items.iter_mut().find_map(|item| {
-            let syn::Item::Struct(item_struct) = item else {
-                return None;
-            };
-            let syn::Fields::Named(fields) = &mut item_struct.fields else {
-                return None;
-            };
-            fields.named.iter_mut().find(|field| field.ident.as_ref().is_some_and(|ident| ident == name))
-        })
-    }
-
-    fn first_element_bbox_field_mut(file: &mut syn::File) -> Option<&mut syn::Field> {
-        file.items.iter_mut().find_map(|item| {
-            let syn::Item::Enum(item_enum) = item else {
-                return None;
-            };
-            item_enum.variants.iter_mut().find_map(|variant| {
-                let syn::Fields::Named(fields) = &mut variant.fields else {
-                    return None;
-                };
-                fields.named.iter_mut().find(|field| field.ident.as_ref().is_some_and(|ident| ident == "bbox"))
-            })
-        })
-    }
-
-    fn has_bare_serde_default(field: &syn::Field) -> bool {
-        field.attrs.iter().filter(|attr| attr.path().is_ident("serde")).any(|attr| match &attr.meta {
-            syn::Meta::List(meta) => meta.tokens.to_string().split(',').any(|entry| entry.trim() == "default"),
-            _ => false,
-        })
-    }
-
-    fn type_last_ident(ty: &syn::Type) -> Option<String> {
-        let syn::Type::Path(path) = ty else {
-            return None;
-        };
-        path.path.segments.last().map(|segment| segment.ident.to_string())
-    }
-
-    fn access_error(result: BuildResult<syn::File>, context: &str) -> Box<dyn std::error::Error> {
-        match result {
-            Err(error) => error,
-            Ok(_) => panic!("{context}"),
-        }
-    }
-
     #[test]
     fn composed_bbox_contract_is_exact_and_optional_for_every_variant() {
         let composed = compose_content_list_schema(&schema_dir()).expect("compose the actual inferred inputs");
@@ -403,135 +307,5 @@ mod tests {
                 "bbox must be optional for {tag}"
             );
         }
-    }
-
-    #[test]
-    fn a_new_typed_nested_run_field_is_visited_without_manual_dispatch() {
-        let mut composed = compose_content_list_schema(&schema_dir()).expect("compose inputs");
-        let paragraph_variant = root_definition_mut(&mut composed)["oneOf"]
-            .as_array_mut()
-            .expect("outer oneOf")
-            .iter_mut()
-            .find(|variant| variant["properties"]["type"]["enum"][0] == "paragraph")
-            .expect("paragraph variant");
-        let content_ref = paragraph_variant["properties"]["content"]["$ref"].as_str().expect("content ref").to_owned();
-        let content_name = content_ref.strip_prefix("#/definitions/").expect("content definition").to_owned();
-        let run_ref = definition(&composed, &content_name)["properties"]["paragraph_content"]["items"]["$ref"]
-            .as_str()
-            .expect("existing typed run ref")
-            .to_owned();
-        definition_mut(&mut composed, &content_name)["properties"]["future_runs"] = json!({
-            "type": "array",
-            "items": { "$ref": run_ref }
-        });
-
-        let rust_types = generate_typify_types(&composed).expect("Typify supports the added optional run array");
-        let future_runs = struct_field(&rust_types, "future_runs").expect("Typify field");
-        assert_eq!(type_last_ident(&future_runs.ty).as_deref(), Some("Vec"));
-        assert!(has_bare_serde_default(future_runs), "Typify must default omitted optional arrays to empty");
-        let access =
-            mineru_access::generate_access(&composed, &rust_types).expect("access follows added schema member");
-        let generated = prettyplease::unparse(&access);
-        assert!(generated.contains("future_runs"), "new nested property must be visited by generated access");
-        assert!(generated.contains("&value.future_runs"), "visitor must read the generated field");
-        assert!(
-            generated.contains("for __array_item in &value.future_runs"),
-            "visitor must iterate the defaulted collection"
-        );
-
-        let mut empty_schema_default = composed.clone();
-        definition_mut(&mut empty_schema_default, &content_name)["properties"]["future_runs"]["default"] = json!([]);
-        mineru_access::generate_access(&empty_schema_default, &rust_types)
-            .expect("an explicitly empty optional collection default contributes no source facts");
-
-        let mut missing_default = rust_types.clone();
-        struct_field_mut(&mut missing_default, "future_runs")
-            .expect("Typify field")
-            .attrs
-            .retain(|attr| !attr.path().is_ident("serde"));
-        let error = access_error(
-            mineru_access::generate_access(&composed, &missing_default),
-            "optional Vec without Serde default has unsupported omission semantics",
-        );
-        let message = error.to_string();
-        assert!(message.contains("future_runs"), "missing contextual field path: {message}");
-        assert!(message.contains("serde(default)"), "missing default explanation: {message}");
-    }
-
-    #[test]
-    fn nullable_bbox_requires_option_and_rejects_a_vec_wrapper() {
-        let composed = compose_content_list_schema(&schema_dir()).expect("compose inputs");
-        let mut rust_types = generate_typify_types(&composed).expect("actual Typify output");
-        let bbox = first_element_bbox_field_mut(&mut rust_types).expect("outer generated bbox field");
-        assert_eq!(type_last_ident(&bbox.ty).as_deref(), Some("Option"));
-        bbox.ty = syn::parse_str("::std::vec::Vec<i64>").expect("syntactically valid wrong wrapper");
-
-        let error =
-            access_error(mineru_access::generate_access(&composed, &rust_types), "nullable bbox must remain Option");
-        let message = error.to_string();
-        assert!(message.contains("bbox"), "missing bbox schema path: {message}");
-        assert!(
-            message.contains("nullable schema member must map to Typify Option<T>"),
-            "missing wrapper mismatch: {message}"
-        );
-    }
-
-    #[test]
-    fn nonempty_optional_collection_defaults_are_rejected_as_fabricated_facts() {
-        let mut composed = compose_content_list_schema(&schema_dir()).expect("compose inputs");
-        let paragraph_variant = root_definition_mut(&mut composed)["oneOf"]
-            .as_array_mut()
-            .expect("outer oneOf")
-            .iter_mut()
-            .find(|variant| variant["properties"]["type"]["enum"][0] == "paragraph")
-            .expect("paragraph variant");
-        let content_ref = paragraph_variant["properties"]["content"]["$ref"].as_str().expect("content ref").to_owned();
-        let content_name = content_ref.strip_prefix("#/definitions/").expect("content definition").to_owned();
-        let run_ref = definition(&composed, &content_name)["properties"]["paragraph_content"]["items"]["$ref"]
-            .as_str()
-            .expect("existing typed run ref")
-            .to_owned();
-        definition_mut(&mut composed, &content_name)["properties"]["future_runs"] = json!({
-            "type": "array",
-            "items": { "$ref": run_ref }
-        });
-        let rust_types = generate_typify_types(&composed).expect("Typify supports the optional run array");
-        definition_mut(&mut composed, &content_name)["properties"]["future_runs"]["default"] =
-            json!([{ "type": "text", "content": "fabricated" }]);
-
-        let error = access_error(
-            mineru_access::generate_access(&composed, &rust_types),
-            "nonempty schema defaults cannot invent nested source facts",
-        );
-        let message = error.to_string();
-        assert!(message.contains("future_runs"), "missing contextual field path: {message}");
-        assert!(
-            message.contains("nonempty defaults could fabricate source facts"),
-            "missing default explanation: {message}"
-        );
-    }
-
-    #[test]
-    fn unresolved_nested_reference_fails_with_its_schema_path() {
-        let mut composed = compose_content_list_schema(&schema_dir()).expect("compose inputs");
-        let rust_types = generate_typify_types(&composed).expect("generate supported baseline types");
-        let paragraph_variant = root_definition_mut(&mut composed)["oneOf"]
-            .as_array_mut()
-            .expect("outer oneOf")
-            .iter_mut()
-            .find(|variant| variant["properties"]["type"]["enum"][0] == "paragraph")
-            .expect("paragraph variant");
-        let content_ref = paragraph_variant["properties"]["content"]["$ref"].as_str().expect("content ref").to_owned();
-        let content_name = content_ref.strip_prefix("#/definitions/").expect("content definition").to_owned();
-        definition_mut(&mut composed, &content_name)["properties"]["paragraph_content"]["items"]["$ref"] =
-            json!("#/definitions/missing_nested_run");
-
-        let error = match mineru_access::generate_access(&composed, &rust_types) {
-            Err(error) => error,
-            Ok(_) => panic!("unresolved refs must fail"),
-        };
-        let message = error.to_string();
-        assert!(message.contains("paragraph_content/items"), "missing contextual schema path: {message}");
-        assert!(message.contains("missing_nested_run"), "missing reference name: {message}");
     }
 }

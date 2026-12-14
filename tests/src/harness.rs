@@ -79,7 +79,7 @@ fn shared_remote_gateway(config: &ZoteroConfig) -> Arc<Client> {
     let client = SHARED_REMOTE_CLIENT
         .get_or_init(|| {
             tracing::debug!("shared remote gateway initialized once (process-wide single client)");
-            Arc::new(Client::new(Source::Remote, &config.web_base_url, &remote_policy()))
+            Arc::new(Client::new(Source::Remote, config.web_sdk_base(), &remote_policy()))
         })
         .clone();
     let uses = SHARED_REMOTE_GATEWAY.fetch_add(1, Ordering::SeqCst) + 1;
@@ -88,7 +88,7 @@ fn shared_remote_gateway(config: &ZoteroConfig) -> Arc<Client> {
 }
 
 pub fn shared_remote_client() -> Arc<Client> {
-    let config = zotero_mcp::test_support::zotero_config_from_default_env();
+    let config = zotero_mcp::test_support::zotero_config_from_default_env().expect("valid ZOTERO_* base URLs");
     shared_remote_gateway(&config)
 }
 

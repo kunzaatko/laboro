@@ -29,6 +29,8 @@
 //! See `ARCHITECTURE.md` invariant #3 and the `add-zotero-api-mcp-core`
 //! OpenSpec change for the full rationale.
 
+use reqwest::Url;
+
 use crate::zotero::generated::zotero_web;
 use crate::zotero::indexing_source::{LibraryIdentity, LibraryType};
 use crate::zotero::transport::ZoteroApiError;
@@ -48,10 +50,10 @@ use crate::zotero::transport::ZoteroApiError;
 #[derive(Debug, Clone)]
 pub struct ZoteroConfig {
     /// Local API base URL (for reads). Typically `http://localhost:23119/api/`.
-    pub local_base_url: String,
+    pub local_base_url: Url,
     /// Web API base URL (for reads fallback + writes). Typically
     /// `https://api.zotero.org`.
-    pub web_base_url: String,
+    pub web_base_url: Url,
     /// Zotero API key (required for web API access, especially writes).
     /// Reads via the local API do not require a key.
     pub api_key: Option<String>,
@@ -85,7 +87,7 @@ impl ZoteroConfig {
     /// gateway (`crate::zotero::client::Client`) now owns transport construction
     /// via `Source`, superseding direct `ZoteroConfig` client building.
     pub fn local_client(&self) -> Result<zotero_web::Client, ZoteroApiError> {
-        Ok(zotero_web::Client::new(&self.local_base_url))
+        Ok(zotero_web::Client::new(self.local_sdk_base()))
     }
     /// Builds a progenitor-generated web API [`zotero_web::Client`] for writes
     /// (and read fallback).
@@ -102,7 +104,17 @@ impl ZoteroConfig {
         if self.api_key.is_none() {
             return Err(ZoteroApiError::Config("API key required for web API access".into()));
         }
-        Ok(zotero_web::Client::new(&self.web_base_url))
+        Ok(zotero_web::Client::new(self.web_sdk_base()))
+    }
+
+    /// Local base URL in the form the generated SDK expects.
+    pub fn local_sdk_base(&self) -> &str {
+        sdk_base(&self.local_base_url)
+    }
+
+    /// Web base URL in the form the generated SDK expects.
+    pub fn web_sdk_base(&self) -> &str {
+        sdk_base(&self.web_base_url)
     }
 
     /// Returns the configured API key, or `None` if not set.
@@ -114,11 +126,52 @@ impl ZoteroConfig {
     }
 }
 
+/// The generated SDK appends `/path` to its base string, so a pathless URL must
+/// not keep the trailing slash that [`Url`] normalisation adds
+/// (`https://api.zotero.org` stays slash-less; a configured path such as `/api/` is kept verbatim).
+fn sdk_base(url: &Url) -> &str {
+    if url.path() == "/" {
+        url.as_str().trim_end_matches('/')
+    } else {
+        url.as_str()
+    }
+}
+
 impl From<LibraryType> for zotero_web::types::LibraryType {
     fn from(value: LibraryType) -> Self {
         match value {
             LibraryType::Users => Self::Users,
             LibraryType::Groups => Self::Groups,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn config(local: &str, web: &str) -> ZoteroConfig {
+        ZoteroConfig {
+            local_base_url: local.parse().expect("valid base URL"),
+            web_base_url: web.parse().expect("valid base URL"),
+            api_key: None,
+            library: LibraryIdentity::new(LibraryType::Users, 0),
+        }
+    }
+
+    /// The generated SDK builds request URLs as `{baseurl}/path`.
+    fn request_url(base: &str) -> String {
+        format!("{}/creatorFields", zotero_web::Client::new(base).baseurl)
+    }
+
+    #[test]
+    fn sdk_request_urls_match_the_configured_base_string() {
+        let config = config("http://localhost:23119/api/", "https://api.zotero.org");
+        assert_eq!(request_url(config.web_sdk_base()), "https://api.zotero.org/creatorFields");
+        assert_eq!(request_url(config.local_sdk_base()), "http://localhost:23119/api//creatorFields");
+
+        let slashed = self::config("http://127.0.0.1:1/api", "https://api.zotero.org/");
+        assert_eq!(request_url(slashed.web_sdk_base()), "https://api.zotero.org/creatorFields");
+        assert_eq!(request_url(slashed.local_sdk_base()), "http://127.0.0.1:1/api/creatorFields");
     }
 }

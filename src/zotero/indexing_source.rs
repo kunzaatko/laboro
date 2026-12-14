@@ -40,16 +40,6 @@ pub enum LibraryType {
 }
 
 impl LibraryType {
-    /// Parses the canonical ASCII form used by contract encodings and the
-    /// application configuration grammar.
-    pub(crate) fn parse_canonical(value: &str) -> Option<Self> {
-        match value {
-            "users" => Some(Self::Users),
-            "groups" => Some(Self::Groups),
-            _ => None,
-        }
-    }
-
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Users => "users",
@@ -104,21 +94,6 @@ pub(crate) enum FreshnessContractError {
     },
     #[error(transparent)]
     CanonicalEncoding(#[from] CanonicalLengthOverflow),
-    #[error("library type must be canonical ASCII `users` or `groups`: {value}")]
-    #[expect(dead_code, reason = "deferred integration; wire in or delete (bd ZoteroMCP-irh)")]
-    InvalidLibraryType {
-        value: String,
-    },
-    #[error("attachment payload projection conflicts with resolved {field}")]
-    AttachmentPayloadMismatch {
-        field: &'static str,
-    },
-    #[error("attachment version must be non-negative: {value}")]
-    InvalidAttachmentVersion {
-        value: i64,
-    },
-    #[error("attachment observation version must match its metadata version")]
-    AttachmentObservationVersionMismatch,
 }
 
 /// Transport-independent Zotero attachment file freshness identity.
@@ -137,9 +112,10 @@ pub(crate) struct AttachmentFreshnessIdentity {
     pub(crate) library: LibraryIdentity,
     pub(crate) attachment_key: String,
     pub(crate) filename: String,
-    /// Canonical lowercase hex digest (`md5_hex`), absent when Zotero metadata
-    /// carries a null/empty value.
-    pub(crate) md5_hex: Option<String>,
+    /// Decoded MD5 digest, absent when Zotero metadata carries a null/empty value. Serialized as
+    /// the canonical lowercase hex string under `md5_hex`.
+    #[serde(rename = "md5_hex", serialize_with = "serialize_md5_hex")]
+    pub(crate) md5: Option<[u8; 16]>,
     pub(crate) mtime_ms: Option<u64>,
     pub(crate) byte_length: Option<u64>,
 }
@@ -196,9 +172,9 @@ impl AttachmentFreshnessIdentity {
                 value: filename.to_owned(),
             });
         }
-        let md5_hex = match md5 {
+        let md5 = match md5 {
             None | Some("") => None,
-            Some(value) => Some(parse_md5_hex(value)?),
+            Some(value) => Some(parse_md5(value)?),
         };
         let mtime_ms = match mtime_ms {
             None | Some("") => None,
@@ -213,7 +189,7 @@ impl AttachmentFreshnessIdentity {
             library,
             attachment_key: attachment_key.to_owned(),
             filename: filename.to_owned(),
-            md5_hex,
+            md5,
             mtime_ms,
             byte_length,
         })
@@ -242,11 +218,11 @@ impl AttachmentFreshnessIdentity {
         out.extend_from_slice(&self.library.library_id.to_be_bytes());
         encode_length_prefixed_ascii(&mut out, "attachment key", &self.attachment_key)?;
         encode_length_prefixed_ascii(&mut out, "filename", &self.filename)?;
-        match &self.md5_hex {
+        match &self.md5 {
             None => out.push(0u8),
-            Some(hex) => {
+            Some(digest) => {
                 out.push(1u8);
-                out.extend_from_slice(&decode_md5_hex(hex)?);
+                out.extend_from_slice(digest);
             }
         }
         match self.mtime_ms {
@@ -301,28 +277,22 @@ impl AttachmentMediaType {
     }
 }
 
-/// Validates a Zotero `md5` metadata string and returns its canonical
-/// lowercase hex form. Null/empty input is normalized to absent by the caller;
-/// a present value must be exactly 32 ASCII hexadecimal digits.
-fn parse_md5_hex(value: &str) -> Result<String, FreshnessContractError> {
-    let normalized = value.to_ascii_lowercase();
-    let bytes = normalized.as_bytes();
-    if bytes.len() != 32 || !bytes.iter().all(u8::is_ascii_hexdigit) {
-        return Err(FreshnessContractError::InvalidMd5 {
-            value: value.to_owned(),
-        });
-    }
-    Ok(normalized)
+/// Parses a Zotero `md5` metadata string (null/empty input is normalized to absent by the caller):
+/// exactly 32 ASCII hexadecimal digits in either case.
+fn parse_md5(value: &str) -> Result<[u8; 16], FreshnessContractError> {
+    let mut digest = [0u8; 16];
+    hex::decode_to_slice(value, &mut digest).map_err(|_| FreshnessContractError::InvalidMd5 {
+        value: value.to_owned(),
+    })?;
+    Ok(digest)
 }
 
-/// The stored canonical metadata digest is lowercase hex; decoding failure on
-/// a validated value is unreachable, but stays modeled as a contract error.
-fn decode_md5_hex(canonical: &str) -> Result<[u8; 16], FreshnessContractError> {
-    let mut bytes = [0u8; 16];
-    hex::decode_to_slice(canonical, &mut bytes).map_err(|_| FreshnessContractError::InvalidMd5 {
-        value: canonical.to_owned(),
-    })?;
-    Ok(bytes)
+/// Serializes the digest as canonical lowercase hex (`null` when absent), the persisted layout.
+fn serialize_md5_hex<S: serde::Serializer>(md5: &Option<[u8; 16]>, serializer: S) -> Result<S::Ok, S::Error> {
+    match md5 {
+        Some(digest) => serializer.serialize_str(&hex::encode(digest)),
+        None => serializer.serialize_none(),
+    }
 }
 
 /// Appends one `u32 big-endian length prefix + raw bytes` pair to a canonical
@@ -541,22 +511,15 @@ impl ZoteroObservationIdentity {
     }
 }
 
-/// Structured classification of one indexing-source resolution outcome
-/// (`zotero-indexing-source-contract`).
+/// Typed outcome of resolving an attachment source.
 ///
 /// Timeouts, connection failures, rate limits, server errors, authorization
 /// failures, missing local files, and an isolated item/file `404` classify as
-/// retryable or missing-byte states; they never assert deletion. Confirmed
-/// deletion requires authoritative Zotero deletion synchronization, and
-/// confirmed detachment requires fresh attachment metadata whose
-/// `parentItem` no longer names the indexed parent.
+/// retryable or missing-byte states.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum SourceOutcome {
-    /// The source resolved and its bytes/metadata are usable.
-    #[cfg_attr(not(test), expect(dead_code, reason = "deferred integration; wire in or delete (bd ZoteroMCP-irh)"))]
-    Available,
     /// A transient failure (transport, rate limit, server error) that a
-    /// later retry may resolve. The prior successful state is preserved.
+    /// later retry may resolve.
     RetryablyUnavailable {
         reason: String,
     },
@@ -566,44 +529,11 @@ pub(crate) enum SourceOutcome {
     MissingBytes {
         reason: String,
     },
-    /// Authoritative deletion synchronization reported the key deleted.
-    #[cfg_attr(not(test), expect(dead_code, reason = "deferred integration; wire in or delete (bd ZoteroMCP-irh)"))]
-    ConfirmedDeleted,
-    /// Fresh metadata reports the item as trashed (not permanently deleted).
-    ConfirmedTrashed,
-    /// Fresh attachment metadata no longer names the indexed parent.
-    ConfirmedDetached,
-    /// Fresh, validated attachment metadata proves that the item is no longer
-    /// indexing-compatible (known non-attachment item type or parsed non-PDF MIME).
-    ConfirmedIncompatibleAttachment {
-        reason: String,
-    },
-    /// Attachment metadata is insufficient to establish eligibility, but does
-    /// not prove that a previously indexed target should be removed.
+    /// The item is not an extraction target (not a PDF attachment of the
+    /// parent, or trashed).
     IncompatibleAttachment {
         reason: String,
     },
-}
-
-impl SourceOutcome {
-    /// Whether this outcome permits preserving prior successful state and
-    /// retrying later.
-    #[cfg_attr(not(test), expect(dead_code, reason = "deferred integration; wire in or delete (bd ZoteroMCP-irh)"))]
-    pub(crate) const fn is_retryable(&self) -> bool {
-        matches!(self, Self::RetryablyUnavailable { .. } | Self::MissingBytes { .. } | Self::NotConfigured)
-    }
-
-    /// Whether this outcome contains positive source evidence that permits
-    /// removing a previously successful target.
-    pub(crate) const fn confirms_removal(&self) -> bool {
-        matches!(
-            self,
-            Self::ConfirmedDeleted
-                | Self::ConfirmedTrashed
-                | Self::ConfirmedDetached
-                | Self::ConfirmedIncompatibleAttachment { .. }
-        )
-    }
 }
 
 /// One readable collection membership: the collection's display name and its
@@ -685,20 +615,7 @@ pub(crate) enum AttachmentSource {
     },
 }
 
-impl AttachmentSource {
-    /// The stable kind label used by dry-run plan records.
-    #[cfg_attr(not(test), expect(dead_code, reason = "deferred integration; wire in or delete (bd ZoteroMCP-irh)"))]
-    pub(crate) const fn kind(&self) -> &'static str {
-        match self {
-            Self::LocalStored {
-                ..
-            } => "local-stored",
-            Self::WebBinary {
-                ..
-            } => "web-binary",
-        }
-    }
-}
+impl AttachmentSource {}
 
 /// A metadata-only observation of one attachment under a verified parent.
 ///
@@ -718,9 +635,10 @@ pub(crate) struct ResolvedAttachmentMetadata {
 impl ResolvedAttachmentMetadata {
     // TODO: The method should use return types of the caller supplied parameter "fetchers" so that
     // there doesn't need to be double deconstruction and construction. <05-11-2026>
-    /// Validates source identity and its generated attachment projection while
-    /// retaining only the fields needed for cache planning and later byte
-    /// resolution.
+    /// Validates the freshness identity (key, NFC filename, md5, mtime) while retaining only the
+    /// fields needed for cache planning and later byte resolution. `key`, `parent_key` and
+    /// `version` come from the same source item as `payload`; the adapter, not this constructor,
+    /// guarantees they agree.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
         library: LibraryIdentity,
@@ -733,27 +651,6 @@ impl ResolvedAttachmentMetadata {
         mtime_ms: Option<&str>,
         byte_length: Option<u64>,
     ) -> Result<Self, FreshnessContractError> {
-        let version_value = u64::try_from(version.0).map_err(|_| FreshnessContractError::InvalidAttachmentVersion {
-            value: version.0,
-        })?;
-        if observation.object_version != Some(version) {
-            return Err(FreshnessContractError::AttachmentObservationVersionMismatch);
-        }
-        for (field, matches) in [
-            ("key", is_canonical_attachment_key(&key) && payload.key.as_deref() == Some(key.as_str())),
-            (
-                "parentItem",
-                is_canonical_attachment_key(&parent_key) && payload.parent_item.as_deref() == Some(parent_key.as_str()),
-            ),
-            ("itemType", payload.item_type.as_deref() == Some("attachment")),
-            ("version", payload.version == Some(version_value)),
-        ] {
-            if !matches {
-                return Err(FreshnessContractError::AttachmentPayloadMismatch {
-                    field,
-                });
-            }
-        }
         let filename = payload.filename.as_deref().unwrap_or("");
         let freshness = AttachmentFreshnessIdentity::new(library, &key, filename, md5, mtime_ms, byte_length)?;
         Ok(Self {
@@ -786,74 +683,25 @@ pub(crate) struct ResolvedAttachmentTarget {
 }
 
 impl ResolvedAttachmentTarget {
-    /// Builds a validated target for the configured library from the complete
-    /// generated attachment projection. `filename` must be NFC and agree with
-    /// the freshness identity's canonical filename. Duplicate identity and
-    /// transport metadata must agree with the projection rather than silently
-    /// overriding it.
-    ///
-    /// The argument list mirrors the adapter's decoded attachment metadata
-    /// one-to-one (metadata fields are optional and independently absent).
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn new_with_payload(
-        library: LibraryIdentity,
-        key: String,
-        parent_key: String,
-        version: ObjectVersion,
-        observation: ZoteroObservationIdentity,
-        media: AttachmentMediaType,
-        filename: Option<String>,
-        md5: Option<String>,
-        mtime_ms: Option<String>,
-        byte_length: Option<u64>,
-        link_mode: Option<String>,
-        payload: AttachmentPayloadFields,
-        source: AttachmentSource,
-    ) -> Result<Self, FreshnessContractError> {
-        let version_value = u64::try_from(version.0).map_err(|_| FreshnessContractError::InvalidAttachmentVersion {
-            value: version.0,
-        })?;
-        for (field, matches) in [
-            ("key", payload.key.as_deref() == Some(key.as_str())),
-            ("parentItem", payload.parent_item.as_deref() == Some(parent_key.as_str())),
-            ("itemType", payload.item_type.as_deref() == Some("attachment")),
-            ("version", payload.version == Some(version_value)),
-            ("filename", payload.filename == filename),
-            ("contentType", payload.content_type == media.declared),
-            ("linkMode", payload.link_mode == link_mode),
-        ] {
-            if !matches {
-                return Err(FreshnessContractError::AttachmentPayloadMismatch {
-                    field,
-                });
-            }
-        }
-        let filename_ref = filename.as_deref();
-        let freshness = AttachmentFreshnessIdentity::new(
-            library,
-            &key,
-            filename_ref.unwrap_or(""),
-            md5.as_deref(),
-            mtime_ms.as_deref(),
-            byte_length,
-        )?;
-        Ok(Self {
-            key,
-            parent_key,
-            version,
-            observation,
-            media,
-            filename,
-            payload,
-            freshness,
-            link_mode,
+    /// Adds the resolved byte source to a metadata-only observation. Media type, filename and link
+    /// mode are derived from the payload, so the target cannot disagree with its metadata.
+    pub(crate) fn from_metadata(metadata: &ResolvedAttachmentMetadata, source: AttachmentSource) -> Self {
+        Self {
+            key: metadata.key.clone(),
+            parent_key: metadata.parent_key.clone(),
+            version: metadata.version,
+            observation: metadata.observation.clone(),
+            media: AttachmentMediaType::from_declared(metadata.payload.content_type.as_deref()),
+            filename: metadata.payload.filename.clone(),
+            payload: metadata.payload.clone(),
+            freshness: metadata.freshness.clone(),
+            link_mode: metadata.payload.link_mode.clone(),
             source,
-        })
+        }
     }
 
     /// Test-only compatibility constructor for older identity-focused tests.
-    /// Production adapters must use `new_with_payload` with the generated
-    /// complete projection.
+    /// Production adapters use `from_metadata` with the generated complete projection.
     #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
@@ -880,21 +728,18 @@ impl ResolvedAttachmentTarget {
             version: u64::try_from(version.0).ok(),
             ..Default::default()
         };
-        Self::new_with_payload(
+        let metadata = ResolvedAttachmentMetadata::new(
             library,
             key,
             parent_key,
             version,
             observation,
-            media,
-            filename,
-            md5,
-            mtime_ms,
-            byte_length,
-            link_mode,
             payload,
-            source,
-        )
+            md5.as_deref(),
+            mtime_ms.as_deref(),
+            byte_length,
+        )?;
+        Ok(Self::from_metadata(&metadata, source))
     }
 }
 
@@ -955,9 +800,8 @@ mod tests {
         assert_eq!(target.key, "ATTACH34");
         assert_eq!(target.parent_key, "PARENTAB");
         assert_eq!(target.freshness.filename, "Paper.pdf");
-        assert_eq!(target.freshness.md5_hex.as_deref(), Some("a1b2c3d4e5f60718293a4b5c6d7e8f90"));
+        assert_eq!(target.freshness.md5.map(hex::encode).as_deref(), Some("a1b2c3d4e5f60718293a4b5c6d7e8f90"));
         assert_eq!(target.observation.server_id, Some(ServerId("server-1".to_owned())));
-        assert_eq!(target.source.kind(), "local-stored");
 
         // A non-NFC filename fails source validation.
         let non_nfc = "\u{0065}\u{0301}cole.pdf";
@@ -984,46 +828,6 @@ mod tests {
     }
 
     #[test]
-    fn resolved_attachment_target_requires_projection_identity_to_match() {
-        let payload = AttachmentPayloadFields {
-            key: Some("ATTACH34".into()),
-            item_type: Some("attachment".into()),
-            parent_item: Some("OTHER123".into()),
-            link_mode: Some("imported_file".into()),
-            content_type: Some("application/pdf".into()),
-            filename: Some("Paper.pdf".into()),
-            version: Some(7),
-            ..Default::default()
-        };
-        let error = ResolvedAttachmentTarget::new_with_payload(
-            LibraryIdentity::new(LibraryType::Users, 42),
-            "ATTACH34".to_owned(),
-            "PARENTAB".to_owned(),
-            ObjectVersion(7),
-            ZoteroObservationIdentity::new(ObservationSource::Local, Some(ObjectVersion(7)), None),
-            AttachmentMediaType::from_declared(Some("application/pdf")),
-            Some("Paper.pdf".to_owned()),
-            None,
-            None,
-            None,
-            Some("imported_file".to_owned()),
-            payload,
-            AttachmentSource::WebBinary {
-                filename: Some("Paper.pdf".to_owned()),
-                content_type: Some("application/pdf".to_owned()),
-                byte_length: None,
-            },
-        )
-        .expect_err("duplicate parent identity must agree with the generated projection");
-        assert!(matches!(
-            error,
-            FreshnessContractError::AttachmentPayloadMismatch {
-                field: "parentItem"
-            }
-        ));
-    }
-
-    #[test]
     fn observation_identity_keeps_server_id_local_only() {
         let local = ZoteroObservationIdentity::new(
             ObservationSource::Local,
@@ -1040,38 +844,12 @@ mod tests {
     }
 
     #[test]
-    fn source_outcomes_classify_retryability() {
-        assert!(
-            SourceOutcome::RetryablyUnavailable {
-                reason: "x".into()
-            }
-            .is_retryable()
-        );
-        assert!(
-            SourceOutcome::MissingBytes {
-                reason: "x".into()
-            }
-            .is_retryable()
-        );
-        assert!(SourceOutcome::NotConfigured.is_retryable());
-        assert!(!SourceOutcome::Available.is_retryable());
-        assert!(!SourceOutcome::ConfirmedDeleted.is_retryable());
-        assert!(!SourceOutcome::ConfirmedTrashed.is_retryable());
-        assert!(!SourceOutcome::ConfirmedDetached.is_retryable());
-        assert!(
-            !SourceOutcome::IncompatibleAttachment {
-                reason: "x".into()
-            }
-            .is_retryable()
-        );
-    }
-
-    #[test]
     fn parses_canonical_library_types_only() {
-        assert_eq!(LibraryType::parse_canonical("users"), Some(LibraryType::Users));
-        assert_eq!(LibraryType::parse_canonical("groups"), Some(LibraryType::Groups));
-        assert_eq!(LibraryType::parse_canonical("user"), None);
-        assert_eq!(LibraryType::parse_canonical("USERS"), None);
+        let parse = |value: &str| serde_json::from_value::<LibraryType>(serde_json::json!(value)).ok();
+        assert_eq!(parse("users"), Some(LibraryType::Users));
+        assert_eq!(parse("groups"), Some(LibraryType::Groups));
+        assert_eq!(parse("user"), None);
+        assert_eq!(parse("USERS"), None);
     }
 
     #[test]
@@ -1091,6 +869,30 @@ mod tests {
         assert_eq!(&bytes[33..43], b"Report.pdf");
         // md5 absent, mtime absent, byte length absent
         assert_eq!(&bytes[43..], &[0, 0, 0]);
+    }
+
+    #[test]
+    fn freshness_golden_bytes_and_json_layout_are_stable() {
+        let identity = AttachmentFreshnessIdentity::new(
+            LibraryIdentity::new(LibraryType::Users, 42),
+            "ABCD1234",
+            "Report.pdf",
+            Some("A1B2C3D4E5F60718293A4B5C6D7E8F90"),
+            Some("1699999999999"),
+            Some(2048),
+        )
+        .expect("valid identity");
+        assert_eq!(
+            hex::encode(identity.canonical_bytes().expect("canonical bytes")),
+            "000000057573657273000000000000002a0000000841424344313233340000000a5265706f72742e70646601\
+             a1b2c3d4e5f60718293a4b5c6d7e8f90010000018bcfe567ff010000000000000800"
+        );
+        let json = serde_json::to_value(&identity).expect("serializes");
+        assert_eq!(json["md5_hex"], "a1b2c3d4e5f60718293a4b5c6d7e8f90");
+        let round_trip: AttachmentFreshnessIdentity = serde_json::from_value(json).expect("deserializes");
+        assert_eq!(round_trip, identity);
+        let absent = serde_json::to_value(self::identity("ABCD1234", "Report.pdf")).expect("serializes");
+        assert!(absent["md5_hex"].is_null());
     }
 
     #[test]
@@ -1118,7 +920,7 @@ mod tests {
             None,
         )
         .expect("valid md5");
-        assert_eq!(with_md5.md5_hex.as_deref(), Some("a1b2c3d4e5f60718293a4b5c6d7e8f90"));
+        assert_eq!(with_md5.md5.map(hex::encode).as_deref(), Some("a1b2c3d4e5f60718293a4b5c6d7e8f90"));
     }
 
     #[test]

@@ -13,12 +13,10 @@
 /// Uses `try_init` so a subscriber already installed (e.g. by a test harness)
 /// is not clobbered.
 fn init_tracing() {
-    use tracing_subscriber::{EnvFilter, fmt::writer::MakeWriterExt};
+    use tracing_subscriber::EnvFilter;
 
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("error"));
-    // Route to stderr; the `with_max_level`/writer chaining keeps it simple.
-    let writer = std::io::stderr.with_max_level(tracing::Level::TRACE);
-    let _ = tracing_subscriber::fmt().with_env_filter(filter).with_writer(writer).try_init();
+    let _ = tracing_subscriber::fmt().with_env_filter(filter).with_writer(std::io::stderr).try_init();
 }
 
 #[tokio::main]

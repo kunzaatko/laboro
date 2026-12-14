@@ -18,7 +18,7 @@ async fn require_local_api() -> Result<(), String> {
 }
 
 fn read_client() -> Result<(Arc<Client>, types::LibraryType, i64), String> {
-    let config = zotero_mcp::test_support::zotero_config_from_default_env();
+    let config = zotero_mcp::test_support::zotero_config_from_default_env().expect("valid ZOTERO_* base URLs");
     let library_type = types::LibraryType::from(config.library.library_type);
     let library_id = i64::try_from(config.library.library_id)
         .map_err(|e| format!("Invalid library ID '{}': {e}", config.library.library_id))?;
@@ -26,11 +26,17 @@ fn read_client() -> Result<(Arc<Client>, types::LibraryType, i64), String> {
 }
 
 fn configured_library_type() -> types::LibraryType {
-    types::LibraryType::from(zotero_mcp::test_support::zotero_config_from_default_env().library.library_type)
+    types::LibraryType::from(
+        zotero_mcp::test_support::zotero_config_from_default_env()
+            .expect("valid ZOTERO_* base URLs")
+            .library
+            .library_type,
+    )
 }
 
 /// Unwraps the JSON-array variant of a `listItems` response. The seeded-fixture
 /// reads never request `format=versions`, so the map variant is unexpected.
+#[allow(clippy::panic, reason = "integration-test helper fails explicitly on an unexpected response shape")]
 fn items_array(response: types::ItemsResponse) -> Vec<types::Item> {
     match response {
         types::ItemsResponse::ItemArray(items) => items,
@@ -39,6 +45,7 @@ fn items_array(response: types::ItemsResponse) -> Vec<types::Item> {
 }
 
 /// Unwraps the JSON-array variant of a `listCollections` response.
+#[allow(clippy::panic, reason = "integration-test helper fails explicitly on an unexpected response shape")]
 fn collections_array(response: types::CollectionsResponse) -> Vec<types::Collection> {
     match response {
         types::CollectionsResponse::CollectionArray(collections) => collections,
@@ -489,7 +496,7 @@ async fn read_integration_list_tags_with_pagination_returns_cursor_metadata() {
 async fn read_integration_response_envelope_includes_context_with_library_identity() {
     require_local_api().await.expect("Local API prerequisite check failed");
 
-    let config = zotero_mcp::test_support::zotero_config_from_default_env();
+    let config = zotero_mcp::test_support::zotero_config_from_default_env().expect("valid ZOTERO_* base URLs");
     let driver = ZoteroDriver::new(&config, TransportEnablement::all())
         .await
         .expect("ZoteroDriver should construct against the configured library");

@@ -1,13 +1,13 @@
 //! Generic Zotero service shell shared by read and write workflows.
 
-use base64::Engine as _;
 use progenitor_client::{Error as ProgenitorError, ResponseValue};
+use std::future::Future;
 use std::num::NonZeroU64;
 
 use crate::zotero::client::RequestClass;
 use crate::zotero::contracts::{
-    AttachmentSelectionMode, FulltextMode, ItemBundle, ReadError, VersionedResponse, WriteError, WriteOutcome,
-    WriteOutcomeStatus, WriteResult, WriteToken,
+    AttachmentOperation, AttachmentSelectionMode, CollectionOperation, FulltextMode, ItemBundle, ItemOperation,
+    ReadError, VersionedResponse, WriteError, WriteOptions, WriteOutcome, WriteOutcomeStatus, WriteResult,
 };
 use crate::zotero::driver::{ReadCapable, TransportClient, WriteCapable};
 use crate::zotero::generated::zotero_web::{self, types};
@@ -27,8 +27,8 @@ use crate::zotero::contracts::{CollectionListParams, SearchParams, TagListParams
 
 /// A generic Zotero service backed by a typed transport client.
 ///
-/// `TClient` is a [`LocalClient<Validated>`][crate::zotero::driver::LocalClient]
-/// or [`RemoteClient<Authenticated>`][crate::zotero::driver::RemoteClient],
+/// `TClient` is a [`LocalClient`][crate::zotero::driver::LocalClient]
+/// or [`RemoteClient`][crate::zotero::driver::RemoteClient],
 /// whose capability traits bound which methods are visible on this instance.
 #[derive(Clone)]
 pub struct ZoteroService<TClient> {
@@ -133,6 +133,28 @@ impl<TClient> ZoteroService<TClient> {
     }
 }
 
+/// Per-attempt request context handed to the builder closure of [`ZoteroService::call`]
+/// and [`ZoteroService::write_call`]: the SDK client, the active library identity, and the
+/// API key (empty for local transports).
+#[derive(Clone)]
+struct Req {
+    sdk: zotero_web::Client,
+    lt: types::LibraryType,
+    id: i64,
+    api_key: String,
+}
+
+/// Converts a caller-supplied key into the generated SDK's validated key type.
+fn key<K: for<'a> TryFrom<&'a str>>(key: &str) -> Result<K, ZoteroApiError> {
+    K::try_from(key).map_err(|_| ZoteroApiError::Config(format!("invalid Zotero key: {key}")))
+}
+
+/// Clamps the requested page size and decodes the cursor into a `(limit, start)` pair.
+fn page(limit: Option<usize>, cursor: Option<&str>) -> Result<(NonZeroU64, u64), ReadError> {
+    let limit = limit.unwrap_or(DEFAULT_PAGE_SIZE).min(MAX_PAGE_SIZE);
+    Ok((NonZeroU64::new(limit as u64).unwrap_or(NonZeroU64::MIN), decode_cursor(cursor)?))
+}
+
 impl<TClient> ZoteroService<TClient>
 where
     TClient: TransportClient,
@@ -142,9 +164,50 @@ where
         self.client.inner()
     }
 
-    /// Returns the API key, or an empty string when the transport needs none.
-    fn api_key_or_empty(&self) -> &str {
-        self.api_key.as_deref().unwrap_or("")
+    /// Executes one generated-SDK request through the gateway. `build` receives a fresh [`Req`] on
+    /// every attempt and returns the request future.
+    #[allow(clippy::result_large_err)]
+    async fn raw_call<T, Fut>(
+        &self,
+        class: RequestClass,
+        build: impl Fn(Req) -> Fut,
+    ) -> Result<ResponseValue<T>, ProgenitorError<()>>
+    where
+        Fut: Future<Output = Result<ResponseValue<T>, ProgenitorError<()>>>,
+    {
+        let req = Req {
+            sdk: self.gateway().sdk().clone(),
+            lt: types::LibraryType::from(self.library_type),
+            id: self.library_id,
+            api_key: self.api_key.clone().unwrap_or_default(),
+        };
+        self.gateway().execute(class, move || build(req.clone())).await
+    }
+
+    /// [`Self::raw_call`] for reads: transport/API failures map to [`ZoteroApiError`].
+    async fn call<T, Fut>(
+        &self,
+        class: RequestClass,
+        build: impl Fn(Req) -> Fut,
+    ) -> Result<ResponseValue<T>, ZoteroApiError>
+    where
+        Fut: Future<Output = Result<ResponseValue<T>, ProgenitorError<()>>>,
+    {
+        self.raw_call(class, build).await.map_err(map_progenitor_error)
+    }
+
+    /// [`Self::raw_call`] for writes: a 412 maps to [`WriteError::Conflict`] for `item_key`.
+    async fn write_call<T, Fut>(
+        &self,
+        class: RequestClass,
+        item_key: &str,
+        expected_version: i64,
+        build: impl Fn(Req) -> Fut,
+    ) -> Result<ResponseValue<T>, WriteError>
+    where
+        Fut: Future<Output = Result<ResponseValue<T>, ProgenitorError<()>>>,
+    {
+        self.raw_call(class, build).await.map_err(|e| map_write_error(e, item_key, expected_version))
     }
 }
 
@@ -157,30 +220,15 @@ where
     ///
     /// Uses the active library identity stored in the service.
     pub async fn get_item(&self, item_key: &str) -> Result<VersionedResponse<types::Item>, ReadError> {
-        let lt = types::LibraryType::from(self.library_type);
-        let ik: types::GetItemItemKey =
-            item_key.try_into().map_err(|_| ZoteroApiError::Config(format!("invalid item key: {item_key}")))?;
-
-        let sdk = self.gateway().sdk().clone();
+        let ik = key::<types::GetItemItemKey>(item_key)?;
         let rv = self
-            .gateway()
-            .execute(RequestClass::get(), move || {
-                let sdk = sdk.clone();
-                let lt = lt;
+            .call(RequestClass::get(), |r| {
                 let ik = ik.clone();
                 async move {
-                    sdk.get_item()
-                        .library_type(lt)
-                        .library_id(self.library_id)
-                        .item_key(ik)
-                        .zotero_api_version(3)
-                        .send()
-                        .await
+                    r.sdk.get_item().library_type(r.lt).library_id(r.id).item_key(ik).zotero_api_version(3).send().await
                 }
             })
-            .await
-            .map_err(map_progenitor_error)?;
-
+            .await?;
         Ok(Self::versioned(rv))
     }
 
@@ -362,31 +410,7 @@ where
     /// Used by `zotero_get_items` with `include` expansions and by
     /// `zotero_get_attachment_content` for parent-item targeting.
     pub async fn get_item_children(&self, item_key: &str) -> Result<VersionedResponse<Vec<types::Item>>, ReadError> {
-        let lt = types::LibraryType::from(self.library_type);
-        let ik: types::ListItemChildrenItemKey =
-            item_key.try_into().map_err(|_| ZoteroApiError::Config(format!("invalid item key: {item_key}")))?;
-
-        let sdk = self.gateway().sdk().clone();
-        let rv = self
-            .gateway()
-            .execute(RequestClass::get(), move || {
-                let sdk = sdk.clone();
-                let lt = lt;
-                let ik = ik.clone();
-                async move {
-                    sdk.list_item_children()
-                        .library_type(lt)
-                        .library_id(self.library_id)
-                        .item_key(ik)
-                        .zotero_api_version(3)
-                        .send()
-                        .await
-                }
-            })
-            .await
-            .map_err(map_progenitor_error)?;
-
-        Ok(Self::versioned(rv))
+        self.get_item_children_filtered(item_key, None).await
     }
 
     /// Retrieves child items of a parent item, optionally filtered by item type.
@@ -398,22 +422,16 @@ where
         item_key: &str,
         item_type_filter: Option<&str>,
     ) -> Result<VersionedResponse<Vec<types::Item>>, ReadError> {
-        let lt = types::LibraryType::from(self.library_type);
-        let ik: types::ListItemChildrenItemKey =
-            item_key.try_into().map_err(|_| ZoteroApiError::Config(format!("invalid item key: {item_key}")))?;
-
-        let sdk = self.gateway().sdk().clone();
+        let ik = key::<types::ListItemChildrenItemKey>(item_key)?;
         let rv = self
-            .gateway()
-            .execute(RequestClass::get(), move || {
-                let sdk = sdk.clone();
-                let lt = lt;
+            .call(RequestClass::get(), |r| {
                 let ik = ik.clone();
                 async move {
-                    let mut builder = sdk
+                    let mut builder = r
+                        .sdk
                         .list_item_children()
-                        .library_type(lt)
-                        .library_id(self.library_id)
+                        .library_type(r.lt)
+                        .library_id(r.id)
                         .item_key(ik)
                         .zotero_api_version(3);
                     if let Some(it) = item_type_filter {
@@ -422,8 +440,7 @@ where
                     builder.send().await
                 }
             })
-            .await
-            .map_err(map_progenitor_error)?;
+            .await?;
         Ok(Self::versioned(rv))
     }
 
@@ -434,27 +451,11 @@ where
     ///
     /// Uses the active library identity stored in the service.
     pub async fn search_items(&self, query: &str) -> Result<VersionedResponse<Vec<types::Item>>, ReadError> {
-        let lt = types::LibraryType::from(self.library_type);
-
-        let sdk = self.gateway().sdk().clone();
         let rv = self
-            .gateway()
-            .execute(RequestClass::get(), move || {
-                let sdk = sdk.clone();
-                let lt = lt;
-                async move {
-                    sdk.list_items()
-                        .library_type(lt)
-                        .library_id(self.library_id)
-                        .q(query)
-                        .zotero_api_version(3)
-                        .send()
-                        .await
-                }
+            .call(RequestClass::get(), |r| async move {
+                r.sdk.list_items().library_type(r.lt).library_id(r.id).q(query).zotero_api_version(3).send().await
             })
-            .await
-            .map_err(map_progenitor_error)?;
-
+            .await?;
         Self::versioned_items(rv)
     }
 
@@ -473,40 +474,34 @@ where
         &self,
         params: &SearchParams<'_>,
     ) -> Result<VersionedResponse<Vec<types::Item>>, ReadError> {
-        let limit = params.limit.unwrap_or(DEFAULT_PAGE_SIZE).min(MAX_PAGE_SIZE);
-        let start = decode_cursor(params.cursor)?;
+        let (page_limit, start) = page(params.limit, params.cursor)?;
 
         // Build the tag query string from tags_all and tags_any.
         let tag_query = build_tag_query(params.tags_all, params.tags_any);
         let item_type_query = build_item_type_query(params.item_types);
+        let SearchParams {
+            query,
+            qmode,
+            sort_field,
+            sort_direction,
+            include_trashed,
+            ..
+        } = *params;
 
         // Route through collection-scoped endpoint if at least one collection key is given.
-        if !params.collection_keys.is_empty() {
-            let ck = &params.collection_keys[0];
-            let lt = types::LibraryType::from(self.library_type);
-            let ck_enum: types::ListCollectionItemsCollectionKey =
-                ck.try_into().map_err(|_| ZoteroApiError::Config(format!("invalid collection key: {ck}")))?;
-
-            let page_limit = NonZeroU64::new(limit as u64).unwrap_or(NonZeroU64::MIN);
-            let qmode = params.qmode;
-            let sort_field = params.sort_field;
-            let sort_direction = params.sort_direction;
-            let query = params.query;
-            let sdk = self.gateway().sdk().clone();
+        if let Some(ck) = params.collection_keys.first() {
+            let ck = key::<types::ListCollectionItemsCollectionKey>(ck)?;
             let rv = self
-                .gateway()
-                .execute(RequestClass::get(), move || {
-                    let sdk = sdk.clone();
-                    let lt = lt;
-                    let ck_enum = ck_enum.clone();
-                    let item_type_query = item_type_query.clone();
-                    let tag_query = tag_query.clone();
+                .call(RequestClass::get(), |r| {
+                    let ck = ck.clone();
+                    let (item_type_query, tag_query) = (&item_type_query, &tag_query);
                     async move {
-                        let mut builder = sdk
+                        let mut builder = r
+                            .sdk
                             .list_collection_items()
-                            .library_type(lt)
-                            .library_id(self.library_id)
-                            .collection_key(ck_enum)
+                            .library_type(r.lt)
+                            .library_id(r.id)
+                            .collection_key(ck)
                             .q(query)
                             .limit(page_limit)
                             .start(start)
@@ -516,10 +511,10 @@ where
                             builder = builder.qmode(qmode);
                         }
                         if !item_type_query.is_empty() {
-                            builder = builder.item_type(&item_type_query);
+                            builder = builder.item_type(item_type_query);
                         }
                         if !tag_query.is_empty() {
-                            builder = builder.tag(&tag_query);
+                            builder = builder.tag(tag_query);
                         }
                         // include_trashed is not supported on the collection-scoped endpoint.
                         if let Some(field) = sort_field {
@@ -532,33 +527,20 @@ where
                         builder.send().await
                     }
                 })
-                .await
-                .map_err(map_progenitor_error)?;
+                .await?;
             return Ok(Self::versioned(rv));
         }
 
         // Default: use the /items endpoint (no collection filter).
-        let lt = types::LibraryType::from(self.library_type);
-
-        let page_limit = NonZeroU64::new(limit as u64).unwrap_or(NonZeroU64::MIN);
-        let qmode = params.qmode;
-        let sort_field = params.sort_field;
-        let sort_direction = params.sort_direction;
-        let include_trashed = params.include_trashed;
-        let query = params.query;
-        let sdk = self.gateway().sdk().clone();
         let rv = self
-            .gateway()
-            .execute(RequestClass::get(), move || {
-                let sdk = sdk.clone();
-                let lt = lt;
-                let item_type_query = item_type_query.clone();
-                let tag_query = tag_query.clone();
+            .call(RequestClass::get(), |r| {
+                let (item_type_query, tag_query) = (&item_type_query, &tag_query);
                 async move {
-                    let mut builder = sdk
+                    let mut builder = r
+                        .sdk
                         .list_items()
-                        .library_type(lt)
-                        .library_id(self.library_id)
+                        .library_type(r.lt)
+                        .library_id(r.id)
                         .q(query)
                         .limit(page_limit)
                         .start(start)
@@ -568,10 +550,10 @@ where
                         builder = builder.qmode(qmode);
                     }
                     if !item_type_query.is_empty() {
-                        builder = builder.item_type(&item_type_query);
+                        builder = builder.item_type(item_type_query);
                     }
                     if !tag_query.is_empty() {
-                        builder = builder.tag(&tag_query);
+                        builder = builder.tag(tag_query);
                     }
                     if include_trashed {
                         builder = builder.include_trashed(1i64);
@@ -586,8 +568,7 @@ where
                     builder.send().await
                 }
             })
-            .await
-            .map_err(map_progenitor_error)?;
+            .await?;
         Self::versioned_items(rv)
     }
 
@@ -595,26 +576,11 @@ where
     ///
     /// Uses the active library identity stored in the service.
     pub async fn list_collections(&self) -> Result<VersionedResponse<Vec<types::Collection>>, ReadError> {
-        let lt = types::LibraryType::from(self.library_type);
-
-        let sdk = self.gateway().sdk().clone();
         let rv = self
-            .gateway()
-            .execute(RequestClass::get(), move || {
-                let sdk = sdk.clone();
-                let lt = lt;
-                async move {
-                    sdk.list_collections()
-                        .library_type(lt)
-                        .library_id(self.library_id)
-                        .zotero_api_version(3)
-                        .send()
-                        .await
-                }
+            .call(RequestClass::get(), |r| async move {
+                r.sdk.list_collections().library_type(r.lt).library_id(r.id).zotero_api_version(3).send().await
             })
-            .await
-            .map_err(map_progenitor_error)?;
-
+            .await?;
         Self::versioned_collections(rv)
     }
 
@@ -622,41 +588,28 @@ where
     ///
     /// Used by the `zotero_list_collections` MCP tool. Supports cursor-based
     /// pagination via the `Total-Results` header.
+    ///
+    /// `root_collection_key` is not a direct query parameter on `/collections` (the Zotero API
+    /// uses `/collections/<key>/collections` for sub-collections), so v1 lists all collections and
+    /// lets the caller filter client-side; the MCP handler adds a warning if it is set.
     pub(crate) async fn list_collections_paged(
         &self,
         params: &CollectionListParams<'_>,
     ) -> Result<VersionedResponse<Vec<types::Collection>>, ReadError> {
-        let limit = params.limit.unwrap_or(DEFAULT_PAGE_SIZE).min(MAX_PAGE_SIZE);
-        let start = decode_cursor(params.cursor)?;
-
-        let lt = types::LibraryType::from(self.library_type);
-
-        let page_limit = NonZeroU64::new(limit as u64).unwrap_or(NonZeroU64::MIN);
-
-        // root_collection_key is not a direct query parameter on /collections.
-        // The Zotero API uses /collections/<key>/collections for sub-collections.
-        // For v1, we list all collections and let the caller filter client-side.
-        // (The MCP handler adds a warning if root_collection_key is set.)
-
-        let sdk = self.gateway().sdk().clone();
+        let (page_limit, start) = page(params.limit, params.cursor)?;
         let rv = self
-            .gateway()
-            .execute(RequestClass::get(), move || {
-                let sdk = sdk.clone();
-                let lt = lt;
-                async move {
-                    sdk.list_collections()
-                        .library_type(lt)
-                        .library_id(self.library_id)
-                        .limit(page_limit)
-                        .start(start)
-                        .zotero_api_version(3)
-                        .send()
-                        .await
-                }
+            .call(RequestClass::get(), |r| async move {
+                r.sdk
+                    .list_collections()
+                    .library_type(r.lt)
+                    .library_id(r.id)
+                    .limit(page_limit)
+                    .start(start)
+                    .zotero_api_version(3)
+                    .send()
+                    .await
             })
-            .await
-            .map_err(map_progenitor_error)?;
+            .await?;
         Self::versioned_collections(rv)
     }
 
@@ -669,31 +622,22 @@ where
         &self,
         collection_key: &str,
     ) -> Result<VersionedResponse<Vec<types::Item>>, ReadError> {
-        let lt = types::LibraryType::from(self.library_type);
-        let ck: types::ListCollectionItemsCollectionKey = collection_key
-            .try_into()
-            .map_err(|_| ZoteroApiError::Config(format!("invalid collection key: {collection_key}")))?;
-
-        let sdk = self.gateway().sdk().clone();
+        let ck = key::<types::ListCollectionItemsCollectionKey>(collection_key)?;
         let rv = self
-            .gateway()
-            .execute(RequestClass::get(), move || {
-                let sdk = sdk.clone();
-                let lt = lt;
+            .call(RequestClass::get(), |r| {
                 let ck = ck.clone();
                 async move {
-                    sdk.list_collection_items()
-                        .library_type(lt)
-                        .library_id(self.library_id)
+                    r.sdk
+                        .list_collection_items()
+                        .library_type(r.lt)
+                        .library_id(r.id)
                         .collection_key(ck)
                         .zotero_api_version(3)
                         .send()
                         .await
                 }
             })
-            .await
-            .map_err(map_progenitor_error)?;
-
+            .await?;
         Ok(Self::versioned(rv))
     }
 
@@ -701,21 +645,11 @@ where
     ///
     /// Uses the active library identity stored in the service.
     pub async fn list_tags(&self) -> Result<VersionedResponse<Vec<types::Tag>>, ReadError> {
-        let lt = types::LibraryType::from(self.library_type);
-
-        let sdk = self.gateway().sdk().clone();
         let rv = self
-            .gateway()
-            .execute(RequestClass::get(), move || {
-                let sdk = sdk.clone();
-                let lt = lt;
-                async move {
-                    sdk.list_tags().library_type(lt).library_id(self.library_id).zotero_api_version(3).send().await
-                }
+            .call(RequestClass::get(), |r| async move {
+                r.sdk.list_tags().library_type(r.lt).library_id(r.id).zotero_api_version(3).send().await
             })
-            .await
-            .map_err(map_progenitor_error)?;
-
+            .await?;
         Ok(Self::versioned(rv))
     }
 
@@ -728,32 +662,22 @@ where
         &self,
         params: &TagListParams<'_>,
     ) -> Result<VersionedResponse<Vec<types::Tag>>, ReadError> {
-        let limit = params.limit.unwrap_or(DEFAULT_PAGE_SIZE).min(MAX_PAGE_SIZE);
-        let start = decode_cursor(params.cursor)?;
+        let (page_limit, start) = page(params.limit, params.cursor)?;
 
         // Route through collection-scoped endpoint if a collection key is given.
+        // Note: ListCollectionTags does not support q/prefix filtering; prefix
+        // filtering is applied client-side by the caller if needed.
         if let Some(ck) = params.collection_key {
-            let lt = types::LibraryType::from(self.library_type);
-            let ck_enum: types::ListCollectionTagsCollectionKey =
-                ck.try_into().map_err(|_| ZoteroApiError::Config(format!("invalid collection key: {ck}")))?;
-
-            let page_limit = NonZeroU64::new(limit as u64).unwrap_or(NonZeroU64::MIN);
-
-            // Note: ListCollectionTags does not support q/prefix filtering.
-            // Prefix filtering is applied client-side by the caller if needed.
-
-            let sdk = self.gateway().sdk().clone();
+            let ck = key::<types::ListCollectionTagsCollectionKey>(ck)?;
             let rv = self
-                .gateway()
-                .execute(RequestClass::get(), move || {
-                    let sdk = sdk.clone();
-                    let lt = lt;
-                    let ck_enum = ck_enum.clone();
+                .call(RequestClass::get(), |r| {
+                    let ck = ck.clone();
                     async move {
-                        sdk.list_collection_tags()
-                            .library_type(lt)
-                            .library_id(self.library_id)
-                            .collection_key(ck_enum)
+                        r.sdk
+                            .list_collection_tags()
+                            .library_type(r.lt)
+                            .library_id(r.id)
+                            .collection_key(ck)
                             .limit(page_limit)
                             .start(start)
                             .zotero_api_version(3)
@@ -761,40 +685,28 @@ where
                             .await
                     }
                 })
-                .await
-                .map_err(map_progenitor_error)?;
+                .await?;
             return Ok(Self::versioned(rv));
         }
 
         // Default: use the /tags endpoint.
-        let lt = types::LibraryType::from(self.library_type);
-
-        let page_limit = NonZeroU64::new(limit as u64).unwrap_or(NonZeroU64::MIN);
         let prefix = params.prefix;
-        let sdk = self.gateway().sdk().clone();
         let rv = self
-            .gateway()
-            .execute(RequestClass::get(), move || {
-                let sdk = sdk.clone();
-                let lt = lt;
-                async move {
-                    let mut builder = sdk
-                        .list_tags()
-                        .library_type(lt)
-                        .library_id(self.library_id)
-                        .limit(page_limit)
-                        .start(start)
-                        .zotero_api_version(3);
-
-                    if let Some(prefix) = prefix {
-                        builder = builder.q(prefix);
-                    }
-
-                    builder.send().await
+            .call(RequestClass::get(), |r| async move {
+                let mut builder = r
+                    .sdk
+                    .list_tags()
+                    .library_type(r.lt)
+                    .library_id(r.id)
+                    .limit(page_limit)
+                    .start(start)
+                    .zotero_api_version(3);
+                if let Some(prefix) = prefix {
+                    builder = builder.q(prefix);
                 }
+                builder.send().await
             })
-            .await
-            .map_err(map_progenitor_error)?;
+            .await?;
         Ok(Self::versioned(rv))
     }
 
@@ -807,34 +719,91 @@ where
         &self,
         item_key: &str,
     ) -> Result<VersionedResponse<types::FulltextContent>, ReadError> {
-        let lt = types::LibraryType::from(self.library_type);
-        let ik: types::GetItemFulltextItemKey =
-            item_key.try_into().map_err(|_| ZoteroApiError::Config(format!("invalid item key: {item_key}")))?;
-
-        let api_key = self.api_key_or_empty().to_owned();
-        let sdk = self.gateway().sdk().clone();
+        let ik = key::<types::GetItemFulltextItemKey>(item_key)?;
         let rv = self
-            .gateway()
-            .execute(RequestClass::get(), move || {
-                let sdk = sdk.clone();
-                let lt = lt;
+            .call(RequestClass::get(), |r| {
                 let ik = ik.clone();
-                let api_key = api_key.clone();
                 async move {
-                    sdk.get_item_fulltext()
-                        .library_type(lt)
-                        .library_id(self.library_id)
+                    r.sdk
+                        .get_item_fulltext()
+                        .library_type(r.lt)
+                        .library_id(r.id)
                         .item_key(ik)
-                        .zotero_api_key(api_key)
+                        .zotero_api_key(r.api_key)
                         .zotero_api_version(3)
                         .send()
                         .await
                 }
             })
-            .await
-            .map_err(map_progenitor_error)?;
-
+            .await?;
         Ok(Self::versioned(rv))
+    }
+}
+
+/// Extracts `Last-Modified-Version` from a write response; a write that omits it is an API error.
+fn last_modified_version<T>(rv: &ResponseValue<T>) -> Result<i64, WriteError> {
+    extract_version(rv.headers()).ok_or_else(|| WriteError::Api {
+        status: 200,
+        message: "Missing Last-Modified-Version header in success response".into(),
+    })
+}
+
+/// Result of a PATCH/DELETE (204 No Content): the target key and the new version header.
+fn written<T>(rv: &ResponseValue<T>, item_key: &str) -> Result<WriteResult, WriteError> {
+    Ok(WriteResult {
+        item_key: item_key.to_owned(),
+        new_version: last_modified_version(rv)?,
+    })
+}
+
+/// Result of a single-object create (POST): unlike PATCH/DELETE it returns 200 with a
+/// [`types::MultiWriteResponse`] whose `success` map carries the created key at index `"0"`
+/// (exactly one object is always sent).
+fn created(rv: ResponseValue<types::MultiWriteResponse>) -> Result<WriteResult, WriteError> {
+    let new_version = last_modified_version(&rv)?;
+    Ok(WriteResult {
+        item_key: extract_created_key(&rv.into_inner())?,
+        new_version,
+    })
+}
+
+/// Runs one operation per element sequentially, collecting per-operation outcomes. With `atomic`,
+/// the batch stops after the first error (the Zotero web API has no multi-object transactions).
+async fn run_batch<'a, Op, Fut>(operations: &'a [Op], atomic: bool, run: impl Fn(&'a Op) -> Fut) -> Vec<WriteOutcome>
+where
+    Fut: Future<Output = WriteOutcome>,
+{
+    let mut results = Vec::with_capacity(operations.len());
+    for op in operations {
+        let outcome = run(op).await;
+        let failed = outcome.status == WriteOutcomeStatus::Error;
+        results.push(outcome);
+        if atomic && failed {
+            break;
+        }
+    }
+    results
+}
+
+/// Turns one operation into a [`WriteOutcome`]. `run` is only invoked when not a dry run, so a dry
+/// run never awaits. `target` is the dry-run target key and `error_key` the key reported on a
+/// failure (a placeholder such as `"new-item"` for creates).
+async fn outcome<Fut>(
+    op: &str,
+    dry_run: bool,
+    target: Option<&str>,
+    error_key: &str,
+    run: impl FnOnce() -> Fut,
+) -> WriteOutcome
+where
+    Fut: Future<Output = Result<WriteResult, WriteError>>,
+{
+    if dry_run {
+        return WriteOutcome::dry_run(op, target.map(str::to_owned));
+    }
+    match run().await {
+        Ok(r) => WriteOutcome::success(op, Some(r.item_key), Some(r.new_version)),
+        Err(e) => WriteOutcome::conflict(op, error_key, &e),
     }
 }
 
@@ -860,37 +829,26 @@ where
         version: i64,
         patch: types::ItemPatch,
     ) -> Result<WriteResult, WriteError> {
-        let lt = types::LibraryType::from(self.library_type);
-        let ik: types::PatchItemItemKey =
-            item_key.try_into().map_err(|_| WriteError::Config(format!("invalid item key: {item_key}")))?;
-
-        let request_class = RequestClass::patch(true);
-        let api_key = self.api_key_or_empty().to_owned();
-        let sdk = self.gateway().sdk().clone();
-        let result = self
-            .gateway()
-            .execute(request_class, move || {
-                let sdk = sdk.clone();
-                let lt = lt;
-                let ik = ik.clone();
-                let api_key = api_key.clone();
-                let patch = patch.clone();
+        let ik = key::<types::PatchItemItemKey>(item_key)?;
+        let rv = self
+            .write_call(RequestClass::patch(true), item_key, version, |r| {
+                let (ik, patch) = (ik.clone(), patch.clone());
                 async move {
-                    sdk.patch_item()
-                        .library_type(lt)
-                        .library_id(self.library_id)
+                    r.sdk
+                        .patch_item()
+                        .library_type(r.lt)
+                        .library_id(r.id)
                         .item_key(ik)
                         .if_unmodified_since_version(version)
-                        .zotero_api_key(api_key)
+                        .zotero_api_key(r.api_key)
                         .zotero_api_version(3)
                         .body(patch)
                         .send()
                         .await
                 }
             })
-            .await;
-
-        self.handle_write_result(result, item_key, version).await
+            .await?;
+        written(&rv, item_key)
     }
 
     /// Creates a new item via POST.
@@ -909,33 +867,19 @@ where
         item: types::ItemData,
         library_version: Option<i64>,
     ) -> Result<WriteResult, WriteError> {
-        let lt = types::LibraryType::from(self.library_type);
         let items = vec![item];
-
-        // Generate a write token for unversioned creates to prevent duplicates.
-        let write_token = if library_version.is_none() {
-            Some(generate_write_token())
-        } else {
-            None
-        };
-
-        let request_class = RequestClass::post();
-        let api_key = self.api_key_or_empty().to_owned();
-        let sdk = self.gateway().sdk().clone();
-        let result = self
-            .gateway()
-            .execute(request_class, move || {
-                let sdk = sdk.clone();
-                let lt = lt;
-                let api_key = api_key.clone();
-                let items = items.clone();
-                let write_token = write_token.clone();
+        let write_token = library_version.is_none().then(generate_write_token);
+        // For creates, the "expected version" is the library version if supplied.
+        let rv = self
+            .write_call(RequestClass::post(), "new-item", library_version.unwrap_or(0), |r| {
+                let (items, write_token) = (items.clone(), write_token.clone());
                 async move {
-                    let mut builder = sdk
+                    let mut builder = r
+                        .sdk
                         .create_items()
-                        .library_type(lt)
-                        .library_id(self.library_id)
-                        .zotero_api_key(api_key)
+                        .library_type(r.lt)
+                        .library_id(r.id)
+                        .zotero_api_key(r.api_key)
                         .zotero_api_version(3)
                         .body(items);
                     if let Some(v) = library_version {
@@ -947,11 +891,8 @@ where
                     builder.send().await
                 }
             })
-            .await;
-
-        // For creates, the "expected version" is the library version if supplied.
-        // The response body carries the created item key — see handle_create_result.
-        self.handle_create_result(result, library_version.unwrap_or(0)).await
+            .await?;
+        created(rv)
     }
 
     /// Deletes an item via DELETE.
@@ -962,94 +903,25 @@ where
     ///
     /// Uses the active library identity stored in the service.
     pub async fn delete_item(&self, item_key: &str, version: i64) -> Result<WriteResult, WriteError> {
-        let lt = types::LibraryType::from(self.library_type);
-        let ik: types::DeleteItemItemKey =
-            item_key.try_into().map_err(|_| WriteError::Config(format!("invalid item key: {item_key}")))?;
-
-        let request_class = RequestClass::delete(true);
-        let api_key = self.api_key_or_empty().to_owned();
-        let sdk = self.gateway().sdk().clone();
-        let result = self
-            .gateway()
-            .execute(request_class, move || {
-                let sdk = sdk.clone();
-                let lt = lt;
+        let ik = key::<types::DeleteItemItemKey>(item_key)?;
+        let rv = self
+            .write_call(RequestClass::delete(true), item_key, version, |r| {
                 let ik = ik.clone();
-                let api_key = api_key.clone();
                 async move {
-                    sdk.delete_item()
-                        .library_type(lt)
-                        .library_id(self.library_id)
+                    r.sdk
+                        .delete_item()
+                        .library_type(r.lt)
+                        .library_id(r.id)
                         .item_key(ik)
                         .if_unmodified_since_version(version)
-                        .zotero_api_key(api_key)
+                        .zotero_api_key(r.api_key)
                         .zotero_api_version(3)
                         .send()
                         .await
                 }
             })
-            .await;
-
-        self.handle_write_result(result, item_key, version).await
-    }
-
-    /// Handles the result of a progenitor-generated write method call.
-    ///
-    /// On success, extracts `Last-Modified-Version` from the response headers.
-    /// On 412, maps to [`WriteError::Conflict`] with the server's current
-    /// version if available. On other errors, maps to the appropriate
-    /// [`WriteError`] variant.
-    ///
-    /// Used for PATCH and DELETE (which return 204 No Content — the response
-    /// body is not needed). For creates (POST), use [`handle_create_result`]
-    /// which extracts the created item key from the response body.
-    async fn handle_write_result<T>(
-        &self,
-        result: Result<ResponseValue<T>, ProgenitorError>,
-        item_key: &str,
-        expected_version: i64,
-    ) -> Result<WriteResult, WriteError> {
-        match result {
-            Ok(rv) => {
-                let new_version = extract_version(rv.headers()).ok_or_else(|| WriteError::Api {
-                    status: 200,
-                    message: "Missing Last-Modified-Version header in success response".into(),
-                })?;
-                Ok(WriteResult {
-                    item_key: item_key.to_owned(),
-                    new_version,
-                })
-            }
-            Err(e) => Err(map_write_error(e, item_key, expected_version)),
-        }
-    }
-
-    /// Handles the result of a create (POST) operation.
-    ///
-    /// Unlike PATCH/DELETE (which return 204), a create returns 200 with a
-    /// [`types::MultiWriteResponse`] body. The `success` field maps the array
-    /// index to the created item key — we extract index `"0"` (we always send
-    /// exactly one item).
-    async fn handle_create_result(
-        &self,
-        result: Result<ResponseValue<types::MultiWriteResponse>, ProgenitorError<()>>,
-        expected_version: i64,
-    ) -> Result<WriteResult, WriteError> {
-        match result {
-            Ok(rv) => {
-                let new_version = extract_version(rv.headers()).ok_or_else(|| WriteError::Api {
-                    status: 200,
-                    message: "Missing Last-Modified-Version header in success response".into(),
-                })?;
-                let response = rv.into_inner();
-                let item_key = extract_created_key(&response)?;
-                Ok(WriteResult {
-                    item_key,
-                    new_version,
-                })
-            }
-            Err(e) => Err(map_write_error(e, "new-item", expected_version)),
-        }
+            .await?;
+        written(&rv, item_key)
     }
 
     // =====================================================================
@@ -1066,140 +938,96 @@ where
     /// When `dry_run` is true, operations are validated but not executed.
     pub(crate) async fn execute_item_operations(
         &self,
-        operations: &[crate::zotero::contracts::ItemOperation],
-        options: &crate::zotero::contracts::WriteOptions,
+        operations: &[ItemOperation],
+        options: &WriteOptions,
     ) -> Vec<WriteOutcome> {
-        let mut results = Vec::with_capacity(operations.len());
-        for op in operations {
-            let outcome = self.execute_item_operation(op, options).await;
-            let is_error = matches!(outcome.status, WriteOutcomeStatus::Error);
-            results.push(outcome);
-            if options.atomic && is_error {
-                break;
-            }
-        }
-        results
+        run_batch(operations, options.atomic, |op| self.execute_item_operation(op, options)).await
     }
 
     /// Executes a single item operation.
-    async fn execute_item_operation(
-        &self,
-        op: &crate::zotero::contracts::ItemOperation,
-        options: &crate::zotero::contracts::WriteOptions,
-    ) -> WriteOutcome {
+    async fn execute_item_operation(&self, op: &ItemOperation, options: &WriteOptions) -> WriteOutcome {
+        let dry = options.dry_run;
+        let lv = options.expected_library_version;
         match op {
-            crate::zotero::contracts::ItemOperation::CreateItem {
+            ItemOperation::CreateItem {
                 item,
-            } => {
-                if options.dry_run {
-                    return WriteOutcome::dry_run("create_item", None);
-                }
-                // The item is a raw JSON value — convert to ItemData for the
-                // typed API, or use raw HTTP if it contains fields not in ItemData.
-                match self.create_item_from_json(item.clone(), options.expected_library_version).await {
-                    Ok(r) => WriteOutcome::success("create_item", Some(r.item_key), Some(r.new_version)),
-                    Err(e) => WriteOutcome::conflict("create_item", "new-item", &e),
-                }
-            }
-            crate::zotero::contracts::ItemOperation::PatchItem {
+            } => outcome("create_item", dry, None, "new-item", || self.create_item_from_json(item.clone(), lv)).await,
+            ItemOperation::PatchItem {
                 item_key,
                 expected_version,
                 changes,
             } => {
-                if options.dry_run {
-                    return WriteOutcome::dry_run("patch_item", Some(item_key.clone()));
-                }
-                match self.raw_patch_item(item_key, *expected_version, &changes.fields).await {
-                    Ok(r) => WriteOutcome::success("patch_item", Some(r.item_key), Some(r.new_version)),
-                    Err(e) => WriteOutcome::conflict("patch_item", item_key, &e),
-                }
+                outcome("patch_item", dry, Some(item_key), item_key, || {
+                    self.patch_item_from_json(item_key, *expected_version, &changes.fields)
+                })
+                .await
             }
-            crate::zotero::contracts::ItemOperation::TrashItem {
+            ItemOperation::TrashItem {
                 item_key,
                 expected_version,
             } => {
-                if options.dry_run {
-                    return WriteOutcome::dry_run("trash_item", Some(item_key.clone()));
-                }
-                match self.delete_item(item_key, *expected_version).await {
-                    Ok(r) => WriteOutcome::success("trash_item", Some(r.item_key), Some(r.new_version)),
-                    Err(e) => WriteOutcome::conflict("trash_item", item_key, &e),
-                }
+                outcome("trash_item", dry, Some(item_key), item_key, || self.delete_item(item_key, *expected_version))
+                    .await
             }
-            crate::zotero::contracts::ItemOperation::CreateNote {
+            ItemOperation::CreateNote {
                 parent_item_key,
                 note_html,
             } => {
-                if options.dry_run {
-                    return WriteOutcome::dry_run("create_note", Some(parent_item_key.clone()));
-                }
-                match self.create_note(parent_item_key, note_html, options.expected_library_version).await {
-                    Ok(r) => WriteOutcome::success("create_note", Some(r.item_key), Some(r.new_version)),
-                    Err(e) => WriteOutcome::conflict("create_note", parent_item_key, &e),
-                }
+                outcome("create_note", dry, Some(parent_item_key), parent_item_key, || {
+                    self.create_note(parent_item_key, note_html, lv)
+                })
+                .await
             }
-            crate::zotero::contracts::ItemOperation::PatchNote {
+            ItemOperation::PatchNote {
                 note_key,
                 expected_version,
                 note_html,
             } => {
-                if options.dry_run {
-                    return WriteOutcome::dry_run("patch_note", Some(note_key.clone()));
-                }
-                match self.patch_note(note_key, *expected_version, note_html).await {
-                    Ok(r) => WriteOutcome::success("patch_note", Some(r.item_key), Some(r.new_version)),
-                    Err(e) => WriteOutcome::conflict("patch_note", note_key, &e),
-                }
+                outcome("patch_note", dry, Some(note_key), note_key, || {
+                    self.patch_note(note_key, *expected_version, note_html)
+                })
+                .await
             }
-            crate::zotero::contracts::ItemOperation::UpdateTags {
+            ItemOperation::UpdateTags {
                 item_key,
                 expected_version,
                 add,
                 remove,
                 set,
             } => {
-                if options.dry_run {
-                    return WriteOutcome::dry_run("update_tags", Some(item_key.clone()));
-                }
-                match self
-                    .update_tags(item_key, *expected_version, add.as_deref(), remove.as_deref(), set.as_deref())
-                    .await
-                {
-                    Ok(r) => WriteOutcome::success("update_tags", Some(r.item_key), Some(r.new_version)),
-                    Err(e) => WriteOutcome::conflict("update_tags", item_key, &e),
-                }
+                outcome("update_tags", dry, Some(item_key), item_key, || {
+                    self.update_tags(item_key, *expected_version, add.as_deref(), remove.as_deref(), set.as_deref())
+                })
+                .await
             }
-            crate::zotero::contracts::ItemOperation::UpdateRelations {
+            ItemOperation::UpdateRelations {
                 item_key,
                 expected_version,
                 add,
                 remove,
             } => {
-                if options.dry_run {
-                    return WriteOutcome::dry_run("update_relations", Some(item_key.clone()));
-                }
-                match self.update_relations(item_key, *expected_version, add.as_deref(), remove.as_deref()).await {
-                    Ok(r) => WriteOutcome::success("update_relations", Some(r.item_key), Some(r.new_version)),
-                    Err(e) => WriteOutcome::conflict("update_relations", item_key, &e),
-                }
+                outcome("update_relations", dry, Some(item_key), item_key, || {
+                    self.update_relations(item_key, *expected_version, add.as_deref(), remove.as_deref())
+                })
+                .await
             }
-            crate::zotero::contracts::ItemOperation::UpdateCollections {
+            ItemOperation::UpdateCollections {
                 item_key,
                 expected_version,
                 add,
                 remove,
                 set,
             } => {
-                if options.dry_run {
-                    return WriteOutcome::dry_run("update_collections", Some(item_key.clone()));
-                }
-                match self
-                    .update_collections(item_key, *expected_version, add.as_deref(), remove.as_deref(), set.as_deref())
-                    .await
-                {
-                    Ok(r) => WriteOutcome::success("update_collections", Some(r.item_key), Some(r.new_version)),
-                    Err(e) => WriteOutcome::conflict("update_collections", item_key, &e),
-                }
+                outcome("update_collections", dry, Some(item_key), item_key, || {
+                    self.update_collections(
+                        item_key,
+                        *expected_version,
+                        add.as_deref(),
+                        remove.as_deref(),
+                        set.as_deref(),
+                    )
+                })
+                .await
             }
         }
     }
@@ -1207,83 +1035,53 @@ where
     /// Executes a batch of collection operations, returning per-operation outcomes.
     pub(crate) async fn execute_collection_operations(
         &self,
-        operations: &[crate::zotero::contracts::CollectionOperation],
-        options: &crate::zotero::contracts::WriteOptions,
+        operations: &[CollectionOperation],
+        options: &WriteOptions,
     ) -> Vec<WriteOutcome> {
-        let mut results = Vec::with_capacity(operations.len());
-        for op in operations {
-            let outcome = self.execute_collection_operation(op, options).await;
-            let is_error = matches!(outcome.status, WriteOutcomeStatus::Error);
-            results.push(outcome);
-            if options.atomic && is_error {
-                break;
-            }
-        }
-        results
+        run_batch(operations, options.atomic, |op| self.execute_collection_operation(op, options)).await
     }
 
     /// Executes a single collection operation.
-    async fn execute_collection_operation(
-        &self,
-        op: &crate::zotero::contracts::CollectionOperation,
-        options: &crate::zotero::contracts::WriteOptions,
-    ) -> WriteOutcome {
+    async fn execute_collection_operation(&self, op: &CollectionOperation, options: &WriteOptions) -> WriteOutcome {
+        let dry = options.dry_run;
         match op {
-            crate::zotero::contracts::CollectionOperation::CreateCollection {
+            CollectionOperation::CreateCollection {
                 name,
                 parent_collection_key,
             } => {
-                if options.dry_run {
-                    return WriteOutcome::dry_run("create_collection", None);
-                }
-                match self
-                    .create_collection(name, parent_collection_key.as_deref(), options.expected_library_version)
-                    .await
-                {
-                    Ok(r) => WriteOutcome::success("create_collection", Some(r.item_key), Some(r.new_version)),
-                    Err(e) => WriteOutcome::conflict("create_collection", "new-collection", &e),
-                }
+                outcome("create_collection", dry, None, "new-collection", || {
+                    self.create_collection(name, parent_collection_key.as_deref(), options.expected_library_version)
+                })
+                .await
             }
-            crate::zotero::contracts::CollectionOperation::RenameCollection {
+            CollectionOperation::RenameCollection {
                 collection_key,
                 expected_version,
                 name,
             } => {
-                if options.dry_run {
-                    return WriteOutcome::dry_run("rename_collection", Some(collection_key.clone()));
-                }
-                match self.rename_collection(collection_key, *expected_version, name).await {
-                    Ok(r) => WriteOutcome::success("rename_collection", Some(r.item_key), Some(r.new_version)),
-                    Err(e) => WriteOutcome::conflict("rename_collection", collection_key, &e),
-                }
+                outcome("rename_collection", dry, Some(collection_key), collection_key, || {
+                    self.rename_collection(collection_key, *expected_version, name)
+                })
+                .await
             }
-            crate::zotero::contracts::CollectionOperation::ReparentCollection {
+            CollectionOperation::ReparentCollection {
                 collection_key,
                 expected_version,
                 parent_collection_key,
             } => {
-                if options.dry_run {
-                    return WriteOutcome::dry_run("reparent_collection", Some(collection_key.clone()));
-                }
-                match self
-                    .reparent_collection(collection_key, *expected_version, parent_collection_key.as_deref())
-                    .await
-                {
-                    Ok(r) => WriteOutcome::success("reparent_collection", Some(r.item_key), Some(r.new_version)),
-                    Err(e) => WriteOutcome::conflict("reparent_collection", collection_key, &e),
-                }
+                outcome("reparent_collection", dry, Some(collection_key), collection_key, || {
+                    self.reparent_collection(collection_key, *expected_version, parent_collection_key.as_deref())
+                })
+                .await
             }
-            crate::zotero::contracts::CollectionOperation::TrashCollection {
+            CollectionOperation::TrashCollection {
                 collection_key,
                 expected_version,
             } => {
-                if options.dry_run {
-                    return WriteOutcome::dry_run("trash_collection", Some(collection_key.clone()));
-                }
-                match self.trash_collection(collection_key, *expected_version).await {
-                    Ok(r) => WriteOutcome::success("trash_collection", Some(r.item_key), Some(r.new_version)),
-                    Err(e) => WriteOutcome::conflict("trash_collection", collection_key, &e),
-                }
+                outcome("trash_collection", dry, Some(collection_key), collection_key, || {
+                    self.trash_collection(collection_key, *expected_version)
+                })
+                .await
             }
         }
     }
@@ -1291,68 +1089,44 @@ where
     /// Executes a batch of attachment operations, returning per-operation outcomes.
     pub(crate) async fn execute_attachment_operations(
         &self,
-        operations: &[crate::zotero::contracts::AttachmentOperation],
-        options: &crate::zotero::contracts::WriteOptions,
+        operations: &[AttachmentOperation],
+        options: &WriteOptions,
     ) -> Vec<WriteOutcome> {
-        let mut results = Vec::with_capacity(operations.len());
-        for op in operations {
-            let outcome = self.execute_attachment_operation(op, options).await;
-            let is_error = matches!(outcome.status, WriteOutcomeStatus::Error);
-            results.push(outcome);
-            if options.atomic && is_error {
-                break;
-            }
-        }
-        results
+        run_batch(operations, options.atomic, |op| self.execute_attachment_operation(op, options)).await
     }
 
     /// Executes a single attachment operation.
-    async fn execute_attachment_operation(
-        &self,
-        op: &crate::zotero::contracts::AttachmentOperation,
-        options: &crate::zotero::contracts::WriteOptions,
-    ) -> WriteOutcome {
+    async fn execute_attachment_operation(&self, op: &AttachmentOperation, options: &WriteOptions) -> WriteOutcome {
+        let dry = options.dry_run;
         match op {
-            crate::zotero::contracts::AttachmentOperation::AttachFile {
+            AttachmentOperation::AttachFile {
                 parent_item_key,
                 file_path,
                 title,
             } => {
-                if options.dry_run {
-                    return WriteOutcome::dry_run("attach_file", Some(parent_item_key.clone()));
-                }
-                match self
-                    .attach_file(parent_item_key, file_path, title.as_deref(), options.expected_library_version)
-                    .await
-                {
-                    Ok(r) => WriteOutcome::success("attach_file", Some(r.item_key), Some(r.new_version)),
-                    Err(e) => WriteOutcome::conflict("attach_file", parent_item_key, &e),
-                }
+                outcome("attach_file", dry, Some(parent_item_key), parent_item_key, || {
+                    self.attach_file(parent_item_key, file_path, title.as_deref(), options.expected_library_version)
+                })
+                .await
             }
-            crate::zotero::contracts::AttachmentOperation::ReplaceFile {
+            AttachmentOperation::ReplaceFile {
                 attachment_key,
                 expected_version,
                 file_path,
             } => {
-                if options.dry_run {
-                    return WriteOutcome::dry_run("replace_file", Some(attachment_key.clone()));
-                }
-                match self.replace_file(attachment_key, *expected_version, file_path).await {
-                    Ok(r) => WriteOutcome::success("replace_file", Some(r.item_key), Some(r.new_version)),
-                    Err(e) => WriteOutcome::conflict("replace_file", attachment_key, &e),
-                }
+                outcome("replace_file", dry, Some(attachment_key), attachment_key, || {
+                    self.replace_file(attachment_key, *expected_version, file_path)
+                })
+                .await
             }
-            crate::zotero::contracts::AttachmentOperation::TrashAttachment {
+            AttachmentOperation::TrashAttachment {
                 attachment_key,
                 expected_version,
             } => {
-                if options.dry_run {
-                    return WriteOutcome::dry_run("trash_attachment", Some(attachment_key.clone()));
-                }
-                match self.delete_item(attachment_key, *expected_version).await {
-                    Ok(r) => WriteOutcome::success("trash_attachment", Some(r.item_key), Some(r.new_version)),
-                    Err(e) => WriteOutcome::conflict("trash_attachment", attachment_key, &e),
-                }
+                outcome("trash_attachment", dry, Some(attachment_key), attachment_key, || {
+                    self.delete_item(attachment_key, *expected_version)
+                })
+                .await
             }
         }
     }
@@ -1372,6 +1146,18 @@ where
         self.create_item(typed, library_version).await
     }
 
+    /// Patches an item from a JSON merge patch by converting to typed `ItemPatch`.
+    async fn patch_item_from_json(
+        &self,
+        item_key: &str,
+        expected_version: i64,
+        patch: &serde_json::Value,
+    ) -> Result<WriteResult, WriteError> {
+        let typed = serde_json::from_value::<types::ItemPatch>(patch.clone())
+            .map_err(|e| WriteError::Config(format!("invalid item patch payload: {e}")))?;
+        self.patch_item(item_key, expected_version, typed).await
+    }
+
     /// Creates a note item as a child of the specified parent.
     ///
     /// The Zotero API stores note content in the `note` field.
@@ -1387,24 +1173,21 @@ where
             parent_item: Some(parent_item_key.to_owned()),
             ..Default::default()
         };
-        self.raw_create_items(&[note_item], library_version).await
+        self.create_item(note_item, library_version).await
     }
 
     /// Patches a note's HTML content.
-    ///
-    /// Uses typed `ItemPatch` through the shared request gateway.
     pub async fn patch_note(
         &self,
         note_key: &str,
         expected_version: i64,
         note_html: &str,
     ) -> Result<WriteResult, WriteError> {
-        let patch = serde_json::to_value(types::ItemPatch {
+        let patch = types::ItemPatch {
             note: Some(note_html.to_owned()),
             ..Default::default()
-        })
-        .map_err(|e| WriteError::Config(format!("failed to encode note patch: {e}")))?;
-        self.raw_patch_item(note_key, expected_version, &patch).await
+        };
+        self.patch_item(note_key, expected_version, patch).await
     }
 
     /// Updates tags on an item.
@@ -1561,38 +1344,23 @@ where
         parent_collection_key: Option<&str>,
         library_version: Option<i64>,
     ) -> Result<WriteResult, WriteError> {
-        let lt = types::LibraryType::from(self.library_type);
-
-        let parent = parent_collection_key.map(|s| types::CollectionDataParentCollection::String(s.to_owned()));
         let collection = types::CollectionData {
             name: name.to_owned(),
-            parent_collection: parent,
+            parent_collection: parent_collection_key
+                .map(|s| types::CollectionDataParentCollection::String(s.to_owned())),
             ..Default::default()
         };
-
-        let write_token = if library_version.is_none() {
-            Some(generate_write_token())
-        } else {
-            None
-        };
-
-        let request_class = RequestClass::post();
-        let api_key = self.api_key_or_empty().to_owned();
-        let sdk = self.gateway().sdk().clone();
-        let result = self
-            .gateway()
-            .execute(request_class, move || {
-                let sdk = sdk.clone();
-                let lt = lt;
-                let api_key = api_key.clone();
-                let collection = collection.clone();
-                let write_token = write_token.clone();
+        let write_token = library_version.is_none().then(generate_write_token);
+        let rv = self
+            .write_call(RequestClass::post(), "new-item", library_version.unwrap_or(0), |r| {
+                let (collection, write_token) = (collection.clone(), write_token.clone());
                 async move {
-                    let mut builder = sdk
+                    let mut builder = r
+                        .sdk
                         .create_collections()
-                        .library_type(lt)
-                        .library_id(self.library_id)
-                        .zotero_api_key(api_key)
+                        .library_type(r.lt)
+                        .library_id(r.id)
+                        .zotero_api_key(r.api_key)
                         .zotero_api_version(3)
                         .body(vec![collection]);
                     if let Some(v) = library_version {
@@ -1604,9 +1372,8 @@ where
                     builder.send().await
                 }
             })
-            .await;
-
-        self.handle_create_result(result, library_version.unwrap_or(0)).await
+            .await?;
+        created(rv)
     }
 
     /// Renames a collection via PATCH.
@@ -1648,36 +1415,25 @@ where
         collection_key: &str,
         expected_version: i64,
     ) -> Result<WriteResult, WriteError> {
-        let lt = types::LibraryType::from(self.library_type);
-        let ck: types::DeleteCollectionCollectionKey = collection_key
-            .try_into()
-            .map_err(|_| WriteError::Config(format!("invalid collection key: {collection_key}")))?;
-
-        let request_class = RequestClass::delete(true);
-        let api_key = self.api_key_or_empty().to_owned();
-        let sdk = self.gateway().sdk().clone();
-        let result = self
-            .gateway()
-            .execute(request_class, move || {
-                let sdk = sdk.clone();
-                let lt = lt;
+        let ck = key::<types::DeleteCollectionCollectionKey>(collection_key)?;
+        let rv = self
+            .write_call(RequestClass::delete(true), collection_key, expected_version, |r| {
                 let ck = ck.clone();
-                let api_key = api_key.clone();
                 async move {
-                    sdk.delete_collection()
-                        .library_type(lt)
-                        .library_id(self.library_id)
+                    r.sdk
+                        .delete_collection()
+                        .library_type(r.lt)
+                        .library_id(r.id)
                         .collection_key(ck)
                         .if_unmodified_since_version(expected_version)
-                        .zotero_api_key(api_key)
+                        .zotero_api_key(r.api_key)
                         .zotero_api_version(3)
                         .send()
                         .await
                 }
             })
-            .await;
-
-        self.handle_write_result(result, collection_key, expected_version).await
+            .await?;
+        written(&rv, collection_key)
     }
 
     /// Patches a collection via PATCH (shared helper).
@@ -1687,38 +1443,26 @@ where
         expected_version: i64,
         patch: types::CollectionPatch,
     ) -> Result<WriteResult, WriteError> {
-        let lt = types::LibraryType::from(self.library_type);
-        let ck: types::PatchCollectionCollectionKey = collection_key
-            .try_into()
-            .map_err(|_| WriteError::Config(format!("invalid collection key: {collection_key}")))?;
-
-        let request_class = RequestClass::patch(true);
-        let api_key = self.api_key_or_empty().to_owned();
-        let sdk = self.gateway().sdk().clone();
-        let result = self
-            .gateway()
-            .execute(request_class, move || {
-                let sdk = sdk.clone();
-                let lt = lt;
-                let ck = ck.clone();
-                let api_key = api_key.clone();
-                let patch = patch.clone();
+        let ck = key::<types::PatchCollectionCollectionKey>(collection_key)?;
+        let rv = self
+            .write_call(RequestClass::patch(true), collection_key, expected_version, |r| {
+                let (ck, patch) = (ck.clone(), patch.clone());
                 async move {
-                    sdk.patch_collection()
-                        .library_type(lt)
-                        .library_id(self.library_id)
+                    r.sdk
+                        .patch_collection()
+                        .library_type(r.lt)
+                        .library_id(r.id)
                         .collection_key(ck)
                         .if_unmodified_since_version(expected_version)
-                        .zotero_api_key(api_key)
+                        .zotero_api_key(r.api_key)
                         .zotero_api_version(3)
                         .body(patch)
                         .send()
                         .await
                 }
             })
-            .await;
-
-        self.handle_write_result(result, collection_key, expected_version).await
+            .await?;
+        written(&rv, collection_key)
     }
 
     // =====================================================================
@@ -1759,7 +1503,7 @@ where
             title: Some(attachment_title.to_owned()),
             ..Default::default()
         };
-        let create_result = self.raw_create_items(&[attachment_item], library_version).await?;
+        let create_result = self.create_item(attachment_item, library_version).await?;
         let attachment_key = &create_result.item_key;
 
         // Step 2: Get upload authorization.
@@ -1862,49 +1606,12 @@ where
     ///
     /// The `expected_version` is used only for conflict reporting metadata.
     async fn get_attachment_md5(&self, item_key: &str, expected_version: i64) -> Result<Option<String>, WriteError> {
-        let lt = types::LibraryType::from(self.library_type);
-        let ik: types::GetItemItemKey =
-            item_key.try_into().map_err(|_| WriteError::Config(format!("invalid item key: {item_key}")))?;
-
-        let api_key = self.api_key_or_empty().to_owned();
-        let sdk = self.gateway().sdk().clone();
-        let result = self
-            .gateway()
-            .execute(RequestClass::get(), move || {
-                let sdk = sdk.clone();
-                let lt = lt;
-                let ik = ik.clone();
-                let api_key = api_key.clone();
-                async move {
-                    sdk.get_item()
-                        .library_type(lt)
-                        .library_id(self.library_id)
-                        .item_key(ik)
-                        .zotero_api_key(api_key)
-                        .zotero_api_version(3)
-                        .send()
-                        .await
-                }
-            })
-            .await;
-
-        match result {
-            Ok(rv) => Ok(rv.into_inner().data.md5.filter(|s| !s.is_empty())),
-            Err(e) => {
-                if e.status().map(|s| s.as_u16()) == Some(412) {
-                    return Err(WriteError::Conflict {
-                        item_key: item_key.to_owned(),
-                        expected_version,
-                        server_version: extract_error_version(&e),
-                    });
-                }
-                Err(map_write_error(e, item_key, expected_version))
-            }
-        }
+        let rv = self.get_item_web_with(item_key, expected_version).await?;
+        Ok(rv.data.md5.filter(|s| !s.is_empty()))
     }
 
     // =====================================================================
-    // Internal helpers (raw HTTP, file upload protocol)
+    // Internal helpers (file upload protocol)
     // =====================================================================
 
     /// Fetches an item via the web API (for incremental updates in write flows).
@@ -1913,125 +1620,29 @@ where
     /// to fetch the current item state before computing incremental changes.
     /// Reads through the web API (not local) because this is part of a write flow.
     async fn get_item_web(&self, item_key: &str) -> Result<types::Item, WriteError> {
-        let lt = types::LibraryType::from(self.library_type);
-        let ik: types::GetItemItemKey =
-            item_key.try_into().map_err(|_| WriteError::Config(format!("invalid item key: {item_key}")))?;
+        self.get_item_web_with(item_key, 0).await
+    }
 
-        let api_key = self.api_key_or_empty().to_owned();
-        let sdk = self.gateway().sdk().clone();
-        let result = self
-            .gateway()
-            .execute(RequestClass::get(), move || {
-                let sdk = sdk.clone();
-                let lt = lt;
+    /// [`Self::get_item_web`] reporting `expected_version` if the read conflicts.
+    async fn get_item_web_with(&self, item_key: &str, expected_version: i64) -> Result<types::Item, WriteError> {
+        let ik = key::<types::GetItemItemKey>(item_key)?;
+        let rv = self
+            .write_call(RequestClass::get(), item_key, expected_version, |r| {
                 let ik = ik.clone();
-                let api_key = api_key.clone();
                 async move {
-                    sdk.get_item()
-                        .library_type(lt)
-                        .library_id(self.library_id)
+                    r.sdk
+                        .get_item()
+                        .library_type(r.lt)
+                        .library_id(r.id)
                         .item_key(ik)
-                        .zotero_api_key(api_key)
+                        .zotero_api_key(r.api_key)
                         .zotero_api_version(3)
                         .send()
                         .await
                 }
             })
-            .await;
-
-        match result {
-            Ok(rv) => Ok(rv.into_inner()),
-            Err(e) => Err(map_write_error(e, item_key, 0)),
-        }
-    }
-
-    /// Creates items via typed POST through the gateway.
-    async fn raw_create_items(
-        &self,
-        items: &[types::ItemData],
-        library_version: Option<i64>,
-    ) -> Result<WriteResult, WriteError> {
-        let lt = types::LibraryType::from(self.library_type);
-        let write_token = if library_version.is_none() {
-            Some(generate_write_token())
-        } else {
-            None
-        };
-
-        let request_class = RequestClass::post();
-        let api_key = self.api_key_or_empty().to_owned();
-        let items = items.to_vec();
-        let sdk = self.gateway().sdk().clone();
-        let result = self
-            .gateway()
-            .execute(request_class, move || {
-                let sdk = sdk.clone();
-                let lt = lt;
-                let api_key = api_key.clone();
-                let write_token = write_token.clone();
-                let items = items.clone();
-                async move {
-                    let mut builder = sdk
-                        .create_items()
-                        .library_type(lt)
-                        .library_id(self.library_id)
-                        .zotero_api_key(api_key)
-                        .zotero_api_version(3)
-                        .body(items);
-                    if let Some(v) = library_version {
-                        builder = builder.if_unmodified_since_version(v);
-                    }
-                    if let Some(token) = write_token.as_deref() {
-                        builder = builder.zotero_write_token(token);
-                    }
-                    builder.send().await
-                }
-            })
-            .await;
-
-        self.handle_create_result(result, library_version.unwrap_or(0)).await
-    }
-
-    /// Patches an item via typed PATCH through the gateway.
-    async fn raw_patch_item(
-        &self,
-        item_key: &str,
-        expected_version: i64,
-        patch: &serde_json::Value,
-    ) -> Result<WriteResult, WriteError> {
-        let lt = types::LibraryType::from(self.library_type);
-        let ik: types::PatchItemItemKey =
-            item_key.try_into().map_err(|_| WriteError::Config(format!("invalid item key: {item_key}")))?;
-        let patch_body = serde_json::from_value::<types::ItemPatch>(patch.clone())
-            .map_err(|e| WriteError::Config(format!("invalid item patch payload: {e}")))?;
-
-        let request_class = RequestClass::patch(true);
-        let api_key = self.api_key_or_empty().to_owned();
-        let sdk = self.gateway().sdk().clone();
-        let result = self
-            .gateway()
-            .execute(request_class, move || {
-                let sdk = sdk.clone();
-                let lt = lt;
-                let ik = ik.clone();
-                let api_key = api_key.clone();
-                let patch_body = patch_body.clone();
-                async move {
-                    sdk.patch_item()
-                        .library_type(lt)
-                        .library_id(self.library_id)
-                        .item_key(ik)
-                        .if_unmodified_since_version(expected_version)
-                        .zotero_api_key(api_key)
-                        .zotero_api_version(3)
-                        .body(patch_body)
-                        .send()
-                        .await
-                }
-            })
-            .await;
-
-        self.handle_write_result(result, item_key, expected_version).await
+            .await?;
+        Ok(rv.into_inner())
     }
 
     /// Gets upload authorization for a file attachment.
@@ -2048,10 +1659,7 @@ where
         mtime: i64,
         existing_md5: Option<&str>,
     ) -> Result<types::FileUploadAuthResponse, WriteError> {
-        let lt = types::LibraryType::from(self.library_type);
-        let ik: types::AuthorizeFileUploadItemKey =
-            item_key.try_into().map_err(|_| WriteError::Config(format!("invalid item key: {item_key}")))?;
-
+        let ik = key::<types::AuthorizeFileUploadItemKey>(item_key)?;
         let auth_request = types::FileUploadAuthRequest {
             filename: Some(filename.to_owned()),
             filesize: Some(filesize),
@@ -2059,44 +1667,30 @@ where
             mtime: Some(mtime),
             ..Default::default()
         };
-
-        let request_class = RequestClass::post();
-        let api_key = self.api_key_or_empty().to_owned();
-        let existing_md5 = existing_md5.map(str::to_owned);
-        let sdk = self.gateway().sdk().clone();
-        let result = self
-            .gateway()
-            .execute(request_class, move || {
-                let sdk = sdk.clone();
-                let lt = lt;
+        let rv = self
+            .write_call(RequestClass::post(), item_key, 0, |r| {
                 let ik = ik.clone();
-                let api_key = api_key.clone();
                 let auth_request = auth_request.clone();
-                let existing_md5 = existing_md5.clone();
                 async move {
-                    let mut builder = sdk
+                    let builder = r
+                        .sdk
                         .authorize_file_upload()
-                        .library_type(lt)
-                        .library_id(self.library_id)
+                        .library_type(r.lt)
+                        .library_id(r.id)
                         .item_key(ik)
-                        .zotero_api_key(api_key)
+                        .zotero_api_key(r.api_key)
                         .zotero_api_version(3)
                         .body(auth_request);
-
-                    if let Some(existing) = existing_md5.as_deref() {
-                        builder = builder.if_match(existing);
-                    } else {
-                        builder = builder.if_none_match("*");
+                    match existing_md5 {
+                        Some(existing) => builder.if_match(existing),
+                        None => builder.if_none_match("*"),
                     }
-
-                    builder.send().await
+                    .send()
+                    .await
                 }
             })
-            .await;
-        match result {
-            Ok(rv) => Ok(rv.into_inner()),
-            Err(e) => Err(map_write_error(e, item_key, 0)),
-        }
+            .await?;
+        Ok(rv.into_inner())
     }
 
     /// Uploads file content to the external upload URL.
@@ -2141,70 +1735,51 @@ where
     ///
     /// Returns the `Last-Modified-Version` header from the response, when present.
     async fn register_upload(&self, item_key: &str, upload_key: &str) -> Result<Option<i64>, WriteError> {
-        let lt = types::LibraryType::from(self.library_type);
-        let ik: types::AuthorizeFileUploadItemKey =
-            item_key.try_into().map_err(|_| WriteError::Config(format!("invalid item key: {item_key}")))?;
-
+        let ik = key::<types::AuthorizeFileUploadItemKey>(item_key)?;
         let register_request = types::FileUploadAuthRequest {
             upload: Some(upload_key.to_owned()),
             ..Default::default()
         };
-
-        let request_class = RequestClass::post();
-        let api_key = self.api_key_or_empty().to_owned();
-        let sdk = self.gateway().sdk().clone();
-        let result = self
-            .gateway()
-            .execute(request_class, move || {
-                let sdk = sdk.clone();
-                let lt = lt;
+        let rv = self
+            .write_call(RequestClass::post(), item_key, 0, |r| {
                 let ik = ik.clone();
-                let api_key = api_key.clone();
                 let register_request = register_request.clone();
                 async move {
-                    sdk.authorize_file_upload()
-                        .library_type(lt)
-                        .library_id(self.library_id)
+                    r.sdk
+                        .authorize_file_upload()
+                        .library_type(r.lt)
+                        .library_id(r.id)
                         .item_key(ik)
                         .if_none_match("*")
-                        .zotero_api_key(api_key)
+                        .zotero_api_key(r.api_key)
                         .zotero_api_version(3)
                         .body(register_request)
                         .send()
                         .await
                 }
             })
-            .await;
-
-        match result {
-            Ok(rv) => Ok(extract_version(rv.headers())),
-            Err(e) => Err(map_write_error(e, item_key, 0)),
-        }
+            .await?;
+        Ok(extract_version(rv.headers()))
     }
 }
 
 // --- Cursor/helpers shared across read and write surfaces ---
 
-/// Encodes a pagination offset as an opaque base64 cursor.
+/// Encodes a pagination offset as an opaque hex cursor.
 pub(crate) fn encode_cursor(offset: u64) -> String {
-    base64::engine::general_purpose::STANDARD.encode(offset.to_string())
+    hex::encode(offset.to_string())
 }
 
-/// Decodes an opaque base64 cursor back into a pagination offset.
+/// Decodes an opaque hex cursor back into a pagination offset.
 pub(crate) fn decode_cursor(cursor: Option<&str>) -> Result<u64, ReadError> {
-    match cursor {
-        None => Ok(0),
-        Some(c) => {
-            let decoded = base64::engine::general_purpose::STANDARD
-                .decode(c)
-                .map_err(|e| ZoteroApiError::Config(format!("invalid pagination cursor: {e}")))?;
-            let s = String::from_utf8(decoded)
-                .map_err(|e| ZoteroApiError::Config(format!("invalid pagination cursor: {e}")))?;
-            s.parse::<u64>()
-                .map_err(|e| ZoteroApiError::Config(format!("invalid pagination cursor: {e}")))
-                .map_err(ReadError::from)
-        }
-    }
+    let Some(cursor) = cursor else {
+        return Ok(0);
+    };
+    hex::decode(cursor)
+        .ok()
+        .and_then(|bytes| String::from_utf8(bytes).ok())
+        .and_then(|text| text.parse().ok())
+        .ok_or_else(|| ZoteroApiError::Config("invalid pagination cursor".to_owned()).into())
 }
 
 /// Builds a Zotero tag query string from `tags_all` and `tags_any` filters.
@@ -2305,7 +1880,6 @@ pub(crate) fn compute_md5_hex(data: &[u8]) -> String {
     hex::encode(Md5::digest(data))
 }
 
-// FIX: I should use some external dependency for this!!! <19-08-2026>
 /// Determines a MIME content type from a filename extension.
 ///
 /// A simple match on common file types — no new dependency needed for this.
@@ -2357,29 +1931,17 @@ pub(crate) fn extract_created_key(response: &types::MultiWriteResponse) -> Resul
     })
 }
 
-/// Maps a progenitor error to a [`WriteError`].
-///
-/// Shared by [`ZoteroWriteService::handle_write_result`] and
-/// [`ZoteroWriteService::handle_create_result`]. A 412 response maps to
-/// [`WriteError::Conflict`]; other status codes map to [`WriteError::Api`];
-/// transport-level errors (no status) map via [`map_progenitor_error`].
-pub(crate) fn map_write_error<T>(e: ProgenitorError<T>, item_key: &str, expected_version: i64) -> WriteError {
-    if let Some(status) = e.status() {
-        if status.as_u16() == 412 {
-            let server_version = extract_error_version(&e);
-            return WriteError::Conflict {
-                item_key: item_key.to_owned(),
-                expected_version,
-                server_version,
-            };
-        }
-        let message = format!("Zotero API returned {status}");
-        return WriteError::Api {
-            status: status.as_u16(),
-            message,
+/// Maps a progenitor error to a [`WriteError`]: a 412 becomes [`WriteError::Conflict`] (with the
+/// server's current version when present); everything else follows [`map_progenitor_error`].
+pub(crate) fn map_write_error(e: ProgenitorError<()>, item_key: &str, expected_version: i64) -> WriteError {
+    if e.status().is_some_and(|s| s.as_u16() == 412) {
+        return WriteError::Conflict {
+            item_key: item_key.to_owned(),
+            expected_version,
+            server_version: extract_error_version(&e),
         };
     }
-    map_write_progenitor_error(e)
+    map_progenitor_error(e).into()
 }
 
 /// Extracts the `Last-Modified-Version` header from a progenitor error.
@@ -2395,54 +1957,10 @@ pub(crate) fn extract_error_version<T>(e: &ProgenitorError<T>) -> Option<i64> {
     }
 }
 
-/// Maps a progenitor error (without a status code) to a [`WriteError`].
-///
-/// This handles transport errors and invalid-request errors that don't have
-/// an HTTP status.
-pub(crate) fn map_write_progenitor_error<T>(e: ProgenitorError<T>) -> WriteError {
-    match e {
-        ProgenitorError::CommunicationError(e) => WriteError::Http(e),
-        ProgenitorError::InvalidUpgrade(e) => WriteError::Http(e),
-        ProgenitorError::ResponseBodyError(e) => WriteError::Http(e),
-        ProgenitorError::InvalidRequest(msg) => WriteError::Config(msg),
-        ProgenitorError::Custom(msg) => WriteError::Config(msg),
-        // These variants have status codes and should have been handled
-        // earlier, but we map them defensively.
-        ProgenitorError::ErrorResponse(_) => WriteError::Config("unexpected error response without status code".into()),
-        ProgenitorError::UnexpectedResponse(_) => WriteError::Config("unexpected response without status code".into()),
-        ProgenitorError::InvalidResponsePayload(_, _) => WriteError::Config("invalid response payload".into()),
-    }
-}
-
-/// Generates a 32-character `Zotero-Write-Token` for unversioned writes.
-///
-/// The token is derived from the current time and process ID. It is not
-/// cryptographically random, but it is sufficient for preventing duplicate
-/// writes from retries — the Zotero API deduplicates based on the token
-/// value, not its entropy.
-///
-/// This avoids adding a `rand` dependency; the token only needs to be unique
-/// per write attempt, not unpredictable.
-///
-/// The returned [`WriteToken`] is a newtype so its 32-char hex shape is
-/// guaranteed at construction rather than re-checked by tests at each use.
-pub(crate) fn generate_write_token() -> WriteToken {
-    use std::collections::hash_map::DefaultHasher;
-    use std::hash::{Hash, Hasher};
-
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
-
-    let mut h1 = DefaultHasher::new();
-    now.hash(&mut h1);
-    std::process::id().hash(&mut h1);
-    let part1 = h1.finish();
-
-    let mut h2 = DefaultHasher::new();
-    (now ^ 0xDEADBEEF).hash(&mut h2);
-    (std::process::id() as u128 ^ 0xCAFEBABE).hash(&mut h2);
-    let part2 = h2.finish();
-
-    WriteToken::from_well_formed(format!("{part1:016x}{part2:016x}"))
+/// Generates a 32-character lowercase-hex `Zotero-Write-Token` for unversioned writes, unique per
+/// write attempt (the server deduplicates on the token value, so it only needs to be unique).
+pub(crate) fn generate_write_token() -> String {
+    uuid::Uuid::new_v4().simple().to_string()
 }
 
 #[cfg(test)]

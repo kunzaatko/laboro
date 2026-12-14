@@ -7,9 +7,7 @@ use crate::zotero::client::{
 };
 use crate::zotero::contracts::WriteOutcomeStatus;
 use crate::zotero::contracts::{ItemOperation, WriteOptions};
-use crate::zotero::driver::{
-    Authenticated, LocalClient, RemoteClient, SelectedReadService, TransportEnablement, Validated, ZoteroDriver,
-};
+use crate::zotero::driver::{LocalClient, RemoteClient, SelectedReadService, TransportEnablement, ZoteroDriver};
 use crate::zotero::generated::zotero_web::types;
 use crate::zotero::{config::ZoteroConfig, transport::LAST_MODIFIED_VERSION_HEADER};
 use httpmock::Method::{DELETE, GET, PATCH, POST};
@@ -25,8 +23,8 @@ use generated::MockServerExt;
 
 fn config_at(url: &str, api_key: Option<&str>) -> ZoteroConfig {
     ZoteroConfig {
-        local_base_url: url.to_owned(),
-        web_base_url: url.to_owned(),
+        local_base_url: url.parse().expect("valid base URL"),
+        web_base_url: url.parse().expect("valid base URL"),
         api_key: api_key.map(str::to_owned),
         library: crate::zotero::indexing_source::LibraryIdentity::new(
             crate::zotero::indexing_source::LibraryType::Users,
@@ -47,7 +45,7 @@ fn item(key: &str, version: i64, item_type: &str, title: &str) -> types::Item {
     crate::zotero::test_fixtures::item(key, version, item_type, title)
 }
 
-fn remote_service_for_test(server: &httpmock::MockServer, api_key: &str) -> ZoteroService<RemoteClient<Authenticated>> {
+fn remote_service_for_test(server: &httpmock::MockServer, api_key: &str) -> ZoteroService<RemoteClient> {
     let client = Client::new(Source::Remote, &server.base_url(), &no_throttle_no_backoff_policies().remote);
     ZoteroService::new(
         RemoteClient::from_shared_client_for_tests(client),
@@ -125,7 +123,7 @@ fn shared_services_over_shared_remote_client_with_policy(
     server: &httpmock::MockServer,
     api_key: &str,
     policy: &ClientPolicy,
-) -> (ZoteroService<LocalClient<Validated>>, ZoteroService<RemoteClient<Authenticated>>) {
+) -> (ZoteroService<LocalClient>, ZoteroService<RemoteClient>) {
     let shared_client = Client::new(Source::Remote, &server.base_url(), policy);
     let cfg = config_at(&server.base_url(), Some(api_key));
     let local = ZoteroService::new(LocalClient::from_shared_client_for_tests(shared_client.clone()), &cfg, 0);

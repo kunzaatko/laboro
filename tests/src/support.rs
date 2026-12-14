@@ -22,7 +22,7 @@
 /// non-default `ZOTERO_LOCAL_BASE_URL`, `ZOTERO_LIBRARY_ID`, and
 /// `ZOTERO_LIBRARY_TYPE` settings.
 pub async fn is_local_api_available() -> bool {
-    let config = zotero_mcp::test_support::zotero_config_from_default_env();
+    let config = zotero_mcp::test_support::zotero_config_from_default_env().expect("valid ZOTERO_* base URLs");
     let url =
         format!("{}{}/{}/collections", config.local_base_url, config.library.library_type, config.library.library_id);
     // The local API requires no API key — reads are unauthenticated.

@@ -59,49 +59,38 @@ pub(crate) struct PageInfo {
 /// MCP result envelopes.
 pub(crate) use crate::zotero::PartialFailure;
 
-/// Common envelope for write tool results.
-///
-/// Every write tool returns this envelope with per-operation outcomes.
+/// Fields common to every tool result, flattened into each result struct.
 #[derive(Debug, Clone, serde::Serialize, schemars::JsonSchema)]
-pub(crate) struct WriteResultEnvelope {
+pub(crate) struct Envelope {
     /// Short text summary suitable for MCP `content`.
     pub summary: String,
     /// Execution context (library, source, version).
     pub context: ToolContext,
-    /// Per-operation outcomes.
-    pub results: Vec<OperationResult>,
     /// Non-fatal warnings.
     pub warnings: Vec<String>,
-    /// Partial failures for operations that did not succeed.
+    /// Partial failures for items or operations that did not succeed.
     pub partial_failures: Vec<PartialFailure>,
 }
 
-/// Per-operation outcome for write tools.
-#[derive(Debug, Clone, serde::Serialize, schemars::JsonSchema)]
-pub(crate) struct OperationResult {
-    /// The operation discriminator (e.g. `"create_item"`, `"patch_item"`).
-    pub op: String,
-    /// Status: `"success"`, `"conflict"`, or `"error"`.
-    pub status: String,
-    /// The primary target key for this operation, when one exists.
-    pub target_key: Option<String>,
-    /// The new version from `Last-Modified-Version`, on success.
-    pub new_version: Option<i64>,
-    /// Conflict details, when `status` is `"conflict"`.
-    pub conflict: Option<ConflictDetail>,
+impl Envelope {
+    /// An envelope with no warnings and no partial failures.
+    pub(crate) fn new(summary: impl Into<String>, context: ToolContext) -> Self {
+        Self {
+            summary: summary.into(),
+            context,
+            warnings: Vec::new(),
+            partial_failures: Vec::new(),
+        }
+    }
 }
 
-/// Structured conflict detail for version-mismatch (HTTP 412) outcomes.
+/// Result for the write tools: the common envelope plus per-operation outcomes.
 #[derive(Debug, Clone, serde::Serialize, schemars::JsonSchema)]
-pub(crate) struct ConflictDetail {
-    /// The version the caller supplied as the precondition.
-    pub expected_version: i64,
-    /// The server's current version, if available.
-    pub server_version: Option<i64>,
-    /// Human-readable retry guidance.
-    pub message: String,
-    /// Whether the caller may retry with fresh version information.
-    pub retryable: bool,
+pub(crate) struct WriteResultEnvelope {
+    #[serde(flatten)]
+    pub envelope: Envelope,
+    /// Per-operation outcomes.
+    pub results: Vec<crate::zotero::WriteOutcome>,
 }
 
 // -------------------------------------------------------------------------
@@ -111,13 +100,11 @@ pub(crate) struct ConflictDetail {
 /// Result for `zotero_search_items`.
 #[derive(Debug, Clone, serde::Serialize, schemars::JsonSchema)]
 pub(crate) struct SearchItemsResult {
-    pub summary: String,
-    pub context: ToolContext,
+    #[serde(flatten)]
+    pub envelope: Envelope,
     pub items: Vec<crate::zotero::Item>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub page: Option<PageInfo>,
-    pub warnings: Vec<String>,
-    pub partial_failures: Vec<PartialFailure>,
 }
 
 /// An item with optional expansions (notes, attachments, fulltext).
@@ -129,35 +116,29 @@ pub(crate) use crate::zotero::ItemBundle;
 /// Result for `zotero_get_items`.
 #[derive(Debug, Clone, serde::Serialize, schemars::JsonSchema)]
 pub(crate) struct GetItemsResult {
-    pub summary: String,
-    pub context: ToolContext,
+    #[serde(flatten)]
+    pub envelope: Envelope,
     pub items: Vec<ItemBundle>,
-    pub warnings: Vec<String>,
-    pub partial_failures: Vec<PartialFailure>,
 }
 
 /// Result for `zotero_list_collections`.
 #[derive(Debug, Clone, serde::Serialize, schemars::JsonSchema)]
 pub(crate) struct ListCollectionsResult {
-    pub summary: String,
-    pub context: ToolContext,
+    #[serde(flatten)]
+    pub envelope: Envelope,
     pub collections: Vec<crate::zotero::Collection>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub page: Option<PageInfo>,
-    pub warnings: Vec<String>,
-    pub partial_failures: Vec<PartialFailure>,
 }
 
 /// Result for `zotero_list_tags`.
 #[derive(Debug, Clone, serde::Serialize, schemars::JsonSchema)]
 pub(crate) struct ListTagsResult {
-    pub summary: String,
-    pub context: ToolContext,
+    #[serde(flatten)]
+    pub envelope: Envelope,
     pub tags: Vec<crate::zotero::Tag>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub page: Option<PageInfo>,
-    pub warnings: Vec<String>,
-    pub partial_failures: Vec<PartialFailure>,
 }
 
 /// Discriminated attachment content result.
@@ -216,11 +197,9 @@ pub(crate) enum AttachmentResult {
 /// Result for `zotero_get_attachment_content`.
 #[derive(Debug, Clone, serde::Serialize, schemars::JsonSchema)]
 pub(crate) struct GetAttachmentContentResult {
-    pub summary: String,
-    pub context: ToolContext,
+    #[serde(flatten)]
+    pub envelope: Envelope,
     pub attachment: AttachmentResult,
-    pub warnings: Vec<String>,
-    pub partial_failures: Vec<PartialFailure>,
 }
 
 // =========================================================================
@@ -244,12 +223,21 @@ pub(crate) struct Page {
     pub cursor: Option<String>,
 }
 
+impl Page {
+    pub(crate) fn limit(&self) -> Option<usize> {
+        self.limit
+    }
+
+    pub(crate) fn cursor(&self) -> Option<&str> {
+        self.cursor.as_deref()
+    }
+}
+
 /// Sort direction.
 #[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "lowercase")]
 pub(crate) enum SortDirection {
-    #[serde(rename = "asc")]
     Asc,
-    #[serde(rename = "desc")]
     Desc,
 }
 
@@ -259,7 +247,9 @@ pub(crate) enum SortDirection {
 #[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum SortField {
+    #[serde(alias = "dateAdded", alias = "date_added_asc")]
     DateAdded,
+    #[serde(alias = "dateModified", alias = "date_modified_asc")]
     DateModified,
     Title,
     Creator,
@@ -270,23 +260,17 @@ pub(crate) enum SortField {
     JournalAbbreviation,
     Language,
     Rights,
-    DateAddedAsc,
-    DateModifiedAsc,
     LibraryCatalog,
     CallNumber,
     AccessDate,
-    #[serde(rename = "dateAdded")]
-    DateAddedRaw,
-    #[serde(rename = "dateModified")]
-    DateModifiedRaw,
 }
 
 impl SortField {
     /// Returns the Zotero API sort parameter string.
     pub(crate) fn as_api_str(&self) -> &'static str {
         match self {
-            Self::DateAdded | Self::DateAddedRaw => "dateAdded",
-            Self::DateModified | Self::DateModifiedRaw => "dateModified",
+            Self::DateAdded => "dateAdded",
+            Self::DateModified => "dateModified",
             Self::Title => "title",
             Self::Creator => "creator",
             Self::ItemType => "itemType",
@@ -296,8 +280,6 @@ impl SortField {
             Self::JournalAbbreviation => "journalAbbreviation",
             Self::Language => "language",
             Self::Rights => "rights",
-            Self::DateAddedAsc => "dateAdded",
-            Self::DateModifiedAsc => "dateModified",
             Self::LibraryCatalog => "libraryCatalog",
             Self::CallNumber => "callNumber",
             Self::AccessDate => "accessDate",
@@ -329,36 +311,29 @@ pub(crate) struct SearchQuery {
 
 /// Zotero search mode.
 #[derive(Debug, Clone, Default, serde::Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
 pub(crate) enum SearchMode {
     #[default]
-    #[serde(rename = "title_creator_year")]
     TitleCreatorYear,
-    #[serde(rename = "everything")]
     Everything,
 }
 
 /// Filters for item search.
 #[derive(Debug, Clone, Default, serde::Deserialize, schemars::JsonSchema)]
-#[serde(deny_unknown_fields)]
+#[serde(default, deny_unknown_fields)]
+#[allow(dead_code, reason = "accepted but not yet honoured by the read path (bd ZoteroMCP-irh)")]
 pub(crate) struct SearchFilters {
     /// Restrict to items in these collections.
-    #[serde(default)]
     pub collection_keys: Vec<String>,
     /// Items must have ALL of these tags.
-    #[serde(default)]
     pub tags_all: Vec<String>,
     /// Items must have at least one of these tags.
-    #[serde(default)]
     pub tags_any: Vec<String>,
     /// Restrict to these item types.
-    #[serde(default)]
     pub item_types: Vec<String>,
     /// Only items with attachments. Not yet implemented in v1.
-    #[serde(default)]
-    #[expect(dead_code, reason = "accepted but not yet honoured by the read path (bd ZoteroMCP-irh)")]
     pub has_attachments: Option<bool>,
     /// Include trashed items.
-    #[serde(default)]
     pub include_trashed: bool,
 }
 
@@ -367,19 +342,12 @@ pub(crate) struct SearchFilters {
 /// All fields are accepted but not yet implemented in v1 — they will be
 /// used when snippet extraction and child-count aggregation are added.
 #[derive(Debug, Clone, Default, serde::Deserialize, schemars::JsonSchema)]
-#[serde(deny_unknown_fields)]
+#[serde(default, deny_unknown_fields)]
+#[allow(dead_code, reason = "accepted but not yet honoured by the read path (bd ZoteroMCP-irh)")]
 pub(crate) struct SearchInclude {
-    #[serde(default)]
-    #[expect(dead_code, reason = "accepted but not yet honoured by the read path (bd ZoteroMCP-irh)")]
     pub snippet: bool,
-    #[serde(default)]
-    #[expect(dead_code, reason = "accepted but not yet honoured by the read path (bd ZoteroMCP-irh)")]
     pub child_counts: bool,
-    #[serde(default)]
-    #[expect(dead_code, reason = "accepted but not yet honoured by the read path (bd ZoteroMCP-irh)")]
     pub collections: bool,
-    #[serde(default)]
-    #[expect(dead_code, reason = "accepted but not yet honoured by the read path (bd ZoteroMCP-irh)")]
     pub tags: bool,
 }
 
@@ -394,7 +362,7 @@ pub(crate) struct SearchItemsParams {
     pub page: Option<Page>,
     /// Accepted but not yet implemented in v1.
     #[serde(default)]
-    #[expect(dead_code, reason = "accepted but not yet honoured by the read path (bd ZoteroMCP-irh)")]
+    #[allow(dead_code, reason = "accepted but not yet honoured by the read path (bd ZoteroMCP-irh)")]
     pub include: SearchInclude,
 }
 
@@ -408,26 +376,18 @@ pub(crate) use crate::zotero::FulltextMode;
 
 /// Include expansions for `zotero_get_items`.
 #[derive(Debug, Clone, Default, serde::Deserialize, schemars::JsonSchema)]
-#[serde(deny_unknown_fields)]
+#[serde(default, deny_unknown_fields)]
+#[allow(dead_code, reason = "accepted but not yet honoured by the read path (bd ZoteroMCP-irh)")]
 pub(crate) struct GetItemsInclude {
-    #[serde(default)]
     pub notes: bool,
-    #[serde(default)]
     pub attachments: bool,
     /// Accepted but always satisfied — collections are embedded in item data.
-    #[serde(default)]
-    #[expect(dead_code, reason = "accepted but not yet honoured by the read path (bd ZoteroMCP-irh)")]
     pub collections: bool,
     /// Accepted but always satisfied — tags are embedded in item data.
-    #[serde(default)]
-    #[expect(dead_code, reason = "accepted but not yet honoured by the read path (bd ZoteroMCP-irh)")]
     pub tags: bool,
     /// Accepted but always satisfied — relations are embedded in item data.
-    #[serde(default)]
-    #[expect(dead_code, reason = "accepted but not yet honoured by the read path (bd ZoteroMCP-irh)")]
     pub relations: bool,
     /// Full-text retrieval mode: `none` (default), `excerpt`, or `full`.
-    #[serde(default)]
     pub fulltext: FulltextMode,
 }
 
@@ -464,7 +424,7 @@ pub(crate) struct CollectionScope {
     pub root_collection_key: Option<String>,
     /// Scope mode. Accepted but not yet implemented in v1.
     #[serde(default)]
-    #[expect(dead_code, reason = "accepted but not yet honoured by the read path (bd ZoteroMCP-irh)")]
+    #[allow(dead_code, reason = "accepted but not yet honoured by the read path (bd ZoteroMCP-irh)")]
     pub mode: CollectionScopeMode,
     /// Include trashed collections.
     #[serde(default)]
@@ -475,16 +435,11 @@ pub(crate) struct CollectionScope {
 ///
 /// All fields are accepted but not yet implemented in v1.
 #[derive(Debug, Clone, Default, serde::Deserialize, schemars::JsonSchema)]
-#[serde(deny_unknown_fields)]
+#[serde(default, deny_unknown_fields)]
+#[allow(dead_code, reason = "accepted but not yet honoured by the read path (bd ZoteroMCP-irh)")]
 pub(crate) struct CollectionInclude {
-    #[serde(default)]
-    #[expect(dead_code, reason = "accepted but not yet honoured by the read path (bd ZoteroMCP-irh)")]
     pub path: bool,
-    #[serde(default)]
-    #[expect(dead_code, reason = "accepted but not yet honoured by the read path (bd ZoteroMCP-irh)")]
     pub child_counts: bool,
-    #[serde(default)]
-    #[expect(dead_code, reason = "accepted but not yet honoured by the read path (bd ZoteroMCP-irh)")]
     pub item_counts: bool,
 }
 
@@ -495,7 +450,7 @@ pub(crate) struct ListCollectionsParams {
     pub scope: Option<CollectionScope>,
     pub page: Option<Page>,
     #[serde(default)]
-    #[expect(dead_code, reason = "accepted but not yet honoured by the read path (bd ZoteroMCP-irh)")]
+    #[allow(dead_code, reason = "accepted but not yet honoured by the read path (bd ZoteroMCP-irh)")]
     pub include: CollectionInclude,
 }
 
@@ -515,10 +470,9 @@ pub(crate) struct TagFilters {
 
 /// Include expansions for tag listing.
 #[derive(Debug, Clone, Default, serde::Deserialize, schemars::JsonSchema)]
-#[serde(deny_unknown_fields)]
+#[serde(default, deny_unknown_fields)]
+#[allow(dead_code, reason = "accepted but not yet honoured by the read path (bd ZoteroMCP-irh)")]
 pub(crate) struct TagInclude {
-    #[serde(default)]
-    #[expect(dead_code, reason = "accepted but not yet honoured by the read path (bd ZoteroMCP-irh)")]
     pub counts: bool,
 }
 
@@ -529,7 +483,7 @@ pub(crate) struct ListTagsParams {
     pub filters: Option<TagFilters>,
     pub page: Option<Page>,
     #[serde(default)]
-    #[expect(dead_code, reason = "accepted but not yet honoured by the read path (bd ZoteroMCP-irh)")]
+    #[allow(dead_code, reason = "accepted but not yet honoured by the read path (bd ZoteroMCP-irh)")]
     pub include: TagInclude,
 }
 
@@ -537,10 +491,9 @@ pub(crate) struct ListTagsParams {
 
 /// How to resolve the attachment target.
 #[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
 pub(crate) enum AttachmentTargetKind {
-    #[serde(rename = "attachment_key")]
     AttachmentKey,
-    #[serde(rename = "parent_item")]
     ParentItem,
 }
 
@@ -566,14 +519,11 @@ pub(crate) struct AttachmentTarget {
 
 /// What content to return for the attachment.
 #[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
 pub(crate) enum AttachmentContentKind {
-    #[serde(rename = "metadata")]
     Metadata,
-    #[serde(rename = "fulltext")]
     Fulltext,
-    #[serde(rename = "file_reference")]
     FileReference,
-    #[serde(rename = "page_text")]
     PageText,
 }
 

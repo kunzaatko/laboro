@@ -14,6 +14,12 @@ default:
 
 required_vars := ""
 
+# Pinned local Qdrant development service (external runtime, developer-only).
+# The application never manages this server; these recipes are convenience only.
+QDRANT_VERSION := "1.19.0"
+QDRANT_CONTAINER := "zotero-mcp-qdrant"
+QDRANT_VOLUME := "zotero-mcp-qdrant-data"
+
 [doc("Verify environment variables required for backend")]
 [private]
 [script("fish")]
@@ -104,6 +110,12 @@ test-snapshots:
 test: test-examples test-snapshots
     echo "{{ progress }} Running all tests..." >&2
     cargo nextest run --workspace --no-fail-fast
+
+[doc("Start the pinned MinerU CLI with --help; uvx may download Python and packages")]
+[group("test")]
+[script("sh")]
+smoke-mineru-toolchain:
+    cargo nextest run --package zotero-mcp --locked --all-features --run-ignored ignored-only -E 'test(pinned_mineru_toolchain_starts)'
 
 [doc("Run unit tests (main crate only, no integration; excludes snapshot tests)")]
 [group("test")]
@@ -344,24 +356,70 @@ gen-mineru-content-list corpus:
 @refresh-zotero-schema:
     uv run --script scripts/refresh_zotero_schema.py
 
-# Developer-only maintenance of the committed SQLx offline query metadata.
-#
-# The helper is a self-contained PEP 723 uv script (no third-party Python
-# dependencies). It requires the pinned `cargo sqlx` CLI 0.9.0 and never
-# installs it; it creates an ephemeral SQLite database, runs the committed
-# migrations into it, and regenerates (or verifies) `.sqlx/`. Normal Rust
-# builds never run it and never contact a database.
-[doc("Regenerate the committed SQLx offline query metadata (developer-only, requires uv and cargo sqlx 0.9.0)")]
-[group("schema")]
-@prepare-state-queries:
-    uv run --script scripts/prepare_state_queries.py --prepare
-
-[doc("Verify the committed SQLx offline query metadata without changing it")]
-[group("schema")]
-@check-state-queries:
-    uv run --script scripts/prepare_state_queries.py --check
-
 [doc("List every MCP tool the server exposes (name, description, parameters)")]
 [group("example")]
 list-tools:
     cargo run --example list_tools
+
+# Local Qdrant development service.
+#
+# Qdrant is an externally managed service in V1: the application only consumes a
+# configured endpoint. These recipes start, wait for, and stop a disposable
+# Podman container using the pinned official image, publishing REST and gRPC on
+# loopback only. Data lives in the named volume, which stop never deletes.
+[doc("Start the pinned local Qdrant container (Podman, loopback only)")]
+[group("qdrant")]
+[script("fish")]
+qdrant-start:
+    set -l container {{ QDRANT_CONTAINER }}
+    podman container exists $container
+    set -l exists_status $status
+    if test $exists_status -eq 0
+        echo "{{ fail }} Container $container already exists; qdrant-start never replaces it." >&2
+        echo "{{ hint }} Stop it first with 'just qdrant-stop' (the data volume is retained)." >&2
+        exit 1
+    end
+    if test $exists_status -ne 1
+        echo "{{ fail }} Could not inspect container $container (podman exit $exists_status)." >&2
+        exit $exists_status
+    end
+    podman run --detach --name $container --publish 127.0.0.1:6333:6333 --publish 127.0.0.1:6334:6334 --volume {{ QDRANT_VOLUME }}:/qdrant/storage docker.io/qdrant/qdrant:v{{ QDRANT_VERSION }}
+    or exit 1
+    echo "{{ ok }} Started $container. Wait for readiness with 'just qdrant-ready'." >&2
+
+[doc("Wait until the local Qdrant REST endpoint reports ready")]
+[group("qdrant")]
+[script("fish")]
+qdrant-ready attempts="30":
+    set -l attempts {{ attempts }}
+    set -l url http://127.0.0.1:6333/readyz
+    for attempt in (seq 1 $attempts)
+        if curl --fail --silent --show-error --max-time 2 $url >/dev/null 2>&1
+            echo "{{ ok }} Qdrant is ready at $url." >&2
+            exit 0
+        end
+        sleep 1
+    end
+    echo "{{ fail }} Qdrant was not ready at $url after $attempts attempt(s)." >&2
+    exit 1
+
+[doc("Stop and remove the local Qdrant container (the data volume is retained)")]
+[group("qdrant")]
+[script("fish")]
+qdrant-stop:
+    set -l container {{ QDRANT_CONTAINER }}
+    podman container exists $container
+    set -l exists_status $status
+    if test $exists_status -eq 1
+        echo "{{ hint }} Container $container is already absent." >&2
+        exit 0
+    end
+    if test $exists_status -ne 0
+        echo "{{ fail }} Could not inspect container $container (podman exit $exists_status)." >&2
+        exit $exists_status
+    end
+    podman stop --time 10 $container
+    or exit 1
+    podman rm $container
+    or exit 1
+    echo "{{ ok }} Removed $container; volume {{ QDRANT_VOLUME }} retained." >&2

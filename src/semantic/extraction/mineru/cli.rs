@@ -19,13 +19,11 @@
 //!    child has been terminated and reaped.
 //! 5. Collects every regular file beneath the private output tree into a
 //!    [`MineruArtifactBundle`] with safe normalized relative names, rejecting
-//!    symlinks, non-regular files, unsafe names, and duplicates, and validating
+//!    symlinks, non-regular files, and unsafe names, and validating
 //!    that exactly one Markdown artifact and one `_content_list_v2.json`
 //!    artifact are present and well-formed (task 5.5).
 //!
-//! The backend returns an [`ExtractionResult`] (identity + bundle) only — it does
-//! not return a parsed `MineruDocument`; provider-local parsing derives the
-//! document from the retained bundle (task 5.6, `MineruDocument::from_bundle`).
+//! The backend returns the validated [`MineruArtifactBundle`] only.
 //!
 //! The path/output argument ownership and the pinned package version are part of
 //! the extraction/cache identity (task 5.7); generated workspace paths, timeout,
@@ -43,9 +41,7 @@ use tokio::process::{Child, Command};
 use tokio_util::sync::CancellationToken;
 
 use crate::semantic::extraction::mineru::MineruArtifactBundle;
-use crate::semantic::extraction::{
-    ExtractionBackend, ExtractionId, ExtractionInput, ExtractionResult, hash_u32_prefixed, validate_artifact_name,
-};
+use crate::semantic::extraction::{ArtifactName, ExtractionInput, hash_u32_prefixed};
 
 /// The pinned MinerU package/version supported by this backend.
 ///
@@ -64,7 +60,9 @@ pub(crate) const PINNED_MINERU_SPEC: &str = "mineru[all]==3.4.5";
 /// cannot resolve (no `mlx` wheels) and 3.14 installs but fails at import (the
 /// `fasttext` cp314 wheel is x86_64-only). 3.13 is the highest version that
 /// installs and starts. Re-evaluate this whenever the pinned MinerU version
-/// changes. It participates in the extraction identity.
+/// changes and periodically on supported platforms: run `just smoke-mineru-toolchain`
+/// to check installation and startup. It may download the interpreter and packages;
+/// it is deliberately excluded from default CI. The pin participates in extraction identity.
 pub(crate) const PINNED_MINERU_PYTHON: &str = "3.13";
 
 /// The default `uvx` executable name resolved from `PATH`.
@@ -73,11 +71,119 @@ pub(crate) const DEFAULT_UVX_PROGRAM: &str = "uvx";
 /// Bounded per-stream diagnostic capture so a chatty child cannot exhaust memory.
 const DIAGNOSTIC_CAP_BYTES: usize = 64 * 1024;
 
-/// Caller arguments that would override the application-owned source/output
-/// path or redirect to an existing MinerU API service are rejected (task 5.2).
-const FORBIDDEN_SHORT: [&str; 2] = ["-p", "-o"];
-const FORBIDDEN_LONG: [&str; 3] = ["--path", "--output", "--api-url"];
-const FORBIDDEN_EQUALS: [&str; 5] = ["--path=", "--output=", "--api-url=", "-p=", "-o="];
+/// How long to wait for the diagnostic readers after the child has exited. A grandchild that
+/// inherited the pipes keeps them open past the leader's exit; its diagnostics are then dropped.
+const DIAGNOSTIC_DRAIN_GRACE: Duration = Duration::from_secs(2);
+
+/// Upper bound for a classified failure marker included in an error or log.
+const MAX_FAILURE_DIAGNOSTIC_BYTES: usize = 128;
+
+/// Conservative allowlist of observed MinerU/Python failure identifiers.
+///
+/// Matching reduces arbitrary child diagnostics to a fixed category and a fixed
+/// excerpt token. The surrounding child bytes are never retained, formatted, or
+/// logged, because they may contain paths, home directories, or unlabeled
+/// secrets.
+const CHILD_FAILURE_VOCABULARY: &[(&str, MineruFailureCategory)] = &[
+    ("MemoryError", MineruFailureCategory::OutOfMemory),
+    ("CUDA out of memory", MineruFailureCategory::OutOfMemory),
+    ("ModuleNotFoundError", MineruFailureCategory::Import),
+    ("ImportError", MineruFailureCategory::Import),
+    ("No module named", MineruFailureCategory::Import),
+    ("PDFSyntaxError", MineruFailureCategory::Input),
+    ("FileNotFoundError", MineruFailureCategory::Input),
+    ("CalledProcessError", MineruFailureCategory::Input),
+    ("ConnectionError", MineruFailureCategory::Network),
+    ("HTTPError", MineruFailureCategory::Network),
+    ("URLError", MineruFailureCategory::Network),
+    ("TimeoutError", MineruFailureCategory::Network),
+];
+
+/// Fixed classification of a nonzero MinerU child exit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MineruFailureCategory {
+    OutOfMemory,
+    Import,
+    Input,
+    Network,
+    Opaque,
+}
+
+impl MineruFailureCategory {
+    /// Stable category marker for structured logs and error messages.
+    pub(crate) const fn marker(self) -> &'static str {
+        match self {
+            Self::OutOfMemory => "mineru_out_of_memory",
+            Self::Import => "mineru_import_failure",
+            Self::Input => "mineru_input_failure",
+            Self::Network => "mineru_network_failure",
+            Self::Opaque => "mineru_opaque_failure",
+        }
+    }
+}
+
+impl std::fmt::Display for MineruFailureCategory {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(self.marker())
+    }
+}
+
+/// A nonzero-exit diagnostic built exclusively from the fixed vocabulary.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct MineruFailureDiagnostic {
+    pub(crate) category: MineruFailureCategory,
+    /// The allowlisted identifier that matched, if any. Never raw child bytes.
+    pub(crate) excerpt: Option<&'static str>,
+}
+
+impl MineruFailureDiagnostic {
+    fn safe_marker(self) -> String {
+        let raw = match self.excerpt {
+            Some(excerpt) => format!("{} ({excerpt})", self.category.marker()),
+            None => self.category.marker().to_string(),
+        };
+        crate::text::safe_text_bounded(&raw, MAX_FAILURE_DIAGNOSTIC_BYTES)
+    }
+}
+
+impl std::fmt::Display for MineruFailureDiagnostic {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.safe_marker())
+    }
+}
+
+/// Classify bounded child diagnostics into a fixed category and excerpt.
+fn classify_nonzero_exit(stderr: &str, stdout: &str) -> MineruFailureDiagnostic {
+    for diagnostic in [stderr, stdout] {
+        for (excerpt, category) in CHILD_FAILURE_VOCABULARY {
+            if diagnostic.contains(*excerpt) {
+                return MineruFailureDiagnostic {
+                    category: *category,
+                    excerpt: Some(*excerpt),
+                };
+            }
+        }
+    }
+    MineruFailureDiagnostic {
+        category: MineruFailureCategory::Opaque,
+        excerpt: None,
+    }
+}
+
+/// Whether a caller argument would override the application-owned source/output
+/// path or redirect to an existing MinerU API service (task 5.2).
+///
+/// Rejects any token starting with `-p`/`-o` (exact, `=`-form, or an attached
+/// short-option value such as `-p/tmp/x`: MinerU has no other legitimate short
+/// flags starting with `p` or `o`) and the exact long overrides `--path`,
+/// `--output`, `--api-url`, bare or with `=value`.
+fn is_forbidden_argument(token: &str) -> bool {
+    token.starts_with("-p")
+        || token.starts_with("-o")
+        || ["--path", "--output", "--api-url"]
+            .iter()
+            .any(|flag| token.strip_prefix(flag).is_some_and(|rest| rest.is_empty() || rest.starts_with('=')))
+}
 
 /// Provider-specific failures of the local `uvx` MinerU CLI extractor (tasks
 /// 5.2–5.5).
@@ -85,7 +191,7 @@ const FORBIDDEN_EQUALS: [&str; 5] = ["--path=", "--output=", "--api-url=", "-p="
 /// These failure modes are specific to a child-process CLI extractor (spawn,
 /// nonzero exit, timeout, cancellation, missing/ambiguous output), so this type
 /// lives with the provider and is boxed (`Box<dyn Error>`) across the shared
-/// [`ExtractionBackend`] seam rather than being part of the shared contract.
+/// extraction seam rather than being part of a shared contract.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum MineruCliError {
     /// A configured extra argument was rejected before a child process was
@@ -100,11 +206,12 @@ pub(crate) enum MineruCliError {
         #[source]
         source: std::io::Error,
     },
-    /// The extraction process exited with a nonzero status.
+    /// The extraction process exited with a nonzero status. The diagnostic is
+    /// typed and fixed-vocabulary; raw child bytes never enter this error.
     #[error("extraction process exited with status {code:?}: {diagnostic}")]
     NonZeroExit {
         code: Option<i32>,
-        diagnostic: String,
+        diagnostic: MineruFailureDiagnostic,
     },
     /// The extraction exceeded the configured execution deadline and was killed.
     #[error("extraction timed out after {duration:?} and was terminated")]
@@ -120,10 +227,7 @@ pub(crate) enum MineruCliError {
     InvalidRequiredArtifact(#[from] crate::semantic::extraction::mineru::MineruParseError),
     /// The output tree contained an unsafe artifact name.
     #[error(transparent)]
-    UnsafeArtifactName(#[from] crate::semantic::extraction::ArtifactNameError),
-    /// The output tree contained a duplicate artifact name.
-    #[error("extraction output has duplicate artifact name: {0}")]
-    DuplicateArtifactName(String),
+    UnsafeArtifactName(#[from] crate::semantic::extraction::UnsafeArtifactName),
     /// The output tree contained a non-regular file (symlink or special file).
     #[error("extraction output contains a non-regular file: {0}")]
     NonRegularFile(String),
@@ -178,14 +282,7 @@ impl Default for MineruCliConfig {
     }
 }
 
-impl MineruCliConfig {
-    /// The pinned MinerU package version, used in extraction/cache identity.
-    pub(crate) fn mineru_version(&self) -> &str {
-        PINNED_MINERU_VERSION
-    }
-}
-
-/// The bundle-first MinerU CLI extraction backend (implements [`ExtractionBackend`]).
+/// The bundle-first MinerU CLI extraction backend .
 #[derive(Debug)]
 pub(crate) struct MineruCliBackend {
     config: MineruCliConfig,
@@ -200,7 +297,7 @@ impl MineruCliBackend {
     }
 
     /// Create a backend with the default pinned `uvx` configuration.
-    #[cfg_attr(not(test), expect(dead_code, reason = "deferred integration; wire in or delete (bd ZoteroMCP-irh)"))]
+    #[cfg(test)]
     pub(crate) fn default_backend() -> Self {
         Self::new(MineruCliConfig::default())
     }
@@ -215,22 +312,12 @@ impl MineruCliBackend {
     /// pre-existing MinerU API (task 5.2). No child is started for a rejected
     /// request.
     ///
-    /// Rejects exact `-p`/`-o`, exact long overrides, `=`-form overrides, and
-    /// attached short-option values (`-p/tmp/x`, `-o/tmp/out`, `-pfoo`). There
-    /// are no other legitimate MinerU short flags starting with `p` or `o`, so a
-    /// leading `-p`/`-o` attached token is always an application-path escape.
+    /// See [`is_forbidden_argument`] for the rejected forms.
     fn validate_extra_args(&self, extra: &[String]) -> Result<(), MineruCliError> {
-        for token in extra {
-            let attached_short = (token.starts_with("-p") || token.starts_with("-o")) && token.len() > 2;
-            let rejected = FORBIDDEN_SHORT.iter().any(|f| f == token)
-                || FORBIDDEN_LONG.iter().any(|f| f == token)
-                || FORBIDDEN_EQUALS.iter().any(|p| token.starts_with(p))
-                || attached_short;
-            if rejected {
-                return Err(MineruCliError::RejectedArgument(token.clone()));
-            }
+        match extra.iter().find(|token| is_forbidden_argument(token)) {
+            Some(token) => Err(MineruCliError::RejectedArgument(token.clone())),
+            None => Ok(()),
         }
-        Ok(())
     }
 
     /// Build the ordered `uvx` argv for one source (no shell): the pinned
@@ -250,24 +337,6 @@ impl MineruCliBackend {
         ];
         argv.extend(self.config.extra_args.iter().cloned());
         argv
-    }
-
-    /// The deterministic extraction/processing identity for the given effective
-    /// caller args (task 5.7), derived from the pinned version and the exact
-    /// canonical package-coordinate bytes plus the ordered argument tokens.
-    /// Generated workspace paths, timeout, and diagnostics never affect this
-    /// identity.
-    pub(crate) fn processing_identity(
-        &self,
-        extra_args: &[String],
-    ) -> Result<String, crate::semantic::extraction::LengthPrefixError> {
-        let digest = self.config_digest(extra_args)?;
-        Ok(format!(
-            "{}@{}::config={}",
-            crate::semantic::provider::ProviderId::Mineru.as_str(),
-            self.config.mineru_version(),
-            hex::encode(digest)
-        ))
     }
 
     /// A canonical config digest of the exact package coordinate and the
@@ -297,29 +366,14 @@ impl MineruCliBackend {
     }
 }
 
-impl ExtractionBackend for MineruCliBackend {
-    async fn extract_input(
-        &self,
-        input: ExtractionInput,
-    ) -> Result<ExtractionResult, Box<dyn std::error::Error + Send + Sync>> {
-        // A never-fired token for the plain trait surface; callers that need
-        // cooperative cancellation use `extract_input_with_cancel`. The
-        // provider-specific error is boxed across the shared seam.
-        let cancel = CancellationToken::new();
-        let result = self.extract_input_with_cancel(input, &cancel).await;
-        result.map_err(|e| Box::new(e) as Box<dyn std::error::Error + Send + Sync>)
-    }
-}
-
 impl MineruCliBackend {
-    /// Run one extraction, terminating and reaping the child on cancellation or
-    /// the configured opt-in timeout (distinct failures — task 5.4).
-    #[cfg_attr(not(test), expect(dead_code, reason = "deferred integration; wire in or delete (bd ZoteroMCP-irh)"))]
+    /// Run one extraction from a local path (test convenience).
+    #[cfg(test)]
     async fn extract_with_cancel(
         &self,
         source: &Path,
         cancel: &CancellationToken,
-    ) -> Result<ExtractionResult, MineruCliError> {
+    ) -> Result<MineruArtifactBundle, MineruCliError> {
         self.extract_input_with_cancel(ExtractionInput::LocalPath(source.to_path_buf()), cancel).await
     }
 
@@ -330,7 +384,7 @@ impl MineruCliBackend {
         &self,
         input: ExtractionInput,
         cancel: &CancellationToken,
-    ) -> Result<ExtractionResult, MineruCliError> {
+    ) -> Result<MineruArtifactBundle, MineruCliError> {
         self.validate_extra_args(&self.config.extra_args)?;
 
         // Private, application-owned temporary workspace for this extraction; a
@@ -340,20 +394,14 @@ impl MineruCliBackend {
         let output_dir = workspace.path().join("out");
         tokio::fs::create_dir_all(&output_dir).await?;
 
-        // Both input forms produce the one private path consumed by MinerU.
-        // Local path copying stays isolated from the async executor; stream I/O
-        // uses Tokio's filesystem boundary and is complete before process launch.
-        let workspace_root = workspace.path().to_path_buf();
+        // Both input forms produce the one private path consumed by MinerU,
+        // through Tokio's filesystem boundary, complete before process launch.
         let staged = match input {
-            ExtractionInput::LocalPath(source) => {
-                tokio::task::spawn_blocking(move || stage_source(&workspace_root, &source))
-                    .await
-                    .map_err(|e| MineruCliError::Io(std::io::Error::other(e.to_string())))??
-            }
+            ExtractionInput::LocalPath(source) => stage_source(workspace.path(), &source).await?,
             ExtractionInput::ByteStream {
                 filename,
                 stream,
-            } => stage_stream_source(&workspace_root, filename, stream, cancel).await?,
+            } => stage_stream_source(workspace.path(), filename, stream, cancel).await?,
         };
 
         // A cancellation which arrived during staging must not start a child.
@@ -385,9 +433,19 @@ impl MineruCliBackend {
         let (status, stdout, stderr) = wait_child(child, stdout_task, stderr_task, self.config.timeout, cancel).await?;
 
         if !status.success() {
+            let diagnostic = classify_nonzero_exit(&stderr, &stdout);
+            // Only the fixed category/excerpt and exit code leave this scope;
+            // raw child bytes are dropped here and never logged or persisted.
+            tracing::warn!(
+                event = "mineru_cli_nonzero_exit",
+                category = diagnostic.category.marker(),
+                excerpt = diagnostic.excerpt.unwrap_or("none"),
+                exit_code = status.code().unwrap_or(-1),
+                "MinerU CLI exited unsuccessfully; raw child diagnostics were discarded"
+            );
             return Err(MineruCliError::NonZeroExit {
                 code: status.code(),
-                diagnostic: format!("stderr: {stderr}\nstdout: {stdout}"),
+                diagnostic,
             });
         }
 
@@ -398,16 +456,7 @@ impl MineruCliBackend {
             .await
             .map_err(|e| MineruCliError::Io(std::io::Error::other(e.to_string())))??;
 
-        // Identity captures pinned version + exact package coordinate +
-        // ordered effective args (task 5.7); generated paths, timeout, and
-        // diagnostics are excluded.
-        let identity = self.processing_identity(&self.config.extra_args)?;
-        let id = ExtractionId::new(identity.clone());
-
-        Ok(ExtractionResult {
-            id,
-            bundle: Box::new(bundle.with_identity(identity)),
-        })
+        Ok(bundle)
     }
 
     /// Spawn the one-shot `uvx` MinerU CLI for one source with no shell.
@@ -425,18 +474,6 @@ impl MineruCliBackend {
     }
 }
 
-/// The terminal outcome of the child-wait vs timeout/cancellation race.
-enum Outcome {
-    Exit(std::process::ExitStatus),
-    Interrupted(Interrupt),
-}
-
-/// Which interruption terminated the extraction child.
-enum Interrupt {
-    Timeout,
-    Cancelled,
-}
-
 /// Wait for a child to complete, draining its bounded diagnostics, and reap it
 /// on an opt-in timeout or cancellation, returning the distinct failure.
 ///
@@ -449,77 +486,64 @@ async fn wait_child(
     timeout: Option<Duration>,
     cancel: &CancellationToken,
 ) -> Result<(std::process::ExitStatus, String, String), MineruCliError> {
-    // `child` is moved into the select block and moved back out so no borrow
-    // outlives it; interruption cleanup reaps afterwards.
-    let interrupt = interrupt_future(timeout, cancel);
-    let (outcome, mut child) = {
-        let outcome = tokio::select! {
-            status = child.wait() => match status {
-                Ok(status) => Outcome::Exit(status),
-                Err(e) => return Err(MineruCliError::Io(e)),
-            },
-            reason = interrupt => Outcome::Interrupted(reason),
-        };
-        (outcome, child)
+    let deadline = async {
+        match timeout {
+            Some(duration) => tokio::time::sleep(duration).await,
+            None => std::future::pending().await,
+        }
     };
-
-    match outcome {
-        Outcome::Exit(status) => {
-            let stdout = await_diag(stdout_task).await;
-            let stderr = await_diag(stderr_task).await;
+    // Biased: a child that has already exited wins over a concurrent cancellation, and a
+    // cancellation reports `Cancelled` rather than a simultaneously expired deadline.
+    tokio::select! {
+        biased;
+        status = child.wait() => {
+            let status = status?;
+            let (stdout, stderr) = tokio::join!(joined_diagnostic(stdout_task), joined_diagnostic(stderr_task));
             Ok((status, stdout, stderr))
         }
-        Outcome::Interrupted(reason) => {
-            // The child is still running; terminate and reap so no orphan
-            // remains, then return the distinct failure (task 5.4).
+        // The child is still running; terminate and reap so no orphan remains,
+        // then return the distinct failure (task 5.4).
+        _ = cancel.cancelled() => {
             reap(&mut child).await;
-            Err(match reason {
-                Interrupt::Timeout => MineruCliError::Timeout {
-                    duration: timeout.unwrap_or(Duration::ZERO),
-                },
-                Interrupt::Cancelled => MineruCliError::Cancelled,
-            })
+            Err(MineruCliError::Cancelled)
+        }
+        () = deadline => {
+            reap(&mut child).await;
+            Err(MineruCliError::Timeout { duration: timeout.unwrap_or(Duration::ZERO) })
         }
     }
 }
 
-/// A future that resolves to the first interruption to fire (timeout or cancel).
-async fn interrupt_future(timeout: Option<Duration>, cancel: &CancellationToken) -> Interrupt {
-    match timeout {
-        Some(duration) => tokio::select! {
-            _ = cancel.cancelled() => Interrupt::Cancelled,
-            _ = tokio::time::sleep(duration) => Interrupt::Timeout,
-        },
-        None => {
-            cancel.cancelled().await;
-            Interrupt::Cancelled
+/// Join a diagnostic reader, giving up after [`DIAGNOSTIC_DRAIN_GRACE`]. A task panic, abort or
+/// timeout leaves its diagnostic empty.
+async fn joined_diagnostic(mut task: tokio::task::JoinHandle<String>) -> String {
+    match tokio::time::timeout(DIAGNOSTIC_DRAIN_GRACE, &mut task).await {
+        Ok(joined) => joined.unwrap_or_default(),
+        Err(_) => {
+            task.abort();
+            String::new()
         }
     }
 }
 
-/// Drain a stream, keeping at most [`DIAGNOSTIC_CAP_BYTES`] bytes.
+/// Drain a stream to EOF, keeping at most [`DIAGNOSTIC_CAP_BYTES`] bytes. The
+/// remainder is discarded (not left in the pipe) so the child never blocks.
 async fn drain_bounded<R: tokio::io::AsyncRead + Unpin>(mut reader: R) -> String {
     let mut buf = Vec::new();
-    let mut chunk = [0u8; 4096];
-    while let Ok(n) = reader.read(&mut chunk).await {
-        if n == 0 {
-            break;
-        }
-        if buf.len() < DIAGNOSTIC_CAP_BYTES {
-            let remaining = DIAGNOSTIC_CAP_BYTES - buf.len();
-            buf.extend_from_slice(&chunk[..n.min(remaining)]);
-        }
-    }
+    let _ = (&mut reader).take(DIAGNOSTIC_CAP_BYTES as u64).read_to_end(&mut buf).await;
+    let _ = tokio::io::copy(&mut reader, &mut tokio::io::sink()).await;
     String::from_utf8_lossy(&buf).into_owned()
 }
 
-/// Await a spawned diagnostic reader task, tolerating task panic/abort.
-async fn await_diag(task: tokio::task::JoinHandle<String>) -> String {
-    task.await.unwrap_or_default()
-}
-
 /// Kill and reap a child process so no orphan remains.
+///
+/// The child leads its own process group (see `spawn`), so the signal goes to the
+/// whole group: `uvx` re-executes into Python workers that `start_kill` alone would orphan.
 async fn reap(child: &mut Child) {
+    #[cfg(unix)]
+    if let Some(group) = child.id().and_then(|pid| i32::try_from(pid).ok()).and_then(rustix::process::Pid::from_raw) {
+        let _ = rustix::process::kill_process_group(group, rustix::process::Signal::KILL);
+    }
     let _ = child.start_kill();
     let _ = child.wait().await;
 }
@@ -531,13 +555,12 @@ async fn reap(child: &mut Child) {
 /// file name falls back to the V1 PDF shape. The workspace's `TempDir` owner
 /// removes the staged copy only after this run's child has been terminated
 /// and reaped.
-fn stage_source(workspace_root: &Path, source: &Path) -> Result<PathBuf, MineruCliError> {
+async fn stage_source(workspace_root: &Path, source: &Path) -> Result<PathBuf, MineruCliError> {
     let file_name = source.file_name().unwrap_or_else(|| std::ffi::OsStr::new("source.pdf"));
-    let staged = workspace_root.join("source").join(file_name);
-    if let Some(parent) = staged.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    std::fs::copy(source, &staged)?;
+    let source_dir = workspace_root.join("source");
+    tokio::fs::create_dir_all(&source_dir).await?;
+    let staged = source_dir.join(file_name);
+    tokio::fs::copy(source, &staged).await?;
     Ok(staged)
 }
 
@@ -549,7 +572,7 @@ async fn stage_stream_source(
     mut stream: crate::semantic::extraction::ExtractionByteStream,
     cancel: &CancellationToken,
 ) -> Result<PathBuf, MineruCliError> {
-    validate_artifact_name(&filename)?;
+    ArtifactName::try_from(filename.as_str())?;
     if filename.contains('/') {
         return Err(MineruCliError::UnsafeInputFilename(filename));
     }
@@ -581,11 +604,10 @@ async fn stage_stream_source(
 
     // Each write and flush is awaited to completion, and the handle is closed
     // before the completed input becomes visible at the path passed to MinerU.
+    // A cancellation arriving after the last chunk is caught by the caller
+    // before it launches the child.
     file.flush().await?;
     drop(file);
-    if cancel.is_cancelled() {
-        return Err(MineruCliError::Cancelled);
-    }
     tokio::fs::rename(&partial, &staged).await?;
     Ok(staged)
 }
@@ -597,8 +619,8 @@ async fn stage_stream_source(
 ///
 /// This is synchronous file I/O and runs under `spawn_blocking`. All
 /// non-required regular files are retained without a fixed allowlist;
-/// symlinks, special files, unsafe names, and duplicate normalized names are
-/// rejected (ocr-cache-key-invalidation: safe artifact names).
+/// symlinks, special files, and unsafe names are rejected
+/// (ocr-cache-key-invalidation: safe artifact names).
 fn collect_output_tree(output_dir: &Path) -> Result<MineruArtifactBundle, MineruCliError> {
     let mut artifacts = BTreeMap::new();
     collect_regular_files(output_dir, output_dir, &mut artifacts)?;
@@ -607,16 +629,16 @@ fn collect_output_tree(output_dir: &Path) -> Result<MineruArtifactBundle, Mineru
     // parseable structured JSON) — the same rule the cache applies at
     // publication and reuse.
     crate::semantic::extraction::mineru::validate_bundle_artifacts(&artifacts)?;
-    Ok(MineruArtifactBundle::new("probe", artifacts))
+    Ok(MineruArtifactBundle::new(artifacts))
 }
 
 /// Recursively walk `dir`, storing every regular file under a safe normalized
-/// relative name computed from `root`. Symlinks, special files, unsafe names,
-/// and duplicate names are rejected.
+/// relative name computed from `root`. Symlinks, special files, and unsafe
+/// names are rejected.
 fn collect_regular_files(
     dir: &Path,
     root: &Path,
-    artifacts: &mut BTreeMap<String, Vec<u8>>,
+    artifacts: &mut BTreeMap<ArtifactName, Vec<u8>>,
 ) -> Result<(), MineruCliError> {
     for entry in std::fs::read_dir(dir)? {
         let entry = entry?;
@@ -629,24 +651,13 @@ fn collect_regular_files(
             collect_regular_files(&path, root, artifacts)?;
         } else if file_type.is_file() {
             let rel = path.strip_prefix(root).map_err(|e| MineruCliError::Io(std::io::Error::other(e.to_string())))?;
-            // Artifact names are normalized relative POSIX paths: the
-            // validated components are joined with `/` (never the platform
-            // separator) and non-UTF-8 components are rejected explicitly
-            // rather than lossily converted.
+            // Artifact names are normalized relative POSIX paths: non-UTF-8
+            // names are rejected explicitly rather than lossily converted.
             let name = rel
-                .components()
-                .map(|component| match component {
-                    std::path::Component::Normal(part) => part.to_str().map(str::to_owned),
-                    _ => None,
-                })
-                .collect::<Option<Vec<_>>>()
+                .to_str()
                 .ok_or_else(|| MineruCliError::NonUtf8ArtifactName(path.to_string_lossy().into_owned()))?
-                .join("/");
-            validate_artifact_name(&name)?;
-            let bytes = std::fs::read(&path)?;
-            if artifacts.insert(name, bytes).is_some() {
-                return Err(MineruCliError::DuplicateArtifactName(path.to_string_lossy().into_owned()));
-            }
+                .replace(std::path::MAIN_SEPARATOR, "/");
+            artifacts.insert(ArtifactName::try_from(name)?, std::fs::read(&path)?);
         } else {
             return Err(MineruCliError::NonRegularFile(path.to_string_lossy().into_owned()));
         }
@@ -658,8 +669,7 @@ fn collect_regular_files(
 mod tests {
     use super::*;
     use crate::semantic::cache::ExtractionCacheKey;
-    use crate::semantic::extraction::ProviderArtifactBundle;
-    use crate::semantic::extraction::mineru::{MineruDocument, MineruParseError};
+    use crate::semantic::extraction::mineru::MineruParseError;
 
     // ---- Task 5.2: argument validation & forwarding -------------------------
 
@@ -729,22 +739,31 @@ mod tests {
         );
     }
 
+    #[test]
+    #[ignore = "opt-in: uvx may download the pinned interpreter and packages"]
+    fn pinned_mineru_toolchain_starts() {
+        let status = std::process::Command::new(DEFAULT_UVX_PROGRAM)
+            .args(["--python", PINNED_MINERU_PYTHON, "--from", PINNED_MINERU_SPEC, "mineru", "--help"])
+            .status()
+            .expect("launch pinned MinerU through uvx");
+        assert!(status.success(), "pinned MinerU failed to start: {status}");
+    }
+
     // ---- Task 5.7: identity & cache-derived behavior ------------------------
 
     #[test]
-    fn processing_identity_excludes_paths_timeout_and_diagnostics() {
+    fn config_digest_is_stable_for_equivalent_args() {
         let backend = MineruCliBackend::default_backend();
-        let a = backend.processing_identity(&["-m".to_string(), "auto".to_string()]).expect("identity");
-        let b = backend.processing_identity(&["-m".to_string(), "auto".to_string()]).expect("identity");
-        assert_eq!(a, b, "equivalent invocations produce equal identity");
-        assert!(!a.contains("tmp"), "workspace paths must not leak into identity");
+        let a = backend.config_digest(&["-m".to_string(), "auto".to_string()]).expect("digest");
+        let b = backend.config_digest(&["-m".to_string(), "auto".to_string()]).expect("digest");
+        assert_eq!(a, b, "equivalent invocations produce equal digests");
     }
 
     #[test]
-    fn processing_identity_changes_with_effective_args() {
+    fn config_digest_changes_with_effective_args() {
         let backend = MineruCliBackend::default_backend();
-        let a = backend.processing_identity(&["-m".to_string(), "auto".to_string()]).expect("identity");
-        let b = backend.processing_identity(&["-m".to_string(), "ocr".to_string()]).expect("identity");
+        let a = backend.config_digest(&["-m".to_string(), "auto".to_string()]).expect("digest");
+        let b = backend.config_digest(&["-m".to_string(), "ocr".to_string()]).expect("digest");
         assert_ne!(a, b, "changed effective args must invalidate identity");
     }
 
@@ -772,7 +791,7 @@ mod tests {
         let backend = MineruCliBackend::default_backend();
         let att = [7u8; 32];
         let schema = "content_list_v2/1";
-        let version = backend.config().mineru_version();
+        let version = PINNED_MINERU_VERSION;
         let key_a = ExtractionCacheKey::derive(
             &att,
             crate::semantic::provider::ProviderId::Mineru,
@@ -833,19 +852,13 @@ mod tests {
         make_output_tree(&tmp);
 
         let bundle = collect_output_tree(&tmp).unwrap();
-        let mut manifest = bundle.manifest();
-        manifest.sort();
+        let names: Vec<_> = bundle.artifacts().keys().map(ArtifactName::as_str).collect();
         assert_eq!(
-            manifest,
-            vec![
-                "images/fig1.png".to_string(),
-                "paper.md".to_string(),
-                "paper_content_list_v2.json".to_string(),
-                "paper_middle.json".to_string(),
-            ]
+            names,
+            vec!["images/fig1.png", "paper.md", "paper_content_list_v2.json", "paper_middle.json"],
+            "manifest is in canonical (sorted) order"
         );
-        assert_eq!(bundle.markdown_artifact(), Some(b"# Title\n\nBody".as_slice()));
-        assert_eq!(bundle.content_list_v2_artifact(), Some(br#"[[]]"#.as_slice()));
+        assert_eq!(bundle.artifacts()["paper.md"], b"# Title\n\nBody");
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
@@ -859,11 +872,11 @@ mod tests {
         assert!(
             matches!(
                 err,
-                MineruCliError::InvalidRequiredArtifact(
-                    crate::semantic::extraction::mineru::MineruParseError::MissingMarkdown
-                )
+                MineruCliError::InvalidRequiredArtifact(MineruParseError::Missing(
+                    crate::semantic::extraction::mineru::RequiredArtifact::Markdown
+                ))
             ),
-            "expected MissingMarkdown, got {err}"
+            "expected missing Markdown, got {err}"
         );
         let _ = std::fs::remove_dir_all(&tmp);
     }
@@ -878,11 +891,11 @@ mod tests {
         assert!(
             matches!(
                 err,
-                MineruCliError::InvalidRequiredArtifact(
-                    crate::semantic::extraction::mineru::MineruParseError::MissingContentListV2
-                )
+                MineruCliError::InvalidRequiredArtifact(MineruParseError::Missing(
+                    crate::semantic::extraction::mineru::RequiredArtifact::ContentListV2
+                ))
             ),
-            "expected MissingContentListV2, got {err}"
+            "expected missing content list, got {err}"
         );
         let _ = std::fs::remove_dir_all(&tmp);
     }
@@ -900,9 +913,9 @@ mod tests {
         assert!(
             matches!(
                 err,
-                MineruCliError::InvalidRequiredArtifact(
-                    crate::semantic::extraction::mineru::MineruParseError::MissingContentListV2
-                )
+                MineruCliError::InvalidRequiredArtifact(MineruParseError::Missing(
+                    crate::semantic::extraction::mineru::RequiredArtifact::ContentListV2
+                ))
             ),
             "expected the underscore-less name to be rejected, got {err}"
         );
@@ -919,11 +932,12 @@ mod tests {
         assert!(
             matches!(
                 err,
-                MineruCliError::InvalidRequiredArtifact(
-                    crate::semantic::extraction::mineru::MineruParseError::AmbiguousMarkdown(_)
-                )
+                MineruCliError::InvalidRequiredArtifact(MineruParseError::Ambiguous(
+                    crate::semantic::extraction::mineru::RequiredArtifact::Markdown,
+                    _
+                ))
             ),
-            "expected AmbiguousMarkdown, got {err}"
+            "expected ambiguous Markdown, got {err}"
         );
         let _ = std::fs::remove_dir_all(&tmp);
     }
@@ -940,9 +954,10 @@ mod tests {
         assert!(
             matches!(
                 err,
-                MineruCliError::InvalidRequiredArtifact(
-                    crate::semantic::extraction::mineru::MineruParseError::AmbiguousMarkdown(_)
-                )
+                MineruCliError::InvalidRequiredArtifact(MineruParseError::Ambiguous(
+                    crate::semantic::extraction::mineru::RequiredArtifact::Markdown,
+                    _
+                ))
             ),
             "identical bytes must not resolve ambiguity, got {err}"
         );
@@ -955,9 +970,10 @@ mod tests {
         assert!(
             matches!(
                 err,
-                MineruCliError::InvalidRequiredArtifact(
-                    crate::semantic::extraction::mineru::MineruParseError::AmbiguousContentListV2(_)
-                )
+                MineruCliError::InvalidRequiredArtifact(MineruParseError::Ambiguous(
+                    crate::semantic::extraction::mineru::RequiredArtifact::ContentListV2,
+                    _
+                ))
             ),
             "identical structured bytes must not resolve ambiguity, got {err}"
         );
@@ -1034,26 +1050,7 @@ mod tests {
             ],
         );
         let bundle = collect_output_tree(&tmp).unwrap();
-        // Derive the document from the retained bundle (no extractor involved).
-        let doc = MineruDocument::from_bundle("doc-golden", &bundle).unwrap();
-        assert_eq!(doc.id(), "doc-golden");
-        assert_eq!(doc.elements.len(), 2);
-        assert_eq!(doc.elements[0].kind(), "title");
-        assert_eq!(doc.elements[1].kind(), "paragraph");
-        let _ = std::fs::remove_dir_all(&tmp);
-    }
-
-    #[test]
-    fn document_from_bundle_rejects_missing_content_list_v2() {
-        let tmp = std::env::temp_dir().join(format!("zotero-mcp-cli-nocol-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&tmp);
-        std::fs::create_dir_all(&tmp).unwrap();
-        write_dir(&tmp, &[("d.md", b"# hi")]);
-        // Collecting a tree with only markdown already fails structurally, so
-        // construct a minimal bundle directly to exercise parser rejection.
-        let bundle = MineruArtifactBundle::new("x", BTreeMap::from([("d.md".to_string(), b"# hi".to_vec())]));
-        let err = MineruDocument::from_bundle("id", &bundle).unwrap_err();
-        assert!(matches!(err, MineruParseError::MissingContentListV2));
+        assert!(bundle.artifacts().contains_key("doc_content_list_v2.json"));
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
@@ -1146,9 +1143,8 @@ mod tests {
         assert!(!workspace_path.exists(), "workspace is removed after child completion");
 
         // The required artifacts were collected from the output tree.
-        let manifest = result.bundle.manifest();
-        assert!(manifest.contains(&"paper.md".to_string()));
-        assert!(manifest.contains(&"paper_content_list_v2.json".to_string()));
+        assert!(result.artifacts().contains_key("paper.md"));
+        assert!(result.artifacts().contains_key("paper_content_list_v2.json"));
     }
 
     #[cfg(unix)]
@@ -1189,7 +1185,7 @@ mod tests {
         );
         let workspace_path = staged_path.parent().and_then(Path::parent).expect("workspace root");
         assert!(!workspace_path.exists(), "workspace is removed after child completion");
-        assert!(result.bundle.manifest().contains(&"paper.md".to_string()));
+        assert!(result.artifacts().contains_key("paper.md"));
     }
 
     #[cfg(unix)]
@@ -1342,6 +1338,26 @@ mod tests {
         assert!(matches!(err, MineruCliError::NonZeroExit { .. }), "expected NonZeroExit, got {err}");
     }
 
+    #[test]
+    fn nonzero_exit_classification_keeps_only_fixed_vocabulary() {
+        let secret = "sk-synthetic-unlabeled-secret";
+        let import = classify_nonzero_exit(&format!("ModuleNotFoundError: {secret}"), "");
+        assert_eq!(import.category, MineruFailureCategory::Import);
+        assert_eq!(import.excerpt, Some("ModuleNotFoundError"));
+        let rendered = import.to_string();
+        assert!(rendered.contains("mineru_import_failure"));
+        assert!(!rendered.contains(secret), "classified diagnostics must not retain child bytes");
+
+        let opaque = classify_nonzero_exit(&format!("opaque {secret} /Users/synthetic-home"), secret);
+        assert_eq!(opaque.category, MineruFailureCategory::Opaque);
+        assert_eq!(opaque.excerpt, None);
+        assert_eq!(opaque.to_string(), "mineru_opaque_failure");
+
+        let memory = classify_nonzero_exit("", "MemoryError: killed");
+        assert_eq!(memory.category, MineruFailureCategory::OutOfMemory);
+        assert_eq!(memory.excerpt, Some("MemoryError"));
+    }
+
     #[tokio::test]
     async fn timeout_kills_and_reaps_the_child() {
         let (child, out_task, err_task) = spawn_test_child("sleep", &["60"]).await;
@@ -1355,6 +1371,57 @@ mod tests {
         }
         // The child was killed and reaped: it must no longer be running.
         assert!(!cancel.is_cancelled(), "timeout is not a cancellation");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn timeout_kills_the_whole_process_group() {
+        use tokio::io::AsyncBufReadExt;
+
+        // The shell backgrounds a grandchild and prints its pid before waiting on it.
+        let mut command = Command::new("sh");
+        command
+            .args(["-c", "sleep 60 & echo $!; wait"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true)
+            .process_group(0);
+        let mut child = command.spawn().expect("test child should spawn");
+        let mut stdout = tokio::io::BufReader::new(child.stdout.take().unwrap());
+        let mut line = String::new();
+        stdout.read_line(&mut line).await.expect("grandchild pid");
+        let grandchild = rustix::process::Pid::from_raw(line.trim().parse().expect("pid")).expect("non-zero pid");
+        let stderr = child.stderr.take().unwrap();
+        let out_task = tokio::spawn(async move { drain_bounded(stdout).await });
+        let err_task = tokio::spawn(async move { drain_bounded(stderr).await });
+
+        let cancel = CancellationToken::new();
+        let err = wait_child(child, out_task, err_task, Some(Duration::from_millis(150)), &cancel).await.unwrap_err();
+        assert!(matches!(err, MineruCliError::Timeout { .. }), "expected Timeout, got {err}");
+
+        // SIGKILL delivery to the grandchild is asynchronous; poll until it is gone.
+        let mut gone = false;
+        for _ in 0..50 {
+            if rustix::process::test_kill_process(grandchild).is_err() {
+                gone = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(gone, "grandchild must not outlive the killed process group");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn exited_child_with_pipe_holding_grandchild_does_not_hang() {
+        // The leader exits immediately while a background `sleep` keeps the inherited pipes open.
+        let (child, out_task, err_task) = spawn_test_child("sh", &["-c", "sleep 5 & exit 0"]).await;
+        let cancel = CancellationToken::new();
+        let started = std::time::Instant::now();
+        let (status, _, _) = wait_child(child, out_task, err_task, None, &cancel).await.unwrap();
+        assert!(status.success());
+        assert!(started.elapsed() < Duration::from_secs(4), "diagnostic drain must be bounded");
     }
 
     #[tokio::test]

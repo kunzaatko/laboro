@@ -40,7 +40,7 @@ fn text<'a>(value: &'a Value, key: &str) -> BuildResult<&'a str> {
 
 /// Native field identities are retained; base-field aliases never rename wire keys.
 pub(crate) fn catalog_fields(catalog: &Value) -> BuildResult<Catalog> {
-    if !catalog.get("version").and_then(Value::as_u64).is_some_and(|version| version > 0) {
+    if catalog.get("version").and_then(Value::as_u64).is_none_or(|version| version == 0) {
         return Err("Zotero catalog has no unsigned version".into());
     }
     let items = catalog["itemTypes"].as_array().ok_or("Zotero catalog has no itemTypes array")?;

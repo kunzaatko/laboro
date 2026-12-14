@@ -13,13 +13,13 @@ just build         # verify the build works
 ```
 
 Prerequisites:
-- Rust stable toolchain, minimum 1.94 (edition 2024; required by SQLx 0.9)
+- Rust stable toolchain, minimum 1.94 (edition 2024)
 - [`just`](https://github.com/casey/just) task runner
 - [`uv`](https://docs.astral.sh/uv/) (pre-commit hooks and the developer-only
-  `refresh-zotero-schema` / `prepare-state-queries` helper scripts)
+  `refresh-zotero-schema` helper script)
 - [`cargo-nextest`](https://nexte.st/) (for tests)
-- [`cargo-sqlx`](https://github.com/launchbadge/sqlx/tree/main/sqlx-cli) 0.9.0,
-  installed pinned (see [SQLx offline query metadata](#sqlx-offline-query-metadata))
+- Podman, only if using the optional local Qdrant service and native schema smoke
+  test (see [Local Qdrant schema smoke test](#local-qdrant-schema-smoke-test))
 - [`git-cliff`](https://git-cliff.org/) (for changelog, release only)
 - [`cargo-release`](https://github.com/crate-ci/cargo-release) (release only)
 
@@ -103,47 +103,6 @@ unchanged. Do not edit generated files under `OUT_DIR` or infer content labels
 from guessed modalities; accessors collect the actual nested source
 discriminators defined by the composed schema.
 
-### SQLx offline query metadata
-
-The indexing-state adapter uses checked SQLx macros (`query!`/`query_as!`).
-Their compile-time verification reads the committed metadata in `.sqlx/`. The
-repository Cargo config sets `SQLX_OFFLINE=true` by default, so a normal build
-uses the committed metadata and needs no database, credentials, or network. The
-`.sqlx/` metadata is regenerated only by an explicit developer action.
-
-Install the pinned CLI once (it is never installed automatically):
-
-```bash
-cargo install sqlx-cli --version 0.9.0 --no-default-features --features sqlite --locked
-```
-
-After changing a checked query, a query shape, or a migration, regenerate the
-metadata and commit the resulting `.sqlx/` diff together with the code:
-
-```bash
-just prepare-state-queries   # regenerate .sqlx/ (bootstraps it if missing)
-just check-state-queries     # verify .sqlx/ is current without changing it
-```
-
-Both recipes run `scripts/prepare_state_queries.py` through `uv` (PEP 723, no
-third-party Python dependencies). The helper creates an ephemeral SQLite
-database in a temporary directory, runs the committed `migrations/` into it,
-and drives `cargo sqlx prepare --workspace` with `--all-targets --all-features
---locked`. It overrides `DATABASE_URL` and sets `SQLX_OFFLINE=false` only for
-its own child processes, passes `--no-dotenv`, never reads or writes `.env`, and
-removes the temporary database afterwards. `--check` fails when `.sqlx/` is
-missing or stale; it never creates or repairs metadata.
-
-When a migration or query change is expected, a normal build fails on
-missing/stale offline metadata rather than falling back to runtime-only
-queries. The helper's isolated tests need no database, CLI, or network:
-
-```bash
-./scripts/tests/test_prepare_state_queries.py -q
-# or, equivalently:
-uv run --script scripts/tests/test_prepare_state_queries.py -q
-```
-
 #### Integration tests
 
 Integration tests require a running Zotero instance. They fail clearly with an
@@ -162,6 +121,44 @@ just test-integration-read-cleanup     # remove fixtures after tests
 collections and items with a unique prefix (process ID + timestamp) and
 cleans up via a `WriteFixtureGuard` that supports explicit cleanup (failures
 surface as test errors) with an RAII fallback for unexpected exits.
+
+### Local Qdrant schema smoke test
+
+The optional native schema smoke test talks to a local Qdrant 1.19.0 service
+using the pinned `qdrant-client` 1.20.0. It is ignored in normal test runs,
+does not start a service automatically, and exercises collection-schema
+operations only: it creates a uniquely named collection and removes that
+collection afterward. It does not create points or run embeddings.
+
+Start the Podman service and wait for its REST readiness endpoint:
+
+```bash
+just qdrant-start
+just qdrant-ready
+```
+
+The service publishes REST at `127.0.0.1:6333` and gRPC at
+`127.0.0.1:6334`. It stores data in the named volume
+`zotero-mcp-qdrant-data`. `just qdrant-start` refuses to replace an existing
+container named `zotero-mcp-qdrant`; `just qdrant-stop` stops and removes only
+that disposable container and preserves the volume.
+
+Run only the explicitly ignored schema test by opting in and setting its gRPC
+endpoint:
+
+```bash
+QDRANT_GRPC_URL=http://127.0.0.1:6334 cargo nextest run --locked --all-features --run-ignored ignored-only -E 'test(local_qdrant_schema_roundtrip)'
+```
+
+Stop and remove the container when finished; the named data volume remains:
+
+```bash
+just qdrant-stop
+```
+
+The smoke test is separate from application workflows. The internal Qdrant
+schema adapter is not yet composed into production `index add` or `index sync`,
+and the existing non-dry vector-work guard remains active.
 
 ### Pre-commit hooks
 

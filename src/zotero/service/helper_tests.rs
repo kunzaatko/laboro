@@ -3,7 +3,7 @@ use crate::zotero::transport::ZoteroApiError;
 
 use super::{
     build_item_type_query, build_tag_query, compute_md5_hex, extract_created_key, extract_error_version,
-    map_progenitor_error, map_write_error, map_write_progenitor_error, mime_type_from_extension,
+    map_progenitor_error, map_write_error, mime_type_from_extension,
 };
 use progenitor_client::Error as ProgenitorError;
 
@@ -30,7 +30,7 @@ fn map_write_progenitor_error_config_variants() {
     let cases: &[fn() -> ProgenitorError<()>] =
         &[|| ProgenitorError::InvalidRequest("bad request".into()), || ProgenitorError::Custom("custom error".into())];
     for make in cases {
-        let mapped = map_write_progenitor_error(make());
+        let mapped = crate::zotero::contracts::WriteError::from(map_progenitor_error(make()));
         match mapped {
             crate::zotero::contracts::WriteError::Config(msg) => assert!(
                 msg.contains("request") || msg.contains("error"),

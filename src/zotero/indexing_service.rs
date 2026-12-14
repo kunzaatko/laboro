@@ -34,6 +34,7 @@
 
 use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::convert::TryInto;
+use std::future::Future;
 use std::path::PathBuf;
 use std::sync::OnceLock;
 
@@ -45,13 +46,11 @@ use crate::zotero::contracts::{ReadError, map_progenitor_error};
 use crate::zotero::driver::{ReadCapable, TransportClient};
 use crate::zotero::generated::zotero_web::types;
 use crate::zotero::indexing_source::{
-    AttachmentMediaType, AttachmentPayloadFields, AttachmentSource, CollectionMembership, ItemSelector,
-    LibraryIdentity, ObjectVersion, ObservationSource, ParentPayloadFields, ResolvedAttachmentMetadata,
-    ResolvedAttachmentTarget, ResolvedParentItem, ServerId, SourceOutcome, TitleDisambiguator, TitleSelector,
-    ZoteroObservationIdentity, is_canonical_attachment_key,
+    AttachmentMediaType, AttachmentSource, CollectionMembership, ItemSelector, LibraryIdentity, ObjectVersion,
+    ObservationSource, ResolvedAttachmentMetadata, ResolvedAttachmentTarget, ResolvedParentItem, ServerId,
+    SourceOutcome, TitleDisambiguator, TitleSelector, ZoteroObservationIdentity, is_canonical_attachment_key,
 };
 use crate::zotero::service::ZoteroService;
-use crate::zotero::transport::{extract_version, server_id_from};
 
 mod source_projection {
     use super::{IndexingSourceError, validate_item, zotero_datetime};
@@ -95,14 +94,6 @@ pub(crate) enum IndexingSourceError {
     /// No parent item matched the key or normalized title.
     #[error("no parent item matches the selector")]
     ParentNotFound,
-    /// No child attachment satisfied the parent/`application/pdf` contract.
-    #[error("no compatible PDF attachment under parent {0}")]
-    #[cfg_attr(not(test), expect(dead_code, reason = "deferred integration; wire in or delete (bd ZoteroMCP-irh)"))]
-    NoCompatibleAttachment(String),
-    /// More than one child attachment satisfied the contract.
-    #[error("ambiguous PDF attachments under parent {0}: {1}")]
-    #[cfg_attr(not(test), expect(dead_code, reason = "deferred integration; wire in or delete (bd ZoteroMCP-irh)"))]
-    AmbiguousAttachment(String, String),
     /// A raw read could not be decoded into its expected shape.
     #[error("indexing-source decode failed: {0}")]
     Decode(String),
@@ -116,133 +107,6 @@ pub(crate) enum IndexingSourceError {
     },
 }
 
-/// One changed Zotero object version observation: object key and version.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(not(test), expect(dead_code, reason = "deferred integration; wire in or delete (bd ZoteroMCP-irh)"))]
-pub(crate) struct ChangedVersion {
-    pub(crate) key: String,
-    pub(crate) version: ObjectVersion,
-}
-
-/// The authoritative deleted-key observations from one `/deleted?since=`
-/// response. These keys are authoritative permanent-deletion evidence; an
-/// isolated item/file 404 is never treated as deletion.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-#[cfg_attr(not(test), expect(dead_code, reason = "deferred integration; wire in or delete (bd ZoteroMCP-irh)"))]
-pub(crate) struct DeletedKeys {
-    pub(crate) items: Vec<String>,
-    pub(crate) collections: Vec<String>,
-    pub(crate) tags: Vec<String>,
-    pub(crate) searches: Vec<String>,
-}
-
-/// Library-version observations captured from every reconciliation response.
-///
-/// Zotero documents `Last-Modified-Version` as the library version at the
-/// time of each multi-object response; versions are monotonically increasing
-/// but not sequential. A reconciliation pass is stable only when every
-/// observed response reports the same version; otherwise the pass must
-/// restart from the previously committed cursor.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-#[cfg_attr(not(test), expect(dead_code, reason = "deferred integration; wire in or delete (bd ZoteroMCP-irh)"))]
-pub(crate) struct VersionObservations {
-    observed: Vec<Option<i64>>,
-}
-
-impl VersionObservations {
-    /// Records one response's `Last-Modified-Version` observation.
-    #[cfg_attr(not(test), expect(dead_code, reason = "deferred integration; wire in or delete (bd ZoteroMCP-irh)"))]
-    pub(crate) fn observe(&mut self, library_version: Option<i64>) {
-        self.observed.push(library_version);
-    }
-
-    /// The candidate next library version only when EVERY observed response
-    /// reported the same version; `None` when any response omitted the
-    /// header, observations disagree, or nothing was observed. A missing
-    /// observation is instability, never silently skipped.
-    #[cfg_attr(not(test), expect(dead_code, reason = "deferred integration; wire in or delete (bd ZoteroMCP-irh)"))]
-    pub(crate) fn stable_candidate(&self) -> Option<i64> {
-        if self.observed.is_empty() {
-            return None;
-        }
-        let first = self.observed[0]?;
-        self.observed.iter().all(|version| *version == Some(first)).then_some(first)
-    }
-
-    /// Whether responses disagreed (the pass must restart).
-    #[cfg_attr(not(test), expect(dead_code, reason = "deferred integration; wire in or delete (bd ZoteroMCP-irh)"))]
-    pub(crate) fn is_unstable(&self) -> bool {
-        !self.observed.is_empty() && self.stable_candidate().is_none()
-    }
-}
-
-/// The complete read-side result of one stable-version reconciliation pass
-/// from committed cursor `V` (`zotero-indexing-source-contract` steps 1-5).
-///
-/// This value carries observations only. Draft construction, the atomic
-/// jobs/cursor transaction, and dispatch belong to the semantic orchestrator
-/// (Phase 5); Zotero never writes ledger state.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-#[cfg_attr(not(test), expect(dead_code, reason = "deferred integration; wire in or delete (bd ZoteroMCP-irh)"))]
-pub(crate) struct ReconciliationObservations {
-    pub(crate) changed_item_versions: Vec<ChangedVersion>,
-    pub(crate) changed_collection_versions: Vec<ChangedVersion>,
-    pub(crate) deleted: DeletedKeys,
-    pub(crate) versions: VersionObservations,
-    /// The `Zotero-Server-ID` observed on local reconciliation responses;
-    /// `None` for web reads. A changed server ID starts a new local cursor
-    /// partition.
-    pub(crate) server_id: Option<ServerId>,
-    /// Whether the observed server identity is usable for this source's
-    /// cursor partition: local reads require every response to report the
-    /// same present `Zotero-Server-ID`; Web reads carry no server identity.
-    /// `false` marks the pass unusable.
-    pub(crate) server_id_stable: bool,
-}
-
-impl ReconciliationObservations {
-    /// The one cursor gate for a reconciliation pass: the candidate next
-    /// library version only when every version observation agrees AND the
-    /// observed server identity is usable for this source's partition.
-    /// Callers consume this accessor instead of testing the underlying
-    /// signals independently.
-    #[cfg_attr(not(test), expect(dead_code, reason = "deferred integration; wire in or delete (bd ZoteroMCP-irh)"))]
-    pub(crate) fn stable_candidate(&self) -> Option<i64> {
-        if !self.server_id_stable {
-            return None;
-        }
-        self.versions.stable_candidate()
-    }
-}
-
-/// One curated changed-item record produced by batched key fetch: identity,
-/// classification, and (for regular items) the curated payload projection.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(not(test), expect(dead_code, reason = "deferred integration; wire in or delete (bd ZoteroMCP-irh)"))]
-pub(crate) struct ChangedItem {
-    pub(crate) key: String,
-    pub(crate) version: ObjectVersion,
-    pub(crate) item_type: String,
-    pub(crate) parent_item: Option<String>,
-    /// Positive operational evidence only; false does not assert that a Web
-    /// response with an omitted flag proves the item is not trashed.
-    pub(crate) confirmed_trashed: bool,
-    /// Curated payload projection for regular (non-attachment) items.
-    pub(crate) payload: Option<ParentPayloadFields>,
-    /// Attachment metadata for attachment items (filename is NFC-validated
-    /// by the freshness contract when a target is built from it).
-    pub(crate) attachment: Option<ChangedAttachmentMetadata>,
-}
-
-/// Attachment-specific metadata carried on a changed attachment record.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(not(test), expect(dead_code, reason = "deferred integration; wire in or delete (bd ZoteroMCP-irh)"))]
-pub(crate) struct ChangedAttachmentMetadata {
-    pub(crate) payload: AttachmentPayloadFields,
-    pub(crate) md5: Option<String>,
-    pub(crate) mtime_ms: Option<String>,
-}
-
 /// One child-attachment metadata result. The key is retained even when the
 /// individual attachment is incompatible or its metadata cannot be curated,
 /// allowing the caller to report a per-target warning without aborting sibling
@@ -253,25 +117,10 @@ pub(crate) struct AttachmentMetadataResolution {
     pub(crate) result: Result<ResolvedAttachmentMetadata, IndexingSourceError>,
 }
 
-/// A curated changed collection record: key, version, name, and parent key.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(not(test), expect(dead_code, reason = "deferred integration; wire in or delete (bd ZoteroMCP-irh)"))]
-pub(crate) struct ChangedCollection {
-    pub(crate) key: String,
-    pub(crate) version: ObjectVersion,
-    pub(crate) name: String,
-    pub(crate) parent_key: Option<String>,
-}
-
 /// Page size for paginated reads. Zotero's `format=versions` responses are
 /// exempt from the ordinary 100-result maximum, but a bounded page keeps
 /// memory predictable and every loop uniform.
 const PAGE_LIMIT: u32 = 100;
-
-/// The maximum number of item keys per batched `itemKey` request
-/// (Zotero web API limit).
-#[cfg_attr(not(test), expect(dead_code, reason = "deferred integration; wire in or delete (bd ZoteroMCP-irh)"))]
-const MAX_BATCH_KEYS: usize = 50;
 
 /// Lazily-built no-redirect client for the local `file://` redirect probe.
 ///
@@ -319,19 +168,7 @@ pub(crate) trait IndexingSourceReads {
     /// Resolves the byte source only after metadata planning has requested it.
     async fn resolve_attachment_bytes(
         &self,
-        library: LibraryIdentity,
         metadata: &ResolvedAttachmentMetadata,
-    ) -> Result<ResolvedAttachmentTarget, IndexingSourceError>;
-
-    /// Resolves the compatible PDF attachment under a verified parent using
-    /// THIS transport only: a local service probes the local file redirect; a
-    /// remote service yields a Web-binary source. The local-to-Web fallback
-    /// policy is composed by the driver, which owns both transports.
-    #[cfg_attr(not(test), expect(dead_code, reason = "deferred integration; wire in or delete (bd ZoteroMCP-irh)"))]
-    async fn resolve_indexing_attachment(
-        &self,
-        library: LibraryIdentity,
-        parent: &ResolvedParentItem,
     ) -> Result<ResolvedAttachmentTarget, IndexingSourceError>;
 
     /// Resolves the parent items reachable through the union of the selected
@@ -353,19 +190,6 @@ pub(crate) trait IndexingSourceReads {
         &self,
         attachment_key: &str,
     ) -> Result<futures::stream::BoxStream<'static, Result<bytes::Bytes, std::io::Error>>, SourceOutcome>;
-
-    /// Reads one stable-version reconciliation pass from `since`.
-    #[cfg_attr(not(test), expect(dead_code, reason = "deferred integration; wire in or delete (bd ZoteroMCP-irh)"))]
-    async fn read_reconciliation(&self, since: i64) -> Result<ReconciliationObservations, IndexingSourceError>;
-
-    /// Fetches changed items by key in documented batch sizes (max 50 keys
-    /// per request), projected into curated records.
-    #[cfg_attr(not(test), expect(dead_code, reason = "deferred integration; wire in or delete (bd ZoteroMCP-irh)"))]
-    async fn fetch_changed_items(&self, keys: &[String]) -> Result<Vec<ChangedItem>, IndexingSourceError>;
-
-    /// Fetches changed collections by key (one request per key).
-    #[cfg_attr(not(test), expect(dead_code, reason = "deferred integration; wire in or delete (bd ZoteroMCP-irh)"))]
-    async fn fetch_changed_collections(&self, keys: &[String]) -> Result<Vec<ChangedCollection>, IndexingSourceError>;
 }
 
 impl<TClient> IndexingSourceReads for ZoteroService<TClient>
@@ -403,56 +227,57 @@ where
     async fn resolve_all_parent_items(&self) -> Result<Vec<ResolvedParentItem>, IndexingSourceError> {
         let lt = types::LibraryType::from(self.library_type);
         let mut items = Vec::new();
-        let mut start = 0_u32;
-        loop {
-            let sdk = self.gateway().sdk().clone();
-            let library_id = self.library_id;
-            let page_start = start;
-            let rv = self
-                .gateway()
-                .execute(RequestClass::get(), move || {
-                    let sdk = sdk.clone();
-                    async move {
-                        sdk.list_items()
-                            .library_type(lt)
-                            .library_id(library_id)
-                            .start(page_start)
-                            .limit(page_limit())
-                            .zotero_api_version(3)
-                            .send()
-                            .await
+        paged(
+            PageEnd::TotalOrShort,
+            |start| async move {
+                let sdk = self.gateway().sdk().clone();
+                let library_id = self.library_id;
+                let rv = self
+                    .gateway()
+                    .execute(RequestClass::get(), move || {
+                        let sdk = sdk.clone();
+                        async move {
+                            sdk.list_items()
+                                .library_type(lt)
+                                .library_id(library_id)
+                                .start(start)
+                                .limit(page_limit())
+                                .zotero_api_version(3)
+                                .send()
+                                .await
+                        }
+                    })
+                    .await
+                    .map_err(map_progenitor_error)?;
+                let versioned = ZoteroService::<TClient>::versioned(rv);
+                let page = match versioned.data {
+                    types::ItemsResponse::ItemArray(page) => page,
+                    types::ItemsResponse::VersionMap(_) => {
+                        return Err(IndexingSourceError::Decode(
+                            "all-parent listing unexpectedly returned a versions map".to_owned(),
+                        ));
                     }
+                };
+                Ok(Page {
+                    len: page.len() as u64,
+                    total: versioned.total_results,
+                    data: (page, versioned.server_id),
                 })
-                .await
-                .map_err(map_progenitor_error)?;
-            let versioned = ZoteroService::<TClient>::versioned(rv);
-            let total = versioned.total_results;
-            let server_id = versioned.server_id;
-            let page = match versioned.data {
-                types::ItemsResponse::ItemArray(page) => page,
-                types::ItemsResponse::VersionMap(_) => {
-                    return Err(IndexingSourceError::Decode(
-                        "all-parent listing unexpectedly returned a versions map".to_owned(),
-                    ));
+            },
+            |(page, server_id)| {
+                for item in page {
+                    // `/items` lists top-level records. Keep the explicit checks so
+                    // malformed or unusual responses cannot turn notes/children
+                    // into indexing parents.
+                    if item.data.item_type == "attachment" || item.data.parent_item.is_some() {
+                        continue;
+                    }
+                    items.push((item, server_id.clone()));
                 }
-            };
-            let page_len = page.len() as u32;
-            for item in page {
-                // `/items` lists top-level records. Keep the explicit checks so
-                // malformed or unusual responses cannot turn notes/children
-                // into indexing parents.
-                if item.data.item_type == "attachment" || item.data.parent_item.is_some() {
-                    continue;
-                }
-                items.push((item, server_id.clone()));
-            }
-            if page_len == 0
-                || total.map(|total| u64::from(start) + u64::from(page_len) >= total).unwrap_or(page_len < PAGE_LIMIT)
-            {
-                break;
-            }
-            start += page_len;
-        }
+                Ok(())
+            },
+        )
+        .await?;
 
         let mut parents = Vec::with_capacity(items.len());
         for (item, server_id) in items {
@@ -501,7 +326,6 @@ where
 
     async fn resolve_attachment_bytes(
         &self,
-        library: LibraryIdentity,
         metadata: &ResolvedAttachmentMetadata,
     ) -> Result<ResolvedAttachmentTarget, IndexingSourceError> {
         let link_mode = metadata.payload.link_mode.as_deref();
@@ -541,51 +365,7 @@ where
                 });
             }
         };
-        attachment_target_from_metadata(library, metadata, source)
-    }
-
-    async fn resolve_indexing_attachment(
-        &self,
-        library: LibraryIdentity,
-        parent: &ResolvedParentItem,
-    ) -> Result<ResolvedAttachmentTarget, IndexingSourceError> {
-        let (mut children, server_id) = self.list_attachment_children(parent.key.as_str()).await?;
-
-        // Attachment-first observation: when the parent record carries the
-        // attachment key whose `parentItem` pointed at it, that key pins the
-        // target. This keeps refresh runs stable when several children
-        // satisfy the compatibility contract, where key-sorted selection
-        // would otherwise be arbitrary.
-        if let Some(selected) = parent.selected_attachment_key.as_deref() {
-            let Some(child) = children.into_iter().find(|item| item.key == selected) else {
-                return Err(IndexingSourceError::SourceUnavailable {
-                    outcome: SourceOutcome::RetryablyUnavailable {
-                        reason: format!("pinned attachment {selected} is absent from the fresh child listing"),
-                    },
-                });
-            };
-            let metadata = self.curate_attachment_metadata(library, parent, &child, server_id)?;
-            return self.resolve_attachment_bytes(library, &metadata).await;
-        }
-
-        children.sort_by(|left, right| left.key.cmp(&right.key));
-        let mut compatible = Vec::new();
-        for child in children {
-            if let Ok(metadata) = self.curate_attachment_metadata(library, parent, &child, server_id.clone()) {
-                compatible.push(metadata);
-            }
-        }
-        let attachment = match compatible.as_slice() {
-            [] => return Err(IndexingSourceError::NoCompatibleAttachment(parent.key.clone())),
-            [one] => one,
-            many => {
-                return Err(IndexingSourceError::AmbiguousAttachment(
-                    parent.key.clone(),
-                    many.iter().map(|metadata| metadata.key.as_str()).collect::<Vec<_>>().join(", "),
-                ));
-            }
-        };
-        self.resolve_attachment_bytes(library, attachment).await
+        Ok(ResolvedAttachmentTarget::from_metadata(metadata, source))
     }
 
     async fn resolve_collection_parents(
@@ -732,118 +512,15 @@ where
             .map(|chunk| chunk.map_err(|error| std::io::Error::other(error.to_string())))
             .boxed())
     }
-
-    async fn read_reconciliation(&self, since: i64) -> Result<ReconciliationObservations, IndexingSourceError> {
-        let mut observations = ReconciliationObservations::default();
-
-        let (item_versions, item_pages) = self.read_item_versions_pages(since).await?;
-        observations.changed_item_versions = item_versions;
-
-        let (collection_versions, collection_pages) = self.read_collection_versions_pages(since).await?;
-        observations.changed_collection_versions = collection_versions;
-
-        let (deleted, deleted_version, deleted_server) = self.read_deleted(since).await?;
-        observations.deleted = deleted;
-
-        // Every page of every response contributes one observation; the
-        // deleted response contributes the final one.
-        for page in item_pages.iter().chain(collection_pages.iter()) {
-            observations.versions.observe(page.library_version);
-        }
-        observations.versions.observe(deleted_version);
-
-        // The server identity must be identical across every observed
-        // response; any disagreement or mix of present/absent marks the
-        // partition unstable. A local cursor SHALL include
-        // `Zotero-Server-ID`, so a local pass whose responses all omit the
-        // header is unusable too; Web reads carry no server identity.
-        let mut server_ids: Vec<Option<&ServerId>> =
-            item_pages.iter().chain(collection_pages.iter()).map(|page| page.server_id.as_ref()).collect();
-        server_ids.push(deleted_server.as_ref());
-        let all_absent = server_ids.iter().all(Option::is_none);
-        let all_equal = server_ids.iter().all(|id| *id == server_ids[0]);
-        observations.server_id = server_ids[0].cloned();
-        observations.server_id_stable = match self.gateway().source {
-            Source::Local => all_equal && !all_absent,
-            Source::Remote => all_equal,
-        };
-
-        Ok(observations)
-    }
-
-    async fn fetch_changed_items(&self, keys: &[String]) -> Result<Vec<ChangedItem>, IndexingSourceError> {
-        let lt = types::LibraryType::from(self.library_type);
-        let mut items = Vec::with_capacity(keys.len());
-        let mut collection_nodes = BTreeMap::new();
-        for batch in keys.chunks(MAX_BATCH_KEYS) {
-            let joined = batch.join(",");
-            let sdk = self.gateway().sdk().clone();
-            let library_id = self.library_id;
-            let rv = self
-                .gateway()
-                .execute(RequestClass::get(), move || {
-                    let sdk = sdk.clone();
-                    let joined = joined.clone();
-                    async move {
-                        sdk.list_items()
-                            .library_type(lt)
-                            .library_id(library_id)
-                            .item_key(joined.as_str())
-                            .zotero_api_version(3)
-                            .send()
-                            .await
-                    }
-                })
-                .await
-                .map_err(map_progenitor_error)?;
-            match rv.into_inner() {
-                types::ItemsResponse::ItemArray(page) => {
-                    for item in page {
-                        items.push(self.curate_changed_item(item, &mut collection_nodes).await?);
-                    }
-                }
-                types::ItemsResponse::VersionMap(_) => {
-                    return Err(IndexingSourceError::Decode(
-                        "changed-item batch read unexpectedly returned a versions map".to_owned(),
-                    ));
-                }
-            }
-        }
-        Ok(items)
-    }
-
-    async fn fetch_changed_collections(&self, keys: &[String]) -> Result<Vec<ChangedCollection>, IndexingSourceError> {
-        let mut collections = Vec::with_capacity(keys.len());
-        for key in keys {
-            let collection = self.fetch_collection(key).await?;
-            collections.push(ChangedCollection {
-                key: collection.key,
-                version: collection.version,
-                name: collection.name,
-                parent_key: collection.parent_key,
-            });
-        }
-        Ok(collections)
-    }
 }
 
 use crate::zotero::transport::ZoteroApiError;
 
-/// One raw response observation: the `Last-Modified-Version` and
-/// `Zotero-Server-ID` header values as sent.
+/// One fetched collection: key, name, and parent key (used for ancestor-path
+/// resolution).
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(not(test), expect(dead_code, reason = "deferred integration; wire in or delete (bd ZoteroMCP-irh)"))]
-pub(crate) struct PageObservation {
-    pub(crate) library_version: Option<i64>,
-    pub(crate) server_id: Option<ServerId>,
-}
-
-/// A fetched collection record.
-#[derive(Debug, Clone)]
 struct FetchedCollection {
     key: String,
-    #[cfg_attr(not(test), expect(dead_code, reason = "deferred integration; wire in or delete (bd ZoteroMCP-irh)"))]
-    version: ObjectVersion,
     name: String,
     parent_key: Option<String>,
 }
@@ -870,57 +547,59 @@ where
             .try_into()
             .map_err(|_| IndexingSourceError::Decode(format!("invalid parent item key {parent_key}")))?;
         let mut children = Vec::new();
-        let mut start = 0_u32;
         let mut observed_server_id = None;
-        loop {
-            let sdk = self.gateway().sdk().clone();
-            let library_id = self.library_id;
-            let page_start = start;
-            let page_item_key = item_key.clone();
-            let rv = self
-                .gateway()
-                .execute(RequestClass::get(), move || {
-                    let sdk = sdk.clone();
-                    let page_item_key = page_item_key.clone();
-                    async move {
-                        sdk.list_item_children()
-                            .library_type(lt)
-                            .library_id(library_id)
-                            .item_key(page_item_key)
-                            .item_type("attachment")
-                            .start(page_start)
-                            .limit(page_limit())
-                            .zotero_api_version(3)
-                            .send()
-                            .await
-                    }
-                })
-                .await
-                .map_err(map_progenitor_error)?;
-            let versioned = ZoteroService::<TClient>::versioned(rv);
-            match &observed_server_id {
-                Some(expected) if expected != &versioned.server_id => {
-                    return Err(IndexingSourceError::SourceUnavailable {
-                        outcome: SourceOutcome::RetryablyUnavailable {
-                            reason: "Zotero server identity changed during attachment-child pagination".to_owned(),
-                        },
-                    });
+        paged(
+            PageEnd::TotalOrShort,
+            |start| {
+                let item_key = item_key.clone();
+                async move {
+                    let sdk = self.gateway().sdk().clone();
+                    let library_id = self.library_id;
+                    let rv = self
+                        .gateway()
+                        .execute(RequestClass::get(), move || {
+                            let sdk = sdk.clone();
+                            let item_key = item_key.clone();
+                            async move {
+                                sdk.list_item_children()
+                                    .library_type(lt)
+                                    .library_id(library_id)
+                                    .item_key(item_key)
+                                    .item_type("attachment")
+                                    .start(start)
+                                    .limit(page_limit())
+                                    .zotero_api_version(3)
+                                    .send()
+                                    .await
+                            }
+                        })
+                        .await
+                        .map_err(map_progenitor_error)?;
+                    let versioned = ZoteroService::<TClient>::versioned(rv);
+                    Ok(Page {
+                        len: versioned.data.len() as u64,
+                        total: versioned.total_results,
+                        data: (versioned.data, versioned.server_id),
+                    })
                 }
-                None => observed_server_id = Some(versioned.server_id.clone()),
-                _ => {}
-            }
-            let total = versioned.total_results;
-            let page_len = versioned.data.len() as u32;
-            children.extend(versioned.data);
-            if page_len == 0
-                || !total.map(|total| u64::from(start) + u64::from(page_len) < total).unwrap_or(page_len == PAGE_LIMIT)
-            {
-                break;
-            }
-            start = start
-                .checked_add(page_len)
-                .ok_or_else(|| IndexingSourceError::Decode("attachment-child pagination offset overflow".to_owned()))?;
-        }
+            },
+            |(page, server_id)| {
+                match &observed_server_id {
+                    Some(expected) if expected != &server_id => {
+                        return Err(IndexingSourceError::SourceUnavailable {
+                            outcome: SourceOutcome::RetryablyUnavailable {
+                                reason: "Zotero server identity changed during attachment-child pagination".to_owned(),
+                            },
+                        });
+                    }
+                    None => observed_server_id = Some(server_id),
+                    _ => {}
+                }
+                children.extend(page);
+                Ok(())
+            },
+        )
+        .await?;
         Ok((children, observed_server_id.flatten()))
     }
 
@@ -928,40 +607,110 @@ where
     async fn list_all_collections(&self) -> Result<Vec<types::Collection>, IndexingSourceError> {
         let lt = types::LibraryType::from(self.library_type);
         let mut collections = Vec::new();
-        let mut start = 0_u32;
-        loop {
-            let sdk = self.gateway().sdk().clone();
-            let library_id = self.library_id;
-            let page_start = start;
-            let rv = self
-                .gateway()
-                .execute(RequestClass::get(), move || {
-                    let sdk = sdk.clone();
-                    async move {
-                        sdk.list_collections()
-                            .library_type(lt)
-                            .library_id(library_id)
-                            .start(page_start)
-                            .limit(page_limit())
-                            .zotero_api_version(3)
-                            .send()
-                            .await
-                    }
+        paged(
+            PageEnd::TotalOrShort,
+            |start| async move {
+                let sdk = self.gateway().sdk().clone();
+                let library_id = self.library_id;
+                let rv = self
+                    .gateway()
+                    .execute(RequestClass::get(), move || {
+                        let sdk = sdk.clone();
+                        async move {
+                            sdk.list_collections()
+                                .library_type(lt)
+                                .library_id(library_id)
+                                .start(start)
+                                .limit(page_limit())
+                                .zotero_api_version(3)
+                                .send()
+                                .await
+                        }
+                    })
+                    .await
+                    .map_err(map_progenitor_error)?;
+                let versioned = ZoteroService::<TClient>::versioned_collections(rv)?;
+                Ok(Page {
+                    len: versioned.data.len() as u64,
+                    total: versioned.total_results,
+                    data: versioned.data,
                 })
-                .await
-                .map_err(map_progenitor_error)?;
-            let versioned = ZoteroService::<TClient>::versioned_collections(rv)?;
-            let total = versioned.total_results;
-            let page_len = versioned.data.len() as u32;
-            collections.extend(versioned.data);
-            if page_len == 0
-                || total.map(|total| u64::from(start) + u64::from(page_len) >= total).unwrap_or(page_len < PAGE_LIMIT)
-            {
-                break;
-            }
-            start += page_len;
-        }
+            },
+            |page| {
+                collections.extend(page);
+                Ok(())
+            },
+        )
+        .await?;
         Ok(collections)
+    }
+
+    /// Curates one compatible child attachment without touching its bytes.
+    fn curate_attachment_metadata(
+        &self,
+        library: LibraryIdentity,
+        parent: &ResolvedParentItem,
+        item: &types::Item,
+        server_id: Option<ServerId>,
+    ) -> Result<ResolvedAttachmentMetadata, IndexingSourceError> {
+        check_envelope(item)?;
+        if item.data.item_type != "attachment" {
+            return Err(IndexingSourceError::SourceUnavailable {
+                outcome: SourceOutcome::IncompatibleAttachment {
+                    reason: format!("item {} is no longer an attachment", item.key),
+                },
+            });
+        }
+        let Some(current_parent) = item.data.parent_item.as_deref() else {
+            return Err(IndexingSourceError::SourceUnavailable {
+                outcome: SourceOutcome::RetryablyUnavailable {
+                    reason: format!("attachment {} has no current parentItem metadata", item.key),
+                },
+            });
+        };
+        if !is_canonical_attachment_key(current_parent) {
+            return Err(IndexingSourceError::SourceUnavailable {
+                outcome: SourceOutcome::RetryablyUnavailable {
+                    reason: format!("attachment {} has invalid current parentItem metadata", item.key),
+                },
+            });
+        }
+        if current_parent != parent.key {
+            return Err(IndexingSourceError::SourceUnavailable {
+                outcome: SourceOutcome::IncompatibleAttachment {
+                    reason: format!("attachment {} no longer belongs to parent {}", item.key, parent.key),
+                },
+            });
+        }
+        let media = AttachmentMediaType::from_declared(item.data.content_type.as_deref());
+        let Some(typed_media) = media.typed.as_ref() else {
+            return Err(IndexingSourceError::SourceUnavailable {
+                outcome: SourceOutcome::IncompatibleAttachment {
+                    reason: format!("attachment {} has missing or invalid contentType metadata", item.key),
+                },
+            });
+        };
+        if !media.is_pdf_extraction_target() {
+            return Err(IndexingSourceError::SourceUnavailable {
+                outcome: SourceOutcome::IncompatibleAttachment {
+                    reason: format!("attachment {} has known non-PDF contentType {typed_media}", item.key),
+                },
+            });
+        }
+        let payload = source_projection::project_attachment_fields(item)?;
+        let version = ObjectVersion(item.version);
+        ResolvedAttachmentMetadata::new(
+            library,
+            item.key.clone(),
+            parent.key.clone(),
+            version,
+            ZoteroObservationIdentity::new(observation_source(self.gateway().source), Some(version), server_id),
+            payload,
+            item.data.md5.as_deref(),
+            item.data.mtime.map(|value| value.to_string()).as_deref(),
+            None,
+        )
+        .map_err(|error| IndexingSourceError::Decode(error.to_string()))
     }
 
     /// Fetches one collection by key through the typed SDK.
@@ -991,132 +740,12 @@ where
         let versioned = ZoteroService::<TClient>::versioned(rv);
         Ok(FetchedCollection {
             key: versioned.data.key,
-            version: ObjectVersion(versioned.data.version),
             name: versioned.data.data.name,
             parent_key: versioned.data.data.parent_collection.and_then(|parent| match parent {
                 types::CollectionDataParentCollection::String(key) => Some(key),
                 types::CollectionDataParentCollection::Boolean(_) => None,
             }),
         })
-    }
-
-    /// Curates one compatible child attachment without touching its bytes.
-    fn curate_attachment_metadata(
-        &self,
-        library: LibraryIdentity,
-        parent: &ResolvedParentItem,
-        item: &types::Item,
-        server_id: Option<ServerId>,
-    ) -> Result<ResolvedAttachmentMetadata, IndexingSourceError> {
-        validate_item(item)?;
-        validate_item_type(item)?;
-        require_not_trashed(item)?;
-        if item.data.item_type != "attachment" {
-            return Err(IndexingSourceError::SourceUnavailable {
-                outcome: SourceOutcome::ConfirmedIncompatibleAttachment {
-                    reason: format!("item {} is no longer an attachment", item.key),
-                },
-            });
-        }
-        let Some(current_parent) = item.data.parent_item.as_deref() else {
-            return Err(IndexingSourceError::SourceUnavailable {
-                outcome: SourceOutcome::RetryablyUnavailable {
-                    reason: format!("attachment {} has no current parentItem metadata", item.key),
-                },
-            });
-        };
-        if !is_canonical_attachment_key(current_parent) {
-            return Err(IndexingSourceError::SourceUnavailable {
-                outcome: SourceOutcome::RetryablyUnavailable {
-                    reason: format!("attachment {} has invalid current parentItem metadata", item.key),
-                },
-            });
-        }
-        if current_parent != parent.key {
-            return Err(IndexingSourceError::SourceUnavailable {
-                outcome: SourceOutcome::ConfirmedDetached,
-            });
-        }
-        let media = AttachmentMediaType::from_declared(item.data.content_type.as_deref());
-        let Some(typed_media) = media.typed.as_ref() else {
-            return Err(IndexingSourceError::SourceUnavailable {
-                outcome: SourceOutcome::IncompatibleAttachment {
-                    reason: format!("attachment {} has missing or invalid contentType metadata", item.key),
-                },
-            });
-        };
-        if !media.is_pdf_extraction_target() {
-            return Err(IndexingSourceError::SourceUnavailable {
-                outcome: SourceOutcome::ConfirmedIncompatibleAttachment {
-                    reason: format!("attachment {} has known non-PDF contentType {typed_media}", item.key),
-                },
-            });
-        }
-        let payload = source_projection::project_attachment_fields(item)?;
-        let version = ObjectVersion(item.version);
-        ResolvedAttachmentMetadata::new(
-            library,
-            item.key.clone(),
-            parent.key.clone(),
-            version,
-            ZoteroObservationIdentity::new(observation_source(self.gateway().source), Some(version), server_id),
-            payload,
-            item.data.md5.as_deref(),
-            item.data.mtime.map(|value| value.to_string()).as_deref(),
-            None,
-        )
-        .map_err(|error| IndexingSourceError::Decode(error.to_string()))
-    }
-
-    /// Projects one changed item through the generated source adapter. Parent
-    /// memberships are resolved with the same full-path enrichment as direct
-    /// reads; one cache is shared across the entire changed-item batch.
-    #[cfg_attr(not(test), expect(dead_code, reason = "deferred integration; wire in or delete (bd ZoteroMCP-irh)"))]
-    async fn curate_changed_item(
-        &self,
-        item: types::Item,
-        collection_nodes: &mut BTreeMap<String, CollectionNode>,
-    ) -> Result<ChangedItem, IndexingSourceError> {
-        validate_item(&item)?;
-        validate_item_type(&item)?;
-        let confirmed_trashed = confirmed_trashed(&item.data)?;
-        if item.data.item_type == "attachment" {
-            let payload = source_projection::project_attachment_fields(&item)?;
-            let item_type = payload
-                .item_type
-                .clone()
-                .ok_or_else(|| IndexingSourceError::Decode("attachment projection omitted itemType".to_owned()))?;
-            let parent_item = payload.parent_item.clone();
-            Ok(ChangedItem {
-                confirmed_trashed,
-                key: item.key.clone(),
-                version: ObjectVersion(item.version),
-                item_type,
-                parent_item,
-                payload: None,
-                attachment: Some(ChangedAttachmentMetadata {
-                    payload,
-                    md5: item.data.md5.clone(),
-                    mtime_ms: item.data.mtime.map(|value| value.to_string()),
-                }),
-            })
-        } else {
-            let mut payload = source_projection::project_parent_fields(&item)?;
-            payload.collections = self.resolve_membership_records(&item.data.collections, collection_nodes).await?;
-            let item_type = payload
-                .item_type
-                .clone()
-                .ok_or_else(|| IndexingSourceError::Decode("parent projection omitted itemType".to_owned()))?;
-            Ok(ChangedItem {
-                confirmed_trashed,
-                key: item.key.clone(),
-                version: ObjectVersion(item.version),
-                item_type,
-                parent_item: item.data.parent_item.clone(),
-                payload: Some(payload),
-                attachment: None,
-            })
-        }
     }
 
     /// Lists the direct child collections of one collection, following
@@ -1127,39 +756,46 @@ where
             .try_into()
             .map_err(|_| IndexingSourceError::Decode(format!("invalid collection key {collection_key}")))?;
         let mut children = Vec::new();
-        let mut start: u32 = 0;
-        loop {
-            let sdk = self.gateway().sdk().clone();
-            let key = key.clone();
-            let library_id = self.library_id;
-            let page_start = start;
-            let rv = self
-                .gateway()
-                .execute(RequestClass::get(), move || {
-                    let sdk = sdk.clone();
-                    let key = key.clone();
-                    async move {
-                        sdk.list_subcollections()
-                            .library_type(lt)
-                            .library_id(library_id)
-                            .collection_key(key)
-                            .start(page_start)
-                            .limit(page_limit())
-                            .zotero_api_version(3)
-                            .send()
-                            .await
-                    }
-                })
-                .await
-                .map_err(map_progenitor_error)?;
-            let page = rv.into_inner();
-            let page_len = page.len() as u32;
-            children.extend(page);
-            if page_len < PAGE_LIMIT {
-                break;
-            }
-            start += page_len;
-        }
+        paged(
+            PageEnd::ShortPage,
+            |start| {
+                let key = key.clone();
+                async move {
+                    let sdk = self.gateway().sdk().clone();
+                    let library_id = self.library_id;
+                    let rv = self
+                        .gateway()
+                        .execute(RequestClass::get(), move || {
+                            let sdk = sdk.clone();
+                            let key = key.clone();
+                            async move {
+                                sdk.list_subcollections()
+                                    .library_type(lt)
+                                    .library_id(library_id)
+                                    .collection_key(key)
+                                    .start(start)
+                                    .limit(page_limit())
+                                    .zotero_api_version(3)
+                                    .send()
+                                    .await
+                            }
+                        })
+                        .await
+                        .map_err(map_progenitor_error)?;
+                    let page = rv.into_inner();
+                    Ok(Page {
+                        len: page.len() as u64,
+                        total: None,
+                        data: page,
+                    })
+                }
+            },
+            |page| {
+                children.extend(page);
+                Ok(())
+            },
+        )
+        .await?;
         Ok(children)
     }
 
@@ -1171,39 +807,46 @@ where
             .try_into()
             .map_err(|_| IndexingSourceError::Decode(format!("invalid collection key {collection_key}")))?;
         let mut keys = Vec::new();
-        let mut start: u32 = 0;
-        let library_id = self.library_id;
-        loop {
-            let sdk = self.gateway().sdk().clone();
-            let key = key.clone();
-            let page_start = start;
-            let rv = self
-                .gateway()
-                .execute(RequestClass::get(), move || {
-                    let sdk = sdk.clone();
-                    let key = key.clone();
-                    async move {
-                        sdk.list_collection_items()
-                            .library_type(lt)
-                            .library_id(library_id)
-                            .collection_key(key)
-                            .start(page_start)
-                            .limit(page_limit())
-                            .zotero_api_version(3)
-                            .send()
-                            .await
-                    }
-                })
-                .await
-                .map_err(map_progenitor_error)?;
-            let versioned = ZoteroService::<TClient>::versioned(rv);
-            let page_len = versioned.data.len() as u32;
-            keys.extend(versioned.data.into_iter().map(|item| item.key));
-            if page_len < PAGE_LIMIT {
-                break;
-            }
-            start += page_len;
-        }
+        paged(
+            PageEnd::ShortPage,
+            |start| {
+                let key = key.clone();
+                async move {
+                    let sdk = self.gateway().sdk().clone();
+                    let library_id = self.library_id;
+                    let rv = self
+                        .gateway()
+                        .execute(RequestClass::get(), move || {
+                            let sdk = sdk.clone();
+                            let key = key.clone();
+                            async move {
+                                sdk.list_collection_items()
+                                    .library_type(lt)
+                                    .library_id(library_id)
+                                    .collection_key(key)
+                                    .start(start)
+                                    .limit(page_limit())
+                                    .zotero_api_version(3)
+                                    .send()
+                                    .await
+                            }
+                        })
+                        .await
+                        .map_err(map_progenitor_error)?;
+                    let page = ZoteroService::<TClient>::versioned(rv).data;
+                    Ok(Page {
+                        len: page.len() as u64,
+                        total: None,
+                        data: page,
+                    })
+                }
+            },
+            |page| {
+                keys.extend(page.into_iter().map(|item| item.key));
+                Ok(())
+            },
+        )
+        .await?;
         Ok(keys)
     }
 
@@ -1215,9 +858,7 @@ where
         item: types::Item,
         server_id: Option<ServerId>,
     ) -> Result<ResolvedParentItem, IndexingSourceError> {
-        validate_item(&item)?;
-        validate_item_type(&item)?;
-        require_not_trashed(&item)?;
+        check_envelope(&item)?;
         if item.data.item_type == "attachment" {
             if let Some(parent_key) = item.data.parent_item.clone() {
                 if !is_canonical_attachment_key(&parent_key) {
@@ -1228,6 +869,7 @@ where
                     });
                 }
                 let versioned = self.get_item(&parent_key).await?;
+                check_envelope(&versioned.data)?;
                 let server_id = versioned.server_id;
                 // Attachment-first: record which attachment pointed at the
                 // parent so later attachment resolution pins this child
@@ -1243,7 +885,7 @@ where
         self.curate_regular_parent(item, server_id, None).await
     }
 
-    /// Projects a regular (non-attachment) item into the curated record,
+    /// Projects an envelope-checked regular (non-attachment) item into the curated record,
     /// resolving its complete current collection membership with full
     /// readable paths (fetching any member collection and its ancestors that
     /// earlier traversal did not reach).
@@ -1253,9 +895,6 @@ where
         server_id: Option<ServerId>,
         selected_attachment_key: Option<String>,
     ) -> Result<ResolvedParentItem, IndexingSourceError> {
-        validate_item(&item)?;
-        validate_item_type(&item)?;
-        require_not_trashed(&item)?;
         let mut payload = source_projection::project_parent_fields(&item)?;
         let mut nodes: BTreeMap<String, CollectionNode> = BTreeMap::new();
         payload.collections = self.resolve_membership_records(&item.data.collections, &mut nodes).await?;
@@ -1328,55 +967,58 @@ where
         let normalized = TitleSelector::normalize(selector);
         let lt = types::LibraryType::from(self.library_type);
         let mut matches: Vec<types::Item> = Vec::new();
-        let mut start: u32 = 0;
-        let final_page_server_id = loop {
-            let sdk = self.gateway().sdk().clone();
-            let library_id = self.library_id;
-            let page_start = start;
-            let query = selector.to_owned();
-            let rv = self
-                .gateway()
-                .execute(RequestClass::get(), move || {
-                    let sdk = sdk.clone();
-                    let query = query.clone();
-                    async move {
-                        sdk.list_items()
-                            .library_type(lt)
-                            .library_id(library_id)
-                            .q(query)
-                            .qmode(types::ItemSearchMode::TitleCreatorYear)
-                            .start(page_start)
-                            .limit(page_limit())
-                            .zotero_api_version(3)
-                            .send()
-                            .await
+        let mut final_page_server_id = None;
+        paged(
+            PageEnd::TotalOrEmpty,
+            |start| async move {
+                let sdk = self.gateway().sdk().clone();
+                let library_id = self.library_id;
+                let query = selector.to_owned();
+                let rv = self
+                    .gateway()
+                    .execute(RequestClass::get(), move || {
+                        let sdk = sdk.clone();
+                        let query = query.clone();
+                        async move {
+                            sdk.list_items()
+                                .library_type(lt)
+                                .library_id(library_id)
+                                .q(query)
+                                .qmode(types::ItemSearchMode::TitleCreatorYear)
+                                .start(start)
+                                .limit(page_limit())
+                                .zotero_api_version(3)
+                                .send()
+                                .await
+                        }
+                    })
+                    .await
+                    .map_err(map_progenitor_error)?;
+                let versioned = ZoteroService::<TClient>::versioned(rv);
+                let page = match versioned.data {
+                    types::ItemsResponse::ItemArray(items) => items,
+                    types::ItemsResponse::VersionMap(_) => {
+                        return Err(IndexingSourceError::Decode(
+                            "title search read unexpectedly returned a versions map".to_owned(),
+                        ));
                     }
+                };
+                Ok(Page {
+                    len: page.len() as u64,
+                    total: versioned.total_results,
+                    data: (page, versioned.server_id),
                 })
-                .await
-                .map_err(map_progenitor_error)?;
-            let versioned = ZoteroService::<TClient>::versioned(rv);
-            let total = versioned.total_results;
-            let page_server_id = versioned.server_id.clone();
-            let page = match versioned.data {
-                types::ItemsResponse::ItemArray(items) => items,
-                types::ItemsResponse::VersionMap(_) => {
-                    return Err(IndexingSourceError::Decode(
-                        "title search read unexpectedly returned a versions map".to_owned(),
-                    ));
-                }
-            };
-            let page_len = page.len() as u32;
-            for item in page {
-                if item.data.title.as_deref().map(|title| normalized.matches(title)).unwrap_or(false) {
-                    matches.push(item);
-                }
-            }
-            let exhausted = total.map(|total| u64::from(start) + u64::from(page_len) >= total).unwrap_or(page_len == 0);
-            if exhausted || page_len == 0 {
-                break page_server_id;
-            }
-            start += page_len;
-        };
+            },
+            |(page, server_id)| {
+                matches.extend(
+                    page.into_iter()
+                        .filter(|item| item.data.title.as_deref().is_some_and(|title| normalized.matches(title))),
+                );
+                final_page_server_id = server_id;
+                Ok(())
+            },
+        )
+        .await?;
         match matches.len() {
             0 => Err(IndexingSourceError::ParentNotFound),
             1 => {
@@ -1390,183 +1032,6 @@ where
             }),
         }
     }
-
-    /// Reads every page of the `items` `format=versions` namespace, returning
-    /// the changed key/version pairs and the per-page header observations.
-    /// Every page's `Last-Modified-Version` is captured; stability validation
-    /// is the caller's strict all-agree rule.
-    ///
-    /// Deleted items participate in reconciliation, so the read includes
-    /// trashed objects (`includeTrashed=1`).
-    #[cfg_attr(not(test), expect(dead_code, reason = "deferred integration; wire in or delete (bd ZoteroMCP-irh)"))]
-    async fn read_item_versions_pages(
-        &self,
-        since: i64,
-    ) -> Result<(Vec<ChangedVersion>, Vec<PageObservation>), IndexingSourceError> {
-        let lt = types::LibraryType::from(self.library_type);
-        let mut versions: Vec<ChangedVersion> = Vec::new();
-        let mut observations: Vec<PageObservation> = Vec::new();
-        let mut start: u64 = 0;
-        loop {
-            let sdk = self.gateway().sdk().clone();
-            let page_start = start;
-            let rv = self
-                .gateway()
-                .execute(RequestClass::get(), move || {
-                    let sdk = sdk.clone();
-                    async move {
-                        sdk.list_items()
-                            .library_type(lt)
-                            .library_id(self.library_id)
-                            .format(types::OutputFormat::Versions)
-                            .since(since)
-                            .include_trashed(1i64)
-                            .limit(page_limit())
-                            .start(page_start)
-                            .zotero_api_version(3)
-                            .send()
-                            .await
-                    }
-                })
-                .await
-                .map_err(map_progenitor_error)?;
-            observations.push(PageObservation {
-                library_version: extract_version(rv.headers()),
-                server_id: server_id_from(rv.headers()).map(ServerId),
-            });
-            let page = match rv.into_inner() {
-                types::ItemsResponse::VersionMap(page) => page,
-                types::ItemsResponse::ItemArray(_) => {
-                    return Err(IndexingSourceError::Decode(
-                        "item versions read unexpectedly returned an item array".to_owned(),
-                    ));
-                }
-            };
-            let page_len = fold_versions_page(&page, &mut versions);
-            if page_len < u64::from(PAGE_LIMIT) {
-                break;
-            }
-            start += page_len;
-        }
-        Ok((versions, observations))
-    }
-
-    /// Reads every page of the `collections` `format=versions` namespace,
-    /// returning the changed key/version pairs and the per-page header
-    /// observations. Mirrors [`Self::read_item_versions_pages`] without the
-    /// trashed inclusion: collection deletion is observed through the
-    /// collection versions themselves.
-    #[cfg_attr(not(test), expect(dead_code, reason = "deferred integration; wire in or delete (bd ZoteroMCP-irh)"))]
-    async fn read_collection_versions_pages(
-        &self,
-        since: i64,
-    ) -> Result<(Vec<ChangedVersion>, Vec<PageObservation>), IndexingSourceError> {
-        let lt = types::LibraryType::from(self.library_type);
-        let mut versions: Vec<ChangedVersion> = Vec::new();
-        let mut observations: Vec<PageObservation> = Vec::new();
-        let mut start: u64 = 0;
-        loop {
-            let sdk = self.gateway().sdk().clone();
-            let page_start = start;
-            let rv = self
-                .gateway()
-                .execute(RequestClass::get(), move || {
-                    let sdk = sdk.clone();
-                    async move {
-                        sdk.list_collections()
-                            .library_type(lt)
-                            .library_id(self.library_id)
-                            .format(types::OutputFormat::Versions)
-                            .since(since)
-                            .limit(page_limit())
-                            .start(page_start)
-                            .zotero_api_version(3)
-                            .send()
-                            .await
-                    }
-                })
-                .await
-                .map_err(map_progenitor_error)?;
-            observations.push(PageObservation {
-                library_version: extract_version(rv.headers()),
-                server_id: server_id_from(rv.headers()).map(ServerId),
-            });
-            let page = match rv.into_inner() {
-                types::CollectionsResponse::VersionMap(page) => page,
-                types::CollectionsResponse::CollectionArray(_) => {
-                    return Err(IndexingSourceError::Decode(
-                        "collection versions read unexpectedly returned a collection array".to_owned(),
-                    ));
-                }
-            };
-            let page_len = fold_versions_page(&page, &mut versions);
-            if page_len < u64::from(PAGE_LIMIT) {
-                break;
-            }
-            start += page_len;
-        }
-        Ok((versions, observations))
-    }
-
-    /// Reads the one non-paginated `/deleted?since=` response. Unknown keys
-    /// in the live response (e.g. `settings`) are ignored by the typed
-    /// decoder.
-    #[cfg_attr(not(test), expect(dead_code, reason = "deferred integration; wire in or delete (bd ZoteroMCP-irh)"))]
-    async fn read_deleted(
-        &self,
-        since: i64,
-    ) -> Result<(DeletedKeys, Option<i64>, Option<ServerId>), IndexingSourceError> {
-        let lt = types::LibraryType::from(self.library_type);
-        let sdk = self.gateway().sdk().clone();
-        let library_id = self.library_id;
-        let rv = self
-            .gateway()
-            .execute(RequestClass::get(), move || {
-                let sdk = sdk.clone();
-                async move {
-                    sdk.get_deleted()
-                        .library_type(lt)
-                        .library_id(library_id)
-                        .since(since)
-                        .zotero_api_version(3)
-                        .send()
-                        .await
-                }
-            })
-            .await
-            .map_err(map_progenitor_error)?;
-        let library_version = extract_version(rv.headers());
-        let server_id = server_id_from(rv.headers()).map(ServerId);
-        let deleted = rv.into_inner();
-        Ok((
-            DeletedKeys {
-                items: deleted.items,
-                collections: deleted.collections,
-                tags: deleted.tags,
-                searches: deleted.searches,
-            },
-            library_version,
-            server_id,
-        ))
-    }
-}
-
-/// Folds one `format=versions` page into the accumulated changed-version
-/// list, ordered by key so accumulation is deterministic, and returns the
-/// page length.
-#[cfg_attr(not(test), expect(dead_code, reason = "deferred integration; wire in or delete (bd ZoteroMCP-irh)"))]
-fn fold_versions_page(page: &types::VersionMap, versions: &mut Vec<ChangedVersion>) -> u64 {
-    let mut pairs: Vec<ChangedVersion> = page
-        .iter()
-        .map(|(key, version)| ChangedVersion {
-            key: key.clone(),
-            version: ObjectVersion(*version),
-        })
-        .collect();
-    pairs.sort_by(|a, b| a.key.cmp(&b.key));
-    let page_len = pairs.len() as u64;
-    versions.extend(pairs);
-    page_len
 }
 
 /// Maps a gateway transport to an observation source tag.
@@ -1577,35 +1042,61 @@ const fn observation_source(source: Source) -> ObservationSource {
     }
 }
 
-/// Adds the byte-source descriptor to an already validated metadata-only
-/// attachment observation.
-fn attachment_target_from_metadata(
-    library: LibraryIdentity,
-    metadata: &ResolvedAttachmentMetadata,
-    source: AttachmentSource,
-) -> Result<ResolvedAttachmentTarget, IndexingSourceError> {
-    let media = AttachmentMediaType::from_declared(metadata.payload.content_type.as_deref());
-    ResolvedAttachmentTarget::new_with_payload(
-        library,
-        metadata.key.clone(),
-        metadata.parent_key.clone(),
-        metadata.version,
-        metadata.observation.clone(),
-        media,
-        metadata.payload.filename.clone(),
-        metadata.freshness.md5_hex.clone(),
-        metadata.freshness.mtime_ms.map(|value| value.to_string()),
-        metadata.freshness.byte_length,
-        metadata.payload.link_mode.clone(),
-        metadata.payload.clone(),
-        source,
-    )
-    .map_err(|error| IndexingSourceError::Decode(error.to_string()))
-}
-
 /// The builder-typed page limit for list operations.
 fn page_limit() -> std::num::NonZeroU64 {
     std::num::NonZeroU64::new(u64::from(PAGE_LIMIT)).unwrap_or(std::num::NonZeroU64::MIN)
+}
+
+/// One fetched page: its item count, the `Total-Results` header when reported, and the page data.
+struct Page<D> {
+    len: u64,
+    total: Option<u64>,
+    data: D,
+}
+
+/// How [`paged`] detects the last page. An empty page always ends the walk.
+#[derive(Clone, Copy)]
+enum PageEnd {
+    /// `Total-Results` when reported, else a page shorter than [`PAGE_LIMIT`].
+    TotalOrShort,
+    /// A page shorter than [`PAGE_LIMIT`]; `Total-Results` is ignored.
+    ShortPage,
+    /// `Total-Results` when reported, else only an empty page.
+    TotalOrEmpty,
+}
+
+/// Walks a paginated listing: `fetch(start)` reads one page at offset `start` and `accept` folds its
+/// data into the caller's accumulators, until `end` reports the last page.
+async fn paged<D, Fut>(
+    end: PageEnd,
+    mut fetch: impl FnMut(u64) -> Fut,
+    mut accept: impl FnMut(D) -> Result<(), IndexingSourceError>,
+) -> Result<(), IndexingSourceError>
+where
+    Fut: Future<Output = Result<Page<D>, IndexingSourceError>>,
+{
+    let mut start = 0_u64;
+    loop {
+        let Page {
+            len,
+            total,
+            data,
+        } = fetch(start).await?;
+        accept(data)?;
+        let reached_total = total.map(|total| start.saturating_add(len) >= total);
+        let done = len == 0
+            || match end {
+                PageEnd::TotalOrShort => reached_total.unwrap_or(len < u64::from(PAGE_LIMIT)),
+                PageEnd::ShortPage => len < u64::from(PAGE_LIMIT),
+                PageEnd::TotalOrEmpty => reached_total.unwrap_or(false),
+            };
+        if done {
+            return Ok(());
+        }
+        start = start
+            .checked_add(len)
+            .ok_or_else(|| IndexingSourceError::Decode("pagination offset overflow".to_owned()))?;
+    }
 }
 
 /// Validates the Zotero item envelope before any generated source projection.
@@ -1617,10 +1108,15 @@ fn confirmed_trashed(data: &types::ReadItemData) -> Result<bool, IndexingSourceE
     }
 }
 
-fn require_not_trashed(item: &types::Item) -> Result<(), IndexingSourceError> {
+/// The one envelope check per curated item: well-formed envelope, known item type, not trashed.
+fn check_envelope(item: &types::Item) -> Result<(), IndexingSourceError> {
+    validate_item(item)?;
+    validate_item_type(item)?;
     if confirmed_trashed(&item.data)? {
         return Err(IndexingSourceError::SourceUnavailable {
-            outcome: SourceOutcome::ConfirmedTrashed,
+            outcome: SourceOutcome::IncompatibleAttachment {
+                reason: format!("item {} is trashed", item.key),
+            },
         });
     }
     Ok(())
@@ -1723,16 +1219,10 @@ fn zotero_datetime(value: chrono::DateTime<chrono::offset::Utc>) -> String {
 /// source projection, including the item's source date.
 fn disambiguator(item: &types::Item) -> Result<TitleDisambiguator, IndexingSourceError> {
     let fields = source_projection::project_parent_fields(item)?;
-    let key = fields
-        .key
-        .ok_or_else(|| IndexingSourceError::Decode("title candidate projection omitted envelope key".to_owned()))?;
-    let item_type = fields
-        .item_type
-        .ok_or_else(|| IndexingSourceError::Decode("title candidate projection omitted itemType".to_owned()))?;
     Ok(TitleDisambiguator {
-        key,
+        key: item.key.clone(),
         title: fields.title.unwrap_or_default(),
-        item_type,
+        item_type: item.data.item_type.clone(),
         creators: fields
             .creators
             .iter()
@@ -1797,7 +1287,7 @@ fn probe_local_file(path: &std::path::Path) -> bool {
 
 /// Validates a `file://` redirect target and returns its filesystem path.
 fn validate_file_redirect(location: &str) -> Result<PathBuf, SourceOutcome> {
-    let parsed = url::Url::parse(location).map_err(|_| SourceOutcome::RetryablyUnavailable {
+    let parsed = reqwest::Url::parse(location).map_err(|_| SourceOutcome::RetryablyUnavailable {
         reason: format!("unparseable local file redirect: {location:?}"),
     })?;
     if parsed.scheme() != "file" {

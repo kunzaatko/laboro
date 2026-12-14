@@ -1,4 +1,3 @@
-use std::marker::PhantomData;
 use std::num::NonZeroU64;
 
 use crate::zotero::generated::zotero_web::types;
@@ -25,8 +24,8 @@ fn config_at(url: &str, api_key: Option<&str>) -> ZoteroConfig {
 
 fn config_at_urls(local_url: &str, web_url: &str, api_key: Option<&str>) -> ZoteroConfig {
     ZoteroConfig {
-        local_base_url: local_url.to_owned(),
-        web_base_url: web_url.to_owned(),
+        local_base_url: local_url.parse().expect("valid base URL"),
+        web_base_url: web_url.parse().expect("valid base URL"),
         api_key: api_key.map(str::to_owned),
         library: crate::zotero::indexing_source::LibraryIdentity::new(
             crate::zotero::indexing_source::LibraryType::Users,
@@ -102,28 +101,26 @@ async fn local_health_check_uses_json_format_and_deserializes_populated_array() 
             .header(LAST_MODIFIED_VERSION_HEADER, "9634");
     });
 
-    let local = LocalClient::<()> {
-        inner: build_client(Source::Local, &server.base_url(), &no_throttle_no_backoff_policies()),
-        _state: PhantomData,
-    };
-    let _ = local
-        .validate(LibraryType::Users, 0)
-        .await
-        .expect("local health check must succeed against a populated format=json array");
+    let _ = LocalClient::validate(
+        build_client(Source::Local, &server.base_url(), &no_throttle_no_backoff_policies()),
+        LibraryType::Users,
+        0,
+    )
+    .await
+    .expect("local health check must succeed against a populated format=json array");
 }
 
 #[tokio::test]
 async fn typed_local_client_validate_success_and_failure_paths() {
     let ok_server = httpmock::MockServer::start();
     mock_versions_ok_local(&ok_server);
-    let local_unvalidated = LocalClient::<()> {
-        inner: build_client(Source::Local, &ok_server.base_url(), &no_throttle_no_backoff_policies()),
-        _state: PhantomData,
-    };
-    local_unvalidated
-        .validate(LibraryType::Users, 0)
-        .await
-        .expect("local validation should succeed with 200 + version header");
+    LocalClient::validate(
+        build_client(Source::Local, &ok_server.base_url(), &no_throttle_no_backoff_policies()),
+        LibraryType::Users,
+        0,
+    )
+    .await
+    .expect("local validation should succeed with 200 + version header");
 
     let missing_header_server = httpmock::MockServer::start();
     let limit = NonZeroU64::new(1).expect("1 is non-zero");
@@ -136,11 +133,13 @@ async fn typed_local_client_validate_success_and_failure_paths() {
         let empty: Vec<types::Item> = Vec::new();
         then.ok(&empty);
     });
-    let missing_header_client = LocalClient::<()> {
-        inner: build_client(Source::Local, &missing_header_server.base_url(), &no_throttle_no_backoff_policies()),
-        _state: PhantomData,
-    };
-    let missing_header_err = match missing_header_client.validate(LibraryType::Users, 0).await {
+    let missing_header_err = match LocalClient::validate(
+        build_client(Source::Local, &missing_header_server.base_url(), &no_throttle_no_backoff_policies()),
+        LibraryType::Users,
+        0,
+    )
+    .await
+    {
         Ok(_) => panic!("missing Last-Modified-Version must fail local validation"),
         Err(err) => err,
     };
@@ -155,11 +154,15 @@ async fn typed_local_client_validate_success_and_failure_paths() {
             .zotero_api_version(3);
         then.into_inner().status(500);
     });
-    let status_fail_client = LocalClient::<()> {
-        inner: build_client(Source::Local, &status_fail_server.base_url(), &no_throttle_no_backoff_policies()),
-        _state: PhantomData,
-    };
-    assert!(status_fail_client.validate(LibraryType::Users, 0).await.is_err());
+    assert!(
+        LocalClient::validate(
+            build_client(Source::Local, &status_fail_server.base_url(), &no_throttle_no_backoff_policies()),
+            LibraryType::Users,
+            0
+        )
+        .await
+        .is_err()
+    );
 }
 
 #[tokio::test]
@@ -169,25 +172,30 @@ async fn typed_remote_authenticate_success_and_failure_paths() {
     let ok_server = httpmock::MockServer::start();
     mock_get_current_key_ok(&ok_server, api_key);
     mock_versions_ok_remote(&ok_server, api_key);
-    let remote_unauthed = RemoteClient::<()> {
-        inner: build_client(Source::Remote, &ok_server.base_url(), &no_throttle_no_backoff_policies()),
-        _state: PhantomData,
-    };
-    remote_unauthed
-        .authenticate(api_key, LibraryType::Users, 0)
-        .await
-        .expect("remote auth should succeed with key check and versions check");
+    RemoteClient::authenticate(
+        build_client(Source::Remote, &ok_server.base_url(), &no_throttle_no_backoff_policies()),
+        api_key,
+        LibraryType::Users,
+        0,
+    )
+    .await
+    .expect("remote auth should succeed with key check and versions check");
 
     let key_fail_server = httpmock::MockServer::start();
     key_fail_server.get_current_key(|when, then| {
         when.zotero_api_key(api_key).zotero_api_version(3);
         then.into_inner().status(401);
     });
-    let key_fail_client = RemoteClient::<()> {
-        inner: build_client(Source::Remote, &key_fail_server.base_url(), &no_throttle_no_backoff_policies()),
-        _state: PhantomData,
-    };
-    assert!(key_fail_client.authenticate(api_key, LibraryType::Users, 0).await.is_err());
+    assert!(
+        RemoteClient::authenticate(
+            build_client(Source::Remote, &key_fail_server.base_url(), &no_throttle_no_backoff_policies()),
+            api_key,
+            LibraryType::Users,
+            0
+        )
+        .await
+        .is_err()
+    );
 
     let library_fail_server = httpmock::MockServer::start();
     mock_get_current_key_ok(&library_fail_server, api_key);
@@ -200,11 +208,16 @@ async fn typed_remote_authenticate_success_and_failure_paths() {
             .zotero_api_version(3);
         then.into_inner().status(500);
     });
-    let library_fail_client = RemoteClient::<()> {
-        inner: build_client(Source::Remote, &library_fail_server.base_url(), &no_throttle_no_backoff_policies()),
-        _state: PhantomData,
-    };
-    assert!(library_fail_client.authenticate(api_key, LibraryType::Users, 0).await.is_err());
+    assert!(
+        RemoteClient::authenticate(
+            build_client(Source::Remote, &library_fail_server.base_url(), &no_throttle_no_backoff_policies()),
+            api_key,
+            LibraryType::Users,
+            0
+        )
+        .await
+        .is_err()
+    );
 
     let missing_header_server = httpmock::MockServer::start();
     mock_get_current_key_ok(&missing_header_server, api_key);
@@ -218,11 +231,14 @@ async fn typed_remote_authenticate_success_and_failure_paths() {
         let empty: Vec<types::Item> = Vec::new();
         then.ok(&empty);
     });
-    let missing_header_client = RemoteClient::<()> {
-        inner: build_client(Source::Remote, &missing_header_server.base_url(), &no_throttle_no_backoff_policies()),
-        _state: PhantomData,
-    };
-    let err = match missing_header_client.authenticate(api_key, LibraryType::Users, 0).await {
+    let err = match RemoteClient::authenticate(
+        build_client(Source::Remote, &missing_header_server.base_url(), &no_throttle_no_backoff_policies()),
+        api_key,
+        LibraryType::Users,
+        0,
+    )
+    .await
+    {
         Ok(_) => panic!("missing Last-Modified-Version must fail remote auth"),
         Err(err) => err,
     };
@@ -317,73 +333,6 @@ async fn read_service_selection_honors_enablement_and_fallback_rules() {
         SelectedReadService::Local(_) => {}
         SelectedReadService::Remote(_) => panic!("remote auth failure must retain validated local backend"),
     }
-}
-
-#[tokio::test]
-async fn indexing_attachment_local_unavailability_falls_back_to_web_binary() {
-    let api_key = "test-key";
-    // Both transports validate up front; the LOCAL file redirect dangles
-    // while the authenticated WEB transport resolves the binary source.
-    let local_server = httpmock::MockServer::start();
-    mock_versions_ok_local(&local_server);
-    local_server.get_item(|when, then| {
-        when.library_type(types::LibraryType::Users)
-            .library_id(0)
-            .item_key(&"PARENTAB".parse().expect("valid key"))
-            .zotero_api_version(3);
-        then.ok(&driver_parent_item()).into_inner();
-    });
-    local_server.list_item_children(|when, then| {
-        when.library_type(types::LibraryType::Users)
-            .library_id(0)
-            .item_key(&"PARENTAB".parse().expect("valid key"))
-            .item_type("attachment")
-            .zotero_api_version(3);
-        then.ok(&vec![driver_pdf_attachment()]).into_inner();
-    });
-    let local_file_mock = local_server.mock(move |when, then| {
-        when.method(httpmock::Method::GET).path("/users/0/items/TARGET34/file");
-        then.status(404);
-    });
-
-    let web_server = httpmock::MockServer::start();
-    mock_get_current_key_ok(&web_server, api_key);
-    mock_versions_ok_remote(&web_server, api_key);
-    web_server.get_item(|when, then| {
-        when.library_type(types::LibraryType::Users)
-            .library_id(0)
-            .item_key(&"PARENTAB".parse().expect("valid key"))
-            .zotero_api_version(3);
-        then.ok(&driver_parent_item()).into_inner();
-    });
-    web_server.list_item_children(|when, then| {
-        when.library_type(types::LibraryType::Users)
-            .library_id(0)
-            .item_key(&"PARENTAB".parse().expect("valid key"))
-            .item_type("attachment")
-            .zotero_api_version(3);
-        then.ok(&vec![driver_pdf_attachment()]).into_inner();
-    });
-
-    let driver = ZoteroDriver::new(
-        &config_at_urls(&local_server.base_url(), &web_server.base_url(), Some(api_key)),
-        TransportEnablement::all(),
-    )
-    .await
-    .expect("driver should construct with validated local and remote");
-
-    let selector = crate::zotero::indexing_source::ItemSelector::Key("PARENTAB".to_owned());
-    let parent = driver.resolve_indexing_parent(&selector).await.expect("the parent resolves");
-
-    let library =
-        crate::zotero::indexing_source::LibraryIdentity::new(crate::zotero::indexing_source::LibraryType::Users, 0);
-    let target = driver
-        .resolve_indexing_attachment(library, &parent, true)
-        .await
-        .expect("a local missing-bytes outcome must fall back to the Web binary source");
-    assert_eq!(target.key, "TARGET34");
-    assert_eq!(target.source.kind(), "web-binary");
-    local_file_mock.assert();
 }
 
 #[tokio::test]
@@ -510,38 +459,6 @@ async fn indexing_parent_ambiguity_does_not_fall_back_to_a_different_web_match()
         .expect_err("local title ambiguity is a domain result, not a transport failure");
     assert!(matches!(error, crate::zotero::indexing_service::IndexingSourceError::AmbiguousTitle { .. }));
     web_search.assert_calls(0);
-}
-
-#[tokio::test]
-async fn reconciliation_forwarding_never_switches_an_unavailable_source_partition() {
-    use crate::zotero::indexing::IndexingReconciliationSource;
-    use crate::zotero::indexing_source::ObservationSource;
-
-    let api_key = "partition-test-secret";
-    let web_server = httpmock::MockServer::start();
-    mock_get_current_key_ok(&web_server, api_key);
-    mock_versions_ok_remote(&web_server, api_key);
-    let driver = ZoteroDriver::new(
-        &config_at(&web_server.base_url(), Some(api_key)),
-        TransportEnablement {
-            local: false,
-            remote: true,
-        },
-    )
-    .await
-    .expect("Web source validates");
-
-    fn unavailable<T>(result: Result<T, crate::zotero::indexing_service::IndexingSourceError>) -> bool {
-        matches!(
-            result,
-            Err(crate::zotero::indexing_service::IndexingSourceError::SourceUnavailable {
-                outcome: crate::zotero::indexing_source::SourceOutcome::NotConfigured
-            })
-        )
-    }
-    assert!(unavailable(driver.read_reconciliation(ObservationSource::Local, 17).await));
-    assert!(unavailable(driver.fetch_changed_items(ObservationSource::Local, &[]).await));
-    assert!(unavailable(driver.fetch_changed_collections(ObservationSource::Local, &[]).await));
 }
 
 fn driver_parent_item() -> types::Item {

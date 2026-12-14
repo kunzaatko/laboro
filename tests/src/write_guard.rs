@@ -78,7 +78,10 @@ impl WriteFixtureGuard {
     /// Returns an error if the API key is not configured or if collection
     /// creation fails.
     pub async fn new() -> Result<Self> {
-        Self::from_config(&zotero_mcp::test_support::zotero_config_from_default_env()).await
+        Self::from_config(
+            &zotero_mcp::test_support::zotero_config_from_default_env().expect("valid ZOTERO_* base URLs"),
+        )
+        .await
     }
 
     /// Creates a new guard from an explicit [`ZoteroConfig`].

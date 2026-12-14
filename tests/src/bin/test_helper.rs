@@ -56,7 +56,7 @@ async fn run_bootstrap() -> Result<()> {
     println!("=== ZoteroMCP Read Test Bootstrap ===");
     println!();
 
-    let config = zotero_mcp::test_support::zotero_config_from_default_env();
+    let config = zotero_mcp::test_support::zotero_config_from_default_env().expect("valid ZOTERO_* base URLs");
     let client = harness::FixtureClient::new(&config)?;
 
     println!("Creating or refreshing seeded read test collection...");
@@ -90,7 +90,7 @@ async fn run_cleanup() -> Result<()> {
     println!("=== ZoteroMCP Read Test Cleanup ===");
     println!();
 
-    let config = zotero_mcp::test_support::zotero_config_from_default_env();
+    let config = zotero_mcp::test_support::zotero_config_from_default_env().expect("valid ZOTERO_* base URLs");
     let client = harness::FixtureClient::new(&config)?;
 
     println!("Removing seeded read test fixtures...");
