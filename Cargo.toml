@@ -6,7 +6,7 @@ authors = ["Martin Kunz <martin.kunz@gmail.com>"]
 license = "MIT"
 description = "MCP server and RAG indexing pipeline for Zotero"
 repository = "https://github.com/kunzaatko/zotero-mcp"
-homepage = "https://github.com/kunzaatko/zotero-mcp"
+# homepage = "https://github.com/kunzaatko/zotero-mcp" # TODO: Update the home page when the documentation is available
 rust-version = "1.94"
 
 [workspace]
@@ -140,7 +140,9 @@ md-5 = "0.11"
 # Qdrant gRPC client (exactly 1.20.0): the only index state store. Default
 # features are off (no snapshot download); `serde` provides the JSON <-> payload
 # conversions used to write the nested point payloads.
-qdrant-client = { version = "=1.20.0", default-features = false, features = ["serde"] }
+qdrant-client = { version = "=1.20.0", default-features = false, features = [
+  "serde",
+] }
 
 # SHA-256 for MinerU cache keys and the task upload checksum (`sha256sum`).
 sha2 = "0.10"
