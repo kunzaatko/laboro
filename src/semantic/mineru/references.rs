@@ -57,7 +57,8 @@ pub(super) fn compile(pattern: &str) -> Option<Regex> {
     Regex::new(pattern).ok()
 }
 
-static TAG: LazyLock<Option<Regex>> = LazyLock::new(|| compile(r"\\tag\*?\{\s*\(?([^})]+?)\)?\s*\}"));
+/// `\tag{3}`; the `advanced` tier writes `\tag {3}` and `basic` may space the label (`{1 0}`).
+static TAG: LazyLock<Option<Regex>> = LazyLock::new(|| compile(r"\\tag\*?\s*\{\s*\(?([^})]+?)\)?\s*\}"));
 static FIGURE_CAPTION: LazyLock<Option<Regex>> =
     LazyLock::new(|| compile(r"(?i)^\W*(?:figure|fig\.?)\s*(\d+(?:\.\d+)*)"));
 static TABLE_CAPTION: LazyLock<Option<Regex>> = LazyLock::new(|| compile(r"(?i)^\W*table\s+(\d+(?:\.\d+)*)"));
@@ -80,6 +81,7 @@ fn first_capture(pattern: &LazyLock<Option<Regex>>, text: &str) -> Option<String
 pub(super) fn defined_by(block: &Block) -> Vec<(Defined, String)> {
     match block.block_type.as_str() {
         "equation" => first_capture(&TAG, &block.content)
+            .map(|label| label.split_whitespace().collect::<String>())
             .map(|label| ((RefKind::Equation, label), block.content.trim().to_owned()))
             .into_iter()
             .collect(),
@@ -237,6 +239,17 @@ mod tests {
         assert_eq!(keys, ["Equation 2.4", "Equation 3", "Figure 2", "Figure 5", "Table 1"]);
         assert_eq!(labels.0[&(RefKind::Equation, "3".to_owned())], (2, "x = 1 \\tag{3}".to_owned()));
         assert_eq!(labels.0[&(RefKind::Figure, "2".to_owned())].0, 5);
+    }
+
+    #[test]
+    fn tags_with_spaces_from_other_tiers_are_labels() {
+        for (content, label) in [("x = 1 \\tag {10a}", "10a"), ("x = 1 \\tag {1 0}", "10"), ("x \\tag*{ (2) }", "2")] {
+            assert_eq!(
+                defined_by(&block("equation", content, &[])),
+                [((RefKind::Equation, label.to_owned()), content.to_owned())],
+                "{content}"
+            );
+        }
     }
 
     fn resolved(text: &str) -> Vec<String> {

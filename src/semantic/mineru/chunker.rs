@@ -13,7 +13,7 @@ use super::references::{Labels, Reference};
 use super::units::{self, Kind, Meta, Section, UNIT_SEPARATOR};
 
 /// Bumped whenever chunk boundaries or chunk contents change.
-pub(crate) const CHUNKER_VERSION: &str = "3";
+pub(crate) const CHUNKER_VERSION: &str = "4";
 
 /// What to do with bibliography blocks (`ref_text` and sections under a bibliography heading).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
