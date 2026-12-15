@@ -229,6 +229,27 @@ pub fn build_client(source: Source, base_url: &str, policies: &ClientPolicies) -
     Client::new(source, base_url, policy)
 }
 
+/// `GET {base}schema` through the shared execution gateway (raw: the schema is not in the OpenAPI document).
+async fn fetch_schema_from(client: &Client) -> Result<Vec<u8>, crate::zotero::transport::ZoteroApiError> {
+    use crate::zotero::transport::ZoteroApiError;
+    let url = format!("{}/schema", client.sdk().baseurl.trim_end_matches('/'));
+    let http = client.sdk().client.clone();
+    let response = client
+        .execute_raw(RequestClass::get(), || {
+            let (http, url) = (http.clone(), url.clone());
+            async move { http.get(url).header("Zotero-API-Version", "3").send().await }
+        })
+        .await?;
+    let status = response.status();
+    if !status.is_success() {
+        return Err(ZoteroApiError::Api {
+            status: status.as_u16(),
+            message: format!("GET {url} failed"),
+        });
+    }
+    Ok(response.bytes().await?.to_vec())
+}
+
 /// Errors from `ZoteroDriver` construction and service selection.
 ///
 /// Uses `thiserror` per `ARCHITECTURE.md`: the driver is a shared internal
@@ -693,6 +714,21 @@ impl ZoteroDriver {
             return Ok(SelectedReadService::Remote(remote));
         }
         Err(DriverError::NoReadBackend)
+    }
+
+    /// Fetches the raw Zotero schema JSON (`GET {base}schema`, which is public): from the local API
+    /// first, then from the web API when the local one is unavailable or fails.
+    pub(crate) async fn fetch_schema(&self) -> Result<Vec<u8>, ReadError> {
+        let mut last =
+            ReadError(crate::zotero::transport::ZoteroApiError::Config("no usable Zotero read backend".to_owned()));
+        let clients = [self.local.as_ref().map(|service| service.gateway()), self.remote.as_ref().map(|s| s.gateway())];
+        for client in clients.into_iter().flatten() {
+            match fetch_schema_from(client).await {
+                Ok(bytes) => return Ok(bytes),
+                Err(error) => last = ReadError(error),
+            }
+        }
+        Err(last)
     }
 
     /// Returns the remote write-capable service behind the selected write facade.

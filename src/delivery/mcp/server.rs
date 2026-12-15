@@ -13,6 +13,7 @@ use crate::semantic::qdrant::QdrantStore;
 use crate::semantic::search::Searcher;
 use secrecy::ExposeSecret;
 
+use super::resources::DocumentStore;
 use super::tools::ZoteroMcpServer;
 
 /// Start the MCP server on stdio and block until the transport closes.
@@ -27,7 +28,10 @@ pub(crate) async fn serve(resolved: ResolvedConfig) -> anyhow::Result<()> {
         .map_err(|error| anyhow::anyhow!(error.to_string()))?
         .map(|secret| secret.expose_secret().to_owned());
     let config = resolved.zotero_capability_value(api_key);
-    let service = ZoteroMcpServer::connect(&config).await?.with_semantic(semantic_search(&resolved));
+    let service = ZoteroMcpServer::connect(&config)
+        .await?
+        .with_semantic(semantic_search(&resolved))
+        .with_documents(DocumentStore::new(&resolved.storage().cache_dir, &resolved.mineru()));
     let transport = rmcp::transport::stdio();
     let peer = rmcp::ServiceExt::serve(service, transport).await?;
     peer.waiting().await?;

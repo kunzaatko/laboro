@@ -7,7 +7,7 @@
 use serde_json::{Map, Value};
 
 /// Native Zotero field names copied verbatim into `zotero.parent_item`.
-const PARENT_FIELDS: &[&str] = &[
+pub(crate) const PARENT_FIELDS: &[&str] = &[
     "key",
     "version",
     "itemType",
@@ -44,7 +44,7 @@ const PARENT_FIELDS: &[&str] = &[
 ];
 
 /// Attachment payload members as `(payload name, Zotero data field)`.
-const ATTACHMENT_FIELDS: &[(&str, &str)] = &[
+pub(crate) const ATTACHMENT_FIELDS: &[(&str, &str)] = &[
     ("key", "key"),
     ("title", "title"),
     ("filename", "filename"),

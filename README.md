@@ -144,7 +144,16 @@ Add `"--config", "/path/to/config.toml"` to `args` for a non-default config.
 Each hit has `score`, `item_key`, `title`, `creators`, `year`, `item_type`,
 `attachment_key`, `heading_path`, `pages` and `text`, so it can be cited and
 then fetched with `zotero_get_items`. Chunks indexed before the bibliography
-marker existed are re-indexed by the next `index sync`.
+marker existed are re-indexed by the next `index sync`. Hits also carry
+`resources`: page and image URIs readable through MCP `resources/read`.
+
+The server sends usage instructions on initialize and serves MCP resources:
+`zotero://docs/semantic/point-schema`, `zotero://docs/semantic/filtering`,
+`zotero://docs/zotero/item-types` (and `.../{item_type}/fields`) document the
+index and Zotero fields; `zotero://items/{item_key}/abstract` and
+`zotero://attachments/{attachment_key}/{document,pages/{page},images/{name}}`
+serve extracted content from the MinerU cache only (they never extract; run
+`index sync --item <key>` first).
 
 ### Feedback wanted
 

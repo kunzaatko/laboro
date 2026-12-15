@@ -25,7 +25,11 @@
 
 use std::sync::Arc;
 
-use rmcp::{ErrorData as McpError, handler::server::wrapper::Parameters, model::*, tool, tool_router};
+use rmcp::service::RequestContext;
+use rmcp::{
+    ErrorData as McpError, RoleServer, ServerHandler, handler::server::wrapper::Parameters, model::*, tool,
+    tool_handler, tool_router,
+};
 
 use crate::semantic::search::{SearchError, Searcher, SemanticFilters};
 
@@ -37,6 +41,8 @@ use crate::zotero::transport::ZoteroApiError;
 use crate::zotero::{ReadError, WriteOutcome, WriteOutcomeStatus};
 
 use super::models::*;
+use super::resources::{self, DocumentStore};
+use crate::zotero::item_schema::ItemTypeCatalog;
 // =========================================================================
 // Server
 // =========================================================================
@@ -68,10 +74,14 @@ use super::models::*;
 pub struct ZoteroLibraryTools {
     /// The [`ZoteroDriver`] that owns the verified typed clients and read/write
     /// service selection.
-    driver: ZoteroDriver,
+    pub(super) driver: ZoteroDriver,
     /// The semantic search backend, or why it is unavailable. Built at startup without any
     /// network access, so an unreachable Qdrant never blocks the other tools.
     semantic: Result<Arc<Searcher>, String>,
+    /// The MinerU result cache for content resources, when configured.
+    pub(super) documents: Option<DocumentStore>,
+    /// The Zotero item-type catalog, fetched lazily once per process.
+    pub(super) schema: Arc<tokio::sync::OnceCell<ItemTypeCatalog>>,
 }
 
 impl ZoteroLibraryTools {
@@ -82,7 +92,15 @@ impl ZoteroLibraryTools {
             semantic: Err("semantic search is not configured: add an [embedding] section to the configuration \
                            (`model` is required) and a [qdrant] section if Qdrant is not at the default URL"
                 .to_owned()),
+            documents: None,
+            schema: Arc::default(),
         }
+    }
+
+    /// Enables the document content resources over the MinerU result cache.
+    pub(crate) fn with_documents(mut self, documents: DocumentStore) -> Self {
+        self.documents = Some(documents);
+        self
     }
 
     /// Enables `zotero_semantic_search` with a backend, or records why it is unavailable.
@@ -112,7 +130,7 @@ impl ZoteroLibraryTools {
 
     /// Returns the selected read service (local-first, remote fallback), or an
     /// MCP error when no usable read backend exists.
-    fn read_service(&self) -> Result<crate::zotero::driver::SelectedReadService<'_>, McpError> {
+    pub(super) fn read_service(&self) -> Result<crate::zotero::driver::SelectedReadService<'_>, McpError> {
         self.driver.read_service().map_err(|e| McpError::internal_error(e.to_string(), None))
     }
 
@@ -173,7 +191,7 @@ impl ZoteroLibraryTools {
 
 pub type ZoteroMcpServer = ZoteroLibraryTools;
 
-#[tool_router(vis = "pub", server_handler)]
+#[tool_router(vis = "pub")]
 impl ZoteroLibraryTools {
     /// Simple health check for the MCP server.
     #[tool(description = "Health check returning 'pong'.")]
@@ -620,6 +638,38 @@ impl ZoteroLibraryTools {
     }
 }
 
+/// Tools come from the router; resources and instructions from [`resources`].
+#[tool_handler]
+impl ServerHandler for ZoteroLibraryTools {
+    fn get_info(&self) -> ServerInfo {
+        resources::server_info()
+    }
+
+    async fn list_resources(
+        &self,
+        _request: Option<PaginatedRequestParams>,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<ListResourcesResult, McpError> {
+        Ok(resources::list())
+    }
+
+    async fn list_resource_templates(
+        &self,
+        _request: Option<PaginatedRequestParams>,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<ListResourceTemplatesResult, McpError> {
+        Ok(resources::templates())
+    }
+
+    async fn read_resource(
+        &self,
+        request: ReadResourceRequestParams,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<ReadResourceResult, McpError> {
+        self.read_resource_uri(&request.uri).await
+    }
+}
+
 // =========================================================================
 // Helpers
 // =========================================================================
@@ -803,7 +853,7 @@ fn is_no_attachment(e: &ReadError) -> bool {
 }
 
 /// Maps a [`ReadError`] to an MCP error response.
-fn map_read_error(e: ReadError) -> McpError {
+pub(super) fn map_read_error(e: ReadError) -> McpError {
     let message = format!("{e}");
     match &e.0 {
         ZoteroApiError::Config(_) => McpError::invalid_params(message, None),
@@ -1689,5 +1739,301 @@ mod tests {
         assert!(result.is_err(), "selected local read errors must surface as MCP errors");
         assert!(local_search_fail.calls() >= 1, "selected local backend must be used for the failing operation");
         assert_eq!(remote_search.calls(), 0, "handler must not retry the operation through remote backend");
+    }
+
+    // --- resources and instructions ---
+
+    use crate::semantic::cache::{CacheKey, MineruCache, test_zip};
+    use crate::semantic::mineru::{MineruConfig, MineruOcrMode, MineruTier};
+    use crate::zotero::item_schema::FIXTURE_SCHEMA;
+
+    const STRUCTURED: &[u8] = include_bytes!("../../semantic/mineru/fixtures/structured_content.json");
+    const ATTACH_MD5: &str = "A1B2C3D4E5F60718293A4B5C6D7E8F90";
+
+    fn mineru_config() -> MineruConfig {
+        MineruConfig {
+            url: "http://127.0.0.1:8000".parse().expect("url"),
+            api_key_env: None,
+            tier: Some(MineruTier::Flash),
+            ocr_mode: MineruOcrMode::Auto,
+            timeout: std::time::Duration::from_secs(1),
+            poll_interval: std::time::Duration::from_millis(10),
+        }
+    }
+
+    /// A local-only server over `mock`, with content resources over `cache_dir`.
+    async fn resource_server(mock: &httpmock::MockServer, cache_dir: &std::path::Path) -> ZoteroMcpServer {
+        mock_local_versions_ok(mock);
+        let enablement = TransportEnablement {
+            local: true,
+            remote: false,
+        };
+        ZoteroMcpServer::connect_with_policies(
+            &config_at_urls(&mock.base_url(), &mock.base_url(), None),
+            enablement,
+            &no_throttle_no_backoff_policies(),
+        )
+        .await
+        .expect("configure")
+        .with_documents(resources::DocumentStore::new(cache_dir, &mineru_config()))
+    }
+
+    fn mock_item(mock: &httpmock::MockServer, item: types::Item) {
+        let key = item.key.parse().expect("valid key");
+        mock.get_item(|when, then| {
+            when.library_type(types::LibraryType::Users).library_id(0).item_key(&key).zotero_api_version(3);
+            then.ok(&item).into_inner().header(LAST_MODIFIED_VERSION_HEADER, "5");
+        });
+    }
+
+    fn attachment(key: &str) -> types::Item {
+        let mut item = item(key, 5, "attachment", "Full Text");
+        item.data.md5 = Some(ATTACH_MD5.to_owned());
+        item
+    }
+
+    fn publish_cached(cache_dir: &std::path::Path, attachment_key: &str) {
+        let key = CacheKey::derive(attachment_key, Some(&ATTACH_MD5.to_ascii_lowercase()), Some("flash"), "auto");
+        let zip = test_zip(&[
+            ("markdown.md", b"# A Study of Things\n\nFull text."),
+            ("structured_content.json", STRUCTURED),
+            ("images/page_2_image_0.jpg", b"jpg"),
+        ]);
+        MineruCache::new(cache_dir).publish(&key, &zip).expect("publishes");
+    }
+
+    fn text_of(result: &ReadResourceResult) -> (&str, Option<&str>) {
+        match &result.contents[0] {
+            ResourceContents::TextResourceContents {
+                text,
+                mime_type,
+                ..
+            } => (text, mime_type.as_deref()),
+            other => panic!("expected text contents, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn initialize_result_carries_instructions_and_the_resources_capability() {
+        let mock = httpmock::MockServer::start();
+        let cache = tempfile::tempdir().expect("dir");
+        let info = ServerHandler::get_info(&resource_server(&mock, cache.path()).await);
+        let instructions = info.instructions.expect("instructions");
+        assert!(instructions.lines().count() <= 25, "instructions stay short");
+        for needle in [
+            "zotero_semantic_search",
+            "zotero_get_items",
+            "item_key",
+            "zotero://docs/semantic/point-schema",
+            "zotero://docs/semantic/filtering",
+            "zotero://docs/zotero/item-types",
+        ] {
+            assert!(instructions.contains(needle), "{needle}");
+        }
+        assert!(info.capabilities.resources.is_some() && info.capabilities.tools.is_some());
+    }
+
+    #[test]
+    fn resources_and_templates_are_listed() {
+        let uris: Vec<_> = resources::list().resources.into_iter().map(|resource| resource.uri).collect();
+        assert_eq!(
+            uris,
+            [
+                "zotero://docs/semantic/point-schema",
+                "zotero://docs/semantic/filtering",
+                "zotero://docs/zotero/item-types"
+            ]
+        );
+        let templates: Vec<_> =
+            resources::templates().resource_templates.into_iter().map(|template| template.uri_template).collect();
+        assert_eq!(
+            templates,
+            [
+                "zotero://docs/zotero/item-types/{item_type}/fields",
+                "zotero://items/{item_key}/abstract",
+                "zotero://attachments/{attachment_key}/document",
+                "zotero://attachments/{attachment_key}/pages/{page}",
+                "zotero://attachments/{attachment_key}/images/{image_name}",
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn documentation_resources_are_markdown_and_unknown_uris_are_not_found() {
+        let mock = httpmock::MockServer::start();
+        let cache = tempfile::tempdir().expect("dir");
+        let server = resource_server(&mock, cache.path()).await;
+        for (uri, needle) in [
+            ("zotero://docs/semantic/point-schema", "## `zotero.parent_item`"),
+            ("zotero://docs/semantic/filtering", "## Pitfalls"),
+        ] {
+            let result = server.read_resource_uri(uri).await.expect("reads");
+            let (text, mime) = text_of(&result);
+            assert_eq!(mime, Some("text/markdown"));
+            assert!(text.contains(needle), "{uri}");
+        }
+        for uri in ["zotero://nope", "zotero://docs/semantic/other", "zotero://attachments/A/unknown"] {
+            let error = server.read_resource_uri(uri).await.expect_err(uri);
+            assert_eq!(error.code, ErrorCode::RESOURCE_NOT_FOUND, "{uri}");
+        }
+    }
+
+    #[tokio::test]
+    async fn item_type_resources_read_the_schema_once_and_report_unknown_types() {
+        let mock = httpmock::MockServer::start();
+        let cache = tempfile::tempdir().expect("dir");
+        let server = resource_server(&mock, cache.path()).await;
+        let schema = mock.mock(|when, then| {
+            when.method(httpmock::Method::GET).path("/schema");
+            then.status(200).header("content-type", "application/json").body(FIXTURE_SCHEMA);
+        });
+        let list = server.read_resource_uri("zotero://docs/zotero/item-types").await.expect("list");
+        assert!(text_of(&list).0.contains("| `journalArticle` | Journal Article |"));
+        let fields =
+            server.read_resource_uri("zotero://docs/zotero/item-types/conferencePaper/fields").await.expect("fields");
+        let (text, mime) = text_of(&fields);
+        assert_eq!(mime, Some("text/markdown"));
+        assert!(text.contains("| `proceedingsTitle` | Proceedings Title | `publicationTitle` |"));
+        assert_eq!(schema.calls(), 1, "the schema is fetched once per process");
+
+        let error =
+            server.read_resource_uri("zotero://docs/zotero/item-types/bogus/fields").await.expect_err("unknown type");
+        assert_eq!(error.code, ErrorCode::RESOURCE_NOT_FOUND);
+        assert!(error.message.contains("zotero://docs/zotero/item-types"));
+    }
+
+    #[tokio::test]
+    async fn schema_fetch_failure_is_an_error_not_a_panic() {
+        let mock = httpmock::MockServer::start();
+        let cache = tempfile::tempdir().expect("dir");
+        let server = resource_server(&mock, cache.path()).await;
+        mock.mock(|when, then| {
+            when.method(httpmock::Method::GET).path("/schema");
+            then.status(500);
+        });
+        let error = server.read_resource_uri("zotero://docs/zotero/item-types").await.expect_err("fails");
+        assert_eq!(error.code, ErrorCode::INTERNAL_ERROR);
+    }
+
+    #[tokio::test]
+    async fn abstract_resource_reads_abstract_note_and_rejects_empty() {
+        let mock = httpmock::MockServer::start();
+        let cache = tempfile::tempdir().expect("dir");
+        let server = resource_server(&mock, cache.path()).await;
+        let mut with = item("ABCD2345", 1, "book", "Has abstract");
+        with.data.abstract_note = Some("We study things.".to_owned());
+        mock_item(&mock, with);
+        mock_item(&mock, item("EFGH6789", 1, "book", "No abstract"));
+
+        let result = server.read_resource_uri("zotero://items/ABCD2345/abstract").await.expect("reads");
+        assert_eq!(text_of(&result), ("We study things.", Some("text/plain")));
+        let error = server.read_resource_uri("zotero://items/EFGH6789/abstract").await.expect_err("empty");
+        assert_eq!(error.code, ErrorCode::RESOURCE_NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn document_page_and_image_resources_are_read_from_the_cache() {
+        let mock = httpmock::MockServer::start();
+        let cache = tempfile::tempdir().expect("dir");
+        let server = resource_server(&mock, cache.path()).await;
+        mock_item(&mock, attachment("ATTACHAB"));
+        publish_cached(cache.path(), "ATTACHAB");
+
+        let document = server.read_resource_uri("zotero://attachments/ATTACHAB/document").await.expect("document");
+        assert_eq!(text_of(&document), ("# A Study of Things\n\nFull text.", Some("text/markdown")));
+
+        let page = server.read_resource_uri("zotero://attachments/ATTACHAB/pages/1").await.expect("page");
+        let (text, mime) = text_of(&page);
+        assert_eq!(mime, Some("text/markdown"));
+        assert!(text.starts_with("# A Study of Things\n\n"), "{text}");
+        assert!(text.contains("\n\n## 1 Introduction\n\n"), "{text}");
+        assert!(!text.contains("Journal of Examples"), "page furniture is skipped");
+
+        let image =
+            server.read_resource_uri("zotero://attachments/ATTACHAB/images/page_2_image_0.jpg").await.expect("image");
+        match &image.contents[0] {
+            ResourceContents::BlobResourceContents {
+                blob,
+                mime_type,
+                uri,
+                ..
+            } => {
+                assert_eq!(blob, "anBn", "base64 of the entry bytes");
+                assert_eq!(mime_type.as_deref(), Some("image/jpeg"));
+                assert_eq!(uri, "zotero://attachments/ATTACHAB/images/page_2_image_0.jpg");
+            }
+            other => panic!("expected blob contents, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn page_and_image_errors_are_precise() {
+        let mock = httpmock::MockServer::start();
+        let cache = tempfile::tempdir().expect("dir");
+        let server = resource_server(&mock, cache.path()).await;
+        mock_item(&mock, attachment("ATTACHAB"));
+        publish_cached(cache.path(), "ATTACHAB");
+        let code = |uri: &'static str| {
+            let server = &server;
+            async move { server.read_resource_uri(uri).await.expect_err(uri).code }
+        };
+        assert_eq!(code("zotero://attachments/ATTACHAB/pages/0").await, ErrorCode::INVALID_PARAMS);
+        assert_eq!(code("zotero://attachments/ATTACHAB/pages/x").await, ErrorCode::INVALID_PARAMS);
+        assert_eq!(code("zotero://attachments/ATTACHAB/pages/99").await, ErrorCode::RESOURCE_NOT_FOUND);
+        for traversal in [
+            "zotero://attachments/ATTACHAB/images/../structured_content.json",
+            "zotero://attachments/ATTACHAB/images/..%2Fx.png",
+            "zotero://attachments/ATTACHAB/images/a/b.png",
+            "zotero://attachments/ATTACHAB/images/a\\b.png",
+            "zotero://attachments/ATTACHAB/images/x..png",
+        ] {
+            let error = server.read_resource_uri(traversal).await;
+            // `..%2Fx.png` has no separator and passes the syntax check; the entry does not exist.
+            let error = error.expect_err(traversal);
+            assert!(
+                matches!(error.code, ErrorCode::INVALID_PARAMS | ErrorCode::RESOURCE_NOT_FOUND),
+                "{traversal}: {error:?}"
+            );
+        }
+        assert_eq!(code("zotero://attachments/ATTACHAB/images/../x.png").await, ErrorCode::INVALID_PARAMS);
+        assert_eq!(code("zotero://attachments/ATTACHAB/images/x..png").await, ErrorCode::INVALID_PARAMS);
+        assert_eq!(code("zotero://attachments/ATTACHAB/images/a.svg").await, ErrorCode::INVALID_PARAMS);
+        assert_eq!(code("zotero://attachments/ATTACHAB/images/none.png").await, ErrorCode::RESOURCE_NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn cache_miss_never_extracts_and_suggests_index_sync() {
+        let mock = httpmock::MockServer::start();
+        let cache = tempfile::tempdir().expect("dir");
+        let server = resource_server(&mock, cache.path()).await;
+        mock_item(&mock, attachment("ATTACHCD"));
+        mock_item(&mock, item("PARENTAB", 1, "book", "Not an attachment"));
+        let error = server.read_resource_uri("zotero://attachments/ATTACHCD/pages/1").await.expect_err("miss");
+        assert_eq!(error.code, ErrorCode::RESOURCE_NOT_FOUND);
+        assert!(error.message.contains("zotero-mcp index sync --item ATTACHCD"), "{}", error.message);
+        assert!(!cache.path().join("mineru").exists(), "reading never writes the cache");
+
+        let error =
+            server.read_resource_uri("zotero://attachments/PARENTAB/document").await.expect_err("not attachment");
+        assert_eq!(error.code, ErrorCode::INVALID_PARAMS);
+    }
+
+    #[tokio::test]
+    async fn content_resources_need_a_configured_cache() {
+        let mock = httpmock::MockServer::start();
+        mock_local_versions_ok(&mock);
+        let enablement = TransportEnablement {
+            local: true,
+            remote: false,
+        };
+        let server = ZoteroMcpServer::connect_with_policies(
+            &config_at_urls(&mock.base_url(), &mock.base_url(), None),
+            enablement,
+            &no_throttle_no_backoff_policies(),
+        )
+        .await
+        .expect("configure");
+        let error = server.read_resource_uri("zotero://attachments/ATTACHAB/document").await.expect_err("unconfigured");
+        assert_eq!(error.code, ErrorCode::INTERNAL_ERROR);
     }
 }

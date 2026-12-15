@@ -1,0 +1,122 @@
+---
+source: src/semantic/docs.rs
+expression: point_schema_markdown()
+---
+# Semantic index point schema
+
+Each Qdrant point is one chunk of a PDF attachment. The collection has one named dense vector, `dense`. The payload is nested JSON with four roots (payload version `3`). Dotted names such as `zotero.parent_item.year` are payload paths. Empty values are omitted, so any field may be absent.
+
+## `zotero.parent_item`
+
+Metadata of the parent Zotero item. Native Zotero field names are copied verbatim from the item data (strings unless noted); unknown fields are never copied. See `zotero://docs/zotero/item-types` for which item type has which field.
+
+| Field | Type | Indexed | Meaning |
+|---|---|---|---|
+| `key` | string | yes (keyword) | Zotero field `key`. |
+| `version` | integer | no | Zotero field `version`. |
+| `itemType` | string | yes (keyword) | Zotero field `itemType`. |
+| `title` | string | no | Zotero field `title`. |
+| `shortTitle` | string | no | Zotero field `shortTitle`. |
+| `abstractNote` | string | no | Zotero field `abstractNote`. |
+| `date` | string | no | Zotero field `date`. |
+| `publicationTitle` | string | no | Zotero field `publicationTitle`. |
+| `bookTitle` | string | no | Zotero field `bookTitle`. |
+| `conferenceName` | string | no | Zotero field `conferenceName`. |
+| `proceedingsTitle` | string | no | Zotero field `proceedingsTitle`. |
+| `university` | string | no | Zotero field `university`. |
+| `publisher` | string | no | Zotero field `publisher`. |
+| `place` | string | no | Zotero field `place`. |
+| `language` | string | no | Zotero field `language`. |
+| `volume` | string | no | Zotero field `volume`. |
+| `issue` | string | no | Zotero field `issue`. |
+| `pages` | string | no | Zotero field `pages`. |
+| `edition` | string | no | Zotero field `edition`. |
+| `series` | string | no | Zotero field `series`. |
+| `seriesTitle` | string | no | Zotero field `seriesTitle`. |
+| `DOI` | string | no | Zotero field `DOI`. |
+| `ISBN` | string | no | Zotero field `ISBN`. |
+| `ISSN` | string | no | Zotero field `ISSN`. |
+| `url` | string | no | Zotero field `url`. |
+| `rights` | string | no | Zotero field `rights`. |
+| `archive` | string | no | Zotero field `archive`. |
+| `archiveLocation` | string | no | Zotero field `archiveLocation`. |
+| `callNumber` | string | no | Zotero field `callNumber`. |
+| `libraryCatalog` | string | no | Zotero field `libraryCatalog`. |
+| `extra` | string | no | Zotero field `extra`. |
+| `dateAdded` | string | no | Zotero field `dateAdded`. |
+| `dateModified` | string | no | Zotero field `dateModified`. |
+| `year` | integer | yes (integer) | First standalone four-digit run of `date` (`March 2019` gives 2019); absent when none. |
+| `creators` | string[] | yes (full-text) | Display names: `Last, First`, or the single/institutional name. |
+| `tags` | string[] | yes (keyword) | Tag names, exactly as in Zotero. |
+| `collections` | string[] | yes (keyword) | Keys of the collections that directly contain the item (not names). |
+
+## `zotero.attachment`
+
+The PDF attachment the chunk comes from; payload names differ from the Zotero field they copy.
+
+| Field | Type | Indexed | Meaning |
+|---|---|---|---|
+| `key` | string | yes (keyword) | Zotero field `key`. |
+| `title` | string | no | Zotero field `title`. |
+| `filename` | string | no | Zotero field `filename`. |
+| `content_type` | string | no | Zotero field `contentType`. |
+| `md5` | string | no | Zotero field `md5`. |
+| `mtime` | integer | no | Zotero field `mtime`. |
+| `version` | integer | no | Zotero field `version`. |
+| `parent_item` | string | no | Zotero field `parentItem`. |
+
+## `chunk`
+
+| Field | Type | Indexed | Meaning |
+|---|---|---|---|
+| `text` | string | no | The chunk text (Markdown; captions and footnotes appended to their block). |
+| `heading_path` | string[] | no | Enclosing section headings, outermost first. |
+| `pages` | integer[] | no | 1-based PDF page numbers the chunk spans. |
+| `block_types` | string[] | no | MinerU block types in the chunk (`text`, `table`, `equation`, ...). |
+| `boxes` | object[] | no | `{page, bbox}` with `bbox = [x0, y0, x1, y1]` normalised to 0..1. |
+| `ordinal` | integer | no | 0-based position of the chunk in its document. |
+| `count` | integer | no | Number of chunks in the document. |
+| `bibliography` | boolean | yes (bool) | Present (true) only for reference-list chunks. |
+| `images` | string[] | no | Result-ZIP entries such as `images/x.png`; present only when the chunk has images. |
+| `producer_version` | string | no | MinerU version that produced the document; present when known. |
+
+## `index`
+
+Bookkeeping for sync; not useful for search.
+
+| Field | Type | Indexed | Meaning |
+|---|---|---|---|
+| `fingerprint` | string | yes (keyword) | Hash of everything that makes the attachment's points stale; groups its points. |
+| `parent_hash` | string | no | Hash of the `zotero.parent_item` root; detects metadata edits. |
+| `chunker_version` | string | no | Chunker version that produced the chunk. |
+| `payload_version` | string | no | Payload layout version. |
+| `embedding_model` | string | no | Embedding model name. |
+| `indexed_at` | string | no | RFC 3339 timestamp of indexing. |
+
+## Payload indexes
+
+Only these paths are indexed, so only these can be filtered efficiently:
+
+- `zotero.parent_item.key`: keyword
+- `zotero.parent_item.itemType`: keyword
+- `zotero.parent_item.tags`: keyword
+- `zotero.parent_item.collections`: keyword
+- `zotero.attachment.key`: keyword
+- `index.fingerprint`: keyword
+- `zotero.parent_item.year`: integer
+- `zotero.parent_item.creators`: full-text
+- `chunk.bibliography`: bool
+
+## Example payload
+
+```json
+{
+  "zotero": {
+    "parent_item": {"key": "ABCD2345", "itemType": "journalArticle", "title": "A Paper", "date": "March 2019", "year": 2019,
+      "creators": ["Lovelace, Ada"], "tags": ["nlp"], "collections": ["COLL0001"]},
+    "attachment": {"key": "ATTACH01", "filename": "paper.pdf", "content_type": "application/pdf", "md5": "d41d8cd98f00b204e9800998ecf8427e"}
+  },
+  "chunk": {"text": "Body text.", "heading_path": ["2 Methods"], "pages": [3, 4], "ordinal": 7, "count": 42},
+  "index": {"fingerprint": "9f2c...", "embedding_model": "model"}
+}
+```

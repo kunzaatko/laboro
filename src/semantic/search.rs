@@ -10,14 +10,15 @@ use serde_json::Value;
 
 use crate::semantic::embedding::{EmbeddingClient, EmbeddingError};
 use crate::semantic::qdrant::{QdrantError, QdrantStore};
+use crate::semantic::resource_uri;
 
-const ITEM_KEY: &str = "zotero.parent_item.key";
-const ITEM_TYPE: &str = "zotero.parent_item.itemType";
-const TAGS: &str = "zotero.parent_item.tags";
-const COLLECTIONS: &str = "zotero.parent_item.collections";
-const CREATORS: &str = "zotero.parent_item.creators";
-const YEAR: &str = "zotero.parent_item.year";
-const BIBLIOGRAPHY: &str = "chunk.bibliography";
+pub(crate) const ITEM_KEY: &str = "zotero.parent_item.key";
+pub(crate) const ITEM_TYPE: &str = "zotero.parent_item.itemType";
+pub(crate) const TAGS: &str = "zotero.parent_item.tags";
+pub(crate) const COLLECTIONS: &str = "zotero.parent_item.collections";
+pub(crate) const CREATORS: &str = "zotero.parent_item.creators";
+pub(crate) const YEAR: &str = "zotero.parent_item.year";
+pub(crate) const BIBLIOGRAPHY: &str = "chunk.bibliography";
 
 /// Curated search filters; every present filter must match (AND).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -96,6 +97,10 @@ pub(crate) struct SearchHit {
     pub pages: Vec<u64>,
     /// The chunk text.
     pub text: String,
+    /// MCP resource URIs for the chunk's pages (Markdown text) and images; empty without an
+    /// attachment key. Read them with `resources/read`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub resources: Vec<String>,
 }
 
 /// Builds a hit from a point's score and payload; `None` when the payload lacks an item key.
@@ -110,6 +115,20 @@ pub(crate) fn hit_from_payload(score: f32, payload: &Value) -> Option<SearchHit>
             .filter_map(|value| value.as_str().map(str::to_owned))
             .collect()
     };
+    let attachment_key = text_at("/zotero/attachment/key");
+    let pages: Vec<u64> = payload
+        .pointer("/chunk/pages")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_u64)
+        .collect();
+    let resources = attachment_key.as_deref().map_or_else(Vec::new, |attachment| {
+        let page_uris = pages.iter().map(|page| resource_uri::page_uri(attachment, *page));
+        let image_uris =
+            list_at("/chunk/images").into_iter().filter_map(|image| resource_uri::image_uri(attachment, &image));
+        page_uris.chain(image_uris).collect()
+    });
     Some(SearchHit {
         score,
         item_key: text_at("/zotero/parent_item/key")?,
@@ -117,16 +136,11 @@ pub(crate) fn hit_from_payload(score: f32, payload: &Value) -> Option<SearchHit>
         creators: list_at("/zotero/parent_item/creators"),
         year: payload.pointer("/zotero/parent_item/year").and_then(Value::as_u64).and_then(|year| year.try_into().ok()),
         item_type: text_at("/zotero/parent_item/itemType"),
-        attachment_key: text_at("/zotero/attachment/key"),
+        attachment_key,
         heading_path: list_at("/chunk/heading_path"),
-        pages: payload
-            .pointer("/chunk/pages")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_u64)
-            .collect(),
+        pages,
         text: text_at("/chunk/text").unwrap_or_default(),
+        resources,
     })
 }
 
@@ -279,7 +293,8 @@ mod tests {
                                 "year": 2019, "itemType": "journalArticle"},
                 "attachment": {"key": "ATTACH01"}
             },
-            "chunk": {"text": "Body text.", "heading_path": ["2 Methods"], "pages": [3, 4]},
+            "chunk": {"text": "Body text.", "heading_path": ["2 Methods"], "pages": [3, 4],
+                      "images": ["images/a.png", "data/odd.png"]},
             "index": {"fingerprint": "x"}
         });
         let hit = hit_from_payload(0.75, &payload).expect("hit");
@@ -288,11 +303,14 @@ mod tests {
             json!({
                 "score": 0.75, "item_key": "ABCD2345", "title": "A Paper", "creators": ["Lovelace, Ada"],
                 "year": 2019, "item_type": "journalArticle", "attachment_key": "ATTACH01",
-                "heading_path": ["2 Methods"], "pages": [3, 4], "text": "Body text."
+                "heading_path": ["2 Methods"], "pages": [3, 4], "text": "Body text.",
+                "resources": ["zotero://attachments/ATTACH01/pages/3", "zotero://attachments/ATTACH01/pages/4",
+                              "zotero://attachments/ATTACH01/images/a.png"]
             })
         );
         let sparse = hit_from_payload(0.5, &json!({"zotero": {"parent_item": {"key": "K"}}})).expect("hit");
         assert_eq!((sparse.title, sparse.year, sparse.text.as_str()), (None, None, ""));
+        assert!(sparse.resources.is_empty(), "no attachment key, no resource links");
         assert!(hit_from_payload(0.5, &json!({"chunk": {"text": "orphan"}})).is_none());
     }
 }

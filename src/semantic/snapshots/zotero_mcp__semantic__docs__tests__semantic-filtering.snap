@@ -1,0 +1,28 @@
+---
+source: src/semantic/docs.rs
+expression: filtering_markdown()
+---
+# Filtering `zotero_semantic_search`
+
+Every filter you pass must match (AND); omitted filters do not constrain. Filters apply to the chunk's parent item, so they select chunks of matching items. The query is embedded and compared with the `dense` vector; filters only narrow the candidates.
+
+| Input | Payload field | Qdrant condition | Indexed |
+|---|---|---|---|
+| `item_keys` | `zotero.parent_item.key` | match any of the keys | yes (keyword) |
+| `item_types` | `zotero.parent_item.itemType` | match any of the item types | yes (keyword) |
+| `tags` | `zotero.parent_item.tags` | match any of the tags | yes (keyword) |
+| `collection_key` | `zotero.parent_item.collections` | match the collection key | yes (keyword) |
+| `creator` | `zotero.parent_item.creators` | full-text match | yes (full-text) |
+| `year_from` | `zotero.parent_item.year` | range `gte` | yes (integer) |
+| `year_to` | `zotero.parent_item.year` | range `lte` | yes (integer) |
+| `include_bibliography` | `chunk.bibliography` | unless true: `must_not` match `true` | yes (bool) |
+
+## Pitfalls
+
+- **Year** is derived from the item's `date` (first four-digit run); items whose date has no year are excluded by any year bound. `year_from` and `year_to` are inclusive and independent.
+- **Creator** is a full-text match on display names (`Last, First`): `Lovelace` matches. All words of the value must occur in one creator name, in any order; it is not an exact match.
+- **Tags** are exact strings (case-sensitive); several tags match any, not all.
+- **Collection** takes a collection key, not a name, and matches only items directly in that collection (not sub-collections). Find keys with `zotero_list_collections`.
+- **Item types** use Zotero's internal names such as `journalArticle`; see `zotero://docs/zotero/item-types`.
+- **Bibliography** chunks (reference lists) are excluded unless `include_bibliography` is true.
+- Only indexed paths filter efficiently; see `zotero://docs/semantic/point-schema`.

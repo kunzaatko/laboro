@@ -24,6 +24,9 @@ pub(crate) const STRUCTURED_CONTENT: &str = "structured_content.json";
 /// Upper bound for the decompressed `structured_content.json` (defends against ZIP bombs).
 const MAX_STRUCTURED_CONTENT_BYTES: u64 = 512 * 1024 * 1024;
 
+/// Upper bound for one other decompressed member served by [`MineruCache::read_member`].
+const MAX_MEMBER_BYTES: u64 = 64 * 1024 * 1024;
+
 /// Cache failure. `InvalidEntry` and `Zip` describe ZIP content; `Io` is operational.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum CacheError {
@@ -33,6 +36,8 @@ pub(crate) enum CacheError {
     Io(#[from] std::io::Error),
     #[error("invalid result zip: {0}")]
     InvalidEntry(String),
+    #[error("the result zip has no member {0:?}")]
+    MissingMember(String),
 }
 
 /// A deterministic cache key (lowercase hex SHA-256).
@@ -102,6 +107,20 @@ impl MineruCache {
     /// Reads `structured_content.json` from the entry for `key`.
     pub(crate) fn read_structured_content(&self, key: &CacheKey) -> Result<Vec<u8>, CacheError> {
         read_structured_content(File::open(self.path_for(key))?)
+    }
+
+    /// Reads one named member (for example `markdown.md` or `images/x.png`) from the entry for `key`.
+    /// A missing entry is an I/O `NotFound` error; a missing member is [`CacheError::MissingMember`].
+    pub(crate) fn read_member(&self, key: &CacheKey, name: &str) -> Result<Vec<u8>, CacheError> {
+        let mut archive = open_validated(File::open(self.path_for(key))?)?;
+        let entry = match archive.by_name(name) {
+            Ok(entry) => entry,
+            Err(zip::result::ZipError::FileNotFound) => return Err(CacheError::MissingMember(name.to_owned())),
+            Err(error) => return Err(classify_zip_error(error)),
+        };
+        let mut bytes = Vec::new();
+        entry.take(MAX_MEMBER_BYTES).read_to_end(&mut bytes)?;
+        Ok(bytes)
     }
 
     /// Validates `zip` and stores it unchanged under the key, replacing any
@@ -265,6 +284,18 @@ mod tests {
             assert!(cache.publish(&key, &test_zip(&entries)).is_err(), "{entries:?} must be rejected");
         }
         assert!(!cache.contains(&key).expect("nothing was written"));
+    }
+
+    #[test]
+    fn members_are_read_and_missing_ones_are_reported() {
+        let temporary = tempfile::tempdir().expect("temporary directory");
+        let cache = MineruCache::new(temporary.path());
+        let key = CacheKey::derive("A", None, None, "auto");
+        assert!(matches!(cache.read_member(&key, "markdown.md"), Err(CacheError::Io(_))), "no entry");
+        cache.publish(&key, &valid_zip(b"{}")).expect("publishes");
+        assert_eq!(cache.read_member(&key, "markdown.md").expect("member"), b"# hi");
+        assert_eq!(cache.read_member(&key, "images/page_0_image_0.png").expect("image"), b"png");
+        assert!(matches!(cache.read_member(&key, "images/none.png"), Err(CacheError::MissingMember(_))));
     }
 
     #[test]

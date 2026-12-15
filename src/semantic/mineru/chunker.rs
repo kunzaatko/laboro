@@ -8,7 +8,7 @@
 //! their block. The output is deterministic for a given input and
 //! [`CHUNKER_VERSION`].
 
-use super::document::{Block, Document, Note};
+use super::document::{Block, Document, Note, Page};
 
 /// Bumped whenever chunk boundaries or chunk contents change.
 pub(crate) const CHUNKER_VERSION: &str = "2";
@@ -50,6 +50,20 @@ pub(crate) fn embed_text(title: &str, chunk: &Chunk) -> String {
     } else {
         format!("{}\n\n{}", header.join("\n"), chunk.text)
     }
+}
+
+/// One page as Markdown: its blocks in reading order separated by blank lines, headings as
+/// `#`-prefixed lines by level. Page furniture is already dropped by the parser.
+pub(crate) fn page_markdown(page: &Page) -> String {
+    page.blocks
+        .iter()
+        .map(|block| match heading_level(block) {
+            Some(level) => format!("{} {}", "#".repeat(usize::from(level.min(6))), clean_heading(&block.content)),
+            None => block_text(block),
+        })
+        .filter(|text| !text.is_empty())
+        .collect::<Vec<_>>()
+        .join(BLOCK_SEPARATOR)
 }
 
 /// Chunks a parsed document.
@@ -542,6 +556,18 @@ mod tests {
         assert_eq!(chunks[0].boxes.len(), 2);
         assert_eq!(chunks[0].boxes[0].page, 5);
         assert_eq!(chunks[0].boxes[1].page, 6);
+    }
+
+    #[test]
+    fn page_markdown_renders_headings_by_level_and_attached_notes() {
+        let mut table = block("table", "| a | b |");
+        table.captions = vec![Note {
+            content: "Table 1".to_owned(),
+            bbox: None,
+        }];
+        let page = one_page(vec![heading(1, "**Title**"), heading(2, "1 Intro"), block("text", "Body."), table]);
+        assert_eq!(page_markdown(&page.pages[0]), "# Title\n\n## 1 Intro\n\nBody.\n\n| a | b |\nTable 1");
+        assert_eq!(page_markdown(&one_page(Vec::new()).pages[0]), "");
     }
 
     #[test]

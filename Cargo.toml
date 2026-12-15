@@ -27,6 +27,10 @@ clap = { version = "4.6", features = ["derive"] }
 # MCP SDK: server handler model, tool routing, stdio transport.
 rmcp = { version = "2.2", features = ["transport-io", "schemars"] }
 
+# Base64 for MCP blob resource contents (images). rmcp requires it but does not re-export it, and
+# the encoding is the standard alphabet; already in the lockfile, so this adds no new crate.
+base64 = "0.22"
+
 # Ergonomic error handling at the binary boundary.
 anyhow = "1.0"
 

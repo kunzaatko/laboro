@@ -6,6 +6,7 @@
 //! [`crate::zotero`] services and must not be imported by `zotero`.
 
 pub(crate) mod models;
+pub(crate) mod resources;
 pub(crate) mod server;
 pub(crate) mod tools;
 
