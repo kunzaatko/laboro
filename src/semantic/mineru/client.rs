@@ -210,12 +210,16 @@ impl MineruClient {
         Ok(task)
     }
 
+    /// Uploads the bytes when the server asks for them. A server that already holds a file with
+    /// the same `sha256sum` starts the task without an upload step.
     async fn upload(&self, task: &Task, pdf: Bytes) -> Result<(), MineruError> {
-        let upload = task
-            .files
-            .first()
-            .and_then(|file| file.upload.as_ref())
-            .ok_or_else(|| MineruError::Protocol("task response has no upload instructions".to_owned()))?;
+        let file = task.files.first().ok_or_else(|| MineruError::Protocol("task response has no files".to_owned()))?;
+        let Some(upload) = file.upload.as_ref() else {
+            if file.status == "waiting-file" {
+                return Err(MineruError::Protocol("task response has no upload instructions".to_owned()));
+            }
+            return Ok(());
+        };
         let url = self.resolve(&upload.url)?;
         let mut request = self.request(Method::PUT, url);
         for (name, value) in &upload.headers {
@@ -229,7 +233,18 @@ impl MineruClient {
     async fn wait(&self, task_id: &str) -> Result<String, MineruError> {
         let url = self.endpoint(&format!("v1/tasks/{task_id}"))?;
         loop {
-            let task: Task = parse_json(self.request(Method::GET, url.clone()).send().await?).await?;
+            // The server can reset idle keep-alive connections while its models run; transport
+            // errors are transient here and retried until the caller's deadline cancels the wait.
+            let response = match self.request(Method::GET, url.clone()).send().await {
+                Ok(response) => response,
+                Err(error) if error.is_connect() || error.is_request() || error.is_timeout() => {
+                    tracing::debug!(%error, "MinerU poll failed; retrying");
+                    tokio::time::sleep(self.poll_interval).await;
+                    continue;
+                }
+                Err(error) => return Err(error.into()),
+            };
+            let task: Task = parse_json(response).await?;
             if let Some(error) = task.error {
                 return Err(MineruError::Api {
                     code: error.code,
@@ -383,6 +398,39 @@ mod tests {
         for mock in [&create, &upload, &poll, &download] {
             mock.assert_async().await;
         }
+    }
+
+    #[tokio::test]
+    async fn skips_upload_when_the_server_already_has_the_file() {
+        let server = MockServer::start_async().await;
+        server
+            .mock_async(|when, then| {
+                when.method(POST).path("/v1/tasks");
+                then.status(202).json_body(serde_json::json!({"task_id": "t1", "status": "pending",
+                    "files": [{"file_id": "f1", "file_name": "a.pdf", "status": "pending"}]}));
+            })
+            .await;
+        let upload = server
+            .mock_async(|when, then| {
+                when.method(PUT);
+                then.status(200);
+            })
+            .await;
+        server
+            .mock_async(|when, then| {
+                when.method(GET).path("/v1/tasks/t1");
+                then.status(200).json_body(done_json("/v1/files/f1/content"));
+            })
+            .await;
+        server
+            .mock_async(|when, then| {
+                when.method(GET).path("/v1/files/f1/content");
+                then.status(200).body("Z");
+            })
+            .await;
+        let client = client_for(&server, None, Duration::from_secs(5));
+        assert_eq!(client.extract("a.pdf", Bytes::from_static(PDF)).await.expect("extract"), b"Z");
+        assert_eq!(upload.calls_async().await, 0);
     }
 
     #[tokio::test]

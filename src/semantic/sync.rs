@@ -322,8 +322,8 @@ pub(crate) async fn run<S: IndexingSource>(
         }
     });
     for item in &planned {
-        summary.count(item.action);
         if item.action == Action::Unchanged {
+            summary.count(item.action);
             continue;
         }
         let started = Instant::now();
@@ -341,6 +341,8 @@ pub(crate) async fn run<S: IndexingSource>(
         };
         if outcome.result.is_err() {
             summary.failed += 1;
+        } else {
+            summary.count(item.action);
         }
         progress(&outcome.line());
     }
