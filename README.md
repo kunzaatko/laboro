@@ -165,15 +165,23 @@ where the chunk sits in the paper (`context`) and what its equations compute
 It costs one model call per chunk and target. Outputs are cached in
 `<cache_dir>/enrichment`.
 
-Enrichment is off by default. On a 48-query set over seven math and science
-papers, with `gemma4:e2b`, it raised recall@10 from 0.917 to 0.958. It mainly
-recovered equations that are written almost entirely in symbols. It also
-pushed some passages that had ranked first down to second, so MRR fell from
-0.762 to 0.726. Indexing took about 25 seconds per chunk on a laptop.
+Enrichment is off by default. With the default hybrid search it did not
+measurably help on a 48-query set over seven math and science papers:
 
-Enable it when finding the passage at all matters more than having it rank
-first, and you can afford the indexing time. Check the effect on your own
-library with `index eval`.
+| Enrichment (hybrid search) | recall@1 | recall@10 | MRR | Indexing time, 7 papers |
+|---|---|---|---|---|
+| none | 0.667 | 1.000 | 0.802 | – |
+| `equations`, `gemma4:e2b` | 0.646 | 1.000 | 0.791 | 13 min |
+| `equations`, `gemma4:latest` | 0.667 | 1.000 | 0.798 | 23 min |
+| `context`, `gemma4:e2b` | 0.688 | 1.000 | 0.810 | 124 min |
+
+One query moves recall@1 by 0.021, so these differences are within noise.
+With `search.mode = "dense"`, enrichment found a few more symbol-heavy
+equations but ranked first-place passages lower; keyword search now finds
+those equations without it.
+
+Try it when your library has passages that hybrid search still misses, and
+check the effect with `index eval` before paying the indexing time.
 
 ### Index
 
