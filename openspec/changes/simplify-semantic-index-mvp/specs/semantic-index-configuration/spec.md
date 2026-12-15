@@ -9,7 +9,11 @@ The TOML configuration SHALL accept only the namespaces `[zotero]`, `[storage]`,
 
 #### Scenario: Only Zotero is configured
 - **WHEN** the configuration contains only `[zotero]`
-- **THEN** the MCP server starts with Zotero tools, and `zotero_semantic_search` and `index` commands report that the missing namespace must be configured
+- **THEN** the MCP server starts with Zotero tools, and `zotero_semantic_search` and `index sync` report that `[embedding]` must be configured
+
+#### Scenario: Namespaces with defaults
+- **WHEN** `[mineru]` or `[qdrant]` is absent
+- **THEN** it resolves entirely from built-in defaults, because every key in those namespaces has a default; only `[embedding]` is unavailable until configured, because `model` has no default
 
 ### Requirement: Storage SHALL default to platform directories
 `[storage].cache_dir` SHALL be optional and default to the platform cache directory for the application. The cache directory holds the MinerU result ZIPs and the index lock file.
@@ -34,16 +38,13 @@ There SHALL be no executable, argument passthrough, or uvx setting.
 - **THEN** loading fails, listing the accepted tiers
 
 ### Requirement: The embedding namespace SHALL describe one OpenAI-compatible endpoint
-`[embedding]` SHALL accept the following keys:
-- `base_url`: absolute URL, default `http://localhost:11434/v1`.
-- `model`: string, required when the namespace is present.
-- `api_key_env`: optional.
-- `dimensions`: optional positive integer.
-- `batch_size`: default 32, range 1–2048.
-- `query_prefix`: optional string, default empty; prepended to query texts before embedding.
-- `document_prefix`: optional string, default empty; prepended to document texts before embedding.
+`[embedding]` SHALL describe exactly one OpenAI-compatible embeddings endpoint and model, with `model` required when the namespace is present. There SHALL be no backend selector, profiles, or token accounting settings.
 
-There SHALL be no backend selector, profiles, or token accounting settings.
+#### Scenario: Accepted keys
+- **WHEN** `[embedding]` is loaded
+- **THEN** it accepts `base_url` (absolute URL, default `http://localhost:11434/v1`), `model`, `api_key_env` (optional) and `dimensions` (optional positive integer)
+- **AND** it accepts `batch_size` (default 32, range 1–2048)
+- **AND** it accepts `query_prefix` and `document_prefix` (optional strings, default empty), prepended to query texts and document texts before embedding
 
 #### Scenario: Secret resolution
 - **WHEN** `api_key_env` names an unset variable

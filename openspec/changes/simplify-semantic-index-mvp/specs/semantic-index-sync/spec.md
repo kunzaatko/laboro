@@ -1,12 +1,12 @@
 ## ADDED Requirements
 
 ### Requirement: The index CLI SHALL expose extract, sync and rebuild
-The `index` command SHALL provide three subcommands:
-- `extract`: warm the MinerU cache only.
-- `sync`: extract, chunk, embed, and write points.
-- `rebuild`: recreate the collection, then run an unscoped sync.
+The `index` command SHALL provide `extract` (warm the MinerU cache only), `sync` (extract, chunk, embed, and write points) and `rebuild` (recreate the collection, then run an unscoped sync). There SHALL be no `add` command and no `--into` option.
 
-`extract` and `sync` SHALL accept the existing selectors `--collection NAME_OR_KEY`, `--item TITLE_OR_KEY` (repeatable) and `--all`, and require at least one of them. `sync` SHALL accept `--dry-run` and `--force`. There SHALL be no `add` command and no `--into` option.
+#### Scenario: Options
+- **WHEN** `extract` or `sync` is invoked
+- **THEN** it accepts `--collection NAME` (the exact collection name), repeatable `--item TITLE_OR_KEY`, `--all` and `--dry-run`, and requires at least one selector
+- **AND** `sync` also accepts `--force`
 
 #### Scenario: No selector
 - **WHEN** `index sync` runs without selectors
@@ -35,12 +35,20 @@ Parent-item metadata SHALL NOT be part of the fingerprint.
 - **THEN** every attachment's fingerprint changes and the next sync re-embeds it, reusing cached MinerU results
 
 ### Requirement: Sync SHALL converge by idempotent writes
-For each target, `sync` SHALL read the fingerprint and `index.parent_hash` already stored for that attachment in the collection. It SHALL then act as follows:
-- **Fingerprint differs or no points exist:** obtain the cached or fresh MinerU result, chunk it, embed it, and upsert all points with `wait=true`. Then delete that attachment's points whose `index.fingerprint` differs from the new one.
-- **Fingerprint equal, parent hash differs:** overwrite the `zotero.parent_item` payload key and `index.parent_hash` on the attachment's points by filter, without embedding.
-- **Otherwise:** do nothing.
+For each target, `sync` SHALL compare the fingerprint and `index.parent_hash` stored for that attachment in the collection with the current ones and write only what differs. Failures SHALL be isolated per attachment, reported, and reflected in a non-zero exit status without stopping other attachments. A rerun after interruption SHALL converge without recovery steps.
 
-Failures SHALL be isolated per attachment, reported, and reflected in a non-zero exit status. They SHALL NOT stop other attachments. A rerun after interruption SHALL converge without recovery steps.
+#### Scenario: Fingerprint differs or no points exist
+- **WHEN** the stored fingerprint differs from the current one, or no points exist
+- **THEN** sync obtains the cached or fresh MinerU result, chunks it, embeds it, and upserts all points with `wait=true`
+- **AND** it then deletes that attachment's points whose `index.fingerprint` differs from the new one
+
+#### Scenario: Only parent metadata or stale points differ
+- **WHEN** the current fingerprint is stored but the parent hash differs, or points with another fingerprint remain
+- **THEN** sync (action `update-metadata`) deletes the stale-fingerprint points and overwrites the `zotero.parent_item` payload key and `index.parent_hash` on the attachment's points by filter, without embedding
+
+#### Scenario: Nothing differs
+- **WHEN** the stored fingerprint and parent hash equal the current ones and no other fingerprint is stored
+- **THEN** sync does nothing for that attachment
 
 #### Scenario: Interrupted after upsert
 - **WHEN** the process dies after upserting new points but before deleting old ones
@@ -51,7 +59,11 @@ Failures SHALL be isolated per attachment, reported, and reflected in a non-zero
 - **THEN** sync updates the parent payload on that attachment's points and makes no MinerU or embedding request
 
 ### Requirement: Only unscoped sync SHALL delete absent attachments
-`sync --all` SHALL delete points of attachments that are indexed in the collection but absent from the complete listing. It SHALL delete nothing when the listing is empty. When the deletion set exceeds half of the indexed attachments and more than 10 attachments, it SHALL refuse to delete unless `--force` is given. Selector-scoped syncs SHALL NOT delete points of attachments outside the selected scope.
+`sync --all` SHALL delete points of attachments that are indexed in the collection but absent from the complete listing. It SHALL delete nothing when the listing is empty or when any parent's attachment listing failed. When the deletion set exceeds half of the indexed attachments and more than 10 attachments, it SHALL refuse to delete unless `--force` is given. Selector-scoped syncs SHALL NOT delete points outside the selected scope.
+
+#### Scenario: Incomplete listing
+- **WHEN** listing the attachments of any parent item fails during `sync --all`
+- **THEN** no points are deleted and the run reports that deletion was skipped because the listing is incomplete
 
 #### Scenario: Attachment trashed in Zotero
 - **WHEN** an indexed PDF is deleted from Zotero and `sync --all` runs
@@ -76,12 +88,16 @@ Before writing, the CLI SHALL perform the following on the collection:
 ### Requirement: Dry run SHALL plan without side effects
 `sync --dry-run` SHALL list each target with its action (`index`, `reindex`, `update-metadata`, `unchanged`, `skip`, `delete`) and print totals. To do so it reads only Zotero, the cache directory and the collection. It SHALL NOT contact MinerU or the embedding endpoint, write to Qdrant, or take the lock. If the collection is absent, every target is planned as `index`.
 
+#### Scenario: Dimensions not configured
+- **WHEN** `[embedding].dimensions` is unset and the collection exists
+- **THEN** the dry run reads the collection's `dense` vector size and uses it to compute fingerprints, so unchanged attachments are reported as `unchanged`
+
 #### Scenario: Dry run with Qdrant down
 - **WHEN** Qdrant is unreachable
 - **THEN** the dry run fails with a connection error naming the configured URL
 
 ### Requirement: Writing commands SHALL hold one advisory lock
-`extract`, non-dry-run `sync`, and `rebuild` SHALL hold a non-blocking exclusive OS file lock on `<cache_dir>/index.lock` for their duration. If the lock is already held, the command SHALL fail immediately with a message that another index command is running. The MCP server and dry runs SHALL NOT take the lock.
+Non-dry-run `extract`, non-dry-run `sync`, and `rebuild` SHALL hold a non-blocking exclusive OS file lock on `<cache_dir>/index.lock` for their duration. If the lock is already held, the command SHALL fail immediately with a message that another index command is running. The MCP server and dry runs SHALL NOT take the lock.
 
 #### Scenario: Two syncs
 - **WHEN** a second `index sync --all` starts while one is running

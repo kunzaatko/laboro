@@ -12,13 +12,14 @@ ZoteroMCP SHALL NOT start, supervise or install MinerU. It SHALL act as an HTTP 
 - **THEN** no MinerU request is made and the server may be down
 
 ### Requirement: Extraction SHALL use the V1 tasks API
-For one PDF attachment, the client SHALL use the following sequence:
-1. `POST {url}/v1/tasks` with JSON body `{"files":[{"file_name":<basename>,"bytes":<size>,"sha256sum":<hex>}],"output_formats":["default"]}`. The body includes `tier` and `ocr_mode` when configured.
-2. Upload the exact bytes with `PUT` to `files[0].upload.url`, sending every header listed in `files[0].upload.headers`.
-3. Poll `GET {url}/v1/tasks/{task_id}` at the configured interval until the file status is `completed`, `failed` or `canceled`.
-4. Download the ZIP from `files[0].result_url`. A relative URL resolves against `url`.
+For one PDF attachment, the client SHALL create a task, upload the PDF, poll the task until the file reaches a final status, and download the result ZIP, all through the server's `/v1/tasks` API. A per-file `error` object or a non-`completed` final status SHALL fail that attachment with the server's error `code` and `message`.
 
-A per-file `error` object or a non-`completed` final status SHALL fail that attachment with the server's error `code` and `message`.
+#### Scenario: Request sequence
+- **WHEN** one PDF is extracted
+- **THEN** the client sends `POST {url}/v1/tasks` with JSON `{"files":[{"file_name":<basename>,"bytes":<size>,"sha256sum":<hex>}],"output_formats":["default"]}`, adding `tier` and `ocr_mode` when configured
+- **AND** it uploads the exact bytes with `PUT` to `files[0].upload.url`, sending every header listed in `files[0].upload.headers`
+- **AND** it polls `GET {url}/v1/tasks/{task_id}` at the configured interval until the file status is `completed`, `failed` or `canceled`
+- **AND** it downloads the ZIP from `files[0].result_url`, resolving a relative URL against `url`
 
 #### Scenario: Successful parse
 - **WHEN** the file reaches `completed`
@@ -33,14 +34,14 @@ A per-file `error` object or a non-`completed` final status SHALL fail that atta
 - **THEN** the attachment fails with a message containing `upload_expired`
 
 ### Requirement: The API key SHALL stay on the configured origin
-When `[mineru].api_key_env` is set, the client SHALL send `Authorization: Bearer <key>` only to URLs whose origin equals the configured `url` origin. It SHALL NOT forward the key to upload or result URLs on other origins, and SHALL NOT follow redirects with the key attached.
+When `[mineru].api_key_env` is set, the client SHALL send `Authorization: Bearer <key>` only to URLs whose origin equals the configured `url` origin. It SHALL NOT forward the key to other origins or follow redirects with the key attached.
 
 #### Scenario: Upload URL on object storage
 - **WHEN** `upload.url` points to a different host
 - **THEN** the PUT carries only the returned `upload.headers` and no bearer key
 
 ### Requirement: Result ZIPs SHALL be cached by content and request options
-The cache key SHALL be SHA-256 over canonical JSON of the attachment key, the Zotero attachment `md5`, `tier`, and `ocr_mode`. The cache SHALL store the server's ZIP unchanged at `<cache_dir>/mineru/<key>.zip`. It SHALL publish the file through a temporary file in the same directory, followed by fsync and rename. A cache hit SHALL require the ZIP to open and contain `structured_content.json`. An invalid entry SHALL be replaced by a fresh extraction.
+The cache key SHALL be SHA-256 over canonical JSON of the attachment key, the Zotero attachment `md5`, `tier`, and `ocr_mode`. The cache SHALL store the server's ZIP unchanged at `<cache_dir>/mineru/<key>.zip`, published through a temporary file in the same directory, fsync and rename. A cache hit SHALL require the ZIP to open and contain `structured_content.json`; an invalid entry SHALL be replaced by a fresh extraction.
 
 #### Scenario: Zotero md5 changes
 - **WHEN** a PDF is replaced in Zotero
@@ -55,12 +56,13 @@ The cache key SHALL be SHA-256 over canonical JSON of the attachment key, the Zo
 - **THEN** the ZIP is rejected as invalid and never extracted to disk
 
 ### Requirement: Documents SHALL be parsed from structured_content.json
-The provider SHALL deserialize `structured_content.json` using hand-written serde types with unknown fields ignored:
-- top level: `pages[]`, each with `page_idx` (0-based) and `blocks[]`;
-- each block: `type`, string `content`, and optionally `level`, a four-number `bbox` in [0,1], `captions[]` and `footnotes[]` of `{content, bbox?}`;
-- `metadata.producer.{name,version}`.
+The provider SHALL deserialize `structured_content.json` using hand-written serde types with unknown fields ignored. `metadata.producer.name` SHALL equal `mineru`. Blocks of type `header`, `footer`, `page_number` and `aside_text` SHALL be ignored and unknown types SHALL be treated as text. There SHALL be no example-derived schema generation for MinerU output.
 
-`metadata.producer.name` SHALL equal `mineru`. Blocks of type `header`, `footer`, `page_number` and `aside_text` SHALL be ignored. Unknown types SHALL be treated as text. There SHALL be no example-derived schema generation for MinerU output.
+#### Scenario: Accepted shape
+- **WHEN** a document is parsed
+- **THEN** the top level has `pages[]`, each with a 0-based `page_idx` and `blocks[]`
+- **AND** each block has `type` and string `content`, and optionally `level`, a four-number `bbox` in [0,1], and `captions[]` and `footnotes[]` of `{content, bbox?}`
+- **AND** `metadata.producer.{name,version}` is read
 
 #### Scenario: A block lacks bbox
 - **WHEN** a block has no `bbox`

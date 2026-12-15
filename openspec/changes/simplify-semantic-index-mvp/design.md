@@ -103,6 +103,8 @@ A single structure-aware chunker works over the blocks in reading order:
 - It keeps a table, equation or code block whole when it fits the hard limit.
 - It attaches captions and footnotes to their block.
 
+Chunks of a bibliography (a `ref_text` block, or a nearest heading such as References or Bibliography) are marked `chunk.bibliography`, because reference lists otherwise rank first for conceptual queries.
+
 Each chunk records its text, heading path, 1-based page numbers, block types, and per-page bounding boxes.
 
 The embedded text is contextualised: `"{item title}\n{heading path joined by ' > '}\n\n{text}"`. The stored `chunk.text` is the raw chunk text. The chunker version constant is part of the fingerprint.
@@ -125,6 +127,7 @@ When `dimensions` is not configured, the dimension is probed once per run by emb
 - `collection_key`
 - `creator` (full-text match on flattened creator names)
 - `year_from` and `year_to`
+- `include_bibliography` (default false): chunks marked `chunk.bibliography` are otherwise excluded with a `must_not` condition
 
 Each result carries:
 

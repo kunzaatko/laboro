@@ -11,7 +11,7 @@
 use super::document::{Block, Document, Note};
 
 /// Bumped whenever chunk boundaries or chunk contents change.
-pub(crate) const CHUNKER_VERSION: &str = "1";
+pub(crate) const CHUNKER_VERSION: &str = "2";
 
 const SOFT_LIMIT: usize = 1800;
 const HARD_LIMIT: usize = 3000;
@@ -36,6 +36,8 @@ pub(crate) struct Chunk {
     pub(crate) images: Vec<String>,
     /// 0-based index within the document.
     pub(crate) ordinal: usize,
+    /// The chunk belongs to a bibliography: a `ref_text` block, or a bibliography heading.
+    pub(crate) bibliography: bool,
 }
 
 /// The contextualised text sent to the embedding endpoint: item title, heading
@@ -78,6 +80,7 @@ impl State {
     fn flush(&mut self) {
         if let Some(mut chunk) = self.current.take() {
             chunk.ordinal = self.chunks.len();
+            chunk.bibliography = is_bibliography(&chunk);
             self.chunks.push(chunk);
         }
     }
@@ -133,6 +136,7 @@ impl State {
             boxes: Vec::new(),
             images: Vec::new(),
             ordinal: 0,
+            bibliography: false,
         });
     }
 
@@ -209,6 +213,38 @@ fn heading_level(block: &Block) -> Option<u8> {
         "paragraph_title" => Some(block.level.unwrap_or(2).max(1)),
         _ => None,
     }
+}
+
+/// Section titles (lowercase, numbering removed) that introduce a bibliography.
+const BIBLIOGRAPHY_HEADINGS: &[&str] =
+    &["references", "bibliography", "literature cited", "works cited", "literatur", "références"];
+
+/// Whether a chunk is part of a bibliography: it holds a `ref_text` block or its nearest heading
+/// is a bibliography title such as `7. References`.
+fn is_bibliography(chunk: &Chunk) -> bool {
+    chunk.block_types.iter().any(|block_type| block_type == "ref_text")
+        || chunk
+            .heading_path
+            .last()
+            .is_some_and(|heading| BIBLIOGRAPHY_HEADINGS.contains(&normalized_heading(heading).as_str()))
+}
+
+/// Lowercased heading without leading arabic (`7.`, `2.1`) or roman (`VII.`) numbering.
+fn normalized_heading(heading: &str) -> String {
+    let lowered = heading.trim().to_lowercase();
+    let rest = lowered.trim_start_matches(|c: char| c.is_ascii_digit() || c == '.').trim_start();
+    let rest = match rest.split_once(char::is_whitespace) {
+        Some((first, tail)) => {
+            let numeral = first.trim_end_matches(['.', ')', ':']);
+            if !numeral.is_empty() && numeral.chars().all(|c| "ivxlcdm".contains(c)) {
+                tail.trim_start()
+            } else {
+                rest
+            }
+        }
+        None => rest,
+    };
+    rest.trim_end().to_owned()
 }
 
 /// Strips Markdown emphasis wrappers and leading `#` markers from a heading.
@@ -517,6 +553,49 @@ mod tests {
         chunk.heading_path.clear();
         assert_eq!(embed_text("My Paper", &chunk), "My Paper\n\nbody");
         assert_eq!(embed_text(" ", &chunk), "body");
+    }
+
+    #[test]
+    fn bibliography_headings_ignore_case_and_numbering() {
+        for title in [
+            "References",
+            "REFERENCES",
+            "7. References",
+            "7 References",
+            "VII. REFERENCES",
+            "iv) bibliography",
+            "Literature Cited",
+            "Works Cited",
+            "Literatur",
+            "  Références ",
+            "10.2 References",
+        ] {
+            let chunks = chunk_document(&one_page(vec![heading(2, title), block("text", "[1] A. Author.")]));
+            assert!(chunks[0].bibliography, "{title}");
+        }
+        for title in ["Related Work", "Reference Frames", "Civic Literature Review", "Conclusions"] {
+            let chunks = chunk_document(&one_page(vec![heading(2, title), block("text", "Body.")]));
+            assert!(!chunks[0].bibliography, "{title}");
+        }
+    }
+
+    #[test]
+    fn bibliography_uses_the_nearest_heading_and_ref_text_blocks() {
+        let nested = chunk_document(&one_page(vec![
+            heading(2, "References"),
+            heading(3, "Primary sources"),
+            block("text", "[1] Source."),
+        ]));
+        assert!(!nested[0].bibliography, "nearest heading decides");
+        let by_block = chunk_document(&one_page(vec![heading(2, "Notes"), block("ref_text", "[1] Cited work.")]));
+        assert!(by_block[0].bibliography);
+        let after = chunk_document(&one_page(vec![
+            heading(2, "References"),
+            block("text", "[1] Cited."),
+            heading(2, "Appendix"),
+            block("text", "More."),
+        ]));
+        assert_eq!(after.iter().map(|chunk| chunk.bibliography).collect::<Vec<_>>(), [true, false]);
     }
 
     #[test]

@@ -254,7 +254,8 @@ impl ZoteroLibraryTools {
     /// needed to cite them from the Qdrant payload; no Zotero request is made.
     #[tool(description = "Semantic search over indexed PDF passages: embeds the query and returns the best matching \
                        chunks with item key, title, creators, year, page numbers and text. Optional filters (item \
-                       keys, item types, tags, collection, creator, year range) are ANDed. Use the returned item_key \
+                       keys, item types, tags, collection, creator, year range) are ANDed; reference lists are \
+                       excluded unless include_bibliography is set. Use the returned item_key \
                        with zotero_get_items. Requires `zotero-mcp index sync` to have run.")]
     async fn zotero_semantic_search(
         &self,
@@ -270,6 +271,7 @@ impl ZoteroLibraryTools {
             creator: params.creator,
             year_from: params.year_from,
             year_to: params.year_to,
+            include_bibliography: params.include_bibliography,
         };
         let hits = searcher.search(&query, params.limit, &filters).await.map_err(|error| match error {
             SearchError::CollectionMissing(_) => McpError::resource_not_found(error.to_string(), None),

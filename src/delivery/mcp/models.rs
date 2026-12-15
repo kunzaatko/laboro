@@ -534,6 +534,10 @@ pub(crate) struct SemanticSearchParams {
     pub year_from: Option<i64>,
     /// Only passages of items published in this year or earlier.
     pub year_to: Option<i64>,
+    /// Also return passages from reference lists and bibliographies (default false: they are
+    /// excluded because they rarely answer a conceptual question).
+    #[serde(default)]
+    pub include_bibliography: bool,
 }
 
 impl SemanticSearchParams {

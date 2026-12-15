@@ -14,7 +14,7 @@ use crate::semantic::mineru::chunker::{Chunk, embed_text};
 use crate::zotero::indexing_source::LibraryIdentity;
 
 /// Bumped whenever the payload layout changes in a way that needs a re-index.
-pub(crate) const PAYLOAD_VERSION: &str = "2";
+pub(crate) const PAYLOAD_VERSION: &str = "3";
 
 /// Fixed application namespace for UUIDv5 point IDs. Never change it.
 const POINT_NAMESPACE: Uuid = Uuid::from_u128(0x6f1b_5c2e_8a4d_4f3b_9c71_2d5e_0a7b_4c19);
@@ -106,6 +106,9 @@ pub(crate) fn compose_payload(
         "count": count,
     });
     if let Some(object) = chunk_root.as_object_mut() {
+        if chunk.bibliography {
+            object.insert("bibliography".into(), json!(true));
+        }
         if !chunk.images.is_empty() {
             object.insert("images".into(), json!(chunk.images));
         }
@@ -239,6 +242,7 @@ mod tests {
             }],
             images: vec!["images/eq.png".into()],
             ordinal: 1,
+            bibliography: false,
         }
     }
 
@@ -261,6 +265,16 @@ mod tests {
     #[test]
     fn composed_payload_matches_snapshot() {
         insta::assert_snapshot!("point-payload", serde_json::to_string_pretty(&compose(&chunk())).expect("json"));
+    }
+
+    #[test]
+    fn bibliography_flag_is_stored_only_when_true() {
+        assert!(compose(&chunk())["chunk"].get("bibliography").is_none());
+        let flagged = compose(&Chunk {
+            bibliography: true,
+            ..chunk()
+        });
+        assert_eq!(flagged["chunk"]["bibliography"], json!(true));
     }
 
     #[test]

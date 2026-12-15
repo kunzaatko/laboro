@@ -2,8 +2,8 @@
 
 ## Getting Started
 
-See the [README](README.md) for user-facing MCP and `index` command examples and
-the current extraction/planning boundary.
+See the [README](README.md) for the quick start (Qdrant, MinerU, Ollama,
+configuration) and `index` command examples.
 
 ```bash
 git clone https://github.com/kunzaatko/zotero-mcp.git
@@ -13,12 +13,12 @@ just build         # verify the build works
 ```
 
 Prerequisites:
-- Rust stable toolchain, minimum 1.94 (edition 2024)
+- Rust stable toolchain, minimum 1.94 as declared in `Cargo.toml` (edition 2024)
 - [`just`](https://github.com/casey/just) task runner
 - [`uv`](https://docs.astral.sh/uv/) (pre-commit hooks)
 - [`cargo-nextest`](https://nexte.st/) (for tests)
-- Podman, only if using the optional local Qdrant service and native schema smoke
-  test (see [Local Qdrant schema smoke test](#local-qdrant-schema-smoke-test))
+- Podman, only if using the optional local Qdrant service (see
+  [Local Qdrant](#local-qdrant))
 - [`git-cliff`](https://git-cliff.org/) (for changelog, release only)
 - [`cargo-release`](https://github.com/crate-ci/cargo-release) (release only)
 
@@ -69,12 +69,10 @@ alone; a normal build never contacts Zotero. Fields that MCP read tools need are
 declared directly in that document. Generated Rust is written to Cargo's
 `OUT_DIR`.
 
-Review the resulting build and test changes with the usual quality gates. MinerU
-schemas are also checked-in inputs: build-time composition applies optional
-nullable bbox compatibility in memory and leaves the inferred schema files
-unchanged. Do not edit generated files under `OUT_DIR` or infer content labels
-from guessed modalities; accessors collect the actual nested source
-discriminators defined by the composed schema.
+Review the resulting build and test changes with the usual quality gates. Do not
+edit generated files under `OUT_DIR`. MinerU output is parsed by hand-written
+serde types (`src/semantic/mineru/document.rs`); there is no schema generation
+for it.
 
 #### Integration tests
 
@@ -95,13 +93,12 @@ collections and items with a unique prefix (process ID + timestamp) and
 cleans up via a `WriteFixtureGuard` that supports explicit cleanup (failures
 surface as test errors) with an RAII fallback for unexpected exits.
 
-### Local Qdrant schema smoke test
+### Local Qdrant
 
-The optional native schema smoke test talks to a local Qdrant 1.19.0 service
-using the pinned `qdrant-client` 1.20.0. It is ignored in normal test runs,
-does not start a service automatically, and exercises collection-schema
-operations only: it creates a uniquely named collection and removes that
-collection afterward. It does not create points or run embeddings.
+An optional ignored test (`live_store_roundtrip`) exercises the Qdrant store
+against a local Qdrant 1.19.0 service using the pinned `qdrant-client` 1.20.0.
+It is not part of normal test runs, never starts a service, and works in a
+uniquely named temporary collection that it removes afterward.
 
 Start the Podman service and wait for its REST readiness endpoint:
 
@@ -116,11 +113,10 @@ The service publishes REST at `127.0.0.1:6333` and gRPC at
 container named `zotero-mcp-qdrant`; `just qdrant-stop` stops and removes only
 that disposable container and preserves the volume.
 
-Run only the explicitly ignored schema test by opting in and setting its gRPC
-endpoint:
+Run the ignored test by setting the gRPC endpoint:
 
 ```bash
-QDRANT_GRPC_URL=http://127.0.0.1:6334 cargo nextest run --locked --all-features --run-ignored ignored-only -E 'test(local_qdrant_schema_roundtrip)'
+QDRANT_URL=http://127.0.0.1:6334 cargo nextest run --locked --all-features --run-ignored ignored-only -E 'test(live_store_roundtrip)'
 ```
 
 Stop and remove the container when finished; the named data volume remains:
@@ -129,9 +125,11 @@ Stop and remove the container when finished; the named data volume remains:
 just qdrant-stop
 ```
 
-The smoke test is separate from application workflows. The internal Qdrant
-schema adapter is not yet composed into production `index add` or `index sync`,
-and the existing non-dry vector-work guard remains active.
+### Local MinerU
+
+`just mineru-serve [tier]` runs the pinned MinerU API server in the foreground
+(through `uvx`); `just mineru-ready` checks its health endpoint. ZoteroMCP
+only talks to it over HTTP and never starts it.
 
 ### Pre-commit hooks
 

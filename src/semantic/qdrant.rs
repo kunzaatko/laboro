@@ -27,6 +27,7 @@ const ATTACHMENT_KEY: &str = "zotero.attachment.key";
 const FINGERPRINT: &str = "index.fingerprint";
 const PARENT_HASH: &str = "index.parent_hash";
 const INDEX_ROOT: &str = "index";
+const BIBLIOGRAPHY: &str = "chunk.bibliography";
 
 /// Kinds of payload index the collection declares.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -34,6 +35,7 @@ pub(crate) enum IndexKind {
     Keyword,
     Integer,
     FullText,
+    Bool,
 }
 
 impl IndexKind {
@@ -42,6 +44,7 @@ impl IndexKind {
             Self::Keyword => FieldType::Keyword,
             Self::Integer => FieldType::Integer,
             Self::FullText => FieldType::Text,
+            Self::Bool => FieldType::Bool,
         }
     }
 }
@@ -56,6 +59,7 @@ pub(crate) const PAYLOAD_INDEXES: &[(&str, IndexKind)] = &[
     (FINGERPRINT, IndexKind::Keyword),
     ("zotero.parent_item.year", IndexKind::Integer),
     ("zotero.parent_item.creators", IndexKind::FullText),
+    (BIBLIOGRAPHY, IndexKind::Bool),
 ];
 
 /// Resolved `[qdrant]` settings.
@@ -361,6 +365,7 @@ mod tests {
         let of = |kind| PAYLOAD_INDEXES.iter().filter(|(_, k)| *k == kind).map(|(name, _)| *name).collect::<Vec<_>>();
         assert_eq!(of(IndexKind::Integer), vec!["zotero.parent_item.year"]);
         assert_eq!(of(IndexKind::FullText), vec!["zotero.parent_item.creators"]);
+        assert_eq!(of(IndexKind::Bool), vec!["chunk.bibliography"]);
         assert_eq!(of(IndexKind::Keyword).len(), 6);
         assert!(PAYLOAD_INDEXES.iter().any(|(name, _)| *name == ATTACHMENT_KEY));
         assert!(PAYLOAD_INDEXES.iter().any(|(name, _)| *name == FINGERPRINT));

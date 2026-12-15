@@ -36,6 +36,6 @@
 
 ## 6. Documentation and verification
 
-- [ ] 6.1 Rewrite `ARCHITECTURE.md`, `AGENTS.md`, and the README quick start (Qdrant, MinerU, Ollama, configuration example, commands).
-- [ ] 6.2 Pass `cargo fmt -- --check`, clippy with `-D warnings`, `cargo nextest run --workspace --locked --all-features` (offline tests), and `openspec validate simplify-semantic-index-mvp --strict`.
-- [ ] 6.3 Run a manual end-to-end smoke test against local Zotero, MinerU, Ollama and Qdrant.
+- [x] 6.1 Rewrite `ARCHITECTURE.md`, `AGENTS.md`, and the README quick start (Qdrant, MinerU, Ollama, configuration example, commands).
+- [x] 6.2 Pass `cargo fmt -- --check`, clippy with `-D warnings`, `cargo nextest run --workspace --locked --all-features` (offline tests), and `openspec validate simplify-semantic-index-mvp --strict`.
+- [x] 6.3 Run a manual end-to-end smoke test against local Zotero, MinerU, Ollama and Qdrant.

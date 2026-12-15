@@ -17,6 +17,7 @@ const TAGS: &str = "zotero.parent_item.tags";
 const COLLECTIONS: &str = "zotero.parent_item.collections";
 const CREATORS: &str = "zotero.parent_item.creators";
 const YEAR: &str = "zotero.parent_item.year";
+const BIBLIOGRAPHY: &str = "chunk.bibliography";
 
 /// Curated search filters; every present filter must match (AND).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -30,9 +31,12 @@ pub(crate) struct SemanticFilters {
     pub(crate) creator: Option<String>,
     pub(crate) year_from: Option<i64>,
     pub(crate) year_to: Option<i64>,
+    /// Bibliography chunks (reference lists) are excluded unless this is set.
+    pub(crate) include_bibliography: bool,
 }
 
-/// Maps the filters onto payload conditions ANDed together; `None` when no filter is set.
+/// Maps the filters onto payload conditions ANDed together, plus `must_not bibliography == true`
+/// unless bibliography chunks are included; `None` when nothing is constrained.
 pub(crate) fn build_filter(filters: &SemanticFilters) -> Option<Filter> {
     let mut must = Vec::new();
     for (field, values) in [(ITEM_KEY, &filters.item_keys), (ITEM_TYPE, &filters.item_types), (TAGS, &filters.tags)] {
@@ -56,7 +60,16 @@ pub(crate) fn build_filter(filters: &SemanticFilters) -> Option<Filter> {
             },
         ));
     }
-    (!must.is_empty()).then(|| Filter::must(must))
+    let must_not = if filters.include_bibliography {
+        Vec::new()
+    } else {
+        vec![Condition::matches(BIBLIOGRAPHY, true)]
+    };
+    (!must.is_empty() || !must_not.is_empty()).then(|| Filter {
+        must,
+        must_not,
+        ..Default::default()
+    })
 }
 
 /// One matching chunk with the facts needed to cite it.
@@ -171,8 +184,25 @@ mod tests {
     use super::*;
 
     #[test]
-    fn no_filters_means_no_filter() {
-        assert_eq!(build_filter(&SemanticFilters::default()), None);
+    fn default_filter_only_excludes_bibliography_chunks() {
+        let excluded = Filter {
+            must_not: vec![Condition::matches("chunk.bibliography", true)],
+            ..Default::default()
+        };
+        assert_eq!(build_filter(&SemanticFilters::default()), Some(excluded));
+        let included = SemanticFilters {
+            include_bibliography: true,
+            ..Default::default()
+        };
+        assert_eq!(build_filter(&included), None);
+    }
+
+    fn without_bibliography(must: impl IntoIterator<Item = Condition>) -> Filter {
+        Filter {
+            must: must.into_iter().collect(),
+            must_not: vec![Condition::matches("chunk.bibliography", true)],
+            ..Default::default()
+        }
     }
 
     #[test]
@@ -185,9 +215,10 @@ mod tests {
             creator: Some("Lovelace".into()),
             year_from: Some(2020),
             year_to: Some(2024),
+            include_bibliography: false,
         })
         .expect("filters are set");
-        let expected = Filter::must([
+        let expected = without_bibliography([
             Condition::matches("zotero.parent_item.key", vec!["ABCD2345".to_owned()]),
             Condition::matches("zotero.parent_item.itemType", vec!["journalArticle".to_owned(), "book".to_owned()]),
             Condition::matches("zotero.parent_item.tags", vec!["ml".to_owned()]),
@@ -215,7 +246,7 @@ mod tests {
         .expect("year filter");
         assert_eq!(
             only_from,
-            Filter::must([Condition::range(
+            without_bibliography([Condition::range(
                 "zotero.parent_item.year",
                 Range {
                     gte: Some(2020.0),
@@ -230,7 +261,7 @@ mod tests {
         .expect("year filter");
         assert_eq!(
             only_to,
-            Filter::must([Condition::range(
+            without_bibliography([Condition::range(
                 "zotero.parent_item.year",
                 Range {
                     lte: Some(1999.0),

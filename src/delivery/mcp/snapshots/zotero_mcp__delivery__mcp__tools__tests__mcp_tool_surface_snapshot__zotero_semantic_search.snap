@@ -4,7 +4,7 @@ expression: definition
 ---
 {
   "name": "zotero_semantic_search",
-  "description": "Semantic search over indexed PDF passages: embeds the query and returns the best matching chunks with item key, title, creators, year, page numbers and text. Optional filters (item keys, item types, tags, collection, creator, year range) are ANDed. Use the returned item_key with zotero_get_items. Requires `zotero-mcp index sync` to have run.",
+  "description": "Semantic search over indexed PDF passages: embeds the query and returns the best matching chunks with item key, title, creators, year, page numbers and text. Optional filters (item keys, item types, tags, collection, creator, year range) are ANDed; reference lists are excluded unless include_bibliography is set. Use the returned item_key with zotero_get_items. Requires `zotero-mcp index sync` to have run.",
   "inputSchema": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "additionalProperties": false,
@@ -22,6 +22,11 @@ expression: definition
           "string",
           "null"
         ]
+      },
+      "include_bibliography": {
+        "default": false,
+        "description": "Also return passages from reference lists and bibliographies (default false: they are\nexcluded because they rarely answer a conceptual question).",
+        "type": "boolean"
       },
       "item_keys": {
         "default": [],

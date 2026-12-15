@@ -1,10 +1,10 @@
 # Agent Instructions
 
 ZoteroMCP is a single Rust binary exposing Zotero research assistant workflows
-via MCP tools and a semantic indexing CLI. It provides
-extraction-stage execution and add/sync dry-run planning. Internal Qdrant
-collection-schema reconciliation is implemented;
-embedding, point/vector writes, and retrieval remain unavailable.
+via MCP tools and a semantic indexing CLI. `index extract|sync|rebuild` turns
+the library's PDFs (parsed by a separately run MinerU server) into a Qdrant
+collection through an OpenAI-compatible embedding endpoint, and the MCP tool
+`zotero_semantic_search` queries it. Qdrant is the only index state.
 Issues are tracked with **bd** (beads); architectural rules live in
 `ARCHITECTURE.md`.
 
@@ -33,7 +33,7 @@ cargo nextest run --workspace --locked --all-features
 
 - Edition: **2024** (see `Cargo.toml`)
 - Rust: **stable** (CI uses `dtolnay/rust-toolchain@stable`)
-- Minimum Rust version: **1.94** (required by the approved SQLx 0.9 dependency)
+- Minimum Rust version: **1.94** (`rust-version` in `Cargo.toml`). It was set for SQLx 0.9, which is gone; the true floor now is 1.89 (std `File::try_lock`, used by the index lock), with dependencies needing at most 1.88. Do not lower it without checking CI.
 - Formatting: `rustfmt.toml` — `max_width = 120`, stable rustfmt (nightly options commented out, not active)
 - Linting: clippy with `-D warnings` (warnings are errors in CI)
 - No `rust-toolchain.toml` pinning file — uses installed stable
@@ -44,20 +44,21 @@ cargo nextest run --workspace --locked --all-features
 src/                         # root crate: binary + lib (test_support re-exports)
 src/main.rs                  # thin binary entry point (tracing + zotero_mcp::run)
 src/lib.rs                   # owns the module tree; narrow test_support module
-src/delivery/                # current CLI and MCP adapters
+src/delivery/                # CLI (`cli.rs`) and MCP (`mcp/`) adapters
 src/zotero/                  # bounded Zotero capability (local reads, web writes)
-src/semantic/                # one semantic capability bundle: extraction,
-                             # provider documents/chunkers, cache, state,
-                             # orchestration, and planned vectors/retrieval
+src/config/                  # strict TOML grammar and resolution
+src/semantic/                # mineru/{client,document,chunker}, cache, payload,
+                             # index (fingerprint/point IDs), embedding, qdrant,
+                             # extract, sync, search, lock
 src/httpmock_client_tests.rs # unit tests with Progenitor-generated httpmock helpers
-build.rs                     # Progenitor client + httpmock helper generation
+build.rs, build_support/     # Progenitor client + httpmock helper generation
 openapi/                     # Zotero web API OpenAPI spec
 tests/                       # zotero-mcp-tests workspace member
 tests/src/                   # shared test support (fixtures, guards, helpers)
 tests/tests/                 # integration tests (integration/{read,write}.rs; need live Zotero)
 openspec/                    # OpenSpec changes: design, proposals, specs, tasks
 .github/workflows/           # CI: lint, unit-tests, integration-tests, release
-justfile                     # task runner (format, test, build, release)
+justfile                     # task runner (format, test, build, release, qdrant, mineru)
 Cargo.toml                   # workspace root + root crate manifest (edition 2024)
 tests/Cargo.toml             # tests workspace member manifest
 rustfmt.toml                 # rustfmt config (max_width=120)
@@ -77,36 +78,28 @@ and invariants.
 See `ARCHITECTURE.md` for the full system map. The rules that directly affect
 edits:
 
-- Single binary with current `mcp` and `index` commands; both reuse
-  semantic/Zotero capability modules. MCP handlers are thin adapters and never
-  call MCP tools internally.
-- Traits are for runtime behavior seams only (extraction backends, chunkers,
-  focused payload-part providers, storage/service adapters); shared data contracts are concrete structs/enums
-- Zotero reads are local-first with authenticated web fallback; Zotero writes use the web API (hybrid routing)
-- MinerU is the only V1 semantic indexing provider: it is a one-shot local
-  `uvx` provider behind a Rust process boundary. There is no full-text or
-  metadata-only provider, HTTP/session supervision, or fallback provider
-- Providers own their documents and chunk payloads; planned Qdrant IDs use
-  library-scoped UUIDv5 `PointIdentityInputs`.
-- The `semantic` capability owns orchestration and SQLx state. The orchestrator
-  alone operates the ledger. Qdrant collection-schema reconciliation uses
-  concrete plans and confirmations without ledger access in the adapter; it is
-  not wired into production add/sync yet. Future embedding and point execution
-  use the approved `VectorSyncPlan`/`ConfirmedVectorSync` boundary and
-  collection-scoped jobs; retrieval remains unavailable.
-- Phase-5 `index extract` retains validated MinerU bundles and extraction-stage
-  state only; it does not chunk or write vectors. Add/sync dry-runs inspect
-  source metadata, cache, and ledger; non-empty non-dry vector work is explicitly
-  unavailable. Empty sync is ledger-first and must not create state.
-- V1 permits one writable process per ledger, while read-only planning may be
-  concurrent. Writable state holds an OS writer guard until graceful SQLite
-  close; read-only planning neither acquires it nor performs recovery. The
-  guard is not a SQLite transaction held across external awaits.
-- Provider payload versions and index declarations belong to payload providers.
-  Adding a named vector marks existing collection-scoped targets stale for
-  that vector and guides `index sync` without blocking current work
-- Pending/retryable immutable jobs may temporarily snapshot complete payloads
-  and inputs for replay; steady-state ledger rows must not duplicate payloads
+- Single binary with `mcp` and `index` commands; both reuse semantic/Zotero
+  capability modules. MCP handlers are thin adapters and never call MCP tools
+  internally.
+- Qdrant is the only index state: points carry `index.fingerprint` and
+  `index.parent_hash`, and sync reads state back by scrolling the collection.
+  There is no database, ledger or job table.
+- Sync converges idempotently: per-attachment fingerprint plus UUIDv5 point IDs
+  (`PAYLOAD_VERSION` and `CHUNKER_VERSION` are part of the fingerprint, so bump them
+  when payload or chunk output changes). Only unscoped `sync --all` deletes, and
+  never on an incomplete or empty listing; large deletions need `--force`.
+- MinerU is an external 4.x API server (`just mineru-serve`); ZoteroMCP is an
+  HTTP client of `/v1/tasks` and never starts it. Result ZIPs are cached
+  unchanged under `<cache_dir>/mineru`.
+- One advisory file lock (`<cache_dir>/index.lock`) serialises writing index
+  commands; dry runs and the MCP server take none.
+- Payload roots are `zotero.parent_item`, `zotero.attachment`, `chunk`, `index`;
+  the Zotero allowlist, chunker and index modules each own their part. Payload
+  indexes are declared once in `semantic::qdrant::PAYLOAD_INDEXES`.
+- Zotero reads are local-first with authenticated web fallback; Zotero writes
+  use the web API (hybrid routing).
+- Secrets are referenced by environment variable name in configuration and are
+  never logged or printed.
 
 ## Conventions
 
@@ -121,28 +114,29 @@ edits:
 
 ### Async policy
 
-- Async lives at external I/O boundaries (MinerU child process, Zotero API, MCP
-  transport, and planned Qdrant client)
-- The domain core (chunking, provenance, SQLx state contracts, payload construction)
+- Async lives at external I/O boundaries (MinerU server, Zotero API, embedding
+  endpoint, Qdrant client, MCP transport)
+- The domain core (chunking, fingerprints, payload construction)
   stays synchronous — do not introduce `async` into domain logic
-- MinerU V1 has one CLI transport; do not add HTTP/session lifecycle or fallback
-  behavior without an approved architecture change
-- SQLx is the SQLite state adapter; do not introduce an embedded synchronous
-  SQLite client or add state responsibilities outside the semantic capability.
-  Isolate other blocking work (file
-  I/O) from async contexts with `spawn_blocking` when calling from async
+- MinerU is only an HTTP client of an externally run server; do not start or
+  supervise it, or add fallback providers, without an approved architecture
+  change
+- Do not add a local state database; index state lives in Qdrant. Isolate
+  blocking work (file I/O, the ZIP cache) from async contexts with
+  `spawn_blocking` when calling from async
 
 ### Trait discipline
 
 - Use traits only where you need polymorphism, a test seam, or an extension
   point — not as a default abstraction strategy
 - Prefer concrete types in the domain core; abstract only when there is a real
-  substitution need (e.g. OCR backend, chunker, storage adapter)
+  substitution need (e.g. an external-service client)
 - If a trait is meant to be used as a trait object (`dyn Trait`), make it
   object-safe intentionally and document that intent
 - Do not create trait hierarchies; prefer small, focused traits with one clear
   responsibility
-- `PayloadPartProvider` is an intentional small object-safe seam for composing built-in Zotero and provider/chunker payload roots; it is not a plugin registry and must not expose Qdrant client access
+- There are no single-implementation traits: chunking, the MinerU client and
+  the Qdrant store are concrete types
 - Reference: [Rust API Guidelines — Flexibility](https://rust-lang.github.io/api-guidelines/flexibility.html)
 
 ### Module visibility
@@ -182,10 +176,10 @@ the `zotero-mcp-tests` member (`tests/tests/integration/read.rs`,
 - Unit tests live in the same file as the code they test (`#[cfg(test)] mod tests`)
 - Integration tests live in `tests/tests/` in the tests workspace member
 - Prefer focused tests that exercise a single behavior; run targeted tests first
-- Use snapshots (`insta`) for stable serialized outputs (Qdrant payloads, OCR
-  normalized output, provenance models) where appropriate
-- Trait seams (OCR backend, chunker, storage adapter) should have test doubles
-  — that is the primary reason they are traits
+- Use snapshots (`insta`) for stable serialized outputs (Qdrant payloads, chunk output,
+  MCP tool surface) where appropriate
+- Where a trait seam exists it should have a test double; prefer httpmock or
+  pure functions for external services
 - Run `just test` for the full suite; run `cargo nextest run <test_name>` for
   targeted runs
 
