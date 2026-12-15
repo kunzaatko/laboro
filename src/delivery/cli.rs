@@ -15,6 +15,7 @@ use clap::{Parser, Subcommand};
 use super::mcp;
 use crate::config::{ConfigSource, ResolvedConfig};
 use crate::semantic::embedding::EmbeddingClient;
+use crate::semantic::enrich::Enricher;
 use crate::semantic::extract::{ExtractPlan, ExtractService, OutcomeKind, SelectorUnion, TargetStatus};
 use crate::semantic::lock::IndexLock;
 use crate::semantic::qdrant::QdrantStore;
@@ -54,7 +55,7 @@ pub(crate) enum IndexCommand {
     /// Extract attachments through the MinerU server into cached result ZIPs
     /// (no embedding or vector writes).
     Extract(IndexSelectors),
-    /// Extract, chunk, embed and write points for the selected attachments.
+    /// Extract, chunk, enrich (when configured), embed and write points for the selected attachments.
     /// `--all` also removes points of attachments no longer in the library.
     Sync(SyncArgs),
     /// Recreate the Qdrant collection, then sync the whole library.
@@ -210,16 +211,26 @@ async fn sync_collection(
     let service = extract_service(&resolved, !dry_run).await?;
     let mineru = resolved.mineru();
     let chunking = resolved.chunking();
+    let enrichment = resolved.enrichment();
+    // Dry runs send no chat requests, so they do not need the enrichment key either.
+    let enricher = match (&enrichment, dry_run) {
+        (Some(config), false) => {
+            Some(Enricher::new(config, resolved.enrichment_api_key()?, &resolved.storage().cache_dir)?)
+        }
+        _ => None,
+    };
     let settings = sync::Settings {
         library: resolved.library_identity(),
         embedding: &embedding,
         mineru: &mineru,
         chunking: &chunking,
+        enrichment: enrichment.as_ref(),
     };
     let mode = match &embedder {
         None => sync::Mode::DryRun,
         Some(embedder) => sync::Mode::Write {
             embedder,
+            enricher: enricher.as_ref(),
             force,
             rebuild,
         },

@@ -11,6 +11,7 @@
 pub(crate) mod cache;
 pub(crate) mod docs;
 pub(crate) mod embedding;
+pub(crate) mod enrich;
 pub(crate) mod extract;
 pub(crate) mod index;
 pub(crate) mod lock;

@@ -8,6 +8,7 @@ use reqwest::Url;
 use serde::Deserialize;
 
 use crate::semantic::embedding::EmbedPart;
+use crate::semantic::enrich::Target;
 use crate::semantic::mineru::chunker::BibliographyPolicy;
 use crate::semantic::mineru::{MineruOcrMode, MineruTier};
 use crate::zotero::indexing_source::LibraryType;
@@ -28,6 +29,9 @@ pub(crate) struct RootRaw {
     /// Absent until configured: `model` has no default.
     #[serde(default)]
     pub(crate) embedding: Option<EmbeddingRaw>,
+    /// Absent means enrichment is disabled: `model` has no default.
+    #[serde(default)]
+    pub(crate) enrichment: Option<EnrichmentRaw>,
     #[serde(default)]
     pub(crate) qdrant: Option<QdrantRaw>,
 }
@@ -97,6 +101,23 @@ pub(crate) struct EmbeddingRaw {
     pub(crate) embed_parts: Vec<EmbedPart>,
 }
 
+/// The `[enrichment]` namespace: one OpenAI-compatible chat endpoint.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct EnrichmentRaw {
+    #[serde(default, deserialize_with = "optional_absolute_url")]
+    pub(crate) base_url: Option<Url>,
+    pub(crate) model: String,
+    #[serde(default)]
+    pub(crate) api_key_env: Option<String>,
+    #[serde(default = "default_enrichment_targets")]
+    pub(crate) targets: Vec<Target>,
+    #[serde(default = "default_enrichment_window_chars")]
+    pub(crate) window_chars: usize,
+    #[serde(default = "default_enrichment_timeout_seconds")]
+    pub(crate) timeout_seconds: u64,
+}
+
 /// The `[chunking]` namespace: element policy and chunk sizes.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -154,6 +175,18 @@ fn default_embedding_batch_size() -> usize {
 
 fn default_embed_parts() -> Vec<EmbedPart> {
     vec![EmbedPart::Title, EmbedPart::Headings, EmbedPart::Enrichment]
+}
+
+fn default_enrichment_targets() -> Vec<Target> {
+    vec![Target::Context, Target::Equations]
+}
+
+fn default_enrichment_window_chars() -> usize {
+    6000
+}
+
+fn default_enrichment_timeout_seconds() -> u64 {
+    120
 }
 
 fn default_chunking_drop() -> Vec<String> {

@@ -13,6 +13,7 @@ use anyhow::Context as _;
 use tokio_util::sync::CancellationToken;
 
 use crate::semantic::embedding::{EmbeddingClient, EmbeddingConfig};
+use crate::semantic::enrich::{EnrichStats, Enricher, EnrichmentConfig};
 use crate::semantic::extract::{
     ExtractService, ITEM_NOT_FOUND, Prepared, SelectorUnion, TargetRow, TargetStatus, no_chunks,
 };
@@ -111,6 +112,8 @@ pub(crate) struct Settings<'a> {
     pub(crate) embedding: &'a EmbeddingConfig,
     pub(crate) mineru: &'a MineruConfig,
     pub(crate) chunking: &'a ChunkingConfig,
+    /// `None` while `[enrichment]` is absent.
+    pub(crate) enrichment: Option<&'a EnrichmentConfig>,
 }
 
 pub(crate) enum Mode<'a> {
@@ -118,6 +121,8 @@ pub(crate) enum Mode<'a> {
     DryRun,
     Write {
         embedder: &'a EmbeddingClient,
+        /// Present when `[enrichment]` is configured.
+        enricher: Option<&'a Enricher>,
         force: bool,
         /// Drop and recreate the collection first.
         rebuild: bool,
@@ -132,6 +137,8 @@ pub(crate) struct Outcome {
     pub(crate) attachment_key: String,
     /// Chunk count (re-indexed targets) or the error text.
     pub(crate) result: Result<usize, String>,
+    /// Enrichment requests and cache hits of a re-indexed target, when enrichment ran.
+    pub(crate) enrichment: Option<EnrichStats>,
     pub(crate) elapsed: Duration,
 }
 
@@ -139,7 +146,12 @@ impl Outcome {
     /// One progress line: no secrets and no local paths.
     pub(crate) fn line(&self) -> String {
         let detail = match (&self.result, self.action.needs_embedding()) {
-            (Ok(chunks), true) => format!("{chunks} chunks"),
+            (Ok(chunks), true) => match self.enrichment {
+                Some(stats) => {
+                    format!("{chunks} chunks (enrichment: {} requests, {} cached)", stats.requests, stats.cache_hits)
+                }
+                None => format!("{chunks} chunks"),
+            },
             (Ok(_), false) => "ok".to_owned(),
             (Err(error), _) => format!("FAILED: {}", safe_text(error)),
         };
@@ -291,6 +303,7 @@ pub(crate) async fn run<S: IndexingSource>(
 
     let Mode::Write {
         embedder,
+        enricher,
         ..
     } = mode
     else {
@@ -345,13 +358,18 @@ pub(crate) async fn run<S: IndexingSource>(
         let result = if cancel.is_cancelled() {
             Err(anyhow::anyhow!("cancelled before this target"))
         } else {
-            process(service, store, embedder, settings, item, &cancel).await
+            process(service, store, embedder, enricher, settings, item, &cancel).await
+        };
+        let (result, enrichment) = match result {
+            Ok(written) => (Ok(written.chunks), written.enrichment),
+            Err(error) => (Err(format!("{error:#}")), None),
         };
         let outcome = Outcome {
             action: item.action,
             title: item.row.parent_title.clone().unwrap_or_else(|| "(untitled)".to_owned()),
             attachment_key: item.row.attachment_key.clone(),
-            result: result.map_err(|error| format!("{error:#}")),
+            result,
+            enrichment,
             elapsed: started.elapsed(),
         };
         if outcome.result.is_err() {
@@ -408,19 +426,33 @@ fn fingerprint_for(prepared: &Prepared, settings: &Settings<'_>, dimension: usiz
         dimensions: dimension,
         document_prefix: &settings.embedding.document_prefix,
         embed_parts: &settings.embedding.embed_parts,
-        enrichment: None,
+        enrichment: settings.enrichment.map(EnrichmentConfig::fingerprint_value),
     })
 }
 
-/// Performs the action's writes for one target; returns the number of chunks written.
+/// What one target's writes produced.
+struct Written {
+    chunks: usize,
+    enrichment: Option<EnrichStats>,
+}
+
+impl Written {
+    const NONE: Self = Self {
+        chunks: 0,
+        enrichment: None,
+    };
+}
+
+/// Performs the action's writes for one target.
 async fn process<S: IndexingSource>(
     service: &ExtractService<S>,
     store: &QdrantStore,
     embedder: &EmbeddingClient,
+    enricher: Option<&Enricher>,
     settings: &Settings<'_>,
     item: &Planned<'_>,
     cancel: &CancellationToken,
-) -> anyhow::Result<usize> {
+) -> anyhow::Result<Written> {
     let attachment_key = item.row.attachment_key.as_str();
     let prepared = item.row.prepared.as_ref().context("target was not inspected")?;
     let parent_item = parent_item_payload(&prepared.parent.data);
@@ -428,12 +460,17 @@ async fn process<S: IndexingSource>(
         Action::Index | Action::Reindex => {
             let structured = service.structured_content(item.row, cancel).await?;
             let parsed = document::parse(&structured)?;
-            let chunks = chunk_document(&parsed, settings.chunking);
+            let mut chunks = chunk_document(&parsed, settings.chunking);
             if chunks.is_empty() {
                 // Leaves the attachment's existing points untouched.
                 return Err(no_chunks(settings.mineru).into());
             }
             let title = prepared.parent.title().unwrap_or_default();
+            // A failed enrichment fails the attachment before anything is written.
+            let enrichment = match enricher {
+                Some(enricher) => Some(enricher.enrich(title, &mut chunks).await.context("enrichment failed")?),
+                None => None,
+            };
             let texts: Vec<String> = chunks
                 .iter()
                 .map(|chunk| {
@@ -474,14 +511,17 @@ async fn process<S: IndexingSource>(
                 store.upsert(points).await?;
             }
             store.delete_stale(attachment_key, &item.fingerprint).await?;
-            Ok(chunks.len())
+            Ok(Written {
+                chunks: chunks.len(),
+                enrichment,
+            })
         }
         Action::UpdateMetadata => {
             store.delete_stale(attachment_key, &item.fingerprint).await?;
             store.set_parent(attachment_key, &parent_item, &index::parent_hash(&parent_item)).await?;
-            Ok(0)
+            Ok(Written::NONE)
         }
-        Action::Unchanged | Action::Skip => Ok(0),
+        Action::Unchanged | Action::Skip => Ok(Written::NONE),
     }
 }
 
@@ -596,13 +636,25 @@ mod tests {
             title: "A\nTitle".into(),
             attachment_key: "ABCD2345".into(),
             result: Ok(12),
+            enrichment: None,
             elapsed: Duration::from_millis(1500),
         };
         assert_eq!(ok.line(), "index: index A Title [ABCD2345] 12 chunks (1.5s)");
+        let enriched = Outcome {
+            enrichment: Some(EnrichStats {
+                requests: 3,
+                cache_hits: 9,
+            }),
+            ..ok
+        };
+        assert_eq!(
+            enriched.line(),
+            "index: index A Title [ABCD2345] 12 chunks (enrichment: 3 requests, 9 cached) (1.5s)"
+        );
         let failed = Outcome {
             result: Err("boom\nbad".into()),
             action: Action::Reindex,
-            ..ok
+            ..enriched
         };
         assert_eq!(failed.line(), "index: reindex A Title [ABCD2345] FAILED: boom bad (1.5s)");
     }

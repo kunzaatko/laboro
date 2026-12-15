@@ -21,6 +21,7 @@ use thiserror::Error;
 
 use self::grammar::{RootRaw, ZoteroRaw};
 use crate::semantic::embedding::EmbeddingConfig;
+use crate::semantic::enrich::EnrichmentConfig;
 use crate::semantic::mineru::MineruConfig;
 use crate::semantic::mineru::chunker::ChunkingConfig;
 use crate::semantic::qdrant::QdrantConfig;
@@ -109,6 +110,7 @@ pub(crate) struct ResolvedConfig {
     mineru: MineruConfig,
     chunking: ChunkingConfig,
     embedding: Option<EmbeddingConfig>,
+    enrichment: Option<EnrichmentConfig>,
     qdrant: QdrantConfig,
 }
 
@@ -154,6 +156,16 @@ impl ResolvedConfig {
     /// Resolves the optional embedding bearer key (see [`Self::mineru_api_key`]).
     pub(crate) fn embedding_api_key(&self) -> Result<Option<SecretString>, ConfigError> {
         required_secret("embedding.api_key_env", self.embedding()?.api_key_env.as_deref())
+    }
+
+    /// The `[enrichment]` settings; `None` while the namespace is absent (enrichment disabled).
+    pub(crate) fn enrichment(&self) -> Option<EnrichmentConfig> {
+        self.enrichment.clone()
+    }
+
+    /// Resolves the optional enrichment bearer key (see [`Self::mineru_api_key`]).
+    pub(crate) fn enrichment_api_key(&self) -> Result<Option<SecretString>, ConfigError> {
+        required_secret("enrichment.api_key_env", self.enrichment.as_ref().and_then(|c| c.api_key_env.as_deref()))
     }
 
     pub(crate) fn qdrant(&self) -> QdrantConfig {
@@ -317,6 +329,7 @@ fn load_from_sources(source: Option<(&Path, &str)>, env: &[(String, String)]) ->
     let mineru = validate_mineru(raw.mineru)?;
     let chunking = validate_chunking(raw.chunking.unwrap_or_default())?;
     let embedding = raw.embedding.map(validate_embedding).transpose()?;
+    let enrichment = raw.enrichment.map(validate_enrichment).transpose()?;
     let qdrant = validate_qdrant(raw.qdrant.unwrap_or(grammar::QdrantRaw {
         url: None,
         collection: None,
@@ -329,6 +342,7 @@ fn load_from_sources(source: Option<(&Path, &str)>, env: &[(String, String)]) ->
         mineru,
         chunking,
         embedding,
+        enrichment,
         qdrant,
     })
 }
@@ -446,6 +460,7 @@ fn validate_chunking(raw: grammar::ChunkingRaw) -> Result<ChunkingConfig, Config
 }
 
 const DEFAULT_EMBEDDING_BASE_URL: &str = "http://localhost:11434/v1";
+const DEFAULT_ENRICHMENT_BASE_URL: &str = "http://localhost:11434/v1";
 const DEFAULT_QDRANT_URL: &str = "http://localhost:6334";
 const DEFAULT_QDRANT_COLLECTION: &str = "zotero";
 
@@ -486,6 +501,47 @@ fn validate_embedding(raw: grammar::EmbeddingRaw) -> Result<EmbeddingConfig, Con
         query_prefix: raw.query_prefix,
         document_prefix: raw.document_prefix,
         embed_parts,
+    })
+}
+
+fn validate_enrichment(raw: grammar::EnrichmentRaw) -> Result<EnrichmentConfig, ConfigError> {
+    let field = |message: &str| ConfigError::InvalidCrossField {
+        message: message.to_owned(),
+    };
+    let base_url = match raw.base_url {
+        Some(url) => url,
+        None => DEFAULT_ENRICHMENT_BASE_URL.parse().map_err(|_| field("built-in enrichment.base_url is invalid"))?,
+    };
+    if !matches!(base_url.scheme(), "http" | "https") {
+        return Err(field("enrichment.base_url must be http(s)"));
+    }
+    if raw.model.is_empty() {
+        return Err(field("enrichment.model must be non-empty"));
+    }
+    if raw.api_key_env.as_deref().is_some_and(str::is_empty) {
+        return Err(field("enrichment.api_key_env must be non-empty when set"));
+    }
+    if raw.window_chars == 0 {
+        return Err(field("enrichment.window_chars must be positive"));
+    }
+    if raw.timeout_seconds == 0 {
+        return Err(field("enrichment.timeout_seconds must be positive"));
+    }
+    if raw.targets.is_empty() {
+        return Err(field("enrichment.targets must name at least one of context, equations, tables, figures"));
+    }
+    let mut targets = raw.targets;
+    targets.sort();
+    if targets.windows(2).any(|pair| pair[0] == pair[1]) {
+        return Err(field("enrichment.targets must not repeat a target"));
+    }
+    Ok(EnrichmentConfig {
+        base_url,
+        model: raw.model,
+        api_key_env: raw.api_key_env,
+        targets,
+        window_chars: raw.window_chars,
+        timeout: std::time::Duration::from_secs(raw.timeout_seconds),
     })
 }
 
@@ -667,6 +723,45 @@ mod tests {
         let message = unknown.to_string();
         assert!(message.contains("title") && message.contains("references"), "message: {message}");
         assert!(load("[embedding]\nmodel = \"m\"\nembed_parts = [\"title\", \"title\"]\n").is_err());
+    }
+
+    #[test]
+    fn enrichment_namespace_is_optional_strict_and_validated() {
+        use crate::semantic::enrich::Target;
+
+        let load = |text: &str| load_from_sources(Some((Path::new("<test>"), text)), &[]);
+        assert!(ok(None, &[]).enrichment().is_none(), "absent means disabled");
+        let defaults = load("[enrichment]\nmodel = \"gemma4:e2b\"\n").expect("minimal").enrichment().expect("set");
+        assert_eq!(defaults.base_url.as_str(), "http://localhost:11434/v1");
+        assert_eq!(defaults.targets, vec![Target::Context, Target::Equations]);
+        assert_eq!((defaults.window_chars, defaults.timeout.as_secs()), (6000, 120));
+        assert!(defaults.api_key_env.is_none());
+
+        let full = load(
+            "[enrichment]\nbase_url = \"https://api.example/v1\"\nmodel = \"m\"\napi_key_env = \"E_KEY\"\n\
+             targets = [\"figures\", \"context\"]\nwindow_chars = 100\ntimeout_seconds = 5\n",
+        )
+        .expect("full")
+        .enrichment()
+        .expect("set");
+        assert_eq!(full.targets, vec![Target::Context, Target::Figures], "sorted");
+        assert_eq!((full.window_chars, full.timeout.as_secs()), (100, 5));
+
+        let missing = load("[enrichment]\nbase_url = \"http://x\"\n").expect_err("model is required");
+        assert!(missing.to_string().contains("model"), "{missing}");
+        for bad in [
+            "[enrichment]\nmodel = \"\"\n",
+            "[enrichment]\nmodel = \"m\"\ntargets = []\n",
+            "[enrichment]\nmodel = \"m\"\ntargets = [\"context\", \"context\"]\n",
+            "[enrichment]\nmodel = \"m\"\ntargets = [\"abstracts\"]\n",
+            "[enrichment]\nmodel = \"m\"\nwindow_chars = 0\n",
+            "[enrichment]\nmodel = \"m\"\ntimeout_seconds = 0\n",
+            "[enrichment]\nmodel = \"m\"\nbase_url = \"ftp://x\"\n",
+            "[enrichment]\nmodel = \"m\"\napi_key_env = \"\"\n",
+            "[enrichment]\nmodel = \"m\"\ntemperature = 1\n",
+        ] {
+            assert!(load(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]
