@@ -21,8 +21,8 @@
 
 ## 5. Evaluation and defaults
 
-- [ ] 5.1 Index the MCP Test library on Qdrant 1.20.3, run the D8 variants, record the results in design.md, and set the defaults.
+- [x] 5.1 Index the MCP Test library on Qdrant 1.20.3, run the D8 variants, record the results in design.md, and set the defaults.
 
 ## 6. Verification
 
-- [ ] 6.1 Pass fmt, clippy, `cargo nextest run --profile ci`, the default profile and `openspec validate hybrid-search --strict`.
+- [x] 6.1 Pass fmt, clippy, `cargo nextest run --profile ci`, the default profile and `openspec validate hybrid-search --strict`.

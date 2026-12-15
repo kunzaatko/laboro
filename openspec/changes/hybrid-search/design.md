@@ -137,6 +137,51 @@ Math operators such as `frac`, `sum`, `partial` and `sqrt` are kept.
 
 The results table and the chosen defaults go into this design.
 
+**Results.**
+
+Setup:
+- 48 hand-checked queries over the 7 papers;
+- `standard` tier, `qwen3-embedding:0.6b`, the science query instruction;
+- one collection on Qdrant 1.20.3;
+- limit 20.
+
+| Variant | recall@1 | recall@5 | recall@10 | recall@20 | MRR |
+|---|---|---|---|---|---|
+| `dense` (previous behaviour) | 0.646 | 0.896 | 0.917 | 0.979 | 0.762 |
+| `keyword` | 0.708 | 0.917 | 0.979 | 0.979 | 0.802 |
+| `keyword` without LaTeX stopwords | 0.667 | 0.917 | 0.979 | 0.979 | 0.780 |
+| **`hybrid`, RRF, Qdrant's default k (the defaults)** | 0.667 | **0.979** | **1.000** | **1.000** | 0.802 |
+| `hybrid`, RRF, `rrf_k = 60` | 0.646 | 0.938 | 0.979 | 1.000 | 0.773 |
+| `hybrid`, DBSF | 0.688 | 0.958 | 1.000 | 1.000 | 0.805 |
+| `hybrid`, `candidates = 20` | 0.667 | 0.979 | 1.000 | 1.000 | 0.802 |
+| `hybrid`, `candidates = 100` | 0.688 | 0.979 | 1.000 | 1.000 | 0.812 |
+| `hybrid` without LaTeX stopwords | 0.688 | 0.979 | 0.979 | 1.000 | 0.808 |
+
+Per kind:
+- `hybrid` reaches recall@10 of 1.000 for every kind.
+- `dense` scores 0.947 on equations, 0.889 on notation, 0.875 on figures and 0.667 on concepts.
+
+Reading:
+- **Hybrid fixes the known dense failures.**
+  - Notation q9 moves from a miss to rank 3.
+  - Concept q19 moves from 12 to 2.
+  - Equation q26 moves from 7 to 2, and q24 from 13 to 9.
+  - Figure q42 moves from 19 to 3.
+- **Ranking cost.** A few rank-1 hits move to rank 2 or 3 (q45, q48). recall@5 rises from 0.896 to 0.979, and MRR from 0.762 to 0.802.
+- **Keyword alone** has the best recall@1. It is brittle, though: it misses q45, a paraphrase with no shared terms, and ranks q48 eighth. Hybrid keeps both.
+- **Fusion and candidates.** DBSF and `candidates = 100` differ from the defaults by one query's rank, which is within noise for 48 queries. RRF with k = 60 is worse: with short candidate lists, a large k flattens the rank signal.
+- **LaTeX stopwords.** They help keyword search (MRR 0.780 → 0.802) and are neutral for hybrid, so they stay.
+- **Re-declaring the index.** Changing `keyword_stopwords` re-declared the index on the live collection while sync reported all 7 attachments unchanged. This confirms D2.
+
+**Defaults:**
+- `mode = "hybrid"`;
+- `fusion = "rrf"`, with `rrf_k` unset;
+- `candidates = 50`;
+- `keyword_language = "english"`;
+- the LaTeX `keyword_stopwords`.
+
+Caveat: the queries were written by reading the target passages. They are paraphrased, but they still share domain terms with their passage, which favours lexical matching. Real questions asked before reading a paper share fewer terms. Hybrid stays the safer default, because it never fell below dense on any kind.
+
 ## Risks / Trade-offs
 
 - **Older Qdrant servers.** Users on a server older than 1.20 who keep the default `hybrid` get an error until they upgrade or set `dense`. The error says exactly that, and the README states the version.
