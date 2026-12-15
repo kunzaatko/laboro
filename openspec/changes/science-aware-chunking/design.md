@@ -233,6 +233,45 @@ It takes no lock and writes nothing. Different configurations are compared throu
 
 It uses a query set of at least 40 hand-checked queries over the MCP Test library, at least a third of them notation or equation queries. A default changes only if recall@10 or MRR improves. The query set stays outside the repository, because it describes the user's library. The design's results table is filled in by the implementation.
 
+**Results.**
+
+Setup:
+- 48 hand-checked queries over the 7 papers in the MCP Test library: 19 equation, 9 notation, 8 figure, 5 table, 4 method, 3 concept.
+- The questions are paraphrased rather than copied from the source wording.
+- Every variant uses the `standard` tier, `qwen3-embedding:0.6b`, and the science query instruction from the README.
+- Limit 20.
+
+| Variant | Chunks | recall@1 | recall@5 | recall@10 | recall@20 | MRR |
+|---|---|---|---|---|---|---|
+| MVP chunker (baseline) | 287 | 0.583 | 0.938 | 0.958 | 1.000 | 0.731 |
+| **Defaults** (target 1,600 / max 3,200, no enrichment) | 319 | **0.646** | 0.896 | 0.917 | 0.979 | **0.762** |
+| Defaults + `references` in `embed_parts` | 319 | 0.625 | 0.917 | 0.938 | 0.979 | 0.751 |
+| `target_chars` 1,000 / max 2,000 ¹ | 446 | 0.563 | 0.833 | 0.875 | 0.958 | 0.695 |
+| `target_chars` 2,400 / max 4,000 ¹ | 296 | 0.604 | 0.875 | 0.896 | 0.958 | 0.718 |
+| Defaults + enrichment `context` + `equations` (`gemma4:e2b`) | 319 | 0.563 | 0.917 | **0.958** | 0.958 | 0.726 |
+
+¹ Indexed before the floats rule in D4. Compare them with the defaults as they were then: recall@10 0.917, MRR 0.726. Both sizes are below that.
+
+Per kind, recall@10 for the defaults is:
+
+| Kind | Recall@10 |
+|---|---|
+| equation | 0.947 |
+| notation | 0.889 |
+| figure | 0.875 |
+| table | 1.000 |
+| method | 1.000 |
+| concept | 0.667 |
+
+Reading:
+- **The new chunker ranks the right passage higher.** Against the baseline, recall@1 rises from 0.583 to 0.646 and MRR from 0.731 to 0.762. Eight queries improve their rank, six of them to rank 1. Most of them ask about equations, and they gain because the equation now shares a chunk with its introducing sentence and its "where …" definitions.
+- **Some queries get worse.** recall@10 falls by two queries, both of which lose ground on LaTeX-heavy equation groups (q24, q26). One notation query (q9) drops out of the top 20. A 0.6B embedder gives little weight to an equation group made mostly of symbols. Hybrid sparse retrieval (`jel.2`) and enrichment target these cases.
+- **Embedding `references`.** It recovers one concept query (rank 12 to 4) but lowers recall@1 and MRR. It stays off by default and is documented as an option.
+- **Chunk size.** Both 1,000 and 2,400 characters are worse than 1,600 on every metric, so the default stays.
+- **Enrichment.** Enrichment fixes the hard cases: q26 moves from rank 7 to 1, q19 from 12 to 4 and q24 from 13 to 9, and recall@10 returns to the baseline's 0.958. It also moves seven rank-1 hits to rank 2, so recall@1 and MRR fall below the defaults. The likely cause is the `context` sentences: neighbouring chunks of one section get near-identical summaries, which makes them harder to tell apart.
+
+It also costs about 25 s per request with `gemma4:e2b` on a laptop: 158 chunks took 65 minutes. It therefore stays off by default. The README describes it as an option for libraries where missing a passage costs more than ranking it second. An `equations`-only run and a larger chat model were not measured; `ZoteroMCP-jel.13` tracks them.
+
 ### D10. Fingerprint and versions
 
 The fingerprint gains:

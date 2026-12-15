@@ -26,10 +26,10 @@
 ## 4. Evaluation and defaults
 
 - [x] 4.1 Implement `index eval`: TOML query file, metrics, table and `--json` output, with unit tests for the metrics and matching.
-- [ ] 4.2 Write at least 40 hand-checked queries over the MCP Test library, outside the repository.
-- [ ] 4.3 Index and evaluate the MVP baseline and the variants in design D9. Record the results table in design.md and adjust the defaults.
-- [ ] 4.4 Update the README (tiers, `[chunking]`, `embed_parts`, `[enrichment]`, the query prefix, `index eval`) and ARCHITECTURE.md.
+- [x] 4.2 Write at least 40 hand-checked queries over the MCP Test library, outside the repository.
+- [x] 4.3 Index and evaluate the MVP baseline and the variants in design D9. Record the results table in design.md and adjust the defaults.
+- [x] 4.4 Update the README (tiers, `[chunking]`, `embed_parts`, `[enrichment]`, the query prefix, `index eval`) and ARCHITECTURE.md.
 
 ## 5. Verification
 
-- [ ] 5.1 Pass fmt, clippy, nextest and `openspec validate science-aware-chunking --strict`.
+- [x] 5.1 Pass fmt, clippy, nextest and `openspec validate science-aware-chunking --strict`.

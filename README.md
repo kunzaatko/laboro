@@ -131,6 +131,16 @@ where the chunk sits in the paper (`context`) and what its equations compute
 It costs one model call per chunk and target. Outputs are cached in
 `<cache_dir>/enrichment`.
 
+Enrichment is off by default. On a 48-query set over seven math and science
+papers, with `gemma4:e2b`, it raised recall@10 from 0.917 to 0.958. It mainly
+recovered equations that are written almost entirely in symbols. It also
+pushed some passages that had ranked first down to second, so MRR fell from
+0.762 to 0.726. Indexing took about 25 seconds per chunk on a laptop.
+
+Enable it when finding the passage at all matters more than having it rank
+first, and you can afford the indexing time. Check the effect on your own
+library with `index eval`.
+
 ### Index
 
 Selectors are repeatable and form a union. `--collection` takes an exact
