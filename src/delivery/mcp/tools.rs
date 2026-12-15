@@ -267,13 +267,15 @@ impl ZoteroLibraryTools {
 
     /// Searches the indexed PDF passages by meaning.
     ///
-    /// Distinct from `zotero_search_items` (native metadata search): this embeds the query and
-    /// compares it with the chunks written by `zotero-mcp index sync`. Hits carry everything
+    /// Distinct from `zotero_search_items` (native metadata search): this retrieves the chunks
+    /// written by `zotero-mcp index sync` by embedding similarity, BM25 or both. Hits carry everything
     /// needed to cite them from the Qdrant payload; no Zotero request is made.
-    #[tool(description = "Semantic search over indexed PDF passages: embeds the query and returns the best matching \
-                       chunks with item key, title, creators, year, page numbers and text. Optional filters (item \
-                       keys, item types, tags, collection, creator, year range) are ANDed; reference lists are \
-                       excluded unless include_bibliography is set. Use the returned item_key \
+    #[tool(description = "Search indexed PDF passages: returns the best matching chunks with score, item key, title, \
+                       creators, year, page numbers and text. `mode` picks dense (meaning), keyword (BM25 on exact \
+                       words and symbols) or hybrid (both fused); it defaults to the server setting. `score` is the \
+                       cosine similarity, BM25 score or fused score by mode, and compares only within one response. \
+                       Optional filters (item keys, item types, tags, collection, creator, year range) are ANDed; \
+                       reference lists are excluded unless include_bibliography is set. Use the returned item_key \
                        with zotero_get_items. Requires `zotero-mcp index sync` to have run.")]
     async fn zotero_semantic_search(
         &self,
@@ -291,7 +293,7 @@ impl ZoteroLibraryTools {
             year_to: params.year_to,
             include_bibliography: params.include_bibliography,
         };
-        let hits = searcher.search(&query, params.limit, &filters).await.map_err(|error| match error {
+        let hits = searcher.search(&query, params.limit, &filters, params.mode).await.map_err(|error| match error {
             SearchError::CollectionMissing(_) => McpError::resource_not_found(error.to_string(), None),
             _ => McpError::internal_error(error.to_string(), None),
         })?;

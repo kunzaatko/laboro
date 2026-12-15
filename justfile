@@ -16,7 +16,7 @@ required_vars := ""
 
 # Pinned local Qdrant development service (external runtime, developer-only).
 # The application never manages this server; these recipes are convenience only.
-QDRANT_VERSION := "1.19.0"
+QDRANT_VERSION := "1.20.3"
 QDRANT_CONTAINER := "zotero-mcp-qdrant"
 QDRANT_VOLUME := "zotero-mcp-qdrant-data"
 

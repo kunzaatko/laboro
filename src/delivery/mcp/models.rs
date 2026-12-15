@@ -509,8 +509,8 @@ const fn semantic_limit_default() -> u64 {
 #[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct SemanticSearchParams {
-    /// Natural-language description of what to find. It is embedded and compared with the indexed
-    /// PDF passages, so write a sentence or question rather than keywords. Must not be empty.
+    /// What to find. For `dense` and `hybrid` it is embedded, so a sentence or question works best;
+    /// for `keyword` it is matched word by word, so use the exact terms or symbols. Must not be empty.
     pub query: String,
     /// Maximum number of passages to return, 1-50 (default 10).
     #[serde(default = "semantic_limit_default")]
@@ -538,6 +538,12 @@ pub(crate) struct SemanticSearchParams {
     /// excluded because they rarely answer a conceptual question).
     #[serde(default)]
     pub include_bibliography: bool,
+    /// How to retrieve: `dense` (meaning, by embedding similarity), `keyword` (BM25 over the exact
+    /// words and symbols of the passage, no embedding) or `hybrid` (both, fused). Defaults to the
+    /// server's `[search].mode`. Prefer `keyword` or `hybrid` when the query names a symbol, an
+    /// identifier or an exact term; `score` means a different thing in each mode.
+    #[serde(default)]
+    pub mode: Option<crate::semantic::search::SearchMode>,
 }
 
 impl SemanticSearchParams {
