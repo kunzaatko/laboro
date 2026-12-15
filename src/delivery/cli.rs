@@ -10,12 +10,14 @@
 //! via [`Cli::parse`] and dispatches through the `run_*` helpers. MCP server
 //! startup lives in [`super::mcp::server`].
 
+use anyhow::Context as _;
 use clap::{Parser, Subcommand};
 
 use super::mcp;
 use crate::config::{ConfigSource, ResolvedConfig};
 use crate::semantic::embedding::EmbeddingClient;
 use crate::semantic::enrich::Enricher;
+use crate::semantic::eval;
 use crate::semantic::extract::{ExtractPlan, ExtractService, OutcomeKind, SelectorUnion, TargetStatus};
 use crate::semantic::lock::IndexLock;
 use crate::semantic::qdrant::QdrantStore;
@@ -60,6 +62,23 @@ pub(crate) enum IndexCommand {
     Sync(SyncArgs),
     /// Recreate the Qdrant collection, then sync the whole library.
     Rebuild,
+    /// Measure retrieval quality for a TOML query file (reads only: no lock, no writes).
+    Eval(EvalArgs),
+}
+
+/// Arguments of `index eval`.
+#[derive(clap::Args, Debug)]
+pub(crate) struct EvalArgs {
+    /// TOML file of `[[query]]` tables (`text`, `item_key` or `attachment_key`, `pages`, optional
+    /// `contains` and `kind`).
+    #[arg(long, value_name = "FILE")]
+    pub(crate) queries: std::path::PathBuf,
+    /// Hits retrieved per query; also the largest rank that counts.
+    #[arg(long, default_value_t = eval::DEFAULT_LIMIT, value_parser = clap::value_parser!(u64).range(1..=1000))]
+    pub(crate) limit: u64,
+    /// Print the report as JSON.
+    #[arg(long)]
+    pub(crate) json: bool,
 }
 
 /// Arguments of `index sync`.
@@ -106,6 +125,7 @@ pub(crate) async fn run() -> std::process::ExitCode {
         Command::Index(IndexCommand::Extract(selectors)) => run_index_extract(source, selectors).await,
         Command::Index(IndexCommand::Sync(args)) => run_index_sync(source, args).await,
         Command::Index(IndexCommand::Rebuild) => run_index_rebuild(source).await,
+        Command::Index(IndexCommand::Eval(args)) => run_index_eval(source, args).await,
     };
     match result {
         Ok(code) => code,
@@ -184,6 +204,22 @@ async fn run_index_sync(source: ConfigSource, args: SyncArgs) -> anyhow::Result<
     let selectors = args.selectors.union();
     selectors.require_selection()?;
     sync_collection(source, &selectors, args.selectors.dry_run, args.force, false).await
+}
+
+/// `index eval`: run a query file through the `zotero_semantic_search` path and report metrics.
+async fn run_index_eval(source: ConfigSource, args: EvalArgs) -> anyhow::Result<std::process::ExitCode> {
+    let text = std::fs::read_to_string(&args.queries)
+        .with_context(|| format!("failed to read query file {}", args.queries.display()))?;
+    let queries = eval::parse_queries(&text)?;
+    let resolved = load_config(source)?;
+    let searcher = mcp::server::semantic_search(&resolved).map_err(anyhow::Error::msg)?;
+    let report = eval::run(&searcher, &queries, args.limit).await?;
+    if args.json {
+        println!("{}", serde_json::to_string_pretty(&report)?);
+    } else {
+        print!("{}", report.table());
+    }
+    Ok(std::process::ExitCode::SUCCESS)
 }
 
 /// `index rebuild`: recreate the collection, then sync the whole library.

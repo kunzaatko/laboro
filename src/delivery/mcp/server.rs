@@ -40,7 +40,7 @@ pub(crate) async fn serve(resolved: ResolvedConfig) -> anyhow::Result<()> {
 
 /// Builds the semantic search backend from `[embedding]` and `[qdrant]`. Nothing here touches the
 /// network, so an unreachable Qdrant or endpoint only fails searches, never startup.
-fn semantic_search(resolved: &ResolvedConfig) -> Result<Searcher, String> {
+pub(crate) fn semantic_search(resolved: &ResolvedConfig) -> Result<Searcher, String> {
     let embedding = resolved.embedding().map_err(|error| format!("semantic search is not configured: {error}"))?;
     let qdrant = resolved.qdrant();
     let unavailable = |error: &dyn std::fmt::Display| format!("semantic search is unavailable: {error}");

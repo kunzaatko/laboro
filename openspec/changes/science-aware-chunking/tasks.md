@@ -18,14 +18,14 @@
 ## 3. Embedding and enrichment
 
 - [x] 3.1 Add `[embedding].embed_parts` and compose the embedded text as in design D8.
-- [ ] 3.2 Add the `[enrichment]` namespace and `semantic::enrich`: chat client, cache, targets and prompt version.
-- [ ] 3.3 Run enrichment as a sync stage, store `chunk.enrichment`, and test it with httpmock.
+- [x] 3.2 Add the `[enrichment]` namespace and `semantic::enrich`: chat client, cache, targets and prompt version.
+- [x] 3.3 Run enrichment as a sync stage, store `chunk.enrichment`, and test it with httpmock.
 - [x] 3.4 Extend the fingerprint. Bump `CHUNKER_VERSION` to "3" and `PAYLOAD_VERSION` to "4". Update the golden fingerprint.
 - [x] 3.5 Add `references` to search hits, and update the point-schema documentation and the snapshots.
 
 ## 4. Evaluation and defaults
 
-- [ ] 4.1 Implement `index eval`: TOML query file, metrics, table and `--json` output, with unit tests for the metrics and matching.
+- [x] 4.1 Implement `index eval`: TOML query file, metrics, table and `--json` output, with unit tests for the metrics and matching.
 - [ ] 4.2 Write at least 40 hand-checked queries over the MCP Test library, outside the repository.
 - [ ] 4.3 Index and evaluate the MVP baseline and the variants in design D9. Record the results table in design.md and adjust the defaults.
 - [ ] 4.4 Update the README (tiers, `[chunking]`, `embed_parts`, `[enrichment]`, the query prefix, `index eval`) and ARCHITECTURE.md.
