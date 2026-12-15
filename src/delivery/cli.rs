@@ -21,6 +21,7 @@ use crate::semantic::eval;
 use crate::semantic::extract::{ExtractPlan, ExtractService, OutcomeKind, SelectorUnion, TargetStatus};
 use crate::semantic::lock::IndexLock;
 use crate::semantic::qdrant::QdrantStore;
+use crate::semantic::search::SearchMode;
 use crate::semantic::sync;
 use crate::text::safe_text;
 use crate::zotero::driver::{TransportEnablement, ZoteroDriver};
@@ -76,6 +77,9 @@ pub(crate) struct EvalArgs {
     /// Hits retrieved per query; also the largest rank that counts.
     #[arg(long, default_value_t = eval::DEFAULT_LIMIT, value_parser = clap::value_parser!(u64).range(1..=1000))]
     pub(crate) limit: u64,
+    /// Retrieval mode; overrides `[search].mode`.
+    #[arg(long, value_enum)]
+    pub(crate) mode: Option<SearchMode>,
     /// Print the report as JSON.
     #[arg(long)]
     pub(crate) json: bool,
@@ -213,7 +217,7 @@ async fn run_index_eval(source: ConfigSource, args: EvalArgs) -> anyhow::Result<
     let queries = eval::parse_queries(&text)?;
     let resolved = load_config(source)?;
     let searcher = mcp::server::semantic_search(&resolved).map_err(anyhow::Error::msg)?;
-    let report = eval::run(&searcher, &queries, args.limit).await?;
+    let report = eval::run(&searcher, &queries, args.limit, args.mode).await?;
     if args.json {
         println!("{}", serde_json::to_string_pretty(&report)?);
     } else {
@@ -248,6 +252,7 @@ async fn sync_collection(
     let mineru = resolved.mineru();
     let chunking = resolved.chunking();
     let enrichment = resolved.enrichment();
+    let search = resolved.search();
     // Dry runs send no chat requests, so they do not need the enrichment key either.
     let enricher = match (&enrichment, dry_run) {
         (Some(config), false) => {
@@ -261,6 +266,7 @@ async fn sync_collection(
         mineru: &mineru,
         chunking: &chunking,
         enrichment: enrichment.as_ref(),
+        keyword: &search.keyword,
     };
     let mode = match &embedder {
         None => sync::Mode::DryRun,

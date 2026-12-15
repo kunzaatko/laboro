@@ -52,5 +52,5 @@ pub(crate) fn semantic_search(resolved: &ResolvedConfig) -> Result<Searcher, Str
         .qdrant_api_key()
         .map_err(|error| unavailable(&error))
         .and_then(|key| QdrantStore::new(&qdrant, key).map_err(|error| unavailable(&error)))?;
-    Ok(Searcher::new(embedder, store, embedding.query_prefix, qdrant.collection))
+    Ok(Searcher::new(embedder, store, embedding.query_prefix, qdrant.collection, resolved.search()))
 }

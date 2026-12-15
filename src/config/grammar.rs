@@ -11,6 +11,8 @@ use crate::semantic::embedding::EmbedPart;
 use crate::semantic::enrich::Target;
 use crate::semantic::mineru::chunker::BibliographyPolicy;
 use crate::semantic::mineru::{MineruOcrMode, MineruTier};
+use crate::semantic::qdrant::DEFAULT_KEYWORD_STOPWORDS;
+use crate::semantic::search::{DEFAULT_CANDIDATES, SearchMode};
 use crate::zotero::indexing_source::LibraryType;
 
 /// Whole-root TOML view.
@@ -34,6 +36,9 @@ pub(crate) struct RootRaw {
     pub(crate) enrichment: Option<EnrichmentRaw>,
     #[serde(default)]
     pub(crate) qdrant: Option<QdrantRaw>,
+    /// Optional: every key has a default.
+    #[serde(default)]
+    pub(crate) search: Option<SearchRaw>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -159,6 +164,47 @@ pub(crate) struct QdrantRaw {
     pub(crate) api_key_env: Option<String>,
 }
 
+/// How `[search].fusion` combines dense and keyword candidates.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum FusionRaw {
+    #[default]
+    Rrf,
+    Dbsf,
+}
+
+/// The `[search]` namespace: retrieval mode, fusion and the BM25 index settings.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SearchRaw {
+    #[serde(default)]
+    pub(crate) mode: SearchMode,
+    #[serde(default)]
+    pub(crate) fusion: FusionRaw,
+    /// Only with `fusion = "rrf"`; Qdrant's default applies when unset.
+    #[serde(default)]
+    pub(crate) rrf_k: Option<u32>,
+    #[serde(default = "default_candidates")]
+    pub(crate) candidates: u64,
+    #[serde(default = "default_keyword_language")]
+    pub(crate) keyword_language: String,
+    #[serde(default = "default_keyword_stopwords")]
+    pub(crate) keyword_stopwords: Vec<String>,
+}
+
+impl Default for SearchRaw {
+    fn default() -> Self {
+        Self {
+            mode: SearchMode::default(),
+            fusion: FusionRaw::default(),
+            rrf_k: None,
+            candidates: default_candidates(),
+            keyword_language: default_keyword_language(),
+            keyword_stopwords: default_keyword_stopwords(),
+        }
+    }
+}
+
 // --- built-in Zotero defaults (lowest precedence) ---
 
 pub(crate) fn default_library_type() -> LibraryType {
@@ -167,6 +213,18 @@ pub(crate) fn default_library_type() -> LibraryType {
 
 pub(crate) fn default_library_id() -> u64 {
     0
+}
+
+fn default_candidates() -> u64 {
+    DEFAULT_CANDIDATES
+}
+
+fn default_keyword_language() -> String {
+    crate::semantic::qdrant::KeywordConfig::default().language
+}
+
+fn default_keyword_stopwords() -> Vec<String> {
+    DEFAULT_KEYWORD_STOPWORDS.iter().map(|word| (*word).to_owned()).collect()
 }
 
 fn default_embedding_batch_size() -> usize {

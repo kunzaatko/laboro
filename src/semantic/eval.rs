@@ -9,7 +9,7 @@ use std::fmt::Write as _;
 
 use serde::{Deserialize, Serialize};
 
-use crate::semantic::search::{SearchError, SearchHit, Searcher, SemanticFilters};
+use crate::semantic::search::{SearchError, SearchHit, SearchMode, Searcher, SemanticFilters};
 use crate::text::safe_text;
 
 /// Hits retrieved per query unless `--limit` says otherwise.
@@ -153,6 +153,7 @@ pub(crate) struct KindRecall {
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub(crate) struct Report {
+    pub(crate) mode: SearchMode,
     pub(crate) limit: u64,
     pub(crate) recall: Recall,
     pub(crate) mrr: f64,
@@ -175,7 +176,7 @@ fn found_within(results: &[&QueryResult], cutoff: usize) -> f64 {
 
 /// Computes recall@1/5/10/20, MRR and recall@10 per kind. A query without a rank is a miss at every
 /// cutoff and adds 0 to MRR.
-pub(crate) fn summarize(queries: Vec<QueryResult>, limit: u64) -> Report {
+pub(crate) fn summarize(queries: Vec<QueryResult>, mode: SearchMode, limit: u64) -> Report {
     let all: Vec<&QueryResult> = queries.iter().collect();
     let mrr = all.iter().filter_map(|result| result.rank).map(|rank| 1.0 / rank as f64).sum::<f64>()
         / all.len().max(1) as f64;
@@ -198,6 +199,7 @@ pub(crate) fn summarize(queries: Vec<QueryResult>, limit: u64) -> Report {
         })
         .collect();
     Report {
+        mode,
         limit,
         recall: Recall {
             at_1: found_within(&all, 1),
@@ -230,7 +232,7 @@ impl Report {
                 safe_text(result.kind.as_deref().unwrap_or("")),
             );
         }
-        let _ = writeln!(out, "\nqueries={} limit={}", self.queries.len(), self.limit);
+        let _ = writeln!(out, "\nmode={} queries={} limit={}", self.mode, self.queries.len(), self.limit);
         let _ = writeln!(
             out,
             "recall@1={:.3} recall@5={:.3} recall@10={:.3} recall@20={:.3} mrr={:.3}",
@@ -247,15 +249,23 @@ impl Report {
     }
 }
 
-/// Runs every query through the search with the default filters and summarizes the ranks.
-pub(crate) async fn run(searcher: &Searcher, queries: &[Query], limit: u64) -> Result<Report, EvalError> {
+/// Runs every query through the search with the default filters and summarizes the ranks. `mode`
+/// overrides `[search].mode`; the report names the mode that ran.
+pub(crate) async fn run(
+    searcher: &Searcher,
+    queries: &[Query],
+    limit: u64,
+    mode: Option<SearchMode>,
+) -> Result<Report, EvalError> {
     let filters = SemanticFilters::default();
+    let mode = searcher.effective_mode(mode);
     let mut results = Vec::with_capacity(queries.len());
     for (position, query) in queries.iter().enumerate() {
-        let hits = searcher.search(&query.text, limit, &filters).await.map_err(|source| EvalError::Search {
-            index: position + 1,
-            source,
-        })?;
+        let hits =
+            searcher.search(&query.text, limit, &filters, Some(mode)).await.map_err(|source| EvalError::Search {
+                index: position + 1,
+                source,
+            })?;
         results.push(QueryResult {
             index: position + 1,
             text: query.text.clone(),
@@ -263,7 +273,7 @@ pub(crate) async fn run(searcher: &Searcher, queries: &[Query], limit: u64) -> R
             rank: first_rank(query, &hits),
         });
     }
-    Ok(summarize(results, limit))
+    Ok(summarize(results, mode, limit))
 }
 
 #[cfg(test)]
@@ -372,6 +382,7 @@ mod tests {
                 result(3, Some("concept"), Some(5)),
                 result(4, None, None),
             ],
+            SearchMode::Dense,
             20,
         );
         assert_eq!(
@@ -409,20 +420,23 @@ mod tests {
 
     #[test]
     fn all_misses_score_zero() {
-        let report = summarize(vec![result(1, None, None)], 20);
+        let report = summarize(vec![result(1, None, None)], SearchMode::Dense, 20);
         assert_eq!((report.recall.at_20, report.mrr), (0.0, 0.0));
         assert!(report.by_kind.is_empty());
     }
 
     #[test]
     fn report_renders_as_table_and_json() {
-        let report = summarize(vec![result(1, Some("notation"), Some(2)), result(2, None, None)], 20);
+        let report =
+            summarize(vec![result(1, Some("notation"), Some(2)), result(2, None, None)], SearchMode::Keyword, 20);
         let table = report.table();
         assert!(table.contains("  1     2  notation      query 1"), "{table}");
         assert!(table.contains("  2     -                query 2"), "{table}");
+        assert!(table.contains("mode=keyword queries=2 limit=20"), "{table}");
         assert!(table.contains("recall@1=0.000 recall@5=0.500 recall@10=0.500 recall@20=0.500 mrr=0.250"), "{table}");
         assert!(table.contains("notation     1.000 (1 queries)"), "{table}");
         let json = serde_json::to_value(&report).expect("json");
+        assert_eq!(json["mode"], "keyword");
         assert_eq!(json["recall"]["@10"], 0.5);
         assert_eq!(json["queries"][0]["rank"], 2);
         assert!(json["queries"][1]["rank"].is_null());
