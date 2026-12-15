@@ -19,6 +19,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
+use crate::semantic::embedding::RETRY_DELAYS;
 use crate::semantic::mineru::chunker::Chunk;
 use crate::text::safe_text;
 
@@ -120,6 +121,7 @@ pub(crate) struct Enricher {
     config: EnrichmentConfig,
     api_key: Option<SecretString>,
     cache: EnrichmentCache,
+    retry_delays: [Duration; 2],
 }
 
 #[derive(Deserialize)]
@@ -154,6 +156,7 @@ impl Enricher {
             config: config.clone(),
             api_key,
             cache: EnrichmentCache::new(cache_dir),
+            retry_delays: RETRY_DELAYS,
         })
     }
 
@@ -198,7 +201,32 @@ impl Enricher {
         hex::encode(Sha256::digest(canonical.to_string().as_bytes()))
     }
 
+    /// One chat completion, retried like embedding requests on transport errors, 429 and 5xx.
     async fn complete(&self, input: &str) -> Result<String, EnrichError> {
+        let mut attempt = 0;
+        loop {
+            match self.request(input).await {
+                Err(error) if is_retryable(&error) && attempt < self.retry_delays.len() => {
+                    tokio::time::sleep(self.retry_delays[attempt]).await;
+                    attempt += 1;
+                }
+                result => return result,
+            }
+        }
+    }
+
+    fn transport_error(&self, error: reqwest::Error) -> EnrichError {
+        if error.is_timeout() {
+            EnrichError::Transport(format!(
+                "no answer within {} s; raise `[enrichment].timeout_seconds` or use a faster model",
+                self.config.timeout.as_secs()
+            ))
+        } else {
+            EnrichError::Transport(error.without_url().to_string())
+        }
+    }
+
+    async fn request(&self, input: &str) -> Result<String, EnrichError> {
         let body = json!({
             "model": self.config.model,
             "temperature": 0,
@@ -212,7 +240,7 @@ impl Enricher {
         if let Some(key) = &self.api_key {
             request = request.bearer_auth(key.expose_secret());
         }
-        let response = request.send().await.map_err(|error| EnrichError::Transport(error.without_url().to_string()))?;
+        let response = request.send().await.map_err(|error| self.transport_error(error))?;
         let status = response.status();
         if !status.is_success() {
             let text = response.text().await.unwrap_or_default();
@@ -221,14 +249,30 @@ impl Enricher {
                 body: safe_text(&text.chars().take(200).collect::<String>()),
             });
         }
-        let parsed: ChatResponse =
-            response.json().await.map_err(|error| EnrichError::Response(error.without_url().to_string()))?;
+        let parsed: ChatResponse = response.json().await.map_err(|error| {
+            if error.is_timeout() {
+                self.transport_error(error)
+            } else {
+                EnrichError::Response(error.without_url().to_string())
+            }
+        })?;
         let content = parsed.choices.into_iter().next().and_then(|choice| choice.message.content).unwrap_or_default();
         let cleaned = clean_output(&content);
         if cleaned.is_empty() {
             return Err(EnrichError::Response("the model returned no text".into()));
         }
         Ok(cleaned)
+    }
+}
+
+fn is_retryable(error: &EnrichError) -> bool {
+    match error {
+        EnrichError::Transport(_) => true,
+        EnrichError::Status {
+            status,
+            ..
+        } => *status == reqwest::StatusCode::TOO_MANY_REQUESTS.as_u16() || *status >= 500,
+        EnrichError::Response(_) | EnrichError::Task(_) => false,
     }
 }
 
@@ -408,8 +452,11 @@ mod tests {
     }
 
     fn enricher(server: &MockServer, targets: &[Target], dir: &Path, key: Option<&str>) -> Enricher {
-        Enricher::new(&config(server, targets), key.map(|key| SecretString::from(key.to_owned())), dir)
-            .expect("enricher")
+        let mut enricher =
+            Enricher::new(&config(server, targets), key.map(|key| SecretString::from(key.to_owned())), dir)
+                .expect("enricher");
+        enricher.retry_delays = [Duration::from_millis(1); 2];
+        enricher
     }
 
     fn reply<'a>(server: &'a MockServer, content: &str) -> httpmock::Mock<'a> {
@@ -558,7 +605,16 @@ mod tests {
         let error = enricher.enrich("Paper", &mut chunks).await.expect_err("fails");
         assert!(error.to_string().contains("500") && error.to_string().contains("model crashed"), "{error}");
         assert_eq!(chunks[0].enrichment, None);
+        failing.assert_calls(3);
         failing.delete();
+
+        let mut rejected = server.mock(|when, then| {
+            when.method(POST).path("/v1/chat/completions");
+            then.status(400).body("no such model");
+        });
+        assert!(enricher.enrich("Paper", &mut chunks).await.is_err());
+        rejected.assert_calls(1);
+        rejected.delete();
 
         reply(&server, "<think>only thoughts</think>");
         let error = enricher.enrich("Paper", &mut chunks).await.expect_err("empty");
