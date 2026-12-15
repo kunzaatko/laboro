@@ -38,7 +38,7 @@ jobs:
             fi
           done
 
-      - name: Add shell completions to formula
+      - name: Normalize formula for Homebrew style compliance
         run: |
           cd tap
 
@@ -55,12 +55,11 @@ jobs:
           formula_file = os.environ['FORMULA_FILE']
 
           with open(formula_file, "r") as f:
-            content = f.read()
+              content = f.read()
 
-          # Skip if completions are already present
-          if "generate_completions_from_executable" in content:
-            print(f"Completions already present in {formula_file}")
-            exit(0)
+          if "test do" in content:
+              print(f"Formula already normalized: {formula_file}")
+              exit(0)
 
           # Find the def install block and inject completions inside it.
           install_pattern = r'(\s+def install\b.*?)(\n\s+end\b)'
