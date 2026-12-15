@@ -40,6 +40,8 @@ There SHALL be no executable, argument passthrough, or uvx setting.
 - `api_key_env`: optional.
 - `dimensions`: optional positive integer.
 - `batch_size`: default 32, range 1–2048.
+- `query_prefix`: optional string, default empty; prepended to query texts before embedding.
+- `document_prefix`: optional string, default empty; prepended to document texts before embedding.
 
 There SHALL be no backend selector, profiles, or token accounting settings.
 

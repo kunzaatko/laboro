@@ -11,8 +11,6 @@
 use super::document::{Block, Document, Note};
 
 /// Bumped whenever chunk boundaries or chunk contents change.
-// Consumed by the vector-sync fingerprint (phase 4).
-#[allow(dead_code)]
 pub(crate) const CHUNKER_VERSION: &str = "1";
 
 const SOFT_LIMIT: usize = 1800;
@@ -42,8 +40,6 @@ pub(crate) struct Chunk {
 
 /// The contextualised text sent to the embedding endpoint: item title, heading
 /// path joined by ` > `, a blank line, then the chunk text. Empty parts are omitted.
-// Consumed by the embedding stage (phase 4).
-#[allow(dead_code)]
 pub(crate) fn embed_text(title: &str, chunk: &Chunk) -> String {
     let path = chunk.heading_path.join(" > ");
     let header: Vec<&str> = [title.trim(), path.as_str()].into_iter().filter(|part| !part.is_empty()).collect();
@@ -98,6 +94,12 @@ impl State {
         }
         let text = block_text(block);
         if text.is_empty() {
+            // Image-only blocks (flash-tier equations) add their image, page and
+            // box to the current chunk but never create a chunk of their own.
+            let meta = BlockMeta::new(page, block);
+            if meta.image.is_some() {
+                self.attach(&meta);
+            }
             return;
         }
         let length = text.chars().count();
@@ -142,6 +144,14 @@ impl State {
             chunk.text.push_str(BLOCK_SEPARATOR);
         }
         chunk.text.push_str(text);
+        self.attach(meta);
+    }
+
+    /// Records a block's page, type, boxes and image on the current chunk.
+    fn attach(&mut self, meta: &BlockMeta) {
+        let Some(chunk) = self.current.as_mut() else {
+            return;
+        };
         if let Err(position) = chunk.pages.binary_search(&meta.page) {
             chunk.pages.insert(position, meta.page);
         }
@@ -348,6 +358,28 @@ mod tests {
         assert_eq!(chunks[1].heading_path, vec!["3 Results"]);
         assert!(!chunks[1].text.contains("paragraph"));
         assert_eq!(chunks.iter().map(|chunk| chunk.ordinal).collect::<Vec<_>>(), vec![0, 1]);
+    }
+
+    #[test]
+    fn image_only_blocks_join_the_current_chunk_without_creating_one() {
+        let image = |name: &str| Block {
+            image_source: Some(name.to_owned()),
+            bbox: Some([0.1, 0.2, 0.3, 0.4]),
+            ..block("equation", "")
+        };
+        let chunks = chunk_document(&one_page(vec![
+            image("images/orphan.png"),
+            heading(2, "Math"),
+            block("text", "Before."),
+            image("images/eq1.png"),
+            heading(2, "Next"),
+            image("images/orphan2.png"),
+        ]));
+        assert_eq!(chunks.len(), 1, "image-only blocks never start a chunk");
+        assert_eq!(chunks[0].text, "Before.");
+        assert_eq!(chunks[0].images, vec!["images/eq1.png"]);
+        assert_eq!(chunks[0].boxes.len(), 1);
+        assert_eq!(chunks[0].block_types, vec!["text", "equation"]);
     }
 
     #[test]

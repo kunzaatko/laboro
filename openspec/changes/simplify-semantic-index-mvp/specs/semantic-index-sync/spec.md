@@ -26,7 +26,7 @@ The fingerprint SHALL be SHA-256 over canonical JSON of:
 - the MinerU `tier` and `ocr_mode`;
 - the chunker version;
 - the payload version;
-- the embedding `base_url`, `model` and resolved `dimensions`.
+- the embedding `base_url`, `model`, resolved `dimensions` and `document_prefix`.
 
 Parent-item metadata SHALL NOT be part of the fingerprint.
 

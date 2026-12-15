@@ -34,7 +34,7 @@ The fingerprint is SHA-256 over canonical JSON of:
 - the MinerU request options (tier, OCR mode);
 - the chunker version;
 - the payload version;
-- the embedding `base_url`, `model` and `dimensions`.
+- the embedding `base_url`, `model`, `dimensions` and `document_prefix`.
 
 The fingerprint excludes parent-item metadata. When the parent item's version changes but the fingerprint is unchanged, the loop overwrites the `zotero.parent_item` payload key by filter (`set_payload`), with no re-embedding.
 

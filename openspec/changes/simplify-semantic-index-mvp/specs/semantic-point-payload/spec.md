@@ -19,7 +19,7 @@ Chunks SHALL be deterministic for identical input and chunker version.
 - **THEN** it is split into chunks each at most 3,000 characters long, at sentence boundaries where possible
 
 ### Requirement: Embedded text SHALL carry context
-The text sent to the embedding endpoint SHALL be the parent item title, a newline, the heading path joined by ` > `, a blank line, and then the chunk text. Empty parts SHALL be omitted. The stored `chunk.text` SHALL be the chunk text alone.
+The text sent to the embedding endpoint SHALL be the parent item title, a newline, the heading path joined by ` > `, a blank line, and then the chunk text. Empty parts SHALL be omitted. The configured `[embedding].document_prefix` SHALL be prepended to that text before embedding. The stored `chunk.text` SHALL be the chunk text alone.
 
 #### Scenario: No headings
 - **WHEN** a document has no headings

@@ -1,0 +1,288 @@
+//! OpenAI-compatible embeddings client.
+//!
+//! One `POST {base_url}/embeddings` per batch with `{"model","input":[...]}`
+//! (plus `"dimensions"` only when configured). Results are re-ordered by the
+//! response `index`. Rate limits (429), server errors (5xx) and connection
+//! failures are retried with a small fixed backoff; everything else fails fast.
+
+use std::time::Duration;
+
+use reqwest::{StatusCode, Url};
+use secrecy::{ExposeSecret, SecretString};
+use serde::Deserialize;
+use serde_json::json;
+
+use crate::text::safe_text;
+
+/// Text embedded once to learn the model's vector size when `dimensions` is unset.
+const PROBE_TEXT: &str = "dimension probe";
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(120);
+const RETRY_DELAYS: [Duration; 2] = [Duration::from_secs(1), Duration::from_secs(2)];
+
+/// Resolved `[embedding]` settings.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct EmbeddingConfig {
+    pub(crate) base_url: Url,
+    pub(crate) model: String,
+    pub(crate) api_key_env: Option<String>,
+    pub(crate) dimensions: Option<u32>,
+    pub(crate) batch_size: usize,
+    pub(crate) query_prefix: String,
+    pub(crate) document_prefix: String,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum EmbeddingError {
+    #[error("embedding request failed: {0}")]
+    Transport(String),
+    #[error("embedding endpoint returned HTTP {status}: {body}")]
+    Status {
+        status: u16,
+        body: String,
+    },
+    #[error("embedding response is invalid: {0}")]
+    Response(String),
+}
+
+#[derive(Debug)]
+pub(crate) struct EmbeddingClient {
+    http: reqwest::Client,
+    endpoint: String,
+    model: String,
+    dimensions: Option<u32>,
+    batch_size: usize,
+    api_key: Option<SecretString>,
+    retry_delays: [Duration; 2],
+}
+
+#[derive(Deserialize)]
+struct EmbeddingsResponse {
+    data: Vec<EmbeddingItem>,
+}
+
+#[derive(Deserialize)]
+struct EmbeddingItem {
+    index: usize,
+    embedding: Vec<f32>,
+}
+
+impl EmbeddingClient {
+    pub(crate) fn new(config: &EmbeddingConfig, api_key: Option<SecretString>) -> Result<Self, EmbeddingError> {
+        let http = reqwest::Client::builder()
+            .timeout(REQUEST_TIMEOUT)
+            .build()
+            .map_err(|error| EmbeddingError::Transport(error.without_url().to_string()))?;
+        Ok(Self {
+            http,
+            endpoint: format!("{}/embeddings", config.base_url.as_str().trim_end_matches('/')),
+            model: config.model.clone(),
+            dimensions: config.dimensions,
+            batch_size: config.batch_size,
+            api_key,
+            retry_delays: RETRY_DELAYS,
+        })
+    }
+
+    /// The vector size: the configured `dimensions`, else one probe request.
+    pub(crate) async fn resolve_dimension(&self) -> Result<usize, EmbeddingError> {
+        if let Some(dimensions) = self.dimensions {
+            return Ok(dimensions as usize);
+        }
+        let vectors = self.embed(&[PROBE_TEXT.to_owned()]).await?;
+        vectors.first().map(Vec::len).ok_or_else(|| EmbeddingError::Response("empty probe response".into()))
+    }
+
+    /// Embeds `texts` in batches of `batch_size`, preserving input order.
+    pub(crate) async fn embed(&self, texts: &[String]) -> Result<Vec<Vec<f32>>, EmbeddingError> {
+        let mut vectors = Vec::with_capacity(texts.len());
+        for batch in texts.chunks(self.batch_size) {
+            vectors.extend(self.embed_batch(batch).await?);
+        }
+        Ok(vectors)
+    }
+
+    async fn embed_batch(&self, batch: &[String]) -> Result<Vec<Vec<f32>>, EmbeddingError> {
+        let mut body = json!({"model": self.model, "input": batch});
+        if let (Some(dimensions), Some(object)) = (self.dimensions, body.as_object_mut()) {
+            object.insert("dimensions".into(), dimensions.into());
+        }
+        let mut attempt = 0;
+        loop {
+            match self.post(&body).await {
+                Err(error) if is_retryable(&error) && attempt < self.retry_delays.len() => {
+                    tokio::time::sleep(self.retry_delays[attempt]).await;
+                    attempt += 1;
+                }
+                Err(error) => return Err(error),
+                Ok(response) => return self.ordered(response, batch.len()),
+            }
+        }
+    }
+
+    async fn post(&self, body: &serde_json::Value) -> Result<EmbeddingsResponse, EmbeddingError> {
+        let mut request = self.http.post(&self.endpoint).json(body);
+        if let Some(key) = &self.api_key {
+            request = request.bearer_auth(key.expose_secret());
+        }
+        let response =
+            request.send().await.map_err(|error| EmbeddingError::Transport(error.without_url().to_string()))?;
+        let status = response.status();
+        if !status.is_success() {
+            let text = response.text().await.unwrap_or_default();
+            return Err(EmbeddingError::Status {
+                status: status.as_u16(),
+                body: safe_text(&text.chars().take(200).collect::<String>()),
+            });
+        }
+        response.json().await.map_err(|error| EmbeddingError::Response(error.without_url().to_string()))
+    }
+
+    /// Orders the items by `index` and checks count and vector sizes.
+    fn ordered(&self, response: EmbeddingsResponse, expected: usize) -> Result<Vec<Vec<f32>>, EmbeddingError> {
+        let mut slots: Vec<Option<Vec<f32>>> = vec![None; expected];
+        for item in response.data {
+            let slot = slots
+                .get_mut(item.index)
+                .ok_or_else(|| EmbeddingError::Response(format!("index {} out of range", item.index)))?;
+            if slot.replace(item.embedding).is_some() {
+                return Err(EmbeddingError::Response(format!("duplicate index {}", item.index)));
+            }
+        }
+        let vectors: Vec<Vec<f32>> = slots
+            .into_iter()
+            .collect::<Option<_>>()
+            .ok_or_else(|| EmbeddingError::Response(format!("expected {expected} embeddings")))?;
+        let width = self.dimensions.map(|dimensions| dimensions as usize).or_else(|| vectors.first().map(Vec::len));
+        if vectors.iter().any(|vector| Some(vector.len()) != width || vector.is_empty()) {
+            return Err(EmbeddingError::Response(format!("embedding size differs from expected {width:?}")));
+        }
+        Ok(vectors)
+    }
+}
+
+fn is_retryable(error: &EmbeddingError) -> bool {
+    match error {
+        EmbeddingError::Transport(_) => true,
+        EmbeddingError::Status {
+            status,
+            ..
+        } => *status == StatusCode::TOO_MANY_REQUESTS.as_u16() || *status >= 500,
+        EmbeddingError::Response(_) => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use httpmock::prelude::*;
+    use serde_json::json;
+
+    use super::*;
+
+    fn client(server: &MockServer, dimensions: Option<u32>, batch_size: usize, key: Option<&str>) -> EmbeddingClient {
+        let config = EmbeddingConfig {
+            base_url: Url::parse(&server.url("/v1/")).expect("url"),
+            model: "m".into(),
+            api_key_env: None,
+            dimensions,
+            batch_size,
+            query_prefix: String::new(),
+            document_prefix: String::new(),
+        };
+        let mut client =
+            EmbeddingClient::new(&config, key.map(|key| SecretString::from(key.to_owned()))).expect("client");
+        client.retry_delays = [Duration::from_millis(1); 2];
+        client
+    }
+
+    fn texts(count: usize) -> Vec<String> {
+        (0..count).map(|index| format!("t{index}")).collect()
+    }
+
+    #[tokio::test]
+    async fn orders_by_index_batches_and_sends_bearer_and_dimensions() {
+        let server = MockServer::start();
+        let first = server.mock(|when, then| {
+            when.method(POST)
+                .path("/v1/embeddings")
+                .header("authorization", "Bearer secret")
+                .json_body(json!({"model": "m", "input": ["t0", "t1"], "dimensions": 2}));
+            then.status(200).json_body(json!({"data": [
+                {"index": 1, "embedding": [1.0, 1.0]}, {"index": 0, "embedding": [0.0, 0.0]}]}));
+        });
+        let second = server.mock(|when, then| {
+            when.method(POST).path("/v1/embeddings").json_body(json!({"model": "m", "input": ["t2"], "dimensions": 2}));
+            then.status(200).json_body(json!({"data": [{"index": 0, "embedding": [2.0, 2.0]}]}));
+        });
+        let vectors = client(&server, Some(2), 2, Some("secret")).embed(&texts(3)).await.expect("embeds");
+        assert_eq!(vectors, vec![vec![0.0, 0.0], vec![1.0, 1.0], vec![2.0, 2.0]]);
+        first.assert();
+        second.assert();
+    }
+
+    #[tokio::test]
+    async fn dimensions_are_omitted_when_unset_and_probed_once() {
+        let server = MockServer::start();
+        let mock = server.mock(|when, then| {
+            when.method(POST).path("/v1/embeddings").json_body(json!({"model": "m", "input": ["dimension probe"]}));
+            then.status(200).json_body(json!({"data": [{"index": 0, "embedding": [0.1, 0.2, 0.3]}]}));
+        });
+        assert_eq!(client(&server, None, 32, None).resolve_dimension().await.expect("probe"), 3);
+        mock.assert_calls(1);
+        assert_eq!(client(&server, Some(7), 32, None).resolve_dimension().await.expect("configured"), 7);
+        mock.assert_calls(1);
+    }
+
+    #[tokio::test]
+    async fn retries_rate_limits_then_gives_up_after_three_attempts() {
+        let server = MockServer::start();
+        let mock = server.mock(|when, then| {
+            when.method(POST).path("/v1/embeddings");
+            then.status(429).body("slow down");
+        });
+        let error = client(&server, None, 32, None).embed(&texts(1)).await.expect_err("fails");
+        assert!(
+            matches!(
+                error,
+                EmbeddingError::Status {
+                    status: 429,
+                    ..
+                }
+            ),
+            "{error}"
+        );
+        mock.assert_calls(3);
+    }
+
+    #[tokio::test]
+    async fn client_errors_are_not_retried_and_mismatches_are_rejected() {
+        let server = MockServer::start();
+        let mut bad = server.mock(|when, then| {
+            when.method(POST).path("/v1/embeddings");
+            then.status(400).body("no such model");
+        });
+        let error = client(&server, None, 32, None).embed(&texts(1)).await.expect_err("fails");
+        assert!(error.to_string().contains("400") && error.to_string().contains("no such model"));
+        bad.assert_calls(1);
+        bad.delete();
+
+        server.mock(|when, then| {
+            when.method(POST).path("/v1/embeddings");
+            then.status(200).json_body(json!({"data": [{"index": 0, "embedding": [1.0]}]}));
+        });
+        let error = client(&server, None, 32, None).embed(&texts(2)).await.expect_err("count mismatch");
+        assert!(matches!(error, EmbeddingError::Response(_)));
+        let error = client(&server, Some(2), 32, None).embed(&texts(1)).await.expect_err("size mismatch");
+        assert!(matches!(error, EmbeddingError::Response(_)));
+    }
+
+    #[tokio::test]
+    async fn server_errors_are_retried() {
+        let server = MockServer::start();
+        let mock = server.mock(|when, then| {
+            when.method(POST).path("/v1/embeddings");
+            then.status(503);
+        });
+        assert!(client(&server, None, 32, None).embed(&texts(1)).await.is_err());
+        mock.assert_calls(3);
+    }
+}

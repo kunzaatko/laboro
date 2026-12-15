@@ -99,6 +99,11 @@ impl MineruCache {
         }
     }
 
+    /// Reads `structured_content.json` from the entry for `key`.
+    pub(crate) fn read_structured_content(&self, key: &CacheKey) -> Result<Vec<u8>, CacheError> {
+        read_structured_content(File::open(self.path_for(key))?)
+    }
+
     /// Validates `zip` and stores it unchanged under the key, replacing any
     /// existing (invalid) entry.
     pub(crate) fn publish(&self, key: &CacheKey, zip: &[u8]) -> Result<(), CacheError> {

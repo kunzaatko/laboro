@@ -20,7 +20,9 @@ use serde::Deserialize;
 use thiserror::Error;
 
 use self::grammar::{RootRaw, ZoteroRaw};
+use crate::semantic::embedding::EmbeddingConfig;
 use crate::semantic::mineru::MineruConfig;
+use crate::semantic::qdrant::QdrantConfig;
 use crate::zotero::indexing_source::LibraryIdentity;
 
 // TODO: library_id="0" is a bit weird. How is it used later in the pipeline? <17-09-2026>
@@ -104,6 +106,8 @@ pub(crate) struct ResolvedConfig {
     zotero: ZoteroRaw,
     storage: ResolvedStorage,
     mineru: MineruConfig,
+    embedding: Option<EmbeddingConfig>,
+    qdrant: QdrantConfig,
 }
 
 impl ResolvedConfig {
@@ -130,14 +134,28 @@ impl ResolvedConfig {
     /// naming an unset or empty variable is an error naming the variable
     /// (never a value).
     pub(crate) fn mineru_api_key(&self) -> Result<Option<SecretString>, ConfigError> {
-        let Some(name) = &self.mineru.api_key_env else {
-            return Ok(None);
-        };
-        resolve_secret("mineru.api_key", name, |name| std::env::var(name))?.map(Some).ok_or_else(|| {
-            ConfigError::InvalidCrossField {
-                message: format!("mineru.api_key_env: environment variable {name} is not set"),
-            }
+        required_secret("mineru.api_key_env", self.mineru.api_key_env.as_deref())
+    }
+
+    /// The `[embedding]` settings; the namespace must be configured.
+    pub(crate) fn embedding(&self) -> Result<EmbeddingConfig, ConfigError> {
+        self.embedding.clone().ok_or_else(|| ConfigError::InvalidCrossField {
+            message: "[embedding] must be configured (`model` is required)".to_owned(),
         })
+    }
+
+    /// Resolves the optional embedding bearer key (see [`Self::mineru_api_key`]).
+    pub(crate) fn embedding_api_key(&self) -> Result<Option<SecretString>, ConfigError> {
+        required_secret("embedding.api_key_env", self.embedding()?.api_key_env.as_deref())
+    }
+
+    pub(crate) fn qdrant(&self) -> QdrantConfig {
+        self.qdrant.clone()
+    }
+
+    /// Resolves the optional Qdrant API key (see [`Self::mineru_api_key`]).
+    pub(crate) fn qdrant_api_key(&self) -> Result<Option<SecretString>, ConfigError> {
+        required_secret("qdrant.api_key_env", self.qdrant.api_key_env.as_deref())
     }
 
     /// Resolves the Zotero remote API key lazily for commands that construct
@@ -176,6 +194,16 @@ fn resolve_secret(
             message: format!("secret reference {field}: environment variable {env_var} is not valid unicode"),
         }),
     }
+}
+
+/// Resolves an optional credential reference that must be set when named.
+fn required_secret(field: &'static str, env_var: Option<&str>) -> Result<Option<SecretString>, ConfigError> {
+    let Some(name) = env_var else {
+        return Ok(None);
+    };
+    resolve_secret(field, name, |name| std::env::var(name))?.map(Some).ok_or_else(|| ConfigError::InvalidCrossField {
+        message: format!("{field}: environment variable {name} is not set"),
+    })
 }
 
 fn project_dirs() -> Option<ProjectDirs> {
@@ -280,11 +308,19 @@ fn load_from_sources(source: Option<(&Path, &str)>, env: &[(String, String)]) ->
     let zotero = validate_zotero(raw.zotero.clone())?;
     let storage = resolve_storage(raw.storage.as_ref(), project_dirs().as_ref())?;
     let mineru = validate_mineru(raw.mineru)?;
+    let embedding = raw.embedding.map(validate_embedding).transpose()?;
+    let qdrant = validate_qdrant(raw.qdrant.unwrap_or(grammar::QdrantRaw {
+        url: None,
+        collection: None,
+        api_key_env: None,
+    }))?;
 
     Ok(ResolvedConfig {
         zotero,
         storage,
         mineru,
+        embedding,
+        qdrant,
     })
 }
 
@@ -372,6 +408,69 @@ fn validate_mineru(raw: grammar::MineruRaw) -> Result<MineruConfig, ConfigError>
     })
 }
 
+const DEFAULT_EMBEDDING_BASE_URL: &str = "http://localhost:11434/v1";
+const DEFAULT_QDRANT_URL: &str = "http://localhost:6334";
+const DEFAULT_QDRANT_COLLECTION: &str = "zotero";
+
+fn validate_embedding(raw: grammar::EmbeddingRaw) -> Result<EmbeddingConfig, ConfigError> {
+    let field = |message: &str| ConfigError::InvalidCrossField {
+        message: message.to_owned(),
+    };
+    let base_url = match raw.base_url {
+        Some(url) => url,
+        None => DEFAULT_EMBEDDING_BASE_URL.parse().map_err(|_| field("built-in embedding.base_url is invalid"))?,
+    };
+    if !matches!(base_url.scheme(), "http" | "https") {
+        return Err(field("embedding.base_url must be http(s)"));
+    }
+    if raw.model.is_empty() {
+        return Err(field("embedding.model must be non-empty"));
+    }
+    if raw.api_key_env.as_deref().is_some_and(str::is_empty) {
+        return Err(field("embedding.api_key_env must be non-empty when set"));
+    }
+    if raw.dimensions == Some(0) {
+        return Err(field("embedding.dimensions must be a positive integer"));
+    }
+    if !(1..=2048).contains(&raw.batch_size) {
+        return Err(field("embedding.batch_size must be between 1 and 2048"));
+    }
+    Ok(EmbeddingConfig {
+        base_url,
+        model: raw.model,
+        api_key_env: raw.api_key_env,
+        dimensions: raw.dimensions,
+        batch_size: raw.batch_size,
+        query_prefix: raw.query_prefix,
+        document_prefix: raw.document_prefix,
+    })
+}
+
+fn validate_qdrant(raw: grammar::QdrantRaw) -> Result<QdrantConfig, ConfigError> {
+    let field = |message: &str| ConfigError::InvalidCrossField {
+        message: message.to_owned(),
+    };
+    let url = match raw.url {
+        Some(url) => url,
+        None => DEFAULT_QDRANT_URL.parse().map_err(|_| field("built-in qdrant.url is invalid"))?,
+    };
+    if !matches!(url.scheme(), "http" | "https") {
+        return Err(field("qdrant.url must be http(s)"));
+    }
+    let collection = raw.collection.unwrap_or_else(|| DEFAULT_QDRANT_COLLECTION.to_owned());
+    if collection.is_empty() {
+        return Err(field("qdrant.collection must be non-empty"));
+    }
+    if raw.api_key_env.as_deref().is_some_and(str::is_empty) {
+        return Err(field("qdrant.api_key_env must be non-empty when set"));
+    }
+    Ok(QdrantConfig {
+        url,
+        collection,
+        api_key_env: raw.api_key_env,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -431,6 +530,50 @@ mod tests {
             assert!(load(bad).is_err(), "{bad} must be rejected");
         }
         assert!(matches!(load("[mineru]\nextra_args = []\n"), Err(ConfigError::InvalidField { .. })));
+    }
+
+    #[test]
+    fn embedding_and_qdrant_namespaces_are_strict_and_validated() {
+        let load = |text: &str| load_from_sources(Some((Path::new("<test>"), text)), &[]);
+        let defaults = load("[embedding]\nmodel = \"nomic-embed-text\"\n").expect("minimal embedding");
+        insta::assert_debug_snapshot!("configuration-embedding-defaults", defaults.embedding().expect("embedding"));
+        insta::assert_debug_snapshot!("configuration-qdrant-defaults", defaults.qdrant());
+
+        let full = load(
+            "[embedding]\nbase_url = \"https://api.example/v1\"\nmodel = \"m\"\napi_key_env = \"EMB_KEY\"\n\
+             dimensions = 768\nbatch_size = 2048\nquery_prefix = \"query: \"\ndocument_prefix = \"passage: \"\n\
+             [qdrant]\nurl = \"https://q.example:6334\"\ncollection = \"exp\"\napi_key_env = \"QD_KEY\"\n",
+        )
+        .expect("full config");
+        let embedding = full.embedding().expect("embedding");
+        assert_eq!((embedding.dimensions, embedding.batch_size), (Some(768), 2048));
+        assert_eq!((embedding.query_prefix.as_str(), embedding.document_prefix.as_str()), ("query: ", "passage: "));
+        assert_eq!(full.qdrant().collection, "exp");
+
+        for bad in [
+            "[embedding]\nbase_url = \"http://x\"\n",
+            "[embedding]\nmodel = \"m\"\ndimensions = 0\n",
+            "[embedding]\nmodel = \"m\"\nbatch_size = 0\n",
+            "[embedding]\nmodel = \"m\"\nbatch_size = 2049\n",
+            "[embedding]\nmodel = \"m\"\nbackend = \"x\"\n",
+            "[embedding]\nmodel = \"m\"\nbase_url = \"ftp://x\"\n",
+            "[qdrant]\ncollection = \"\"\n",
+            "[qdrant]\nprofile = \"x\"\n",
+            "[qdrant]\nurl = \"nope\"\n",
+        ] {
+            assert!(load(bad).is_err(), "{bad} must be rejected");
+        }
+        let missing = ok(None, &[]).embedding().expect_err("embedding is not configured by default");
+        assert!(missing.to_string().contains("[embedding]"));
+        assert_eq!(ok(None, &[]).qdrant().collection, "zotero");
+    }
+
+    #[test]
+    fn unset_secret_variable_is_named_but_no_value_is_printed() {
+        let error = required_secret("embedding.api_key_env", Some("ZOTERO_MCP_TEST_SURELY_UNSET_VAR"))
+            .expect_err("unset variable");
+        assert!(error.to_string().contains("ZOTERO_MCP_TEST_SURELY_UNSET_VAR"));
+        assert!(required_secret("embedding.api_key_env", None).expect("no reference").is_none());
     }
 
     #[test]

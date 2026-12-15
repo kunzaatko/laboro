@@ -20,6 +20,11 @@ pub(crate) struct RootRaw {
     pub(crate) storage: Option<StorageRaw>,
     /// Always present: the built-in defaults supply the server URL.
     pub(crate) mineru: MineruRaw,
+    /// Absent until configured: `model` has no default.
+    #[serde(default)]
+    pub(crate) embedding: Option<EmbeddingRaw>,
+    #[serde(default)]
+    pub(crate) qdrant: Option<QdrantRaw>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -63,6 +68,39 @@ pub(crate) struct MineruRaw {
     pub(crate) poll_interval_ms: u64,
 }
 
+/// The `[embedding]` namespace: one OpenAI-compatible embeddings endpoint.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct EmbeddingRaw {
+    #[serde(default, deserialize_with = "optional_absolute_url")]
+    pub(crate) base_url: Option<Url>,
+    pub(crate) model: String,
+    #[serde(default)]
+    pub(crate) api_key_env: Option<String>,
+    #[serde(default)]
+    pub(crate) dimensions: Option<u32>,
+    #[serde(default = "default_embedding_batch_size")]
+    pub(crate) batch_size: usize,
+    /// Prepended to query texts before embedding (instruction-tuned models).
+    #[serde(default)]
+    pub(crate) query_prefix: String,
+    /// Prepended to document texts before embedding (instruction-tuned models).
+    #[serde(default)]
+    pub(crate) document_prefix: String,
+}
+
+/// The `[qdrant]` namespace: one collection per configuration file.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct QdrantRaw {
+    #[serde(default, deserialize_with = "optional_absolute_url")]
+    pub(crate) url: Option<Url>,
+    #[serde(default)]
+    pub(crate) collection: Option<String>,
+    #[serde(default)]
+    pub(crate) api_key_env: Option<String>,
+}
+
 // --- built-in Zotero defaults (lowest precedence) ---
 
 pub(crate) fn default_library_type() -> LibraryType {
@@ -71,6 +109,10 @@ pub(crate) fn default_library_type() -> LibraryType {
 
 pub(crate) fn default_library_id() -> u64 {
     0
+}
+
+fn default_embedding_batch_size() -> usize {
+    32
 }
 
 fn default_mineru_timeout_seconds() -> u64 {
@@ -93,6 +135,13 @@ where
 {
     use serde::de::Error;
     String::deserialize(deserializer)?.parse().map_err(|_| Error::custom("must be an absolute URL"))
+}
+
+fn optional_absolute_url<'de, D>(deserializer: D) -> Result<Option<Url>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    absolute_url(deserializer).map(Some)
 }
 
 fn u64_or_decimal<'de, D>(deserializer: D) -> Result<u64, D::Error>

@@ -1,15 +1,19 @@
 //! Semantic indexing capability.
 //!
-//! Currently the extraction stage only: [`extract`] resolves Zotero targets and
-//! extracts PDFs through a MinerU API server ([`mineru`]) into the result-ZIP
-//! [`cache`]. Embedding and vector sync arrive in later phases.
+//! [`extract`] resolves Zotero targets and extracts PDFs through a MinerU API server
+//! ([`mineru`]) into the result-ZIP [`cache`]. [`sync`] turns the cached results into
+//! chunks ([`mineru::chunker`]), embeddings ([`embedding`]) and Qdrant points
+//! ([`index`], [`qdrant`]). Qdrant payloads are the only index state.
 //!
 //! Semantic code depends only on the curated [`crate::zotero`] capability
 //! surface, never on generated SDK types or raw transports.
 
 pub(crate) mod cache;
+pub(crate) mod embedding;
 pub(crate) mod extract;
+pub(crate) mod index;
+pub(crate) mod lock;
 pub(crate) mod mineru;
-// Consumed by the payload builder in a later phase.
-#[allow(dead_code, reason = "no production consumer until points are built")]
 pub(crate) mod payload;
+pub(crate) mod qdrant;
+pub(crate) mod sync;

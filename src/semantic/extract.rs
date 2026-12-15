@@ -74,7 +74,7 @@ impl SelectorUnion {
         }
     }
 
-    fn require_selection(&self) -> Result<(), ExtractError> {
+    pub(crate) fn require_selection(&self) -> Result<(), ExtractError> {
         if self.all || !self.collections.is_empty() || !self.items.is_empty() {
             Ok(())
         } else {
@@ -108,13 +108,15 @@ pub(crate) struct TargetRow {
     pub(crate) filename: Option<String>,
     pub(crate) byte_length: Option<u64>,
     pub(crate) status: TargetStatus,
-    prepared: Option<Prepared>,
+    pub(crate) prepared: Option<Prepared>,
 }
 
+/// An inspected target: everything sync needs beyond the display facts.
 #[derive(Debug)]
-struct Prepared {
-    metadata: ResolvedAttachmentMetadata,
-    key: CacheKey,
+pub(crate) struct Prepared {
+    pub(crate) parent: ResolvedParentItem,
+    pub(crate) metadata: ResolvedAttachmentMetadata,
+    pub(crate) key: CacheKey,
 }
 
 impl TargetRow {
@@ -147,6 +149,13 @@ impl ExtractPlan {
     /// True when at least one target is a cache miss that extraction would process.
     pub(crate) fn needs_extraction(&self) -> bool {
         self.rows.iter().any(|row| matches!(row.status, TargetStatus::NeedsExtraction(_)))
+    }
+}
+
+impl TargetRow {
+    /// The target's cache entry exists, so no MinerU request is needed.
+    pub(crate) fn is_cached(&self) -> bool {
+        self.status == TargetStatus::Cached
     }
 }
 
@@ -317,6 +326,7 @@ impl<S: IndexingSource> ExtractService<S> {
                 row.byte_length = metadata.freshness.byte_length;
                 row.status = status;
                 row.prepared = Some(Prepared {
+                    parent: parent.clone(),
                     metadata,
                     key,
                 });
@@ -405,9 +415,34 @@ impl<S: IndexingSource> ExtractService<S> {
         outcomes
     }
 
-    /// Downloads the PDF, runs it through MinerU, validates the result and
-    /// publishes it. Returns the number of chunks the result yields.
+    /// Extracts one target and returns the number of chunks the result yields.
     async fn extract_one(&self, prepared: &Prepared, cancel: &CancellationToken) -> Result<usize, ExtractError> {
+        let structured = self.extract_to_cache(prepared, cancel).await?;
+        Ok(chunk_document(&document::parse(&structured)?).len())
+    }
+
+    /// The target's `structured_content.json`: read from the cache on a hit, otherwise
+    /// extracted through MinerU and published first.
+    pub(crate) async fn structured_content(
+        &self,
+        row: &TargetRow,
+        cancel: &CancellationToken,
+    ) -> Result<Vec<u8>, ExtractError> {
+        let prepared = row.prepared.as_ref().ok_or(ExtractError::SourceChanged)?;
+        if !row.is_cached() {
+            return self.extract_to_cache(prepared, cancel).await;
+        }
+        let cache = Arc::clone(&self.cache);
+        let key = prepared.key.clone();
+        tokio::task::spawn_blocking(move || cache.read_structured_content(&key))
+            .await
+            .map_err(|error| ExtractError::Blocking(error.to_string()))?
+            .map_err(ExtractError::from)
+    }
+
+    /// Downloads the PDF, runs it through MinerU, validates the result, publishes it and
+    /// returns its `structured_content.json`.
+    async fn extract_to_cache(&self, prepared: &Prepared, cancel: &CancellationToken) -> Result<Vec<u8>, ExtractError> {
         let resolved = self.source.resolve_attachment_bytes(&prepared.metadata).await?;
         if resolved.freshness != prepared.metadata.freshness {
             return Err(ExtractError::SourceChanged);
@@ -440,11 +475,11 @@ impl<S: IndexingSource> ExtractService<S> {
         };
         let cache = Arc::clone(&self.cache);
         let key = prepared.key.clone();
-        tokio::task::spawn_blocking(move || -> Result<usize, ExtractError> {
+        tokio::task::spawn_blocking(move || -> Result<Vec<u8>, ExtractError> {
             let structured = cache::read_structured_content(std::io::Cursor::new(&zip))?;
-            let chunks = chunk_document(&document::parse(&structured)?).len();
+            document::parse(&structured)?;
             cache.publish(&key, &zip)?;
-            Ok(chunks)
+            Ok(structured)
         })
         .await
         .map_err(|error| ExtractError::Blocking(error.to_string()))?

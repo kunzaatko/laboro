@@ -24,11 +24,11 @@
 
 ## 4. Vector sync
 
-- [ ] 4.1 Add the `[embedding]` and `[qdrant]` namespaces.
-- [ ] 4.2 Implement the OpenAI-compatible embedding client with batching, dimension probing, and bounded retry.
-- [ ] 4.3 Implement the Qdrant store: `ensure_collection`, payload indexes, the state scroll, upsert, delete-by-filter, and set-payload.
-- [ ] 4.4 Implement fingerprints, point IDs, and payload composition with four roots.
-- [ ] 4.5 Implement `index sync` (scoped, `--all`, `--dry-run`, `--force`), `index rebuild`, the advisory lock, and progress output.
+- [x] 4.1 Add the `[embedding]` and `[qdrant]` namespaces.
+- [x] 4.2 Implement the OpenAI-compatible embedding client with batching, dimension probing, and bounded retry.
+- [x] 4.3 Implement the Qdrant store: `ensure_collection`, payload indexes, the state scroll, upsert, delete-by-filter, and set-payload.
+- [x] 4.4 Implement fingerprints, point IDs, and payload composition with four roots.
+- [x] 4.5 Implement `index sync` (scoped, `--all`, `--dry-run`, `--force`), `index rebuild`, the advisory lock, and progress output.
 
 ## 5. Semantic search
 

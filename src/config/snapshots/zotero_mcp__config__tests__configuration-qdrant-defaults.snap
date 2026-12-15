@@ -1,0 +1,25 @@
+---
+source: src/config/mod.rs
+expression: defaults.qdrant()
+---
+QdrantConfig {
+    url: Url {
+        scheme: "http",
+        cannot_be_a_base: false,
+        username: "",
+        password: None,
+        host: Some(
+            Domain(
+                "localhost",
+            ),
+        ),
+        port: Some(
+            6334,
+        ),
+        path: "/",
+        query: None,
+        fragment: None,
+    },
+    collection: "zotero",
+    api_key_env: None,
+}

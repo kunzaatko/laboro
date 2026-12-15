@@ -1,0 +1,29 @@
+---
+source: src/config/mod.rs
+expression: "defaults.embedding().expect(\"embedding\")"
+---
+EmbeddingConfig {
+    base_url: Url {
+        scheme: "http",
+        cannot_be_a_base: false,
+        username: "",
+        password: None,
+        host: Some(
+            Domain(
+                "localhost",
+            ),
+        ),
+        port: Some(
+            11434,
+        ),
+        path: "/v1",
+        query: None,
+        fragment: None,
+    },
+    model: "nomic-embed-text",
+    api_key_env: None,
+    dimensions: None,
+    batch_size: 32,
+    query_prefix: "",
+    document_prefix: "",
+}

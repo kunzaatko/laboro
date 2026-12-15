@@ -14,7 +14,11 @@ use clap::{Parser, Subcommand};
 
 use super::mcp;
 use crate::config::{ConfigSource, ResolvedConfig};
+use crate::semantic::embedding::EmbeddingClient;
 use crate::semantic::extract::{ExtractPlan, ExtractService, OutcomeKind, SelectorUnion, TargetStatus};
+use crate::semantic::lock::IndexLock;
+use crate::semantic::qdrant::QdrantStore;
+use crate::semantic::sync;
 use crate::text::safe_text;
 use crate::zotero::driver::{TransportEnablement, ZoteroDriver};
 
@@ -50,8 +54,21 @@ pub(crate) enum IndexCommand {
     /// Extract attachments through the MinerU server into cached result ZIPs
     /// (no embedding or vector writes).
     Extract(IndexSelectors),
-    /// Synchronize the semantic index (not yet available).
-    Sync(IndexSelectors),
+    /// Extract, chunk, embed and write points for the selected attachments.
+    /// `--all` also removes points of attachments no longer in the library.
+    Sync(SyncArgs),
+    /// Recreate the Qdrant collection, then sync the whole library.
+    Rebuild,
+}
+
+/// Arguments of `index sync`.
+#[derive(clap::Args, Debug)]
+pub(crate) struct SyncArgs {
+    #[command(flatten)]
+    pub(crate) selectors: IndexSelectors,
+    /// Allow `--all` to delete a large share of the indexed attachments.
+    #[arg(long)]
+    pub(crate) force: bool,
 }
 
 /// Repeatable selector flags shared by the index subcommands.
@@ -66,7 +83,7 @@ pub(crate) struct IndexSelectors {
     /// Include all items in the configured library.
     #[arg(long)]
     pub(crate) all: bool,
-    /// List targets and their cache status without extracting.
+    /// List targets and their planned actions without writing anything.
     #[arg(long = "dry-run")]
     pub(crate) dry_run: bool,
 }
@@ -86,9 +103,8 @@ pub(crate) async fn run() -> std::process::ExitCode {
     let result = match cli.command {
         Command::Mcp => run_mcp(source).await,
         Command::Index(IndexCommand::Extract(selectors)) => run_index_extract(source, selectors).await,
-        Command::Index(IndexCommand::Sync(_)) => {
-            Err(anyhow::anyhow!("index sync is being reimplemented (simplify-semantic-index-mvp task 4.5)"))
-        }
+        Command::Index(IndexCommand::Sync(args)) => run_index_sync(source, args).await,
+        Command::Index(IndexCommand::Rebuild) => run_index_rebuild(source).await,
     };
     match result {
         Ok(code) => code,
@@ -118,6 +134,7 @@ async fn run_mcp(source: ConfigSource) -> anyhow::Result<std::process::ExitCode>
 /// extracted, cached or skipped; 1 = at least one failure).
 async fn run_index_extract(source: ConfigSource, selectors: IndexSelectors) -> anyhow::Result<std::process::ExitCode> {
     let resolved = load_config(source)?;
+    let _lock = write_lock(&resolved, selectors.dry_run)?;
     let service = extract_service(&resolved, !selectors.dry_run).await?;
     let plan = service.plan(&selectors.union()).await?;
     print!("{}", render_plan(&plan));
@@ -150,6 +167,75 @@ async fn run_index_extract(source: ConfigSource, selectors: IndexSelectors) -> a
     let extracted = outcomes.iter().filter(|outcome| outcome.kind == OutcomeKind::Extracted).count();
     println!("index: extracted={extracted} failed={failed} total={}", outcomes.len());
     Ok(exit_code(failed > 0))
+}
+
+/// The advisory lock held by writing commands; dry runs take none.
+fn write_lock(resolved: &ResolvedConfig, dry_run: bool) -> anyhow::Result<Option<IndexLock>> {
+    Ok(if dry_run {
+        None
+    } else {
+        Some(IndexLock::acquire(&resolved.storage().cache_dir)?)
+    })
+}
+
+/// `index sync`: converge the collection to the selected part of the library.
+async fn run_index_sync(source: ConfigSource, args: SyncArgs) -> anyhow::Result<std::process::ExitCode> {
+    let selectors = args.selectors.union();
+    selectors.require_selection()?;
+    sync_collection(source, &selectors, args.selectors.dry_run, args.force, false).await
+}
+
+/// `index rebuild`: recreate the collection, then sync the whole library.
+async fn run_index_rebuild(source: ConfigSource) -> anyhow::Result<std::process::ExitCode> {
+    sync_collection(source, &SelectorUnion::new(&[], &[], true), false, false, true).await
+}
+
+async fn sync_collection(
+    source: ConfigSource,
+    selectors: &SelectorUnion,
+    dry_run: bool,
+    force: bool,
+    rebuild: bool,
+) -> anyhow::Result<std::process::ExitCode> {
+    let resolved = load_config(source)?;
+    let embedding = resolved.embedding()?;
+    let _lock = write_lock(&resolved, dry_run)?;
+    let store = QdrantStore::new(&resolved.qdrant(), resolved.qdrant_api_key()?)?;
+    // Dry runs never contact the embedding endpoint, so they do not need its key.
+    let embedder = if dry_run {
+        None
+    } else {
+        Some(EmbeddingClient::new(&embedding, resolved.embedding_api_key()?)?)
+    };
+    let service = extract_service(&resolved, !dry_run).await?;
+    let mineru = resolved.mineru();
+    let settings = sync::Settings {
+        library: resolved.library_identity(),
+        embedding: &embedding,
+        mineru: &mineru,
+    };
+    let mode = match &embedder {
+        None => sync::Mode::DryRun,
+        Some(embedder) => sync::Mode::Write {
+            embedder,
+            force,
+            rebuild,
+        },
+    };
+    let summary = sync::run(&service, &store, &settings, selectors, mode, |line| {
+        if dry_run {
+            println!("{line}");
+        } else {
+            eprintln!("{line}");
+        }
+    })
+    .await?;
+    if dry_run {
+        println!("{}", summary.line(true));
+    } else {
+        eprintln!("{}", summary.line(false));
+    }
+    Ok(exit_code(summary.is_failure()))
 }
 
 fn exit_code(failed: bool) -> std::process::ExitCode {
