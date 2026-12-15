@@ -29,7 +29,7 @@ rmcp = { version = "2.2", features = ["transport-io", "schemars"] }
 
 # Base64 for MCP blob resource contents (images). rmcp requires it but does not re-export it, and
 # the encoding is the standard alphabet; already in the lockfile, so this adds no new crate.
-base64 = "0.22"
+base64 = "0.23"
 
 # Ergonomic error handling at the binary boundary.
 anyhow = "1.0"
@@ -129,7 +129,7 @@ bytes = "1"
 
 # Reads the MinerU result ZIP (cache validation and `structured_content.json`).
 # Hand-rolling ZIP is infeasible.
-zip = { version = "8.6", default-features = false, features = ["deflate"] }
+zip = { version = "9.9", default-features = false, features = ["deflate"] }
 
 # MD5 hashing for Zotero file upload protocol (authorization requires file MD5).
 # Justified: the Zotero web API requires an MD5 hash of file content for the
@@ -145,7 +145,7 @@ qdrant-client = { version = "=1.20.0", default-features = false, features = [
 ] }
 
 # SHA-256 for MinerU cache keys and the task upload checksum (`sha256sum`).
-sha2 = "0.10"
+sha2 = "0.11"
 
 # Lowercase hex for cache keys and the MinerU upload checksum.
 hex = "0.4.3"
@@ -227,11 +227,11 @@ prettyplease = "0.2"
 # OpenAPI surface. This is the recommended way to test generated clients
 # without live HTTP (design.md: "Use Progenitor-generated HTTP mocks for
 # client-level unit tests").
-httpmock = "0.8"
+httpmock = "0.9"
 # Pretty UTF-8 table rendering for the `list_tools` example, which observes the
 # MCP tool surface. The `custom_styling` feature makes comfy-table strip the
 # manual ANSI escape sequences we embed in cells when measuring column widths.
-comfy-table = { version = "7", features = ["custom_styling"] }
+comfy-table = { version = "8", features = ["custom_styling"] }
 # Terminal-width detection so the `list_tools` example can size and center its
 # table, with a graceful fallback when output is piped or headless.
 terminal_size = "0.4"
