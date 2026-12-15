@@ -45,7 +45,7 @@ expression: "summary(&chunk_document(&synthetic, &ChunkingConfig::default()), 40
       "page_footnote"
     ],
     "boxes": 0,
-    "chars": 191,
+    "chars": 259,
     "heading_path": [
       "2. Results",
       "2.1. Unbiasedness"
@@ -62,9 +62,21 @@ expression: "summary(&chunk_document(&synthetic, &ChunkingConfig::default()), 40
         "label": "1",
         "page": 1,
         "text": "\\bar{x} = \\frac{1}{n} \\sum_{i=1}^{n} x_i \\tag{1}"
+      },
+      {
+        "kind": "figure",
+        "label": "1",
+        "page": 3,
+        "text": "Figure 1. Bias of the sample mean."
+      },
+      {
+        "kind": "table",
+        "label": "1",
+        "page": 3,
+        "text": "Table 1. Simulation error."
       }
     ],
-    "text": "Theorem 1.1. For all n, the sample mean is unbiased.\n\nProof. By linearity and Eq. (1), the estimator is unbiased for every n.\n\nHence the claim follows. ∎\n\nLinearity of expectation is assumed."
+    "text": "Theorem 1.1. For all n, the sample mean is unbiased.\n\nProof. By linearity and Eq. (1), the estimator is unbiased for every n.\n\nHence the claim follows. ∎\n\nLinearity of expectation is assumed.\n\nAs Figure 1 and Table 1 show, the error shrinks; see also Eq. (1)."
   },
   {
     "bibliography": false,
@@ -107,44 +119,6 @@ expression: "summary(&chunk_document(&synthetic, &ChunkingConfig::default()), 40
     "text": "Table 1. Simulation error.\n| n | Error | Error |\n| --- | --- | --- |\n| n | mean | sd |\n| 10 | 0.1 | 0.2 |"
   },
   {
-    "bibliography": false,
-    "block_types": [
-      "text"
-    ],
-    "boxes": 0,
-    "chars": 66,
-    "heading_path": [
-      "2. Results",
-      "2.1. Unbiasedness"
-    ],
-    "images": [],
-    "ordinal": 5,
-    "pages": [
-      3
-    ],
-    "references": [
-      {
-        "kind": "figure",
-        "label": "1",
-        "page": 3,
-        "text": "Figure 1. Bias of the sample mean."
-      },
-      {
-        "kind": "table",
-        "label": "1",
-        "page": 3,
-        "text": "Table 1. Simulation error."
-      },
-      {
-        "kind": "equation",
-        "label": "1",
-        "page": 1,
-        "text": "\\bar{x} = \\frac{1}{n} \\sum_{i=1}^{n} x_i \\tag{1}"
-      }
-    ],
-    "text": "As Figure 1 and Table 1 show, the error shrinks; see also Eq. (1)."
-  },
-  {
     "bibliography": true,
     "block_types": [
       "ref_text"
@@ -155,7 +129,7 @@ expression: "summary(&chunk_document(&synthetic, &ChunkingConfig::default()), 40
       "References"
     ],
     "images": [],
-    "ordinal": 6,
+    "ordinal": 5,
     "pages": [
       3
     ],

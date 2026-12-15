@@ -166,36 +166,53 @@ fn pack(section: &Section, config: &ChunkingConfig) -> Vec<Packed> {
     let separator = UNIT_SEPARATOR.chars().count();
     let mut out: Vec<Packed> = Vec::new();
     let mut current: Option<Packed> = None;
+    // Tables and figures are floats: they become chunks of their own, emitted after the text
+    // chunk they interrupt, which stays open across them.
+    let mut floats: Vec<Packed> = Vec::new();
     for unit in &section.units {
         let text = unit.text();
         let chars = text.chars().count();
-        if unit.kind.is_solo() || chars > config.target_chars {
-            out.extend(current.take());
+        let whole = |text: String| Packed::new(text, unit.kind, &unit.meta, unit.bibliography);
+        let pieces = || {
+            unit.pieces(config).into_iter().map(|piece| {
+                let mut packed = Packed::new(piece, unit.kind, &unit.meta, unit.bibliography);
+                packed.split = true;
+                packed
+            })
+        };
+        if unit.kind.is_solo() {
             if chars > config.max_chars {
-                for piece in unit.pieces(config) {
-                    let mut packed = Packed::new(piece, unit.kind, &unit.meta, unit.bibliography);
-                    packed.split = true;
-                    out.push(packed);
-                }
+                floats.extend(pieces());
             } else {
-                out.push(Packed::new(text, unit.kind, &unit.meta, unit.bibliography));
+                floats.push(whole(text));
+            }
+            if current.is_none() {
+                out.append(&mut floats);
             }
             continue;
         }
-        match current.as_mut() {
-            Some(open)
-                if open.bibliography == unit.bibliography && open.chars + separator + chars <= config.target_chars =>
-            {
+        let fits = current.as_ref().is_some_and(|open| {
+            open.bibliography == unit.bibliography && open.chars + separator + chars <= config.target_chars
+        });
+        if chars <= config.target_chars && fits {
+            if let Some(open) = current.as_mut() {
                 open.push(text, &unit.meta);
             }
-            _ => {
-                out.extend(current.take());
-                current = Some(Packed::new(text, unit.kind, &unit.meta, unit.bibliography));
-            }
+            continue;
+        }
+        out.extend(current.take());
+        out.append(&mut floats);
+        if chars > config.max_chars {
+            out.extend(pieces());
+        } else if chars > config.target_chars {
+            out.push(whole(text));
+        } else {
+            current = Some(whole(text));
         }
     }
     out.extend(current);
     merge_short_tail(&mut out, config);
+    out.append(&mut floats);
     out
 }
 
@@ -694,18 +711,31 @@ mod tests {
     }
 
     #[test]
-    fn a_statement_ends_at_the_next_statement_or_a_table() {
+    fn a_statement_ends_at_the_next_statement_and_floats_do_not_interrupt_it() {
         let blocks = vec![
             text("Lemma 1. First."),
             text("Remark 2. Second."),
-            text("Tail of second."),
             block("table", "| a |\n| --- |\n| 1 |"),
-            text("After table."),
+            text("Tail of second."),
         ];
         let packed = chunks_with(blocks, &small(30, 400));
-        assert_eq!(packed[0].text, "Lemma 1. First.");
-        assert_eq!(packed[1].text, "Remark 2. Second.\n\nTail of second.");
-        assert_eq!(packed.last().map(|chunk| chunk.text.as_str()), Some("After table."));
+        let texts: Vec<&str> = packed.iter().map(|chunk| chunk.text.as_str()).collect();
+        assert_eq!(texts, ["Lemma 1. First.", "Remark 2. Second.\n\nTail of second.", "| a |\n| --- |\n| 1 |"]);
+    }
+
+    #[test]
+    fn a_figure_inside_a_paragraph_does_not_split_it() {
+        let mut figure = block("image", "");
+        figure.captions = vec![Note {
+            content: "Figure 1. A plot.".to_owned(),
+            bbox: None,
+        }];
+        let mut tail = text("using the filter:");
+        tail.continues_prev = true;
+        let blocks = vec![text("We combine the images"), figure, tail, block("equation", "x = y")];
+        let packed = chunks(blocks);
+        let texts: Vec<&str> = packed.iter().map(|chunk| chunk.text.as_str()).collect();
+        assert_eq!(texts, ["We combine the images using the filter:\n\n$$x = y$$", "Figure 1. A plot."]);
     }
 
     #[test]
@@ -748,16 +778,15 @@ mod tests {
     // --- tables and figures ---
 
     #[test]
-    fn html_tables_become_markdown_with_their_caption_and_never_share_a_chunk() {
+    fn html_tables_become_markdown_with_their_caption_and_float_out_of_the_text() {
         let html = "<table><tr><td rowspan=\"2\">Method</td><td colspan=\"2\">Mean</td></tr><tr><td>a</td><td>b</td></tr></table>";
         let table = captioned("table", html, &["Table 1. Results"], None);
         let packed = chunks(vec![text("Before."), table, text("After.")]);
         assert_eq!(
             texts(&packed),
             [
-                "Before.",
-                "Table 1. Results\n| Method | Mean | Mean |\n| --- | --- | --- |\n| Method | a | b |",
-                "After."
+                "Before.\n\nAfter.",
+                "Table 1. Results\n| Method | Mean | Mean |\n| --- | --- | --- |\n| Method | a | b |"
             ]
         );
     }
@@ -781,7 +810,8 @@ mod tests {
         let panel_a = captioned("chart", "", &["(a) left"], Some("images/a.jpg"));
         let panel_b = captioned("chart", "", &["(b) right", "Figure 1. Coverage."], Some("images/b.jpg"));
         let packed = chunks(vec![text("Before."), panel_a, panel_b, text("After.")]);
-        assert_eq!(texts(&packed), ["Before.", "(a) left\n(b) right\nFigure 1. Coverage.", "After."]);
+        // The figure is a float: its chunk follows the text it interrupts, which stays whole.
+        assert_eq!(texts(&packed), ["Before.\n\nAfter.", "(a) left\n(b) right\nFigure 1. Coverage."]);
         assert_eq!(packed[1].images, vec!["images/a.jpg", "images/b.jpg"]);
         assert_eq!(packed[1].block_types, vec!["chart"]);
     }

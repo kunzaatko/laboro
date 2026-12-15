@@ -89,11 +89,11 @@ A display equation SHALL form one atomic group with its introducing text and its
 - **THEN** the chunk text contains `[equation]` and `chunk.images` contains the image
 
 ### Requirement: Statements, lists, tables, figures and code SHALL be atomic units
-Theorem-like statements (with their following text and equations) SHALL be units, and a proof SHALL join its statement when both fit `max_chars`. Lists and code SHALL be single units. Tables and figures SHALL never share a chunk with other units.
+Theorem-like statements (with their following text and equations) SHALL be units, and a proof SHALL join its statement when both fit `max_chars`. Lists and code SHALL be single units. Tables and figures SHALL be floats: they never share a chunk with other units and never split the text around them.
 
 #### Scenario: Statement labels
 - **WHEN** a text block begins with Theorem, Lemma, Proposition, Corollary, Definition, Remark, Example, Conjecture, Claim, Assumption, Axiom or Proof
-- **THEN** it starts a statement unit that continues until the next statement, heading, table or figure, or through a block ending with ∎, □ or `Q.E.D.`
+- **THEN** it starts a statement unit that continues until the next statement or heading, or through a block ending with ∎, □ or `Q.E.D.`
 
 #### Scenario: Theorem and proof
 - **WHEN** "Theorem 2. …" is followed by "Proof. …" and both fit `max_chars`
@@ -110,6 +110,10 @@ Theorem-like statements (with their following text and equations) SHALL be units
 #### Scenario: Oversized table
 - **WHEN** a table exceeds `max_chars`
 - **THEN** it is split by row groups and every piece repeats the caption and header row
+
+#### Scenario: Float inside a paragraph
+- **WHEN** a figure block lies between a paragraph and its `continues_prev` continuation
+- **THEN** the paragraph is joined into one text chunk and the figure's chunk follows it
 
 #### Scenario: Figure caption
 - **WHEN** an `image` or `chart` block has captions

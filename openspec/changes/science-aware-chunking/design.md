@@ -131,13 +131,18 @@ The chunker works in two pure, synchronous passes over the document. First it tu
 
 **Theorem-like units.**
 - A text block whose first word is one of the following starts a statement unit: Theorem, Lemma, Proposition, Corollary, Definition, Remark, Example, Conjecture, Claim, Assumption, Axiom, Proof (case-sensitive, optionally followed by a number or a parenthesis).
-- Following text and equation blocks join it until the next statement, heading, table or figure. The statement also ends at a block that ends with ∎, □ or `Q.E.D.`, which is included.
+- Following text and equation blocks join it until the next statement or heading. The statement also ends at a block that ends with ∎, □ or `Q.E.D.`, which is included.
 - A `Proof` directly after a statement joins that statement when the two fit `max_chars`.
 
 **Packing.**
 - Units are packed into a chunk until adding the next unit would exceed `target_chars`.
 - Chunks never span a section boundary.
-- Tables and figures are never packed with other units.
+- Tables and figures are **floats**. They are never packed with other units, and they do not interrupt the text flow:
+  - a `continues_prev` join, an equation's introduction and an open statement all look past them;
+  - the text chunk they interrupt stays open;
+  - their own chunks follow that text chunk.
+
+  This was added after the first eval run. MinerU places a float where it sits on the page, often mid-paragraph. With floats in the flow, the paragraph was split into fragments (for example "combine nine images using the Wiener filter:") and short orphan chunks.
 - A unit larger than `target_chars` but within `max_chars` is its own chunk.
 - A unit larger than `max_chars` is split:
   - text at sentence boundaries, then whitespace, repeating the last sentence of the previous piece as overlap;

@@ -385,7 +385,7 @@ impl Builder<'_> {
 
     /// A `continues_prev` block extends the previous paragraph, whatever page it was on.
     fn join_previous(&mut self, text: &str, meta: &Meta) -> bool {
-        let Some(unit) = self.units.last_mut().filter(|unit| unit.ends_in_text()) else {
+        let Some(unit) = self.last_flow_mut().filter(|unit| unit.ends_in_text()) else {
             return false;
         };
         let Some(part) = unit.parts.last_mut() else {
@@ -397,16 +397,30 @@ impl Builder<'_> {
         true
     }
 
+    /// The last unit of the text flow. Tables and figures are floats: MinerU places them where
+    /// they sit on the page, often inside a paragraph, so joins and groups look past them.
+    fn flow_index(&self) -> Option<usize> {
+        self.units.iter().rposition(|unit| !unit.kind.is_solo())
+    }
+
+    fn last_flow(&self) -> Option<&Unit> {
+        self.flow_index().and_then(|index| self.units.get(index))
+    }
+
+    fn last_flow_mut(&mut self) -> Option<&mut Unit> {
+        self.flow_index().and_then(|index| self.units.get_mut(index))
+    }
+
     fn update_open(&mut self) {
         if self.open_statement
-            && self.units.last().and_then(|unit| unit.parts.last()).is_some_and(|part| ends_statement(&part.text))
+            && self.last_flow().and_then(|unit| unit.parts.last()).is_some_and(|part| ends_statement(&part.text))
         {
             self.open_statement = false;
         }
     }
 
     fn append(&mut self, part: Part, meta: &Meta) {
-        if let Some(unit) = self.units.last_mut() {
+        if let Some(unit) = self.last_flow_mut() {
             unit.parts.push(part);
             unit.meta.absorb(meta);
         }
@@ -422,7 +436,7 @@ impl Builder<'_> {
     }
 
     fn continues_equation(&self, text: &str) -> bool {
-        self.units.last().is_some_and(|unit| {
+        self.last_flow().is_some_and(|unit| {
             unit.kind == Kind::Equation && unit.parts.last().is_some_and(|part| part.math) && is_continuation(text)
         })
     }
@@ -441,27 +455,31 @@ impl Builder<'_> {
         let part = Part::math(text);
         if self.open_statement
             || self
-                .units
-                .last()
+                .last_flow()
                 .is_some_and(|unit| unit.kind == Kind::Equation && unit.parts.last().is_some_and(|p| p.math))
         {
             self.append(part, &meta);
             return;
         }
         let mut unit = Unit::new(Kind::Equation, UNIT_SEPARATOR, Meta::default());
-        if let Some((intro, intro_meta)) = self.take_intro() {
+        let mut position = self.units.len();
+        if let Some((intro, intro_meta, at)) = self.take_intro() {
             unit.parts.push(Part::text(intro));
             unit.meta = intro_meta;
+            position = at;
         }
         unit.meta.absorb(&meta);
         unit.parts.push(part);
-        self.units.push(unit);
+        // Placed right after its introduction, ahead of any float that interrupted the text.
+        self.units.insert(position, unit);
     }
 
     /// The text that introduces a following equation: the preceding paragraph when it ends with a
     /// colon or without terminal punctuation, otherwise its last sentence (the rest stays a unit).
-    fn take_intro(&mut self) -> Option<(String, Meta)> {
-        let last = self.units.last()?;
+    /// Also returns the position where the equation group belongs.
+    fn take_intro(&mut self) -> Option<(String, Meta, usize)> {
+        let index = self.flow_index()?;
+        let last = self.units.get(index)?;
         if last.kind != Kind::Text || last.bibliography || !last.notes.is_empty() || last.parts.len() != 1 {
             return None;
         }
@@ -473,11 +491,12 @@ impl Builder<'_> {
             all.last().filter(|_| all.len() > 1).map(|sentence| text.len() - sentence.len())
         };
         let Some(cut) = split else {
-            return self.units.pop().map(|unit| (text, unit.meta));
+            let unit = self.units.remove(index);
+            return Some((text, unit.meta, index));
         };
-        let unit = self.units.last_mut()?;
+        let unit = self.units.get_mut(index)?;
         unit.parts.first_mut()?.text = text[..cut].trim_end().to_owned();
-        Some((text[cut..].trim().to_owned(), unit.meta.clone()))
+        Some((text[cut..].trim().to_owned(), unit.meta.clone(), index + 1))
     }
 
     fn list(&mut self, page: u32, block: &Block) {
@@ -498,7 +517,6 @@ impl Builder<'_> {
     }
 
     fn table(&mut self, page: u32, block: &Block) {
-        self.open_statement = false;
         let markdown = table::to_markdown(&block.content);
         let lines: Vec<&str> = markdown.lines().collect();
         let header_rows = if lines.get(1).is_some_and(|line| is_separator(line)) {
@@ -521,7 +539,6 @@ impl Builder<'_> {
     }
 
     fn figure(&mut self, page: u32, block: &Block) {
-        self.open_statement = false;
         let meta = Meta::of(page, block);
         let lines: Vec<String> = note_lines(&block.captions).into_iter().chain(note_lines(&block.footnotes)).collect();
         if lines.is_empty() {

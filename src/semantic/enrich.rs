@@ -23,10 +23,10 @@ use crate::semantic::mineru::chunker::Chunk;
 use crate::text::safe_text;
 
 /// Bumped whenever the prompts change, so cached outputs and fingerprints are invalidated.
-pub(crate) const ENRICHMENT_PROMPT_VERSION: &str = "1";
+pub(crate) const ENRICHMENT_PROMPT_VERSION: &str = "2";
 
 const SYSTEM_PROMPT: &str = "You write short retrieval annotations for passages of scientific documents. \
-Answer with one or two plain sentences only: no preamble, no list, no Markdown and no LaTeX.";
+Answer with at most three plain sentences: no preamble, no list, no Markdown and no LaTeX.";
 
 /// What to generate. Variants are in the fixed order in which a chunk's outputs are joined.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -304,8 +304,11 @@ fn user_prompt(target: Target, title: &str, chunks: &[Chunk], index: usize, wind
              for its topic finds it. Do not restate the passage."
         }
         Target::Equations => {
-            "For each group of displayed equations in the passage write one plain sentence saying what it \
-             states, naming the symbols as the surrounding text defines them. Do not copy the LaTeX."
+            "Say in plain words what the displayed equations in the passage compute or state: name the \
+             quantity being defined or solved for and what it depends on, using the meanings the surrounding \
+             text gives the symbols (for example: the reconstructed spectrum is a Wiener-filtered weighted sum \
+             of the shifted component spectra). At most one sentence per equation and three in total. Do not \
+             describe the section or the paper, and do not copy the LaTeX."
         }
         Target::Tables => {
             "Write one plain sentence saying what the table in the passage reports: its quantities, variables \
