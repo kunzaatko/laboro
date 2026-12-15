@@ -1,0 +1,162 @@
+---
+source: src/delivery/mcp/tools.rs
+assertion_line: 968
+expression: definition
+---
+{
+  "name": "zotero_write_collections",
+  "description": "Batch collection mutations: create, rename, reparent, trash.",
+  "inputSchema": {
+    "$defs": {
+      "CollectionOperation": {
+        "description": "Discriminated batch operation for `zotero_write_collections`.",
+        "oneOf": [
+          {
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "op": {
+                "const": "create_collection",
+                "type": "string"
+              },
+              "parent_collection_key": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "op",
+              "name"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "collection_key": {
+                "type": "string"
+              },
+              "expected_version": {
+                "format": "int64",
+                "type": "integer"
+              },
+              "name": {
+                "type": "string"
+              },
+              "op": {
+                "const": "rename_collection",
+                "type": "string"
+              }
+            },
+            "required": [
+              "op",
+              "collection_key",
+              "expected_version",
+              "name"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "collection_key": {
+                "type": "string"
+              },
+              "expected_version": {
+                "format": "int64",
+                "type": "integer"
+              },
+              "op": {
+                "const": "reparent_collection",
+                "type": "string"
+              },
+              "parent_collection_key": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "op",
+              "collection_key",
+              "expected_version"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "collection_key": {
+                "type": "string"
+              },
+              "expected_version": {
+                "format": "int64",
+                "type": "integer"
+              },
+              "op": {
+                "const": "trash_collection",
+                "type": "string"
+              }
+            },
+            "required": [
+              "op",
+              "collection_key",
+              "expected_version"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "WriteOptions": {
+        "additionalProperties": false,
+        "description": "Common write options for batch operations.",
+        "properties": {
+          "atomic": {
+            "default": false,
+            "description": "If true, stop on first error and discard remaining operations.\n\nThe Zotero web API does not support multi-object transactions, so true\natomicity (all-or-nothing rollback) is impossible. `atomic` is the\npractical equivalent: stop on first error so the caller knows exactly\nwhich operations were applied and which were not attempted.",
+            "type": "boolean"
+          },
+          "dry_run": {
+            "default": false,
+            "description": "If true, validate operations but do not execute them.",
+            "type": "boolean"
+          },
+          "expected_library_version": {
+            "description": "Forward this library version as `If-Unmodified-Since-Version` for\nlibrary-wide optimistic concurrency on create operations.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "properties": {
+      "operations": {
+        "items": {
+          "$ref": "#/$defs/CollectionOperation"
+        },
+        "type": "array"
+      },
+      "options": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/WriteOptions"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      }
+    },
+    "required": [
+      "operations"
+    ],
+    "type": "object"
+  }
+}

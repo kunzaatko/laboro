@@ -1,0 +1,18 @@
+---
+source: src/zotero/item_schema.rs
+expression: "catalog.fields_markdown(\"conferencePaper\").expect(\"known\")"
+---
+# Fields of `conferencePaper` (Conference Paper)
+
+In Zotero's order.
+
+| Field | Label | Base field |
+|---|---|---|
+| `title` | Title |  |
+| `proceedingsTitle` | Proceedings Title | `publicationTitle` |
+
+A base field is the generic field a type-specific field maps to (for example `publicationTitle`).
+
+## Creator types
+
+- `author`: Author (primary)

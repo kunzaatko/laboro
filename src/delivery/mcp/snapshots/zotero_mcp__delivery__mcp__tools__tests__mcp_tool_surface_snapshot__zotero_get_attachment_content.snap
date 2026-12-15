@@ -1,0 +1,138 @@
+---
+source: src/delivery/mcp/tools.rs
+assertion_line: 968
+expression: definition
+---
+{
+  "name": "zotero_get_attachment_content",
+  "description": "Get attachment content (metadata, fulltext, file reference, or page text).",
+  "inputSchema": {
+    "$defs": {
+      "AttachmentContent": {
+        "additionalProperties": false,
+        "description": "Content selection for attachment retrieval.",
+        "properties": {
+          "kind": {
+            "$ref": "#/$defs/AttachmentContentKind"
+          }
+        },
+        "required": [
+          "kind"
+        ],
+        "type": "object"
+      },
+      "AttachmentContentKind": {
+        "description": "What content to return for the attachment.",
+        "enum": [
+          "metadata",
+          "fulltext",
+          "file_reference",
+          "page_text"
+        ],
+        "type": "string"
+      },
+      "AttachmentPage": {
+        "additionalProperties": false,
+        "description": "Page range for `page_text` content.",
+        "properties": {
+          "end": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "start": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "AttachmentSelectionMode": {
+        "description": "How to select an attachment when targeting via parent item.",
+        "oneOf": [
+          {
+            "const": "first_attachment",
+            "description": "First attachment (default).",
+            "type": "string"
+          },
+          {
+            "const": "first_pdf",
+            "description": "First PDF attachment.",
+            "type": "string"
+          }
+        ]
+      },
+      "AttachmentTarget": {
+        "additionalProperties": false,
+        "description": "The attachment to resolve.",
+        "properties": {
+          "attachment_key": {
+            "description": "The attachment key (required when `kind` is `attachment_key`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "kind": {
+            "$ref": "#/$defs/AttachmentTargetKind"
+          },
+          "parent_item_key": {
+            "description": "The parent item key (required when `kind` is `parent_item`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "selection_mode": {
+            "$ref": "#/$defs/AttachmentSelectionMode",
+            "description": "Selection mode for parent-item targeting."
+          }
+        },
+        "required": [
+          "kind"
+        ],
+        "type": "object"
+      },
+      "AttachmentTargetKind": {
+        "description": "How to resolve the attachment target.",
+        "enum": [
+          "attachment_key",
+          "parent_item"
+        ],
+        "type": "string"
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "properties": {
+      "content": {
+        "$ref": "#/$defs/AttachmentContent"
+      },
+      "page": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/AttachmentPage"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "target": {
+        "$ref": "#/$defs/AttachmentTarget"
+      }
+    },
+    "required": [
+      "target",
+      "content"
+    ],
+    "type": "object"
+  }
+}

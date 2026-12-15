@@ -1,0 +1,264 @@
+# Architecture
+
+ZoteroMCP is a single Rust binary for one user, one machine and one Zotero
+library. It has two commands:
+
+- `mcp` serves Zotero read/write tools and `zotero_semantic_search` over stdio.
+- `index extract | sync | rebuild` turns the library's PDFs into a Qdrant
+  collection for semantic search.
+
+Both commands reuse the same capability modules; MCP handlers are thin adapters
+and never call MCP tools internally.
+
+## Data flow
+
+```
+Zotero (local API, web fallback)
+   │  PDF attachments + parent item data
+   ▼
+MinerU API server  ──►  result ZIP cache  ──►  parse + chunk  ──►  [enrich]  ──►  embed  ──►  Qdrant
+ (external process)     (<cache_dir>/mineru)   (structured_content.json)  (optional chat,  (OpenAI-compatible)  (points)
+                                                                           <cache_dir>/enrichment)
+                                                                                      │
+MCP client ──► zotero_semantic_search ──► embed query ──► Qdrant query ──► self-describing hits
+```
+
+1. **Zotero** lists the PDF attachments in scope (`--item`, `--collection`,
+   `--all`) with their parent item's `data` JSON. Reads are local-first.
+2. **MinerU** parses each PDF through its `/v1/tasks` HTTP API. The server's
+   result ZIP is cached unchanged, keyed by attachment key, Zotero `md5`, tier
+   and OCR mode.
+3. **Chunking** parses `structured_content.json`, applies the element policy
+   (drop list, footnotes, cross-page joins, heading depth from numbering),
+   builds atomic units (equation groups, theorem-like statements, lists,
+   tables as Markdown, figure captions, code), packs them inside one section,
+   and resolves in-text references to equations, figures and tables.
+4. **Enrichment** (optional, `[enrichment]`) asks an OpenAI-compatible chat
+   endpoint for situating context and equation/table/figure explanations,
+   cached on disk by content hash.
+5. **Embedding** sends composed text (`[embedding].embed_parts`: title,
+   heading path, enrichment, references, then the chunk text, with the
+   configured document prefix) to one OpenAI-compatible `/embeddings`
+   endpoint.
+6. **Qdrant** receives points with deterministic UUIDv5 IDs and a four-root
+   payload. The collection has one named dense vector, `dense` (cosine).
+7. **Search** embeds the query (with the configured query prefix), queries
+   `dense` with curated filters and returns hits built from the payload alone.
+
+## Module map
+
+| Module | Owns | Must not know about |
+|---|---|---|
+| `delivery::cli` | `index` and `mcp` argument parsing, progress output, exit codes | Zotero/MinerU/Qdrant internals |
+| `delivery::mcp` | MCP tool surface (`tools`, `models`, `server`) | semantic internals beyond the `Searcher` |
+| `zotero` | bounded Zotero capability: generated SDK, local-first reads, web writes, `indexing_service` (attachment listing for indexing) | semantic internals, MCP presentation |
+| `config` | strict TOML grammar (`[zotero]`, `[storage]`, `[mineru]`, `[chunking]`, `[embedding]`, `[enrichment]`, `[qdrant]`), source precedence, secret resolution | secret values in diagnostics |
+| `semantic::mineru::client` | the MinerU `/v1/tasks` HTTP client, origin-scoped bearer auth, health check | caching, chunking |
+| `semantic::mineru::document` | hand-written, unknown-tolerant serde types for `structured_content.json` | MinerU transport |
+| `semantic::mineru::chunker` | `ChunkingConfig`, packing units into chunks, page Markdown, `CHUNKER_VERSION`; `units` (element policy, unit building), `table` (HTML to Markdown), `references` (cross-reference labels) | Zotero metadata, Qdrant, I/O |
+| `semantic::enrich` | optional chat-endpoint enrichment, its disk cache and `ENRICHMENT_PROMPT_VERSION` | chunking, Qdrant |
+| `semantic::eval` | `index eval`: query file, hit matching, recall@k and MRR | writes of any kind |
+| `semantic::cache` | result-ZIP cache: key, validation, atomic publication | MinerU transport |
+| `semantic::payload` | Zotero parent/attachment projection through a constant field allowlist | chunking |
+| `semantic::index` | pure functions: fingerprint, `parent_hash`, UUIDv5 point IDs, four-root payload composition, `PAYLOAD_VERSION` | I/O |
+| `semantic::embedding` | OpenAI-compatible embeddings client: batching, dimension probe, bounded retry; embed-text composition | Qdrant |
+| `semantic::qdrant` | the only `qdrant-client` user: `ensure_collection`, the one `PAYLOAD_INDEXES` list, state scroll, upsert, delete/set-payload by filter, search | embedding, Zotero |
+| `semantic::extract` | resolves selectors to targets and runs extraction into the cache | embedding, Qdrant |
+| `semantic::sync` | classification, deletion planning, the sync/dry-run/rebuild loop | transport details |
+| `semantic::search` | filter mapping, hit mapping, embed-then-query | MCP presentation |
+| `semantic::lock` | advisory file lock for writing index commands | everything else |
+
+`src/lib.rs` owns the module tree and a narrow `test_support` facade for the
+`zotero-mcp-tests` workspace member. Internal modules are private or
+`pub(crate)`.
+
+## Layering
+
+```
+CLI / MCP handlers (thin adapters, anyhow errors)
+        ↓
+semantic and Zotero capability modules (concrete types, thiserror errors)
+        ↓
+external boundaries: Zotero APIs, MinerU server, embedding endpoint, Qdrant
+```
+
+## Invariants
+
+1. **Qdrant is the only index state.** Every point carries `index.fingerprint`
+   and `index.parent_hash`; what is indexed is read back by scrolling the
+   collection. There is no database, ledger, job table or cursor.
+2. **Sync converges idempotently.** Per attachment, the content fingerprint
+   (SHA-256 over attachment key, `md5`, `mtime`, MinerU tier and OCR mode,
+   chunker version and `[chunking]` options, payload version, embedding base
+   URL, model, dimensions, document prefix and embed parts, and the enrichment
+   endpoint, model, targets, window and prompt version) decides the action. Point IDs are UUIDv5 over
+   `library:attachment:fingerprint:ordinal`, so a rerun after any interruption
+   rewrites the same IDs and then deletes stale points. Parent-item metadata is
+   not in the fingerprint; `index.parent_hash` drives metadata-only updates
+   without re-embedding.
+3. **Only unscoped sync deletes**, and only against a complete, non-empty
+   listing. Large deletions (over half of the indexed attachments and more than
+   10) need `--force`. A failed attachment listing skips deletion.
+4. **One advisory lock** (`<cache_dir>/index.lock`, `File::try_lock`) serialises
+   writing index commands (`extract`, non-dry-run `sync`, `rebuild`). Dry runs
+   and the MCP server take no lock.
+5. **MinerU is an external server.** ZoteroMCP is an HTTP client of a
+   separately operated MinerU 4.x API server and never starts or supervises it.
+6. **Secrets are never logged.** Configuration holds environment variable names
+   (`api_key_env`); values are resolved only where a client is built, are never
+   printed, and the MinerU key is sent only to the configured server's origin.
+7. **Providers own payload roots.** The `zotero` roots come from
+   `semantic::payload`; the `chunk` root comes from the chunker; the `index`
+   root comes from `semantic::index`. There is no global chunk model.
+8. **Zotero reads are local-first** with authenticated web fallback; writes use
+   the web API only.
+9. **Semantic search and Zotero-native search stay separate tools**
+   (`zotero_semantic_search` versus `zotero_search_items`).
+10. **Dry runs are read-only**: Zotero, the cache directory and the collection
+    only; no MinerU, embedding endpoint, Qdrant writes or lock.
+
+## Error handling
+
+- `anyhow` at the binary boundary: CLI handlers and MCP tool handlers.
+- `thiserror` for capability modules where callers match variants.
+- No `unwrap()`/`expect()` in non-test code.
+
+## Async and blocking
+
+- Async lives at external I/O boundaries: MinerU, Zotero, the embedding
+  endpoint, Qdrant and the MCP transport.
+- Chunking, fingerprints, payload composition and the cache stay synchronous;
+  blocking file work called from async code runs on `spawn_blocking`.
+
+## Workspace structure
+
+```
+zotero-mcp (root crate)
+├── src/
+│   ├── main.rs, lib.rs    # thin binary entry point; module tree + test_support
+│   ├── delivery/          # cli.rs and mcp/ (tools, models, server)
+│   ├── zotero/            # bounded Zotero capability
+│   ├── semantic/          # extraction, chunking, cache, payload, vectors, search
+│   ├── config/            # strict TOML grammar and resolution
+│   └── text.rs            # safe text rendering for progress output
+├── tests/                 # zotero-mcp-tests member (live Zotero integration tests)
+├── openapi/               # Zotero web API OpenAPI document (Progenitor input)
+├── build_support/         # build-time client and httpmock helper generation
+├── openspec/              # change proposals, designs, specs, tasks
+└── build.rs               # build-support coordinator
+```
+
+The Zotero SDK is generated at build time from `openapi/zotero-web-api.json`
+alone; builds never touch the network. Fields the MCP read tools need are
+declared in that document.
+
+## Build, test, release
+
+- Build `just build`; format `just format`; lint
+  `cargo clippy --locked --all-features --all-targets -- -D warnings --no-deps`.
+- Test `just test` (`cargo nextest run --workspace --no-fail-fast`);
+  `just test-unit` for the main crate only. Integration tests
+  (`tests/tests/integration/{read,write}.rs`) need a live Zotero.
+- The Qdrant store has an ignored live test (`live_store_roundtrip`, needs
+  `QDRANT_URL`); it uses a temporary collection.
+- Developer services: `just qdrant-start` (Podman) and `just mineru-serve`.
+- Release `just release <patch|minor|major>` (cargo-release, cargo-dist, signed
+  tags, git-cliff).
+- Edition 2024, stable Rust; `Cargo.toml` `rust-version` is the declared
+  minimum.
+
+## How to change X
+
+### Add a payload field from Zotero
+
+1. Add the native field name to `PARENT_FIELDS` in `semantic::payload` (or a
+   derived field in `parent_item_payload`).
+2. If it is filterable, add one entry to `PAYLOAD_INDEXES` in `semantic::qdrant`
+   and a filter in `semantic::search`.
+3. Update snapshots. Parent-only changes are applied by `update-metadata`
+   without re-embedding; changes to chunk or index roots need a
+   `PAYLOAD_VERSION` bump.
+
+### Change chunking
+
+1. Edit `semantic::mineru::chunker` (or `units`, `table`, `references`) and
+   bump `CHUNKER_VERSION`.
+2. The fingerprint changes, so the next `index sync` re-embeds from the cached
+   MinerU results.
+3. Measure before and after with `zotero-mcp index eval --queries FILE`
+   against two collections (two config files).
+
+### Change the payload layout
+
+Bump `PAYLOAD_VERSION` in `semantic::index`; update the payload snapshot and
+`openspec/` specs.
+
+### Add or change a search filter
+
+1. Add the field to `SemanticFilters` and `build_filter` in `semantic::search`.
+2. Add the param to `SemanticSearchParams` (`delivery::mcp::models`) and map it
+   in the handler.
+3. Declare a payload index in `PAYLOAD_INDEXES` if it filters on a new field;
+   update the tool-surface snapshot.
+
+### Add a new MCP tool
+
+1. Define request/response as concrete structs.
+2. Put the logic in the owning capability module, not in the handler.
+3. Add a thin handler; keep `index` able to reuse the same service.
+
+### Change embedding or MinerU settings
+
+Edit `config::grammar`, its validation in `config/mod.rs`, and the
+fingerprint inputs in `semantic::index` if the setting changes what is indexed.
+
+### Change Zotero routing
+
+Reads prefer the local API and use the web API only after the local path fails;
+writes use the web API and never route through local. Record the decision in
+the relevant OpenSpec change.
+
+## V1 MCP tool catalog
+
+Nine tools over the configured Zotero library.
+
+### Read tools (local API, web fallback)
+- `zotero_search_items` — search items with filters, sort, pagination
+- `zotero_get_items` — items by key with optional expansions
+- `zotero_list_collections`, `zotero_list_tags`
+- `zotero_get_attachment_content` — metadata, fulltext, file reference, page text
+
+### Semantic search (Qdrant)
+- `zotero_semantic_search` — query embedded and matched against indexed PDF
+  chunks; optional filters `item_keys`, `item_types`, `tags`, `collection_key`,
+  `creator`, `year_from`, `year_to`, `include_bibliography`. Hits carry score,
+  item key, title, creators, year, item type, attachment key, heading path,
+  pages, text and resolved `references` (equations, figures, tables cited in
+  the chunk).
+
+### Write tools (web API)
+- `zotero_write_items`, `zotero_write_collections`, `zotero_write_attachments`
+
+### Conventions
+- Library identity comes from configuration; every result carries it in
+  `context`.
+- Results use a structured envelope: `summary`, `context`, result data, `page`,
+  `warnings`, `partial_failures`.
+- Search and list tools use opaque cursor pagination.
+- Write tools take arrays of discriminated operations (`op`); mixing `set` with
+  incremental `add`/`remove` is rejected.
+- Mutations require `expected_version` (`If-Unmodified-Since-Version`); conflicts
+  return structured responses.
+
+## Dependencies
+
+Each dependency must be justified in its commit. Core crates:
+
+- `clap`, `rmcp`, `tokio`, `tokio-util`, `serde`/`serde_json`/`toml`
+- `anyhow` (binary boundary), `thiserror` (capabilities)
+- `reqwest` (Zotero web API, MinerU, embeddings), `progenitor-client` plus
+  build-time `progenitor` (Zotero SDK)
+- `qdrant-client` (pinned, gRPC), `sha2`/`uuid`/`hex` (fingerprints, point IDs)
+- `zip` (result-ZIP validation and reading), `secrecy`, `directories`,
+  `tempfile`
+- Dev: `httpmock`, `insta`

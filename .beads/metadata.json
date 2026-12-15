@@ -1,7 +1,0 @@
-{
-  "database": "dolt",
-  "backend": "dolt",
-  "dolt_mode": "embedded",
-  "dolt_database": "ZoteroMCP",
-  "project_id": "2570e236-d542-4e1e-a30d-7ed44750ae96"
-}

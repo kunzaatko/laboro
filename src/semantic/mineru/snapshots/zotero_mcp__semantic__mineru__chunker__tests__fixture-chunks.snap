@@ -1,0 +1,215 @@
+---
+source: src/semantic/mineru/chunker.rs
+expression: "summary(&fixture_chunks(), 80)"
+---
+[
+  {
+    "bibliography": false,
+    "block_types": [
+      "text"
+    ],
+    "boxes": 1,
+    "chars": 42,
+    "heading_path": [],
+    "images": [],
+    "ordinal": 0,
+    "pages": [
+      1
+    ],
+    "references": [],
+    "text": "Jane Doe, John Roe. Institute of Examples."
+  },
+  {
+    "bibliography": false,
+    "block_types": [
+      "text"
+    ],
+    "boxes": 2,
+    "chars": 187,
+    "heading_path": [
+      "1 Introduction"
+    ],
+    "images": [],
+    "ordinal": 1,
+    "pages": [
+      1
+    ],
+    "references": [],
+    "text": "Things matter. We study them with care, and we cite prior work [1]. The energy i"
+  },
+  {
+    "bibliography": false,
+    "block_types": [
+      "text"
+    ],
+    "boxes": 1,
+    "chars": 59,
+    "heading_path": [
+      "2 Methods"
+    ],
+    "images": [],
+    "ordinal": 2,
+    "pages": [
+      2
+    ],
+    "references": [],
+    "text": "We describe the apparatus and the protocol in this section."
+  },
+  {
+    "bibliography": false,
+    "block_types": [
+      "text"
+    ],
+    "boxes": 1,
+    "chars": 1548,
+    "heading_path": [
+      "2 Methods",
+      "2.1 Data"
+    ],
+    "images": [],
+    "ordinal": 3,
+    "pages": [
+      2
+    ],
+    "references": [],
+    "text": "Step 0 of the procedure examines calibration under condition 0, and the result i"
+  },
+  {
+    "bibliography": false,
+    "block_types": [
+      "text"
+    ],
+    "boxes": 1,
+    "chars": 1680,
+    "heading_path": [
+      "2 Methods",
+      "2.1 Data"
+    ],
+    "images": [],
+    "ordinal": 4,
+    "pages": [
+      2
+    ],
+    "references": [],
+    "text": "Step 13 of the procedure examines throughput under condition 13, and the result "
+  },
+  {
+    "bibliography": false,
+    "block_types": [
+      "text"
+    ],
+    "boxes": 1,
+    "chars": 1681,
+    "heading_path": [
+      "2 Methods",
+      "2.1 Data"
+    ],
+    "images": [],
+    "ordinal": 5,
+    "pages": [
+      2
+    ],
+    "references": [],
+    "text": "Step 27 of the procedure examines noise under condition 27, and the result is re"
+  },
+  {
+    "bibliography": false,
+    "block_types": [
+      "text"
+    ],
+    "boxes": 1,
+    "chars": 1678,
+    "heading_path": [
+      "2 Methods",
+      "2.1 Data"
+    ],
+    "images": [],
+    "ordinal": 6,
+    "pages": [
+      2
+    ],
+    "references": [],
+    "text": "Step 41 of the procedure examines drift under condition 41, and the result is re"
+  },
+  {
+    "bibliography": false,
+    "block_types": [
+      "text"
+    ],
+    "boxes": 1,
+    "chars": 1010,
+    "heading_path": [
+      "2 Methods",
+      "2.1 Data"
+    ],
+    "images": [],
+    "ordinal": 7,
+    "pages": [
+      2
+    ],
+    "references": [],
+    "text": "Step 55 of the procedure examines validation under condition 55, and the result "
+  },
+  {
+    "bibliography": false,
+    "block_types": [
+      "table"
+    ],
+    "boxes": 2,
+    "chars": 93,
+    "heading_path": [
+      "2 Methods",
+      "2.1 Data"
+    ],
+    "images": [],
+    "ordinal": 8,
+    "pages": [
+      2
+    ],
+    "references": [],
+    "text": "Table 1: Parameter settings.\n| Setting | Value |\n| --- | --- |\n| alpha | 0.5 |\n|"
+  },
+  {
+    "bibliography": false,
+    "block_types": [
+      "image"
+    ],
+    "boxes": 2,
+    "chars": 45,
+    "heading_path": [
+      "3 Results"
+    ],
+    "images": [
+      "images/page_2_image_0.jpg"
+    ],
+    "ordinal": 9,
+    "pages": [
+      3
+    ],
+    "references": [],
+    "text": "Figure 1: Measured response.\nData from run 7."
+  },
+  {
+    "bibliography": false,
+    "block_types": [
+      "equation",
+      "chart",
+      "pull_quote",
+      "page_footnote"
+    ],
+    "boxes": 4,
+    "chars": 68,
+    "heading_path": [
+      "3 Results"
+    ],
+    "images": [
+      "images/equation.png"
+    ],
+    "ordinal": 10,
+    "pages": [
+      3
+    ],
+    "references": [],
+    "text": "$$x^2+y^2=z^2$$\n\nMeasurement is the root of understanding.\n\nFoot $x$"
+  }
+]

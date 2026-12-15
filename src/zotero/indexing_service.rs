@@ -1,0 +1,1190 @@
+//! SDK-backed indexing-source reads for semantic orchestration
+//! (`zotero-indexing-source-contract`).
+//!
+//! This module is the Phase-2 Zotero adapter between the generated SDK and
+//! the curated indexing-source records in [`crate::zotero::indexing_source`].
+//! It owns:
+//!
+//! - exact normalized title/key parent resolution (including ambiguity
+//!   classification with disambiguators),
+//! - recursive direct-child collection traversal with a visited collection
+//!   key set,
+//! - parent/attachment relationship verification against typed
+//!   `parentItem`/`contentType` metadata (never filename suffixes),
+//! - local-first attachment-byte resolution with a `file://` redirect probe
+//!   and Web-binary fallback streams,
+//! - stable-version reconciliation reads: paginated `format=versions` maps
+//!   with `Last-Modified-Version` capture, batched key fetch, and the one
+//!   non-paginated `/deleted` response.
+//!
+//! Everything here returns curated domain values or plain byte streams;
+//! generated SDK response types never cross the Zotero boundary. The SQLite
+//! ledger is explicitly out of scope: this module performs reads only and
+//! hands observations plus a candidate library version to the Phase-5
+//! orchestrator, which owns all persistence and cursor advancement.
+//!
+//! Resolved parents and attachments carry the item `data` as JSON (with the
+//! envelope `key` and `version` merged in) so the semantic capability can
+//! project payloads from a constant field allowlist.
+
+use std::collections::{HashSet, VecDeque};
+use std::convert::TryInto;
+use std::future::Future;
+use std::path::PathBuf;
+use std::sync::OnceLock;
+
+use futures::StreamExt;
+use thiserror::Error;
+
+use crate::zotero::client::{RequestClass, Source};
+use crate::zotero::contracts::{ReadError, map_progenitor_error};
+use crate::zotero::driver::{ReadCapable, TransportClient};
+use crate::zotero::generated::zotero_web::types;
+use crate::zotero::indexing_source::{
+    AttachmentMediaType, AttachmentSource, ItemSelector, LibraryIdentity, ObjectVersion, ObservationSource,
+    ResolvedAttachmentMetadata, ResolvedAttachmentTarget, ResolvedParentItem, ServerId, SourceOutcome,
+    TitleDisambiguator, TitleSelector, ZoteroObservationIdentity, is_canonical_attachment_key,
+};
+use crate::zotero::service::ZoteroService;
+
+/// Errors raised while resolving indexing sources.
+#[derive(Debug, Error)]
+pub(crate) enum IndexingSourceError {
+    /// A transport/API read failed (already classified by the read layer).
+    #[error(transparent)]
+    Read(#[from] ReadError),
+    /// A configuration-shaped Zotero API failure (e.g. an invalid library
+    /// type in the active configuration).
+    #[error(transparent)]
+    Api(#[from] ZoteroApiError),
+    /// A raw-read transport failure.
+    #[error("raw transport read failed: {0}")]
+    Transport(#[from] reqwest::Error),
+    /// The title selector matched more than one parent item.
+    #[error("ambiguous title {selector:?}: {count} items match: {candidates:?}")]
+    AmbiguousTitle {
+        selector: String,
+        count: usize,
+        candidates: Vec<TitleDisambiguator>,
+    },
+    /// No collection has the exact requested name.
+    #[error("no collection has the exact name {0:?}")]
+    CollectionNotFound(String),
+    /// More than one collection has the exact requested name.
+    #[error("ambiguous collection name {name:?}: matching keys {candidates:?}")]
+    AmbiguousCollection {
+        name: String,
+        candidates: Vec<String>,
+    },
+    /// No parent item matched the key or normalized title.
+    #[error("no parent item matches the selector")]
+    ParentNotFound,
+    /// A raw read could not be decoded into its expected shape.
+    #[error("indexing-source decode failed: {0}")]
+    Decode(String),
+    /// A structured source-resolution outcome that prevents byte access
+    /// (retryable unavailability, missing bytes, not configured, or an
+    /// incompatible attachment). Callers classify and preserve prior state
+    /// per the source-outcome contract.
+    #[error("attachment source unavailable: {outcome:?}")]
+    SourceUnavailable {
+        outcome: SourceOutcome,
+    },
+}
+
+/// One child-attachment metadata result. The key is retained even when the
+/// individual attachment is incompatible or its metadata cannot be curated,
+/// allowing the caller to report a per-target warning without aborting sibling
+/// resolution.
+#[derive(Debug)]
+pub(crate) struct AttachmentMetadataResolution {
+    pub(crate) key: String,
+    pub(crate) result: Result<ResolvedAttachmentMetadata, IndexingSourceError>,
+}
+
+/// Page size for paginated reads. Zotero's `format=versions` responses are
+/// exempt from the ordinary 100-result maximum, but a bounded page keeps
+/// memory predictable and every loop uniform.
+const PAGE_LIMIT: u32 = 100;
+
+/// Lazily-built no-redirect client for the local `file://` redirect probe.
+///
+/// The shared SDK client follows redirects, and `reqwest` cannot follow a
+/// `file://` target, so the local file probe needs the raw `302` response.
+/// The probe still executes through the gateway's policy controls. If the
+/// no-redirect client cannot be built (an environment failure), the probe
+/// degrades to the default redirect policy, where the follow attempt fails
+/// and classifies as retryable unavailability.
+static LOCAL_FILE_PROBE: OnceLock<reqwest::Client> = OnceLock::new();
+
+fn local_file_probe() -> &'static reqwest::Client {
+    LOCAL_FILE_PROBE.get_or_init(|| {
+        reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build().unwrap_or_default()
+    })
+}
+
+/// The indexing-source read surface implemented by any read-capable Zotero
+/// service transport.
+///
+/// `ZoteroDriver` composes this transport-local surface into the curated
+/// [`crate::zotero::indexing::IndexingSource`] facade; semantic orchestration
+/// never receives the transport-specific service directly.
+pub(crate) trait IndexingSourceReads {
+    /// Resolves one parent item by canonical key or exact normalized title.
+    async fn resolve_parent_item(&self, selector: &ItemSelector) -> Result<ResolvedParentItem, IndexingSourceError>;
+
+    /// Resolves an exact collection name and traverses its descendants.
+    async fn resolve_collection_parents_by_name(
+        &self,
+        name: &str,
+    ) -> Result<Vec<ResolvedParentItem>, IndexingSourceError>;
+
+    /// Enumerates all top-level parent items through ordinary pagination.
+    async fn resolve_all_parent_items(&self) -> Result<Vec<ResolvedParentItem>, IndexingSourceError>;
+
+    /// Reads all direct attachment-child metadata without probing local files
+    /// or requesting Web bytes.
+    async fn resolve_attachment_metadata(
+        &self,
+        library: LibraryIdentity,
+        parent: &ResolvedParentItem,
+    ) -> Result<Vec<AttachmentMetadataResolution>, IndexingSourceError>;
+
+    /// Resolves the byte source only after metadata planning has requested it.
+    async fn resolve_attachment_bytes(
+        &self,
+        metadata: &ResolvedAttachmentMetadata,
+    ) -> Result<ResolvedAttachmentTarget, IndexingSourceError>;
+
+    /// Resolves the parent items reachable through the union of the selected
+    /// collections and all their descendant collections, deduplicated by
+    /// stable item key.
+    async fn resolve_collection_parents(
+        &self,
+        collection_keys: &[String],
+    ) -> Result<Vec<ResolvedParentItem>, IndexingSourceError>;
+
+    /// Probes the local API's item-file redirect and returns the validated
+    /// local path when the attachment is locally available. Isolated local
+    /// unavailability classifies as retryable/missing, never deletion.
+    async fn probe_local_attachment_path(&self, attachment_key: &str) -> Result<PathBuf, SourceOutcome>;
+
+    /// Streams a Web-binary attachment source. Local resolution must have
+    /// failed before this is called.
+    async fn open_web_binary_stream(
+        &self,
+        attachment_key: &str,
+    ) -> Result<futures::stream::BoxStream<'static, Result<bytes::Bytes, std::io::Error>>, SourceOutcome>;
+}
+
+impl<TClient> IndexingSourceReads for ZoteroService<TClient>
+where
+    TClient: TransportClient + ReadCapable,
+{
+    async fn resolve_parent_item(&self, selector: &ItemSelector) -> Result<ResolvedParentItem, IndexingSourceError> {
+        match selector {
+            ItemSelector::Key(key) => {
+                let versioned = self.get_item(key).await?;
+                let server_id = versioned.server_id.clone();
+                self.curate_parent(versioned.data, server_id).await
+            }
+            ItemSelector::ExactTitle(selector) => self.resolve_parent_by_title(selector.normalized.as_str()).await,
+        }
+    }
+
+    async fn resolve_collection_parents_by_name(
+        &self,
+        name: &str,
+    ) -> Result<Vec<ResolvedParentItem>, IndexingSourceError> {
+        let collections = self.list_all_collections().await?;
+        let mut matches: Vec<_> = collections.into_iter().filter(|item| item.data.name == name).collect();
+        matches.sort_by(|left, right| left.key.cmp(&right.key));
+        match matches.as_slice() {
+            [] => Err(IndexingSourceError::CollectionNotFound(name.to_owned())),
+            [collection] => self.resolve_collection_parents(std::slice::from_ref(&collection.key)).await,
+            _ => Err(IndexingSourceError::AmbiguousCollection {
+                name: name.to_owned(),
+                candidates: matches.into_iter().map(|collection| collection.key).collect(),
+            }),
+        }
+    }
+
+    async fn resolve_all_parent_items(&self) -> Result<Vec<ResolvedParentItem>, IndexingSourceError> {
+        let lt = types::LibraryType::from(self.library_type);
+        let mut items = Vec::new();
+        paged(
+            PageEnd::TotalOrShort,
+            |start| async move {
+                let sdk = self.gateway().sdk().clone();
+                let library_id = self.library_id;
+                let rv = self
+                    .gateway()
+                    .execute(RequestClass::get(), move || {
+                        let sdk = sdk.clone();
+                        async move {
+                            sdk.list_items()
+                                .library_type(lt)
+                                .library_id(library_id)
+                                .start(start)
+                                .limit(page_limit())
+                                .zotero_api_version(3)
+                                .send()
+                                .await
+                        }
+                    })
+                    .await
+                    .map_err(map_progenitor_error)?;
+                let versioned = ZoteroService::<TClient>::versioned(rv);
+                let page = match versioned.data {
+                    types::ItemsResponse::ItemArray(page) => page,
+                    types::ItemsResponse::VersionMap(_) => {
+                        return Err(IndexingSourceError::Decode(
+                            "all-parent listing unexpectedly returned a versions map".to_owned(),
+                        ));
+                    }
+                };
+                Ok(Page {
+                    len: page.len() as u64,
+                    total: versioned.total_results,
+                    data: (page, versioned.server_id),
+                })
+            },
+            |(page, server_id)| {
+                for item in page {
+                    // `/items` lists top-level records. Keep the explicit checks so
+                    // malformed or unusual responses cannot turn notes/children
+                    // into indexing parents.
+                    if item.data.parent_item.is_some() {
+                        continue;
+                    }
+                    // Standalone attachments are targets themselves, but only PDFs.
+                    if item.data.item_type == "attachment"
+                        && !AttachmentMediaType::from_declared(item.data.content_type.as_deref())
+                            .is_pdf_extraction_target()
+                    {
+                        continue;
+                    }
+                    items.push((item, server_id.clone()));
+                }
+                Ok(())
+            },
+        )
+        .await?;
+
+        let mut parents = Vec::with_capacity(items.len());
+        for (item, server_id) in items {
+            parents.push(self.curate_parent(item, server_id).await?);
+        }
+        Ok(parents)
+    }
+
+    async fn resolve_attachment_metadata(
+        &self,
+        library: LibraryIdentity,
+        parent: &ResolvedParentItem,
+    ) -> Result<Vec<AttachmentMetadataResolution>, IndexingSourceError> {
+        if parent.is_standalone_attachment() {
+            let versioned = self.get_item(&parent.key).await?;
+            let item = versioned.data;
+            return Ok(vec![AttachmentMetadataResolution {
+                key: item.key.clone(),
+                result: self.curate_attachment_metadata(library, parent, &item, versioned.server_id),
+            }]);
+        }
+        let (mut children, server_id) = self.list_attachment_children(parent.key.as_str()).await?;
+
+        if let Some(selected) = parent.selected_attachment_key.as_deref() {
+            let Some(child) = children.into_iter().find(|item| item.key == selected) else {
+                return Ok(vec![AttachmentMetadataResolution {
+                    key: selected.to_owned(),
+                    result: Err(IndexingSourceError::SourceUnavailable {
+                        outcome: SourceOutcome::RetryablyUnavailable {
+                            reason: format!("pinned attachment {selected} is absent from the fresh child listing"),
+                        },
+                    }),
+                }]);
+            };
+            let key = child.key.clone();
+            return Ok(vec![AttachmentMetadataResolution {
+                key,
+                result: self.curate_attachment_metadata(library, parent, &child, server_id),
+            }]);
+        }
+
+        children.sort_by(|left, right| left.key.cmp(&right.key));
+        let mut resolutions = Vec::new();
+        for child in children {
+            let key = child.key.clone();
+            let result = self.curate_attachment_metadata(library, parent, &child, server_id.clone());
+            resolutions.push(AttachmentMetadataResolution {
+                key,
+                result,
+            });
+        }
+        Ok(resolutions)
+    }
+
+    async fn resolve_attachment_bytes(
+        &self,
+        metadata: &ResolvedAttachmentMetadata,
+    ) -> Result<ResolvedAttachmentTarget, IndexingSourceError> {
+        let link_mode = metadata.link_mode();
+        let source = match (self.gateway().source, link_mode) {
+            (Source::Local, Some("imported_file" | "imported_url" | "linked_file")) => {
+                let path = self.probe_local_attachment_path(&metadata.key).await.map_err(|outcome| {
+                    IndexingSourceError::SourceUnavailable {
+                        outcome,
+                    }
+                })?;
+                AttachmentSource::LocalStored {
+                    path,
+                }
+            }
+            (Source::Remote, Some("imported_file" | "imported_url")) => AttachmentSource::WebBinary {
+                filename: metadata.filename().map(str::to_owned),
+                content_type: metadata.content_type().map(str::to_owned),
+                byte_length: metadata.freshness.byte_length,
+            },
+            (Source::Remote, Some("linked_file")) => {
+                return Err(IndexingSourceError::SourceUnavailable {
+                    outcome: SourceOutcome::NotConfigured,
+                });
+            }
+            (_, Some("linked_url")) => {
+                return Err(IndexingSourceError::SourceUnavailable {
+                    outcome: SourceOutcome::IncompatibleAttachment {
+                        reason: "linked_url attachments are not downloaded by Zotero indexing".to_owned(),
+                    },
+                });
+            }
+            _ => {
+                return Err(IndexingSourceError::SourceUnavailable {
+                    outcome: SourceOutcome::IncompatibleAttachment {
+                        reason: format!("unsupported Zotero attachment linkMode {link_mode:?}"),
+                    },
+                });
+            }
+        };
+        Ok(ResolvedAttachmentTarget::from_metadata(metadata, source))
+    }
+
+    async fn resolve_collection_parents(
+        &self,
+        collection_keys: &[String],
+    ) -> Result<Vec<ResolvedParentItem>, IndexingSourceError> {
+        // 1. Traverse the collection graph breadth-first from every selected
+        //    root; the visited set prevents repeated traversal when
+        //    overlapping roots, repeated membership, or malformed cycles
+        //    expose a key repeatedly.
+        let mut visited: HashSet<String> = HashSet::new();
+        let mut queue: VecDeque<String> = VecDeque::new();
+        for key in collection_keys {
+            if visited.insert(key.clone()) {
+                queue.push_back(key.clone());
+            }
+        }
+        // 2. Collect the directly associated top-level item keys of every
+        //    reached collection, deduplicated in stable order.
+        let mut item_keys: Vec<String> = Vec::new();
+        let mut seen_items: HashSet<String> = HashSet::new();
+        while let Some(collection_key) = queue.pop_front() {
+            for child in self.list_subcollections(&collection_key).await? {
+                if visited.insert(child.key.clone()) {
+                    queue.push_back(child.key);
+                }
+            }
+            for item_key in self.collection_item_keys(&collection_key).await? {
+                if seen_items.insert(item_key.clone()) {
+                    item_keys.push(item_key);
+                }
+            }
+        }
+
+        // 3. Resolve every reached parent item with its complete current
+        //    membership metadata. A parent belonging to several reached
+        //    collections stays one target.
+        let mut resolved = Vec::with_capacity(item_keys.len());
+        for item_key in item_keys {
+            let versioned = self.get_item(&item_key).await?;
+            let server_id = versioned.server_id;
+            resolved.push(self.curate_parent(versioned.data, server_id).await?);
+        }
+        Ok(resolved)
+    }
+
+    async fn probe_local_attachment_path(&self, attachment_key: &str) -> Result<PathBuf, SourceOutcome> {
+        let url = format!(
+            "{}/{}/{}/items/{}/file",
+            self.gateway().sdk().baseurl.trim_end_matches('/'),
+            self.library_type,
+            self.library_id,
+            attachment_key
+        );
+        let response = self
+            .gateway()
+            .execute_raw(RequestClass::get(), || async {
+                local_file_probe().get(&url).header("Zotero-API-Version", 3).send().await
+            })
+            .await
+            .map_err(|_| SourceOutcome::RetryablyUnavailable {
+                reason: "local file probe transport failure".to_owned(),
+            })?;
+
+        match response.status().as_u16() {
+            302 | 303 => {
+                let location = response
+                    .headers()
+                    .get(reqwest::header::LOCATION)
+                    .and_then(|value| value.to_str().ok())
+                    .ok_or_else(|| SourceOutcome::RetryablyUnavailable {
+                        reason: "local file redirect without a Location header".to_owned(),
+                    })?;
+                let path = validate_file_redirect(location)?;
+                // Validation includes a filesystem existence and real open
+                // readability check, run outside the async worker per the
+                // contract: `is_file()` proves existence, not that the
+                // process can open the file for reading.
+                let probe_path = path.clone();
+                let readable =
+                    tokio::task::spawn_blocking(move || probe_local_file(&probe_path)).await.unwrap_or(false);
+                if !readable {
+                    return Err(SourceOutcome::MissingBytes {
+                        reason: format!("local redirect target is not a readable file: {}", path.display()),
+                    });
+                }
+                Ok(path)
+            }
+            // The local API surfaces missing/unreadable stored files as
+            // errors; an isolated 404 is retryable/missing, never deletion.
+            404 => Err(SourceOutcome::MissingBytes {
+                reason: "local file endpoint reported no stored file".to_owned(),
+            }),
+            // Authorization failures are configuration problems, never
+            // deletion evidence and never transient transport failures.
+            401 | 403 => Err(SourceOutcome::NotConfigured),
+            status => Err(SourceOutcome::RetryablyUnavailable {
+                reason: format!("unexpected local file endpoint status {status}"),
+            }),
+        }
+    }
+
+    async fn open_web_binary_stream(
+        &self,
+        attachment_key: &str,
+    ) -> Result<futures::stream::BoxStream<'static, Result<bytes::Bytes, std::io::Error>>, SourceOutcome> {
+        // This is a Web-read capability: a local transport cannot serve it,
+        // and the driver composes the local-to-Web fallback policy.
+        if self.gateway().source != Source::Remote || self.api_key.is_none() {
+            return Err(SourceOutcome::NotConfigured);
+        }
+        let key: types::DownloadItemFileItemKey =
+            attachment_key.try_into().map_err(|_| SourceOutcome::IncompatibleAttachment {
+                reason: "invalid attachment key".to_owned(),
+            })?;
+        let lt = types::LibraryType::from(self.library_type);
+        let sdk = self.gateway().sdk().clone();
+        let library_id = self.library_id;
+        let api_key = self.api_key.clone().unwrap_or_default();
+        let rv = self
+            .gateway()
+            .execute(RequestClass::get(), move || {
+                let sdk = sdk.clone();
+                let key = key.clone();
+                let api_key = api_key.clone();
+                async move {
+                    sdk.download_item_file()
+                        .library_type(lt)
+                        .library_id(library_id)
+                        .item_key(key)
+                        .zotero_api_key(api_key)
+                        .zotero_api_version(3)
+                        .send()
+                        .await
+                }
+            })
+            .await
+            .map_err(|error| SourceOutcome::RetryablyUnavailable {
+                reason: format!("web binary read failed: {error}"),
+            })?;
+        Ok(rv
+            .into_inner()
+            .into_inner()
+            .map(|chunk| chunk.map_err(|error| std::io::Error::other(error.to_string())))
+            .boxed())
+    }
+}
+
+use crate::zotero::transport::ZoteroApiError;
+
+impl<TClient> ZoteroService<TClient>
+where
+    TClient: TransportClient + ReadCapable,
+{
+    /// Reads all direct child attachments through the SDK's ordinary paging
+    /// controls, retaining one stable server identity across the observation.
+    async fn list_attachment_children(
+        &self,
+        parent_key: &str,
+    ) -> Result<(Vec<types::Item>, Option<ServerId>), IndexingSourceError> {
+        let lt = types::LibraryType::from(self.library_type);
+        let item_key: types::ListItemChildrenItemKey = parent_key
+            .try_into()
+            .map_err(|_| IndexingSourceError::Decode(format!("invalid parent item key {parent_key}")))?;
+        let mut children = Vec::new();
+        let mut observed_server_id = None;
+        paged(
+            PageEnd::TotalOrShort,
+            |start| {
+                let item_key = item_key.clone();
+                async move {
+                    let sdk = self.gateway().sdk().clone();
+                    let library_id = self.library_id;
+                    let rv = self
+                        .gateway()
+                        .execute(RequestClass::get(), move || {
+                            let sdk = sdk.clone();
+                            let item_key = item_key.clone();
+                            async move {
+                                sdk.list_item_children()
+                                    .library_type(lt)
+                                    .library_id(library_id)
+                                    .item_key(item_key)
+                                    .item_type("attachment")
+                                    .start(start)
+                                    .limit(page_limit())
+                                    .zotero_api_version(3)
+                                    .send()
+                                    .await
+                            }
+                        })
+                        .await
+                        .map_err(map_progenitor_error)?;
+                    let versioned = ZoteroService::<TClient>::versioned(rv);
+                    Ok(Page {
+                        len: versioned.data.len() as u64,
+                        total: versioned.total_results,
+                        data: (versioned.data, versioned.server_id),
+                    })
+                }
+            },
+            |(page, server_id)| {
+                match &observed_server_id {
+                    Some(expected) if expected != &server_id => {
+                        return Err(IndexingSourceError::SourceUnavailable {
+                            outcome: SourceOutcome::RetryablyUnavailable {
+                                reason: "Zotero server identity changed during attachment-child pagination".to_owned(),
+                            },
+                        });
+                    }
+                    None => observed_server_id = Some(server_id),
+                    _ => {}
+                }
+                children.extend(page);
+                Ok(())
+            },
+        )
+        .await?;
+        Ok((children, observed_server_id.flatten()))
+    }
+
+    /// Reads every collection page for exact-name selector resolution.
+    async fn list_all_collections(&self) -> Result<Vec<types::Collection>, IndexingSourceError> {
+        let lt = types::LibraryType::from(self.library_type);
+        let mut collections = Vec::new();
+        paged(
+            PageEnd::TotalOrShort,
+            |start| async move {
+                let sdk = self.gateway().sdk().clone();
+                let library_id = self.library_id;
+                let rv = self
+                    .gateway()
+                    .execute(RequestClass::get(), move || {
+                        let sdk = sdk.clone();
+                        async move {
+                            sdk.list_collections()
+                                .library_type(lt)
+                                .library_id(library_id)
+                                .start(start)
+                                .limit(page_limit())
+                                .zotero_api_version(3)
+                                .send()
+                                .await
+                        }
+                    })
+                    .await
+                    .map_err(map_progenitor_error)?;
+                let versioned = ZoteroService::<TClient>::versioned_collections(rv)?;
+                Ok(Page {
+                    len: versioned.data.len() as u64,
+                    total: versioned.total_results,
+                    data: versioned.data,
+                })
+            },
+            |page| {
+                collections.extend(page);
+                Ok(())
+            },
+        )
+        .await?;
+        Ok(collections)
+    }
+
+    /// Curates one compatible child attachment without touching its bytes.
+    fn curate_attachment_metadata(
+        &self,
+        library: LibraryIdentity,
+        parent: &ResolvedParentItem,
+        item: &types::Item,
+        server_id: Option<ServerId>,
+    ) -> Result<ResolvedAttachmentMetadata, IndexingSourceError> {
+        check_envelope(item)?;
+        if item.data.item_type != "attachment" {
+            return Err(IndexingSourceError::SourceUnavailable {
+                outcome: SourceOutcome::IncompatibleAttachment {
+                    reason: format!("item {} is no longer an attachment", item.key),
+                },
+            });
+        }
+        if parent.is_standalone_attachment() {
+            if item.key != parent.key || item.data.parent_item.is_some() {
+                return Err(IndexingSourceError::SourceUnavailable {
+                    outcome: SourceOutcome::IncompatibleAttachment {
+                        reason: format!("attachment {} is no longer standalone", parent.key),
+                    },
+                });
+            }
+        } else {
+            let Some(current_parent) = item.data.parent_item.as_deref() else {
+                return Err(IndexingSourceError::SourceUnavailable {
+                    outcome: SourceOutcome::RetryablyUnavailable {
+                        reason: format!("attachment {} has no current parentItem metadata", item.key),
+                    },
+                });
+            };
+            if !is_canonical_attachment_key(current_parent) {
+                return Err(IndexingSourceError::SourceUnavailable {
+                    outcome: SourceOutcome::RetryablyUnavailable {
+                        reason: format!("attachment {} has invalid current parentItem metadata", item.key),
+                    },
+                });
+            }
+            if current_parent != parent.key {
+                return Err(IndexingSourceError::SourceUnavailable {
+                    outcome: SourceOutcome::IncompatibleAttachment {
+                        reason: format!("attachment {} no longer belongs to parent {}", item.key, parent.key),
+                    },
+                });
+            }
+        }
+        let media = AttachmentMediaType::from_declared(item.data.content_type.as_deref());
+        let Some(typed_media) = media.typed.as_ref() else {
+            return Err(IndexingSourceError::SourceUnavailable {
+                outcome: SourceOutcome::IncompatibleAttachment {
+                    reason: format!("attachment {} has missing or invalid contentType metadata", item.key),
+                },
+            });
+        };
+        if !media.is_pdf_extraction_target() {
+            return Err(IndexingSourceError::SourceUnavailable {
+                outcome: SourceOutcome::IncompatibleAttachment {
+                    reason: format!("attachment {} has known non-PDF contentType {typed_media}", item.key),
+                },
+            });
+        }
+        let data = item_data_json(item)?;
+        let version = ObjectVersion(item.version);
+        ResolvedAttachmentMetadata::new(
+            library,
+            item.key.clone(),
+            parent.key.clone(),
+            version,
+            ZoteroObservationIdentity::new(observation_source(self.gateway().source), Some(version), server_id),
+            data,
+            item.data.md5.as_deref(),
+            item.data.mtime.map(|value| value.to_string()).as_deref(),
+            None,
+        )
+        .map_err(|error| IndexingSourceError::Decode(error.to_string()))
+    }
+
+    /// Lists the direct child collections of one collection, following
+    /// ordinary pagination.
+    async fn list_subcollections(&self, collection_key: &str) -> Result<Vec<types::Collection>, IndexingSourceError> {
+        let lt = types::LibraryType::from(self.library_type);
+        let key: types::ListSubcollectionsCollectionKey = collection_key
+            .try_into()
+            .map_err(|_| IndexingSourceError::Decode(format!("invalid collection key {collection_key}")))?;
+        let mut children = Vec::new();
+        paged(
+            PageEnd::ShortPage,
+            |start| {
+                let key = key.clone();
+                async move {
+                    let sdk = self.gateway().sdk().clone();
+                    let library_id = self.library_id;
+                    let rv = self
+                        .gateway()
+                        .execute(RequestClass::get(), move || {
+                            let sdk = sdk.clone();
+                            let key = key.clone();
+                            async move {
+                                sdk.list_subcollections()
+                                    .library_type(lt)
+                                    .library_id(library_id)
+                                    .collection_key(key)
+                                    .start(start)
+                                    .limit(page_limit())
+                                    .zotero_api_version(3)
+                                    .send()
+                                    .await
+                            }
+                        })
+                        .await
+                        .map_err(map_progenitor_error)?;
+                    let page = rv.into_inner();
+                    Ok(Page {
+                        len: page.len() as u64,
+                        total: None,
+                        data: page,
+                    })
+                }
+            },
+            |page| {
+                children.extend(page);
+                Ok(())
+            },
+        )
+        .await?;
+        Ok(children)
+    }
+
+    /// Lists one collection's directly associated top-level item keys,
+    /// following ordinary pagination.
+    async fn collection_item_keys(&self, collection_key: &str) -> Result<Vec<String>, IndexingSourceError> {
+        let lt = types::LibraryType::from(self.library_type);
+        let key: types::ListCollectionItemsCollectionKey = collection_key
+            .try_into()
+            .map_err(|_| IndexingSourceError::Decode(format!("invalid collection key {collection_key}")))?;
+        let mut keys = Vec::new();
+        paged(
+            PageEnd::ShortPage,
+            |start| {
+                let key = key.clone();
+                async move {
+                    let sdk = self.gateway().sdk().clone();
+                    let library_id = self.library_id;
+                    let rv = self
+                        .gateway()
+                        .execute(RequestClass::get(), move || {
+                            let sdk = sdk.clone();
+                            let key = key.clone();
+                            async move {
+                                sdk.list_collection_items()
+                                    .library_type(lt)
+                                    .library_id(library_id)
+                                    .collection_key(key)
+                                    .start(start)
+                                    .limit(page_limit())
+                                    .zotero_api_version(3)
+                                    .send()
+                                    .await
+                            }
+                        })
+                        .await
+                        .map_err(map_progenitor_error)?;
+                    let page = ZoteroService::<TClient>::versioned(rv).data;
+                    Ok(Page {
+                        len: page.len() as u64,
+                        total: None,
+                        data: page,
+                    })
+                }
+            },
+            |page| {
+                keys.extend(page.into_iter().map(|item| item.key));
+                Ok(())
+            },
+        )
+        .await?;
+        Ok(keys)
+    }
+
+    /// Curates one generated item into a resolved parent record. An
+    /// attachment item with a present `parentItem` redirects to that parent
+    /// (attachment-first resolution); one without is a standalone attachment
+    /// that serves as its own parent.
+    async fn curate_parent(
+        &self,
+        item: types::Item,
+        server_id: Option<ServerId>,
+    ) -> Result<ResolvedParentItem, IndexingSourceError> {
+        check_envelope(&item)?;
+        if item.data.item_type == "attachment" {
+            if let Some(parent_key) = item.data.parent_item.clone() {
+                if !is_canonical_attachment_key(&parent_key) {
+                    return Err(IndexingSourceError::SourceUnavailable {
+                        outcome: SourceOutcome::RetryablyUnavailable {
+                            reason: format!("attachment {} has invalid current parentItem metadata", item.key),
+                        },
+                    });
+                }
+                let versioned = self.get_item(&parent_key).await?;
+                check_envelope(&versioned.data)?;
+                let server_id = versioned.server_id;
+                // Attachment-first: record which attachment pointed at the
+                // parent so later attachment resolution pins this child
+                // instead of an arbitrary compatible sibling.
+                return self.curate_regular_parent(versioned.data, server_id, Some(item.key.clone())).await;
+            }
+            // A top-level attachment is its own parent, pinned to itself.
+            let key = item.key.clone();
+            return self.curate_regular_parent(item, server_id, Some(key)).await;
+        }
+        self.curate_regular_parent(item, server_id, None).await
+    }
+
+    /// Projects an envelope-checked regular (non-attachment) item into the curated record,
+    /// resolving its complete current collection membership with full
+    /// readable paths (fetching any member collection and its ancestors that
+    /// earlier traversal did not reach).
+    async fn curate_regular_parent(
+        &self,
+        item: types::Item,
+        server_id: Option<ServerId>,
+        selected_attachment_key: Option<String>,
+    ) -> Result<ResolvedParentItem, IndexingSourceError> {
+        let data = item_data_json(&item)?;
+        let version = ObjectVersion(item.version);
+        Ok(ResolvedParentItem::new(
+            item.key.clone(),
+            version,
+            ZoteroObservationIdentity::new(observation_source(self.gateway().source), Some(version), server_id),
+            data,
+            selected_attachment_key,
+        ))
+    }
+
+    /// Resolves a parent by exact normalized title: retrieves every result
+    /// page of a `titleCreatorYear` search and compares normalized titles,
+    /// failing as ambiguous (with disambiguators) or not-found rather than
+    /// silently selecting an approximate candidate. The loop terminates with
+    /// the server identity of the last observed page, which labels the
+    /// curated record's observation.
+    async fn resolve_parent_by_title(&self, selector: &str) -> Result<ResolvedParentItem, IndexingSourceError> {
+        let normalized = TitleSelector::normalize(selector);
+        let lt = types::LibraryType::from(self.library_type);
+        let mut matches: Vec<types::Item> = Vec::new();
+        let mut final_page_server_id = None;
+        paged(
+            PageEnd::TotalOrEmpty,
+            |start| async move {
+                let sdk = self.gateway().sdk().clone();
+                let library_id = self.library_id;
+                let query = selector.to_owned();
+                let rv = self
+                    .gateway()
+                    .execute(RequestClass::get(), move || {
+                        let sdk = sdk.clone();
+                        let query = query.clone();
+                        async move {
+                            sdk.list_items()
+                                .library_type(lt)
+                                .library_id(library_id)
+                                .q(query)
+                                .qmode(types::ItemSearchMode::TitleCreatorYear)
+                                .start(start)
+                                .limit(page_limit())
+                                .zotero_api_version(3)
+                                .send()
+                                .await
+                        }
+                    })
+                    .await
+                    .map_err(map_progenitor_error)?;
+                let versioned = ZoteroService::<TClient>::versioned(rv);
+                let page = match versioned.data {
+                    types::ItemsResponse::ItemArray(items) => items,
+                    types::ItemsResponse::VersionMap(_) => {
+                        return Err(IndexingSourceError::Decode(
+                            "title search read unexpectedly returned a versions map".to_owned(),
+                        ));
+                    }
+                };
+                Ok(Page {
+                    len: page.len() as u64,
+                    total: versioned.total_results,
+                    data: (page, versioned.server_id),
+                })
+            },
+            |(page, server_id)| {
+                matches.extend(
+                    page.into_iter()
+                        .filter(|item| item.data.title.as_deref().is_some_and(|title| normalized.matches(title))),
+                );
+                final_page_server_id = server_id;
+                Ok(())
+            },
+        )
+        .await?;
+        match matches.len() {
+            0 => Err(IndexingSourceError::ParentNotFound),
+            1 => {
+                let item = matches.remove(0);
+                self.curate_parent(item, final_page_server_id).await
+            }
+            count => Err(IndexingSourceError::AmbiguousTitle {
+                selector: normalized.normalized.clone(),
+                count,
+                candidates: matches.iter().map(disambiguator).collect::<Result<Vec<_>, _>>()?,
+            }),
+        }
+    }
+}
+
+/// Maps a gateway transport to an observation source tag.
+const fn observation_source(source: Source) -> ObservationSource {
+    match source {
+        Source::Local => ObservationSource::Local,
+        Source::Remote => ObservationSource::Web,
+    }
+}
+
+/// The builder-typed page limit for list operations.
+fn page_limit() -> std::num::NonZeroU64 {
+    std::num::NonZeroU64::new(u64::from(PAGE_LIMIT)).unwrap_or(std::num::NonZeroU64::MIN)
+}
+
+/// One fetched page: its item count, the `Total-Results` header when reported, and the page data.
+struct Page<D> {
+    len: u64,
+    total: Option<u64>,
+    data: D,
+}
+
+/// How [`paged`] detects the last page. An empty page always ends the walk.
+#[derive(Clone, Copy)]
+enum PageEnd {
+    /// `Total-Results` when reported, else a page shorter than [`PAGE_LIMIT`].
+    TotalOrShort,
+    /// A page shorter than [`PAGE_LIMIT`]; `Total-Results` is ignored.
+    ShortPage,
+    /// `Total-Results` when reported, else only an empty page.
+    TotalOrEmpty,
+}
+
+/// Walks a paginated listing: `fetch(start)` reads one page at offset `start` and `accept` folds its
+/// data into the caller's accumulators, until `end` reports the last page.
+async fn paged<D, Fut>(
+    end: PageEnd,
+    mut fetch: impl FnMut(u64) -> Fut,
+    mut accept: impl FnMut(D) -> Result<(), IndexingSourceError>,
+) -> Result<(), IndexingSourceError>
+where
+    Fut: Future<Output = Result<Page<D>, IndexingSourceError>>,
+{
+    let mut start = 0_u64;
+    loop {
+        let Page {
+            len,
+            total,
+            data,
+        } = fetch(start).await?;
+        accept(data)?;
+        let reached_total = total.map(|total| start.saturating_add(len) >= total);
+        let done = len == 0
+            || match end {
+                PageEnd::TotalOrShort => reached_total.unwrap_or(len < u64::from(PAGE_LIMIT)),
+                PageEnd::ShortPage => len < u64::from(PAGE_LIMIT),
+                PageEnd::TotalOrEmpty => reached_total.unwrap_or(false),
+            };
+        if done {
+            return Ok(());
+        }
+        start = start
+            .checked_add(len)
+            .ok_or_else(|| IndexingSourceError::Decode("pagination offset overflow".to_owned()))?;
+    }
+}
+
+/// Serializes an envelope-checked item's `data` with the envelope `key` and `version` merged in.
+fn item_data_json(item: &types::Item) -> Result<serde_json::Value, IndexingSourceError> {
+    let version = validate_item(item)?;
+    let mut data = serde_json::to_value(&item.data).map_err(|error| IndexingSourceError::Decode(error.to_string()))?;
+    if let Some(object) = data.as_object_mut() {
+        object.insert("key".into(), item.key.clone().into());
+        object.insert("version".into(), version.into());
+    }
+    Ok(data)
+}
+
+/// Validates the Zotero item envelope before any source projection.
+fn confirmed_trashed(data: &types::ReadItemData) -> Result<bool, IndexingSourceError> {
+    match data.deleted.as_ref() {
+        None | Some(types::ReadTrashFlag::Boolean(false)) | Some(types::ReadTrashFlag::Integer(0)) => Ok(false),
+        Some(types::ReadTrashFlag::Boolean(true)) | Some(types::ReadTrashFlag::Integer(1)) => Ok(true),
+        Some(types::ReadTrashFlag::Integer(_)) => Err(IndexingSourceError::Decode("invalid binary trash flag".into())),
+    }
+}
+
+/// The one envelope check per curated item: well-formed envelope, known item type, not trashed.
+fn check_envelope(item: &types::Item) -> Result<(), IndexingSourceError> {
+    validate_item(item)?;
+    validate_item_type(item)?;
+    if confirmed_trashed(&item.data)? {
+        return Err(IndexingSourceError::SourceUnavailable {
+            outcome: SourceOutcome::IncompatibleAttachment {
+                reason: format!("item {} is trashed", item.key),
+            },
+        });
+    }
+    Ok(())
+}
+
+fn validate_item(item: &types::Item) -> Result<u64, IndexingSourceError> {
+    if !is_canonical_attachment_key(&item.key) {
+        return Err(IndexingSourceError::Decode(format!(
+            "item envelope key must be eight uppercase ASCII letters or digits: {:?}",
+            item.key
+        )));
+    }
+    let version = u64::try_from(item.version)
+        .map_err(|_| IndexingSourceError::Decode(format!("item {} envelope version must be non-negative", item.key)))?;
+    if let Some(data_key) = &item.data.key
+        && data_key != &item.key
+    {
+        return Err(IndexingSourceError::Decode(format!(
+            "item {} data.key contradicts envelope key {:?}",
+            item.key, data_key
+        )));
+    }
+    if let Some(data_version) = item.data.version
+        && data_version != item.version
+    {
+        return Err(IndexingSourceError::Decode(format!(
+            "item {} data.version {data_version} contradicts envelope version {}",
+            item.key, item.version
+        )));
+    }
+    Ok(version)
+}
+
+/// Validates the closed Zotero item-type vocabulary used to authorize positive
+/// lifecycle proofs. Unknown strings remain retryable source uncertainty; they
+/// cannot prove that a formerly indexed attachment changed type.
+fn validate_item_type(item: &types::Item) -> Result<(), IndexingSourceError> {
+    let known = matches!(
+        item.data.item_type.as_str(),
+        "annotation"
+            | "attachment"
+            | "artwork"
+            | "audioRecording"
+            | "bill"
+            | "blogPost"
+            | "book"
+            | "bookSection"
+            | "case"
+            | "computerProgram"
+            | "conferencePaper"
+            | "dataset"
+            | "dictionaryEntry"
+            | "document"
+            | "email"
+            | "encyclopediaArticle"
+            | "film"
+            | "forumPost"
+            | "hearing"
+            | "instantMessage"
+            | "interview"
+            | "journalArticle"
+            | "letter"
+            | "magazineArticle"
+            | "manuscript"
+            | "map"
+            | "newspaperArticle"
+            | "note"
+            | "patent"
+            | "podcast"
+            | "preprint"
+            | "presentation"
+            | "radioBroadcast"
+            | "report"
+            | "software"
+            | "standard"
+            | "statute"
+            | "thesis"
+            | "tvBroadcast"
+            | "videoRecording"
+            | "webpage"
+    );
+    if known {
+        Ok(())
+    } else {
+        Err(IndexingSourceError::SourceUnavailable {
+            outcome: SourceOutcome::RetryablyUnavailable {
+                reason: format!("item {} has unknown itemType metadata", item.key),
+            },
+        })
+    }
+}
+
+/// Builds a brief disambiguator from one candidate using the shared generated
+/// source projection, including the item's source date.
+fn disambiguator(item: &types::Item) -> Result<TitleDisambiguator, IndexingSourceError> {
+    validate_item(item)?;
+    Ok(TitleDisambiguator {
+        key: item.key.clone(),
+        title: item.data.title.clone().unwrap_or_default(),
+        item_type: item.data.item_type.clone(),
+        creators: item
+            .data
+            .creators
+            .iter()
+            .filter_map(|creator| {
+                creator.name.clone().or_else(|| {
+                    let mut parts = Vec::new();
+                    if let Some(first) = &creator.first_name {
+                        parts.push(first.clone());
+                    }
+                    if let Some(last) = &creator.last_name {
+                        parts.push(last.clone());
+                    }
+                    (!parts.is_empty()).then(|| parts.join(" "))
+                })
+            })
+            .collect::<Vec<String>>()
+            .join(", "),
+        date: item.data.date.clone().unwrap_or_default(),
+    })
+}
+
+/// Proves a local redirect path is an existing, actually openable regular
+/// file: `is_file()` alone cannot distinguish a readable file from a
+/// permission-denied directory entry. Runs on the blocking thread pool per
+/// the local-file contract.
+fn probe_local_file(path: &std::path::Path) -> bool {
+    let Ok(metadata) = std::fs::metadata(path) else {
+        return false;
+    };
+    if !metadata.is_file() {
+        return false;
+    }
+    std::fs::File::open(path).is_ok()
+}
+
+/// Validates a `file://` redirect target and returns its filesystem path.
+fn validate_file_redirect(location: &str) -> Result<PathBuf, SourceOutcome> {
+    let parsed = reqwest::Url::parse(location).map_err(|_| SourceOutcome::RetryablyUnavailable {
+        reason: format!("unparseable local file redirect: {location:?}"),
+    })?;
+    if parsed.scheme() != "file" {
+        return Err(SourceOutcome::RetryablyUnavailable {
+            reason: format!("local file redirect used non-file scheme {:?}", parsed.scheme()),
+        });
+    }
+    parsed.to_file_path().map_err(|_| SourceOutcome::RetryablyUnavailable {
+        reason: format!("local file redirect is not a filesystem path: {location:?}"),
+    })
+}
+
+#[cfg(test)]
+mod tests;

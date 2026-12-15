@@ -1,0 +1,13 @@
+max_width = 120
+use_small_heuristics = "Off"
+reorder_imports = true
+reorder_modules = true
+
+# The following options require rustfmt nightly (unstable_features) to take effect.
+# On stable they are silently skipped with a warning. Uncomment them if you switch
+# to nightly rustfmt and want the pre-commit formatting to match exactly.
+#
+# wrap_comments = true
+# format_strings = true
+# imports_granularity = "Crate"
+# group_imports = "StdExternalCrate"

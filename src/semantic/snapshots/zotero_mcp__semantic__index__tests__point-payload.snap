@@ -1,0 +1,56 @@
+---
+source: src/semantic/index.rs
+expression: "serde_json::to_string_pretty(&compose(&chunk())).expect(\"json\")"
+---
+{
+  "chunk": {
+    "block_types": [
+      "text",
+      "equation"
+    ],
+    "boxes": [
+      {
+        "bbox": [
+          0.1,
+          0.2,
+          0.9,
+          0.3
+        ],
+        "page": 3
+      }
+    ],
+    "count": 4,
+    "heading_path": [
+      "2 Methods"
+    ],
+    "images": [
+      "images/eq.png"
+    ],
+    "ordinal": 1,
+    "pages": [
+      3
+    ],
+    "producer_version": "4.4.6",
+    "text": "Body text."
+  },
+  "index": {
+    "chunker_version": "1",
+    "embedding_model": "nomic-embed-text",
+    "fingerprint": "deadbeef",
+    "indexed_at": "2026-01-02T03:04:05Z",
+    "parent_hash": "6e41cc70686fadec2ce97599447f3fcbe5b383f87a2dbd163a3701aeefaf8d93",
+    "payload_version": "4"
+  },
+  "zotero": {
+    "attachment": {
+      "content_type": "application/pdf",
+      "key": "ABCD2345"
+    },
+    "parent_item": {
+      "key": "PARENT01",
+      "title": "A Paper",
+      "version": 7,
+      "year": 2019
+    }
+  }
+}

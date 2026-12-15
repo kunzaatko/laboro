@@ -1,0 +1,279 @@
+[package]
+name = "zotero-mcp"
+version = "0.1.0"
+edition = "2024"
+authors = ["Martin Kunz <martin.kunz@gmail.com>"]
+license = "MIT"
+description = "MCP server and RAG indexing pipeline for Zotero"
+repository = "https://github.com/kunzaatko/zotero-mcp"
+# homepage = "https://github.com/kunzaatko/zotero-mcp" # TODO: Update the home page when the documentation is available
+rust-version = "1.94"
+
+[workspace]
+members = ["tests"]
+resolver = "3"
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "zotero-mcp"
+path = "src/main.rs"
+
+[dependencies]
+# CLI argument parsing with derive macros for subcommands.
+clap = { version = "4.6", features = ["derive"] }
+
+# MCP SDK: server handler model, tool routing, stdio transport.
+rmcp = { version = "2.2", features = ["transport-io", "schemars"] }
+
+# Base64 for MCP blob resource contents (images). rmcp requires it but does not re-export it, and
+# the encoding is the standard alphabet; already in the lockfile, so this adds no new crate.
+base64 = "0.22"
+
+# Ergonomic error handling at the binary boundary.
+anyhow = "1.0"
+
+# Structured, matchable errors for internal services.
+thiserror = "2.0"
+
+# Async runtime used by MCP transport and external service integrations.
+tokio = { version = "1.52", features = [
+  "macros",
+  "rt-multi-thread",
+  "io-util",
+  "fs",
+  "signal",
+  "sync",
+  "time",
+] }
+
+# Serialization for MCP models, payloads, and configuration.
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+
+# HTTP client for Zotero web API and other REST integrations.
+# The `query` and `stream` features are required by progenitor's generated
+# client code (query parameter encoding and binary stream downloads).
+reqwest = { version = "0.13", features = ["json", "query", "stream"] }
+
+# Runtime support crate for the progenitor-generated client. The generated
+# code (included via `include!` from `OUT_DIR/codegen.rs`) references
+# `progenitor_client::{Error, ResponseValue, ...}` directly, so this crate
+# must be a regular dependency. The schema itself is the single source of
+# truth for the web API surface — generation happens in `build.rs`.
+progenitor-client = "0.14"
+schemars = { version = "=1.2.2", features = ["uuid1"] }
+uuid = { version = "1.23.4", features = ["serde", "v4", "v5"] }
+
+# Async stream support required by progenitor's generated paginated/binaries
+# response handling.
+futures = "0.3"
+
+# `date-time` format support for Zotero timestamp fields in the generated
+# types (e.g. ItemData.createdByUser, KeyInfo.accessedAt).
+chrono = { version = "0.4", default-features = false, features = [
+  "clock",
+  "serde",
+  "now",
+] }
+
+# ECMA regex engine used by typify-generated types for OpenAPI string pattern
+# validation. Required because progenitor's generated `types` module references
+# `::regress::Regex` directly for schemas that carry `pattern` constraints.
+regress = "0.11"
+
+# Typed user-facing TOML configuration parsing (Phase 1 of
+# add-rust-ocr-chunking-pipeline; task 1.7 pins `toml = 1.1`). Justified: the
+# application-owned configuration loader deserializes one strict typed root
+# config with serde `deny_unknown_fields`; toml 1.x is the canonical TOML 1.1
+# grammar crate, and hand-rolling a parser would be error-prone and unverified.
+toml = "1.1"
+
+# Secret-value wrapper for resolved credential references (task 1.7 pins
+# `secrecy = 0.10`). Justified: configuration secrets are resolved once into
+# `secrecy::SecretString`, whose `Debug`/`Display` never expose the value —
+# exactly the redaction contract the configuration spec requires; hand-
+# managing zeroization and redaction would be unverified and error-prone.
+secrecy = "0.10"
+
+# Platform-derived configuration/state/cache default paths (task 1.5 pins
+# `directories = 6.0.0`). Justified: default config discovery and target-
+# aware cache/state path resolution use `ProjectDirs` with a `state_dir`
+# fallback to a local data directory; hand-rolling per-OS XDG/Library-Caches
+# logic is error-prone and platform-divergent.
+directories = "6.0.0"
+
+# Typed MIME media-type contract for curated Zotero attachment metadata
+# (task 1.5 pins `mime = 0.3.17`). Justified: target eligibility is typed
+# rather than compared as raw strings; `mime` is the small, stable, widely-
+# used typed media-type crate in the pinned version.
+mime = "0.3.17"
+
+# Unicode NFC validation for curated Zotero filenames (the canonical freshness
+# identity requires NFC filenames) and forthcoming selector normalization.
+# Justified: NFC checks are forbidden to hand-roll; the crate is the standard
+# reference implementation.
+unicode-normalization = "0.1"
+# Justified: the indexing-source spec requires Unicode *default case folding*
+# for exact normalized title matching. Stable Rust only offers per-char
+# lowercase mapping (`to_lowercase`), full case folding is nightly-only
+# (`char::to_casefold_unnormalized`), and `unicode-normalization` itself does
+# not provide folding. `unicode-casefold` implements the full Unicode default
+# case-folding table (e.g. `ß` folds to `ss`) with no other dependencies.
+unicode-casefold = "0.2"
+# Justified: the Web-binary attachment stream yields `bytes::Bytes` chunks
+# (the wire type of both reqwest and the progenitor ByteStream); the byte
+# stream capability passed to materialization is typed with it.
+bytes = "1"
+
+# Reads the MinerU result ZIP (cache validation and `structured_content.json`).
+# Hand-rolling ZIP is infeasible.
+zip = { version = "8.6", default-features = false, features = ["deflate"] }
+
+# MD5 hashing for Zotero file upload protocol (authorization requires file MD5).
+# Justified: the Zotero web API requires an MD5 hash of file content for the
+# attachment upload authorization step. Hand-writing MD5 would be error-prone;
+# this crate is small, focused, and well-maintained.
+md-5 = "0.11"
+
+# Qdrant gRPC client (exactly 1.20.0): the only index state store. Default
+# features are off (no snapshot download); `serde` provides the JSON <-> payload
+# conversions used to write the nested point payloads.
+qdrant-client = { version = "=1.20.0", default-features = false, features = [
+  "serde",
+] }
+
+# SHA-256 for MinerU cache keys and the task upload checksum (`sha256sum`).
+sha2 = "0.10"
+
+# Lowercase hex for cache keys and the MinerU upload checksum.
+hex = "0.4.3"
+# Per-client rate limiting for the Zotero API execution gateway.
+# Justified by the OpenSpec change (zotero-library-driver/spec.md): the remote
+# transport enforces Zotero's four-request concurrency guideline and the local
+# transport limits dialog-bearing requests to five per minute. `governor`
+# provides the Generic Cell Rate Algorithm rate limiter that gives each
+# generated-SDK `Client` its own independently configurable limiter (local and
+# remote receive different defaults). Hand-writing a token bucket would be
+# error-prone and unverified; this crate is the standard Rust rate-limiting
+# implementation.
+governor = "0.10"
+
+# Structured logging for driver verification and integration events.
+# Justified by the OpenSpec change (zotero-library-driver/spec.md): enabled
+# local verification failures must be logged at error level and enabled remote
+# verification failures at warning level, without leaking the API key.
+# `tracing`'s structured fields let us tag the backend and verification stage
+# (source/stage) while keeping sensitive values out of the message. A
+# subscriber (e.g. tracing-subscriber) can be wired at the binary boundary;
+# the crate macros are no-ops without one, which is safe for library reuse.
+tracing = "0.1"
+
+# Subscriber wiring for the binary boundary so `tracing` macros surface
+# (they are no-ops without one). Justified by the MCP start-up observability
+# fix: the MCP server speaks JSON-RPC over stdout, so logs are routed to
+# stderr via `with_writer`. `env-filter` honours `RUST_LOG` for level
+# filtering. Already vendored in Cargo.lock (via tracing-test), so this adds
+# no new transitive crate.
+tracing-subscriber = { version = "0.3", features = [
+  "env-filter",
+  "fmt",
+  "registry",
+] }
+
+# Same-directory temporary files for atomic cache publication (temp + fsync + rename).
+tempfile = "3.27"
+
+# Chunker patterns (cross-references, heading numbering, statement labels). Also
+# required by the Progenitor-generated httpmock helpers. Already in Cargo.lock.
+regex = "1"
+
+# `CancellationToken` for Ctrl-C handling during extraction.
+tokio-util = { version = "0.7.19", default-features = false }
+
+[features]
+test-support = []
+
+[target.'cfg(unix)'.dependencies]
+# Open cache files without following final symlinks or blocking on a swapped FIFO,
+# and signal the MinerU child's whole process group on timeout/cancel.
+rustix = { version = "1.1", features = ["fs", "process"] }
+
+[build-dependencies]
+# OpenAPI client generator (build-time only). `default-features = false`
+# avoids pulling in the proc-macro crate — we only need `Generator`.
+progenitor = { version = "0.14", default-features = false }
+# OpenAPI 3.0 spec model — used to parse the schema for progenitor.
+openapiv3 = "2.2"
+# JSON parsing of the OpenAPI schema in build.rs.
+serde_json = "1.0"
+# Parsing the generated token stream for pretty-printing.
+syn = { version = "2", features = ["full"] }
+# Pretty-printing the generated Rust source.
+prettyplease = "0.2"
+
+[dev-dependencies]
+# Exercise the actual offline build generators in unit tests rather than a
+# second test implementation. These reuse the existing build-time crates.
+progenitor = { version = "0.14", default-features = false }
+openapiv3 = "2.2"
+# AST boundary checks reuse Syn's visitor instead of maintaining a token parser.
+syn = { version = "2", features = ["full"] }
+prettyplease = "0.2"
+# HTTP mock server for unit testing the progenitor-generated Zotero client.
+# Justified by the OpenSpec spec (zotero-write-tools/spec.md): Progenitor
+# generates typed `httpmock` helpers that keep unit tests aligned with the
+# OpenAPI surface. This is the recommended way to test generated clients
+# without live HTTP (design.md: "Use Progenitor-generated HTTP mocks for
+# client-level unit tests").
+httpmock = "0.8"
+# Pretty UTF-8 table rendering for the `list_tools` example, which observes the
+# MCP tool surface. The `custom_styling` feature makes comfy-table strip the
+# manual ANSI escape sequences we embed in cells when measuring column widths.
+comfy-table = { version = "7", features = ["custom_styling"] }
+# Terminal-width detection so the `list_tools` example can size and center its
+# table, with a graceful fallback when output is piped or headless.
+terminal_size = "0.4"
+# Captures tracing output in tests via `#[traced_test]` and `logs_contain(...)`
+# so driver verification log-level/field contracts can be asserted.
+tracing-test = "0.2"
+# Snapshot testing for stable serialized outputs on the MCP tool surface.
+# Justified by AGENTS.md testing strategy ("Use snapshots (`insta`) for stable
+# serialized outputs") and the tool-surface versioning tests added here: locking
+# down the static tool metadata (names, descriptions, parameter schemas) lets
+# contract changes be reviewed via `cargo insta review` instead of silently
+# drifting.
+insta = "1.48"
+
+[package.metadata.dist]
+dist = true
+
+[package.metadata.release]
+sign-commit = true
+sign-tag = true
+pre-release-hook = ["git-cliff", "--tag", "v{{version}}", "-o", "CHANGELOG.md"]
+
+[package.metadata.cargo-shear]
+ignored = [
+  "uuid",    # Required for UUID support with Progenitor
+  "regress", # Required for "pattern" validation in Progenitor client
+  "chrono",  # Required for date-time support in Progenitor client
+  "futures", # Required for async stream support in Progenitor client
+  "regex",   # Required for httpmock from Progenitor generated mocks
+]
+
+[profile.dist]
+inherits = "release"
+lto = "thin"
+
+[workspace.lints.clippy]
+# Enforce the AGENTS.md rule "no unwrap/expect/panic in non-test code".
+# `clippy.toml` exempts test code. Whole lint groups (pedantic, nursery,
+# restriction) are deliberately not enabled; add individual lints instead.
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "deny"
+unimplemented = "deny"
+dbg_macro = "deny"

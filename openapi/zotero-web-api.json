@@ -99,10 +99,10 @@
             }
           },
           "304": {
-            "description": "Not Modified."
+            "$ref": "#/components/responses/NotModified"
           },
           "400": {
-            "description": "Bad Request. Invalid parameter, type/field, or unparseable JSON."
+            "$ref": "#/components/responses/BadRequest"
           }
         }
       }
@@ -144,10 +144,10 @@
             }
           },
           "304": {
-            "description": "Not Modified."
+            "$ref": "#/components/responses/NotModified"
           },
           "400": {
-            "description": "Bad Request. Invalid parameter, type/field, or unparseable JSON."
+            "$ref": "#/components/responses/BadRequest"
           }
         }
       }
@@ -198,10 +198,10 @@
             }
           },
           "304": {
-            "description": "Not Modified."
+            "$ref": "#/components/responses/NotModified"
           },
           "400": {
-            "description": "Bad Request. Invalid parameter, type/field, or unparseable JSON."
+            "$ref": "#/components/responses/BadRequest"
           }
         }
       }
@@ -252,10 +252,10 @@
             }
           },
           "304": {
-            "description": "Not Modified."
+            "$ref": "#/components/responses/NotModified"
           },
           "400": {
-            "description": "Bad Request. Invalid parameter, type/field, or unparseable JSON."
+            "$ref": "#/components/responses/BadRequest"
           }
         }
       }
@@ -297,10 +297,10 @@
             }
           },
           "304": {
-            "description": "Not Modified."
+            "$ref": "#/components/responses/NotModified"
           },
           "400": {
-            "description": "Bad Request. Invalid parameter, type/field, or unparseable JSON."
+            "$ref": "#/components/responses/BadRequest"
           }
         }
       }
@@ -346,10 +346,10 @@
             }
           },
           "304": {
-            "description": "Not Modified."
+            "$ref": "#/components/responses/NotModified"
           },
           "400": {
-            "description": "Bad Request. Invalid parameter, type/field, or unparseable JSON."
+            "$ref": "#/components/responses/BadRequest"
           }
         }
       }
@@ -415,7 +415,7 @@
             }
           },
           "403": {
-            "description": "Forbidden. Invalid API key, insufficient privileges."
+            "$ref": "#/components/responses/Forbidden"
           }
         }
       }
@@ -449,7 +449,7 @@
             }
           },
           "403": {
-            "description": "Forbidden. Invalid API key, insufficient privileges."
+            "$ref": "#/components/responses/Forbidden"
           }
         }
       },
@@ -473,7 +473,7 @@
             "description": "Key deleted."
           },
           "403": {
-            "description": "Forbidden. Invalid API key, insufficient privileges."
+            "$ref": "#/components/responses/Forbidden"
           }
         }
       }
@@ -552,10 +552,10 @@
             }
           },
           "403": {
-            "description": "Forbidden. Invalid API key, insufficient privileges."
+            "$ref": "#/components/responses/Forbidden"
           },
           "404": {
-            "description": "Not Found."
+            "$ref": "#/components/responses/NotFound"
           }
         }
       }
@@ -600,10 +600,10 @@
             }
           },
           "403": {
-            "description": "Forbidden. Invalid API key, insufficient privileges."
+            "$ref": "#/components/responses/Forbidden"
           },
           "404": {
-            "description": "Not Found."
+            "$ref": "#/components/responses/NotFound"
           }
         }
       }
@@ -694,25 +694,22 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "array",
-                  "items": {
-                    "$ref": "#/components/schemas/Collection"
-                  }
+                  "$ref": "#/components/schemas/CollectionsResponse"
                 }
               }
             }
           },
           "304": {
-            "description": "Not Modified."
+            "$ref": "#/components/responses/NotModified"
           },
           "400": {
-            "description": "Bad Request. Invalid parameter, type/field, or unparseable JSON."
+            "$ref": "#/components/responses/BadRequest"
           },
           "403": {
-            "description": "Forbidden. Invalid API key, insufficient privileges."
+            "$ref": "#/components/responses/Forbidden"
           },
           "404": {
-            "description": "Not Found."
+            "$ref": "#/components/responses/NotFound"
           }
         }
       },
@@ -778,19 +775,19 @@
             }
           },
           "400": {
-            "description": "Bad Request. Invalid parameter, type/field, or unparseable JSON."
+            "$ref": "#/components/responses/BadRequest"
           },
           "403": {
-            "description": "Forbidden. Invalid API key, insufficient privileges."
+            "$ref": "#/components/responses/Forbidden"
           },
           "409": {
-            "description": "Conflict. Library is locked."
+            "$ref": "#/components/responses/Conflict"
           },
           "412": {
-            "description": "Precondition Failed. Version mismatch or duplicate write token."
+            "$ref": "#/components/responses/PreconditionFailed"
           },
           "413": {
-            "description": "Request Entity Too Large. Too many items or quota exceeded."
+            "$ref": "#/components/responses/PayloadTooLarge"
           }
         }
       },
@@ -835,16 +832,16 @@
             }
           },
           "403": {
-            "description": "Forbidden. Invalid API key, insufficient privileges."
+            "$ref": "#/components/responses/Forbidden"
           },
           "409": {
-            "description": "Conflict. Library is locked."
+            "$ref": "#/components/responses/Conflict"
           },
           "412": {
-            "description": "Precondition Failed. Version mismatch or duplicate write token."
+            "$ref": "#/components/responses/PreconditionFailed"
           },
           "428": {
-            "description": "Precondition Required. If-Unmodified-Since-Version missing."
+            "$ref": "#/components/responses/PreconditionRequired"
           }
         }
       }
@@ -935,16 +932,16 @@
             }
           },
           "304": {
-            "description": "Not Modified."
+            "$ref": "#/components/responses/NotModified"
           },
           "400": {
-            "description": "Bad Request. Invalid parameter, type/field, or unparseable JSON."
+            "$ref": "#/components/responses/BadRequest"
           },
           "403": {
-            "description": "Forbidden. Invalid API key, insufficient privileges."
+            "$ref": "#/components/responses/Forbidden"
           },
           "404": {
-            "description": "Not Found."
+            "$ref": "#/components/responses/NotFound"
           }
         }
       }
@@ -1007,13 +1004,13 @@
             }
           },
           "304": {
-            "description": "Not Modified."
+            "$ref": "#/components/responses/NotModified"
           },
           "403": {
-            "description": "Forbidden. Invalid API key, insufficient privileges."
+            "$ref": "#/components/responses/Forbidden"
           },
           "404": {
-            "description": "Not Found."
+            "$ref": "#/components/responses/NotFound"
           }
         }
       },
@@ -1075,16 +1072,16 @@
             }
           },
           "400": {
-            "description": "Bad Request. Invalid parameter, type/field, or unparseable JSON."
+            "$ref": "#/components/responses/BadRequest"
           },
           "403": {
-            "description": "Forbidden. Invalid API key, insufficient privileges."
+            "$ref": "#/components/responses/Forbidden"
           },
           "409": {
-            "description": "Conflict. Library is locked."
+            "$ref": "#/components/responses/Conflict"
           },
           "412": {
-            "description": "Precondition Failed. Version mismatch or duplicate write token."
+            "$ref": "#/components/responses/PreconditionFailed"
           }
         }
       },
@@ -1139,16 +1136,16 @@
             }
           },
           "400": {
-            "description": "Bad Request. Invalid parameter, type/field, or unparseable JSON."
+            "$ref": "#/components/responses/BadRequest"
           },
           "403": {
-            "description": "Forbidden. Invalid API key, insufficient privileges."
+            "$ref": "#/components/responses/Forbidden"
           },
           "409": {
-            "description": "Conflict. Library is locked."
+            "$ref": "#/components/responses/Conflict"
           },
           "412": {
-            "description": "Precondition Failed. Version mismatch or duplicate write token."
+            "$ref": "#/components/responses/PreconditionFailed"
           }
         }
       },
@@ -1193,16 +1190,16 @@
             }
           },
           "403": {
-            "description": "Forbidden. Invalid API key, insufficient privileges."
+            "$ref": "#/components/responses/Forbidden"
           },
           "409": {
-            "description": "Conflict. Library is locked."
+            "$ref": "#/components/responses/Conflict"
           },
           "412": {
-            "description": "Precondition Failed. Version mismatch or duplicate write token."
+            "$ref": "#/components/responses/PreconditionFailed"
           },
           "428": {
-            "description": "Precondition Required. If-Unmodified-Since-Version missing."
+            "$ref": "#/components/responses/PreconditionRequired"
           }
         }
       }
@@ -1293,16 +1290,16 @@
             }
           },
           "304": {
-            "description": "Not Modified."
+            "$ref": "#/components/responses/NotModified"
           },
           "400": {
-            "description": "Bad Request. Invalid parameter, type/field, or unparseable JSON."
+            "$ref": "#/components/responses/BadRequest"
           },
           "403": {
-            "description": "Forbidden. Invalid API key, insufficient privileges."
+            "$ref": "#/components/responses/Forbidden"
           },
           "404": {
-            "description": "Not Found."
+            "$ref": "#/components/responses/NotFound"
           }
         }
       }
@@ -1317,17 +1314,7 @@
         "description": "Returns all items excluding trashed. Supports search, sort, pagination, format=versions/keys for sync.",
         "parameters": [
           {
-            "name": "libraryType",
-            "in": "path",
-            "required": true,
-            "description": "Whether the library belongs to a user or a group.",
-            "schema": {
-              "type": "string",
-              "enum": [
-                "users",
-                "groups"
-              ]
-            }
+            "$ref": "#/components/parameters/LibraryType"
           },
           {
             "name": "libraryId",
@@ -1359,35 +1346,7 @@
             }
           },
           {
-            "name": "format",
-            "in": "query",
-            "required": false,
-            "description": "Output format. json=JSON array/object, keys=newline keys, versions=key→version map, atom=Atom feed, bib=bibliography XHTML, others=export formats.",
-            "schema": {
-              "type": "string",
-              "enum": [
-                "json",
-                "keys",
-                "versions",
-                "atom",
-                "bib",
-                "bibtex",
-                "biblatex",
-                "bookmarks",
-                "coins",
-                "csljson",
-                "csv",
-                "mods",
-                "refer",
-                "rdf_bibliontology",
-                "rdf_dc",
-                "rdf_zotero",
-                "ris",
-                "tei",
-                "wikipedia"
-              ],
-              "default": "json"
-            }
+            "$ref": "#/components/parameters/Format"
           },
           {
             "name": "include",
@@ -1411,50 +1370,16 @@
             }
           },
           {
-            "name": "sort",
-            "in": "query",
-            "required": false,
-            "description": "Field to sort by. numItems is for tags only.",
-            "schema": {
-              "type": "string",
-              "enum": [
-                "dateAdded",
-                "dateModified",
-                "title",
-                "creator",
-                "itemType",
-                "date",
-                "publisher",
-                "publicationTitle",
-                "journalAbbreviation",
-                "language",
-                "accessDate",
-                "libraryCatalog",
-                "callNumber",
-                "rights",
-                "addedBy",
-                "numItems"
-              ]
-            }
+            "$ref": "#/components/parameters/Sort"
           },
           {
-            "name": "direction",
-            "in": "query",
-            "required": false,
-            "description": "Sort direction.",
-            "schema": {
-              "type": "string",
-              "enum": [
-                "asc",
-                "desc"
-              ]
-            }
+            "$ref": "#/components/parameters/Direction"
           },
           {
             "name": "limit",
             "in": "query",
             "required": false,
-            "description": "Max results (1–100 Web API). Required for export formats.",
+            "description": "Max results (1\u2013100 Web API). Required for export formats.",
             "schema": {
               "type": "integer",
               "minimum": 1,
@@ -1483,18 +1408,7 @@
             }
           },
           {
-            "name": "qmode",
-            "in": "query",
-            "required": false,
-            "description": "Quick search mode for items. 'everything' includes full-text content.",
-            "schema": {
-              "type": "string",
-              "enum": [
-                "titleCreatorYear",
-                "everything"
-              ],
-              "default": "titleCreatorYear"
-            }
+            "$ref": "#/components/parameters/QModeItems"
           },
           {
             "name": "itemType",
@@ -1524,18 +1438,7 @@
             }
           },
           {
-            "name": "includeTrashed",
-            "in": "query",
-            "required": false,
-            "description": "Include trashed items.",
-            "schema": {
-              "type": "integer",
-              "enum": [
-                0,
-                1
-              ],
-              "default": 0
-            }
+            "$ref": "#/components/parameters/IncludeTrashed"
           },
           {
             "name": "If-Modified-Since-Version",
@@ -1566,18 +1469,7 @@
             }
           },
           {
-            "name": "linkwrap",
-            "in": "query",
-            "required": false,
-            "description": "Set to 1 to wrap URLs/DOIs as links in bib/citation output.",
-            "schema": {
-              "type": "integer",
-              "enum": [
-                0,
-                1
-              ],
-              "default": 0
-            }
+            "$ref": "#/components/parameters/Linkwrap"
           }
         ],
         "responses": {
@@ -1608,28 +1500,25 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "array",
-                  "items": {
-                    "$ref": "#/components/schemas/Item"
-                  }
+                  "$ref": "#/components/schemas/ItemsResponse"
                 }
               }
             }
           },
           "304": {
-            "description": "Not Modified."
+            "$ref": "#/components/responses/NotModified"
           },
           "400": {
-            "description": "Bad Request. Invalid parameter, type/field, or unparseable JSON."
+            "$ref": "#/components/responses/BadRequest"
           },
           "403": {
-            "description": "Forbidden. Invalid API key, insufficient privileges."
+            "$ref": "#/components/responses/Forbidden"
           },
           "404": {
-            "description": "Not Found."
+            "$ref": "#/components/responses/NotFound"
           },
           "429": {
-            "description": "Too Many Requests. Rate limited; honor Retry-After."
+            "$ref": "#/components/responses/TooManyRequests"
           }
         }
       },
@@ -1695,19 +1584,19 @@
             }
           },
           "400": {
-            "description": "Bad Request. Invalid parameter, type/field, or unparseable JSON."
+            "$ref": "#/components/responses/BadRequest"
           },
           "403": {
-            "description": "Forbidden. Invalid API key, insufficient privileges."
+            "$ref": "#/components/responses/Forbidden"
           },
           "409": {
-            "description": "Conflict. Library is locked."
+            "$ref": "#/components/responses/Conflict"
           },
           "412": {
-            "description": "Precondition Failed. Version mismatch or duplicate write token."
+            "$ref": "#/components/responses/PreconditionFailed"
           },
           "413": {
-            "description": "Request Entity Too Large. Too many items or quota exceeded."
+            "$ref": "#/components/responses/PayloadTooLarge"
           }
         }
       },
@@ -1752,16 +1641,16 @@
             }
           },
           "403": {
-            "description": "Forbidden. Invalid API key, insufficient privileges."
+            "$ref": "#/components/responses/Forbidden"
           },
           "409": {
-            "description": "Conflict. Library is locked."
+            "$ref": "#/components/responses/Conflict"
           },
           "412": {
-            "description": "Precondition Failed. Version mismatch or duplicate write token."
+            "$ref": "#/components/responses/PreconditionFailed"
           },
           "428": {
-            "description": "Precondition Required. If-Unmodified-Since-Version missing."
+            "$ref": "#/components/responses/PreconditionRequired"
           }
         }
       }
@@ -1776,17 +1665,7 @@
         "description": "Returns top-level items excluding trashed and child items.",
         "parameters": [
           {
-            "name": "libraryType",
-            "in": "path",
-            "required": true,
-            "description": "Whether the library belongs to a user or a group.",
-            "schema": {
-              "type": "string",
-              "enum": [
-                "users",
-                "groups"
-              ]
-            }
+            "$ref": "#/components/parameters/LibraryType"
           },
           {
             "name": "libraryId",
@@ -1818,35 +1697,7 @@
             }
           },
           {
-            "name": "format",
-            "in": "query",
-            "required": false,
-            "description": "Output format. json=JSON array/object, keys=newline keys, versions=key→version map, atom=Atom feed, bib=bibliography XHTML, others=export formats.",
-            "schema": {
-              "type": "string",
-              "enum": [
-                "json",
-                "keys",
-                "versions",
-                "atom",
-                "bib",
-                "bibtex",
-                "biblatex",
-                "bookmarks",
-                "coins",
-                "csljson",
-                "csv",
-                "mods",
-                "refer",
-                "rdf_bibliontology",
-                "rdf_dc",
-                "rdf_zotero",
-                "ris",
-                "tei",
-                "wikipedia"
-              ],
-              "default": "json"
-            }
+            "$ref": "#/components/parameters/Format"
           },
           {
             "name": "include",
@@ -1870,50 +1721,16 @@
             }
           },
           {
-            "name": "sort",
-            "in": "query",
-            "required": false,
-            "description": "Field to sort by. numItems is for tags only.",
-            "schema": {
-              "type": "string",
-              "enum": [
-                "dateAdded",
-                "dateModified",
-                "title",
-                "creator",
-                "itemType",
-                "date",
-                "publisher",
-                "publicationTitle",
-                "journalAbbreviation",
-                "language",
-                "accessDate",
-                "libraryCatalog",
-                "callNumber",
-                "rights",
-                "addedBy",
-                "numItems"
-              ]
-            }
+            "$ref": "#/components/parameters/Sort"
           },
           {
-            "name": "direction",
-            "in": "query",
-            "required": false,
-            "description": "Sort direction.",
-            "schema": {
-              "type": "string",
-              "enum": [
-                "asc",
-                "desc"
-              ]
-            }
+            "$ref": "#/components/parameters/Direction"
           },
           {
             "name": "limit",
             "in": "query",
             "required": false,
-            "description": "Max results (1–100 Web API). Required for export formats.",
+            "description": "Max results (1\u2013100 Web API). Required for export formats.",
             "schema": {
               "type": "integer",
               "minimum": 1,
@@ -1942,18 +1759,7 @@
             }
           },
           {
-            "name": "qmode",
-            "in": "query",
-            "required": false,
-            "description": "Quick search mode for items. 'everything' includes full-text content.",
-            "schema": {
-              "type": "string",
-              "enum": [
-                "titleCreatorYear",
-                "everything"
-              ],
-              "default": "titleCreatorYear"
-            }
+            "$ref": "#/components/parameters/QModeItems"
           },
           {
             "name": "itemType",
@@ -1983,18 +1789,7 @@
             }
           },
           {
-            "name": "includeTrashed",
-            "in": "query",
-            "required": false,
-            "description": "Include trashed items.",
-            "schema": {
-              "type": "integer",
-              "enum": [
-                0,
-                1
-              ],
-              "default": 0
-            }
+            "$ref": "#/components/parameters/IncludeTrashed"
           },
           {
             "name": "If-Modified-Since-Version",
@@ -2025,18 +1820,7 @@
             }
           },
           {
-            "name": "linkwrap",
-            "in": "query",
-            "required": false,
-            "description": "Set to 1 to wrap URLs/DOIs as links in bib/citation output.",
-            "schema": {
-              "type": "integer",
-              "enum": [
-                0,
-                1
-              ],
-              "default": 0
-            }
+            "$ref": "#/components/parameters/Linkwrap"
           }
         ],
         "responses": {
@@ -2076,16 +1860,16 @@
             }
           },
           "304": {
-            "description": "Not Modified."
+            "$ref": "#/components/responses/NotModified"
           },
           "400": {
-            "description": "Bad Request. Invalid parameter, type/field, or unparseable JSON."
+            "$ref": "#/components/responses/BadRequest"
           },
           "403": {
-            "description": "Forbidden. Invalid API key, insufficient privileges."
+            "$ref": "#/components/responses/Forbidden"
           },
           "404": {
-            "description": "Not Found."
+            "$ref": "#/components/responses/NotFound"
           }
         }
       }
@@ -2173,16 +1957,16 @@
             }
           },
           "304": {
-            "description": "Not Modified."
+            "$ref": "#/components/responses/NotModified"
           },
           "400": {
-            "description": "Bad Request. Invalid parameter, type/field, or unparseable JSON."
+            "$ref": "#/components/responses/BadRequest"
           },
           "403": {
-            "description": "Forbidden. Invalid API key, insufficient privileges."
+            "$ref": "#/components/responses/Forbidden"
           },
           "404": {
-            "description": "Not Found."
+            "$ref": "#/components/responses/NotFound"
           }
         }
       }
@@ -2245,13 +2029,13 @@
             }
           },
           "304": {
-            "description": "Not Modified."
+            "$ref": "#/components/responses/NotModified"
           },
           "403": {
-            "description": "Forbidden. Invalid API key, insufficient privileges."
+            "$ref": "#/components/responses/Forbidden"
           },
           "404": {
-            "description": "Not Found."
+            "$ref": "#/components/responses/NotFound"
           }
         }
       },
@@ -2306,16 +2090,16 @@
             }
           },
           "400": {
-            "description": "Bad Request. Invalid parameter, type/field, or unparseable JSON."
+            "$ref": "#/components/responses/BadRequest"
           },
           "403": {
-            "description": "Forbidden. Invalid API key, insufficient privileges."
+            "$ref": "#/components/responses/Forbidden"
           },
           "409": {
-            "description": "Conflict. Library is locked."
+            "$ref": "#/components/responses/Conflict"
           },
           "412": {
-            "description": "Precondition Failed. Version mismatch or duplicate write token."
+            "$ref": "#/components/responses/PreconditionFailed"
           }
         }
       },
@@ -2370,16 +2154,16 @@
             }
           },
           "400": {
-            "description": "Bad Request. Invalid parameter, type/field, or unparseable JSON."
+            "$ref": "#/components/responses/BadRequest"
           },
           "403": {
-            "description": "Forbidden. Invalid API key, insufficient privileges."
+            "$ref": "#/components/responses/Forbidden"
           },
           "409": {
-            "description": "Conflict. Library is locked."
+            "$ref": "#/components/responses/Conflict"
           },
           "412": {
-            "description": "Precondition Failed. Version mismatch or duplicate write token."
+            "$ref": "#/components/responses/PreconditionFailed"
           }
         }
       },
@@ -2424,16 +2208,16 @@
             }
           },
           "403": {
-            "description": "Forbidden. Invalid API key, insufficient privileges."
+            "$ref": "#/components/responses/Forbidden"
           },
           "409": {
-            "description": "Conflict. Library is locked."
+            "$ref": "#/components/responses/Conflict"
           },
           "412": {
-            "description": "Precondition Failed. Version mismatch or duplicate write token."
+            "$ref": "#/components/responses/PreconditionFailed"
           },
           "428": {
-            "description": "Precondition Required. If-Unmodified-Since-Version missing."
+            "$ref": "#/components/responses/PreconditionRequired"
           }
         }
       }
@@ -2533,16 +2317,16 @@
             }
           },
           "304": {
-            "description": "Not Modified."
+            "$ref": "#/components/responses/NotModified"
           },
           "400": {
-            "description": "Bad Request. Invalid parameter, type/field, or unparseable JSON."
+            "$ref": "#/components/responses/BadRequest"
           },
           "403": {
-            "description": "Forbidden. Invalid API key, insufficient privileges."
+            "$ref": "#/components/responses/Forbidden"
           },
           "404": {
-            "description": "Not Found."
+            "$ref": "#/components/responses/NotFound"
           }
         }
       }
@@ -2657,16 +2441,16 @@
             }
           },
           "304": {
-            "description": "Not Modified."
+            "$ref": "#/components/responses/NotModified"
           },
           "400": {
-            "description": "Bad Request. Invalid parameter, type/field, or unparseable JSON."
+            "$ref": "#/components/responses/BadRequest"
           },
           "403": {
-            "description": "Forbidden. Invalid API key, insufficient privileges."
+            "$ref": "#/components/responses/Forbidden"
           },
           "404": {
-            "description": "Not Found."
+            "$ref": "#/components/responses/NotFound"
           }
         }
       }
@@ -2772,16 +2556,16 @@
             }
           },
           "304": {
-            "description": "Not Modified."
+            "$ref": "#/components/responses/NotModified"
           },
           "400": {
-            "description": "Bad Request. Invalid parameter, type/field, or unparseable JSON."
+            "$ref": "#/components/responses/BadRequest"
           },
           "403": {
-            "description": "Forbidden. Invalid API key, insufficient privileges."
+            "$ref": "#/components/responses/Forbidden"
           },
           "404": {
-            "description": "Not Found."
+            "$ref": "#/components/responses/NotFound"
           }
         }
       }
@@ -2869,16 +2653,16 @@
             }
           },
           "304": {
-            "description": "Not Modified."
+            "$ref": "#/components/responses/NotModified"
           },
           "400": {
-            "description": "Bad Request. Invalid parameter, type/field, or unparseable JSON."
+            "$ref": "#/components/responses/BadRequest"
           },
           "403": {
-            "description": "Forbidden. Invalid API key, insufficient privileges."
+            "$ref": "#/components/responses/Forbidden"
           },
           "404": {
-            "description": "Not Found."
+            "$ref": "#/components/responses/NotFound"
           }
         }
       }
@@ -2957,16 +2741,16 @@
             }
           },
           "304": {
-            "description": "Not Modified."
+            "$ref": "#/components/responses/NotModified"
           },
           "400": {
-            "description": "Bad Request. Invalid parameter, type/field, or unparseable JSON."
+            "$ref": "#/components/responses/BadRequest"
           },
           "403": {
-            "description": "Forbidden. Invalid API key, insufficient privileges."
+            "$ref": "#/components/responses/Forbidden"
           },
           "404": {
-            "description": "Not Found."
+            "$ref": "#/components/responses/NotFound"
           }
         }
       },
@@ -3032,19 +2816,19 @@
             }
           },
           "400": {
-            "description": "Bad Request. Invalid parameter, type/field, or unparseable JSON."
+            "$ref": "#/components/responses/BadRequest"
           },
           "403": {
-            "description": "Forbidden. Invalid API key, insufficient privileges."
+            "$ref": "#/components/responses/Forbidden"
           },
           "409": {
-            "description": "Conflict. Library is locked."
+            "$ref": "#/components/responses/Conflict"
           },
           "412": {
-            "description": "Precondition Failed. Version mismatch or duplicate write token."
+            "$ref": "#/components/responses/PreconditionFailed"
           },
           "413": {
-            "description": "Request Entity Too Large. Too many items or quota exceeded."
+            "$ref": "#/components/responses/PayloadTooLarge"
           }
         }
       },
@@ -3089,16 +2873,16 @@
             }
           },
           "403": {
-            "description": "Forbidden. Invalid API key, insufficient privileges."
+            "$ref": "#/components/responses/Forbidden"
           },
           "409": {
-            "description": "Conflict. Library is locked."
+            "$ref": "#/components/responses/Conflict"
           },
           "412": {
-            "description": "Precondition Failed. Version mismatch or duplicate write token."
+            "$ref": "#/components/responses/PreconditionFailed"
           },
           "428": {
-            "description": "Precondition Required. If-Unmodified-Since-Version missing."
+            "$ref": "#/components/responses/PreconditionRequired"
           }
         }
       }
@@ -3149,13 +2933,13 @@
             }
           },
           "304": {
-            "description": "Not Modified."
+            "$ref": "#/components/responses/NotModified"
           },
           "403": {
-            "description": "Forbidden. Invalid API key, insufficient privileges."
+            "$ref": "#/components/responses/Forbidden"
           },
           "404": {
-            "description": "Not Found."
+            "$ref": "#/components/responses/NotFound"
           }
         }
       },
@@ -3200,16 +2984,16 @@
             }
           },
           "403": {
-            "description": "Forbidden. Invalid API key, insufficient privileges."
+            "$ref": "#/components/responses/Forbidden"
           },
           "409": {
-            "description": "Conflict. Library is locked."
+            "$ref": "#/components/responses/Conflict"
           },
           "412": {
-            "description": "Precondition Failed. Version mismatch or duplicate write token."
+            "$ref": "#/components/responses/PreconditionFailed"
           },
           "428": {
-            "description": "Precondition Required. If-Unmodified-Since-Version missing."
+            "$ref": "#/components/responses/PreconditionRequired"
           }
         }
       }
@@ -3300,16 +3084,16 @@
             }
           },
           "304": {
-            "description": "Not Modified."
+            "$ref": "#/components/responses/NotModified"
           },
           "400": {
-            "description": "Bad Request. Invalid parameter, type/field, or unparseable JSON."
+            "$ref": "#/components/responses/BadRequest"
           },
           "403": {
-            "description": "Forbidden. Invalid API key, insufficient privileges."
+            "$ref": "#/components/responses/Forbidden"
           },
           "404": {
-            "description": "Not Found."
+            "$ref": "#/components/responses/NotFound"
           }
         }
       },
@@ -3354,16 +3138,16 @@
             }
           },
           "403": {
-            "description": "Forbidden. Invalid API key, insufficient privileges."
+            "$ref": "#/components/responses/Forbidden"
           },
           "409": {
-            "description": "Conflict. Library is locked."
+            "$ref": "#/components/responses/Conflict"
           },
           "412": {
-            "description": "Precondition Failed. Version mismatch or duplicate write token."
+            "$ref": "#/components/responses/PreconditionFailed"
           },
           "428": {
-            "description": "Precondition Required. If-Unmodified-Since-Version missing."
+            "$ref": "#/components/responses/PreconditionRequired"
           }
         }
       }
@@ -3448,16 +3232,16 @@
             }
           },
           "304": {
-            "description": "Not Modified."
+            "$ref": "#/components/responses/NotModified"
           },
           "400": {
-            "description": "Bad Request. Invalid parameter, type/field, or unparseable JSON."
+            "$ref": "#/components/responses/BadRequest"
           },
           "403": {
-            "description": "Forbidden. Invalid API key, insufficient privileges."
+            "$ref": "#/components/responses/Forbidden"
           },
           "404": {
-            "description": "Not Found."
+            "$ref": "#/components/responses/NotFound"
           }
         }
       }
@@ -3542,16 +3326,16 @@
             }
           },
           "304": {
-            "description": "Not Modified."
+            "$ref": "#/components/responses/NotModified"
           },
           "400": {
-            "description": "Bad Request. Invalid parameter, type/field, or unparseable JSON."
+            "$ref": "#/components/responses/BadRequest"
           },
           "403": {
-            "description": "Forbidden. Invalid API key, insufficient privileges."
+            "$ref": "#/components/responses/Forbidden"
           },
           "404": {
-            "description": "Not Found."
+            "$ref": "#/components/responses/NotFound"
           }
         }
       }
@@ -3651,16 +3435,16 @@
             }
           },
           "304": {
-            "description": "Not Modified."
+            "$ref": "#/components/responses/NotModified"
           },
           "400": {
-            "description": "Bad Request. Invalid parameter, type/field, or unparseable JSON."
+            "$ref": "#/components/responses/BadRequest"
           },
           "403": {
-            "description": "Forbidden. Invalid API key, insufficient privileges."
+            "$ref": "#/components/responses/Forbidden"
           },
           "404": {
-            "description": "Not Found."
+            "$ref": "#/components/responses/NotFound"
           }
         }
       }
@@ -3675,17 +3459,7 @@
         "description": "Returns tags assigned to top-level items.",
         "parameters": [
           {
-            "name": "libraryType",
-            "in": "path",
-            "required": true,
-            "description": "Whether the library belongs to a user or a group.",
-            "schema": {
-              "type": "string",
-              "enum": [
-                "users",
-                "groups"
-              ]
-            }
+            "$ref": "#/components/parameters/LibraryType"
           },
           {
             "name": "libraryId",
@@ -3717,81 +3491,19 @@
             }
           },
           {
-            "name": "format",
-            "in": "query",
-            "required": false,
-            "description": "Output format. json=JSON array/object, keys=newline keys, versions=key→version map, atom=Atom feed, bib=bibliography XHTML, others=export formats.",
-            "schema": {
-              "type": "string",
-              "enum": [
-                "json",
-                "keys",
-                "versions",
-                "atom",
-                "bib",
-                "bibtex",
-                "biblatex",
-                "bookmarks",
-                "coins",
-                "csljson",
-                "csv",
-                "mods",
-                "refer",
-                "rdf_bibliontology",
-                "rdf_dc",
-                "rdf_zotero",
-                "ris",
-                "tei",
-                "wikipedia"
-              ],
-              "default": "json"
-            }
+            "$ref": "#/components/parameters/Format"
           },
           {
-            "name": "sort",
-            "in": "query",
-            "required": false,
-            "description": "Field to sort by. numItems is for tags only.",
-            "schema": {
-              "type": "string",
-              "enum": [
-                "dateAdded",
-                "dateModified",
-                "title",
-                "creator",
-                "itemType",
-                "date",
-                "publisher",
-                "publicationTitle",
-                "journalAbbreviation",
-                "language",
-                "accessDate",
-                "libraryCatalog",
-                "callNumber",
-                "rights",
-                "addedBy",
-                "numItems"
-              ]
-            }
+            "$ref": "#/components/parameters/Sort"
           },
           {
-            "name": "direction",
-            "in": "query",
-            "required": false,
-            "description": "Sort direction.",
-            "schema": {
-              "type": "string",
-              "enum": [
-                "asc",
-                "desc"
-              ]
-            }
+            "$ref": "#/components/parameters/Direction"
           },
           {
             "name": "limit",
             "in": "query",
             "required": false,
-            "description": "Max results (1–100 Web API). Required for export formats.",
+            "description": "Max results (1\u2013100 Web API). Required for export formats.",
             "schema": {
               "type": "integer",
               "minimum": 1,
@@ -3858,16 +3570,16 @@
             }
           },
           "304": {
-            "description": "Not Modified."
+            "$ref": "#/components/responses/NotModified"
           },
           "400": {
-            "description": "Bad Request. Invalid parameter, type/field, or unparseable JSON."
+            "$ref": "#/components/responses/BadRequest"
           },
           "403": {
-            "description": "Forbidden. Invalid API key, insufficient privileges."
+            "$ref": "#/components/responses/Forbidden"
           },
           "404": {
-            "description": "Not Found."
+            "$ref": "#/components/responses/NotFound"
           }
         }
       }
@@ -3882,17 +3594,7 @@
         "description": "Returns tags assigned to items in the trash.",
         "parameters": [
           {
-            "name": "libraryType",
-            "in": "path",
-            "required": true,
-            "description": "Whether the library belongs to a user or a group.",
-            "schema": {
-              "type": "string",
-              "enum": [
-                "users",
-                "groups"
-              ]
-            }
+            "$ref": "#/components/parameters/LibraryType"
           },
           {
             "name": "libraryId",
@@ -3924,81 +3626,19 @@
             }
           },
           {
-            "name": "format",
-            "in": "query",
-            "required": false,
-            "description": "Output format. json=JSON array/object, keys=newline keys, versions=key→version map, atom=Atom feed, bib=bibliography XHTML, others=export formats.",
-            "schema": {
-              "type": "string",
-              "enum": [
-                "json",
-                "keys",
-                "versions",
-                "atom",
-                "bib",
-                "bibtex",
-                "biblatex",
-                "bookmarks",
-                "coins",
-                "csljson",
-                "csv",
-                "mods",
-                "refer",
-                "rdf_bibliontology",
-                "rdf_dc",
-                "rdf_zotero",
-                "ris",
-                "tei",
-                "wikipedia"
-              ],
-              "default": "json"
-            }
+            "$ref": "#/components/parameters/Format"
           },
           {
-            "name": "sort",
-            "in": "query",
-            "required": false,
-            "description": "Field to sort by. numItems is for tags only.",
-            "schema": {
-              "type": "string",
-              "enum": [
-                "dateAdded",
-                "dateModified",
-                "title",
-                "creator",
-                "itemType",
-                "date",
-                "publisher",
-                "publicationTitle",
-                "journalAbbreviation",
-                "language",
-                "accessDate",
-                "libraryCatalog",
-                "callNumber",
-                "rights",
-                "addedBy",
-                "numItems"
-              ]
-            }
+            "$ref": "#/components/parameters/Sort"
           },
           {
-            "name": "direction",
-            "in": "query",
-            "required": false,
-            "description": "Sort direction.",
-            "schema": {
-              "type": "string",
-              "enum": [
-                "asc",
-                "desc"
-              ]
-            }
+            "$ref": "#/components/parameters/Direction"
           },
           {
             "name": "limit",
             "in": "query",
             "required": false,
-            "description": "Max results (1–100 Web API). Required for export formats.",
+            "description": "Max results (1\u2013100 Web API). Required for export formats.",
             "schema": {
               "type": "integer",
               "minimum": 1,
@@ -4065,16 +3705,16 @@
             }
           },
           "304": {
-            "description": "Not Modified."
+            "$ref": "#/components/responses/NotModified"
           },
           "400": {
-            "description": "Bad Request. Invalid parameter, type/field, or unparseable JSON."
+            "$ref": "#/components/responses/BadRequest"
           },
           "403": {
-            "description": "Forbidden. Invalid API key, insufficient privileges."
+            "$ref": "#/components/responses/Forbidden"
           },
           "404": {
-            "description": "Not Found."
+            "$ref": "#/components/responses/NotFound"
           }
         }
       }
@@ -4159,16 +3799,16 @@
             }
           },
           "304": {
-            "description": "Not Modified."
+            "$ref": "#/components/responses/NotModified"
           },
           "400": {
-            "description": "Bad Request. Invalid parameter, type/field, or unparseable JSON."
+            "$ref": "#/components/responses/BadRequest"
           },
           "403": {
-            "description": "Forbidden. Invalid API key, insufficient privileges."
+            "$ref": "#/components/responses/Forbidden"
           },
           "404": {
-            "description": "Not Found."
+            "$ref": "#/components/responses/NotFound"
           }
         }
       }
@@ -4253,16 +3893,16 @@
             }
           },
           "304": {
-            "description": "Not Modified."
+            "$ref": "#/components/responses/NotModified"
           },
           "400": {
-            "description": "Bad Request. Invalid parameter, type/field, or unparseable JSON."
+            "$ref": "#/components/responses/BadRequest"
           },
           "403": {
-            "description": "Forbidden. Invalid API key, insufficient privileges."
+            "$ref": "#/components/responses/Forbidden"
           },
           "404": {
-            "description": "Not Found."
+            "$ref": "#/components/responses/NotFound"
           }
         }
       }
@@ -4277,17 +3917,7 @@
         "description": "Returns tags assigned to items in My Publications.",
         "parameters": [
           {
-            "name": "libraryType",
-            "in": "path",
-            "required": true,
-            "description": "Whether the library belongs to a user or a group.",
-            "schema": {
-              "type": "string",
-              "enum": [
-                "users",
-                "groups"
-              ]
-            }
+            "$ref": "#/components/parameters/LibraryType"
           },
           {
             "name": "libraryId",
@@ -4319,81 +3949,19 @@
             }
           },
           {
-            "name": "format",
-            "in": "query",
-            "required": false,
-            "description": "Output format. json=JSON array/object, keys=newline keys, versions=key→version map, atom=Atom feed, bib=bibliography XHTML, others=export formats.",
-            "schema": {
-              "type": "string",
-              "enum": [
-                "json",
-                "keys",
-                "versions",
-                "atom",
-                "bib",
-                "bibtex",
-                "biblatex",
-                "bookmarks",
-                "coins",
-                "csljson",
-                "csv",
-                "mods",
-                "refer",
-                "rdf_bibliontology",
-                "rdf_dc",
-                "rdf_zotero",
-                "ris",
-                "tei",
-                "wikipedia"
-              ],
-              "default": "json"
-            }
+            "$ref": "#/components/parameters/Format"
           },
           {
-            "name": "sort",
-            "in": "query",
-            "required": false,
-            "description": "Field to sort by. numItems is for tags only.",
-            "schema": {
-              "type": "string",
-              "enum": [
-                "dateAdded",
-                "dateModified",
-                "title",
-                "creator",
-                "itemType",
-                "date",
-                "publisher",
-                "publicationTitle",
-                "journalAbbreviation",
-                "language",
-                "accessDate",
-                "libraryCatalog",
-                "callNumber",
-                "rights",
-                "addedBy",
-                "numItems"
-              ]
-            }
+            "$ref": "#/components/parameters/Sort"
           },
           {
-            "name": "direction",
-            "in": "query",
-            "required": false,
-            "description": "Sort direction.",
-            "schema": {
-              "type": "string",
-              "enum": [
-                "asc",
-                "desc"
-              ]
-            }
+            "$ref": "#/components/parameters/Direction"
           },
           {
             "name": "limit",
             "in": "query",
             "required": false,
-            "description": "Max results (1–100 Web API). Required for export formats.",
+            "description": "Max results (1\u2013100 Web API). Required for export formats.",
             "schema": {
               "type": "integer",
               "minimum": 1,
@@ -4460,16 +4028,16 @@
             }
           },
           "304": {
-            "description": "Not Modified."
+            "$ref": "#/components/responses/NotModified"
           },
           "400": {
-            "description": "Bad Request. Invalid parameter, type/field, or unparseable JSON."
+            "$ref": "#/components/responses/BadRequest"
           },
           "403": {
-            "description": "Forbidden. Invalid API key, insufficient privileges."
+            "$ref": "#/components/responses/Forbidden"
           },
           "404": {
-            "description": "Not Found."
+            "$ref": "#/components/responses/NotFound"
           }
         }
       }
@@ -4520,13 +4088,13 @@
             }
           },
           "400": {
-            "description": "Bad Request. Invalid parameter, type/field, or unparseable JSON."
+            "$ref": "#/components/responses/BadRequest"
           },
           "403": {
-            "description": "Forbidden. Invalid API key, insufficient privileges."
+            "$ref": "#/components/responses/Forbidden"
           },
           "404": {
-            "description": "Not Found."
+            "$ref": "#/components/responses/NotFound"
           }
         }
       }
@@ -4538,7 +4106,7 @@
         ],
         "operationId": "listFulltextVersions",
         "summary": "Get full-text content versions",
-        "description": "Returns a map of item key → full-text content version for items modified since 'since'.",
+        "description": "Returns a map of item key \u2192 full-text content version for items modified since 'since'.",
         "parameters": [
           {
             "$ref": "#/components/parameters/LibraryType"
@@ -4558,7 +4126,7 @@
         ],
         "responses": {
           "200": {
-            "description": "Map of item key → version.",
+            "description": "Map of item key \u2192 version.",
             "headers": {
               "Last-Modified-Version": {
                 "description": "Current library (multi-object) or object (single-object) version.",
@@ -4577,13 +4145,13 @@
             }
           },
           "400": {
-            "description": "Bad Request. Invalid parameter, type/field, or unparseable JSON."
+            "$ref": "#/components/responses/BadRequest"
           },
           "403": {
-            "description": "Forbidden. Invalid API key, insufficient privileges."
+            "$ref": "#/components/responses/Forbidden"
           },
           "404": {
-            "description": "Not Found."
+            "$ref": "#/components/responses/NotFound"
           }
         }
       }
@@ -4634,10 +4202,10 @@
             }
           },
           "403": {
-            "description": "Forbidden. Invalid API key, insufficient privileges."
+            "$ref": "#/components/responses/Forbidden"
           },
           "404": {
-            "description": "Not Found."
+            "$ref": "#/components/responses/NotFound"
           }
         }
       },
@@ -4689,13 +4257,13 @@
             }
           },
           "400": {
-            "description": "Bad Request. Invalid parameter, type/field, or unparseable JSON."
+            "$ref": "#/components/responses/BadRequest"
           },
           "403": {
-            "description": "Forbidden. Invalid API key, insufficient privileges."
+            "$ref": "#/components/responses/Forbidden"
           },
           "404": {
-            "description": "Not Found."
+            "$ref": "#/components/responses/NotFound"
           }
         }
       }
@@ -4759,13 +4327,13 @@
             }
           },
           "403": {
-            "description": "Forbidden. Invalid API key, insufficient privileges."
+            "$ref": "#/components/responses/Forbidden"
           },
           "404": {
-            "description": "Not Found."
+            "$ref": "#/components/responses/NotFound"
           },
           "429": {
-            "description": "Too Many Requests. Rate limited; honor Retry-After."
+            "$ref": "#/components/responses/TooManyRequests"
           }
         }
       },
@@ -4823,7 +4391,7 @@
         },
         "responses": {
           "200": {
-            "description": "Upload authorization or exists confirmation. When called as a registration step (upload=...), the server returns 204 No Content; the generated client treats non-200 responses as errors — callers should catch the error and inspect the status code to distinguish registration success from 204.",
+            "description": "Upload authorization or exists confirmation. When called as a registration step (upload=...), the server returns 204 No Content; the generated client treats non-200 responses as errors \u2014 callers should catch the error and inspect the status code to distinguish registration success from 204.",
             "headers": {
               "Last-Modified-Version": {
                 "description": "Current library (multi-object) or object (single-object) version.",
@@ -4842,22 +4410,22 @@
             }
           },
           "403": {
-            "description": "Forbidden. Invalid API key, insufficient privileges."
+            "$ref": "#/components/responses/Forbidden"
           },
           "409": {
-            "description": "Conflict. Library is locked."
+            "$ref": "#/components/responses/Conflict"
           },
           "412": {
-            "description": "Precondition Failed. Version mismatch or duplicate write token."
+            "$ref": "#/components/responses/PreconditionFailed"
           },
           "413": {
-            "description": "Request Entity Too Large. Too many items or quota exceeded."
+            "$ref": "#/components/responses/PayloadTooLarge"
           },
           "428": {
-            "description": "Precondition Required. If-Unmodified-Since-Version missing."
+            "$ref": "#/components/responses/PreconditionRequired"
           },
           "429": {
-            "description": "Too Many Requests. Rate limited; honor Retry-After."
+            "$ref": "#/components/responses/TooManyRequests"
           }
         }
       },
@@ -4942,16 +4510,16 @@
             }
           },
           "403": {
-            "description": "Forbidden. Invalid API key, insufficient privileges."
+            "$ref": "#/components/responses/Forbidden"
           },
           "409": {
-            "description": "Conflict. Library is locked."
+            "$ref": "#/components/responses/Conflict"
           },
           "428": {
-            "description": "Precondition Required. If-Unmodified-Since-Version missing."
+            "$ref": "#/components/responses/PreconditionRequired"
           },
           "429": {
-            "description": "Too Many Requests. Rate limited; honor Retry-After."
+            "$ref": "#/components/responses/TooManyRequests"
           }
         }
       }
@@ -4993,11 +4561,7 @@
         "required": true,
         "description": "Whether the library belongs to a user or a group.",
         "schema": {
-          "type": "string",
-          "enum": [
-            "users",
-            "groups"
-          ]
+          "$ref": "#/components/schemas/LibraryType"
         }
       },
       "LibraryId": {
@@ -5073,31 +4637,9 @@
         "name": "format",
         "in": "query",
         "required": false,
-        "description": "Output format. json=JSON array/object, keys=newline keys, versions=key→version map, atom=Atom feed, bib=bibliography XHTML, others=export formats.",
+        "description": "Output format. json=JSON array/object, keys=newline keys, versions=key\u2192version map, atom=Atom feed, bib=bibliography XHTML, others=export formats.",
         "schema": {
-          "type": "string",
-          "enum": [
-            "json",
-            "keys",
-            "versions",
-            "atom",
-            "bib",
-            "bibtex",
-            "biblatex",
-            "bookmarks",
-            "coins",
-            "csljson",
-            "csv",
-            "mods",
-            "refer",
-            "rdf_bibliontology",
-            "rdf_dc",
-            "rdf_zotero",
-            "ris",
-            "tei",
-            "wikipedia"
-          ],
-          "default": "json"
+          "$ref": "#/components/schemas/OutputFormat"
         }
       },
       "Include": {
@@ -5138,25 +4680,7 @@
         "required": false,
         "description": "Field to sort by. numItems is for tags only.",
         "schema": {
-          "type": "string",
-          "enum": [
-            "dateAdded",
-            "dateModified",
-            "title",
-            "creator",
-            "itemType",
-            "date",
-            "publisher",
-            "publicationTitle",
-            "journalAbbreviation",
-            "language",
-            "accessDate",
-            "libraryCatalog",
-            "callNumber",
-            "rights",
-            "addedBy",
-            "numItems"
-          ]
+          "$ref": "#/components/schemas/SortField"
         }
       },
       "Direction": {
@@ -5165,18 +4689,14 @@
         "required": false,
         "description": "Sort direction.",
         "schema": {
-          "type": "string",
-          "enum": [
-            "asc",
-            "desc"
-          ]
+          "$ref": "#/components/schemas/SortDirection"
         }
       },
       "Limit": {
         "name": "limit",
         "in": "query",
         "required": false,
-        "description": "Max results (1–100 Web API). Required for export formats.",
+        "description": "Max results (1\u2013100 Web API). Required for export formats.",
         "schema": {
           "type": "integer",
           "minimum": 1,
@@ -5210,12 +4730,7 @@
         "required": false,
         "description": "Quick search mode for items. 'everything' includes full-text content.",
         "schema": {
-          "type": "string",
-          "enum": [
-            "titleCreatorYear",
-            "everything"
-          ],
-          "default": "titleCreatorYear"
+          "$ref": "#/components/schemas/ItemSearchMode"
         }
       },
       "QModeTags": {
@@ -5292,12 +4807,7 @@
         "required": false,
         "description": "Include trashed items.",
         "schema": {
-          "type": "integer",
-          "enum": [
-            0,
-            1
-          ],
-          "default": 0
+          "$ref": "#/components/schemas/IncludeTrashed"
         }
       },
       "IfUnmodifiedSinceVersion": {
@@ -5362,12 +4872,7 @@
         "required": false,
         "description": "Set to 1 to wrap URLs/DOIs as links in bib/citation output.",
         "schema": {
-          "type": "integer",
-          "enum": [
-            0,
-            1
-          ],
-          "default": 0
+          "$ref": "#/components/schemas/Linkwrap"
         }
       },
       "ItemQ": {
@@ -5481,11 +4986,7 @@
         "description": "Library that the object belongs to.",
         "properties": {
           "type": {
-            "type": "string",
-            "enum": [
-              "user",
-              "group"
-            ]
+            "$ref": "#/components/schemas/LibraryObjectType"
           },
           "id": {
             "type": "integer",
@@ -5621,7 +5122,7 @@
       },
       "Relations": {
         "type": "object",
-        "description": "Predicate→URI relations (owl:sameAs, dc:relation, etc.).",
+        "description": "Predicate\u2192URI relations (owl:sameAs, dc:relation, etc.).",
         "additionalProperties": {
           "type": "string"
         }
@@ -5733,7 +5234,7 @@
             "$ref": "#/components/schemas/Meta"
           },
           "data": {
-            "$ref": "#/components/schemas/ItemData"
+            "$ref": "#/components/schemas/ReadItemData"
           }
         },
         "required": [
@@ -5791,6 +5292,31 @@
           "dateModified": {
             "type": "string",
             "format": "date-time"
+          },
+          "note": {
+            "type": "string",
+            "description": "Note HTML content (note and note-like items)."
+          },
+          "linkMode": {
+            "type": "string",
+            "description": "Attachment link mode."
+          },
+          "contentType": {
+            "type": "string",
+            "description": "Attachment MIME content type."
+          },
+          "filename": {
+            "type": "string",
+            "description": "Attachment filename."
+          },
+          "md5": {
+            "type": "string",
+            "description": "MD5 hash of the attachment file content."
+          },
+          "mtime": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Attachment file modification time in milliseconds since epoch."
           }
         },
         "required": [
@@ -5847,6 +5373,31 @@
           "dateModified": {
             "type": "string",
             "format": "date-time"
+          },
+          "note": {
+            "type": "string",
+            "description": "Note HTML content (note and note-like items)."
+          },
+          "linkMode": {
+            "type": "string",
+            "description": "Attachment link mode."
+          },
+          "contentType": {
+            "type": "string",
+            "description": "Attachment MIME content type."
+          },
+          "filename": {
+            "type": "string",
+            "description": "Attachment filename."
+          },
+          "md5": {
+            "type": "string",
+            "description": "MD5 hash of the attachment file content."
+          },
+          "mtime": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Attachment file modification time in milliseconds since epoch."
           }
         },
         "additionalProperties": true
@@ -6180,22 +5731,26 @@
         "type": "object",
         "description": "Response from multi-object writes. Keys are numeric array indices.",
         "properties": {
-          "successful": {
+          "success": {
             "type": "object",
-            "additionalProperties": true,
-            "description": "index → saved object."
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "index \u2192 created item key (string)."
           },
           "unchanged": {
             "type": "object",
-            "additionalProperties": true,
-            "description": "index → object key (unchanged)."
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "index \u2192 object key (unchanged)."
           },
           "failed": {
             "type": "object",
             "additionalProperties": {
               "$ref": "#/components/schemas/MultiWriteFailure"
             },
-            "description": "index → failure details."
+            "description": "index \u2192 failure details."
           }
         }
       },
@@ -6246,11 +5801,49 @@
       },
       "FulltextVersionsMap": {
         "type": "object",
-        "description": "Map of item key → full-text content version.",
+        "description": "Map of item key \u2192 full-text content version.",
         "additionalProperties": {
           "type": "integer",
           "format": "int64"
         }
+      },
+      "VersionMap": {
+        "type": "object",
+        "description": "Map of object key to object version (format=versions).",
+        "additionalProperties": {
+          "type": "integer",
+          "format": "int64"
+        }
+      },
+      "ItemsResponse": {
+        "description": "Items response: JSON array of items, or a key-to-version map when format=versions.",
+        "oneOf": [
+          {
+            "title": "ItemArray",
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Item"
+            }
+          },
+          {
+            "$ref": "#/components/schemas/VersionMap"
+          }
+        ]
+      },
+      "CollectionsResponse": {
+        "description": "Collections response: JSON array of collections, or a key-to-version map when format=versions.",
+        "oneOf": [
+          {
+            "title": "CollectionArray",
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Collection"
+            }
+          },
+          {
+            "$ref": "#/components/schemas/VersionMap"
+          }
+        ]
       },
       "FulltextContent": {
         "type": "object",
@@ -6372,6 +5965,296 @@
           "message": {
             "type": "string"
           }
+        }
+      },
+      "LibraryType": {
+        "type": "string",
+        "enum": [
+          "users",
+          "groups"
+        ]
+      },
+      "LibraryObjectType": {
+        "type": "string",
+        "enum": [
+          "user",
+          "group"
+        ]
+      },
+      "OutputFormat": {
+        "type": "string",
+        "enum": [
+          "json",
+          "keys",
+          "versions",
+          "atom",
+          "bib",
+          "bibtex",
+          "biblatex",
+          "bookmarks",
+          "coins",
+          "csljson",
+          "csv",
+          "mods",
+          "refer",
+          "rdf_bibliontology",
+          "rdf_dc",
+          "rdf_zotero",
+          "ris",
+          "tei",
+          "wikipedia"
+        ],
+        "default": "json"
+      },
+      "SortField": {
+        "type": "string",
+        "enum": [
+          "dateAdded",
+          "dateModified",
+          "title",
+          "creator",
+          "itemType",
+          "date",
+          "publisher",
+          "publicationTitle",
+          "journalAbbreviation",
+          "language",
+          "accessDate",
+          "libraryCatalog",
+          "callNumber",
+          "rights",
+          "addedBy",
+          "numItems"
+        ]
+      },
+      "SortDirection": {
+        "type": "string",
+        "enum": [
+          "asc",
+          "desc"
+        ]
+      },
+      "ItemSearchMode": {
+        "type": "string",
+        "enum": [
+          "titleCreatorYear",
+          "everything"
+        ],
+        "default": "titleCreatorYear"
+      },
+      "IncludeTrashed": {
+        "type": "integer",
+        "enum": [
+          0,
+          1
+        ],
+        "default": 0
+      },
+      "Linkwrap": {
+        "type": "integer",
+        "enum": [
+          0,
+          1
+        ],
+        "default": 0
+      },
+      "ReadItemData": {
+        "type": "object",
+        "description": "Editable JSON for an item. Fields depend on itemType; additionalProperties captures type-specific fields.",
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "version": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "itemType": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "creators": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Creator"
+            }
+          },
+          "tags": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Tag"
+            }
+          },
+          "collections": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "relations": {
+            "$ref": "#/components/schemas/ReadRelations"
+          },
+          "parentItem": {
+            "type": "string",
+            "nullable": true
+          },
+          "dateAdded": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "dateModified": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "note": {
+            "type": "string",
+            "description": "Note HTML content (note and note-like items)."
+          },
+          "linkMode": {
+            "type": "string",
+            "description": "Attachment link mode."
+          },
+          "contentType": {
+            "type": "string",
+            "description": "Attachment MIME content type."
+          },
+          "filename": {
+            "type": "string",
+            "description": "Attachment filename."
+          },
+          "md5": {
+            "type": "string",
+            "description": "MD5 hash of the attachment file content."
+          },
+          "mtime": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Attachment file modification time in milliseconds since epoch."
+          },
+          "abstractNote": {
+            "type": "string"
+          },
+          "shortTitle": {
+            "type": "string"
+          },
+          "publicationTitle": {
+            "type": "string"
+          },
+          "bookTitle": {
+            "type": "string"
+          },
+          "conferenceName": {
+            "type": "string"
+          },
+          "proceedingsTitle": {
+            "type": "string"
+          },
+          "university": {
+            "type": "string"
+          },
+          "publisher": {
+            "type": "string"
+          },
+          "place": {
+            "type": "string"
+          },
+          "date": {
+            "type": "string"
+          },
+          "language": {
+            "type": "string"
+          },
+          "volume": {
+            "type": "string"
+          },
+          "issue": {
+            "type": "string"
+          },
+          "pages": {
+            "type": "string"
+          },
+          "edition": {
+            "type": "string"
+          },
+          "series": {
+            "type": "string"
+          },
+          "seriesTitle": {
+            "type": "string"
+          },
+          "DOI": {
+            "type": "string"
+          },
+          "ISBN": {
+            "type": "string"
+          },
+          "ISSN": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          },
+          "rights": {
+            "type": "string"
+          },
+          "archive": {
+            "type": "string"
+          },
+          "archiveLocation": {
+            "type": "string"
+          },
+          "callNumber": {
+            "type": "string"
+          },
+          "libraryCatalog": {
+            "type": "string"
+          },
+          "extra": {
+            "type": "string"
+          },
+          "charset": {
+            "type": "string"
+          },
+          "deleted": {
+            "$ref": "#/components/schemas/ReadTrashFlag"
+          }
+        },
+        "required": [
+          "itemType"
+        ],
+        "additionalProperties": true
+      },
+      "ReadTrashFlag": {
+        "oneOf": [
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 1
+          }
+        ]
+      },
+      "ReadRelationValue": {
+        "oneOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        ]
+      },
+      "ReadRelations": {
+        "type": "object",
+        "additionalProperties": {
+          "$ref": "#/components/schemas/ReadRelationValue"
         }
       }
     }

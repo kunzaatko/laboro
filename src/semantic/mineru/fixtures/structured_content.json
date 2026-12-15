@@ -1,0 +1,289 @@
+{
+  "pages": [
+    {
+      "page_idx": 0,
+      "blocks": [
+        {
+          "type": "header",
+          "content": "Journal of Examples 12(3)",
+          "bbox": [
+            0.1,
+            0.02,
+            0.9,
+            0.05
+          ]
+        },
+        {
+          "type": "doc_title",
+          "content": "**A Study of Things**",
+          "level": 1,
+          "anchor": "title",
+          "bbox": [
+            0.1,
+            0.08,
+            0.9,
+            0.14
+          ]
+        },
+        {
+          "type": "text",
+          "content": "Jane Doe, John Roe. Institute of Examples.",
+          "bbox": [
+            0.1,
+            0.15,
+            0.9,
+            0.18
+          ]
+        },
+        {
+          "type": "paragraph_title",
+          "content": "1 Introduction",
+          "level": 2,
+          "anchor": "intro",
+          "bbox": [
+            0.1,
+            0.2,
+            0.5,
+            0.23
+          ]
+        },
+        {
+          "type": "text",
+          "content": "Things matter. We study them with care, and we cite prior work [1]. The energy is $E=mc^2$ in natural units.",
+          "bbox": [
+            0.1,
+            0.24,
+            0.9,
+            0.34
+          ],
+          "continues_prev": false
+        },
+        {
+          "type": "text",
+          "content": "A second introductory paragraph follows. It motivates the methods used below.",
+          "bbox": [
+            0.1,
+            0.35,
+            0.9,
+            0.42
+          ]
+        },
+        {
+          "type": "page_number",
+          "content": "1",
+          "bbox": [
+            0.45,
+            0.95,
+            0.55,
+            0.98
+          ]
+        },
+        {
+          "type": "footer",
+          "content": "Preprint",
+          "bbox": [
+            0.1,
+            0.96,
+            0.4,
+            0.99
+          ]
+        }
+      ]
+    },
+    {
+      "page_idx": 1,
+      "blocks": [
+        {
+          "type": "paragraph_title",
+          "content": "2 Methods",
+          "level": 2,
+          "bbox": [
+            0.1,
+            0.05,
+            0.5,
+            0.08
+          ]
+        },
+        {
+          "type": "text",
+          "content": "We describe the apparatus and the protocol in this section.",
+          "bbox": [
+            0.1,
+            0.09,
+            0.9,
+            0.14
+          ]
+        },
+        {
+          "type": "paragraph_title",
+          "content": "2.1 Data",
+          "level": 3,
+          "bbox": [
+            0.1,
+            0.15,
+            0.5,
+            0.18
+          ]
+        },
+        {
+          "type": "text",
+          "content": "Step 0 of the procedure examines calibration under condition 0, and the result is recorded for later comparison. Step 1 of the procedure examines drift under condition 1, and the result is recorded for later comparison. Step 2 of the procedure examines sampling under condition 2, and the result is recorded for later comparison. Step 3 of the procedure examines noise under condition 3, and the result is recorded for later comparison. Step 4 of the procedure examines alignment under condition 4, and the result is recorded for later comparison. Step 5 of the procedure examines throughput under condition 5, and the result is recorded for later comparison. Step 6 of the procedure examines latency under condition 6, and the result is recorded for later comparison. Step 7 of the procedure examines validation under condition 7, and the result is recorded for later comparison. Step 8 of the procedure examines calibration under condition 8, and the result is recorded for later comparison. Step 9 of the procedure examines drift under condition 9, and the result is recorded for later comparison. Step 10 of the procedure examines sampling under condition 10, and the result is recorded for later comparison. Step 11 of the procedure examines noise under condition 11, and the result is recorded for later comparison. Step 12 of the procedure examines alignment under condition 12, and the result is recorded for later comparison. Step 13 of the procedure examines throughput under condition 13, and the result is recorded for later comparison. Step 14 of the procedure examines latency under condition 14, and the result is recorded for later comparison. Step 15 of the procedure examines validation under condition 15, and the result is recorded for later comparison. Step 16 of the procedure examines calibration under condition 16, and the result is recorded for later comparison. Step 17 of the procedure examines drift under condition 17, and the result is recorded for later comparison. Step 18 of the procedure examines sampling under condition 18, and the result is recorded for later comparison. Step 19 of the procedure examines noise under condition 19, and the result is recorded for later comparison. Step 20 of the procedure examines alignment under condition 20, and the result is recorded for later comparison. Step 21 of the procedure examines throughput under condition 21, and the result is recorded for later comparison. Step 22 of the procedure examines latency under condition 22, and the result is recorded for later comparison. Step 23 of the procedure examines validation under condition 23, and the result is recorded for later comparison. Step 24 of the procedure examines calibration under condition 24, and the result is recorded for later comparison. Step 25 of the procedure examines drift under condition 25, and the result is recorded for later comparison. Step 26 of the procedure examines sampling under condition 26, and the result is recorded for later comparison. Step 27 of the procedure examines noise under condition 27, and the result is recorded for later comparison. Step 28 of the procedure examines alignment under condition 28, and the result is recorded for later comparison. Step 29 of the procedure examines throughput under condition 29, and the result is recorded for later comparison. Step 30 of the procedure examines latency under condition 30, and the result is recorded for later comparison. Step 31 of the procedure examines validation under condition 31, and the result is recorded for later comparison. Step 32 of the procedure examines calibration under condition 32, and the result is recorded for later comparison. Step 33 of the procedure examines drift under condition 33, and the result is recorded for later comparison. Step 34 of the procedure examines sampling under condition 34, and the result is recorded for later comparison. Step 35 of the procedure examines noise under condition 35, and the result is recorded for later comparison. Step 36 of the procedure examines alignment under condition 36, and the result is recorded for later comparison. Step 37 of the procedure examines throughput under condition 37, and the result is recorded for later comparison. Step 38 of the procedure examines latency under condition 38, and the result is recorded for later comparison. Step 39 of the procedure examines validation under condition 39, and the result is recorded for later comparison. Step 40 of the procedure examines calibration under condition 40, and the result is recorded for later comparison. Step 41 of the procedure examines drift under condition 41, and the result is recorded for later comparison. Step 42 of the procedure examines sampling under condition 42, and the result is recorded for later comparison. Step 43 of the procedure examines noise under condition 43, and the result is recorded for later comparison. Step 44 of the procedure examines alignment under condition 44, and the result is recorded for later comparison. Step 45 of the procedure examines throughput under condition 45, and the result is recorded for later comparison. Step 46 of the procedure examines latency under condition 46, and the result is recorded for later comparison. Step 47 of the procedure examines validation under condition 47, and the result is recorded for later comparison. Step 48 of the procedure examines calibration under condition 48, and the result is recorded for later comparison. Step 49 of the procedure examines drift under condition 49, and the result is recorded for later comparison. Step 50 of the procedure examines sampling under condition 50, and the result is recorded for later comparison. Step 51 of the procedure examines noise under condition 51, and the result is recorded for later comparison. Step 52 of the procedure examines alignment under condition 52, and the result is recorded for later comparison. Step 53 of the procedure examines throughput under condition 53, and the result is recorded for later comparison. Step 54 of the procedure examines latency under condition 54, and the result is recorded for later comparison. Step 55 of the procedure examines validation under condition 55, and the result is recorded for later comparison. Step 56 of the procedure examines calibration under condition 56, and the result is recorded for later comparison. Step 57 of the procedure examines drift under condition 57, and the result is recorded for later comparison. Step 58 of the procedure examines sampling under condition 58, and the result is recorded for later comparison. Step 59 of the procedure examines noise under condition 59, and the result is recorded for later comparison. Step 60 of the procedure examines alignment under condition 60, and the result is recorded for later comparison. Step 61 of the procedure examines throughput under condition 61, and the result is recorded for later comparison. Step 62 of the procedure examines latency under condition 62, and the result is recorded for later comparison. Step 63 of the procedure examines validation under condition 63, and the result is recorded for later comparison.",
+          "bbox": [
+            0.1,
+            0.19,
+            0.9,
+            0.7
+          ],
+          "future_field": {
+            "a": 1
+          }
+        },
+        {
+          "type": "table",
+          "content": "<table><tr><th>Setting</th><th>Value</th></tr><tr><td>alpha</td><td>0.5</td></tr><tr><td>beta</td><td>1.5</td></tr></table>",
+          "bbox": [
+            0.1,
+            0.72,
+            0.9,
+            0.85
+          ],
+          "captions": [
+            {
+              "bbox": [
+                0.1,
+                0.86,
+                0.9,
+                0.88
+              ],
+              "content": "Table 1: Parameter settings."
+            }
+          ],
+          "footnotes": [
+            {
+              "content": ""
+            }
+          ]
+        },
+        {
+          "type": "page_number",
+          "content": "2"
+        }
+      ]
+    },
+    {
+      "page_idx": 2,
+      "blocks": [
+        {
+          "type": "header",
+          "content": "Journal of Examples 12(3)"
+        },
+        {
+          "type": "paragraph_title",
+          "content": "3 Results",
+          "level": 2,
+          "bbox": [
+            0.1,
+            0.05,
+            0.5,
+            0.08
+          ]
+        },
+        {
+          "type": "image",
+          "content": "",
+          "image_source": "images/page_2_image_0.jpg",
+          "bbox": [
+            0.2,
+            0.1,
+            0.8,
+            0.4
+          ],
+          "captions": [
+            {
+              "bbox": [
+                0.2,
+                0.41,
+                0.8,
+                0.44
+              ],
+              "content": "Figure 1: Measured response."
+            }
+          ],
+          "footnotes": [
+            {
+              "content": "Data from run 7."
+            }
+          ]
+        },
+        {
+          "type": "equation",
+          "content": "x^2+y^2=z^2",
+          "image_source": "images/equation.png",
+          "bbox": [
+            0.3,
+            0.5,
+            0.7,
+            0.55
+          ]
+        },
+        {
+          "type": "chart",
+          "content": "Throughput by tier",
+          "image_source": "data:image/png;base64,iVBORw0KGgo=",
+          "bbox": [
+            0.1,
+            0.6,
+            0.9,
+            0.8
+          ]
+        },
+        {
+          "type": "pull_quote",
+          "content": "Measurement is the root of understanding.",
+          "bbox": [
+            0.1,
+            0.82,
+            0.9,
+            0.86
+          ],
+          "anchor": "quote"
+        },
+        {
+          "type": "aside_text",
+          "content": "Margin note",
+          "bbox": [
+            0.95,
+            0.2,
+            0.99,
+            0.6
+          ]
+        },
+        {
+          "type": "page_footnote",
+          "content": "Foot $x$",
+          "bbox": [
+            0.1,
+            0.88,
+            0.9,
+            0.92
+          ],
+          "anchor": "note-one"
+        }
+      ]
+    }
+  ],
+  "is_full_document": true,
+  "metadata": {
+    "file_suffix": "pdf",
+    "producer": {
+      "name": "mineru",
+      "version": "4.4.6"
+    }
+  },
+  "extensions": {
+    "mineru": {
+      "tier": "flash",
+      "parse_mode": "txt"
+    }
+  }
+}

@@ -1,0 +1,306 @@
+//! MinerU result-ZIP cache.
+//!
+//! The server's result ZIP is stored unchanged at `<cache_dir>/mineru/<key>.zip`.
+//! The key is SHA-256 over canonical JSON of the attachment key, the Zotero
+//! attachment `md5`, and the requested `tier` and `ocr_mode`, so metadata-only
+//! Zotero changes keep the entry while a replaced PDF or changed options do not.
+//!
+//! Publication writes a temporary file in the same directory, `sync_all`s it
+//! and renames it into place, so a reader never observes a partial entry. A
+//! hit requires the ZIP to open and to contain `structured_content.json`; an
+//! invalid entry is a miss and is overwritten by the next publication.
+//!
+//! This module is synchronous; async callers run it on a blocking executor.
+
+use std::fs::File;
+use std::io::{Cursor, Read, Seek, Write};
+use std::path::{Path, PathBuf};
+
+use sha2::{Digest, Sha256};
+
+/// The member every usable result ZIP must contain.
+pub(crate) const STRUCTURED_CONTENT: &str = "structured_content.json";
+
+/// Upper bound for the decompressed `structured_content.json` (defends against ZIP bombs).
+const MAX_STRUCTURED_CONTENT_BYTES: u64 = 512 * 1024 * 1024;
+
+/// Upper bound for one other decompressed member served by [`MineruCache::read_member`].
+const MAX_MEMBER_BYTES: u64 = 64 * 1024 * 1024;
+
+/// Cache failure. `InvalidEntry` and `Zip` describe ZIP content; `Io` is operational.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum CacheError {
+    #[error("zip archive error: {0}")]
+    Zip(String),
+    #[error("cache I/O error: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("invalid result zip: {0}")]
+    InvalidEntry(String),
+    #[error("the result zip has no member {0:?}")]
+    MissingMember(String),
+}
+
+/// A deterministic cache key (lowercase hex SHA-256).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CacheKey(String);
+
+impl CacheKey {
+    /// Derives the key. Fields are declared in alphabetical order so the JSON
+    /// serialization is canonical.
+    pub(crate) fn derive(attachment_key: &str, md5: Option<&str>, tier: Option<&str>, ocr_mode: &str) -> Self {
+        #[derive(serde::Serialize)]
+        struct Identity<'a> {
+            attachment_key: &'a str,
+            md5: Option<&'a str>,
+            ocr_mode: &'a str,
+            tier: Option<&'a str>,
+        }
+        let canonical = serde_json::to_vec(&Identity {
+            attachment_key,
+            md5,
+            ocr_mode,
+            tier,
+        })
+        // Serializing strings and options into JSON cannot fail.
+        .unwrap_or_default();
+        Self(hex::encode(Sha256::digest(canonical)))
+    }
+
+    pub(crate) fn hex(&self) -> &str {
+        &self.0
+    }
+}
+
+/// A filesystem cache of MinerU result ZIPs.
+#[derive(Debug, Clone)]
+pub(crate) struct MineruCache {
+    dir: PathBuf,
+}
+
+impl MineruCache {
+    /// A cache below `cache_dir`; `<cache_dir>/mineru` is created on first publication.
+    pub(crate) fn new(cache_dir: impl AsRef<Path>) -> Self {
+        Self {
+            dir: cache_dir.as_ref().join("mineru"),
+        }
+    }
+
+    /// Whether a valid entry exists. Missing and invalid entries are `Ok(false)`;
+    /// only operational I/O failures are errors. Never mutates.
+    pub(crate) fn contains(&self, key: &CacheKey) -> Result<bool, CacheError> {
+        let path = self.path_for(key);
+        let file = match File::open(&path) {
+            Ok(file) => file,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(error) => return Err(error.into()),
+        };
+        match validate_zip(file) {
+            Ok(()) => Ok(true),
+            Err(CacheError::Io(error)) => Err(error.into()),
+            Err(error) => {
+                tracing::warn!(cache_key = key.hex(), %error, "cached MinerU result cannot be reused");
+                Ok(false)
+            }
+        }
+    }
+
+    /// Reads `structured_content.json` from the entry for `key`.
+    pub(crate) fn read_structured_content(&self, key: &CacheKey) -> Result<Vec<u8>, CacheError> {
+        read_structured_content(File::open(self.path_for(key))?)
+    }
+
+    /// Reads one named member (for example `markdown.md` or `images/x.png`) from the entry for `key`.
+    /// A missing entry is an I/O `NotFound` error; a missing member is [`CacheError::MissingMember`].
+    pub(crate) fn read_member(&self, key: &CacheKey, name: &str) -> Result<Vec<u8>, CacheError> {
+        let mut archive = open_validated(File::open(self.path_for(key))?)?;
+        let entry = match archive.by_name(name) {
+            Ok(entry) => entry,
+            Err(zip::result::ZipError::FileNotFound) => return Err(CacheError::MissingMember(name.to_owned())),
+            Err(error) => return Err(classify_zip_error(error)),
+        };
+        let mut bytes = Vec::new();
+        entry.take(MAX_MEMBER_BYTES).read_to_end(&mut bytes)?;
+        Ok(bytes)
+    }
+
+    /// Validates `zip` and stores it unchanged under the key, replacing any
+    /// existing (invalid) entry.
+    pub(crate) fn publish(&self, key: &CacheKey, zip: &[u8]) -> Result<(), CacheError> {
+        validate_zip(Cursor::new(zip))?;
+        std::fs::create_dir_all(&self.dir)?;
+        // Temporary file in the final directory so the rename is atomic.
+        let mut tmp =
+            tempfile::Builder::new().prefix(&format!(".{}.", key.hex())).suffix(".tmp").tempfile_in(&self.dir)?;
+        tmp.write_all(zip)?;
+        tmp.as_file().sync_all()?;
+        tmp.persist(self.path_for(key)).map_err(|error| CacheError::Io(error.error))?;
+        sync_directory(&self.dir)?;
+        Ok(())
+    }
+
+    fn path_for(&self, key: &CacheKey) -> PathBuf {
+        self.dir.join(format!("{}.zip", key.hex()))
+    }
+}
+
+#[cfg(unix)]
+fn sync_directory(dir: &Path) -> std::io::Result<()> {
+    match File::open(dir)?.sync_all() {
+        Err(error) if error.kind() == std::io::ErrorKind::Unsupported => Ok(()),
+        result => result,
+    }
+}
+
+#[cfg(not(unix))]
+fn sync_directory(_dir: &Path) -> std::io::Result<()> {
+    Ok(())
+}
+
+/// An entry name is unsafe when it is absolute (Unix, Windows or drive-letter)
+/// or has a `..` component.
+fn is_unsafe_name(name: &str) -> bool {
+    name.starts_with(['/', '\\'])
+        || name.as_bytes().get(1) == Some(&b':')
+        || name.split(['/', '\\']).any(|component| component == "..")
+}
+
+/// Opens the archive, rejects unsafe entry names, and requires `structured_content.json`.
+fn open_validated<R: Read + Seek>(reader: R) -> Result<zip::ZipArchive<R>, CacheError> {
+    let archive = zip::ZipArchive::new(reader).map_err(classify_zip_error)?;
+    let mut found = false;
+    for name in archive.file_names() {
+        if is_unsafe_name(name) {
+            return Err(CacheError::InvalidEntry(format!("unsafe entry name {name:?}")));
+        }
+        found |= name == STRUCTURED_CONTENT;
+    }
+    if !found {
+        return Err(CacheError::InvalidEntry(format!("missing {STRUCTURED_CONTENT}")));
+    }
+    Ok(archive)
+}
+
+fn validate_zip<R: Read + Seek>(reader: R) -> Result<(), CacheError> {
+    open_validated(reader).map(drop)
+}
+
+/// Reads `structured_content.json` from a validated result ZIP.
+pub(crate) fn read_structured_content<R: Read + Seek>(reader: R) -> Result<Vec<u8>, CacheError> {
+    let mut archive = open_validated(reader)?;
+    let entry = archive.by_name(STRUCTURED_CONTENT).map_err(classify_zip_error)?;
+    let mut bytes = Vec::new();
+    entry.take(MAX_STRUCTURED_CONTENT_BYTES).read_to_end(&mut bytes).map_err(|error| {
+        if error.kind() == std::io::ErrorKind::InvalidData {
+            CacheError::InvalidEntry(format!("corrupt {STRUCTURED_CONTENT}: {error}"))
+        } else {
+            CacheError::Io(error)
+        }
+    })?;
+    Ok(bytes)
+}
+
+fn classify_zip_error(error: zip::result::ZipError) -> CacheError {
+    match error {
+        zip::result::ZipError::Io(error) if error.kind() == std::io::ErrorKind::UnexpectedEof => {
+            CacheError::InvalidEntry("truncated ZIP archive".into())
+        }
+        zip::result::ZipError::Io(error) => CacheError::Io(error),
+        error => CacheError::Zip(error.to_string()),
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn test_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    let options = zip::write::SimpleFileOptions::default();
+    for (name, bytes) in entries {
+        writer.start_file(*name, options).expect("starts entry");
+        writer.write_all(bytes).expect("writes entry");
+    }
+    writer.finish().expect("finishes").into_inner()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn valid_zip(content: &[u8]) -> Vec<u8> {
+        test_zip(&[("markdown.md", b"# hi"), (STRUCTURED_CONTENT, content), ("images/page_0_image_0.png", b"png")])
+    }
+
+    #[test]
+    fn key_is_deterministic_and_covers_every_dimension() {
+        let base = CacheKey::derive("ATT1", Some("abc"), Some("flash"), "auto");
+        assert_eq!(base, CacheKey::derive("ATT1", Some("abc"), Some("flash"), "auto"));
+        assert_eq!(base.hex().len(), 64);
+        assert_ne!(base, CacheKey::derive("ATT2", Some("abc"), Some("flash"), "auto"));
+        assert_ne!(base, CacheKey::derive("ATT1", Some("abd"), Some("flash"), "auto"), "md5 change re-extracts");
+        assert_ne!(base, CacheKey::derive("ATT1", None, Some("flash"), "auto"));
+        assert_ne!(base, CacheKey::derive("ATT1", Some("abc"), None, "auto"));
+        assert_ne!(base, CacheKey::derive("ATT1", Some("abc"), Some("flash"), "ocr"));
+    }
+
+    #[test]
+    fn contains_never_creates_the_directory_and_publish_stores_the_zip_unchanged() {
+        let temporary = tempfile::tempdir().expect("temporary directory");
+        let cache = MineruCache::new(temporary.path().join("not-created"));
+        let key = CacheKey::derive("A", Some("m"), None, "auto");
+        assert!(!cache.contains(&key).expect("missing entry"));
+        assert!(!temporary.path().join("not-created").exists());
+
+        let zip = valid_zip(b"{}");
+        cache.publish(&key, &zip).expect("publishes");
+        assert!(cache.contains(&key).expect("valid entry"));
+        assert_eq!(std::fs::read(cache.path_for(&key)).expect("zip"), zip);
+        assert!(cache.path_for(&key).starts_with(temporary.path().join("not-created/mineru")));
+        assert_eq!(std::fs::read_dir(&cache.dir).expect("dir").count(), 1, "no temporary file remains");
+    }
+
+    #[test]
+    fn corrupt_entries_are_misses_and_are_overwritten() {
+        let temporary = tempfile::tempdir().expect("temporary directory");
+        let cache = MineruCache::new(temporary.path());
+        let key = CacheKey::derive("A", None, None, "auto");
+        std::fs::create_dir_all(&cache.dir).expect("dir");
+        std::fs::write(cache.path_for(&key), b"not a zip at all").expect("writes");
+        assert!(!cache.contains(&key).expect("corrupt entry is a miss"));
+
+        cache.publish(&key, &valid_zip(b"{}")).expect("overwrites");
+        assert!(cache.contains(&key).expect("valid entry"));
+    }
+
+    #[test]
+    fn unsafe_names_and_missing_structured_content_are_rejected() {
+        let temporary = tempfile::tempdir().expect("temporary directory");
+        let cache = MineruCache::new(temporary.path());
+        let key = CacheKey::derive("A", None, None, "auto");
+        for entries in [
+            vec![(STRUCTURED_CONTENT, &b"{}"[..]), ("../escape.txt", b"x")],
+            vec![(STRUCTURED_CONTENT, &b"{}"[..]), ("/abs.txt", b"x")],
+            vec![(STRUCTURED_CONTENT, &b"{}"[..]), ("images/../../x.png", b"x")],
+            vec![(STRUCTURED_CONTENT, &b"{}"[..]), ("C:/x.png", b"x")],
+            vec![("markdown.md", &b"# only"[..])],
+        ] {
+            assert!(cache.publish(&key, &test_zip(&entries)).is_err(), "{entries:?} must be rejected");
+        }
+        assert!(!cache.contains(&key).expect("nothing was written"));
+    }
+
+    #[test]
+    fn members_are_read_and_missing_ones_are_reported() {
+        let temporary = tempfile::tempdir().expect("temporary directory");
+        let cache = MineruCache::new(temporary.path());
+        let key = CacheKey::derive("A", None, None, "auto");
+        assert!(matches!(cache.read_member(&key, "markdown.md"), Err(CacheError::Io(_))), "no entry");
+        cache.publish(&key, &valid_zip(b"{}")).expect("publishes");
+        assert_eq!(cache.read_member(&key, "markdown.md").expect("member"), b"# hi");
+        assert_eq!(cache.read_member(&key, "images/page_0_image_0.png").expect("image"), b"png");
+        assert!(matches!(cache.read_member(&key, "images/none.png"), Err(CacheError::MissingMember(_))));
+    }
+
+    #[test]
+    fn structured_content_is_read_from_the_zip() {
+        let bytes = read_structured_content(Cursor::new(valid_zip(b"{\"pages\":[]}"))).expect("reads");
+        assert_eq!(bytes, b"{\"pages\":[]}");
+    }
+}

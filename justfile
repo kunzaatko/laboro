@@ -1,0 +1,355 @@
+set shell := ["bash", "-cu"]
+set dotenv-load
+
+hint := BLUE + "" + NORMAL
+progress := CYAN + "●" + NORMAL
+ok := GREEN + "✓" + NORMAL
+warn := YELLOW + "⚠" + NORMAL
+fail := RED + "✗" + NORMAL
+
+[doc("Default recipe shows available commands")]
+[private]
+default:
+    @just --list
+
+required_vars := ""
+
+# Pinned local Qdrant development service (external runtime, developer-only).
+# The application never manages this server; these recipes are convenience only.
+QDRANT_VERSION := "1.19.0"
+QDRANT_CONTAINER := "zotero-mcp-qdrant"
+QDRANT_VOLUME := "zotero-mcp-qdrant-data"
+
+# Pinned MinerU API server (external runtime, developer-only). ZoteroMCP is an
+# HTTP client of it and never starts it.
+MINERU_VERSION := "4.4.6"
+MINERU_HOST := "127.0.0.1"
+MINERU_PORT := "8000"
+
+[doc("Verify environment variables required for backend")]
+[private]
+[script("fish")]
+_check-env:
+    if not test -f .env
+        echo "{{ warn }} .env file not found" >&2;
+        echo "" >&2;
+        echo "{{ hint }} Run 'just setup' to configure your environment." >&2;
+        exit 1;
+    end
+
+    set MISSING
+
+    for var in {{ required_vars }}
+        if not set -q $var
+            set -a MISSING "$var"
+        end
+    end
+
+    if test (count $MISSING) -gt 0
+        echo "{{ fail }} Missing required environment variables:" >&2;
+        for var in $MISSING
+            echo " - $var" >&2;
+        end
+        echo "" >&2;
+        echo "{{ hint }} Run 'just setup' to configure your environment." >&2;
+    else
+        echo "{{ ok }} All required environment variables are set."
+    end
+
+[doc("Set up local environment from example")]
+[group("dev")]
+[private]
+[script("fish")]
+_setup-env:
+    if test -f .env
+        echo "{{ ok }} .env already exists." >&2
+        echo "{{ hint }} Remove it first if you want a new setup." >&2
+    else
+        cp .env.example .env
+        echo "{{ progress }} Created .env from .env.example" >&2
+        echo "{{ hint }} Please open .env and fill in the mandatory variables" >&2
+    end
+
+[doc("Install pre-commit hooks")]
+[group("dev")]
+[private]
+[script("fish")]
+_install-hooks:
+    if not type -q pre-commit
+        uv tool install pre-commit || { echo "{{ warn }} uv tool install pre-commit failed" >&2; exit 1; }
+    end
+    pre-commit install-hooks || true
+    echo "{{ ok }} Pre-commit hooks installed and enabled." >&2
+
+[doc("Setup development environment")]
+[group("dev")]
+setup-dev: _setup-env _install-hooks
+
+[doc("Run example binaries and verify they exit without error")]
+[group("test")]
+[script("fish")]
+test-examples:
+    echo "{{ progress }} Running example binaries..." >&2
+    cargo run --example list_tools > /dev/null
+    if test $status -eq 0
+        echo "{{ ok }} Examples ran successfully." >&2
+    end
+
+[doc("Run the MCP tool-surface snapshot tests; on failure, open the insta review automatically")]
+[group("test")]
+[script("fish")]
+test-snapshots:
+    echo "{{ progress }} Running snapshot tests..." >&2
+    if not cargo nextest run --package zotero-mcp -E 'test(mcp_tool_surface_snapshot)' --no-fail-fast
+        echo "{{ warn }} Snapshot tests failed — opening snapshot review..." >&2
+        cargo insta review
+        echo "{{ progress }} Re-running snapshot tests after review..." >&2
+        cargo nextest run --package zotero-mcp -E 'test(mcp_tool_surface_snapshot)' --no-fail-fast
+    end
+    if test $status -eq 0
+        echo "{{ ok }} Snapshot tests passed." >&2
+    end
+
+[doc("Test all the project targets")]
+[group("test")]
+[script("fish")]
+test: test-examples test-snapshots
+    echo "{{ progress }} Running all tests..." >&2
+    cargo nextest run --workspace --no-fail-fast
+
+[doc("Run unit tests (main crate only, no integration; excludes snapshot tests)")]
+[group("test")]
+[script("fish")]
+test-unit:
+    echo "{{ progress }} Running unit tests..." >&2
+    cargo nextest run --package zotero-mcp -E 'not test(mcp_tool_surface_snapshot)' --no-fail-fast
+
+[doc("Bootstrap read integration tests")]
+[group("test")]
+[script("fish")]
+test-integration-read-bootstrap:
+    echo "{{ progress }} Running read integration tests bootstrap..." >&2
+    cargo run --package zotero-mcp-tests --bin zotero-mcp-test-helper -- read-tests-bootstrap
+
+[doc("Cleanup read integration tests")]
+[group("test")]
+[script("fish")]
+test-integration-read-cleanup:
+    echo "{{ progress }} Running read integration tests cleanup..." >&2
+    cargo run --package zotero-mcp-tests --bin zotero-mcp-test-helper -- read-tests-cleanup
+
+[doc("Run read integration tests")]
+[group("test")]
+[script("fish")]
+test-integration-read:
+    echo "{{ progress }} Running read integration tests..." >&2
+    cargo nextest run --workspace -E 'package(zotero-mcp-tests) & test(read_integration)' --no-fail-fast
+
+[doc("Run write integration tests")]
+[group("test")]
+[script("fish")]
+test-integration-write:
+    echo "{{ progress }} Running write integration tests..." >&2
+    cargo nextest run --workspace -E 'package(zotero-mcp-tests) & test(write_integration)' --no-fail-fast -j 4
+
+[doc("Run all integration tests (read + write)")]
+[group("test")]
+[script("fish")]
+test-integration:
+    echo "{{ progress }} Running all integration tests..." >&2
+    cargo nextest run --package zotero-mcp-tests --no-fail-fast
+
+[doc("""
+Internal: ensure a GitHub token is available for remote metadata.
+Priority:
+1. GITHUB_TOKEN environment variable
+2. gh CLI (via `gh auth token`)
+""")]
+[group("release")]
+[private]
+[script("fish")]
+_gh-authenticated:
+    if not type -q gh
+        echo "{{ fail }} GITHUB_TOKEN is not set and gh CLI is not installed." >&2
+        echo "{{ hint }} Install gh and run: gh auth login" >&2
+        exit 1
+    end
+    if not gh auth status &>/dev/null
+        echo "{{ fail }} gh CLI is not authenticated. Run: gh auth login" >&2
+        exit 1
+    end
+
+[doc("Regenerate CHANGELOG.md with enriched GitHub metadata.")]
+[group("release")]
+[script("fish")]
+changelog: _gh-authenticated
+    if not set -q GITHUB_TOKEN
+        set -gx GITHUB_TOKEN (gh auth token)
+    end
+    git-cliff -o CHANGELOG.md
+    if test $status -eq 0
+        echo "{{ ok }} CHANGELOG.md generated." >&2
+        echo "{{ hint }} Review the changes, then stage and commit if needed." >&2
+    else
+        echo "{{ fail }} CHANGELOG.md generation failed." >&2
+    end
+
+[arg('level', pattern='patch|minor|major', help="Release level")]
+[arg('dry-run', long='dry-run', value="true", help="Dry-run mode")]
+[doc("Release a new version (patch, minor, or major).")]
+[group("release")]
+[script("fish")]
+release level="patch" dry-run="false": _gh-authenticated
+    if not type -q cargo-release
+        echo "{{ fail }} cargo-release is not installed." >&2
+        echo "{{ hint }} Install it with: cargo install cargo-release" >&2
+        exit 1
+    end
+
+    set -l RELEASE_STASHED 0
+    if not git diff-index --quiet HEAD --
+        echo "{{ progress }} Stashing unstaged changes before release..." >&2 && git stash push -u -m "just-release-autostash" &> /dev/null && echo "{{ ok }} Stashed" >&2
+        set RELEASE_STASHED 1
+    end
+
+    function cleanup
+        if test $RELEASE_STASHED -eq 1
+            echo -n "{{ progress }} Restoring stashed changes..." >&2 && git stash pop --quiet or true && echo "{{ ok }} Restored" >&2
+        end
+    end
+
+    if not set -q GITHUB_TOKEN 
+        set -gx GITHUB_TOKEN (gh auth token)
+    end
+    SKIP=lockfile-check cargo release -p zotero-mcp --no-publish --push-remote origin {{ level }} {{ if dry-run == "false" { "--execute" } else { "" } }}
+
+    {{ if dry-run == "true" { 'echo "' + progress + ' Restoring CHANGELOG.md..." >&2 && git restore CHANGELOG.md &&
+    echo "' + ok + ' Restored" >&2' } else { 'echo "' + ok + ' Released: $(git describe --tags)" >&2' } }}
+
+[doc("Build the release binary")]
+[group("dev")]
+@build-release:
+    cargo build --workspace --release
+
+[doc("Build the debug binary")]
+[group("dev")]
+@build:
+    cargo build --workspace
+
+[doc("Format the code")]
+[group("dev")]
+@format:
+    cargo fmt
+
+[doc("Clean generated artifacts")]
+[group("dev")]
+@clean:
+    cargo clean
+
+[arg('open', long="open", value="true", help="Open the docs in a browser")]
+[doc("Build documentation")]
+[group("dev")]
+@doc open="false":
+    cargo doc --document-private-items {{ if open == "true" { "--open" } else { "" } }}
+
+# NOTE: Unused argument is intentional. If one needs to supply a glob with a '('...')' path this would try to substitute
+# and fail
+[doc("Generate a JSON schema from sample JSON files using `quicktype`.")]
+[group("schema")]
+[positional-arguments]
+[script("fish")]
+gen-schema output +files:
+    echo "{{ progress }} Generating schema {{ output }} from $(count $argv[2..]) sample file(s)..." >&2
+    quicktype -o "{{ output }}" --src-lang json --lang schema $argv[2..] 
+    if test $status -eq 0
+        echo "{{ ok }} Schema written to {{ output }}" >&2
+    else
+        echo "{{ fail }} Schema generation failed." >&2
+    end
+
+# Local MinerU API server. Runs in the foreground until interrupted; the first
+# start downloads Python, MinerU and its models. `flash` and `basic` are the
+# small-model tiers that run on CPU; `standard` (the default) gives clean LaTeX
+# for equations and tables.
+[doc("Run the pinned MinerU API server in the foreground (tier: flash|basic|standard|advanced)")]
+[group("mineru")]
+mineru-serve tier="standard":
+    uvx --python 3.12 --from "mineru=={{ MINERU_VERSION }}" mineru-api --host {{ MINERU_HOST }} --port {{ MINERU_PORT }} --tier {{ tier }}
+
+[doc("Check that the local MinerU API server is ready")]
+[group("mineru")]
+mineru-ready:
+    curl --fail --silent --show-error http://{{ MINERU_HOST }}:{{ MINERU_PORT }}/v1/health
+
+[doc("Run clippy")]
+[group("dev")]
+@lint:
+    cargo clippy --all-targets --all-features -- --deny warnings --no-deps
+
+[doc("List every MCP tool the server exposes (name, description, parameters)")]
+[group("example")]
+list-tools:
+    cargo run --example list_tools
+
+# Local Qdrant development service.
+#
+# Qdrant is an externally managed service in V1: the application only consumes a
+# configured endpoint. These recipes start, wait for, and stop a disposable
+# Podman container using the pinned official image, publishing REST and gRPC on
+# loopback only. Data lives in the named volume, which stop never deletes.
+[doc("Start the pinned local Qdrant container (Podman, loopback only)")]
+[group("qdrant")]
+[script("fish")]
+qdrant-start:
+    set -l container {{ QDRANT_CONTAINER }}
+    podman container exists $container
+    set -l exists_status $status
+    if test $exists_status -eq 0
+        echo "{{ fail }} Container $container already exists; qdrant-start never replaces it." >&2
+        echo "{{ hint }} Stop it first with 'just qdrant-stop' (the data volume is retained)." >&2
+        exit 1
+    end
+    if test $exists_status -ne 1
+        echo "{{ fail }} Could not inspect container $container (podman exit $exists_status)." >&2
+        exit $exists_status
+    end
+    podman run --detach --name $container --publish 127.0.0.1:6333:6333 --publish 127.0.0.1:6334:6334 --volume {{ QDRANT_VOLUME }}:/qdrant/storage docker.io/qdrant/qdrant:v{{ QDRANT_VERSION }}
+    or exit 1
+    echo "{{ ok }} Started $container. Wait for readiness with 'just qdrant-ready'." >&2
+
+[doc("Wait until the local Qdrant REST endpoint reports ready")]
+[group("qdrant")]
+[script("fish")]
+qdrant-ready attempts="30":
+    set -l attempts {{ attempts }}
+    set -l url http://127.0.0.1:6333/readyz
+    for attempt in (seq 1 $attempts)
+        if curl --fail --silent --show-error --max-time 2 $url >/dev/null 2>&1
+            echo "{{ ok }} Qdrant is ready at $url." >&2
+            exit 0
+        end
+        sleep 1
+    end
+    echo "{{ fail }} Qdrant was not ready at $url after $attempts attempt(s)." >&2
+    exit 1
+
+[doc("Stop and remove the local Qdrant container (the data volume is retained)")]
+[group("qdrant")]
+[script("fish")]
+qdrant-stop:
+    set -l container {{ QDRANT_CONTAINER }}
+    podman container exists $container
+    set -l exists_status $status
+    if test $exists_status -eq 1
+        echo "{{ hint }} Container $container is already absent." >&2
+        exit 0
+    end
+    if test $exists_status -ne 0
+        echo "{{ fail }} Could not inspect container $container (podman exit $exists_status)." >&2
+        exit $exists_status
+    end
+    podman stop --time 10 $container
+    or exit 1
+    podman rm $container
+    or exit 1
+    echo "{{ ok }} Removed $container; volume {{ QDRANT_VOLUME }} retained." >&2

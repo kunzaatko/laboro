@@ -1,0 +1,147 @@
+default_language_version:
+  python: python3
+
+repos:
+  # --- Generic hygiene (trailing whitespace, EOF, large files, etc.) ---
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v6.0.0
+    hooks:
+      - id: trailing-whitespace
+        name: Trim trailing whitespace
+        args: [--markdown-linebreak-ext=md]
+        stages: [pre-commit]
+      - id: end-of-file-fixer
+        name: Fix missing end-of-file newlines
+        exclude: CHANGELOG.md
+        stages: [pre-commit]
+      - id: check-added-large-files
+        name: Prevent large file commits
+        args: [--maxkb=1024]
+        stages: [pre-push]
+      - id: check-merge-conflict
+        name: Check for merge conflict markers
+        stages: [pre-commit]
+      - id: check-shebang-scripts-are-executable
+        name: Ensure scripts with shebang are executable
+        files: ^scripts/|^dev/
+        stages: [pre-commit]
+      - id: mixed-line-ending
+        name: Normalize line endings to LF
+        args: [--fix=lf]
+        stages: [pre-commit]
+
+      - id: check-yaml
+        name: Validate YAML syntax
+        exclude: ^deployment/pipelines/templates/
+        stages: [pre-commit]
+      - id: check-toml
+        name: Validate TOML syntax
+        stages: [pre-commit]
+      - id: check-json
+        name: Validate JSON syntax
+        stages: [pre-commit]
+
+  # --- Python: ruff (lint + format) ---
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.15.12
+    hooks:
+      - id: ruff
+        name: ruff check
+        args: [--fix]
+        stages: [pre-commit]
+      - id: ruff-format
+        name: ruff format
+        stages: [pre-commit]
+
+  # --- Rust: cargo shear ---
+  - repo: local
+    hooks:
+      - id: cargo-shear
+        name: cargo shear
+        entry: cargo shear
+        language: system
+        files: Cargo.toml
+        stages: [pre-commit]
+
+  # --- YAML: yamlfmt ---
+  - repo: https://github.com/google/yamlfmt
+    rev: v0.21.0
+    hooks:
+      - id: yamlfmt
+        name: yamlfmt
+        args: [-formatter, retain_line_breaks=true]
+        types: [yaml]
+        exclude: schema-declared.yml
+        stages: [pre-commit]
+
+  # --- TOML: taplo ---
+  - repo: local
+    hooks:
+      - id: taplo
+        name: taplo format
+        entry: uv tool run taplo format --
+        language: system
+        types: [toml]
+        exclude: pyproject.toml
+        pass_filenames: true
+        stages: [pre-commit]
+
+  # --- Shell: shfmt ---
+  - repo: https://github.com/scop/pre-commit-shfmt
+    rev: v3.13.1-1
+    hooks:
+      - id: shfmt
+        name: shfmt
+        args: [-w, -s, -i, "2"]
+        stages: [pre-commit]
+
+  # --- Dockerfile: hadolint ---
+  - repo: https://github.com/hadolint/hadolint
+    rev: v2.14.0
+    hooks:
+      - id: hadolint
+        name: hadolint
+        args: [--failure-threshold, error]
+        files: Dockerfile.*|Dockerfile
+        stages: [pre-commit]
+
+  # --- Justfile ---
+  - repo: local
+    hooks:
+      - id: just-fmt
+        name: just --fmt
+        entry: just --fmt
+        language: system
+        files: (^|/)justfile$
+        pass_filenames: false
+        stages: [pre-commit]
+
+  # --- Secret scanning: ripsecrets ---
+  - repo: https://github.com/sirwart/ripsecrets
+    rev: v0.1.11
+    hooks:
+      - id: ripsecrets
+        name: ripsecrets
+        stages: [pre-push]
+
+  # --- Cargo ---
+  - repo: local
+    hooks:
+      - id: dist-generate
+        name: dist generate
+        entry: dist generate
+        language: system
+        files: (^|/)dist-workspace.toml$
+        pass_filenames: false
+        stages: [pre-commit]
+
+  # --- Cargo ---
+  - repo: local
+    hooks:
+      - id: lockfile-check
+        name: cargo lock
+        entry: cargo generate-lockfile
+        language: system
+        files: (^|/)Cargo.toml$
+        pass_filenames: false
+        stages: [pre-commit]

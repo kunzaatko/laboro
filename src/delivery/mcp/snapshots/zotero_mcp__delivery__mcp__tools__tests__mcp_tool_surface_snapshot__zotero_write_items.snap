@@ -1,0 +1,337 @@
+---
+source: src/delivery/mcp/tools.rs
+assertion_line: 968
+expression: definition
+---
+{
+  "name": "zotero_write_items",
+  "description": "Batch item mutations: create, patch, trash, notes, tags, relations, collection membership.",
+  "inputSchema": {
+    "$defs": {
+      "ItemOperation": {
+        "description": "Discriminated batch operation for `zotero_write_items`.",
+        "oneOf": [
+          {
+            "properties": {
+              "item": true,
+              "op": {
+                "const": "create_item",
+                "type": "string"
+              }
+            },
+            "required": [
+              "op",
+              "item"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "changes": {
+                "$ref": "#/$defs/PatchChanges"
+              },
+              "expected_version": {
+                "format": "int64",
+                "type": "integer"
+              },
+              "item_key": {
+                "type": "string"
+              },
+              "op": {
+                "const": "patch_item",
+                "type": "string"
+              }
+            },
+            "required": [
+              "op",
+              "item_key",
+              "expected_version",
+              "changes"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "expected_version": {
+                "format": "int64",
+                "type": "integer"
+              },
+              "item_key": {
+                "type": "string"
+              },
+              "op": {
+                "const": "trash_item",
+                "type": "string"
+              }
+            },
+            "required": [
+              "op",
+              "item_key",
+              "expected_version"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "note_html": {
+                "type": "string"
+              },
+              "op": {
+                "const": "create_note",
+                "type": "string"
+              },
+              "parent_item_key": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "op",
+              "parent_item_key",
+              "note_html"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "expected_version": {
+                "format": "int64",
+                "type": "integer"
+              },
+              "note_html": {
+                "type": "string"
+              },
+              "note_key": {
+                "type": "string"
+              },
+              "op": {
+                "const": "patch_note",
+                "type": "string"
+              }
+            },
+            "required": [
+              "op",
+              "note_key",
+              "expected_version",
+              "note_html"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "add": {
+                "items": {
+                  "type": "string"
+                },
+                "type": [
+                  "array",
+                  "null"
+                ]
+              },
+              "expected_version": {
+                "format": "int64",
+                "type": "integer"
+              },
+              "item_key": {
+                "type": "string"
+              },
+              "op": {
+                "const": "update_tags",
+                "type": "string"
+              },
+              "remove": {
+                "items": {
+                  "type": "string"
+                },
+                "type": [
+                  "array",
+                  "null"
+                ]
+              },
+              "set": {
+                "items": {
+                  "type": "string"
+                },
+                "type": [
+                  "array",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "op",
+              "item_key",
+              "expected_version"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "add": {
+                "items": {
+                  "$ref": "#/$defs/Relation"
+                },
+                "type": [
+                  "array",
+                  "null"
+                ]
+              },
+              "expected_version": {
+                "format": "int64",
+                "type": "integer"
+              },
+              "item_key": {
+                "type": "string"
+              },
+              "op": {
+                "const": "update_relations",
+                "type": "string"
+              },
+              "remove": {
+                "items": {
+                  "$ref": "#/$defs/Relation"
+                },
+                "type": [
+                  "array",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "op",
+              "item_key",
+              "expected_version"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "add": {
+                "items": {
+                  "type": "string"
+                },
+                "type": [
+                  "array",
+                  "null"
+                ]
+              },
+              "expected_version": {
+                "format": "int64",
+                "type": "integer"
+              },
+              "item_key": {
+                "type": "string"
+              },
+              "op": {
+                "const": "update_collections",
+                "type": "string"
+              },
+              "remove": {
+                "items": {
+                  "type": "string"
+                },
+                "type": [
+                  "array",
+                  "null"
+                ]
+              },
+              "set": {
+                "items": {
+                  "type": "string"
+                },
+                "type": [
+                  "array",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "op",
+              "item_key",
+              "expected_version"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "PatchChanges": {
+        "additionalProperties": false,
+        "description": "Field-level patch changes for items.",
+        "properties": {
+          "fields": {
+            "description": "JSON merge patch applied to the item."
+          }
+        },
+        "required": [
+          "fields"
+        ],
+        "type": "object"
+      },
+      "Relation": {
+        "additionalProperties": false,
+        "description": "A relation reference for write operations.",
+        "properties": {
+          "predicate": {
+            "type": "string"
+          },
+          "target": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "predicate",
+          "target"
+        ],
+        "type": "object"
+      },
+      "WriteOptions": {
+        "additionalProperties": false,
+        "description": "Common write options for batch operations.",
+        "properties": {
+          "atomic": {
+            "default": false,
+            "description": "If true, stop on first error and discard remaining operations.\n\nThe Zotero web API does not support multi-object transactions, so true\natomicity (all-or-nothing rollback) is impossible. `atomic` is the\npractical equivalent: stop on first error so the caller knows exactly\nwhich operations were applied and which were not attempted.",
+            "type": "boolean"
+          },
+          "dry_run": {
+            "default": false,
+            "description": "If true, validate operations but do not execute them.",
+            "type": "boolean"
+          },
+          "expected_library_version": {
+            "description": "Forward this library version as `If-Unmodified-Since-Version` for\nlibrary-wide optimistic concurrency on create operations.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "properties": {
+      "operations": {
+        "items": {
+          "$ref": "#/$defs/ItemOperation"
+        },
+        "type": "array"
+      },
+      "options": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/WriteOptions"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      }
+    },
+    "required": [
+      "operations"
+    ],
+    "type": "object"
+  }
+}

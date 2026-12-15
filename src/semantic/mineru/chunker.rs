@@ -1,0 +1,1025 @@
+//! Structure-aware chunker over parsed MinerU blocks.
+//!
+//! Two pure, synchronous passes. [`units`] applies the element policy and turns blocks into
+//! atomic units (paragraphs, equation groups, statements, lists, tables, figures, code) grouped
+//! by section. This module then packs the units of each section into chunks by size and resolves
+//! cross-references. Chunks never span a section boundary and the output is deterministic for a
+//! given input, [`ChunkingConfig`] and [`CHUNKER_VERSION`].
+
+use serde::{Deserialize, Serialize};
+
+use super::document::{Document, Page};
+use super::references::{Labels, Reference};
+use super::units::{self, Kind, Meta, Section, UNIT_SEPARATOR};
+
+/// Bumped whenever chunk boundaries or chunk contents change.
+pub(crate) const CHUNKER_VERSION: &str = "3";
+
+/// What to do with bibliography blocks (`ref_text` and sections under a bibliography heading).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum BibliographyPolicy {
+    /// Keep them, flagged with `chunk.bibliography`.
+    #[default]
+    Flag,
+    Drop,
+}
+
+/// Resolved `[chunking]` settings. Sizes are in characters (about four per token).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(crate) struct ChunkingConfig {
+    /// Block types discarded before chunking.
+    pub(crate) drop: Vec<String>,
+    pub(crate) bibliography: BibliographyPolicy,
+    /// A chunk grows until adding the next unit would exceed this.
+    pub(crate) target_chars: usize,
+    /// A unit longer than this is split.
+    pub(crate) max_chars: usize,
+    /// A section's last chunk shorter than this is merged into the previous one when it fits.
+    pub(crate) min_chars: usize,
+}
+
+impl Default for ChunkingConfig {
+    fn default() -> Self {
+        Self {
+            drop: ["header", "footer", "page_number", "aside_text", "index"].map(str::to_owned).to_vec(),
+            bibliography: BibliographyPolicy::Flag,
+            target_chars: 1600,
+            max_chars: 3200,
+            min_chars: 300,
+        }
+    }
+}
+
+impl ChunkingConfig {
+    fn drops(&self, block_type: &str) -> bool {
+        self.drop.iter().any(|dropped| dropped == block_type)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ChunkBox {
+    /// 1-based page number.
+    pub(crate) page: u32,
+    pub(crate) bbox: [f64; 4],
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Chunk {
+    pub(crate) text: String,
+    pub(crate) heading_path: Vec<String>,
+    /// 1-based, sorted, unique.
+    pub(crate) pages: Vec<u32>,
+    pub(crate) block_types: Vec<String>,
+    pub(crate) boxes: Vec<ChunkBox>,
+    /// `image_source` entries that are ZIP paths (data URIs excluded).
+    pub(crate) images: Vec<String>,
+    /// 0-based index within the document.
+    pub(crate) ordinal: usize,
+    /// The chunk belongs to a bibliography: a `ref_text` block, or a bibliography heading.
+    pub(crate) bibliography: bool,
+    /// Equations, figures and tables the text refers to, resolved within the document.
+    pub(crate) references: Vec<Reference>,
+    /// LLM-written situating text; set by enrichment, never by the chunker.
+    pub(crate) enrichment: Option<String>,
+}
+
+/// One page as Markdown: its blocks in reading order separated by blank lines, headings as
+/// `#`-prefixed lines by depth. Blocks in the drop list are omitted, as they are from chunks.
+pub(crate) fn page_markdown(page: &Page, config: &ChunkingConfig) -> String {
+    page.blocks
+        .iter()
+        .filter(|block| !config.drops(&block.block_type))
+        .map(|block| match block.block_type.as_str() {
+            "doc_title" => format!("# {}", units::clean_heading(&block.content)),
+            "paragraph_title" => {
+                let title = units::clean_heading(&block.content);
+                let depth = usize::from(units::heading_depth(&title, block.level)) + 1;
+                format!("{} {title}", "#".repeat(depth.min(6)))
+            }
+            _ => units::block_markdown(block),
+        })
+        .filter(|text| !text.is_empty())
+        .collect::<Vec<_>>()
+        .join(UNIT_SEPARATOR)
+}
+
+/// Chunks a parsed document.
+pub(crate) fn chunk_document(document: &Document, config: &ChunkingConfig) -> Vec<Chunk> {
+    let labels = Labels::collect(document);
+    let mut chunks: Vec<Chunk> = Vec::new();
+    for section in units::build_sections(document, config) {
+        for packed in pack(&section, config) {
+            let text = packed.texts.join(UNIT_SEPARATOR);
+            let references = labels.resolve(&text, &packed.meta.defines);
+            chunks.push(Chunk {
+                text,
+                heading_path: section.path.clone(),
+                pages: packed.meta.pages,
+                block_types: packed.meta.block_types,
+                boxes: packed.meta.boxes,
+                images: packed.meta.images,
+                ordinal: chunks.len(),
+                bibliography: packed.bibliography || section.bibliography,
+                references,
+                enrichment: None,
+            });
+        }
+    }
+    chunks
+}
+
+/// A chunk under construction.
+struct Packed {
+    texts: Vec<String>,
+    chars: usize,
+    meta: Meta,
+    bibliography: bool,
+    /// A table or figure: never merged with another chunk.
+    solo: bool,
+    /// A piece of a split unit: never merged with another chunk.
+    split: bool,
+}
+
+impl Packed {
+    fn new(text: String, kind: Kind, meta: &Meta, bibliography: bool) -> Self {
+        Self {
+            chars: text.chars().count(),
+            texts: vec![text],
+            meta: meta.clone(),
+            bibliography,
+            solo: kind.is_solo(),
+            split: false,
+        }
+    }
+
+    fn push(&mut self, text: String, meta: &Meta) {
+        self.chars += UNIT_SEPARATOR.chars().count() + text.chars().count();
+        self.texts.push(text);
+        self.meta.absorb(meta);
+    }
+}
+
+/// Packs the units of one section: units grow a chunk up to `target_chars`; tables, figures and
+/// units over `target_chars` stand alone, and units over `max_chars` are split first.
+fn pack(section: &Section, config: &ChunkingConfig) -> Vec<Packed> {
+    let separator = UNIT_SEPARATOR.chars().count();
+    let mut out: Vec<Packed> = Vec::new();
+    let mut current: Option<Packed> = None;
+    // Tables and figures are floats: they become chunks of their own, emitted after the text
+    // chunk they interrupt, which stays open across them.
+    let mut floats: Vec<Packed> = Vec::new();
+    for unit in &section.units {
+        let text = unit.text();
+        let chars = text.chars().count();
+        let whole = |text: String| Packed::new(text, unit.kind, &unit.meta, unit.bibliography);
+        let pieces = || {
+            unit.pieces(config).into_iter().map(|piece| {
+                let mut packed = Packed::new(piece, unit.kind, &unit.meta, unit.bibliography);
+                packed.split = true;
+                packed
+            })
+        };
+        if unit.kind.is_solo() {
+            if chars > config.max_chars {
+                floats.extend(pieces());
+            } else {
+                floats.push(whole(text));
+            }
+            if current.is_none() {
+                out.append(&mut floats);
+            }
+            continue;
+        }
+        let fits = current.as_ref().is_some_and(|open| {
+            open.bibliography == unit.bibliography && open.chars + separator + chars <= config.target_chars
+        });
+        if chars <= config.target_chars && fits {
+            if let Some(open) = current.as_mut() {
+                open.push(text, &unit.meta);
+            }
+            continue;
+        }
+        out.extend(current.take());
+        out.append(&mut floats);
+        if chars > config.max_chars {
+            out.extend(pieces());
+        } else if chars > config.target_chars {
+            out.push(whole(text));
+        } else {
+            current = Some(whole(text));
+        }
+    }
+    out.extend(current);
+    merge_short_tail(&mut out, config);
+    out.append(&mut floats);
+    out
+}
+
+/// A section's last chunk shorter than `min_chars` joins the previous one when the result fits.
+fn merge_short_tail(chunks: &mut Vec<Packed>, config: &ChunkingConfig) {
+    let [.., previous, last] = chunks.as_slice() else {
+        return;
+    };
+    let mergeable = !(previous.solo || last.solo || previous.split || last.split)
+        && previous.bibliography == last.bibliography
+        && last.chars < config.min_chars
+        && previous.chars + UNIT_SEPARATOR.chars().count() + last.chars <= config.max_chars;
+    if mergeable
+        && let Some(last) = chunks.pop()
+        && let Some(previous) = chunks.last_mut()
+    {
+        for text in last.texts {
+            previous.push(text, &last.meta);
+        }
+    }
+}
+
+/// Splits `text` into pieces of about `limit` characters at sentence boundaries (whitespace, then
+/// the character limit, for a sentence that is itself too long). Every piece after the first
+/// starts with the previous piece's last sentence, as overlap, when that stays within `max`.
+pub(super) fn split_text(text: &str, limit: usize, max: usize) -> Vec<String> {
+    let pieces = split_sentences(text, limit);
+    let mut out: Vec<String> = Vec::with_capacity(pieces.len());
+    for (index, piece) in pieces.iter().enumerate() {
+        let overlap = index
+            .checked_sub(1)
+            .and_then(|previous| pieces.get(previous))
+            .map(|previous| sentences(previous))
+            .filter(|previous| previous.len() > 1)
+            .and_then(|previous| previous.last().map(|sentence| sentence.trim().to_owned()))
+            .filter(|sentence| {
+                sentence.chars().count() <= limit / 2 && sentence.chars().count() + 1 + piece.chars().count() <= max
+            });
+        out.push(match overlap {
+            Some(sentence) => format!("{sentence} {piece}"),
+            None => piece.clone(),
+        });
+    }
+    out
+}
+
+fn split_sentences(text: &str, limit: usize) -> Vec<String> {
+    let mut pieces = Vec::new();
+    let mut current = String::new();
+    let mut current_len = 0;
+    for sentence in sentences(text) {
+        let mut remaining: &str = sentence;
+        while remaining.chars().count() > limit {
+            let (head, tail) = cut_at_whitespace(remaining, limit);
+            if current_len > 0 {
+                pieces.push(std::mem::take(&mut current));
+                current_len = 0;
+            }
+            pieces.push(head.trim().to_owned());
+            remaining = tail;
+        }
+        let length = remaining.chars().count();
+        if current_len + length > limit && current_len > 0 {
+            pieces.push(std::mem::take(&mut current));
+            current_len = 0;
+        }
+        current.push_str(remaining);
+        current_len += length;
+    }
+    pieces.push(current);
+    pieces.into_iter().map(|piece| piece.trim().to_owned()).filter(|piece| !piece.is_empty()).collect()
+}
+
+/// Sentence slices (terminator and trailing whitespace included). A line break inside a
+/// paragraph is only whitespace.
+pub(super) fn sentences(text: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut start = 0;
+    let mut chars = text.char_indices().peekable();
+    while let Some((index, ch)) = chars.next() {
+        let end = index + ch.len_utf8();
+        let terminator = matches!(ch, '.' | '!' | '?' | '\u{3002}' | '\u{ff01}' | '\u{ff1f}');
+        if terminator && chars.peek().is_none_or(|(_, next)| next.is_whitespace()) {
+            out.push(&text[start..end]);
+            start = end;
+        }
+    }
+    if start < text.len() {
+        out.push(&text[start..]);
+    }
+    out
+}
+
+/// Cuts `text` after at most `limit` characters, preferring the last whitespace.
+fn cut_at_whitespace(text: &str, limit: usize) -> (&str, &str) {
+    let mut cut = text.len();
+    let mut last_space = None;
+    for (count, (index, ch)) in text.char_indices().enumerate() {
+        if count == limit {
+            cut = index;
+            break;
+        }
+        if ch.is_whitespace() {
+            last_space = Some(index + ch.len_utf8());
+        }
+    }
+    let cut = last_space.filter(|space| *space > 0).unwrap_or(cut);
+    text.split_at(cut)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::semantic::mineru::document::{self, Block, Note};
+    use crate::semantic::mineru::references::RefKind;
+
+    fn block(block_type: &str, content: &str) -> Block {
+        Block {
+            block_type: block_type.to_owned(),
+            content: content.to_owned(),
+            level: None,
+            bbox: None,
+            image_source: None,
+            continues_prev: false,
+            captions: Vec::new(),
+            footnotes: Vec::new(),
+        }
+    }
+
+    fn text(content: &str) -> Block {
+        block("text", content)
+    }
+
+    fn heading(title: &str) -> Block {
+        Block {
+            level: Some(2),
+            ..block("paragraph_title", title)
+        }
+    }
+
+    fn note(content: &str) -> Note {
+        Note {
+            content: content.to_owned(),
+            bbox: None,
+        }
+    }
+
+    fn captioned(block_type: &str, content: &str, captions: &[&str], image: Option<&str>) -> Block {
+        Block {
+            captions: captions.iter().map(|caption| note(caption)).collect(),
+            image_source: image.map(str::to_owned),
+            ..block(block_type, content)
+        }
+    }
+
+    fn page(page_idx: u32, blocks: Vec<Block>) -> Page {
+        Page {
+            page_idx,
+            blocks,
+        }
+    }
+
+    fn document(pages: Vec<Page>) -> Document {
+        Document {
+            producer_version: None,
+            pages,
+        }
+    }
+
+    fn chunks_with(blocks: Vec<Block>, config: &ChunkingConfig) -> Vec<Chunk> {
+        chunk_document(&document(vec![page(0, blocks)]), config)
+    }
+
+    fn chunks(blocks: Vec<Block>) -> Vec<Chunk> {
+        chunks_with(blocks, &ChunkingConfig::default())
+    }
+
+    fn small(target_chars: usize, max_chars: usize) -> ChunkingConfig {
+        ChunkingConfig {
+            target_chars,
+            max_chars,
+            min_chars: 1,
+            ..ChunkingConfig::default()
+        }
+    }
+
+    fn texts(chunks: &[Chunk]) -> Vec<&str> {
+        chunks.iter().map(|chunk| chunk.text.as_str()).collect()
+    }
+
+    fn fixture_chunks() -> Vec<Chunk> {
+        let parsed = document::parse(include_bytes!("fixtures/structured_content.json")).expect("fixture");
+        chunk_document(&parsed, &ChunkingConfig::default())
+    }
+
+    #[test]
+    fn default_config_matches_the_specification() {
+        let config = ChunkingConfig::default();
+        assert_eq!(config.drop, ["header", "footer", "page_number", "aside_text", "index"]);
+        assert_eq!((config.target_chars, config.max_chars, config.min_chars), (1600, 3200, 300));
+        assert_eq!(config.bibliography, BibliographyPolicy::Flag);
+    }
+
+    // --- structure ---
+
+    #[test]
+    fn headings_split_sections_and_build_the_path() {
+        let chunks = chunks(vec![
+            heading("2 Methods"),
+            text("First paragraph."),
+            text("Second paragraph."),
+            heading("3 Results"),
+            text("Result text."),
+        ]);
+        assert_eq!(texts(&chunks), ["First paragraph.\n\nSecond paragraph.", "Result text."]);
+        assert_eq!(chunks[0].heading_path, vec!["2 Methods"]);
+        assert_eq!(chunks[1].heading_path, vec!["3 Results"]);
+        assert_eq!(chunks.iter().map(|chunk| chunk.ordinal).collect::<Vec<_>>(), vec![0, 1]);
+    }
+
+    #[test]
+    fn heading_depth_follows_numbering_not_the_reported_level() {
+        let chunks = chunks(vec![
+            heading("2 Methods"),
+            text("Intro."),
+            heading("2.1 Data"),
+            text("Data."),
+            heading("2.2 Model"),
+            text("Model."),
+            heading("3 Results"),
+            text("Results."),
+            heading("Chapter 4 Extras"),
+            heading("4.1 More"),
+            text("More."),
+        ]);
+        let paths: Vec<_> = chunks.iter().map(|chunk| chunk.heading_path.join(" > ")).collect();
+        assert_eq!(
+            paths,
+            ["2 Methods", "2 Methods > 2.1 Data", "2 Methods > 2.2 Model", "3 Results", "Chapter 4 Extras > 4.1 More"]
+        );
+    }
+
+    #[test]
+    fn doc_title_resets_the_stack_and_is_not_in_any_path() {
+        let title = Block {
+            level: Some(1),
+            ..block("doc_title", "**A Paper**")
+        };
+        let chunks = chunks(vec![title.clone(), text("Authors."), heading("1 Intro"), text("a"), title, text("b")]);
+        let paths: Vec<_> = chunks.iter().map(|chunk| chunk.heading_path.clone()).collect();
+        assert_eq!(paths, vec![Vec::<String>::new(), vec!["1 Intro".to_owned()], Vec::new()]);
+        assert_eq!(chunks[0].text, "Authors.");
+    }
+
+    #[test]
+    fn heading_markup_is_cleaned() {
+        let chunks = chunks(vec![heading("**Bold Heading**"), text("x")]);
+        assert_eq!(chunks[0].heading_path, vec!["Bold Heading"]);
+    }
+
+    #[test]
+    fn unknown_types_are_text_and_furniture_only_documents_are_empty() {
+        let unknown = chunks(vec![block("formula_group", "mystery")]);
+        assert_eq!(unknown[0].block_types, vec!["formula_group"]);
+        assert!(chunks(vec![heading("Only a heading"), text("  ")]).is_empty());
+        assert!(chunks(vec![block("header", "Running"), block("page_number", "3")]).is_empty());
+    }
+
+    // --- element policy ---
+
+    #[test]
+    fn furniture_is_dropped_by_default_and_the_drop_list_is_configurable() {
+        let blocks = vec![
+            block("header", "6.5 BERNOULLI NUMBERS"),
+            text("Body."),
+            block("page_number", "287"),
+            block("aside_text", "margin"),
+            block("index", "Aardvark, 3"),
+            block("page_footnote", "A footnote."),
+        ];
+        assert_eq!(texts(&chunks(blocks.clone())), ["Body.\n\nA footnote."]);
+        let mut config = ChunkingConfig::default();
+        config.drop.push("page_footnote".to_owned());
+        assert_eq!(texts(&chunks_with(blocks.clone(), &config)), ["Body."]);
+        config.drop.clear();
+        let kept = chunks_with(blocks, &config);
+        assert!(kept[0].text.contains("6.5 BERNOULLI NUMBERS") && kept[0].text.contains("287"));
+    }
+
+    #[test]
+    fn footnotes_attach_to_the_most_recent_text_unit_of_their_page() {
+        let first = "a".repeat(1000);
+        let second = "b".repeat(1000);
+        let attached = chunks(vec![text(&first), text(&second), block("page_footnote", "Note one.")]);
+        assert_eq!(attached.len(), 2);
+        assert_eq!(attached[1].text, format!("{second}\n\nNote one."));
+        assert!(!attached[0].text.contains("Note one."));
+        assert_eq!(texts(&chunks(vec![block("page_footnote", "Only a note.")])), ["Only a note."]);
+    }
+
+    #[test]
+    fn a_paragraph_continued_on_the_next_page_is_joined() {
+        let continued = Block {
+            continues_prev: true,
+            ..text("unbiased.")
+        };
+        let chunks = chunk_document(
+            &document(vec![
+                page(1, vec![text("Earlier."), text("Note that the estimator is")]),
+                page(2, vec![continued, text("Another.")]),
+            ]),
+            &ChunkingConfig::default(),
+        );
+        assert_eq!(chunks.len(), 1);
+        assert_eq!(chunks[0].text, "Earlier.\n\nNote that the estimator is unbiased.\n\nAnother.");
+        assert_eq!(chunks[0].pages, vec![2, 3]);
+        let orphan = Block {
+            continues_prev: true,
+            ..text("alone")
+        };
+        assert_eq!(texts(&self::chunks(vec![orphan])), ["alone"]);
+    }
+
+    #[test]
+    fn bibliography_is_flagged_or_dropped() {
+        for title in ["References", "7. References", "VII. REFERENCES", "Literature Cited", "  Références "] {
+            let flagged = chunks(vec![heading(title), text("[1] A. Author.")]);
+            assert!(flagged[0].bibliography, "{title}");
+        }
+        for title in ["Related Work", "Reference Frames", "Conclusions"] {
+            assert!(!chunks(vec![heading(title), text("Body.")])[0].bibliography, "{title}");
+        }
+        let nested = chunks(vec![heading("7 References"), heading("7.1 Primary sources"), text("[1] Source.")]);
+        assert!(!nested[0].bibliography, "the nearest heading decides");
+        let by_block = chunks(vec![heading("Notes"), text("Prose."), block("ref_text", "[1] Cited work.")]);
+        assert_eq!(by_block.iter().map(|chunk| chunk.bibliography).collect::<Vec<_>>(), [false, true]);
+
+        let config = ChunkingConfig {
+            bibliography: BibliographyPolicy::Drop,
+            ..ChunkingConfig::default()
+        };
+        let dropped = chunks_with(
+            vec![
+                heading("Notes"),
+                text("Prose."),
+                block("ref_text", "[1] Cited."),
+                heading("References"),
+                text("[2] B."),
+            ],
+            &config,
+        );
+        assert_eq!(texts(&dropped), ["Prose."]);
+    }
+
+    // --- packing ---
+
+    #[test]
+    fn packs_units_up_to_the_target() {
+        let paragraph = "a".repeat(700);
+        let packed = chunks(vec![text(&paragraph); 5]);
+        assert_eq!(packed.len(), 3, "2 + 2 + 1 paragraphs");
+        assert!(packed.iter().all(|chunk| chunk.text.chars().count() <= 1600));
+    }
+
+    #[test]
+    fn a_unit_between_target_and_max_is_its_own_chunk() {
+        let long = "a".repeat(2000);
+        let outro = "o".repeat(400);
+        let packed = chunks(vec![text("intro"), text(&long), text(&outro)]);
+        assert_eq!(texts(&packed), ["intro", long.as_str(), outro.as_str()]);
+    }
+
+    #[test]
+    fn a_short_section_remainder_is_merged_when_it_fits() {
+        let body = "a".repeat(1500);
+        let merged = chunks(vec![text(&body), text(&"b".repeat(200))]);
+        assert_eq!(merged.len(), 1);
+        assert_eq!(merged[0].text.chars().count(), 1702);
+        let kept = chunks(vec![text(&body), text(&"b".repeat(400))]);
+        assert_eq!(kept.len(), 2, "a remainder of at least min_chars stays");
+        let across = chunks(vec![text(&body), heading("2 Next"), text("tiny")]);
+        assert_eq!(across.len(), 2, "never across sections");
+    }
+
+    #[test]
+    fn a_very_long_paragraph_is_split_at_sentences_with_overlap() {
+        let sentence = "This sentence is exactly seventy characters long, give or take a few.";
+        let packed = chunks(vec![text(&vec![sentence; 100].join(" "))]);
+        assert!(packed.len() >= 4);
+        for chunk in &packed {
+            assert!(chunk.text.chars().count() <= 3200);
+            assert!(chunk.text.starts_with("This sentence") && chunk.text.ends_with("few."), "whole sentences only");
+        }
+        for pair in packed.windows(2) {
+            assert!(pair[1].text.starts_with(sentence), "the last sentence of the previous piece is repeated");
+            assert!(pair[0].text.ends_with(sentence));
+        }
+    }
+
+    #[test]
+    fn a_line_break_inside_a_paragraph_is_not_a_sentence_boundary() {
+        let wrapped = chunks(vec![text("We study the Monte\nCarlo procedure as follows"), block("equation", "x")]);
+        assert_eq!(texts(&wrapped), ["We study the Monte\nCarlo procedure as follows\n\n$$x$$"]);
+        let sentences_of = |text: &str| sentences(text).len();
+        assert_eq!(sentences_of("One. Two\nstill two. Three."), 3);
+    }
+
+    #[test]
+    fn text_without_sentence_boundaries_splits_at_whitespace_then_characters() {
+        for chunk in chunks(vec![text(&"word ".repeat(1500))]) {
+            assert!(chunk.text.chars().count() <= 3200);
+            assert!(chunk.text.ends_with("word"), "cut at whitespace");
+        }
+        let solid = chunks(vec![text(&"x".repeat(7000))]);
+        assert!(solid.iter().all(|chunk| chunk.text.chars().count() <= 3200));
+        assert_eq!(solid.iter().map(|chunk| chunk.text.len()).sum::<usize>(), 7000);
+    }
+
+    // --- equations ---
+
+    #[test]
+    fn an_equation_stays_with_its_introduction_and_where_clause() {
+        let blocks = vec![
+            text("The estimator is defined as"),
+            block("equation", "\\hat{\\theta} = \\bar{x}"),
+            text("where n is the sample size."),
+        ];
+        let packed = chunks_with(blocks, &small(20, 400));
+        assert_eq!(
+            texts(&packed),
+            ["The estimator is defined as\n\n$$\\hat{\\theta} = \\bar{x}$$\n\nwhere n is the sample size."]
+        );
+        assert_eq!(packed[0].block_types, vec!["text", "equation"]);
+    }
+
+    #[test]
+    fn only_the_last_sentence_joins_when_the_introduction_ends_a_sentence() {
+        let ends = vec![text("Earlier remarks come first. The estimator is given by."), block("equation", "x")];
+        assert_eq!(
+            texts(&chunks_with(ends, &small(40, 400))),
+            ["Earlier remarks come first.", "The estimator is given by.\n\n$$x$$"]
+        );
+        let colon = vec![text("Earlier remarks come first. We now have:"), block("equation", "x")];
+        assert_eq!(texts(&chunks_with(colon, &small(40, 400))), ["Earlier remarks come first. We now have:\n\n$$x$$"]);
+    }
+
+    #[test]
+    fn continuation_needs_a_lowercase_start_or_a_defining_word() {
+        let with = |after: &str| {
+            let packed = chunks_with(vec![text("Let:"), block("equation", "x=1"), text(after)], &small(15, 400));
+            packed.into_iter().map(|chunk| chunk.text).collect::<Vec<_>>()
+        };
+        assert_eq!(with("where y is"), ["Let:\n\n$$x=1$$\n\nwhere y is"]);
+        assert_eq!(with("Where y is"), ["Let:\n\n$$x=1$$\n\nWhere y is"]);
+        assert_eq!(with("Then we conclude."), ["Let:\n\n$$x=1$$", "Then we conclude."]);
+    }
+
+    #[test]
+    fn consecutive_equations_join_one_group_and_equations_are_never_cut() {
+        let long = "y + ".repeat(80).trim_end().to_owned();
+        let packed =
+            chunks_with(vec![text("Define:"), block("equation", "a = 1"), block("equation", &long)], &small(50, 100));
+        assert!(packed.iter().any(|chunk| chunk.text.contains(&format!("$${long}$$"))));
+        assert!(packed.iter().all(|chunk| chunk.text.matches("$$").count() % 2 == 0), "no equation is cut");
+        let group = chunks(vec![text("Define:"), block("equation", "a = 1"), block("equation", "b = 2")]);
+        assert_eq!(texts(&group), ["Define:\n\n$$a = 1$$\n\n$$b = 2$$"]);
+    }
+
+    #[test]
+    fn an_image_only_equation_becomes_a_marker_and_keeps_its_image() {
+        let image = Block {
+            image_source: Some("images/eq1.png".to_owned()),
+            bbox: Some([0.1, 0.2, 0.3, 0.4]),
+            ..block("equation", "")
+        };
+        let packed = chunks(vec![text("Before it:"), image, block("equation", "")]);
+        assert_eq!(texts(&packed), ["Before it:\n\n[equation]"]);
+        assert_eq!(packed[0].images, vec!["images/eq1.png"]);
+        assert_eq!(packed[0].boxes.len(), 1);
+    }
+
+    // --- statements, lists, code ---
+
+    #[test]
+    fn a_statement_runs_to_its_end_marker_and_a_proof_joins_it() {
+        let blocks = vec![
+            text("Theorem 2. Let X be bounded."),
+            text("Then E[X] exists."),
+            text("Proof. Immediate. \u{220e}"),
+            text("Later text here."),
+        ];
+        assert_eq!(
+            texts(&chunks_with(blocks, &small(60, 400))),
+            ["Theorem 2. Let X be bounded.\n\nThen E[X] exists.\n\nProof. Immediate. \u{220e}", "Later text here."]
+        );
+    }
+
+    #[test]
+    fn a_statement_ends_at_the_next_statement_and_floats_do_not_interrupt_it() {
+        let blocks = vec![
+            text("Lemma 1. First."),
+            text("Remark 2. Second."),
+            block("table", "| a |\n| --- |\n| 1 |"),
+            text("Tail of second."),
+        ];
+        let packed = chunks_with(blocks, &small(30, 400));
+        let texts: Vec<&str> = packed.iter().map(|chunk| chunk.text.as_str()).collect();
+        assert_eq!(texts, ["Lemma 1. First.", "Remark 2. Second.\n\nTail of second.", "| a |\n| --- |\n| 1 |"]);
+    }
+
+    #[test]
+    fn a_figure_inside_a_paragraph_does_not_split_it() {
+        let mut figure = block("image", "");
+        figure.captions = vec![Note {
+            content: "Figure 1. A plot.".to_owned(),
+            bbox: None,
+        }];
+        let mut tail = text("using the filter:");
+        tail.continues_prev = true;
+        let blocks = vec![text("We combine the images"), figure, tail, block("equation", "x = y")];
+        let packed = chunks(blocks);
+        let texts: Vec<&str> = packed.iter().map(|chunk| chunk.text.as_str()).collect();
+        assert_eq!(texts, ["We combine the images using the filter:\n\n$$x = y$$", "Figure 1. A plot."]);
+    }
+
+    #[test]
+    fn a_proof_too_large_to_join_stays_separate() {
+        let blocks =
+            vec![text(&format!("Theorem 1. {}", "a".repeat(1500))), text(&format!("Proof. {}", "b".repeat(1800)))];
+        let packed = chunks(blocks);
+        assert_eq!(packed.len(), 2);
+        assert!(!packed[0].text.contains("Proof."));
+    }
+
+    #[test]
+    fn a_long_statement_is_split_at_paragraphs_with_the_label_repeated() {
+        let blocks =
+            vec![text(&format!("Theorem 2. {}", "a".repeat(1500))), text(&"b".repeat(1500)), text(&"c".repeat(1500))];
+        let packed = chunks(blocks);
+        assert_eq!(packed.len(), 3);
+        assert!(packed[0].text.starts_with("Theorem 2. aaa"));
+        assert!(packed[1].text.starts_with("Theorem 2.\n\nbbb"));
+        assert!(packed[2].text.starts_with("Theorem 2.\n\nccc"));
+    }
+
+    #[test]
+    fn a_long_list_is_split_between_items_only() {
+        let items: Vec<String> = (0..40).map(|i| format!("- item {i} {}", "x".repeat(90))).collect();
+        let packed = chunks(vec![block("list", &items.join("\n"))]);
+        assert!(packed.len() > 1);
+        let lines: Vec<&str> = packed.iter().flat_map(|chunk| chunk.text.lines()).collect();
+        assert_eq!(lines, items.iter().map(String::as_str).collect::<Vec<_>>(), "items intact and in order");
+        assert!(packed.iter().all(|chunk| chunk.text.chars().count() <= 1600));
+    }
+
+    #[test]
+    fn code_is_one_unit_with_its_caption() {
+        let code = captioned("code", "fn main() {\n    run();\n}", &["Listing 1"], None);
+        let packed = chunks(vec![text("Before."), code]);
+        assert_eq!(texts(&packed), ["Before.\n\nListing 1\nfn main() {\n    run();\n}"]);
+    }
+
+    // --- tables and figures ---
+
+    #[test]
+    fn html_tables_become_markdown_with_their_caption_and_float_out_of_the_text() {
+        let html = "<table><tr><td rowspan=\"2\">Method</td><td colspan=\"2\">Mean</td></tr><tr><td>a</td><td>b</td></tr></table>";
+        let table = captioned("table", html, &["Table 1. Results"], None);
+        let packed = chunks(vec![text("Before."), table, text("After.")]);
+        assert_eq!(
+            texts(&packed),
+            [
+                "Before.\n\nAfter.",
+                "Table 1. Results\n| Method | Mean | Mean |\n| --- | --- | --- |\n| Method | a | b |"
+            ]
+        );
+    }
+
+    #[test]
+    fn an_oversized_table_is_split_by_rows_repeating_caption_and_header() {
+        let rows: Vec<String> = (0..300).map(|i| format!("| row {i} | value {i} |")).collect();
+        let content = format!("| key | value |\n| --- | --- |\n{}", rows.join("\n"));
+        let packed = chunks(vec![captioned("table", &content, &["Table 2. Big"], None)]);
+        assert!(packed.len() > 1);
+        for chunk in &packed {
+            assert!(chunk.text.starts_with("Table 2. Big\n| key | value |\n| --- | --- |\n| row "));
+            assert!(chunk.text.chars().count() <= 3200);
+        }
+        let body: usize = packed.iter().map(|chunk| chunk.text.lines().count() - 3).sum();
+        assert_eq!(body, 300, "every row appears once");
+    }
+
+    #[test]
+    fn figure_captions_form_a_chunk_with_the_image_and_consecutive_figures_merge() {
+        let panel_a = captioned("chart", "", &["(a) left"], Some("images/a.jpg"));
+        let panel_b = captioned("chart", "", &["(b) right", "Figure 1. Coverage."], Some("images/b.jpg"));
+        let packed = chunks(vec![text("Before."), panel_a, panel_b, text("After.")]);
+        // The figure is a float: its chunk follows the text it interrupts, which stays whole.
+        assert_eq!(texts(&packed), ["Before.\n\nAfter.", "(a) left\n(b) right\nFigure 1. Coverage."]);
+        assert_eq!(packed[1].images, vec!["images/a.jpg", "images/b.jpg"]);
+        assert_eq!(packed[1].block_types, vec!["chart"]);
+    }
+
+    #[test]
+    fn a_figure_without_captions_only_attaches_its_image() {
+        let bare = Block {
+            image_source: Some("images/x.png".to_owned()),
+            ..block("image", "")
+        };
+        let inline = Block {
+            image_source: Some("data:image/png;base64,AAAA".to_owned()),
+            ..block("image", "")
+        };
+        let packed = chunks(vec![bare.clone(), text("Body."), bare, inline]);
+        assert_eq!(texts(&packed), ["Body."]);
+        assert_eq!(packed[0].images, vec!["images/x.png"], "data URIs are not image entries");
+        assert_eq!(packed[0].block_types, vec!["text", "image"]);
+    }
+
+    // --- references ---
+
+    #[test]
+    fn references_resolve_labels_defined_elsewhere_in_the_document() {
+        let tagged = Block {
+            bbox: Some([0.1, 0.1, 0.9, 0.2]),
+            ..block("equation", "x = y \\tag{3}")
+        };
+        let packed = chunk_document(
+            &document(vec![
+                page(1, vec![heading("1 Setup"), text("Define the model:"), tagged]),
+                page(
+                    4,
+                    vec![
+                        heading("2 Use"),
+                        text("Substituting Eq. (3) gives the bound, see Figure 9 and Table 1."),
+                        captioned("table", "| a |", &["Table 1. Numbers"], None),
+                    ],
+                ),
+            ]),
+            &ChunkingConfig::default(),
+        );
+        assert!(packed[0].references.is_empty(), "an object inside the chunk is skipped");
+        let references = &packed[1].references;
+        assert_eq!(references.len(), 2, "unknown Figure 9 is not recorded");
+        assert_eq!(
+            (references[0].kind, references[0].label.as_str(), references[0].page, references[0].text.as_str()),
+            (RefKind::Equation, "3", 2, "x = y \\tag{3}")
+        );
+        assert_eq!((references[1].kind, references[1].page), (RefKind::Table, 5));
+    }
+
+    // --- pages, boxes, markdown ---
+
+    #[test]
+    fn pages_and_boxes_are_one_based_sorted_and_unique() {
+        let mut first = text("a");
+        first.bbox = Some([0.1, 0.1, 0.9, 0.2]);
+        let mut second = text("b");
+        second.bbox = Some([0.1, 0.3, 0.9, 0.4]);
+        let packed = chunk_document(
+            &document(vec![page(4, vec![first.clone(), first]), page(5, vec![second])]),
+            &ChunkingConfig::default(),
+        );
+        assert_eq!(packed[0].pages, vec![5, 6]);
+        assert_eq!(packed[0].boxes.len(), 2);
+        assert_eq!((packed[0].boxes[0].page, packed[0].boxes[1].page), (5, 6));
+    }
+
+    #[test]
+    fn page_markdown_applies_the_drop_list_and_renders_blocks_like_chunks() {
+        let title = Block {
+            level: Some(1),
+            ..block("doc_title", "**Title**")
+        };
+        let sample = page(
+            0,
+            vec![
+                title,
+                heading("1 Intro"),
+                heading("1.1 Sub"),
+                block("header", "Running head"),
+                text("Body."),
+                captioned("table", "| a | b |", &["Table 1"], None),
+                block("equation", "x^2"),
+            ],
+        );
+        assert_eq!(
+            page_markdown(&sample, &ChunkingConfig::default()),
+            "# Title\n\n## 1 Intro\n\n### 1.1 Sub\n\nBody.\n\nTable 1\n| a | b |\n\n$$x^2$$"
+        );
+        let mut config = ChunkingConfig::default();
+        config.drop.clear();
+        assert!(page_markdown(&sample, &config).contains("Running head"));
+        assert_eq!(page_markdown(&page(0, Vec::new()), &ChunkingConfig::default()), "");
+    }
+
+    // --- fixtures and snapshots ---
+
+    #[test]
+    fn chunking_is_deterministic_and_the_fixture_round_trips_through_the_cache() {
+        assert_eq!(fixture_chunks(), fixture_chunks());
+        assert!(fixture_chunks().iter().any(|chunk| chunk.block_types.iter().any(|t| t == "pull_quote")));
+        let fixture: &[u8] = include_bytes!("fixtures/structured_content.json");
+        let zip = crate::semantic::cache::test_zip(&[
+            ("markdown.md", b"# A Study of Things"),
+            ("structured_content.json", fixture),
+            ("images/page_2_image_0.jpg", b"jpg"),
+        ]);
+        let temporary = tempfile::tempdir().expect("temporary directory");
+        let cache = crate::semantic::cache::MineruCache::new(temporary.path());
+        let key = crate::semantic::cache::CacheKey::derive("ATT12345", Some("abc"), Some("standard"), "auto");
+        cache.publish(&key, &zip).expect("publishes");
+        assert!(cache.contains(&key).expect("hit"));
+        let structured = crate::semantic::cache::read_structured_content(std::io::Cursor::new(&zip)).expect("reads");
+        assert_eq!(
+            chunk_document(&document::parse(&structured).expect("parses"), &ChunkingConfig::default()),
+            fixture_chunks()
+        );
+    }
+
+    fn summary(chunks: &[Chunk], text_chars: usize) -> String {
+        let summary: Vec<_> = chunks
+            .iter()
+            .map(|chunk| {
+                serde_json::json!({
+                    "ordinal": chunk.ordinal,
+                    "heading_path": chunk.heading_path,
+                    "pages": chunk.pages,
+                    "block_types": chunk.block_types,
+                    "images": chunk.images,
+                    "boxes": chunk.boxes.len(),
+                    "chars": chunk.text.chars().count(),
+                    "bibliography": chunk.bibliography,
+                    "references": chunk.references,
+                    "text": chunk.text.chars().take(text_chars).collect::<String>(),
+                })
+            })
+            .collect();
+        serde_json::to_string_pretty(&summary).expect("serializes")
+    }
+
+    #[test]
+    fn fixture_chunks_match_reviewed_snapshot() {
+        insta::assert_snapshot!("fixture-chunks", summary(&fixture_chunks(), 80));
+    }
+
+    #[test]
+    fn synthetic_math_document_matches_reviewed_snapshot() {
+        let title = Block {
+            level: Some(1),
+            ..block("doc_title", "On Estimators")
+        };
+        let continued = Block {
+            continues_prev: true,
+            ..text("estimator is unbiased for every n.")
+        };
+        let synthetic = document(vec![
+            page(
+                0,
+                vec![
+                    block("header", "Journal of Examples"),
+                    title,
+                    text("A. Author. Institute of Examples."),
+                    heading("1. Introduction"),
+                    text("We study the sample mean. It is defined as"),
+                    block("equation", "\\bar{x} = \\frac{1}{n} \\sum_{i=1}^{n} x_i \\tag{1}"),
+                    text("where n is the sample size and x_i are observations."),
+                    text("Our main result is Theorem 1.1."),
+                    block("page_number", "1"),
+                ],
+            ),
+            page(
+                1,
+                vec![
+                    heading("2. Results"),
+                    heading("2.1. Unbiasedness"),
+                    text("Theorem 1.1. For all n, the sample mean is unbiased."),
+                    text("Proof. By linearity and Eq. (1), the"),
+                    block("page_footnote", "Linearity of expectation is assumed."),
+                ],
+            ),
+            page(
+                2,
+                vec![
+                    continued,
+                    text("Hence the claim follows. \u{220e}"),
+                    captioned(
+                        "chart",
+                        "",
+                        &["(a) Bias", "Figure 1. Bias of the sample mean."],
+                        Some("images/page_2_chart_0.jpg"),
+                    ),
+                    captioned(
+                        "table",
+                        "<table><tr><td rowspan=\"2\">n</td><td colspan=\"2\">Error</td></tr><tr><td>mean</td><td>sd</td></tr><tr><td>10</td><td>0.1</td><td>0.2</td></tr></table>",
+                        &["Table 1. Simulation error."],
+                        None,
+                    ),
+                    text("As Figure 1 and Table 1 show, the error shrinks; see also Eq. (1)."),
+                    heading("References"),
+                    block("ref_text", "[1] A. Author, On means, 2020."),
+                ],
+            ),
+        ]);
+        insta::assert_snapshot!(
+            "synthetic-math-document",
+            summary(&chunk_document(&synthetic, &ChunkingConfig::default()), 400)
+        );
+    }
+}
