@@ -105,6 +105,8 @@ edits:
 - Payload roots are `zotero.parent_item`, `zotero.attachment`, `chunk`, `index`;
   the Zotero allowlist, chunker and index modules each own their part. Payload
   indexes are declared once in `semantic::qdrant::PAYLOAD_INDEXES`.
+  `chunk.text` carries a BM25 text index built from `[search]`; search runs in
+  `dense`, `keyword` or `hybrid` mode, and the last two need Qdrant 1.20.
 - Zotero reads are local-first with authenticated web fallback; Zotero writes
   use the web API (hybrid routing).
 - Secrets are referenced by environment variable name in configuration and are

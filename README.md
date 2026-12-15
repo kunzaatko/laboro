@@ -21,8 +21,9 @@ an interrupted `index sync` is simply run again. See
 
 - **Zotero 7+** running, with the local API enabled (Settings > Advanced >
   "Allow other applications on this computer to communicate with Zotero").
-- **Qdrant**: `just qdrant-start` (Podman; gRPC on `localhost:6334`), then
-  `just qdrant-ready`.
+- **Qdrant 1.20 or newer**: `just qdrant-start` (Podman; gRPC on
+  `localhost:6334`), then `just qdrant-ready`. Keyword and hybrid search need
+  1.20; with an older server set `[search].mode = "dense"`.
 - **MinerU 4.x API server**: `just mineru-serve` runs a pinned server in the
   foreground on `127.0.0.1:8000` (needs [`uv`](https://docs.astral.sh/uv/)).
   The first parse loads models. Parsed results are cached, so each PDF is
@@ -99,7 +100,31 @@ query_prefix = "Instruct: Given a question about a scientific or mathematical te
 url = "http://localhost:6334"          # gRPC
 collection = "zotero"                  # one collection per configuration file
 # api_key_env = "QDRANT_API_KEY"
+
+[search]
+mode = "hybrid"                        # dense | hybrid | keyword (see below)
+# fusion = "rrf"                       # hybrid only: rrf | dbsf
+# rrf_k = 60                           # rrf only; Qdrant's default when unset
+# candidates = 50                      # per branch before fusion, 1-1000
+# keyword_language = "english"         # BM25 stemming and stopwords; "none" disables both
+# keyword_stopwords = ["mathbf", ...]  # extra stopwords; default: LaTeX markup commands
 ```
+
+Search modes (`[search].mode`, overridable per call):
+
+- `dense`: nearest chunks by embedding similarity. Best for questions and
+  paraphrases; works on any Qdrant version.
+- `keyword`: BM25 over the exact words of the chunk text. Best for symbols,
+  identifiers and exact terms (`g_ij`, a formula name); it does not call the
+  embedding endpoint.
+- `hybrid`: both, fused by reciprocal rank fusion (`fusion = "rrf"`) or
+  distribution-based score fusion (`"dbsf"`). A good default when queries mix
+  both kinds.
+
+The BM25 index on `chunk.text` is created by `index sync`, also on collections
+indexed before it existed, and without re-indexing any point. Changing
+`keyword_language` or `keyword_stopwords` re-declares it on the next sync.
+`index eval --mode M` measures one mode against the same collection.
 
 Configuration holds environment variable **names** for secrets, never the
 secrets. Changing the MinerU tier or OCR mode, any `[chunking]` option, the
@@ -216,9 +241,11 @@ Add `"--config", "/path/to/config.toml"` to `args` for a non-default config.
 - filters, combined with AND: `item_keys`, `item_types`, `tags` (any of),
   `collection_key`, `creator` (full-text on names), `year_from`, `year_to`;
 - `include_bibliography` (default false): reference lists are excluded unless
-  set.
+  set;
+- `mode` (`dense`, `hybrid` or `keyword`, default `[search].mode`).
 
-Each hit has `score`, `item_key`, `title`, `creators`, `year`, `item_type`,
+Each hit has `score` (cosine similarity, BM25 score or fused score, by mode;
+comparable only within one response), `item_key`, `title`, `creators`, `year`, `item_type`,
 `attachment_key`, `heading_path`, `pages` and `text`, so it can be cited and
 then fetched with `zotero_get_items`. Hits whose text cites an equation,
 figure or table elsewhere in the document carry it in `references` (LaTeX or
