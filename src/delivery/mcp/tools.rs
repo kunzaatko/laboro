@@ -1754,7 +1754,7 @@ mod tests {
         MineruConfig {
             url: "http://127.0.0.1:8000".parse().expect("url"),
             api_key_env: None,
-            tier: Some(MineruTier::Flash),
+            tier: MineruTier::Flash,
             ocr_mode: MineruOcrMode::Auto,
             timeout: std::time::Duration::from_secs(1),
             poll_interval: std::time::Duration::from_millis(10),
@@ -1775,7 +1775,11 @@ mod tests {
         )
         .await
         .expect("configure")
-        .with_documents(resources::DocumentStore::new(cache_dir, &mineru_config()))
+        .with_documents(resources::DocumentStore::new(
+            cache_dir,
+            &mineru_config(),
+            crate::semantic::mineru::chunker::ChunkingConfig::default(),
+        ))
     }
 
     fn mock_item(mock: &httpmock::MockServer, item: types::Item) {

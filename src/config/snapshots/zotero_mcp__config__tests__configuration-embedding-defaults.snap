@@ -26,4 +26,9 @@ EmbeddingConfig {
     batch_size: 32,
     query_prefix: "",
     document_prefix: "",
+    embed_parts: [
+        Title,
+        Headings,
+        Enrichment,
+    ],
 }

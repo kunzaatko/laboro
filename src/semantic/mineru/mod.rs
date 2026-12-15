@@ -8,6 +8,9 @@
 pub(crate) mod chunker;
 pub(crate) mod client;
 pub(crate) mod document;
+pub(crate) mod references;
+mod table;
+mod units;
 
 use std::time::Duration;
 
@@ -15,11 +18,12 @@ use reqwest::Url;
 use serde::Deserialize;
 
 /// Quality tier requested from the server (`--tier` on the server side).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum MineruTier {
     Flash,
     Basic,
+    #[default]
     Standard,
     Advanced,
 }
@@ -60,7 +64,7 @@ impl MineruOcrMode {
 pub(crate) struct MineruConfig {
     pub(crate) url: Url,
     pub(crate) api_key_env: Option<String>,
-    pub(crate) tier: Option<MineruTier>,
+    pub(crate) tier: MineruTier,
     pub(crate) ocr_mode: MineruOcrMode,
     /// Per-attachment deadline.
     pub(crate) timeout: Duration,

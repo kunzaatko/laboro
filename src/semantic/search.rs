@@ -9,6 +9,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::semantic::embedding::{EmbeddingClient, EmbeddingError};
+use crate::semantic::mineru::references::Reference;
 use crate::semantic::qdrant::{QdrantError, QdrantStore};
 use crate::semantic::resource_uri;
 
@@ -101,6 +102,10 @@ pub(crate) struct SearchHit {
     /// attachment key. Read them with `resources/read`.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub resources: Vec<String>,
+    /// Equations, figures and tables the chunk refers to, resolved within the document: `kind`,
+    /// `label`, `page` and `text` (the LaTeX or the caption). Omitted when the chunk has none.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub references: Vec<Reference>,
 }
 
 /// Builds a hit from a point's score and payload; `None` when the payload lacks an item key.
@@ -141,6 +146,13 @@ pub(crate) fn hit_from_payload(score: f32, payload: &Value) -> Option<SearchHit>
         pages,
         text: text_at("/chunk/text").unwrap_or_default(),
         resources,
+        references: payload
+            .pointer("/chunk/references")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|reference| serde_json::from_value(reference.clone()).ok())
+            .collect(),
     })
 }
 
@@ -294,7 +306,9 @@ mod tests {
                 "attachment": {"key": "ATTACH01"}
             },
             "chunk": {"text": "Body text.", "heading_path": ["2 Methods"], "pages": [3, 4],
-                      "images": ["images/a.png", "data/odd.png"]},
+                      "images": ["images/a.png", "data/odd.png"],
+                      "references": [{"kind": "equation", "label": "3", "page": 2, "text": "x = y"},
+                                     {"kind": "unknown", "label": "9", "page": 1, "text": "skipped"}]},
             "index": {"fingerprint": "x"}
         });
         let hit = hit_from_payload(0.75, &payload).expect("hit");
@@ -305,12 +319,14 @@ mod tests {
                 "year": 2019, "item_type": "journalArticle", "attachment_key": "ATTACH01",
                 "heading_path": ["2 Methods"], "pages": [3, 4], "text": "Body text.",
                 "resources": ["zotero://attachments/ATTACH01/pages/3", "zotero://attachments/ATTACH01/pages/4",
-                              "zotero://attachments/ATTACH01/images/a.png"]
+                              "zotero://attachments/ATTACH01/images/a.png"],
+                "references": [{"kind": "equation", "label": "3", "page": 2, "text": "x = y"}]
             })
         );
         let sparse = hit_from_payload(0.5, &json!({"zotero": {"parent_item": {"key": "K"}}})).expect("hit");
         assert_eq!((sparse.title, sparse.year, sparse.text.as_str()), (None, None, ""));
         assert!(sparse.resources.is_empty(), "no attachment key, no resource links");
+        assert!(sparse.references.is_empty());
         assert!(hit_from_payload(0.5, &json!({"chunk": {"text": "orphan"}})).is_none());
     }
 }

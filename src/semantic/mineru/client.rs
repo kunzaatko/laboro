@@ -93,7 +93,7 @@ pub(crate) struct MineruClient {
     http: reqwest::Client,
     base: Url,
     api_key: Option<SecretString>,
-    tier: Option<&'static str>,
+    tier: &'static str,
     ocr_mode: &'static str,
     timeout: Duration,
     poll_interval: Duration,
@@ -109,7 +109,7 @@ impl MineruClient {
             http,
             base: config.url.clone(),
             api_key,
-            tier: config.tier.map(|tier| tier.as_str()),
+            tier: config.tier.as_str(),
             ocr_mode: config.ocr_mode.as_str(),
             timeout: config.timeout,
             poll_interval: config.poll_interval,
@@ -187,7 +187,7 @@ impl MineruClient {
     }
 
     async fn create_task(&self, file_name: &str, pdf: &[u8]) -> Result<Task, MineruError> {
-        let mut body = serde_json::json!({
+        let body = serde_json::json!({
             "files": [{
                 "file_name": file_name,
                 "bytes": pdf.len(),
@@ -195,10 +195,8 @@ impl MineruClient {
             }],
             "ocr_mode": self.ocr_mode,
             "output_formats": ["default"],
+            "tier": self.tier,
         });
-        if let (Some(tier), Some(object)) = (self.tier, body.as_object_mut()) {
-            object.insert("tier".to_owned(), tier.into());
-        }
         let response = self.request(Method::POST, self.endpoint("v1/tasks")?).json(&body).send().await?;
         let task: Task = parse_json(response).await?;
         if let Some(error) = task.error {
@@ -334,7 +332,7 @@ mod tests {
         let config = MineruConfig {
             url: Url::parse(&server.base_url()).expect("mock URL"),
             api_key_env: None,
-            tier: Some(MineruTier::Flash),
+            tier: MineruTier::Flash,
             ocr_mode: MineruOcrMode::Auto,
             timeout,
             poll_interval: Duration::from_millis(20),

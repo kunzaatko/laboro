@@ -1,9 +1,9 @@
 //! Hand-written parser for MinerU's `structured_content.json`.
 //!
 //! Unknown fields are ignored (the format carries no schema version). Block
-//! `content` is inline Markdown and is used as-is. Page furniture (`header`,
-//! `footer`, `page_number`, `aside_text`) is dropped; unknown block types are
-//! kept and treated as text by the chunker.
+//! `content` is inline Markdown and is used as-is. Every block type is kept,
+//! including page furniture and unknown types: the chunking policy decides
+//! what to drop and treats unknown types as text.
 
 use serde::Deserialize;
 
@@ -29,6 +29,8 @@ pub(crate) struct Block {
     /// `[x0, y0, x1, y1]` normalised to [0, 1]; absent when unavailable.
     pub(crate) bbox: Option<[f64; 4]>,
     pub(crate) image_source: Option<String>,
+    /// The block continues the previous page's paragraph.
+    pub(crate) continues_prev: bool,
     pub(crate) captions: Vec<Note>,
     pub(crate) footnotes: Vec<Note>,
 }
@@ -51,9 +53,6 @@ pub(crate) enum DocumentError {
         page_idx: u32,
     },
 }
-
-/// Block types that are page furniture and never indexed.
-const IGNORED_TYPES: [&str; 4] = ["header", "footer", "page_number", "aside_text"];
 
 #[derive(Deserialize)]
 struct RawDocument {
@@ -96,6 +95,8 @@ struct RawBlock {
     bbox: Option<Vec<serde_json::Value>>,
     #[serde(default)]
     image_source: Option<String>,
+    #[serde(default)]
+    continues_prev: bool,
     #[serde(default)]
     captions: Vec<RawNote>,
     #[serde(default)]
@@ -144,19 +145,16 @@ pub(crate) fn parse(bytes: &[u8]) -> Result<Document, DocumentError> {
         let page_idx = page.page_idx;
         let mut blocks = Vec::new();
         for block in page.blocks {
-            // Validate before dropping so a malformed bbox is never silently skipped.
             let block_bbox = bbox(block.bbox, page_idx)?;
             let captions = notes(block.captions, page_idx)?;
             let footnotes = notes(block.footnotes, page_idx)?;
-            if IGNORED_TYPES.contains(&block.block_type.as_str()) {
-                continue;
-            }
             blocks.push(Block {
                 block_type: block.block_type,
                 content: block.content.unwrap_or_default(),
                 level: block.level,
                 bbox: block_bbox,
                 image_source: block.image_source,
+                continues_prev: block.continues_prev,
                 captions,
                 footnotes,
             });
@@ -184,19 +182,28 @@ mod tests {
     }
 
     #[test]
-    fn parses_fixture_skipping_furniture_and_ignoring_unknown_fields() {
+    fn parses_fixture_keeping_every_block_and_ignoring_unknown_fields() {
         let document = parse(FIXTURE).expect("fixture parses");
         assert_eq!(document.producer_version.as_deref(), Some("4.4.6"));
         assert_eq!(document.pages.len(), 3);
         let types: Vec<_> =
             document.pages.iter().flat_map(|page| &page.blocks).map(|b| b.block_type.as_str()).collect();
-        for ignored in IGNORED_TYPES {
-            assert!(!types.contains(&ignored), "{ignored} must be dropped");
+        for furniture in ["header", "footer", "page_number", "aside_text"] {
+            assert!(types.contains(&furniture), "{furniture} is kept for the chunker");
         }
         assert!(types.contains(&"pull_quote"), "unknown types are kept");
         let table = document.pages.iter().flat_map(|p| &p.blocks).find(|b| b.block_type == "table").expect("table");
         assert_eq!(table.captions.len(), 1);
         assert!(table.bbox.is_some());
+    }
+
+    #[test]
+    fn continues_prev_defaults_to_false() {
+        let json = doc(
+            r#"[{"page_idx":1,"blocks":[{"type":"text","content":"a","continues_prev":true},{"type":"text","content":"b"}]}]"#,
+        );
+        let blocks = &parse(&json).expect("parses").pages[0].blocks;
+        assert_eq!((blocks[0].continues_prev, blocks[1].continues_prev), (true, false));
     }
 
     #[test]

@@ -22,6 +22,7 @@ use thiserror::Error;
 use self::grammar::{RootRaw, ZoteroRaw};
 use crate::semantic::embedding::EmbeddingConfig;
 use crate::semantic::mineru::MineruConfig;
+use crate::semantic::mineru::chunker::ChunkingConfig;
 use crate::semantic::qdrant::QdrantConfig;
 use crate::zotero::indexing_source::LibraryIdentity;
 
@@ -106,6 +107,7 @@ pub(crate) struct ResolvedConfig {
     zotero: ZoteroRaw,
     storage: ResolvedStorage,
     mineru: MineruConfig,
+    chunking: ChunkingConfig,
     embedding: Option<EmbeddingConfig>,
     qdrant: QdrantConfig,
 }
@@ -128,6 +130,11 @@ impl ResolvedConfig {
     /// Resolved MinerU server settings.
     pub(crate) fn mineru(&self) -> MineruConfig {
         self.mineru.clone()
+    }
+
+    /// Resolved `[chunking]` settings.
+    pub(crate) fn chunking(&self) -> ChunkingConfig {
+        self.chunking.clone()
     }
 
     /// Resolves the optional MinerU bearer key. A configured `api_key_env`
@@ -308,6 +315,7 @@ fn load_from_sources(source: Option<(&Path, &str)>, env: &[(String, String)]) ->
     let zotero = validate_zotero(raw.zotero.clone())?;
     let storage = resolve_storage(raw.storage.as_ref(), project_dirs().as_ref())?;
     let mineru = validate_mineru(raw.mineru)?;
+    let chunking = validate_chunking(raw.chunking.unwrap_or_default())?;
     let embedding = raw.embedding.map(validate_embedding).transpose()?;
     let qdrant = validate_qdrant(raw.qdrant.unwrap_or(grammar::QdrantRaw {
         url: None,
@@ -319,6 +327,7 @@ fn load_from_sources(source: Option<(&Path, &str)>, env: &[(String, String)]) ->
         zotero,
         storage,
         mineru,
+        chunking,
         embedding,
         qdrant,
     })
@@ -401,10 +410,38 @@ fn validate_mineru(raw: grammar::MineruRaw) -> Result<MineruConfig, ConfigError>
     Ok(MineruConfig {
         url: raw.url,
         api_key_env: raw.api_key_env,
-        tier: raw.tier,
+        tier: raw.tier.unwrap_or_default(),
         ocr_mode: raw.ocr_mode,
         timeout: std::time::Duration::from_secs(raw.timeout_seconds),
         poll_interval: std::time::Duration::from_millis(raw.poll_interval_ms),
+    })
+}
+
+fn validate_chunking(raw: grammar::ChunkingRaw) -> Result<ChunkingConfig, ConfigError> {
+    let field = |message: String| ConfigError::InvalidCrossField {
+        message,
+    };
+    if raw.drop.iter().any(String::is_empty) {
+        return Err(field("chunking.drop entries must be non-empty block type names".to_owned()));
+    }
+    if raw.min_chars == 0 || raw.min_chars >= raw.target_chars {
+        return Err(field("chunking.min_chars must be positive and less than chunking.target_chars".to_owned()));
+    }
+    if raw.target_chars > raw.max_chars {
+        return Err(field(format!(
+            "chunking.target_chars ({}) must not exceed chunking.max_chars ({})",
+            raw.target_chars, raw.max_chars
+        )));
+    }
+    let mut drop = raw.drop;
+    drop.sort();
+    drop.dedup();
+    Ok(ChunkingConfig {
+        drop,
+        bibliography: raw.bibliography,
+        target_chars: raw.target_chars,
+        max_chars: raw.max_chars,
+        min_chars: raw.min_chars,
     })
 }
 
@@ -435,6 +472,11 @@ fn validate_embedding(raw: grammar::EmbeddingRaw) -> Result<EmbeddingConfig, Con
     if !(1..=2048).contains(&raw.batch_size) {
         return Err(field("embedding.batch_size must be between 1 and 2048"));
     }
+    let mut embed_parts = raw.embed_parts;
+    embed_parts.sort();
+    if embed_parts.windows(2).any(|pair| pair[0] == pair[1]) {
+        return Err(field("embedding.embed_parts must not repeat a part"));
+    }
     Ok(EmbeddingConfig {
         base_url,
         model: raw.model,
@@ -443,6 +485,7 @@ fn validate_embedding(raw: grammar::EmbeddingRaw) -> Result<EmbeddingConfig, Con
         batch_size: raw.batch_size,
         query_prefix: raw.query_prefix,
         document_prefix: raw.document_prefix,
+        embed_parts,
     })
 }
 
@@ -512,9 +555,12 @@ mod tests {
         )
         .expect("valid mineru namespace")
         .mineru();
-        assert_eq!(configured.tier, Some(crate::semantic::mineru::MineruTier::Basic));
+        assert_eq!(configured.tier, crate::semantic::mineru::MineruTier::Basic);
         assert_eq!(configured.ocr_mode, crate::semantic::mineru::MineruOcrMode::Ocr);
         assert_eq!(configured.poll_interval, std::time::Duration::from_millis(250));
+
+        let absent = load("[mineru]\nocr_mode = \"txt\"\n").expect("tier is optional").mineru();
+        assert_eq!(absent.tier, crate::semantic::mineru::MineruTier::Standard, "the default tier is standard");
 
         let tier = load("[mineru]\ntier = \"fast\"\n").expect_err("invalid tier");
         let message = tier.to_string();
@@ -566,6 +612,61 @@ mod tests {
         let missing = ok(None, &[]).embedding().expect_err("embedding is not configured by default");
         assert!(missing.to_string().contains("[embedding]"));
         assert_eq!(ok(None, &[]).qdrant().collection, "zotero");
+    }
+
+    #[test]
+    fn chunking_namespace_has_defaults_and_validates_sizes() {
+        use crate::semantic::mineru::chunker::{BibliographyPolicy, ChunkingConfig};
+        let load = |text: &str| load_from_sources(Some((Path::new("<test>"), text)), &[]);
+        let defaults = ok(None, &[]).chunking();
+        let expected = ChunkingConfig::default();
+        assert_eq!((defaults.target_chars, defaults.max_chars, defaults.min_chars), (1600, 3200, 300));
+        let mut sorted = expected.drop.clone();
+        sorted.sort();
+        assert_eq!(defaults.drop, sorted, "the drop list is canonical (sorted), so the fingerprint is stable");
+
+        let configured = load(
+            "[chunking]\ndrop = [\"page_footnote\", \"header\", \"header\"]\nbibliography = \"drop\"\n\
+             target_chars = 1000\nmax_chars = 1000\nmin_chars = 10\n",
+        )
+        .expect("valid chunking")
+        .chunking();
+        assert_eq!(configured.drop, ["header", "page_footnote"]);
+        assert_eq!(configured.bibliography, BibliographyPolicy::Drop);
+        assert_eq!((configured.target_chars, configured.max_chars, configured.min_chars), (1000, 1000, 10));
+
+        let inconsistent = load("[chunking]\ntarget_chars = 4000\nmax_chars = 3000\n").expect_err("target above max");
+        let message = inconsistent.to_string();
+        assert!(message.contains("target_chars") && message.contains("max_chars"), "message: {message}");
+        for bad in [
+            "[chunking]\nmin_chars = 0\n",
+            "[chunking]\nmin_chars = 1600\n",
+            "[chunking]\nbibliography = \"keep\"\n",
+            "[chunking]\ndrop = [\"\"]\n",
+            "[chunking]\ntarget = 5\n",
+        ] {
+            assert!(load(bad).is_err(), "{bad} must be rejected");
+        }
+    }
+
+    #[test]
+    fn embed_parts_default_validate_and_are_canonical() {
+        use crate::semantic::embedding::EmbedPart;
+        let load = |text: &str| load_from_sources(Some((Path::new("<test>"), text)), &[]);
+        let parts = |text: &str| load(text).expect("valid").embedding().expect("embedding").embed_parts;
+        assert_eq!(
+            parts("[embedding]\nmodel = \"m\"\n"),
+            [EmbedPart::Title, EmbedPart::Headings, EmbedPart::Enrichment]
+        );
+        assert_eq!(
+            parts("[embedding]\nmodel = \"m\"\nembed_parts = [\"references\", \"title\"]\n"),
+            [EmbedPart::Title, EmbedPart::References]
+        );
+        assert!(parts("[embedding]\nmodel = \"m\"\nembed_parts = []\n").is_empty());
+        let unknown = load("[embedding]\nmodel = \"m\"\nembed_parts = [\"abstract\"]\n").expect_err("unknown part");
+        let message = unknown.to_string();
+        assert!(message.contains("title") && message.contains("references"), "message: {message}");
+        assert!(load("[embedding]\nmodel = \"m\"\nembed_parts = [\"title\", \"title\"]\n").is_err());
     }
 
     #[test]

@@ -21,7 +21,11 @@ const PARENT_DERIVED: &[(&str, &str, &str)] = &[
 
 /// `chunk` members: `(name, type, meaning)`.
 const CHUNK_FIELDS: &[(&str, &str, &str)] = &[
-    ("text", "string", "The chunk text (Markdown; captions and footnotes appended to their block)."),
+    (
+        "text",
+        "string",
+        "The chunk text (Markdown; equations as `$$...$$`, tables as Markdown pipe tables with their caption).",
+    ),
     ("heading_path", "string[]", "Enclosing section headings, outermost first."),
     ("pages", "integer[]", "1-based PDF page numbers the chunk spans."),
     ("block_types", "string[]", "MinerU block types in the chunk (`text`, `table`, `equation`, ...)."),
@@ -30,6 +34,14 @@ const CHUNK_FIELDS: &[(&str, &str, &str)] = &[
     ("count", "integer", "Number of chunks in the document."),
     ("bibliography", "boolean", "Present (true) only for reference-list chunks."),
     ("images", "string[]", "Result-ZIP entries such as `images/x.png`; present only when the chunk has images."),
+    (
+        "references",
+        "object[]",
+        "Equations, figures and tables the text refers to, resolved within the document, as `{kind, label, page, \
+         text}` (`kind` is `equation`, `figure` or `table`; `text` is the LaTeX or the caption). At most 8; \
+         absent when empty.",
+    ),
+    ("enrichment", "string", "LLM-written text situating the chunk; present only when enrichment is configured."),
     ("producer_version", "string", "MinerU version that produced the document; present when known."),
 ];
 

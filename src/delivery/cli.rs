@@ -209,10 +209,12 @@ async fn sync_collection(
     };
     let service = extract_service(&resolved, !dry_run).await?;
     let mineru = resolved.mineru();
+    let chunking = resolved.chunking();
     let settings = sync::Settings {
         library: resolved.library_identity(),
         embedding: &embedding,
         mineru: &mineru,
+        chunking: &chunking,
     };
     let mode = match &embedder {
         None => sync::Mode::DryRun,
@@ -259,7 +261,13 @@ async fn extract_service(
     } else {
         None
     };
-    Ok(ExtractService::new(source, resolved.storage().cache_dir.clone(), resolved.mineru(), mineru_key)?)
+    Ok(ExtractService::new(
+        source,
+        resolved.storage().cache_dir.clone(),
+        resolved.mineru(),
+        resolved.chunking(),
+        mineru_key,
+    )?)
 }
 
 fn safe_filename(value: &str) -> String {

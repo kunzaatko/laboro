@@ -15,7 +15,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::semantic::cache::{self, CacheError, CacheKey, MineruCache};
 use crate::semantic::mineru::MineruConfig;
-use crate::semantic::mineru::chunker::chunk_document;
+use crate::semantic::mineru::chunker::{ChunkingConfig, chunk_document};
 use crate::semantic::mineru::client::{MineruClient, MineruError};
 use crate::semantic::mineru::document::{self, DocumentError};
 use crate::zotero::contracts::ReadError;
@@ -25,6 +25,14 @@ use crate::zotero::indexing_source::{
     AttachmentSource, ItemSelector, ResolvedAttachmentMetadata, ResolvedParentItem, SourceOutcome,
 };
 use crate::zotero::transport::ZoteroApiError;
+
+/// The error for a document that yields no chunks, naming the settings that may explain it.
+pub(crate) fn no_chunks(config: &MineruConfig) -> ExtractError {
+    ExtractError::NoChunks {
+        tier: config.tier.as_str(),
+        ocr_mode: config.ocr_mode.as_str(),
+    }
+}
 
 /// Status reason of a selector that matched no Zotero item.
 pub(crate) const ITEM_NOT_FOUND: &str = "item_not_found";
@@ -66,6 +74,14 @@ pub(crate) enum ExtractError {
     SourceChanged,
     #[error("blocking operation failed: {0}")]
     Blocking(String),
+    #[error(
+        "extraction yielded no text chunks (MinerU tier `{tier}`, ocr_mode `{ocr_mode}`); for scanned PDFs use \
+         ocr_mode = \"auto\" or \"ocr\""
+    )]
+    NoChunks {
+        tier: &'static str,
+        ocr_mode: &'static str,
+    },
 }
 
 /// The validated union of selector values from repeated Clap options.
@@ -208,6 +224,7 @@ pub(crate) struct ExtractService<S> {
     cache: Arc<MineruCache>,
     client: MineruClient,
     config: MineruConfig,
+    chunking: ChunkingConfig,
 }
 
 impl<S: IndexingSource> ExtractService<S> {
@@ -215,6 +232,7 @@ impl<S: IndexingSource> ExtractService<S> {
         source: S,
         cache_dir: PathBuf,
         config: MineruConfig,
+        chunking: ChunkingConfig,
         api_key: Option<secrecy::SecretString>,
     ) -> Result<Self, ExtractError> {
         Ok(Self {
@@ -222,6 +240,7 @@ impl<S: IndexingSource> ExtractService<S> {
             cache: Arc::new(MineruCache::new(cache_dir)),
             client: MineruClient::new(&config, api_key)?,
             config,
+            chunking,
         })
     }
 
@@ -366,7 +385,7 @@ impl<S: IndexingSource> ExtractService<S> {
         let key = CacheKey::derive(
             &metadata.freshness.attachment_key,
             md5.as_deref(),
-            self.config.tier.map(|tier| tier.as_str()),
+            Some(self.config.tier.as_str()),
             self.config.ocr_mode.as_str(),
         );
         if self.cached(&key).await? {
@@ -438,7 +457,10 @@ impl<S: IndexingSource> ExtractService<S> {
     /// Extracts one target and returns the number of chunks the result yields.
     async fn extract_one(&self, prepared: &Prepared, cancel: &CancellationToken) -> Result<usize, ExtractError> {
         let structured = self.extract_to_cache(prepared, cancel).await?;
-        Ok(chunk_document(&document::parse(&structured)?).len())
+        match chunk_document(&document::parse(&structured)?, &self.chunking).len() {
+            0 => Err(no_chunks(&self.config)),
+            count => Ok(count),
+        }
     }
 
     /// The target's `structured_content.json`: read from the cache on a hit, otherwise
@@ -522,5 +544,20 @@ mod tests {
         assert!(is_not_found(&api(404)));
         assert!(!is_not_found(&api(500)));
         assert!(!is_not_found(&IndexingSourceError::Decode("x".into())));
+    }
+
+    #[test]
+    fn an_empty_extraction_error_names_the_tier_and_ocr_mode() {
+        let config = MineruConfig {
+            url: "http://127.0.0.1:8000".parse().expect("url"),
+            api_key_env: None,
+            tier: crate::semantic::mineru::MineruTier::Standard,
+            ocr_mode: crate::semantic::mineru::MineruOcrMode::Txt,
+            timeout: std::time::Duration::from_secs(1),
+            poll_interval: std::time::Duration::from_millis(1),
+        };
+        let message = no_chunks(&config).to_string();
+        assert!(message.contains("`standard`") && message.contains("`txt`"), "message: {message}");
+        assert!(message.contains("ocr_mode = \"auto\""), "message: {message}");
     }
 }

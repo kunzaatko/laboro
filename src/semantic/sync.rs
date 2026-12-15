@@ -13,10 +13,12 @@ use anyhow::Context as _;
 use tokio_util::sync::CancellationToken;
 
 use crate::semantic::embedding::{EmbeddingClient, EmbeddingConfig};
-use crate::semantic::extract::{ExtractService, ITEM_NOT_FOUND, Prepared, SelectorUnion, TargetRow, TargetStatus};
+use crate::semantic::extract::{
+    ExtractService, ITEM_NOT_FOUND, Prepared, SelectorUnion, TargetRow, TargetStatus, no_chunks,
+};
 use crate::semantic::index::{self, FingerprintInputs, IndexStamp};
 use crate::semantic::mineru::MineruConfig;
-use crate::semantic::mineru::chunker::{CHUNKER_VERSION, chunk_document};
+use crate::semantic::mineru::chunker::{CHUNKER_VERSION, ChunkingConfig, chunk_document};
 use crate::semantic::mineru::document;
 use crate::semantic::payload::{attachment_payload, parent_item_payload};
 use crate::semantic::qdrant::{IndexedAttachment, Point, QdrantStore};
@@ -108,6 +110,7 @@ pub(crate) struct Settings<'a> {
     pub(crate) library: LibraryIdentity,
     pub(crate) embedding: &'a EmbeddingConfig,
     pub(crate) mineru: &'a MineruConfig,
+    pub(crate) chunking: &'a ChunkingConfig,
 }
 
 pub(crate) enum Mode<'a> {
@@ -395,14 +398,17 @@ fn fingerprint_for(prepared: &Prepared, settings: &Settings<'_>, dimension: usiz
         attachment_key: &freshness.attachment_key,
         md5: md5.as_deref(),
         mtime: freshness.mtime_ms,
-        tier: settings.mineru.tier.map(|tier| tier.as_str()),
+        tier: settings.mineru.tier.as_str(),
         ocr_mode: settings.mineru.ocr_mode.as_str(),
         chunker_version: CHUNKER_VERSION,
+        chunking: settings.chunking,
         payload_version: index::PAYLOAD_VERSION,
         embedding_base_url: settings.embedding.base_url.as_str(),
         embedding_model: &settings.embedding.model,
         dimensions: dimension,
         document_prefix: &settings.embedding.document_prefix,
+        embed_parts: &settings.embedding.embed_parts,
+        enrichment: None,
     })
 }
 
@@ -422,11 +428,22 @@ async fn process<S: IndexingSource>(
         Action::Index | Action::Reindex => {
             let structured = service.structured_content(item.row, cancel).await?;
             let parsed = document::parse(&structured)?;
-            let chunks = chunk_document(&parsed);
+            let chunks = chunk_document(&parsed, settings.chunking);
+            if chunks.is_empty() {
+                // Leaves the attachment's existing points untouched.
+                return Err(no_chunks(settings.mineru).into());
+            }
             let title = prepared.parent.title().unwrap_or_default();
             let texts: Vec<String> = chunks
                 .iter()
-                .map(|chunk| index::document_text(&settings.embedding.document_prefix, title, chunk))
+                .map(|chunk| {
+                    index::document_text(
+                        &settings.embedding.document_prefix,
+                        title,
+                        &settings.embedding.embed_parts,
+                        chunk,
+                    )
+                })
                 .collect();
             let vectors = embedder.embed(&texts).await?;
             let attachment = attachment_payload(&prepared.metadata.data);

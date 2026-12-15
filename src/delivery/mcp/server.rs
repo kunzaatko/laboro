@@ -31,7 +31,7 @@ pub(crate) async fn serve(resolved: ResolvedConfig) -> anyhow::Result<()> {
     let service = ZoteroMcpServer::connect(&config)
         .await?
         .with_semantic(semantic_search(&resolved))
-        .with_documents(DocumentStore::new(&resolved.storage().cache_dir, &resolved.mineru()));
+        .with_documents(DocumentStore::new(&resolved.storage().cache_dir, &resolved.mineru(), resolved.chunking()));
     let transport = rmcp::transport::stdio();
     let peer = rmcp::ServiceExt::serve(service, transport).await?;
     peer.waiting().await?;

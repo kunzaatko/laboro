@@ -4,7 +4,7 @@ expression: point_schema_markdown()
 ---
 # Semantic index point schema
 
-Each Qdrant point is one chunk of a PDF attachment. The collection has one named dense vector, `dense`. The payload is nested JSON with four roots (payload version `3`). Dotted names such as `zotero.parent_item.year` are payload paths. Empty values are omitted, so any field may be absent.
+Each Qdrant point is one chunk of a PDF attachment. The collection has one named dense vector, `dense`. The payload is nested JSON with four roots (payload version `4`). Dotted names such as `zotero.parent_item.year` are payload paths. Empty values are omitted, so any field may be absent.
 
 ## `zotero.parent_item`
 
@@ -69,7 +69,7 @@ The PDF attachment the chunk comes from; payload names differ from the Zotero fi
 
 | Field | Type | Indexed | Meaning |
 |---|---|---|---|
-| `text` | string | no | The chunk text (Markdown; captions and footnotes appended to their block). |
+| `text` | string | no | The chunk text (Markdown; equations as `$$...$$`, tables as Markdown pipe tables with their caption). |
 | `heading_path` | string[] | no | Enclosing section headings, outermost first. |
 | `pages` | integer[] | no | 1-based PDF page numbers the chunk spans. |
 | `block_types` | string[] | no | MinerU block types in the chunk (`text`, `table`, `equation`, ...). |
@@ -78,6 +78,8 @@ The PDF attachment the chunk comes from; payload names differ from the Zotero fi
 | `count` | integer | no | Number of chunks in the document. |
 | `bibliography` | boolean | yes (bool) | Present (true) only for reference-list chunks. |
 | `images` | string[] | no | Result-ZIP entries such as `images/x.png`; present only when the chunk has images. |
+| `references` | object[] | no | Equations, figures and tables the text refers to, resolved within the document, as `{kind, label, page, text}` (`kind` is `equation`, `figure` or `table`; `text` is the LaTeX or the caption). At most 8; absent when empty. |
+| `enrichment` | string | no | LLM-written text situating the chunk; present only when enrichment is configured. |
 | `producer_version` | string | no | MinerU version that produced the document; present when known. |
 
 ## `index`

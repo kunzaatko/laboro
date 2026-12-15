@@ -7,6 +7,8 @@
 use reqwest::Url;
 use serde::Deserialize;
 
+use crate::semantic::embedding::EmbedPart;
+use crate::semantic::mineru::chunker::BibliographyPolicy;
 use crate::semantic::mineru::{MineruOcrMode, MineruTier};
 use crate::zotero::indexing_source::LibraryType;
 
@@ -20,6 +22,9 @@ pub(crate) struct RootRaw {
     pub(crate) storage: Option<StorageRaw>,
     /// Always present: the built-in defaults supply the server URL.
     pub(crate) mineru: MineruRaw,
+    /// Optional: every key has a default.
+    #[serde(default)]
+    pub(crate) chunking: Option<ChunkingRaw>,
     /// Absent until configured: `model` has no default.
     #[serde(default)]
     pub(crate) embedding: Option<EmbeddingRaw>,
@@ -87,6 +92,38 @@ pub(crate) struct EmbeddingRaw {
     /// Prepended to document texts before embedding (instruction-tuned models).
     #[serde(default)]
     pub(crate) document_prefix: String,
+    /// Parts composed into the embedded text besides the chunk text.
+    #[serde(default = "default_embed_parts")]
+    pub(crate) embed_parts: Vec<EmbedPart>,
+}
+
+/// The `[chunking]` namespace: element policy and chunk sizes.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ChunkingRaw {
+    /// Block types discarded before chunking.
+    #[serde(default = "default_chunking_drop")]
+    pub(crate) drop: Vec<String>,
+    #[serde(default)]
+    pub(crate) bibliography: BibliographyPolicy,
+    #[serde(default = "default_target_chars")]
+    pub(crate) target_chars: usize,
+    #[serde(default = "default_max_chars")]
+    pub(crate) max_chars: usize,
+    #[serde(default = "default_min_chars")]
+    pub(crate) min_chars: usize,
+}
+
+impl Default for ChunkingRaw {
+    fn default() -> Self {
+        Self {
+            drop: default_chunking_drop(),
+            bibliography: BibliographyPolicy::default(),
+            target_chars: default_target_chars(),
+            max_chars: default_max_chars(),
+            min_chars: default_min_chars(),
+        }
+    }
 }
 
 /// The `[qdrant]` namespace: one collection per configuration file.
@@ -113,6 +150,26 @@ pub(crate) fn default_library_id() -> u64 {
 
 fn default_embedding_batch_size() -> usize {
     32
+}
+
+fn default_embed_parts() -> Vec<EmbedPart> {
+    vec![EmbedPart::Title, EmbedPart::Headings, EmbedPart::Enrichment]
+}
+
+fn default_chunking_drop() -> Vec<String> {
+    crate::semantic::mineru::chunker::ChunkingConfig::default().drop
+}
+
+fn default_target_chars() -> usize {
+    crate::semantic::mineru::chunker::ChunkingConfig::default().target_chars
+}
+
+fn default_max_chars() -> usize {
+    crate::semantic::mineru::chunker::ChunkingConfig::default().max_chars
+}
+
+fn default_min_chars() -> usize {
+    crate::semantic::mineru::chunker::ChunkingConfig::default().min_chars
 }
 
 fn default_mineru_timeout_seconds() -> u64 {

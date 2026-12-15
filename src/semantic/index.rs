@@ -10,11 +10,12 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
-use crate::semantic::mineru::chunker::{Chunk, embed_text};
+use crate::semantic::embedding::EmbedPart;
+use crate::semantic::mineru::chunker::{Chunk, ChunkingConfig};
 use crate::zotero::indexing_source::LibraryIdentity;
 
 /// Bumped whenever the payload layout changes in a way that needs a re-index.
-pub(crate) const PAYLOAD_VERSION: &str = "3";
+pub(crate) const PAYLOAD_VERSION: &str = "4";
 
 /// Fixed application namespace for UUIDv5 point IDs. Never change it.
 const POINT_NAMESPACE: Uuid = Uuid::from_u128(0x6f1b_5c2e_8a4d_4f3b_9c71_2d5e_0a7b_4c19);
@@ -27,14 +28,18 @@ pub(crate) struct FingerprintInputs<'a> {
     pub(crate) attachment_key: &'a str,
     pub(crate) md5: Option<&'a str>,
     pub(crate) mtime: Option<u64>,
-    pub(crate) tier: Option<&'a str>,
+    pub(crate) tier: &'a str,
     pub(crate) ocr_mode: &'a str,
     pub(crate) chunker_version: &'a str,
+    pub(crate) chunking: &'a ChunkingConfig,
     pub(crate) payload_version: &'a str,
     pub(crate) embedding_base_url: &'a str,
     pub(crate) embedding_model: &'a str,
     pub(crate) dimensions: usize,
     pub(crate) document_prefix: &'a str,
+    pub(crate) embed_parts: &'a [EmbedPart],
+    /// The enrichment settings, or null while enrichment is disabled.
+    pub(crate) enrichment: Option<Value>,
 }
 
 /// Lowercase-hex SHA-256 over the canonical JSON of the inputs.
@@ -71,9 +76,30 @@ pub(crate) fn point_id(library: LibraryIdentity, attachment_key: &str, fingerpri
     Uuid::new_v5(&POINT_NAMESPACE, name.as_bytes()).to_string()
 }
 
-/// The text sent to the embedding endpoint for one chunk.
-pub(crate) fn document_text(document_prefix: &str, title: &str, chunk: &Chunk) -> String {
-    format!("{document_prefix}{}", embed_text(title, chunk))
+/// The text sent to the embedding endpoint for one chunk: the configured parts in fixed order
+/// (title, headings, enrichment, references), each on its own line when non-empty, then a blank
+/// line and the chunk text, behind the document prefix.
+pub(crate) fn document_text(document_prefix: &str, title: &str, parts: &[EmbedPart], chunk: &Chunk) -> String {
+    let mut lines: Vec<String> = Vec::new();
+    if parts.contains(&EmbedPart::Title) && !title.trim().is_empty() {
+        lines.push(title.trim().to_owned());
+    }
+    if parts.contains(&EmbedPart::Headings) && !chunk.heading_path.is_empty() {
+        lines.push(chunk.heading_path.join(" > "));
+    }
+    if parts.contains(&EmbedPart::Enrichment)
+        && let Some(enrichment) = chunk.enrichment.as_deref().map(str::trim).filter(|text| !text.is_empty())
+    {
+        lines.push(enrichment.to_owned());
+    }
+    if parts.contains(&EmbedPart::References) {
+        lines.extend(chunk.references.iter().map(|reference| reference.line()));
+    }
+    if lines.is_empty() {
+        format!("{document_prefix}{}", chunk.text)
+    } else {
+        format!("{document_prefix}{}\n\n{}", lines.join("\n"), chunk.text)
+    }
 }
 
 /// What the `index` payload root records.
@@ -112,6 +138,12 @@ pub(crate) fn compose_payload(
         if !chunk.images.is_empty() {
             object.insert("images".into(), json!(chunk.images));
         }
+        if !chunk.references.is_empty() {
+            object.insert("references".into(), json!(chunk.references));
+        }
+        if let Some(enrichment) = chunk.enrichment.as_deref().filter(|text| !text.is_empty()) {
+            object.insert("enrichment".into(), json!(enrichment));
+        }
         if let Some(version) = producer_version {
             object.insert("producer_version".into(), json!(version));
         }
@@ -133,22 +165,31 @@ pub(crate) fn compose_payload(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::semantic::mineru::chunker::ChunkBox;
+    use std::sync::LazyLock;
+
+    use crate::semantic::mineru::chunker::{BibliographyPolicy, ChunkBox};
+    use crate::semantic::mineru::references::{RefKind, Reference};
     use crate::zotero::indexing_source::LibraryType;
+
+    static CHUNKING: LazyLock<ChunkingConfig> = LazyLock::new(ChunkingConfig::default);
+    const PARTS: [EmbedPart; 3] = [EmbedPart::Title, EmbedPart::Headings, EmbedPart::Enrichment];
 
     fn inputs() -> FingerprintInputs<'static> {
         FingerprintInputs {
             attachment_key: "ABCD2345",
             md5: Some("0123456789abcdef0123456789abcdef"),
             mtime: Some(1_700_000_000_000),
-            tier: Some("flash"),
+            tier: "flash",
             ocr_mode: "auto",
             chunker_version: "1",
+            chunking: &CHUNKING,
             payload_version: "1",
             embedding_base_url: "http://localhost:11434/v1",
             embedding_model: "nomic-embed-text",
             dimensions: 768,
             document_prefix: "",
+            embed_parts: &PARTS,
+            enrichment: None,
         }
     }
 
@@ -158,7 +199,19 @@ mod tests {
         assert_eq!(base, fingerprint(&inputs()));
         assert_eq!(base.len(), 64);
         // Golden value: changing it re-indexes every user's library.
-        assert_eq!(base, "c8571a1c14707906bb897cbcb5fe888a033c16faf7c269beaf9a54b0a1d3c93c");
+        assert_eq!(base, "f3826a103d48a59f1af578f34fdf96ae8993c486af22b49981ddd9ddd2157cb0");
+        let larger = ChunkingConfig {
+            target_chars: 2400,
+            ..ChunkingConfig::default()
+        };
+        let dropping = ChunkingConfig {
+            bibliography: BibliographyPolicy::Drop,
+            ..ChunkingConfig::default()
+        };
+        let keeping = ChunkingConfig {
+            drop: Vec::new(),
+            ..ChunkingConfig::default()
+        };
         let variants = [
             FingerprintInputs {
                 attachment_key: "ZZZZ2345",
@@ -173,7 +226,31 @@ mod tests {
                 ..inputs()
             },
             FingerprintInputs {
-                tier: None,
+                tier: "standard",
+                ..inputs()
+            },
+            FingerprintInputs {
+                chunking: &larger,
+                ..inputs()
+            },
+            FingerprintInputs {
+                chunking: &dropping,
+                ..inputs()
+            },
+            FingerprintInputs {
+                chunking: &keeping,
+                ..inputs()
+            },
+            FingerprintInputs {
+                embed_parts: &[EmbedPart::Title],
+                ..inputs()
+            },
+            FingerprintInputs {
+                embed_parts: &[EmbedPart::Title, EmbedPart::Headings, EmbedPart::Enrichment, EmbedPart::References],
+                ..inputs()
+            },
+            FingerprintInputs {
+                enrichment: Some(json!({"model": "gemma"})),
                 ..inputs()
             },
             FingerprintInputs {
@@ -243,6 +320,8 @@ mod tests {
             images: vec!["images/eq.png".into()],
             ordinal: 1,
             bibliography: false,
+            references: Vec::new(),
+            enrichment: None,
         }
     }
 
@@ -287,18 +366,55 @@ mod tests {
     }
 
     #[test]
-    fn document_text_prepends_the_prefix_to_the_contextual_text() {
-        assert_eq!(document_text("passage: ", "A Paper", &chunk()), "passage: A Paper\n2 Methods\n\nBody text.");
+    fn references_and_enrichment_are_stored_only_when_present() {
+        let plain = compose(&chunk());
+        assert!(plain["chunk"].get("references").is_none() && plain["chunk"].get("enrichment").is_none());
+        let rich = compose(&Chunk {
+            references: vec![Reference {
+                kind: RefKind::Equation,
+                label: "3".into(),
+                page: 2,
+                text: "x = y".into(),
+            }],
+            enrichment: Some("Defines the mean.".into()),
+            ..chunk()
+        });
         assert_eq!(
-            document_text(
-                "",
-                "",
-                &Chunk {
-                    heading_path: Vec::new(),
-                    ..chunk()
-                }
-            ),
-            "Body text."
+            rich["chunk"]["references"],
+            json!([{"kind": "equation", "label": "3", "page": 2, "text": "x = y"}])
         );
+        assert_eq!(rich["chunk"]["enrichment"], json!("Defines the mean."));
+    }
+
+    #[test]
+    fn document_text_composes_the_configured_parts_in_fixed_order() {
+        let rich = Chunk {
+            heading_path: vec!["2 Methods".into(), "2.1 Data".into()],
+            references: vec![Reference {
+                kind: RefKind::Equation,
+                label: "3".into(),
+                page: 2,
+                text: "x = y".into(),
+            }],
+            enrichment: Some("Defines the mean.".into()),
+            ..chunk()
+        };
+        let all = [EmbedPart::References, EmbedPart::Enrichment, EmbedPart::Headings, EmbedPart::Title];
+        assert_eq!(
+            document_text("passage: ", "A Paper", &all, &rich),
+            "passage: A Paper\n2 Methods > 2.1 Data\nDefines the mean.\nEquation (3): x = y\n\nBody text."
+        );
+        assert_eq!(
+            document_text("", "A Paper", &[EmbedPart::Title, EmbedPart::Headings], &rich),
+            "A Paper\n2 Methods > 2.1 Data\n\nBody text."
+        );
+        assert_eq!(document_text("", "A Paper", &PARTS, &chunk()), "A Paper\n2 Methods\n\nBody text.");
+        assert_eq!(document_text("", "A Paper", &[], &rich), "Body text.", "no parts: the chunk text alone");
+        let bare = Chunk {
+            heading_path: Vec::new(),
+            ..chunk()
+        };
+        assert_eq!(document_text("", "A Paper", &PARTS, &bare), "A Paper\n\nBody text.");
+        assert_eq!(document_text("", " ", &PARTS, &bare), "Body text.");
     }
 }

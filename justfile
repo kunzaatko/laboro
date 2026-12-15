@@ -269,10 +269,11 @@ gen-schema output +files:
 
 # Local MinerU API server. Runs in the foreground until interrupted; the first
 # start downloads Python, MinerU and its models. `flash` and `basic` are the
-# small-model tiers that run on CPU.
+# small-model tiers that run on CPU; `standard` (the default) gives clean LaTeX
+# for equations and tables.
 [doc("Run the pinned MinerU API server in the foreground (tier: flash|basic|standard|advanced)")]
 [group("mineru")]
-mineru-serve tier="flash":
+mineru-serve tier="standard":
     uvx --python 3.12 --from "mineru=={{ MINERU_VERSION }}" mineru-api --host {{ MINERU_HOST }} --port {{ MINERU_PORT }} --tier {{ tier }}
 
 [doc("Check that the local MinerU API server is ready")]

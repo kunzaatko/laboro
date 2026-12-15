@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use reqwest::{StatusCode, Url};
 use secrecy::{ExposeSecret, SecretString};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::text::safe_text;
@@ -18,6 +18,21 @@ use crate::text::safe_text;
 const PROBE_TEXT: &str = "dimension probe";
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(120);
 const RETRY_DELAYS: [Duration; 2] = [Duration::from_secs(1), Duration::from_secs(2)];
+
+/// A part of the text embedded for a chunk, besides the chunk text itself. Variants are in the
+/// fixed order in which the parts are composed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum EmbedPart {
+    /// The Zotero item title.
+    Title,
+    /// The heading path joined by ` > `.
+    Headings,
+    /// LLM-written situating text.
+    Enrichment,
+    /// Resolved cross-references, one line each.
+    References,
+}
 
 /// Resolved `[embedding]` settings.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -29,6 +44,8 @@ pub(crate) struct EmbeddingConfig {
     pub(crate) batch_size: usize,
     pub(crate) query_prefix: String,
     pub(crate) document_prefix: String,
+    /// Sorted and distinct, so the fingerprint does not depend on how the list was written.
+    pub(crate) embed_parts: Vec<EmbedPart>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -187,6 +204,7 @@ mod tests {
             batch_size,
             query_prefix: String::new(),
             document_prefix: String::new(),
+            embed_parts: Vec::new(),
         };
         let mut client =
             EmbeddingClient::new(&config, key.map(|key| SecretString::from(key.to_owned()))).expect("client");

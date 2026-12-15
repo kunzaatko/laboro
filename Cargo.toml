@@ -183,6 +183,10 @@ tracing-subscriber = { version = "0.3", features = [
 # Same-directory temporary files for atomic cache publication (temp + fsync + rename).
 tempfile = "3.27"
 
+# Chunker patterns (cross-references, heading numbering, statement labels). Also
+# required by the Progenitor-generated httpmock helpers. Already in Cargo.lock.
+regex = "1"
+
 # `CancellationToken` for Ctrl-C handling during extraction.
 tokio-util = { version = "0.7.19", default-features = false }
 
@@ -208,9 +212,6 @@ syn = { version = "2", features = ["full"] }
 prettyplease = "0.2"
 
 [dev-dependencies]
-# Required by Progenitor-generated httpmock helpers (they reference
-# `regex::Regex` directly for path-matching patterns).
-regex = "1"
 # Exercise the actual offline build generators in unit tests rather than a
 # second test implementation. These reuse the existing build-time crates.
 progenitor = { version = "0.14", default-features = false }

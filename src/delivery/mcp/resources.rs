@@ -17,7 +17,8 @@ use rmcp::model::{
 
 use crate::semantic::cache::{CacheError, CacheKey, MineruCache};
 use crate::semantic::docs;
-use crate::semantic::mineru::{MineruConfig, chunker, document};
+use crate::semantic::mineru::chunker::{self, ChunkingConfig};
+use crate::semantic::mineru::{MineruConfig, document};
 use crate::semantic::resource_uri::{self, ContentUri};
 use crate::zotero::item_schema::ItemTypeCatalog;
 
@@ -55,16 +56,18 @@ their fields and creator types).
 #[derive(Clone)]
 pub(crate) struct DocumentStore {
     cache: MineruCache,
-    tier: Option<&'static str>,
+    tier: &'static str,
     ocr_mode: &'static str,
+    chunking: ChunkingConfig,
 }
 
 impl DocumentStore {
-    pub(crate) fn new(cache_dir: &Path, mineru: &MineruConfig) -> Self {
+    pub(crate) fn new(cache_dir: &Path, mineru: &MineruConfig, chunking: ChunkingConfig) -> Self {
         Self {
             cache: MineruCache::new(cache_dir),
-            tier: mineru.tier.map(|tier| tier.as_str()),
+            tier: mineru.tier.as_str(),
             ocr_mode: mineru.ocr_mode.as_str(),
+            chunking,
         }
     }
 }
@@ -234,7 +237,7 @@ impl ZoteroLibraryTools {
                         None,
                     )
                 })?;
-                Ok(markdown(uri, chunker::page_markdown(page)))
+                Ok(markdown(uri, chunker::page_markdown(page, &self.documents()?.chunking)))
             }
             ContentUri::Image(attachment, name) => {
                 if !valid_image_name(&name) {
@@ -277,7 +280,7 @@ impl ZoteroLibraryTools {
             .and_then(|value| value.as_str())
             .filter(|md5| !md5.is_empty())
             .map(str::to_ascii_lowercase);
-        Ok(CacheKey::derive(attachment_key, md5.as_deref(), store.tier, store.ocr_mode))
+        Ok(CacheKey::derive(attachment_key, md5.as_deref(), Some(store.tier), store.ocr_mode))
     }
 
     /// Reads one ZIP member of the attachment's cached extraction; never extracts.

@@ -1,0 +1,165 @@
+---
+source: src/semantic/mineru/chunker.rs
+expression: "summary(&chunk_document(&synthetic, &ChunkingConfig::default()), 400)"
+---
+[
+  {
+    "bibliography": false,
+    "block_types": [
+      "text"
+    ],
+    "boxes": 0,
+    "chars": 33,
+    "heading_path": [],
+    "images": [],
+    "ordinal": 0,
+    "pages": [
+      1
+    ],
+    "references": [],
+    "text": "A. Author. Institute of Examples."
+  },
+  {
+    "bibliography": false,
+    "block_types": [
+      "text",
+      "equation"
+    ],
+    "boxes": 0,
+    "chars": 183,
+    "heading_path": [
+      "1. Introduction"
+    ],
+    "images": [],
+    "ordinal": 1,
+    "pages": [
+      1
+    ],
+    "references": [],
+    "text": "We study the sample mean. It is defined as\n\n$$\\bar{x} = \\frac{1}{n} \\sum_{i=1}^{n} x_i \\tag{1}$$\n\nwhere n is the sample size and x_i are observations.\n\nOur main result is Theorem 1.1."
+  },
+  {
+    "bibliography": false,
+    "block_types": [
+      "text",
+      "page_footnote"
+    ],
+    "boxes": 0,
+    "chars": 191,
+    "heading_path": [
+      "2. Results",
+      "2.1. Unbiasedness"
+    ],
+    "images": [],
+    "ordinal": 2,
+    "pages": [
+      2,
+      3
+    ],
+    "references": [
+      {
+        "kind": "equation",
+        "label": "1",
+        "page": 1,
+        "text": "\\bar{x} = \\frac{1}{n} \\sum_{i=1}^{n} x_i \\tag{1}"
+      }
+    ],
+    "text": "Theorem 1.1. For all n, the sample mean is unbiased.\n\nProof. By linearity and Eq. (1), the estimator is unbiased for every n.\n\nHence the claim follows. ∎\n\nLinearity of expectation is assumed."
+  },
+  {
+    "bibliography": false,
+    "block_types": [
+      "chart"
+    ],
+    "boxes": 0,
+    "chars": 43,
+    "heading_path": [
+      "2. Results",
+      "2.1. Unbiasedness"
+    ],
+    "images": [
+      "images/page_2_chart_0.jpg"
+    ],
+    "ordinal": 3,
+    "pages": [
+      3
+    ],
+    "references": [],
+    "text": "(a) Bias\nFigure 1. Bias of the sample mean."
+  },
+  {
+    "bibliography": false,
+    "block_types": [
+      "table"
+    ],
+    "boxes": 0,
+    "chars": 105,
+    "heading_path": [
+      "2. Results",
+      "2.1. Unbiasedness"
+    ],
+    "images": [],
+    "ordinal": 4,
+    "pages": [
+      3
+    ],
+    "references": [],
+    "text": "Table 1. Simulation error.\n| n | Error | Error |\n| --- | --- | --- |\n| n | mean | sd |\n| 10 | 0.1 | 0.2 |"
+  },
+  {
+    "bibliography": false,
+    "block_types": [
+      "text"
+    ],
+    "boxes": 0,
+    "chars": 66,
+    "heading_path": [
+      "2. Results",
+      "2.1. Unbiasedness"
+    ],
+    "images": [],
+    "ordinal": 5,
+    "pages": [
+      3
+    ],
+    "references": [
+      {
+        "kind": "figure",
+        "label": "1",
+        "page": 3,
+        "text": "Figure 1. Bias of the sample mean."
+      },
+      {
+        "kind": "table",
+        "label": "1",
+        "page": 3,
+        "text": "Table 1. Simulation error."
+      },
+      {
+        "kind": "equation",
+        "label": "1",
+        "page": 1,
+        "text": "\\bar{x} = \\frac{1}{n} \\sum_{i=1}^{n} x_i \\tag{1}"
+      }
+    ],
+    "text": "As Figure 1 and Table 1 show, the error shrinks; see also Eq. (1)."
+  },
+  {
+    "bibliography": true,
+    "block_types": [
+      "ref_text"
+    ],
+    "boxes": 0,
+    "chars": 30,
+    "heading_path": [
+      "References"
+    ],
+    "images": [],
+    "ordinal": 6,
+    "pages": [
+      3
+    ],
+    "references": [],
+    "text": "[1] A. Author, On means, 2020."
+  }
+]
