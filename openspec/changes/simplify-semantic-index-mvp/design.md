@@ -36,7 +36,7 @@ The fingerprint is SHA-256 over canonical JSON of:
 - the payload version;
 - the embedding `base_url`, `model`, `dimensions` and `document_prefix`.
 
-The fingerprint excludes parent-item metadata. When the parent item's version changes but the fingerprint is unchanged, the loop overwrites the `zotero.parent_item` payload key by filter (`set_payload`), with no re-embedding.
+The fingerprint excludes parent-item metadata. Every point stores `index.parent_hash`, the SHA-256 of the canonical JSON of the projected parent payload; it is compared instead of the Zotero version, which is `0` for local libraries. When the hash differs but the fingerprint is unchanged, the loop overwrites `zotero.parent_item` and `index.parent_hash` by filter (`set_payload`), with no re-embedding.
 
 The extraction cache key is SHA-256 over the attachment key, `md5`, and the MinerU request options. Any configuration change that should re-index (for example a new embedding model) therefore makes every fingerprint stale automatically. That replaces collection-schema generations and "stale vector" bookkeeping.
 

@@ -23,7 +23,11 @@
 //! ([`super::models`]). They must not import generated SDK types or
 //! reconstruct transport/client selection (design decision #3).
 
+use std::sync::Arc;
+
 use rmcp::{ErrorData as McpError, handler::server::wrapper::Parameters, model::*, tool, tool_router};
+
+use crate::semantic::search::{SearchError, Searcher, SemanticFilters};
 
 use crate::zotero::TransportEnablement;
 use crate::zotero::ZoteroDriver;
@@ -65,14 +69,26 @@ pub struct ZoteroLibraryTools {
     /// The [`ZoteroDriver`] that owns the verified typed clients and read/write
     /// service selection.
     driver: ZoteroDriver,
+    /// The semantic search backend, or why it is unavailable. Built at startup without any
+    /// network access, so an unreachable Qdrant never blocks the other tools.
+    semantic: Result<Arc<Searcher>, String>,
 }
 
 impl ZoteroLibraryTools {
-    /// Creates a server over an already-constructed driver.
-    pub const fn new(driver: ZoteroDriver) -> Self {
+    /// Creates a server over an already-constructed driver, with semantic search unavailable.
+    pub fn new(driver: ZoteroDriver) -> Self {
         Self {
             driver,
+            semantic: Err("semantic search is not configured: add an [embedding] section to the configuration \
+                           (`model` is required) and a [qdrant] section if Qdrant is not at the default URL"
+                .to_owned()),
         }
+    }
+
+    /// Enables `zotero_semantic_search` with a backend, or records why it is unavailable.
+    pub(crate) fn with_semantic(mut self, semantic: Result<Searcher, String>) -> Self {
+        self.semantic = semantic.map(Arc::new);
+        self
     }
 
     /// Builds a driver from a [`ZoteroConfig`] with all transports enabled and
@@ -227,6 +243,44 @@ impl ZoteroLibraryTools {
             },
             items: resp.data,
             page: Some(page),
+        };
+        Ok(success(&result.envelope.summary, &result))
+    }
+
+    /// Searches the indexed PDF passages by meaning.
+    ///
+    /// Distinct from `zotero_search_items` (native metadata search): this embeds the query and
+    /// compares it with the chunks written by `zotero-mcp index sync`. Hits carry everything
+    /// needed to cite them from the Qdrant payload; no Zotero request is made.
+    #[tool(description = "Semantic search over indexed PDF passages: embeds the query and returns the best matching \
+                       chunks with item key, title, creators, year, page numbers and text. Optional filters (item \
+                       keys, item types, tags, collection, creator, year range) are ANDed. Use the returned item_key \
+                       with zotero_get_items. Requires `zotero-mcp index sync` to have run.")]
+    async fn zotero_semantic_search(
+        &self,
+        Parameters(params): Parameters<SemanticSearchParams>,
+    ) -> Result<CallToolResult, McpError> {
+        let query = params.validated_query().map_err(|message| McpError::invalid_params(message, None))?.to_owned();
+        let searcher = self.semantic.as_ref().map_err(|message| McpError::invalid_params(message.clone(), None))?;
+        let filters = SemanticFilters {
+            item_keys: params.item_keys,
+            item_types: params.item_types,
+            tags: params.tags,
+            collection_key: params.collection_key,
+            creator: params.creator,
+            year_from: params.year_from,
+            year_to: params.year_to,
+        };
+        let hits = searcher.search(&query, params.limit, &filters).await.map_err(|error| match error {
+            SearchError::CollectionMissing(_) => McpError::resource_not_found(error.to_string(), None),
+            _ => McpError::internal_error(error.to_string(), None),
+        })?;
+        let result = SemanticSearchResult {
+            envelope: Envelope::new(
+                format!("Found {} passage(s) matching '{query}'", hits.len()),
+                self.library_context("qdrant", None),
+            ),
+            hits,
         };
         Ok(success(&result.envelope.summary, &result))
     }
@@ -779,7 +833,7 @@ mod tests {
     #[test]
     fn mcp_tool_surface_snapshot() {
         let tools = ZoteroMcpServer::tool_router().list_all();
-        assert_eq!(tools.len(), 9, "tool set changed: add/remove snapshots deliberately");
+        assert_eq!(tools.len(), 10, "tool set changed: add/remove snapshots deliberately");
         for tool in &tools {
             let definition = serde_json::to_string_pretty(tool).expect("tool definition serializes");
             insta::assert_snapshot!(format!("mcp_tool_surface_snapshot__{}", tool.name), definition);
@@ -859,6 +913,22 @@ mod tests {
     }
 
     // --- validate_set_vs_incremental ---
+
+    #[test]
+    fn semantic_search_params_validate_query_and_limit() {
+        use serde_json::json;
+        let parse = |value: serde_json::Value| serde_json::from_value::<SemanticSearchParams>(value).expect("params");
+        let ok = parse(json!({"query": "  attention  "}));
+        assert_eq!(ok.limit, 10, "default limit");
+        assert_eq!(ok.validated_query(), Ok("attention"));
+        assert!(parse(json!({"query": "   "})).validated_query().is_err());
+        assert!(parse(json!({"query": "q", "limit": 0})).validated_query().is_err());
+        assert!(parse(json!({"query": "q", "limit": 51})).validated_query().is_err());
+        assert!(parse(json!({"query": "q", "limit": 50})).validated_query().is_ok());
+        assert!(parse(json!({"query": "q", "limit": 1})).validated_query().is_ok());
+        assert!(serde_json::from_value::<SemanticSearchParams>(json!({"limit": 5})).is_err(), "query is required");
+        assert!(serde_json::from_value::<SemanticSearchParams>(json!({"query": "q", "bogus": 1})).is_err());
+    }
 
     #[test]
     fn validate_set_vs_incremental_rules() {

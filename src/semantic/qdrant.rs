@@ -9,13 +9,13 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use qdrant_client::qdrant::vectors_config::Config as VectorsConfigKind;
 use qdrant_client::qdrant::{
     CollectionInfo, Condition, CreateCollectionBuilder, CreateFieldIndexCollectionBuilder, DeletePointsBuilder,
-    Distance, FieldType, Filter, PayloadIncludeSelector, PointStruct, ScrollPointsBuilder, SetPayloadPointsBuilder,
-    UpsertPointsBuilder, VectorParamsBuilder, VectorsConfig,
+    Distance, FieldType, Filter, PayloadIncludeSelector, PointStruct, Query, QueryPointsBuilder, ScrollPointsBuilder,
+    SetPayloadPointsBuilder, UpsertPointsBuilder, VectorParamsBuilder, VectorsConfig,
 };
 use qdrant_client::{Payload, Qdrant};
 use reqwest::Url;
 use secrecy::{ExposeSecret, SecretString};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 /// Name of the single dense vector.
 pub(crate) const DENSE_VECTOR: &str = "dense";
@@ -25,8 +25,8 @@ const DELETE_BATCH: usize = 100;
 
 const ATTACHMENT_KEY: &str = "zotero.attachment.key";
 const FINGERPRINT: &str = "index.fingerprint";
-const PARENT_VERSION: &str = "zotero.parent_item.version";
-const PARENT_ITEM: &str = "zotero.parent_item";
+const PARENT_HASH: &str = "index.parent_hash";
+const INDEX_ROOT: &str = "index";
 
 /// Kinds of payload index the collection declares.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -93,8 +93,8 @@ pub(crate) enum QdrantError {
 pub(crate) struct IndexedAttachment {
     /// Usually one; several after an interrupted re-index.
     pub(crate) fingerprints: BTreeSet<String>,
-    /// `zotero.parent_item.version` values on its points (`-1` when absent).
-    pub(crate) parent_versions: BTreeSet<i64>,
+    /// `index.parent_hash` values on its points (empty when absent).
+    pub(crate) parent_hashes: BTreeSet<String>,
 }
 
 /// One point to write.
@@ -211,7 +211,7 @@ impl QdrantStore {
         self.ensure_collection(dimension).await
     }
 
-    /// Reads every indexed attachment's fingerprints and parent versions by scrolling
+    /// Reads every indexed attachment's fingerprints and parent hashes by scrolling
     /// the collection with a payload selector and no vectors.
     pub(crate) async fn indexed_state(&self) -> Result<BTreeMap<String, IndexedAttachment>, QdrantError> {
         let mut state: BTreeMap<String, IndexedAttachment> = BTreeMap::new();
@@ -220,7 +220,7 @@ impl QdrantStore {
             let mut request = ScrollPointsBuilder::new(&self.collection)
                 .limit(SCROLL_PAGE_SIZE)
                 .with_payload(PayloadIncludeSelector::from(
-                    [ATTACHMENT_KEY, FINGERPRINT, PARENT_VERSION].map(str::to_owned).to_vec(),
+                    [ATTACHMENT_KEY, FINGERPRINT, PARENT_HASH].map(str::to_owned).to_vec(),
                 ))
                 .with_vectors(false);
             if let Some(next) = offset.take() {
@@ -236,15 +236,35 @@ impl QdrantStore {
                 if let Some(fingerprint) = payload.pointer("/index/fingerprint").and_then(Value::as_str) {
                     entry.fingerprints.insert(fingerprint.to_owned());
                 }
-                entry
-                    .parent_versions
-                    .insert(payload.pointer("/zotero/parent_item/version").and_then(Value::as_i64).unwrap_or(-1));
+                entry.parent_hashes.insert(
+                    payload.pointer("/index/parent_hash").and_then(Value::as_str).unwrap_or_default().to_owned(),
+                );
             }
             match page.next_page_offset {
                 Some(next) => offset = Some(next),
                 None => return Ok(state),
             }
         }
+    }
+
+    /// The `limit` nearest points of the `dense` vector among those matching `filter`, best first,
+    /// as `(score, payload)`.
+    pub(crate) async fn search(
+        &self,
+        vector: Vec<f32>,
+        filter: Option<Filter>,
+        limit: u64,
+    ) -> Result<Vec<(f32, Value)>, QdrantError> {
+        let mut request = QueryPointsBuilder::new(&self.collection)
+            .query(Query::new_nearest(vector))
+            .using(DENSE_VECTOR)
+            .limit(limit)
+            .with_payload(true);
+        if let Some(filter) = filter {
+            request = request.filter(filter);
+        }
+        let response = self.client.query(request).await.map_err(|error| self.request_error(error))?;
+        Ok(response.result.into_iter().map(|point| (point.score, Value::from(Payload::from(point.payload)))).collect())
     }
 
     /// Upserts the points in one request and waits for it to be applied.
@@ -291,19 +311,33 @@ impl QdrantStore {
         Ok(())
     }
 
-    /// Overwrites `zotero.parent_item` on the attachment's points without touching anything else.
-    pub(crate) async fn set_parent(&self, attachment_key: &str, parent_item: &Value) -> Result<(), QdrantError> {
-        let payload = Payload::try_from(parent_item.clone()).map_err(|_| QdrantError::Payload)?;
+    /// Overwrites `zotero.parent_item` and `index.parent_hash` on the attachment's points
+    /// without touching anything else.
+    pub(crate) async fn set_parent(
+        &self,
+        attachment_key: &str,
+        parent_item: &Value,
+        parent_hash: &str,
+    ) -> Result<(), QdrantError> {
         let filter = Filter::must([Condition::matches(ATTACHMENT_KEY, attachment_key.to_owned())]);
-        self.client
-            .set_payload(
-                SetPayloadPointsBuilder::new(&self.collection, payload)
-                    .points_selector(filter)
-                    .key(PARENT_ITEM)
-                    .wait(true),
-            )
-            .await
-            .map_err(|error| self.request_error(error))?;
+        // Qdrant merges the given object into the value at `key`, replacing each child it names.
+        // Writing `{"parent_item": …}` at `zotero` therefore replaces the parent item wholesale (so
+        // fields deleted in Zotero disappear) and keeps `zotero.attachment`. The hash goes last: a
+        // crash in between leaves a mismatch that the next sync repairs.
+        for (key, value) in
+            [("zotero", json!({"parent_item": parent_item})), (INDEX_ROOT, json!({"parent_hash": parent_hash}))]
+        {
+            let payload = Payload::try_from(value).map_err(|_| QdrantError::Payload)?;
+            self.client
+                .set_payload(
+                    SetPayloadPointsBuilder::new(&self.collection, payload)
+                        .points_selector(filter.clone())
+                        .key(key)
+                        .wait(true),
+                )
+                .await
+                .map_err(|error| self.request_error(error))?;
+        }
         Ok(())
     }
 }
@@ -353,14 +387,14 @@ mod tests {
         let mismatch = store.ensure_collection(4).await.expect_err("size mismatch");
         assert!(mismatch.to_string().contains("index rebuild"), "{mismatch}");
 
-        let point = |id: &str, attachment: &str, fingerprint: &str, version: i64, vector: [f32; 3]| Point {
+        let point = |id: &str, attachment: &str, fingerprint: &str, hash: &str, vector: [f32; 3]| Point {
             id: id.to_owned(),
             vector: vector.to_vec(),
             payload: json!({
-                "zotero": {"parent_item": {"key": "P", "version": version, "title": "Old", "tags": ["a"]},
+                "zotero": {"parent_item": {"key": "P", "title": "Old", "tags": ["a"]},
                            "attachment": {"key": attachment}},
                 "chunk": {"text": "t"},
-                "index": {"fingerprint": fingerprint},
+                "index": {"fingerprint": fingerprint, "parent_hash": hash},
             }),
         };
         let ids = [
@@ -370,22 +404,36 @@ mod tests {
         ];
         store
             .upsert(vec![
-                point(ids[0], "ATT00001", "old", 1, [1.0, 0.0, 0.0]),
-                point(ids[1], "ATT00001", "new", 1, [0.0, 1.0, 0.0]),
-                point(ids[2], "ATT00002", "x", 5, [0.0, 0.0, 1.0]),
+                point(ids[0], "ATT00001", "old", "h1", [1.0, 0.0, 0.0]),
+                point(ids[1], "ATT00001", "new", "h1", [0.0, 1.0, 0.0]),
+                point(ids[2], "ATT00002", "x", "h5", [0.0, 0.0, 1.0]),
             ])
             .await
             .expect("upserts");
         let state = store.indexed_state().await.expect("state");
         assert_eq!(state["ATT00001"].fingerprints, BTreeSet::from(["old".to_owned(), "new".to_owned()]));
-        assert_eq!(state["ATT00002"].parent_versions, BTreeSet::from([5]));
+        assert_eq!(state["ATT00002"].parent_hashes, BTreeSet::from(["h5".to_owned()]));
+
+        let hits = store.search(vec![0.0, 1.0, 0.0], None, 2).await.expect("searches");
+        assert_eq!(hits.len(), 2);
+        assert!(hits[0].0 >= hits[1].0, "best first");
+        assert_eq!(hits[0].1["index"]["fingerprint"], "new");
+        let filter = crate::semantic::search::build_filter(&crate::semantic::search::SemanticFilters {
+            tags: vec!["a".into()],
+            ..Default::default()
+        });
+        assert_eq!(store.search(vec![0.0, 1.0, 0.0], filter, 10).await.expect("filtered").len(), 3);
 
         store.delete_stale("ATT00001", "new").await.expect("deletes stale");
-        store.set_parent("ATT00001", &json!({"key": "P", "version": 2, "title": "New"})).await.expect("sets parent");
+        store.set_parent("ATT00001", &json!({"key": "P", "title": "New"}), "h2").await.expect("sets parent");
         let state = store.indexed_state().await.expect("state");
         assert_eq!(state["ATT00001"].fingerprints, BTreeSet::from(["new".to_owned()]));
-        assert_eq!(state["ATT00001"].parent_versions, BTreeSet::from([2]));
-        assert_eq!(state["ATT00002"].parent_versions, BTreeSet::from([5]), "other attachments are untouched");
+        assert_eq!(state["ATT00001"].parent_hashes, BTreeSet::from(["h2".to_owned()]));
+        assert_eq!(
+            state["ATT00002"].parent_hashes,
+            BTreeSet::from(["h5".to_owned()]),
+            "other attachments are untouched"
+        );
 
         store.delete_attachments(&["ATT00002".to_owned()]).await.expect("deletes attachment");
         assert_eq!(store.indexed_state().await.expect("state").keys().collect::<Vec<_>>(), vec!["ATT00001"]);

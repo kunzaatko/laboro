@@ -254,7 +254,14 @@ where
                     // `/items` lists top-level records. Keep the explicit checks so
                     // malformed or unusual responses cannot turn notes/children
                     // into indexing parents.
-                    if item.data.item_type == "attachment" || item.data.parent_item.is_some() {
+                    if item.data.parent_item.is_some() {
+                        continue;
+                    }
+                    // Standalone attachments are targets themselves, but only PDFs.
+                    if item.data.item_type == "attachment"
+                        && !AttachmentMediaType::from_declared(item.data.content_type.as_deref())
+                            .is_pdf_extraction_target()
+                    {
                         continue;
                     }
                     items.push((item, server_id.clone()));
@@ -276,6 +283,14 @@ where
         library: LibraryIdentity,
         parent: &ResolvedParentItem,
     ) -> Result<Vec<AttachmentMetadataResolution>, IndexingSourceError> {
+        if parent.is_standalone_attachment() {
+            let versioned = self.get_item(&parent.key).await?;
+            let item = versioned.data;
+            return Ok(vec![AttachmentMetadataResolution {
+                key: item.key.clone(),
+                result: self.curate_attachment_metadata(library, parent, &item, versioned.server_id),
+            }]);
+        }
         let (mut children, server_id) = self.list_attachment_children(parent.key.as_str()).await?;
 
         if let Some(selected) = parent.selected_attachment_key.as_deref() {
@@ -630,26 +645,36 @@ where
                 },
             });
         }
-        let Some(current_parent) = item.data.parent_item.as_deref() else {
-            return Err(IndexingSourceError::SourceUnavailable {
-                outcome: SourceOutcome::RetryablyUnavailable {
-                    reason: format!("attachment {} has no current parentItem metadata", item.key),
-                },
-            });
-        };
-        if !is_canonical_attachment_key(current_parent) {
-            return Err(IndexingSourceError::SourceUnavailable {
-                outcome: SourceOutcome::RetryablyUnavailable {
-                    reason: format!("attachment {} has invalid current parentItem metadata", item.key),
-                },
-            });
-        }
-        if current_parent != parent.key {
-            return Err(IndexingSourceError::SourceUnavailable {
-                outcome: SourceOutcome::IncompatibleAttachment {
-                    reason: format!("attachment {} no longer belongs to parent {}", item.key, parent.key),
-                },
-            });
+        if parent.is_standalone_attachment() {
+            if item.key != parent.key || item.data.parent_item.is_some() {
+                return Err(IndexingSourceError::SourceUnavailable {
+                    outcome: SourceOutcome::IncompatibleAttachment {
+                        reason: format!("attachment {} is no longer standalone", parent.key),
+                    },
+                });
+            }
+        } else {
+            let Some(current_parent) = item.data.parent_item.as_deref() else {
+                return Err(IndexingSourceError::SourceUnavailable {
+                    outcome: SourceOutcome::RetryablyUnavailable {
+                        reason: format!("attachment {} has no current parentItem metadata", item.key),
+                    },
+                });
+            };
+            if !is_canonical_attachment_key(current_parent) {
+                return Err(IndexingSourceError::SourceUnavailable {
+                    outcome: SourceOutcome::RetryablyUnavailable {
+                        reason: format!("attachment {} has invalid current parentItem metadata", item.key),
+                    },
+                });
+            }
+            if current_parent != parent.key {
+                return Err(IndexingSourceError::SourceUnavailable {
+                    outcome: SourceOutcome::IncompatibleAttachment {
+                        reason: format!("attachment {} no longer belongs to parent {}", item.key, parent.key),
+                    },
+                });
+            }
         }
         let media = AttachmentMediaType::from_declared(item.data.content_type.as_deref());
         let Some(typed_media) = media.typed.as_ref() else {
@@ -786,7 +811,8 @@ where
 
     /// Curates one generated item into a resolved parent record. An
     /// attachment item with a present `parentItem` redirects to that parent
-    /// (attachment-first resolution).
+    /// (attachment-first resolution); one without is a standalone attachment
+    /// that serves as its own parent.
     async fn curate_parent(
         &self,
         item: types::Item,
@@ -810,11 +836,9 @@ where
                 // instead of an arbitrary compatible sibling.
                 return self.curate_regular_parent(versioned.data, server_id, Some(item.key.clone())).await;
             }
-            return Err(IndexingSourceError::SourceUnavailable {
-                outcome: SourceOutcome::RetryablyUnavailable {
-                    reason: format!("attachment {} has no current parentItem metadata", item.key),
-                },
-            });
+            // A top-level attachment is its own parent, pinned to itself.
+            let key = item.key.clone();
+            return self.curate_regular_parent(item, server_id, Some(key)).await;
         }
         self.curate_regular_parent(item, server_id, None).await
     }

@@ -18,11 +18,27 @@ use crate::semantic::mineru::MineruConfig;
 use crate::semantic::mineru::chunker::chunk_document;
 use crate::semantic::mineru::client::{MineruClient, MineruError};
 use crate::semantic::mineru::document::{self, DocumentError};
+use crate::zotero::contracts::ReadError;
 use crate::zotero::indexing::IndexingSource;
 use crate::zotero::indexing_service::IndexingSourceError;
 use crate::zotero::indexing_source::{
     AttachmentSource, ItemSelector, ResolvedAttachmentMetadata, ResolvedParentItem, SourceOutcome,
 };
+use crate::zotero::transport::ZoteroApiError;
+
+/// Status reason of a selector that matched no Zotero item.
+pub(crate) const ITEM_NOT_FOUND: &str = "item_not_found";
+
+fn is_not_found(error: &IndexingSourceError) -> bool {
+    matches!(
+        error,
+        IndexingSourceError::ParentNotFound
+            | IndexingSourceError::Read(ReadError(ZoteroApiError::Api {
+                status: 404,
+                ..
+            }))
+    )
+}
 
 #[derive(Debug, Error)]
 pub(crate) enum ExtractError {
@@ -279,10 +295,14 @@ impl<S: IndexingSource> ExtractService<S> {
                     }
                     | IndexingSourceError::CollectionNotFound(_)),
                 ) => return Err(error.into()),
-                Err(_) => {
+                Err(error) => {
                     let mut row = TargetRow::new(String::new(), String::new());
                     row.selector = Some(item.clone());
-                    row.status = TargetStatus::Unavailable("item_lookup_unavailable");
+                    row.status = TargetStatus::Unavailable(if is_not_found(&error) {
+                        ITEM_NOT_FOUND
+                    } else {
+                        "item_lookup_unavailable"
+                    });
                     rows.push(row);
                 }
             }
@@ -483,5 +503,24 @@ impl<S: IndexingSource> ExtractService<S> {
         })
         .await
         .map_err(|error| ExtractError::Blocking(error.to_string()))?
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_missing_items_count_as_not_found() {
+        let api = |status| {
+            IndexingSourceError::Read(ReadError(ZoteroApiError::Api {
+                status,
+                message: String::new(),
+            }))
+        };
+        assert!(is_not_found(&IndexingSourceError::ParentNotFound));
+        assert!(is_not_found(&api(404)));
+        assert!(!is_not_found(&api(500)));
+        assert!(!is_not_found(&IndexingSourceError::Decode("x".into())));
     }
 }

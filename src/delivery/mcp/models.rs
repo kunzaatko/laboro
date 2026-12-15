@@ -141,6 +141,15 @@ pub(crate) struct ListTagsResult {
     pub page: Option<PageInfo>,
 }
 
+/// Result for `zotero_semantic_search`.
+#[derive(Debug, Clone, serde::Serialize, schemars::JsonSchema)]
+pub(crate) struct SemanticSearchResult {
+    #[serde(flatten)]
+    pub envelope: Envelope,
+    /// Matching chunks, best score first.
+    pub hits: Vec<crate::semantic::search::SearchHit>,
+}
+
 /// Discriminated attachment content result.
 ///
 /// The `kind` tag identifies which content mode was returned, matching the
@@ -485,6 +494,60 @@ pub(crate) struct ListTagsParams {
     #[serde(default)]
     #[allow(dead_code, reason = "accepted but not yet honoured by the read path (bd ZoteroMCP-irh)")]
     pub include: TagInclude,
+}
+
+// --- Semantic search params ---
+
+pub(crate) const SEMANTIC_LIMIT_DEFAULT: u64 = 10;
+pub(crate) const SEMANTIC_LIMIT_MAX: u64 = 50;
+
+const fn semantic_limit_default() -> u64 {
+    SEMANTIC_LIMIT_DEFAULT
+}
+
+/// Parameters for `zotero_semantic_search`. All filters are optional and combined with AND.
+#[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SemanticSearchParams {
+    /// Natural-language description of what to find. It is embedded and compared with the indexed
+    /// PDF passages, so write a sentence or question rather than keywords. Must not be empty.
+    pub query: String,
+    /// Maximum number of passages to return, 1-50 (default 10).
+    #[serde(default = "semantic_limit_default")]
+    #[schemars(range(min = 1, max = 50))]
+    pub limit: u64,
+    /// Only passages of these parent items (Zotero item keys).
+    #[serde(default)]
+    pub item_keys: Vec<String>,
+    /// Only passages of items of these Zotero item types, e.g. `journalArticle` or `book`.
+    #[serde(default)]
+    pub item_types: Vec<String>,
+    /// Only passages of items carrying at least one of these tags (exact tag names).
+    #[serde(default)]
+    pub tags: Vec<String>,
+    /// Only passages of items directly in this collection (Zotero collection key).
+    pub collection_key: Option<String>,
+    /// Only passages of items with a matching creator; full-text match on the creator names,
+    /// e.g. `Lovelace`.
+    pub creator: Option<String>,
+    /// Only passages of items published in this year or later.
+    pub year_from: Option<i64>,
+    /// Only passages of items published in this year or earlier.
+    pub year_to: Option<i64>,
+}
+
+impl SemanticSearchParams {
+    /// The trimmed query, or why the parameters are invalid.
+    pub(crate) fn validated_query(&self) -> Result<&str, String> {
+        let query = self.query.trim();
+        if query.is_empty() {
+            return Err("query must not be empty".to_owned());
+        }
+        if !(1..=SEMANTIC_LIMIT_MAX).contains(&self.limit) {
+            return Err(format!("limit must be between 1 and {SEMANTIC_LIMIT_MAX}"));
+        }
+        Ok(query)
+    }
 }
 
 // --- Get attachment content params ---

@@ -38,7 +38,7 @@ Each point payload SHALL be a JSON object with exactly four roots:
 - `zotero.parent_item`: the allowlisted parent fields.
 - `zotero.attachment`: `key`, `title`, `filename`, `content_type`, `md5`, `mtime`, `version`.
 - `chunk`: `text`, `heading_path` (array), `pages` (1-based array), `block_types` (array), `boxes` (array of `{page, bbox}`), `images` (array of result-ZIP image entry names referenced by the chunk's blocks; omitted when empty), `ordinal`, `count`, `producer_version`.
-- `index`: `fingerprint`, `chunker_version`, `payload_version`, `embedding_model`, `indexed_at` (RFC 3339).
+- `index`: `fingerprint`, `parent_hash` (SHA-256 hex of the canonical, key-sorted JSON of the projected `zotero.parent_item`), `chunker_version`, `payload_version`, `embedding_model`, `indexed_at` (RFC 3339).
 
 #### Scenario: Payload snapshot
 - **WHEN** a fixture document is materialized

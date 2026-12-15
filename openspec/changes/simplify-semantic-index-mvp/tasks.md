@@ -32,7 +32,7 @@
 
 ## 5. Semantic search
 
-- [ ] 5.1 Implement the `zotero_semantic_search` MCP tool with curated filters and self-describing hits; update the tool-surface snapshots.
+- [x] 5.1 Implement the `zotero_semantic_search` MCP tool with curated filters and self-describing hits; update the tool-surface snapshots.
 
 ## 6. Documentation and verification
 

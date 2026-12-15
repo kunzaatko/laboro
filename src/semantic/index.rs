@@ -3,6 +3,8 @@
 //! No I/O lives here; sync passes in everything (including the timestamp) so
 //! outputs are deterministic and snapshot-testable.
 
+use std::collections::BTreeMap;
+
 use serde::Serialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -12,7 +14,7 @@ use crate::semantic::mineru::chunker::{Chunk, embed_text};
 use crate::zotero::indexing_source::LibraryIdentity;
 
 /// Bumped whenever the payload layout changes in a way that needs a re-index.
-pub(crate) const PAYLOAD_VERSION: &str = "1";
+pub(crate) const PAYLOAD_VERSION: &str = "2";
 
 /// Fixed application namespace for UUIDv5 point IDs. Never change it.
 const POINT_NAMESPACE: Uuid = Uuid::from_u128(0x6f1b_5c2e_8a4d_4f3b_9c71_2d5e_0a7b_4c19);
@@ -39,6 +41,26 @@ pub(crate) struct FingerprintInputs<'a> {
 pub(crate) fn fingerprint(inputs: &FingerprintInputs<'_>) -> String {
     // Serializing strings, numbers and options into JSON cannot fail.
     let canonical = serde_json::to_vec(inputs).unwrap_or_default();
+    hex::encode(Sha256::digest(canonical))
+}
+
+/// `value` with every object's keys in sorted order, so its serialization is canonical.
+fn sorted(value: &Value) -> Value {
+    match value {
+        Value::Object(map) => {
+            let ordered: BTreeMap<&String, Value> = map.iter().map(|(key, item)| (key, sorted(item))).collect();
+            Value::Object(ordered.into_iter().map(|(key, item)| (key.clone(), item)).collect())
+        }
+        Value::Array(items) => Value::Array(items.iter().map(sorted).collect()),
+        other => other.clone(),
+    }
+}
+
+/// Lowercase-hex SHA-256 over the canonical JSON (sorted keys) of the projected parent payload.
+/// It detects parent edits even where Zotero reports `version: 0` (local, unsynced libraries).
+pub(crate) fn parent_hash(parent_item: &Value) -> String {
+    // Serializing a JSON value cannot fail.
+    let canonical = serde_json::to_vec(&sorted(parent_item)).unwrap_or_default();
     hex::encode(Sha256::digest(canonical))
 }
 
@@ -96,6 +118,7 @@ pub(crate) fn compose_payload(
         "chunk": chunk_root,
         "index": {
             "fingerprint": stamp.fingerprint,
+            "parent_hash": parent_hash(parent_item),
             "chunker_version": stamp.chunker_version,
             "payload_version": PAYLOAD_VERSION,
             "embedding_model": stamp.embedding_model,
@@ -182,6 +205,15 @@ mod tests {
         for variant in variants {
             assert_ne!(base, fingerprint(&variant), "{variant:?}");
         }
+    }
+
+    #[test]
+    fn parent_hash_ignores_key_order_and_detects_edits() {
+        let base = parent_hash(&json!({"title": "A", "nested": {"b": 1, "a": [1, 2]}, "version": 0}));
+        assert_eq!(base.len(), 64);
+        assert_eq!(base, parent_hash(&json!({"version": 0, "nested": {"a": [1, 2], "b": 1}, "title": "A"})));
+        assert_ne!(base, parent_hash(&json!({"title": "B", "nested": {"b": 1, "a": [1, 2]}, "version": 0})));
+        assert_ne!(base, parent_hash(&json!({"title": "A", "nested": {"b": 1, "a": [2, 1]}, "version": 0})));
     }
 
     #[test]

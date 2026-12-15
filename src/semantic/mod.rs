@@ -16,4 +16,5 @@ pub(crate) mod lock;
 pub(crate) mod mineru;
 pub(crate) mod payload;
 pub(crate) mod qdrant;
+pub(crate) mod search;
 pub(crate) mod sync;

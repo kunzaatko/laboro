@@ -13,7 +13,7 @@ use anyhow::Context as _;
 use tokio_util::sync::CancellationToken;
 
 use crate::semantic::embedding::{EmbeddingClient, EmbeddingConfig};
-use crate::semantic::extract::{ExtractService, Prepared, SelectorUnion, TargetRow, TargetStatus};
+use crate::semantic::extract::{ExtractService, ITEM_NOT_FOUND, Prepared, SelectorUnion, TargetRow, TargetStatus};
 use crate::semantic::index::{self, FingerprintInputs, IndexStamp};
 use crate::semantic::mineru::MineruConfig;
 use crate::semantic::mineru::chunker::{CHUNKER_VERSION, chunk_document};
@@ -57,8 +57,8 @@ impl Action {
     }
 }
 
-/// Compares an attachment's current fingerprint and parent version with the collection.
-pub(crate) fn classify(fingerprint: &str, parent_version: i64, indexed: Option<&IndexedAttachment>) -> Action {
+/// Compares an attachment's current fingerprint and parent hash with the collection.
+pub(crate) fn classify(fingerprint: &str, parent_hash: &str, indexed: Option<&IndexedAttachment>) -> Action {
     let Some(indexed) = indexed else {
         return Action::Index;
     };
@@ -66,7 +66,7 @@ pub(crate) fn classify(fingerprint: &str, parent_version: i64, indexed: Option<&
         return Action::Reindex;
     }
     // Extra fingerprints are stale points left by an interrupted re-index.
-    if indexed.fingerprints.len() > 1 || indexed.parent_versions != BTreeSet::from([parent_version]) {
+    if indexed.fingerprints.len() > 1 || indexed.parent_hashes != BTreeSet::from([parent_hash.to_owned()]) {
         return Action::UpdateMetadata;
     }
     Action::Unchanged
@@ -240,7 +240,18 @@ pub(crate) async fn run<S: IndexingSource>(
             // Rows without a key come from failed listings or lookups; the rest are skipped.
             if row.attachment_key.is_empty() {
                 summary.failed += 1;
-                progress(&format!("index: FAILED listing parent {} (attachments could not be read)", row.parent_key));
+                match (&row.selector, row.status) {
+                    (Some(selector), TargetStatus::Unavailable(ITEM_NOT_FOUND)) => {
+                        progress(&format!("index: no Zotero item matches '{}'", safe_text(selector)));
+                    }
+                    (Some(selector), _) => {
+                        progress(&format!("index: FAILED looking up item '{}'", safe_text(selector)));
+                    }
+                    (None, _) => progress(&format!(
+                        "index: FAILED listing parent {} (attachments could not be read)",
+                        row.parent_key
+                    )),
+                }
             } else {
                 summary.count(Action::Skip);
                 progress(&format!("index: skip [{}] (not an indexable PDF or file unavailable)", row.attachment_key));
@@ -248,7 +259,8 @@ pub(crate) async fn run<S: IndexingSource>(
             continue;
         };
         let fingerprint = fingerprint_for(prepared, settings, dimension.unwrap_or(0));
-        let action = classify(&fingerprint, prepared.parent.version.0, state.get(&row.attachment_key));
+        let parent_item = parent_item_payload(&prepared.parent.data);
+        let action = classify(&fingerprint, &index::parent_hash(&parent_item), state.get(&row.attachment_key));
         planned.push(Planned {
             row,
             fingerprint,
@@ -449,7 +461,7 @@ async fn process<S: IndexingSource>(
         }
         Action::UpdateMetadata => {
             store.delete_stale(attachment_key, &item.fingerprint).await?;
-            store.set_parent(attachment_key, &parent_item).await?;
+            store.set_parent(attachment_key, &parent_item, &index::parent_hash(&parent_item)).await?;
             Ok(0)
         }
         Action::Unchanged | Action::Skip => Ok(0),
@@ -460,30 +472,34 @@ async fn process<S: IndexingSource>(
 mod tests {
     use super::*;
 
-    fn indexed(fingerprints: &[&str], versions: &[i64]) -> IndexedAttachment {
+    fn indexed(fingerprints: &[&str], hashes: &[&str]) -> IndexedAttachment {
         IndexedAttachment {
             fingerprints: fingerprints.iter().map(|value| (*value).to_owned()).collect(),
-            parent_versions: versions.iter().copied().collect(),
+            parent_hashes: hashes.iter().map(|value| (*value).to_owned()).collect(),
         }
     }
 
     #[test]
     fn classify_covers_the_convergence_scenarios() {
-        assert_eq!(classify("fp", 3, None), Action::Index, "nothing indexed yet");
-        assert_eq!(classify("fp", 3, Some(&indexed(&["old"], &[3]))), Action::Reindex, "fingerprint differs");
-        assert_eq!(classify("fp", 3, Some(&indexed(&["fp"], &[3]))), Action::Unchanged);
-        assert_eq!(classify("fp", 4, Some(&indexed(&["fp"], &[3]))), Action::UpdateMetadata, "parent edited");
-        assert_eq!(classify("fp", 3, Some(&indexed(&["fp"], &[-1]))), Action::UpdateMetadata, "version missing");
+        assert_eq!(classify("fp", "h1", None), Action::Index, "nothing indexed yet");
+        assert_eq!(classify("fp", "h1", Some(&indexed(&["old"], &["h1"]))), Action::Reindex, "fingerprint differs");
+        assert_eq!(classify("fp", "h1", Some(&indexed(&["fp"], &["h1"]))), Action::Unchanged);
+        assert_eq!(classify("fp", "h2", Some(&indexed(&["fp"], &["h1"]))), Action::UpdateMetadata, "parent edited");
+        assert_eq!(classify("fp", "h1", Some(&indexed(&["fp"], &[""]))), Action::UpdateMetadata, "hash missing");
         assert_eq!(
-            classify("fp", 3, Some(&indexed(&["fp", "old"], &[3]))),
+            classify("fp", "h1", Some(&indexed(&["fp", "old"], &["h1"]))),
             Action::UpdateMetadata,
             "interrupted after upsert: only the stale points are removed"
         );
-        assert_eq!(classify("fp", 3, Some(&indexed(&["fp"], &[2, 3]))), Action::UpdateMetadata, "mixed versions");
+        assert_eq!(
+            classify("fp", "h1", Some(&indexed(&["fp"], &["h0", "h1"]))),
+            Action::UpdateMetadata,
+            "mixed hashes"
+        );
     }
 
     fn state(count: usize) -> BTreeMap<String, IndexedAttachment> {
-        (0..count).map(|index| (format!("K{index:03}"), indexed(&["fp"], &[1]))).collect()
+        (0..count).map(|index| (format!("K{index:03}"), indexed(&["fp"], &["h"]))).collect()
     }
 
     fn listed(range: std::ops::Range<usize>) -> BTreeSet<String> {

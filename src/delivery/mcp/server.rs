@@ -8,6 +8,9 @@
 //! tool router.
 
 use crate::config::ResolvedConfig;
+use crate::semantic::embedding::EmbeddingClient;
+use crate::semantic::qdrant::QdrantStore;
+use crate::semantic::search::Searcher;
 use secrecy::ExposeSecret;
 
 use super::tools::ZoteroMcpServer;
@@ -24,9 +27,26 @@ pub(crate) async fn serve(resolved: ResolvedConfig) -> anyhow::Result<()> {
         .map_err(|error| anyhow::anyhow!(error.to_string()))?
         .map(|secret| secret.expose_secret().to_owned());
     let config = resolved.zotero_capability_value(api_key);
-    let service = ZoteroMcpServer::connect(&config).await?;
+    let service = ZoteroMcpServer::connect(&config).await?.with_semantic(semantic_search(&resolved));
     let transport = rmcp::transport::stdio();
     let peer = rmcp::ServiceExt::serve(service, transport).await?;
     peer.waiting().await?;
     Ok(())
+}
+
+/// Builds the semantic search backend from `[embedding]` and `[qdrant]`. Nothing here touches the
+/// network, so an unreachable Qdrant or endpoint only fails searches, never startup.
+fn semantic_search(resolved: &ResolvedConfig) -> Result<Searcher, String> {
+    let embedding = resolved.embedding().map_err(|error| format!("semantic search is not configured: {error}"))?;
+    let qdrant = resolved.qdrant();
+    let unavailable = |error: &dyn std::fmt::Display| format!("semantic search is unavailable: {error}");
+    let embedder = resolved
+        .embedding_api_key()
+        .map_err(|error| unavailable(&error))
+        .and_then(|key| EmbeddingClient::new(&embedding, key).map_err(|error| unavailable(&error)))?;
+    let store = resolved
+        .qdrant_api_key()
+        .map_err(|error| unavailable(&error))
+        .and_then(|key| QdrantStore::new(&qdrant, key).map_err(|error| unavailable(&error)))?;
+    Ok(Searcher::new(embedder, store, embedding.query_prefix, qdrant.collection))
 }

@@ -477,6 +477,11 @@ impl ResolvedParentItem {
         self.data.get("title").and_then(serde_json::Value::as_str)
     }
 
+    /// A top-level attachment that is its own parent (pinned to itself).
+    pub(crate) fn is_standalone_attachment(&self) -> bool {
+        self.selected_attachment_key.as_deref() == Some(self.key.as_str())
+    }
+
     pub(crate) fn new(
         key: String,
         version: ObjectVersion,

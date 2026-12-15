@@ -38,7 +38,8 @@ expression: "serde_json::to_string_pretty(&compose(&chunk())).expect(\"json\")"
     "embedding_model": "nomic-embed-text",
     "fingerprint": "deadbeef",
     "indexed_at": "2026-01-02T03:04:05Z",
-    "payload_version": "1"
+    "parent_hash": "6e41cc70686fadec2ce97599447f3fcbe5b383f87a2dbd163a3701aeefaf8d93",
+    "payload_version": "2"
   },
   "zotero": {
     "attachment": {

@@ -501,18 +501,19 @@ async fn raw_child_metadata_distinguishes_unknown_fields_from_removal_proof() {
         &resolutions.iter().find(|item| item.key == "BADVER01").expect("envelope row").result,
         Err(IndexingSourceError::Decode(_))
     ));
-    for key in ["NPRN2345", "BADPAR23"] {
-        let result = service.resolve_parent_item(&ItemSelector::Key(key.to_owned())).await;
-        assert!(
-            matches!(
-                &result,
-                Err(IndexingSourceError::SourceUnavailable {
-                    outcome: SourceOutcome::RetryablyUnavailable { .. }
-                })
-            ),
-            "{key}: {result:?}"
-        );
-    }
+    let result = service.resolve_parent_item(&ItemSelector::Key("BADPAR23".to_owned())).await;
+    assert!(
+        matches!(
+            &result,
+            Err(IndexingSourceError::SourceUnavailable {
+                outcome: SourceOutcome::RetryablyUnavailable { .. }
+            })
+        ),
+        "{result:?}"
+    );
+    // An attachment without any parent is a standalone target, its own parent.
+    let standalone = service.resolve_parent_item(&ItemSelector::Key("NPRN2345".to_owned())).await.expect("standalone");
+    assert!(standalone.is_standalone_attachment());
 }
 
 #[tokio::test]
@@ -810,6 +811,45 @@ async fn all_parent_enumeration_pages_and_curates_top_level_items() {
     assert_eq!(parents.iter().map(|parent| parent.key.as_str()).collect::<Vec<_>>(), ["PARENTAB", "PARENTXY"]);
     assert_eq!(parents[0].title(), Some("First parent"));
     assert_eq!(parents[1].title(), Some("Second parent"));
+}
+
+#[tokio::test]
+async fn standalone_pdf_attachments_are_their_own_parent() {
+    let standalone = |key: &str, content_type: &str| {
+        let mut item = raw_attachment(key, "PARENTAB", Some(content_type), "imported_file");
+        item["data"].as_object_mut().expect("object").remove("parentItem");
+        item
+    };
+    let server = httpmock::MockServer::start();
+    let pdf = standalone("ALNEPDF2", "application/pdf");
+    server.mock(|when, then| {
+        when.method(httpmock::Method::GET).path("/users/0/items").query_param("start", "0");
+        then.status(200)
+            .header("Total-Results", "3")
+            .header(LAST_MODIFIED_VERSION_HEADER, "11")
+            .header("Content-Type", "application/json")
+            .body(
+                json!([raw_parent_with_key("PARENTAB", "Regular"), pdf, standalone("ALNEPNG2", "image/png")])
+                    .to_string(),
+            );
+    });
+    mock_raw_item_get(&server, "ALNEPDF2", &pdf);
+
+    let service = local_service(&server);
+    let parents = service.resolve_all_parent_items().await.expect("listing resolves");
+    assert_eq!(parents.iter().map(|parent| parent.key.as_str()).collect::<Vec<_>>(), ["PARENTAB", "ALNEPDF2"]);
+    let alone = &parents[1];
+    assert!(alone.is_standalone_attachment());
+    assert!(!parents[0].is_standalone_attachment());
+    assert_eq!(alone.title(), Some("Attachment title"), "parent data is the attachment's own data");
+
+    let resolutions = service
+        .resolve_attachment_metadata(LibraryIdentity::new(LibraryType::Users, 0), alone)
+        .await
+        .expect("standalone metadata resolves");
+    assert_eq!(resolutions.len(), 1);
+    let metadata = resolutions[0].result.as_ref().expect("compatible PDF");
+    assert_eq!((metadata.key.as_str(), metadata.parent_key.as_str()), ("ALNEPDF2", "ALNEPDF2"));
 }
 
 #[tokio::test]

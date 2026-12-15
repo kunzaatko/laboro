@@ -35,9 +35,9 @@ Parent-item metadata SHALL NOT be part of the fingerprint.
 - **THEN** every attachment's fingerprint changes and the next sync re-embeds it, reusing cached MinerU results
 
 ### Requirement: Sync SHALL converge by idempotent writes
-For each target, `sync` SHALL read the fingerprint and `zotero.parent_item.version` already stored for that attachment in the collection. It SHALL then act as follows:
+For each target, `sync` SHALL read the fingerprint and `index.parent_hash` already stored for that attachment in the collection. It SHALL then act as follows:
 - **Fingerprint differs or no points exist:** obtain the cached or fresh MinerU result, chunk it, embed it, and upsert all points with `wait=true`. Then delete that attachment's points whose `index.fingerprint` differs from the new one.
-- **Fingerprint equal, parent version differs:** overwrite the `zotero.parent_item` payload key on the attachment's points by filter, without embedding.
+- **Fingerprint equal, parent hash differs:** overwrite the `zotero.parent_item` payload key and `index.parent_hash` on the attachment's points by filter, without embedding.
 - **Otherwise:** do nothing.
 
 Failures SHALL be isolated per attachment, reported, and reflected in a non-zero exit status. They SHALL NOT stop other attachments. A rerun after interruption SHALL converge without recovery steps.
