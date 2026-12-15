@@ -14,7 +14,30 @@ on:
 jobs:
   patch-release:
     runs-on: ubuntu-22.04
+    env:
+      TAP_REPO: kunzaatko/homebrew-tap
+      APP_NAME: zotero-mcp
     steps:
+      - name: Clone Homebrew tap
+        env:
+          HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+        run: |
+          # Clone the tap repo (do NOT use --depth; we need full history for clean commits)
+          git clone "https://${HOMEBREW_TAP_TOKEN}@github.com/${TAP_REPO}.git" tap
+          cd tap
+
+          # Configure git for the tap repo
+          git config user.name "cargo-dist bot"
+          git config user.email "dist@example.com"
+
+          # Remove redundant version declaration (brew audit rejects it)
+          for formula in Formula/*.rb; do
+            if [ -f "$formula" ]; then
+              sed -i "/^[[:space:]]*version[[:space:]]\+\"/d" "$formula"
+              echo "Removed redundant version stanza in $formula"
+            fi
+          done
+
       - name: Add shell completions to formula
         run: |
           cd tap
@@ -77,21 +100,18 @@ jobs:
           print(f"Added completions to {formula_file}")
           SCRIPT
         env:
-          APP_NAME: zotero-mcp
-          FORMULA_FILE: Formula/zotero-mcp-server.rb
+          FORMULA_FILE: Formula/zotero-mcp.rb
 
       - name: Commit and push tap changes
-        env:
-          HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
         run: |
           cd tap
 
-          # Stage all changes (URL patches + completions)
+          # Stage all changes (version stanza removal + completions)
           git add Formula/
 
           if ! git diff --cached --quiet; then
             # Use [no-ci] in the commit body to skip CI triggers
-            git commit -m "fix: point download URLs to release repository and add completions" -m "[no-ci]"
+            git commit -m "chore: add shell completions and drop redundant version stanza" -m "[no-ci]"
             # Normal push — do NOT force-push. Force-push corrupts brew clients.
             git push
           else
