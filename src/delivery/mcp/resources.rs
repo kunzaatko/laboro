@@ -12,7 +12,7 @@ use base64::Engine as _;
 use rmcp::ErrorData as McpError;
 use rmcp::model::{
     Implementation, ListResourceTemplatesResult, ListResourcesResult, ReadResourceResult, Resource, ResourceContents,
-    ResourceTemplate, ServerCapabilities, ServerInfo,
+    ResourceTemplate, ServerCapabilities, ServerConfig,
 };
 
 use crate::semantic::cache::{CacheError, CacheKey, MineruCache};
@@ -73,8 +73,8 @@ impl DocumentStore {
 }
 
 /// The initialize result: server info, instructions and the tools and resources capabilities.
-pub(super) fn server_info() -> ServerInfo {
-    ServerInfo::new(ServerCapabilities::builder().enable_tools().enable_resources().build())
+pub(super) fn server_info() -> ServerConfig {
+    ServerConfig::new(ServerCapabilities::builder().enable_tools().enable_resources().build())
         .with_server_info(Implementation::from_build_env())
         .with_instructions(INSTRUCTIONS)
 }

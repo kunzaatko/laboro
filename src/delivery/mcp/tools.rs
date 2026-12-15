@@ -643,7 +643,7 @@ impl ZoteroLibraryTools {
 /// Tools come from the router; resources and instructions from [`resources`].
 #[tool_handler]
 impl ServerHandler for ZoteroLibraryTools {
-    fn get_info(&self) -> ServerInfo {
+    fn get_info(&self) -> ServerConfig {
         resources::server_info()
     }
 
@@ -667,8 +667,8 @@ impl ServerHandler for ZoteroLibraryTools {
         &self,
         request: ReadResourceRequestParams,
         _context: RequestContext<RoleServer>,
-    ) -> Result<ReadResourceResult, McpError> {
-        self.read_resource_uri(&request.uri).await
+    ) -> Result<ReadResourceResponse, McpError> {
+        self.read_resource_uri(&request.uri).await.map(Into::into)
     }
 }
 
