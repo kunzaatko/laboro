@@ -156,9 +156,11 @@ declared in that document.
 
 - Build `just build`; format `just format`; lint
   `cargo clippy --locked --all-features --all-targets -- -D warnings --no-deps`.
-- Test `just test` (`cargo nextest run --workspace --no-fail-fast`);
-  `just test-unit` for the main crate only. Integration tests
-  (`tests/tests/integration/{read,write}.rs`) need a live Zotero.
+- Test tiers are nextest profiles in `.config/nextest.toml`:
+  - `ci` covers unit and snapshot tests, and is what CI runs.
+  - `default` (`just test`) adds the read integration tests, which need a live Zotero.
+  - `gate` (`just test-gate`) adds the write integration tests against the Zotero web API. It is for final gates only, because frequent calls get 403s.
+- `just test-unit` runs the main crate only.
 - The Qdrant store has an ignored live test (`live_store_roundtrip`, needs
   `QDRANT_URL`); it uses a temporary collection.
 - Developer services: `just qdrant-start` (Podman) and `just mineru-serve`.

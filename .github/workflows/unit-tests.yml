@@ -44,4 +44,4 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - uses: taiki-e/install-action@nextest
-      - run: cargo nextest run --workspace --locked --all-features
+      - run: cargo nextest run --workspace --locked --all-features --profile ci

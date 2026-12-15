@@ -15,7 +15,8 @@ just setup-dev        # first-time setup: .env + pre-commit hooks
 just format           # cargo fmt
 just build            # cargo build --workspace (debug)
 just build-release    # cargo build --workspace --release
-just test             # cargo nextest run --workspace --no-fail-fast
+just test             # unit, snapshot and read integration tests (no web API writes)
+just test-gate        # final gate: every test, including live Zotero web API writes
 just clean            # cargo clean
 just changelog        # regenerate CHANGELOG.md (requires GITHUB_TOKEN or gh)
 just release <level> # cargo-release: patch|minor|major (--dry-run to preview)
@@ -26,8 +27,16 @@ CI gates (must pass before merge):
 ```bash
 cargo fmt -- --check
 cargo clippy --locked --all-features --all-targets -- -D warnings --no-deps
-cargo nextest run --workspace --locked --all-features
+cargo nextest run --workspace --locked --all-features --profile ci
 ```
+
+Test tiers are nextest profiles (`.config/nextest.toml`):
+
+- `ci`: unit and snapshot tests. This is what GitHub Actions runs.
+- `default` (`just test`): adds the read integration tests, which need Zotero running with the seeded test fixtures.
+- `gate` (`just test-gate`): adds the write integration tests against the live Zotero web API.
+
+The web API answers 403 when it is called often. Run the `gate` profile only as the final gate before merging or releasing, never in an edit-test loop.
 
 ## Toolchain
 
@@ -57,7 +66,7 @@ tests/                       # zotero-mcp-tests workspace member
 tests/src/                   # shared test support (fixtures, guards, helpers)
 tests/tests/                 # integration tests (integration/{read,write}.rs; need live Zotero)
 openspec/                    # OpenSpec changes: design, proposals, specs, tasks
-.github/workflows/           # CI: lint, unit-tests, integration-tests, release
+.github/workflows/           # CI: lint, unit-tests (ci profile), release
 justfile                     # task runner (format, test, build, release, qdrant, mineru)
 Cargo.toml                   # workspace root + root crate manifest (edition 2024)
 tests/Cargo.toml             # tests workspace member manifest
@@ -180,8 +189,9 @@ the `zotero-mcp-tests` member (`tests/tests/integration/read.rs`,
   MCP tool surface) where appropriate
 - Where a trait seam exists it should have a test double; prefer httpmock or
   pure functions for external services
-- Run `just test` for the full suite; run `cargo nextest run <test_name>` for
-  targeted runs
+- Run `just test` while working; run `cargo nextest run <test_name>` for
+  targeted runs. Run `just test-gate`, which includes the web API writes, once
+  before claiming completion of work that touches Zotero reads or writes.
 
 ## Links
 

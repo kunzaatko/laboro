@@ -38,15 +38,26 @@ All changes must pass:
 ```bash
 cargo fmt -- --check
 cargo clippy --locked --all-features --all-targets -- -D warnings --no-deps
-cargo nextest run --workspace --locked --all-features
+cargo nextest run --workspace --locked --all-features --profile ci
 ```
 
 Or via just:
 
 ```bash
-just format   # applies formatting
-just test     # runs all tests across the workspace
+just format      # applies formatting
+just test        # unit, snapshot and read integration tests
+just test-gate   # final gate: also the write tests against the live web API
 ```
+
+Tests come in three tiers, which are nextest profiles in `.config/nextest.toml`:
+
+| Profile | Runs | Needs | Used by |
+|---|---|---|---|
+| `ci` | unit and snapshot tests | nothing | GitHub Actions |
+| `default` | adds the read integration tests | Zotero running with the seeded test fixtures | `just test` |
+| `gate` | adds the write integration tests | a `ZOTERO_API_KEY` for the test library | `just test-gate`, once before merging or releasing |
+
+The Zotero web API answers 403 when it is called often, so don't run the write suite in an edit-test loop.
 
 ### Running tests
 
@@ -55,11 +66,12 @@ member (`zotero-mcp-tests` at `tests/`). Use the `just` recipes for focused
 test execution:
 
 ```bash
-just test                       # all tests (workspace)
+just test                       # unit, snapshot and read integration tests
+just test-gate                  # everything, including live web API writes
 just test-unit                  # unit tests only (main crate, fast)
 just test-integration-read      # read integration tests
-just test-integration-write     # write integration tests
-just test-integration           # all integration tests
+just test-integration-write     # write integration tests (gate profile)
+just test-integration           # all integration tests (gate profile)
 ```
 
 ### Maintaining generated schemas

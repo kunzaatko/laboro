@@ -110,12 +110,19 @@ test-snapshots:
         echo "{{ ok }} Snapshot tests passed." >&2
     end
 
-[doc("Test all the project targets")]
+[doc("Run unit, snapshot and read integration tests (needs Zotero on the test profile); no web API writes")]
 [group("test")]
 [script("fish")]
 test: test-examples test-snapshots
-    echo "{{ progress }} Running all tests..." >&2
+    echo "{{ progress }} Running tests (default profile: no web API writes)..." >&2
     cargo nextest run --workspace --no-fail-fast
+
+[doc("Final gate before merging or releasing: every test, including writes to the live Zotero web API")]
+[group("test")]
+[script("fish")]
+test-gate: test-examples
+    echo "{{ progress }} Running the final gate (gate profile: includes web API writes)..." >&2
+    cargo nextest run --workspace --locked --all-features --profile gate --no-fail-fast
 
 [doc("Run unit tests (main crate only, no integration; excludes snapshot tests)")]
 [group("test")]
@@ -150,14 +157,14 @@ test-integration-read:
 [script("fish")]
 test-integration-write:
     echo "{{ progress }} Running write integration tests..." >&2
-    cargo nextest run --workspace -E 'package(zotero-mcp-tests) & test(write_integration)' --no-fail-fast -j 4
+    cargo nextest run --workspace --profile gate -E 'package(zotero-mcp-tests) & test(write_integration)' --no-fail-fast -j 4
 
 [doc("Run all integration tests (read + write)")]
 [group("test")]
 [script("fish")]
 test-integration:
     echo "{{ progress }} Running all integration tests..." >&2
-    cargo nextest run --package zotero-mcp-tests --no-fail-fast
+    cargo nextest run --package zotero-mcp-tests --profile gate --no-fail-fast
 
 [doc("""
 Internal: ensure a GitHub token is available for remote metadata.
