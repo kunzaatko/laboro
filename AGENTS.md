@@ -42,7 +42,7 @@ The web API answers 403 when it is called often. Run the `gate` profile only as 
 
 - Edition: **2024** (see `Cargo.toml`)
 - Rust: **stable** (CI uses `dtolnay/rust-toolchain@stable`)
-- Minimum Rust version: **1.94** (`rust-version` in `Cargo.toml`). It was set for SQLx 0.9, which is gone; the true floor now is 1.89 (std `File::try_lock`, used by the index lock), with dependencies needing at most 1.88. Do not lower it without checking CI.
+- Minimum Rust version: **1.94** (`rust-version` in `Cargo.toml`). It was set for SQLx 0.9, which is gone; the true floor now is 1.89 (std `File::try_lock`, used by the index lock), with dependencies needing at most 1.89 (zip 9, uuid). Do not lower it without checking CI.
 - Formatting: `rustfmt.toml` — `max_width = 120`, stable rustfmt (nightly options commented out, not active)
 - Linting: clippy with `-D warnings` (warnings are errors in CI)
 - No `rust-toolchain.toml` pinning file — uses installed stable

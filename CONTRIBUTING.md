@@ -108,7 +108,7 @@ surface as test errors) with an RAII fallback for unexpected exits.
 ### Local Qdrant
 
 An optional ignored test (`live_store_roundtrip`) exercises the Qdrant store
-against a local Qdrant 1.19.0 service using the pinned `qdrant-client` 1.20.0.
+against a local Qdrant 1.20.3 service using the pinned `qdrant-client` 1.20.0.
 It is not part of normal test runs, never starts a service, and works in a
 uniquely named temporary collection that it removes afterward.
 
