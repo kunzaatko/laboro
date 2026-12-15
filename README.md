@@ -6,8 +6,10 @@ and can index the PDFs of a Zotero library into Qdrant for semantic search.
 - `zotero-mcp mcp` serves Zotero read/write tools and `zotero_semantic_search`
   over stdio.
 - `zotero-mcp index extract | sync | rebuild` parses PDFs with a MinerU server,
-  chunks them, embeds the chunks with an OpenAI-compatible endpoint (for
-  example Ollama) and writes them to one Qdrant collection.
+  chunks them along their structure (sections, equations with their context,
+  theorems, tables, figures), embeds the chunks with an OpenAI-compatible
+  endpoint (for example Ollama) and writes them to one Qdrant collection.
+  `index eval` measures retrieval quality for your own query set.
 
 Qdrant is the only index state; there is no local database. Reruns converge, so
 an interrupted `index sync` is simply run again. See
@@ -23,10 +25,20 @@ an interrupted `index sync` is simply run again. See
   `just qdrant-ready`.
 - **MinerU 4.x API server**: `just mineru-serve` runs a pinned server in the
   foreground on `127.0.0.1:8000` (needs [`uv`](https://docs.astral.sh/uv/)).
-  The default `flash` tier runs on CPU. The first parse loads models, and CPU
-  parsing takes minutes per paper. The `basic` and `standard` tiers (`just
-  mineru-serve standard`, and `tier = "standard"` in the config) give LaTeX
-  equations. Parsed results are cached, so each PDF is parsed once.
+  The first parse loads models. Parsed results are cached, so each PDF is
+  parsed once. Choosing a tier (`tier` in `[mineru]`; `just mineru-serve
+  <tier>` sets the server's ceiling):
+
+  | Tier | Equations | Time per page (Apple silicon GPU) | Use for |
+  |---|---|---|---|
+  | `flash` | images only, no text | 1-13 s | equation-free corpora, CPU-only machines |
+  | `basic` | LaTeX, token-spaced | 7-55 s | |
+  | `standard` (default) | clean LaTeX with equation numbers, tables | 8-42 s | math and science papers, books, scans |
+  | `advanced` | like `standard`, a few more equations | 24-78 s | |
+
+  Keep `ocr_mode = "auto"`: it picks OCR for scans and books by itself. With
+  `ocr_mode = "txt"` a scanned PDF yields no text, and sync reports it as
+  failed.
 - **Ollama** with an embedding model, for example
   `ollama pull qwen3-embedding:0.6b`.
 - Stable Rust (minimum 1.94, edition 2024), [`just`](https://github.com/casey/just).
@@ -53,20 +65,35 @@ api_key_env = "ZOTERO_API_KEY"         # name of the env var; only needed for we
 
 [mineru]
 url = "http://127.0.0.1:8000"
-tier = "flash"                         # flash | basic | standard | advanced
+tier = "standard"                      # flash | basic | standard | advanced
 ocr_mode = "auto"                      # auto | txt | ocr
 timeout_seconds = 1800                 # per PDF
 poll_interval_ms = 1000
 # api_key_env = "MINERU_API_KEY"
 
+[chunking]                             # all optional; defaults shown
+# drop = ["header", "footer", "page_number", "aside_text", "index"]  # MinerU block types to discard
+# bibliography = "flag"                # flag (searchable with include_bibliography) | drop
+# target_chars = 1600                  # pack units up to this size (about 400 tokens)
+# max_chars = 3200                     # split units above this size
+# min_chars = 300                      # merge a short section tail into the previous chunk
+
 [embedding]
 base_url = "http://localhost:11434/v1" # Ollama's OpenAI-compatible endpoint
 model = "qwen3-embedding:0.6b"
 batch_size = 32
-query_prefix = "Instruct: Given a search query, retrieve relevant passages from research papers\nQuery: "
-# document_prefix = ""
+query_prefix = "Instruct: Given a question about a scientific or mathematical text, retrieve passages that answer it\nQuery: "
+# document_prefix = ""                 # Qwen3: leave empty; nomic-embed-text: "search_document: "
+# embed_parts = ["title", "headings", "enrichment"]  # also: "references"
 # dimensions = 1024
 # api_key_env = "OPENAI_API_KEY"
+
+# [enrichment]                         # optional LLM annotations; off unless present
+# base_url = "http://localhost:11434/v1"
+# model = "gemma4:e2b"                 # any OpenAI-compatible chat model
+# targets = ["context", "equations"]   # also: "tables", "figures"
+# window_chars = 6000                  # section text given to the model for context
+# timeout_seconds = 120
 
 [qdrant]
 url = "http://localhost:6334"          # gRPC
@@ -75,9 +102,34 @@ collection = "zotero"                  # one collection per configuration file
 ```
 
 Configuration holds environment variable **names** for secrets, never the
-secrets. Changing the embedding model, its prefixes or the MinerU tier changes
-every fingerprint, so the next `index sync` re-indexes. To compare two models,
-use two config files with different `[qdrant].collection`.
+secrets. Changing the MinerU tier or OCR mode, any `[chunking]` option, the
+embedding model, `document_prefix`, `embed_parts` or the enrichment settings
+changes every fingerprint, so the next `index sync` re-indexes. MinerU results
+and enrichment outputs are cached, so only what changed is recomputed. To
+compare two setups, use two config files with different `[qdrant].collection`
+and run `index eval` on both.
+
+How documents are chunked:
+
+- Running headers, footers, page numbers, margin notes and book indexes are
+  dropped. Footnotes are attached to the text of their page. Paragraphs
+  continued on the next page are joined.
+- Sections never share a chunk. Heading depth comes from the numbering
+  (`2.1` is under `2`).
+- Display equations are kept as LaTeX, together with the sentence that
+  introduces them and the "where …" sentence that defines their symbols.
+- Theorems, lemmas, definitions and their proofs, lists and code stay whole
+  when they fit.
+- Tables become Markdown with their caption; figures become caption chunks.
+  Neither splits the text around it.
+- In-text references such as "Eq. (3)", "Figure 2" or "Table 1" are resolved
+  within the document and returned on hits as `references`.
+
+Enrichment asks a chat model for one or two sentences per chunk. These say
+where the chunk sits in the paper (`context`) and what its equations compute
+(`equations`). They are embedded with the chunk but never shown as its text.
+It costs one model call per chunk and target. Outputs are cached in
+`<cache_dir>/enrichment`.
 
 ### Index
 
@@ -98,6 +150,21 @@ zotero-mcp index extract --all
 
 # Recreate the collection (for example after changing embedding dimensions) and re-sync.
 zotero-mcp index rebuild
+
+# Measure retrieval: recall@1/5/10/20 and MRR for a query file (read-only).
+zotero-mcp index eval --queries my-queries.toml
+```
+
+A query file lists questions with the item or attachment and the page that
+answers them:
+
+```toml
+[[query]]
+text = "How is the phase of the illumination pattern estimated?"
+attachment_key = "ABCD1234"   # or item_key
+pages = [3]                   # 1-based; a hit on any of these pages counts
+contains = "phase"            # optional substring the passage must contain
+kind = "equation"             # optional label; recall@10 is reported per kind
 ```
 
 Only `sync --all` removes points of PDFs that left the library; it refuses to
@@ -143,7 +210,9 @@ Add `"--config", "/path/to/config.toml"` to `args` for a non-default config.
 
 Each hit has `score`, `item_key`, `title`, `creators`, `year`, `item_type`,
 `attachment_key`, `heading_path`, `pages` and `text`, so it can be cited and
-then fetched with `zotero_get_items`. Chunks indexed before the bibliography
+then fetched with `zotero_get_items`. Hits whose text cites an equation,
+figure or table elsewhere in the document carry it in `references` (LaTeX or
+caption, with its page). Chunks indexed before the bibliography
 marker existed are re-indexed by the next `index sync`. Hits also carry
 `resources`: page and image URIs readable through MCP `resources/read`.
 
@@ -158,7 +227,9 @@ serve extracted content from the MinerU cache only (they never extract; run
 ### Feedback wanted
 
 - **Retrieval quality**: do the top hits answer your questions? Which queries
-  fail, and does your embedding model or `query_prefix` change that?
+  fail, and does your embedding model, `query_prefix`, chunk size or
+  enrichment change that? An `index eval` query file of your failures is the
+  most useful feedback.
 - **Speed**: parsing time per PDF for your tier and hardware, embedding time,
   and how long a full sync takes.
 - **Missing filters**: what would you want to narrow a search by that is not

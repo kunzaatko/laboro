@@ -16,8 +16,9 @@ and never call MCP tools internally.
 Zotero (local API, web fallback)
    │  PDF attachments + parent item data
    ▼
-MinerU API server  ──►  result ZIP cache  ──►  parse + chunk  ──►  embed  ──►  Qdrant
- (external process)     (<cache_dir>/mineru)   (structured_content.json)  (OpenAI-compatible)  (points)
+MinerU API server  ──►  result ZIP cache  ──►  parse + chunk  ──►  [enrich]  ──►  embed  ──►  Qdrant
+ (external process)     (<cache_dir>/mineru)   (structured_content.json)  (optional chat,  (OpenAI-compatible)  (points)
+                                                                           <cache_dir>/enrichment)
                                                                                       │
 MCP client ──► zotero_semantic_search ──► embed query ──► Qdrant query ──► self-describing hits
 ```
@@ -27,14 +28,21 @@ MCP client ──► zotero_semantic_search ──► embed query ──► Qdra
 2. **MinerU** parses each PDF through its `/v1/tasks` HTTP API. The server's
    result ZIP is cached unchanged, keyed by attachment key, Zotero `md5`, tier
    and OCR mode.
-3. **Chunking** parses `structured_content.json` and builds structure-aware
-   chunks (heading path, pages, boxes, block types, bibliography flag).
-4. **Embedding** sends contextual text (`title`, heading path, chunk text, with
-   the configured document prefix) to one OpenAI-compatible `/embeddings`
+3. **Chunking** parses `structured_content.json`, applies the element policy
+   (drop list, footnotes, cross-page joins, heading depth from numbering),
+   builds atomic units (equation groups, theorem-like statements, lists,
+   tables as Markdown, figure captions, code), packs them inside one section,
+   and resolves in-text references to equations, figures and tables.
+4. **Enrichment** (optional, `[enrichment]`) asks an OpenAI-compatible chat
+   endpoint for situating context and equation/table/figure explanations,
+   cached on disk by content hash.
+5. **Embedding** sends composed text (`[embedding].embed_parts`: title,
+   heading path, enrichment, references, then the chunk text, with the
+   configured document prefix) to one OpenAI-compatible `/embeddings`
    endpoint.
-5. **Qdrant** receives points with deterministic UUIDv5 IDs and a four-root
+6. **Qdrant** receives points with deterministic UUIDv5 IDs and a four-root
    payload. The collection has one named dense vector, `dense` (cosine).
-6. **Search** embeds the query (with the configured query prefix), queries
+7. **Search** embeds the query (with the configured query prefix), queries
    `dense` with curated filters and returns hits built from the payload alone.
 
 ## Module map
@@ -44,14 +52,16 @@ MCP client ──► zotero_semantic_search ──► embed query ──► Qdra
 | `delivery::cli` | `index` and `mcp` argument parsing, progress output, exit codes | Zotero/MinerU/Qdrant internals |
 | `delivery::mcp` | MCP tool surface (`tools`, `models`, `server`) | semantic internals beyond the `Searcher` |
 | `zotero` | bounded Zotero capability: generated SDK, local-first reads, web writes, `indexing_service` (attachment listing for indexing) | semantic internals, MCP presentation |
-| `config` | strict TOML grammar (`[zotero]`, `[storage]`, `[mineru]`, `[embedding]`, `[qdrant]`), source precedence, secret resolution | secret values in diagnostics |
+| `config` | strict TOML grammar (`[zotero]`, `[storage]`, `[mineru]`, `[chunking]`, `[embedding]`, `[enrichment]`, `[qdrant]`), source precedence, secret resolution | secret values in diagnostics |
 | `semantic::mineru::client` | the MinerU `/v1/tasks` HTTP client, origin-scoped bearer auth, health check | caching, chunking |
 | `semantic::mineru::document` | hand-written, unknown-tolerant serde types for `structured_content.json` | MinerU transport |
-| `semantic::mineru::chunker` | structure-aware chunks, contextual embed text, `CHUNKER_VERSION` | Zotero metadata, Qdrant |
+| `semantic::mineru::chunker` | `ChunkingConfig`, packing units into chunks, page Markdown, `CHUNKER_VERSION`; `units` (element policy, unit building), `table` (HTML to Markdown), `references` (cross-reference labels) | Zotero metadata, Qdrant, I/O |
+| `semantic::enrich` | optional chat-endpoint enrichment, its disk cache and `ENRICHMENT_PROMPT_VERSION` | chunking, Qdrant |
+| `semantic::eval` | `index eval`: query file, hit matching, recall@k and MRR | writes of any kind |
 | `semantic::cache` | result-ZIP cache: key, validation, atomic publication | MinerU transport |
 | `semantic::payload` | Zotero parent/attachment projection through a constant field allowlist | chunking |
 | `semantic::index` | pure functions: fingerprint, `parent_hash`, UUIDv5 point IDs, four-root payload composition, `PAYLOAD_VERSION` | I/O |
-| `semantic::embedding` | OpenAI-compatible embeddings client: batching, dimension probe, bounded retry | Qdrant |
+| `semantic::embedding` | OpenAI-compatible embeddings client: batching, dimension probe, bounded retry; embed-text composition | Qdrant |
 | `semantic::qdrant` | the only `qdrant-client` user: `ensure_collection`, the one `PAYLOAD_INDEXES` list, state scroll, upsert, delete/set-payload by filter, search | embedding, Zotero |
 | `semantic::extract` | resolves selectors to targets and runs extraction into the cache | embedding, Qdrant |
 | `semantic::sync` | classification, deletion planning, the sync/dry-run/rebuild loop | transport details |
@@ -79,8 +89,9 @@ external boundaries: Zotero APIs, MinerU server, embedding endpoint, Qdrant
    collection. There is no database, ledger, job table or cursor.
 2. **Sync converges idempotently.** Per attachment, the content fingerprint
    (SHA-256 over attachment key, `md5`, `mtime`, MinerU tier and OCR mode,
-   chunker and payload versions, embedding base URL, model, dimensions and
-   document prefix) decides the action. Point IDs are UUIDv5 over
+   chunker version and `[chunking]` options, payload version, embedding base
+   URL, model, dimensions, document prefix and embed parts, and the enrichment
+   endpoint, model, targets, window and prompt version) decides the action. Point IDs are UUIDv5 over
    `library:attachment:fingerprint:ordinal`, so a rerun after any interruption
    rewrites the same IDs and then deletes stale points. Parent-item metadata is
    not in the fingerprint; `index.parent_hash` drives metadata-only updates
@@ -170,9 +181,12 @@ declared in that document.
 
 ### Change chunking
 
-1. Edit `semantic::mineru::chunker` and bump `CHUNKER_VERSION`.
+1. Edit `semantic::mineru::chunker` (or `units`, `table`, `references`) and
+   bump `CHUNKER_VERSION`.
 2. The fingerprint changes, so the next `index sync` re-embeds from the cached
    MinerU results.
+3. Measure before and after with `zotero-mcp index eval --queries FILE`
+   against two collections (two config files).
 
 ### Change the payload layout
 
@@ -219,7 +233,8 @@ Nine tools over the configured Zotero library.
   chunks; optional filters `item_keys`, `item_types`, `tags`, `collection_key`,
   `creator`, `year_from`, `year_to`, `include_bibliography`. Hits carry score,
   item key, title, creators, year, item type, attachment key, heading path,
-  pages and text.
+  pages, text and resolved `references` (equations, figures, tables cited in
+  the chunk).
 
 ### Write tools (web API)
 - `zotero_write_items`, `zotero_write_collections`, `zotero_write_attachments`
