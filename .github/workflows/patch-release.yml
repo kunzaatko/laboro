@@ -61,43 +61,61 @@ jobs:
               print(f"Formula already normalized: {formula_file}")
               exit(0)
 
-          # Find the def install block and inject completions inside it.
-          install_pattern = r'(\s+def install\b.*?)(\n\s+end\b)'
-          match = re.search(install_pattern, content, re.DOTALL)
-
-          if not match:
-            print(f"WARNING: Could not find def install block in {formula_file}")
-            exit(0)
-
-          install_block = match.group(1)
-          block_suffix = match.group(2)
-
-          # Find the last bin.install line inside the def install block
-          bin_install_matches = list(
-            re.finditer(r'\n(\s+bin\.install\s+.*?)$', install_block, re.MULTILINE)
+          # Canonical formula body. The cargo-dist template ships a
+          # BINARY_ALIASES/target_triple/install_binary_aliases! block that is
+          # dead code when no aliases are configured, repeats the same
+          # bin.install in four OS/CPU branches, and has no test block — all of
+          # which fail `brew style` (Homebrew/SingleUseMethod,
+          # FormulaAudit/Test) in the tap's brew test-bot CI.
+          canonical = (
+              "  def install\n"
+              f'    bin.install "{app_name}"\n'
+              f'    generate_completions_from_executable(bin/"{app_name}", shell_parameter_format: :clap)\n'
+              "\n"
+              "    # Homebrew will automatically install these, so we don't need to do that\n"
+              '    doc_files = Dir["README.*", "readme.*", "LICENSE", "LICENSE.*", "CHANGELOG.*"]\n'
+              '    leftover_contents = Dir["*"] - doc_files\n'
+              "\n"
+              "    # Install any leftover files in pkgshare; these are probably config or\n"
+              "    # sample files.\n"
+              "    pkgshare.install(*leftover_contents) unless leftover_contents.empty?\n"
+              "  end\n"
+              "\n"
+              "  test do\n"
+              f'    system bin/"{app_name}", "--help"\n'
+              "  end\n"
+              "end\n"
           )
 
-          if bin_install_matches:
-            # Inject after the last bin.install line, preserving indentation
-            last_match = bin_install_matches[-1]
-            indent_match = re.match(r'(\s*)', last_match.group(1))
-            indent = indent_match.group(1)
-            insert_point = last_match.end()
-            new_block = (
-              install_block[:insert_point]
-              + f"\n{indent}generate_completions_from_executable(bin/\"{app_name}\", shell_parameter_format: :clap)"
-              + install_block[insert_point:]
-            )
-          else:
-            print(f"WARNING: Could not find bin install in the def install block")
-            exit(0)
-
-          new_content = content[:match.start()] + new_block + block_suffix + content[match.end():]
+          # Replace everything from the BINARY_ALIASES constant (falling back to
+          # the def install block) through the end of the file.
+          span = re.search(r"  BINARY_ALIASES = \{.*\Z", content, re.DOTALL)
+          if span is None:
+              span = re.search(r"  def install\b.*\Z", content, re.DOTALL)
+          if span is None:
+              print(f"WARNING: could not find formula body to normalize in {formula_file}")
+              exit(0)
 
           with open(formula_file, "w") as f:
-            f.write(new_content)
-          print(f"Added completions to {formula_file}")
+              f.write(content[:span.start()] + canonical)
+          print(f"Normalized {formula_file}")
           SCRIPT
+        env:
+          FORMULA_FILE: Formula/zotero-mcp.rb
+
+      - name: Validate formula with brew style
+        run: |
+          cd tap
+
+          if [ ! -f "$FORMULA_FILE" ]; then
+            echo "Formula file not found: $FORMULA_FILE, skipping validation"
+            exit 0
+          fi
+
+          export PATH="/home/linuxbrew/.linuxbrew/bin:$PATH"
+          brew update
+          # Same gate the tap's brew test-bot runs in --only-tap-syntax.
+          brew style "$FORMULA_FILE"
         env:
           FORMULA_FILE: Formula/zotero-mcp.rb
 
@@ -105,12 +123,11 @@ jobs:
         run: |
           cd tap
 
-          # Stage all changes (version stanza removal + completions)
+          # Stage all changes (version stanza removal + formula normalization)
           git add Formula/
 
           if ! git diff --cached --quiet; then
-            # Use [no-ci] in the commit body to skip CI triggers
-            git commit -m "chore: add shell completions and drop redundant version stanza" -m "[no-ci]"
+            git commit -m "chore: normalize formula for Homebrew style compliance"
             # Normal push — do NOT force-push. Force-push corrupts brew clients.
             git push
           else

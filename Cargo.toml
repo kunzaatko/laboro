@@ -24,6 +24,11 @@ path = "src/main.rs"
 # CLI argument parsing with derive macros for subcommands.
 clap = { version = "4.6", features = ["derive"] }
 
+# Shell completions for clap CLIs via the COMPLETE env protocol; the only
+# implementation Homebrew's `generate_completions_from_executable(..., shell_parameter_format: :clap)`
+# invokes, so the tap formula's completions depend on it.
+clap_complete = { version = "4.6", features = ["unstable-dynamic"] }
+
 # MCP SDK: server handler model, tool routing, stdio transport.
 rmcp = { version = "3.14", features = ["transport-io", "schemars"] }
 

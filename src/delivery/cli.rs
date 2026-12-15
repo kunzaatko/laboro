@@ -11,7 +11,7 @@
 //! startup lives in [`super::mcp::server`].
 
 use anyhow::Context as _;
-use clap::{Parser, Subcommand};
+use clap::{CommandFactory as _, Parser, Subcommand};
 
 use super::mcp;
 use crate::config::{ConfigSource, ResolvedConfig};
@@ -122,6 +122,13 @@ impl IndexSelectors {
 /// Parses the command line, dispatches to the selected command, and maps the
 /// outcome to a process exit code (errors are reported on stderr).
 pub(crate) async fn run() -> std::process::ExitCode {
+    // Serve dynamic shell completions (the COMPLETE env protocol) before any
+    // argument parsing. Homebrew's `shell_parameter_format: :clap` invokes the
+    // bare binary with COMPLETE=<shell> set and reads the script from stdout;
+    // `complete()` exits the process when the variable is present, so normal
+    // runs are unaffected. Must run before anything writes to stdout.
+    clap_complete::CompleteEnv::with_factory(Cli::command).complete();
+
     let cli = Cli::parse();
     let source = cli.config.map_or(ConfigSource::Default, ConfigSource::Explicit);
     let result = match cli.command {
