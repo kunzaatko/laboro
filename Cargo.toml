@@ -63,8 +63,8 @@ reqwest = { version = "0.13", features = ["json", "query", "stream"] }
 # must be a regular dependency. The schema itself is the single source of
 # truth for the web API surface — generation happens in `build.rs`.
 progenitor-client = "0.14"
-schemars = { version = "=1.2.2", features = ["uuid1"] }
-uuid = { version = "1.23.4", features = ["serde", "v4", "v5"] }
+schemars = { version = "=1.2.3", features = ["uuid1"] }
+uuid = { version = "1.29", features = ["serde", "v4", "v5"] }
 
 # Async stream support required by progenitor's generated paginated/binaries
 # response handling.
@@ -88,7 +88,7 @@ regress = "0.11"
 # application-owned configuration loader deserializes one strict typed root
 # config with serde `deny_unknown_fields`; toml 1.x is the canonical TOML 1.1
 # grammar crate, and hand-rolling a parser would be error-prone and unverified.
-toml = "1.1"
+toml = "1.2"
 
 # Secret-value wrapper for resolved credential references (task 1.7 pins
 # `secrecy = 0.10`). Justified: configuration secrets are resolved once into
