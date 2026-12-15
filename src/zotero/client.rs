@@ -310,9 +310,14 @@ impl Client {
         let semaphore = policy.concurrency.map(|n| Arc::new(tokio::sync::Semaphore::new(n)));
         let general_limiter = policy.general_quota.map(RateLimiter::direct);
         let dialog_limiter = policy.dialog_quota.map(RateLimiter::direct);
+        // The generated `Client::new` became fallible in progenitor 0.17; build the same 15 s timeout transport
+        // here to keep this constructor infallible. A failing TLS backend panics inside `reqwest::Client::default`,
+        // exactly as the previously generated constructor did.
+        let timeout = Duration::from_secs(15);
+        let http = reqwest::Client::builder().connect_timeout(timeout).timeout(timeout).build().unwrap_or_default();
         Self {
             state: Arc::new(SharedState {
-                sdk: zotero_web::Client::new(base_url),
+                sdk: zotero_web::Client::new_with_client(base_url, http),
                 semaphore,
                 general_limiter,
                 dialog_limiter,

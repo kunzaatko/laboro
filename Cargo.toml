@@ -62,7 +62,7 @@ reqwest = { version = "0.13", features = ["json", "query", "stream"] }
 # `progenitor_client::{Error, ResponseValue, ...}` directly, so this crate
 # must be a regular dependency. The schema itself is the single source of
 # truth for the web API surface — generation happens in `build.rs`.
-progenitor-client = "0.14"
+progenitor-client = "0.17"
 schemars = { version = "=1.2.3", features = ["uuid1"] }
 uuid = { version = "1.29", features = ["serde", "v4", "v5"] }
 
@@ -81,7 +81,7 @@ chrono = { version = "0.4", default-features = false, features = [
 # ECMA regex engine used by typify-generated types for OpenAPI string pattern
 # validation. Required because progenitor's generated `types` module references
 # `::regress::Regex` directly for schemas that carry `pattern` constraints.
-regress = "0.11"
+regress = "0.12"
 
 # Typed user-facing TOML configuration parsing (Phase 1 of
 # add-rust-ocr-chunking-pipeline; task 1.7 pins `toml = 1.1`). Justified: the
@@ -203,24 +203,24 @@ rustix = { version = "1.1", features = ["fs", "process"] }
 [build-dependencies]
 # OpenAPI client generator (build-time only). `default-features = false`
 # avoids pulling in the proc-macro crate — we only need `Generator`.
-progenitor = { version = "0.14", default-features = false }
+progenitor = { version = "0.17", default-features = false }
 # OpenAPI 3.0 spec model — used to parse the schema for progenitor.
 openapiv3 = "2.2"
 # JSON parsing of the OpenAPI schema in build.rs.
 serde_json = "1.0"
 # Parsing the generated token stream for pretty-printing.
-syn = { version = "2", features = ["full"] }
+syn = { version = "3", features = ["full"] }
 # Pretty-printing the generated Rust source.
-prettyplease = "0.2"
+prettyplease = "0.3"
 
 [dev-dependencies]
 # Exercise the actual offline build generators in unit tests rather than a
 # second test implementation. These reuse the existing build-time crates.
-progenitor = { version = "0.14", default-features = false }
+progenitor = { version = "0.17", default-features = false }
 openapiv3 = "2.2"
 # AST boundary checks reuse Syn's visitor instead of maintaining a token parser.
-syn = { version = "2", features = ["full"] }
-prettyplease = "0.2"
+syn = { version = "3", features = ["full"] }
+prettyplease = "0.3"
 # HTTP mock server for unit testing the progenitor-generated Zotero client.
 # Justified by the OpenSpec spec (zotero-write-tools/spec.md): Progenitor
 # generates typed `httpmock` helpers that keep unit tests aligned with the
