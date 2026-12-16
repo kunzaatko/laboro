@@ -1,6 +1,6 @@
 # Architecture
 
-ZoteroMCP is a single Rust binary for one user, one machine and one Zotero
+Laboro is a single Rust binary for one user, one machine and one Zotero
 library. It has two commands:
 
 - `mcp` serves Zotero read/write tools and `zotero_semantic_search` over stdio.
@@ -75,7 +75,7 @@ MCP client ──► zotero_semantic_search ──► [embed query] ──► de
 | `semantic::lock` | advisory file lock for writing index commands | everything else |
 
 `src/lib.rs` owns the module tree and a narrow `test_support` facade for the
-`zotero-mcp-tests` workspace member. Internal modules are private or
+`laboro-tests` workspace member. Internal modules are private or
 `pub(crate)`.
 
 ## Layering
@@ -108,7 +108,7 @@ external boundaries: Zotero APIs, MinerU server, embedding endpoint, Qdrant
 4. **One advisory lock** (`<cache_dir>/index.lock`, `File::try_lock`) serialises
    writing index commands (`extract`, non-dry-run `sync`, `rebuild`). Dry runs
    and the MCP server take no lock.
-5. **MinerU is an external server.** ZoteroMCP is an HTTP client of a
+5. **MinerU is an external server.** Laboro is an HTTP client of a
    separately operated MinerU 4.x API server and never starts or supervises it.
 6. **Secrets are never logged.** Configuration holds environment variable names
    (`api_key_env`); values are resolved only where a client is built, are never
@@ -139,7 +139,7 @@ external boundaries: Zotero APIs, MinerU server, embedding endpoint, Qdrant
 ## Workspace structure
 
 ```
-zotero-mcp (root crate)
+laboro (root crate)
 ├── src/
 │   ├── main.rs, lib.rs    # thin binary entry point; module tree + test_support
 │   ├── delivery/          # cli.rs and mcp/ (tools, models, server)
@@ -147,7 +147,7 @@ zotero-mcp (root crate)
 │   ├── semantic/          # extraction, chunking, cache, payload, vectors, search
 │   ├── config/            # strict TOML grammar and resolution
 │   └── text.rs            # safe text rendering for progress output
-├── tests/                 # zotero-mcp-tests member (live Zotero integration tests)
+├── tests/                 # laboro-tests member (live Zotero integration tests)
 ├── openapi/               # Zotero web API OpenAPI document (Progenitor input)
 ├── build_support/         # build-time client and httpmock helper generation
 ├── openspec/              # change proposals, designs, specs, tasks
@@ -194,7 +194,7 @@ declared in that document.
    bump `CHUNKER_VERSION`.
 2. The fingerprint changes, so the next `index sync` re-embeds from the cached
    MinerU results.
-3. Measure before and after with `zotero-mcp index eval --queries FILE`
+3. Measure before and after with `laboro index eval --queries FILE`
    against two collections (two config files).
 
 ### Change the payload layout

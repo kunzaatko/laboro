@@ -14,7 +14,7 @@ pub(crate) mod grammar;
 
 use std::path::{Path, PathBuf};
 
-use directories::ProjectDirs;
+use directories::BaseDirs;
 use secrecy::SecretString;
 use serde::Deserialize;
 use thiserror::Error;
@@ -232,31 +232,51 @@ fn required_secret(field: &'static str, env_var: Option<&str>) -> Result<Option<
     })
 }
 
-fn project_dirs() -> Option<ProjectDirs> {
-    ProjectDirs::from("dev", "zotero-mcp", "zotero-mcp")
+/// The directory name under the XDG, platform configuration and platform cache roots.
+const APP_DIR: &str = "laboro";
+
+/// Configuration file candidates in discovery order: `$XDG_CONFIG_HOME/laboro/config.toml`
+/// (`~/.config/laboro/config.toml` when unset or empty), then the platform configuration directory
+/// (`~/Library/Application Support/laboro/config.toml` on macOS). Duplicates are dropped.
+pub(crate) fn config_candidates() -> Vec<PathBuf> {
+    let base = BaseDirs::new();
+    candidates_from(
+        std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from),
+        base.as_ref().map(BaseDirs::home_dir),
+        base.as_ref().map(BaseDirs::config_dir),
+    )
 }
 
-/// The platform-default configuration file path, if the platform provides
-/// standard directories.
-fn platform_default_config_path() -> Option<PathBuf> {
-    project_dirs().map(|dirs| dirs.config_dir().join("config.toml"))
+fn candidates_from(xdg_config_home: Option<PathBuf>, home: Option<&Path>, platform: Option<&Path>) -> Vec<PathBuf> {
+    // The XDG spec ignores relative values of XDG_CONFIG_HOME.
+    let xdg = xdg_config_home.filter(|dir| dir.is_absolute()).or_else(|| home.map(|home| home.join(".config")));
+    let mut out: Vec<PathBuf> = Vec::new();
+    for root in [xdg.as_deref(), platform].into_iter().flatten() {
+        let path = root.join(APP_DIR).join("config.toml");
+        if !out.contains(&path) {
+            out.push(path);
+        }
+    }
+    out
+}
+
+/// The configuration file discovery selects: the first existing candidate.
+pub(crate) fn discovered_config_path() -> Option<PathBuf> {
+    config_candidates().into_iter().find(|path| path.is_file())
 }
 
 /// Resolves storage locations: explicit values, else platform defaults with
 /// the platform cache directory.
 fn resolve_storage(
     raw: Option<&grammar::StorageRaw>,
-    dirs: Option<&ProjectDirs>,
+    cache_root: Option<&Path>,
 ) -> Result<ResolvedStorage, ConfigError> {
     let unavailable = || ConfigError::InvalidCrossField {
         message: "platform directories unavailable; set [storage].cache_dir explicitly".to_owned(),
     };
     let cache_dir = match raw.and_then(|storage| storage.cache_dir.as_deref()) {
         Some(path) => PathBuf::from(path),
-        None => {
-            let root = dirs.map(|dirs| dirs.cache_dir()).ok_or_else(unavailable)?;
-            root.join("zotero-mcp")
-        }
+        None => cache_root.ok_or_else(unavailable)?.join(APP_DIR),
     };
     Ok(ResolvedStorage {
         cache_dir,
@@ -332,7 +352,7 @@ fn load_from_sources(source: Option<(&Path, &str)>, env: &[(String, String)]) ->
         .map_err(|err| ConfigError::from_toml(source.map_or(Path::new("<platform-default>"), |(path, _)| path), err))?;
 
     let zotero = validate_zotero(raw.zotero.clone())?;
-    let storage = resolve_storage(raw.storage.as_ref(), project_dirs().as_ref())?;
+    let storage = resolve_storage(raw.storage.as_ref(), BaseDirs::new().as_ref().map(BaseDirs::cache_dir))?;
     let mineru = validate_mineru(raw.mineru)?;
     let chunking = validate_chunking(raw.chunking.unwrap_or_default())?;
     let embedding = raw.embedding.map(validate_embedding).transpose()?;
@@ -368,20 +388,13 @@ pub(crate) fn load(source: ConfigSource) -> Result<ResolvedConfig, ConfigError> 
             load_from_sources(Some((path.as_path(), text.as_str())), &current_env())
         }
         ConfigSource::Default => {
-            // An absent platform-default file is accepted; a present one is
-            // a validated overlay.
-            let default_path = platform_default_config_path();
+            // No discovered file is accepted; a discovered one is a validated overlay.
+            let default_path = discovered_config_path();
             let default_text = match &default_path {
-                Some(path) => match std::fs::read_to_string(path) {
-                    Ok(text) => Some(text),
-                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
-                    Err(err) => {
-                        return Err(ConfigError::SourceRead {
-                            path: path.clone(),
-                            source: err,
-                        });
-                    }
-                },
+                Some(path) => Some(std::fs::read_to_string(path).map_err(|err| ConfigError::SourceRead {
+                    path: path.clone(),
+                    source: err,
+                })?),
                 None => None,
             };
             let source_pair = default_path.as_deref().zip(default_text.as_deref());
@@ -861,9 +874,9 @@ mod tests {
 
     #[test]
     fn unset_secret_variable_is_named_but_no_value_is_printed() {
-        let error = required_secret("embedding.api_key_env", Some("ZOTERO_MCP_TEST_SURELY_UNSET_VAR"))
-            .expect_err("unset variable");
-        assert!(error.to_string().contains("ZOTERO_MCP_TEST_SURELY_UNSET_VAR"));
+        let error =
+            required_secret("embedding.api_key_env", Some("LABORO_TEST_SURELY_UNSET_VAR")).expect_err("unset variable");
+        assert!(error.to_string().contains("LABORO_TEST_SURELY_UNSET_VAR"));
         assert!(required_secret("embedding.api_key_env", None).expect("no reference").is_none());
     }
 
@@ -899,7 +912,7 @@ mod tests {
         // Without platform dirs the pure resolver must demand explicit paths
         // rather than guess; with explicit values it must honor them.
         let resolved = load_from_sources(Some((Path::new("<test>"), "[storage]\ncache_dir = \"/tmp/cache\"\n")), &[]);
-        // project_dirs() is Some on supported desktop targets; either way the
+        // BaseDirs is available on supported desktop targets; either way the
         // explicit values must win.
         if let Ok(resolved) = resolved {
             assert_eq!(resolved.storage().cache_dir, PathBuf::from("/tmp/cache"));
@@ -932,7 +945,7 @@ mod matrix_tests {
 
     #[test]
     fn explicit_missing_file_is_a_source_read_error() {
-        let err = load(ConfigSource::Explicit(std::path::PathBuf::from("/definitely-missing-zotero-mcp.toml")))
+        let err = load(ConfigSource::Explicit(std::path::PathBuf::from("/definitely-missing-laboro.toml")))
             .expect_err("missing explicit file");
         assert!(matches!(err, ConfigError::SourceRead { .. }));
     }
@@ -960,10 +973,29 @@ local_base_url = "http://127.0.0.1:23119/api/"
     }
 
     #[test]
+    fn config_candidates_prefer_xdg_then_platform() {
+        let home = Path::new("/home/u");
+        let mac = Path::new("/home/u/Library/Application Support");
+        assert_eq!(
+            candidates_from(None, Some(home), Some(mac)),
+            [PathBuf::from("/home/u/.config/laboro/config.toml"), mac.join("laboro/config.toml")]
+        );
+        assert_eq!(
+            candidates_from(Some(PathBuf::from("/x")), Some(home), Some(mac))[0],
+            PathBuf::from("/x/laboro/config.toml")
+        );
+        // A relative XDG_CONFIG_HOME is ignored; equal candidates (Linux) appear once.
+        assert_eq!(
+            candidates_from(Some(PathBuf::from("rel")), Some(home), Some(&home.join(".config"))),
+            [PathBuf::from("/home/u/.config/laboro/config.toml")]
+        );
+    }
+
+    #[test]
     fn storage_paths_follow_target_aware_defaults() {
         let resolved = ok(None, &[]);
         // the platform fallbacks are exercised structurally; exact roots are
         // environment dependent, so only the file names are asserted
-        assert!(resolved.storage().cache_dir.ends_with("zotero-mcp"));
+        assert!(resolved.storage().cache_dir.ends_with("laboro"));
     }
 }

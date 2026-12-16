@@ -17,10 +17,10 @@ required_vars := ""
 # Pinned local Qdrant development service (external runtime, developer-only).
 # The application never manages this server; these recipes are convenience only.
 QDRANT_VERSION := "1.20.3"
-QDRANT_CONTAINER := "zotero-mcp-qdrant"
-QDRANT_VOLUME := "zotero-mcp-qdrant-data"
+QDRANT_CONTAINER := "laboro-qdrant"
+QDRANT_VOLUME := "laboro-qdrant-data"
 
-# Pinned MinerU API server (external runtime, developer-only). ZoteroMCP is an
+# Pinned MinerU API server (external runtime, developer-only). Laboro is an
 # HTTP client of it and never starts it.
 MINERU_VERSION := "4.4.6"
 MINERU_HOST := "127.0.0.1"
@@ -100,11 +100,11 @@ test-examples:
 [script("fish")]
 test-snapshots:
     echo "{{ progress }} Running snapshot tests..." >&2
-    if not cargo nextest run --package zotero-mcp -E 'test(mcp_tool_surface_snapshot)' --no-fail-fast
+    if not cargo nextest run --package laboro -E 'test(mcp_tool_surface_snapshot)' --no-fail-fast
         echo "{{ warn }} Snapshot tests failed — opening snapshot review..." >&2
         cargo insta review
         echo "{{ progress }} Re-running snapshot tests after review..." >&2
-        cargo nextest run --package zotero-mcp -E 'test(mcp_tool_surface_snapshot)' --no-fail-fast
+        cargo nextest run --package laboro -E 'test(mcp_tool_surface_snapshot)' --no-fail-fast
     end
     if test $status -eq 0
         echo "{{ ok }} Snapshot tests passed." >&2
@@ -129,42 +129,42 @@ test-gate: test-examples
 [script("fish")]
 test-unit:
     echo "{{ progress }} Running unit tests..." >&2
-    cargo nextest run --package zotero-mcp -E 'not test(mcp_tool_surface_snapshot)' --no-fail-fast
+    cargo nextest run --package laboro -E 'not test(mcp_tool_surface_snapshot)' --no-fail-fast
 
 [doc("Bootstrap read integration tests")]
 [group("test")]
 [script("fish")]
 test-integration-read-bootstrap:
     echo "{{ progress }} Running read integration tests bootstrap..." >&2
-    cargo run --package zotero-mcp-tests --bin zotero-mcp-test-helper -- read-tests-bootstrap
+    cargo run --package laboro-tests --bin laboro-test-helper -- read-tests-bootstrap
 
 [doc("Cleanup read integration tests")]
 [group("test")]
 [script("fish")]
 test-integration-read-cleanup:
     echo "{{ progress }} Running read integration tests cleanup..." >&2
-    cargo run --package zotero-mcp-tests --bin zotero-mcp-test-helper -- read-tests-cleanup
+    cargo run --package laboro-tests --bin laboro-test-helper -- read-tests-cleanup
 
 [doc("Run read integration tests")]
 [group("test")]
 [script("fish")]
 test-integration-read:
     echo "{{ progress }} Running read integration tests..." >&2
-    cargo nextest run --workspace -E 'package(zotero-mcp-tests) & test(read_integration)' --no-fail-fast
+    cargo nextest run --workspace -E 'package(laboro-tests) & test(read_integration)' --no-fail-fast
 
 [doc("Run write integration tests")]
 [group("test")]
 [script("fish")]
 test-integration-write:
     echo "{{ progress }} Running write integration tests..." >&2
-    cargo nextest run --workspace --profile gate -E 'package(zotero-mcp-tests) & test(write_integration)' --no-fail-fast -j 4
+    cargo nextest run --workspace --profile gate -E 'package(laboro-tests) & test(write_integration)' --no-fail-fast -j 4
 
 [doc("Run all integration tests (read + write)")]
 [group("test")]
 [script("fish")]
 test-integration:
     echo "{{ progress }} Running all integration tests..." >&2
-    cargo nextest run --package zotero-mcp-tests --profile gate --no-fail-fast
+    cargo nextest run --package laboro-tests --profile gate --no-fail-fast
 
 [doc("""
 Internal: ensure a GitHub token is available for remote metadata.
@@ -228,7 +228,7 @@ release level="patch" dry-run="false": _gh-authenticated
     if not set -q GITHUB_TOKEN 
         set -gx GITHUB_TOKEN (gh auth token)
     end
-    SKIP=lockfile-check cargo release -p zotero-mcp --no-publish --push-remote origin {{ level }} {{ if dry-run == "false" { "--execute" } else { "" } }}
+    SKIP=lockfile-check cargo release -p laboro --no-publish --push-remote origin {{ level }} {{ if dry-run == "false" { "--execute" } else { "" } }}
 
     {{ if dry-run == "true" { 'echo "' + progress + ' Restoring CHANGELOG.md..." >&2 && git restore CHANGELOG.md &&
     echo "' + ok + ' Restored" >&2' } else { 'echo "' + ok + ' Released: $(git describe --tags)" >&2' } }}

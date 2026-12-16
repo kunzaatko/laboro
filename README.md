@@ -1,11 +1,15 @@
-# ZoteroMCP
+# Laboro
 
-ZoteroMCP is a Rust application that serves Zotero research workflows over MCP
+*Laboro* is Latin for "I work". It does the laborious part of research
+with a Zotero library: reading the papers, indexing them, and finding the
+passage you need.
+
+Laboro is a Rust application that serves Zotero research workflows over MCP
 and can index the PDFs of a Zotero library into Qdrant for semantic search.
 
-- `zotero-mcp mcp` serves Zotero read/write tools and `zotero_semantic_search`
+- `laboro mcp` serves Zotero read/write tools and `zotero_semantic_search`
   over stdio.
-- `zotero-mcp index extract | sync | rebuild` parses PDFs with a MinerU server,
+- `laboro index extract | sync | rebuild` parses PDFs with a MinerU server,
   chunks them along their structure (sections, equations with their context,
   theorems, tables, figures), embeds the chunks with an OpenAI-compatible
   endpoint (for example Ollama) and writes them to one Qdrant collection.
@@ -48,10 +52,17 @@ an interrupted `index sync` is simply run again. See
 ### Configuration
 
 The configuration file is optional for `[zotero]`, `[mineru]`, `[qdrant]`, but
-`[embedding]` must be configured for indexing and search. Put it at the platform
-default path (macOS:
-`~/Library/Application Support/dev.zotero-mcp.zotero-mcp/config.toml`; Linux:
-`~/.config/zotero-mcp/config.toml`) or pass `--config PATH`:
+`[embedding]` must be configured for indexing and search. Laboro loads the
+first file that exists of `~/.config/laboro/config.toml` (or
+`$XDG_CONFIG_HOME/laboro/config.toml`) and the platform configuration directory
+(macOS: `~/Library/Application Support/laboro/config.toml`). `--config PATH`
+loads another file. The MinerU results and the index lock live in the cache
+directory (macOS: `~/Library/Caches/laboro`; Linux: `~/.cache/laboro`).
+
+If you used `zotero-mcp` before, move your configuration to one of these paths
+and the cache from `~/Library/Caches/dev.zotero-mcp.zotero-mcp/zotero-mcp` to
+`~/Library/Caches/laboro`, so parsed PDFs are not parsed again, and change
+`zotero-mcp mcp` to `laboro mcp` in your MCP client configuration.
 
 ```toml
 [zotero]
@@ -191,20 +202,20 @@ key or an exact title. Only PDF attachments (`application/pdf`) are indexed.
 
 ```bash
 # See what would happen; reads Zotero, the cache and Qdrant only.
-zotero-mcp index sync --item ABCD1234 --dry-run
+laboro index sync --item ABCD1234 --dry-run
 
 # Index one collection, then the whole library.
-zotero-mcp index sync --collection "Thesis"
-zotero-mcp index sync --all
+laboro index sync --collection "Thesis"
+laboro index sync --all
 
 # Only parse PDFs into the cache (needs MinerU, not Ollama or Qdrant).
-zotero-mcp index extract --all
+laboro index extract --all
 
 # Recreate the collection (for example after changing embedding dimensions) and re-sync.
-zotero-mcp index rebuild
+laboro index rebuild
 
 # Measure retrieval: recall@1/5/10/20 and MRR for a query file (read-only).
-zotero-mcp index eval --queries my-queries.toml
+laboro index eval --queries my-queries.toml
 ```
 
 A query file lists questions with the item or attachment and the page that
@@ -225,16 +236,12 @@ remove more than half of the indexed attachments (and more than 10) without
 cache directory). Progress is printed per attachment on stderr, and the exit
 status is non-zero if any attachment failed.
 
-If you used an earlier build, the old `state.sqlite` (on macOS under
-`~/Library/Application Support/dev.zotero-mcp.zotero-mcp/zotero-mcp/`) is no
-longer read and can be deleted, and old cached MinerU results are ignored.
-
 ### Use from an MCP client
 
 Claude Code:
 
 ```bash
-claude mcp add zotero -- zotero-mcp mcp
+claude mcp add zotero -- laboro mcp
 ```
 
 Any other client that takes a JSON config:
@@ -243,7 +250,7 @@ Any other client that takes a JSON config:
 {
   "mcpServers": {
     "zotero": {
-      "command": "zotero-mcp",
+      "command": "laboro",
       "args": ["mcp"]
     }
   }

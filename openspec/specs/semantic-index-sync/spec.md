@@ -95,7 +95,7 @@ Before writing, the CLI SHALL ensure the collection:
 
 #### Scenario: Dimension mismatch
 - **WHEN** the configured model produces 1024-dimensional vectors and the collection has 768
-- **THEN** sync fails before writing, suggesting `zotero-mcp index rebuild`
+- **THEN** sync fails before writing, suggesting `laboro index rebuild`
 
 #### Scenario: Keyword index added to an existing collection
 - **WHEN** a collection indexed before this change is synced
@@ -138,7 +138,7 @@ An attachment whose parsed document yields no chunks SHALL be reported as failed
 - **THEN** sync reports that attachment as failed and exits non-zero
 
 ### Requirement: Eval SHALL measure retrieval for a query file
-`zotero-mcp index eval --queries FILE` SHALL run each query of a TOML file through the search used by `zotero_semantic_search`. It takes `--limit` (default 20) and `--mode` (default `[search].mode`). It SHALL report each query's first matching rank, recall at 1, 5, 10 and 20, MRR, and recall@10 per `kind`, together with the mode, as a table or with `--json` as JSON. Eval SHALL take no lock and write nothing.
+`laboro index eval --queries FILE` SHALL run each query of a TOML file through the search used by `zotero_semantic_search`. It takes `--limit` (default 20) and `--mode` (default `[search].mode`). It SHALL report each query's first matching rank, recall at 1, 5, 10 and 20, MRR, and recall@10 per `kind`, together with the mode, as a table or with `--json` as JSON. Eval SHALL take no lock and write nothing.
 
 #### Scenario: Query file
 - **WHEN** the file is read

@@ -2,7 +2,7 @@
 //!
 //! This module owns bringing the MCP server up: loading the centralized typed
 //! configuration (the only allowed configuration source), constructing the
-//! [`ZoteroMcpServer`] (from [`super::tools`]), and running the rmcp stdio
+//! [`LaboroServer`] (from [`super::tools`]), and running the rmcp stdio
 //! transport until it closes. It is the intended extension point for the
 //! future HTTP MCP transport — transport selection belongs here, not in the
 //! tool router.
@@ -14,7 +14,7 @@ use crate::semantic::search::Searcher;
 use secrecy::ExposeSecret;
 
 use super::resources::DocumentStore;
-use super::tools::ZoteroMcpServer;
+use super::tools::LaboroServer;
 
 /// Start the MCP server on stdio and block until the transport closes.
 ///
@@ -28,7 +28,7 @@ pub(crate) async fn serve(resolved: ResolvedConfig) -> anyhow::Result<()> {
         .map_err(|error| anyhow::anyhow!(error.to_string()))?
         .map(|secret| secret.expose_secret().to_owned());
     let config = resolved.zotero_capability_value(api_key);
-    let service = ZoteroMcpServer::connect(&config)
+    let service = LaboroServer::connect(&config)
         .await?
         .with_semantic(semantic_search(&resolved))
         .with_documents(DocumentStore::new(&resolved.storage().cache_dir, &resolved.mineru(), resolved.chunking()));

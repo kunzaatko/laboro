@@ -16,7 +16,7 @@ jobs:
     runs-on: ubuntu-22.04
     env:
       TAP_REPO: kunzaatko/homebrew-tap
-      APP_NAME: zotero-mcp
+      APP_NAME: laboro
     steps:
       - name: Clone Homebrew tap
         env:
@@ -101,7 +101,7 @@ jobs:
           print(f"Normalized {formula_file}")
           SCRIPT
         env:
-          FORMULA_FILE: Formula/zotero-mcp.rb
+          FORMULA_FILE: Formula/laboro.rb
 
       - name: Validate formula with brew style
         run: |
@@ -117,7 +117,7 @@ jobs:
           # Same gate the tap's brew test-bot runs in --only-tap-syntax.
           brew style "$FORMULA_FILE"
         env:
-          FORMULA_FILE: Formula/zotero-mcp.rb
+          FORMULA_FILE: Formula/laboro.rb
 
       - name: Commit and push tap changes
         run: |

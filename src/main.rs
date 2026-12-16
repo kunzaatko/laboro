@@ -7,7 +7,7 @@
 /// Logs are written to **stderr**: the MCP server speaks JSON-RPC over stdout
 /// (the rmcp stdio transport), so writing logs to stdout would corrupt the
 /// protocol stream. Level filtering is driven by the `RUST_LOG` env var
-/// (e.g. `RUST_LOG=zotero_mcp=debug cargo run -- mcp`); absent that, the
+/// (e.g. `RUST_LOG=laboro=debug cargo run -- mcp`); absent that, the
 /// default is `error` so normal operation stays quiet.
 ///
 /// Uses `try_init` so a subscriber already installed (e.g. by a test harness)
@@ -22,5 +22,5 @@ fn init_tracing() {
 #[tokio::main]
 async fn main() -> std::process::ExitCode {
     init_tracing();
-    zotero_mcp::run().await
+    laboro::run().await
 }

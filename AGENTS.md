@@ -1,6 +1,6 @@
 # Agent Instructions
 
-ZoteroMCP is a single Rust binary exposing Zotero research assistant workflows
+Laboro is a single Rust binary exposing Zotero research assistant workflows
 via MCP tools and a semantic indexing CLI. `index extract|sync|rebuild` turns
 the library's PDFs (parsed by a separately run MinerU server) into a Qdrant
 collection through an OpenAI-compatible embedding endpoint, and the MCP tool
@@ -51,7 +51,7 @@ The web API answers 403 when it is called often. Run the `gate` profile only as 
 
 ```
 src/                         # root crate: binary + lib (test_support re-exports)
-src/main.rs                  # thin binary entry point (tracing + zotero_mcp::run)
+src/main.rs                  # thin binary entry point (tracing + laboro::run)
 src/lib.rs                   # owns the module tree; narrow test_support module
 src/delivery/                # CLI (`cli.rs`) and MCP (`mcp/`) adapters
 src/zotero/                  # bounded Zotero capability (local reads, web writes)
@@ -62,7 +62,7 @@ src/semantic/                # mineru/{client,document,chunker}, cache, payload,
 src/httpmock_client_tests.rs # unit tests with Progenitor-generated httpmock helpers
 build.rs, build_support/     # Progenitor client + httpmock helper generation
 openapi/                     # Zotero web API OpenAPI spec
-tests/                       # zotero-mcp-tests workspace member
+tests/                       # laboro-tests workspace member
 tests/src/                   # shared test support (fixtures, guards, helpers)
 tests/tests/                 # integration tests (integration/{read,write}.rs; need live Zotero)
 openspec/                    # OpenSpec changes: design, proposals, specs, tasks
@@ -97,7 +97,7 @@ edits:
   (`PAYLOAD_VERSION` and `CHUNKER_VERSION` are part of the fingerprint, so bump them
   when payload or chunk output changes). Only unscoped `sync --all` deletes, and
   never on an incomplete or empty listing; large deletions need `--force`.
-- MinerU is an external 4.x API server (`just mineru-serve`); ZoteroMCP is an
+- MinerU is an external 4.x API server (`just mineru-serve`); Laboro is an
   HTTP client of `/v1/tasks` and never starts it. Result ZIPs are cached
   unchanged under `<cache_dir>/mineru`.
 - One advisory file lock (`<cache_dir>/index.lock`) serialises writing index
@@ -181,7 +181,7 @@ edits:
 
 The workspace has unit tests (in-crate `#[cfg(test)] mod tests`), httpmock-based
 client unit tests (`src/httpmock_client_tests.rs`), and integration tests in
-the `zotero-mcp-tests` member (`tests/tests/integration/read.rs`,
+the `laboro-tests` member (`tests/tests/integration/read.rs`,
 `tests/tests/integration/write.rs`; they require a live Zotero instance and API key). General guidance for adding new tests:
 
 - Unit tests live in the same file as the code they test (`#[cfg(test)] mod tests`)

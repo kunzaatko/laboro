@@ -25,7 +25,7 @@ The MCP server SHALL expose `zotero_semantic_search`. It SHALL retrieve chunks o
 
 #### Scenario: Collection missing
 - **WHEN** the collection does not exist
-- **THEN** the tool returns an error suggesting `zotero-mcp index sync --all`
+- **THEN** the tool returns an error suggesting `laboro index sync --all`
 
 ### Requirement: Bibliography chunks SHALL be excluded by default
 The tool SHALL add the condition `chunk.bibliography == true` as a `must_not` to every query unless the optional input `include_bibliography` (boolean, default false) is true.
@@ -79,7 +79,7 @@ The filter SHALL apply to every prefetch and to the fused query.
 - **THEN** both prefetches and the fused result contain only chunks of that item
 
 ### Requirement: Keyword and hybrid search SHALL require Qdrant 1.20
-Before the first keyword or hybrid query, the searcher SHALL read the Qdrant server version. If it is older than 1.20, the query SHALL fail with an error that names the version and suggests `[search].mode = "dense"` or upgrading. A query that fails because the text index is missing or does not score SHALL suggest running `zotero-mcp index sync`.
+Before the first keyword or hybrid query, the searcher SHALL read the Qdrant server version. If it is older than 1.20, the query SHALL fail with an error that names the version and suggests `[search].mode = "dense"` or upgrading. A query that fails because the text index is missing or does not score SHALL suggest running `laboro index sync`.
 
 #### Scenario: Old server
 - **WHEN** the server is 1.19.0 and the mode is `hybrid`
@@ -87,4 +87,4 @@ Before the first keyword or hybrid query, the searcher SHALL read the Qdrant ser
 
 #### Scenario: Collection not synced since the upgrade
 - **WHEN** the server is 1.20.3 but the `chunk.text` index does not score
-- **THEN** the error suggests `zotero-mcp index sync`
+- **THEN** the error suggests `laboro index sync`

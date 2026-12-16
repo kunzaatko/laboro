@@ -1,11 +1,11 @@
 ## 1. Rename
 
-- [ ] 1.1 Rename the crate, binary, library, test crate and test helper to `laboro`; update the MCP server name, `--help` text, snapshots, docs, justfile, CI, dist and cliff configuration, and the repository URL to `kunzaatko/laboro`. Keep `zotero_*` tool names and `zotero://` resource URIs.
-- [ ] 1.2 Add a README section on the name.
+- [x] 1.1 Rename the crate, binary, library, test crate and test helper to `laboro`; update the MCP server name, `--help` text, snapshots, docs, justfile, CI, dist and cliff configuration, and the repository URL to `kunzaatko/laboro`. Keep `zotero_*` tool names and `zotero://` resource URIs.
+- [x] 1.2 Add a README section on the name.
 
 ## 2. Configuration
 
-- [ ] 2.1 Implement configuration discovery (XDG, then platform directory) and the `laboro` cache directory; unit-test the candidate order with an injected environment.
+- [x] 2.1 Implement configuration discovery (XDG, then platform directory) and the `laboro` cache directory; unit-test the candidate order with an injected environment.
 - [ ] 2.2 Add `config init` and `config path`; test that the `config init` output loads and equals the built-in defaults, and that every key of the grammar appears in it.
 
 ## 3. Status

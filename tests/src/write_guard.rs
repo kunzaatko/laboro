@@ -15,8 +15,8 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use anyhow::{Context, Result};
-use zotero_mcp::test_support::ZoteroConfig;
-use zotero_mcp::test_support::zotero_web::types;
+use laboro::test_support::ZoteroConfig;
+use laboro::test_support::zotero_web::types;
 
 use crate::harness::FixtureClient;
 
@@ -78,10 +78,8 @@ impl WriteFixtureGuard {
     /// Returns an error if the API key is not configured or if collection
     /// creation fails.
     pub async fn new() -> Result<Self> {
-        Self::from_config(
-            &zotero_mcp::test_support::zotero_config_from_default_env().expect("valid ZOTERO_* base URLs"),
-        )
-        .await
+        Self::from_config(&laboro::test_support::zotero_config_from_default_env().expect("valid ZOTERO_* base URLs"))
+            .await
     }
 
     /// Creates a new guard from an explicit [`ZoteroConfig`].
@@ -120,15 +118,15 @@ impl WriteFixtureGuard {
     /// Patches an item via the write service (partial update).
     ///
     /// Forwards the `version` as `If-Unmodified-Since-Version`. Returns the
-    /// [`WriteResult`](zotero_mcp::test_support::WriteResult) with the new
-    /// version on success, or a [`WriteError`](zotero_mcp::test_support::WriteError)
+    /// [`WriteResult`](laboro::test_support::WriteResult) with the new
+    /// version on success, or a [`WriteError`](laboro::test_support::WriteError)
     /// on conflict/failure.
     pub async fn patch_item(
         &self,
         item_key: &str,
         version: i64,
         patch: types::ItemPatch,
-    ) -> Result<zotero_mcp::test_support::WriteResult, zotero_mcp::test_support::WriteError> {
+    ) -> Result<laboro::test_support::WriteResult, laboro::test_support::WriteError> {
         self.client.patch_item_versioned(item_key, version, patch).await
     }
 

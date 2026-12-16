@@ -1,10 +1,10 @@
 ## Why
 
-The binary does more than serve MCP: it parses, chunks, embeds and evaluates a library index. Its name, `zotero-mcp`, undersells that, and its command-line experience lags behind:
+The binary does more than serve MCP: it parses, chunks, embeds and evaluates a library index. Its name, `laboro`, undersells that, and its command-line experience lags behind:
 - index commands print bare log lines with no sense of overall progress or of the configuration they run against;
 - there is no way to see how much of the library is indexed without a dry run;
 - a new user has to copy the configuration sample out of the README;
-- on macOS the configuration lives under `~/Library/Application Support/dev.zotero-mcp.zotero-mcp/`, where users of command-line tools do not look.
+- on macOS the configuration lives under `~/Library/Application Support/laboro/`, where users of command-line tools do not look.
 
 ## What Changes
 
@@ -34,5 +34,5 @@ The binary does more than serve MCP: it parses, chunks, embeds and evaluates a l
 
 - **Code:** `Cargo.toml` (both crates), `src/config/mod.rs`, `src/delivery/cli.rs`, a new CLI output module, `src/semantic/sync.rs` and `extract.rs` (progress events), `src/semantic/qdrant.rs` (collection info), the MCP server info, snapshots named after the crate.
 - **Dependencies:** `indicatif` for progress bars; it handles terminal detection, redraw and multi-line output, which is far more than a small hand-written renderer.
-- **Packaging:** the Homebrew formula becomes `laboro` with a rename entry for `zotero-mcp`; releases also publish the crate to crates.io through a dist publish job; the GitHub repository becomes `kunzaatko/laboro`.
-- **Users:** move `~/Library/Application Support/dev.zotero-mcp.zotero-mcp/` to `~/.config/laboro/` (or `~/Library/Application Support/laboro/`) and `~/Library/Caches/dev.zotero-mcp.zotero-mcp/zotero-mcp/` to `~/Library/Caches/laboro/`; MCP client configurations must call `laboro mcp`.
+- **Packaging:** the Homebrew formula becomes `laboro` with a rename entry for `laboro`; releases also publish the crate to crates.io through a dist publish job; the GitHub repository becomes `kunzaatko/laboro`.
+- **Users:** move `~/Library/Application Support/laboro/` to `~/.config/laboro/` (or `~/Library/Application Support/laboro/`) and `~/Library/Caches/laboro/` to `~/Library/Caches/laboro/`; MCP client configurations must call `laboro mcp`.

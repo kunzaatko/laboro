@@ -1689,6 +1689,68 @@ dependencies = [
 ]
 
 [[package]]
+name = "laboro"
+version = "0.2.0"
+dependencies = [
+ "anyhow",
+ "base64 0.23.1",
+ "bytes",
+ "chrono",
+ "clap",
+ "clap_complete",
+ "comfy-table",
+ "directories",
+ "futures",
+ "governor",
+ "hex",
+ "httpmock",
+ "insta",
+ "md-5",
+ "mime",
+ "openapiv3",
+ "prettyplease",
+ "progenitor",
+ "progenitor-client",
+ "qdrant-client",
+ "regex",
+ "regress",
+ "reqwest",
+ "rmcp",
+ "rustix",
+ "schemars 1.2.3",
+ "secrecy",
+ "serde",
+ "serde_json",
+ "sha2",
+ "syn 3.0.10",
+ "tempfile",
+ "terminal_size",
+ "thiserror",
+ "tokio",
+ "tokio-util",
+ "toml",
+ "tracing",
+ "tracing-subscriber",
+ "tracing-test",
+ "unicode-casefold",
+ "unicode-normalization",
+ "uuid",
+ "zip",
+]
+
+[[package]]
+name = "laboro-tests"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "laboro",
+ "reqwest",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "lazy_static"
 version = "1.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4201,66 +4263,4 @@ dependencies = [
  "crc32fast",
  "log",
  "simd-adler32",
-]
-
-[[package]]
-name = "zotero-mcp"
-version = "0.2.0"
-dependencies = [
- "anyhow",
- "base64 0.23.1",
- "bytes",
- "chrono",
- "clap",
- "clap_complete",
- "comfy-table",
- "directories",
- "futures",
- "governor",
- "hex",
- "httpmock",
- "insta",
- "md-5",
- "mime",
- "openapiv3",
- "prettyplease",
- "progenitor",
- "progenitor-client",
- "qdrant-client",
- "regex",
- "regress",
- "reqwest",
- "rmcp",
- "rustix",
- "schemars 1.2.3",
- "secrecy",
- "serde",
- "serde_json",
- "sha2",
- "syn 3.0.10",
- "tempfile",
- "terminal_size",
- "thiserror",
- "tokio",
- "tokio-util",
- "toml",
- "tracing",
- "tracing-subscriber",
- "tracing-test",
- "unicode-casefold",
- "unicode-normalization",
- "uuid",
- "zip",
-]
-
-[[package]]
-name = "zotero-mcp-tests"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "clap",
- "reqwest",
- "tokio",
- "tracing",
- "zotero-mcp",
 ]

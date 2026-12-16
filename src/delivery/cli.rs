@@ -28,8 +28,8 @@ use crate::zotero::driver::{TransportEnablement, ZoteroDriver};
 
 /// Top-level CLI for the Zotero MCP server and indexing pipeline.
 #[derive(Parser)]
-#[command(name = "zotero-mcp")]
-#[command(about = "MCP server and RAG indexing pipeline for Zotero")]
+#[command(name = "laboro")]
+#[command(about = "Zotero research workflows over MCP, with a semantic index of your library's PDFs")]
 pub(crate) struct Cli {
     /// Explicit configuration file; omit to use the platform default
     /// (absent platform default is valid and means built-in defaults).

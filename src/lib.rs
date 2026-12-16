@@ -1,8 +1,8 @@
-//! Library facade for the `zotero-mcp` crate.
+//! Library facade for the `laboro` crate.
 //!
 //! This crate provides the Zotero MCP server and RAG indexing pipeline. The
 //! main binary entry point is in `src/main.rs`; this lib target exists so that
-//! the `zotero-mcp-tests` workspace member can depend on the crate via a path
+//! the `laboro-tests` workspace member can depend on the crate via a path
 //! dependency and access a narrow test-support surface.
 //!
 //! ## Public API surface
@@ -27,7 +27,7 @@ mod zotero;
 /// (currently the server type used by `examples/list_tools.rs`); the rest of
 /// the delivery surface stays internal.
 pub mod mcp_server {
-    pub use crate::delivery::mcp::ZoteroMcpServer;
+    pub use crate::delivery::mcp::LaboroServer;
 }
 
 #[cfg(test)]
@@ -55,7 +55,7 @@ pub async fn run() -> std::process::ExitCode {
 
 #[cfg(feature = "test-support")]
 #[doc(hidden)]
-/// Narrow re-exports for the `zotero-mcp-tests` workspace member.
+/// Narrow re-exports for the `laboro-tests` workspace member.
 ///
 /// This module exposes only the types the tests member needs for fixture
 /// management and integration tests. Internal module structure is not

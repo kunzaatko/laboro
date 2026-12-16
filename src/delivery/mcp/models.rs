@@ -18,7 +18,7 @@
 //
 // All types in this section are `pub(crate)` — they are internal
 // implementation details shared between the MCP handlers and the read/write
-// services. Only `ZoteroMcpServer` is the genuine public API boundary.
+// services. Only `LaboroServer` is the genuine public API boundary.
 
 /// Execution context included in every tool result.
 ///

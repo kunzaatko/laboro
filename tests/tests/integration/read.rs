@@ -1,11 +1,11 @@
 use std::sync::Arc;
 
-use zotero_mcp::test_support::zotero_web::Error as WebError;
-use zotero_mcp::test_support::zotero_web::types;
-use zotero_mcp::test_support::{Client, RequestClass, TransportEnablement, ZoteroDriver};
-use zotero_mcp_tests::harness::READ_TEST_COLLECTION_NAME;
-use zotero_mcp_tests::harness::READ_TEST_ITEM_TITLES;
-use zotero_mcp_tests::support;
+use laboro::test_support::zotero_web::Error as WebError;
+use laboro::test_support::zotero_web::types;
+use laboro::test_support::{Client, RequestClass, TransportEnablement, ZoteroDriver};
+use laboro_tests::harness::READ_TEST_COLLECTION_NAME;
+use laboro_tests::harness::READ_TEST_ITEM_TITLES;
+use laboro_tests::support;
 
 use super::common;
 
@@ -18,7 +18,7 @@ async fn require_local_api() -> Result<(), String> {
 }
 
 fn read_client() -> Result<(Arc<Client>, types::LibraryType, i64), String> {
-    let config = zotero_mcp::test_support::zotero_config_from_default_env().expect("valid ZOTERO_* base URLs");
+    let config = laboro::test_support::zotero_config_from_default_env().expect("valid ZOTERO_* base URLs");
     let library_type = types::LibraryType::from(config.library.library_type);
     let library_id = i64::try_from(config.library.library_id)
         .map_err(|e| format!("Invalid library ID '{}': {e}", config.library.library_id))?;
@@ -27,10 +27,7 @@ fn read_client() -> Result<(Arc<Client>, types::LibraryType, i64), String> {
 
 fn configured_library_type() -> types::LibraryType {
     types::LibraryType::from(
-        zotero_mcp::test_support::zotero_config_from_default_env()
-            .expect("valid ZOTERO_* base URLs")
-            .library
-            .library_type,
+        laboro::test_support::zotero_config_from_default_env().expect("valid ZOTERO_* base URLs").library.library_type,
     )
 }
 
@@ -496,7 +493,7 @@ async fn read_integration_list_tags_with_pagination_returns_cursor_metadata() {
 async fn read_integration_response_envelope_includes_context_with_library_identity() {
     require_local_api().await.expect("Local API prerequisite check failed");
 
-    let config = zotero_mcp::test_support::zotero_config_from_default_env().expect("valid ZOTERO_* base URLs");
+    let config = laboro::test_support::zotero_config_from_default_env().expect("valid ZOTERO_* base URLs");
     let driver = ZoteroDriver::new(&config, TransportEnablement::all())
         .await
         .expect("ZoteroDriver should construct against the configured library");

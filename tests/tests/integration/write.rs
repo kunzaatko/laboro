@@ -1,10 +1,10 @@
-use zotero_mcp::test_support::serde_json;
-use zotero_mcp::test_support::zotero_web::types;
-use zotero_mcp::test_support::{
+use laboro::test_support::serde_json;
+use laboro::test_support::zotero_web::types;
+use laboro::test_support::{
     AttachmentOperation, ClientPolicies, ItemOperation, TransportEnablement, WriteError, WriteOptions,
     WriteOutcomeStatus, ZoteroDriver,
 };
-use zotero_mcp_tests::write_guard::WriteFixtureGuard;
+use laboro_tests::write_guard::WriteFixtureGuard;
 
 use super::common;
 
@@ -20,7 +20,7 @@ Write integration tests create isolated fixtures via the web API — they do
 not require the local Zotero API or the read-fixture bootstrap.";
 
 async fn require_web_api() -> Result<(), String> {
-    let config = zotero_mcp::test_support::zotero_config_from_default_env().expect("valid ZOTERO_* base URLs");
+    let config = laboro::test_support::zotero_config_from_default_env().expect("valid ZOTERO_* base URLs");
     if config.api_key().is_none() {
         return Err(WRITE_PREREQ_MISSING_MESSAGE.to_string());
     }
@@ -46,7 +46,7 @@ async fn require_write_guard() -> Result<WriteFixtureGuard, String> {
 /// per its one-shot verification policy).
 async fn require_write_service() -> Result<ZoteroDriver, String> {
     require_web_api().await?;
-    let config = zotero_mcp::test_support::zotero_config_from_default_env().expect("valid ZOTERO_* base URLs");
+    let config = laboro::test_support::zotero_config_from_default_env().expect("valid ZOTERO_* base URLs");
     let enablement = TransportEnablement {
         local: false,
         remote: true,
@@ -499,8 +499,8 @@ async fn write_integration_attachment_write_workflow() {
     let parent_key = parent_outcomes[0].target_key.as_deref().expect("parent create should succeed").to_owned();
 
     // Write a small real file for the attachment upload.
-    let file_path = std::env::temp_dir().join(format!("zotero-mcp-{}-attachment.txt", std::process::id()));
-    std::fs::write(&file_path, b"zotero-mcp attachment integration test payload\n").expect("should write temp file");
+    let file_path = std::env::temp_dir().join(format!("laboro-{}-attachment.txt", std::process::id()));
+    std::fs::write(&file_path, b"laboro attachment integration test payload\n").expect("should write temp file");
 
     let outcomes = ws
         .execute_attachment_operations(

@@ -6,8 +6,8 @@ See the [README](README.md) for the quick start (Qdrant, MinerU, Ollama,
 configuration) and `index` command examples.
 
 ```bash
-git clone https://github.com/kunzaatko/zotero-mcp.git
-cd zotero-mcp
+git clone https://github.com/kunzaatko/laboro.git
+cd laboro
 just setup-dev     # creates .env from .env.example + installs pre-commit hooks
 just build         # verify the build works
 ```
@@ -61,8 +61,8 @@ The Zotero web API answers 403 when it is called often, so don't run the write s
 
 ### Running tests
 
-The project is a Cargo workspace with a root crate (`zotero-mcp`) and a tests
-member (`zotero-mcp-tests` at `tests/`). Use the `just` recipes for focused
+The project is a Cargo workspace with a root crate (`laboro`) and a tests
+member (`laboro-tests` at `tests/`). Use the `just` recipes for focused
 test execution:
 
 ```bash
@@ -92,7 +92,7 @@ Integration tests require a running Zotero instance. They fail clearly with an
 actionable message when prerequisites are missing.
 
 **Read integration tests** use seeded fixtures managed by the
-`zotero-mcp-test-helper` binary:
+`laboro-test-helper` binary:
 
 ```bash
 just test-integration-read-bootstrap   # sync fixtures before tests
@@ -121,8 +121,8 @@ just qdrant-ready
 
 The service publishes REST at `127.0.0.1:6333` and gRPC at
 `127.0.0.1:6334`. It stores data in the named volume
-`zotero-mcp-qdrant-data`. `just qdrant-start` refuses to replace an existing
-container named `zotero-mcp-qdrant`; `just qdrant-stop` stops and removes only
+`laboro-qdrant-data`. `just qdrant-start` refuses to replace an existing
+container named `laboro-qdrant`; `just qdrant-stop` stops and removes only
 that disposable container and preserves the volume.
 
 Run the ignored test by setting the gRPC endpoint:
@@ -140,7 +140,7 @@ just qdrant-stop
 ### Local MinerU
 
 `just mineru-serve [tier]` runs the pinned MinerU API server in the foreground
-(through `uvx`); `just mineru-ready` checks its health endpoint. ZoteroMCP
+(through `uvx`); `just mineru-ready` checks its health endpoint. Laboro
 only talks to it over HTTP and never starts it.
 
 ### Pre-commit hooks

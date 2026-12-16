@@ -176,20 +176,20 @@ pub(crate) enum QdrantError {
     },
     #[error(
         "collection {collection:?} has dense vector size {existing} but the embedding model produces {expected}; \
-         run `zotero-mcp index rebuild`"
+         run `laboro index rebuild`"
     )]
     DimensionMismatch {
         collection: String,
         existing: u64,
         expected: usize,
     },
-    #[error("collection {0:?} has no `dense` named vector; run `zotero-mcp index rebuild`")]
+    #[error("collection {0:?} has no `dense` named vector; run `laboro index rebuild`")]
     MissingDenseVector(String),
     #[error("payload is not a JSON object")]
     Payload,
     #[error(
         "keyword and hybrid search need the BM25 text index on `chunk.text`, which the collection lacks or has \
-         without scoring; run `zotero-mcp index sync` (qdrant said: {0})"
+         without scoring; run `laboro index sync` (qdrant said: {0})"
     )]
     TextIndexUnavailable(String),
 }
@@ -697,7 +697,7 @@ mod tests {
         assert!(is_text_index_message("A text query needs a text index on `chunk.text`, which has none"));
         assert!(!is_text_index_message("Wrong input: dimension mismatch"));
         let error = QdrantError::TextIndexUnavailable("x".to_owned());
-        assert!(error.to_string().contains("zotero-mcp index sync"));
+        assert!(error.to_string().contains("laboro index sync"));
     }
 
     #[test]
@@ -718,7 +718,7 @@ mod tests {
         };
         let config = QdrantConfig {
             url: Url::parse(&url).expect("QDRANT_URL"),
-            collection: format!("zotero_mcp_test_{}", uuid::Uuid::new_v4().simple()),
+            collection: format!("laboro_test_{}", uuid::Uuid::new_v4().simple()),
             api_key_env: None,
         };
         let store = QdrantStore::new(&config, None).expect("client");
@@ -797,7 +797,7 @@ mod tests {
         };
         let config = QdrantConfig {
             url: Url::parse(&url).expect("QDRANT_URL"),
-            collection: format!("zotero_mcp_test_{}", uuid::Uuid::new_v4().simple()),
+            collection: format!("laboro_test_{}", uuid::Uuid::new_v4().simple()),
             api_key_env: None,
         };
         let store = QdrantStore::new(&config, None).expect("client");

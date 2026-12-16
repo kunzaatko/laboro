@@ -7,7 +7,7 @@ TBD - created by archiving change simplify-semantic-index-mvp. Update Purpose af
 ## Requirements
 
 ### Requirement: MinerU SHALL be a separately operated API server
-ZoteroMCP SHALL NOT start, supervise or install MinerU. It SHALL act as an HTTP client of a MinerU 4.x API server (`mineru-api` / `mineru-kit api-server`) at the configured `[mineru].url`. The repository SHALL provide a developer recipe (`just mineru-serve`) that runs a pinned server locally in the foreground, using a pinned `mineru` version through `uvx`.
+Laboro SHALL NOT start, supervise or install MinerU. It SHALL act as an HTTP client of a MinerU 4.x API server (`mineru-api` / `mineru-kit api-server`) at the configured `[mineru].url`. The repository SHALL provide a developer recipe (`just mineru-serve`) that runs a pinned server locally in the foreground, using a pinned `mineru` version through `uvx`.
 
 #### Scenario: Server is not running
 - **WHEN** a writing index command needs extraction and `GET {url}/v1/health` fails or does not report status `ok`

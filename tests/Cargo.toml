@@ -1,17 +1,17 @@
 [package]
-name = "zotero-mcp-tests"
+name = "laboro-tests"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.94"
 publish = false
-description = "Integration test harness, helper binaries, and shared test support for ZoteroMCP"
+description = "Integration test harness, helper binaries, and shared test support for Laboro"
 
 [[bin]]
-name = "zotero-mcp-test-helper"
+name = "laboro-test-helper"
 path = "src/bin/test_helper.rs"
 
 [dependencies]
-zotero-mcp = { path = "..", features = ["test-support"] }
+laboro = { path = "..", features = ["test-support"] }
 # CLI argument parsing for the helper binary subcommands.
 clap = { version = "4.6", features = ["derive"] }
 # Ergonomic error handling at the binary boundary (helper binary).
