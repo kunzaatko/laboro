@@ -1,5 +1,27 @@
 ## Changelog
-## [0.1.0] - 2026-12-15
+## [0.2.0](https://github.com/kunzaatko/zotero-mcp/compare/v0.1.0...v0.2.0) - 2026-12-16
+
+### Features
+- *(cli)* Add shell completion support for Homebrew by [@kunzaatko](https://github.com/kunzaatko)
+- *(mcp)* Per-call search mode for zotero_semantic_search by [@kunzaatko](https://github.com/kunzaatko)
+- *(semantic)* BM25 keyword index and keyword and hybrid search by [@kunzaatko](https://github.com/kunzaatko)
+### Bug Fixes
+- *(semantic)* Retry transient enrichment failures and name timeouts by [@kunzaatko](https://github.com/kunzaatko)
+### Documentation
+- *(readme)* Record enrichment variants under hybrid search by [@kunzaatko](https://github.com/kunzaatko)
+- *(openspec)* Record hybrid search eval and keep hybrid RRF as the default by [@kunzaatko](https://github.com/kunzaatko)
+- Describe search modes and the BM25 index by [@kunzaatko](https://github.com/kunzaatko)
+- *(openspec)* Propose hybrid-search (BM25 text index fused with dense retrieval) by [@kunzaatko](https://github.com/kunzaatko)
+### Tests
+- Split tests into ci, default and gate nextest profiles by [@kunzaatko](https://github.com/kunzaatko)
+### Build and CI
+- *(deps)* Update qdrant pin to 1.20.3 and record dependency MSRV by [@kunzaatko](https://github.com/kunzaatko)
+- *(deps)* Migrate to progenitor 0.17 by [@kunzaatko](https://github.com/kunzaatko)
+- *(deps)* Migrate to rmcp 3 by [@kunzaatko](https://github.com/kunzaatko)
+- *(deps)* Migrate to zip 9, sha2 0.11, base64 0.23, httpmock 0.9 and comfy-table 8 by [@kunzaatko](https://github.com/kunzaatko)
+- *(deps)* Update semver-compatible dependencies by [@kunzaatko](https://github.com/kunzaatko)
+### Maintenance
+- *(openspec)* Archive hybrid-search by [@kunzaatko](https://github.com/kunzaatko)## [0.1.0] - 2026-12-15
 
 ### Features
 - *(cli)* Add index eval to measure retrieval for a query file by [@kunzaatko](https://github.com/kunzaatko)
@@ -179,6 +201,7 @@
 - *(workspace)* Add minimal test harness stubs by [@kunzaatko](https://github.com/kunzaatko)
 - *(verification)* Add routing boundary and write semantics tests (tasks 4.1, 4.2) by [@kunzaatko](https://github.com/kunzaatko)
 ### Build and CI
+- *(release)* Release v0.1.0 by [@kunzaatko](https://github.com/kunzaatko)
 - *(release)* Update cargo-dist to 0.34.0 by [@kunzaatko](https://github.com/kunzaatko)
 - *(mineru)* Commit regenerated base and per-type schemas for content_list_v2 by [@kunzaatko](https://github.com/kunzaatko)
 - *(deps)* Bump base64, md-5, and rand versions by [@kunzaatko](https://github.com/kunzaatko)
