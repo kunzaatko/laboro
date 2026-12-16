@@ -47,7 +47,8 @@ an interrupted `index sync` is simply run again. See
 - **Ollama** with an embedding model, for example
   `ollama pull qwen3-embedding:0.6b`.
 - Stable Rust (minimum 1.94, edition 2024), [`just`](https://github.com/casey/just).
-  Build with `just build-release` or install with `cargo install --path .`.
+  Install with `cargo install laboro`, or from a checkout with `just
+  build-release` or `cargo install --path .`.
 
 ### Configuration
 

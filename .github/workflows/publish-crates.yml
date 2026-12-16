@@ -1,0 +1,31 @@
+# Custom dist publish job (`publish-jobs` in dist-workspace.toml): publishes the
+# `laboro` crate to crates.io from the release tag. Needs the repository secret
+# CARGO_REGISTRY_TOKEN (a crates.io token with the publish-update scope). The
+# release workflow only calls it for tag pushes and skips prereleases.
+name: Publish to crates.io
+
+on:
+  workflow_call:
+    inputs:
+      plan:
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  publish-crates:
+    runs-on: ubuntu-22.04
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          ref: ${{ fromJson(inputs.plan).announcement_tag }}
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Publish laboro
+        run: cargo publish -p laboro --locked
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}

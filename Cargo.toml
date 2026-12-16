@@ -6,7 +6,14 @@ authors = ["Martin Kunz <martin.kunz@gmail.com>"]
 license = "MIT"
 description = "Zotero research workflows over MCP, with a semantic index of your library's PDFs"
 repository = "https://github.com/kunzaatko/laboro"
+readme = "README.md"
+keywords = ["zotero", "mcp", "rag", "qdrant", "research"]
+categories = ["command-line-utilities", "science"]
 rust-version = "1.94"
+# The published crate holds what the build needs (`build.rs`, `build_support/`,
+# the OpenAPI document) and the sources with their unit-test fixtures and
+# snapshots; `tests/` is the unpublished `laboro-tests` member.
+include = ["/src", "/build.rs", "/build_support", "/openapi", "/examples", "/README.md", "/LICENSE"]
 
 [workspace]
 members = ["tests"]

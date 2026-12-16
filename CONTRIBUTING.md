@@ -180,9 +180,19 @@ just release patch          # patch|minor|major; use --dry-run to preview
 The release process:
 1. `git-cliff` generates the changelog (pre-release hook)
 2. `cargo-release` bumps the version, creates a signed tag, and pushes
-3. `cargo-dist` builds release artifacts and publishes to GitHub Releases +
-   Homebrew tap (via `.github/workflows/v-release.yml`)
+3. `cargo-dist` builds release artifacts and publishes to GitHub Releases,
+   the Homebrew tap and crates.io (via `.github/workflows/v-release.yml`; the
+   crates.io job is the custom publish job `.github/workflows/publish-crates.yml`)
 4. `CHANGELOG.md` must exist and be non-empty before tagging
+
+The crates.io job needs the repository secret `CARGO_REGISTRY_TOKEN`, added once
+under Settings > Secrets and variables > Actions: a crates.io API token with the
+`publish-new` and `publish-update` scopes, optionally restricted to the crate
+`laboro`. Check that the crate still packages and builds on its own with
+`cargo publish -p laboro --dry-run` (`cargo package -p laboro --list` shows its
+files; `include` in `Cargo.toml` selects them). After changing
+`dist-workspace.toml`, regenerate the release workflow with `dist generate`
+(the pre-commit hook does this).
 
 Signed tags are enabled (`release.toml`: `sign-commit = true`, `sign-tag = true`).
 

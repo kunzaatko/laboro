@@ -10,7 +10,7 @@ ci = "github"
 # The installers to generate for each app
 installers = ["shell", "powershell", "homebrew"]
 # Publish jobs to run in CI
-publish-jobs = ["homebrew"]
+publish-jobs = ["homebrew", "./publish-crates"]
 # Post-announce jobs to run in CI
 post-announce-jobs = ["./patch-release"]
 # A GitHub repo to push Homebrew formulas to
