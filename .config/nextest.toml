@@ -1,16 +1,22 @@
 # Nextest configuration for ZoteroMCP.
 #
-# Integration tests require a running Zotero instance. They fail clearly with
-# an actionable message when prerequisites are missing (see
-# `tests/src/support.rs` `BOOTSTRAP_MISSING_MESSAGE`).
+# Three tiers, chosen with `--profile`:
 #
-# To run only the read integration tests:
-#   cargo nextest run -E 'package(zotero-mcp-tests) & test(read_integration)'
+# - `default` (local development, `just test`): unit, snapshot and read
+#   integration tests. The read suite needs Zotero running with the local API
+#   enabled and the seeded fixtures (`just test-integration-read-bootstrap`).
+# - `ci` (GitHub Actions): unit and snapshot tests only. CI has no Zotero
+#   desktop and no API key.
+# - `gate` (final gate before merging or releasing, `just test-gate`):
+#   everything, including the write suite against the live Zotero web API. The
+#   web API answers 403 when it is called often, so the write suite runs only
+#   here.
 #
-# To run only the write integration tests:
-#   cargo nextest run -E 'package(zotero-mcp-tests) & test(write_integration)'
+# A `-E` filterset on the command line is intersected with the profile's
+# `default-filter`; pass `--ignore-default-filter` to bypass it.
 
 [profile.default]
+default-filter = 'not test(/write_integration/)'
 # Integration tests can be slow due to network calls to the Zotero API.
 slow-timeout = { period = "30s", terminate-after = 2 }
 
@@ -22,3 +28,9 @@ slow-timeout = { period = "60s", terminate-after = 2 }
 [[profile.default.overrides]]
 filter = 'test(write_integration)'
 slow-timeout = { period = "60s", terminate-after = 2 }
+
+[profile.ci]
+default-filter = 'not (test(/read_integration/) | test(/write_integration/))'
+
+[profile.gate]
+default-filter = 'all()'

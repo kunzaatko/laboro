@@ -22,7 +22,7 @@ use crate::semantic::mineru::MineruConfig;
 use crate::semantic::mineru::chunker::{CHUNKER_VERSION, ChunkingConfig, chunk_document};
 use crate::semantic::mineru::document;
 use crate::semantic::payload::{attachment_payload, parent_item_payload};
-use crate::semantic::qdrant::{IndexedAttachment, Point, QdrantStore};
+use crate::semantic::qdrant::{IndexedAttachment, KeywordConfig, Point, QdrantStore};
 use crate::text::safe_text;
 use crate::zotero::indexing::IndexingSource;
 use crate::zotero::indexing_source::LibraryIdentity;
@@ -114,6 +114,8 @@ pub(crate) struct Settings<'a> {
     pub(crate) chunking: &'a ChunkingConfig,
     /// `None` while `[enrichment]` is absent.
     pub(crate) enrichment: Option<&'a EnrichmentConfig>,
+    /// BM25 settings of the `chunk.text` index.
+    pub(crate) keyword: &'a KeywordConfig,
 }
 
 pub(crate) enum Mode<'a> {
@@ -240,9 +242,9 @@ pub(crate) async fn run<S: IndexingSource>(
         } => {
             let dimension = embedder.resolve_dimension().await?;
             if *rebuild {
-                store.recreate(dimension).await?;
+                store.recreate(dimension, settings.keyword).await?;
             } else {
-                store.ensure_collection(dimension).await?;
+                store.ensure_collection(dimension, settings.keyword).await?;
             }
             (Some(dimension), store.indexed_state().await?)
         }

@@ -17,7 +17,8 @@ use crate::text::safe_text;
 /// Text embedded once to learn the model's vector size when `dimensions` is unset.
 const PROBE_TEXT: &str = "dimension probe";
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(120);
-const RETRY_DELAYS: [Duration; 2] = [Duration::from_secs(1), Duration::from_secs(2)];
+/// Waits before the second and third attempt of a retryable request (transport error, 429 or 5xx).
+pub(crate) const RETRY_DELAYS: [Duration; 2] = [Duration::from_secs(1), Duration::from_secs(2)];
 
 /// A part of the text embedded for a chunk, besides the chunk text itself. Variants are in the
 /// fixed order in which the parts are composed.

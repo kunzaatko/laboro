@@ -24,7 +24,8 @@ use crate::semantic::embedding::EmbeddingConfig;
 use crate::semantic::enrich::EnrichmentConfig;
 use crate::semantic::mineru::MineruConfig;
 use crate::semantic::mineru::chunker::ChunkingConfig;
-use crate::semantic::qdrant::QdrantConfig;
+use crate::semantic::qdrant::{Fusion, KeywordConfig, QdrantConfig};
+use crate::semantic::search::SearchConfig;
 use crate::zotero::indexing_source::LibraryIdentity;
 
 // TODO: library_id="0" is a bit weird. How is it used later in the pipeline? <17-09-2026>
@@ -112,6 +113,7 @@ pub(crate) struct ResolvedConfig {
     embedding: Option<EmbeddingConfig>,
     enrichment: Option<EnrichmentConfig>,
     qdrant: QdrantConfig,
+    search: SearchConfig,
 }
 
 impl ResolvedConfig {
@@ -170,6 +172,11 @@ impl ResolvedConfig {
 
     pub(crate) fn qdrant(&self) -> QdrantConfig {
         self.qdrant.clone()
+    }
+
+    /// Resolved `[search]` settings.
+    pub(crate) fn search(&self) -> SearchConfig {
+        self.search.clone()
     }
 
     /// Resolves the optional Qdrant API key (see [`Self::mineru_api_key`]).
@@ -335,6 +342,7 @@ fn load_from_sources(source: Option<(&Path, &str)>, env: &[(String, String)]) ->
         collection: None,
         api_key_env: None,
     }))?;
+    let search = validate_search(raw.search.unwrap_or_default())?;
 
     Ok(ResolvedConfig {
         zotero,
@@ -344,6 +352,7 @@ fn load_from_sources(source: Option<(&Path, &str)>, env: &[(String, String)]) ->
         embedding,
         enrichment,
         qdrant,
+        search,
     })
 }
 
@@ -570,6 +579,49 @@ fn validate_qdrant(raw: grammar::QdrantRaw) -> Result<QdrantConfig, ConfigError>
     })
 }
 
+const MAX_CANDIDATES: u64 = 1000;
+
+fn validate_search(raw: grammar::SearchRaw) -> Result<SearchConfig, ConfigError> {
+    let field = |message: &str| ConfigError::InvalidCrossField {
+        message: message.to_owned(),
+    };
+    if !(1..=MAX_CANDIDATES).contains(&raw.candidates) {
+        return Err(field("search.candidates must be between 1 and 1000"));
+    }
+    let fusion = match (raw.fusion, raw.rrf_k) {
+        (grammar::FusionRaw::Dbsf, Some(_)) => return Err(field("search.rrf_k is only valid with fusion = \"rrf\"")),
+        (_, Some(0)) => return Err(field("search.rrf_k must be at least 1")),
+        (grammar::FusionRaw::Rrf, k) => Fusion::Rrf(k),
+        (grammar::FusionRaw::Dbsf, None) => Fusion::Dbsf,
+    };
+    if raw.keyword_language.trim().is_empty() {
+        return Err(field("search.keyword_language must be a Snowball language name or \"none\""));
+    }
+    if let Some(word) = raw
+        .keyword_stopwords
+        .iter()
+        .find(|word| word.is_empty() || word.chars().any(|c| c.is_whitespace() || c.is_uppercase()))
+    {
+        return Err(ConfigError::InvalidCrossField {
+            message: format!(
+                "search.keyword_stopwords entries must be non-empty lowercase single tokens, found {word:?}"
+            ),
+        });
+    }
+    let mut stopwords = raw.keyword_stopwords;
+    stopwords.sort();
+    stopwords.dedup();
+    Ok(SearchConfig {
+        mode: raw.mode,
+        fusion,
+        candidates: raw.candidates,
+        keyword: KeywordConfig {
+            language: raw.keyword_language,
+            stopwords,
+        },
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -668,6 +720,49 @@ mod tests {
         let missing = ok(None, &[]).embedding().expect_err("embedding is not configured by default");
         assert!(missing.to_string().contains("[embedding]"));
         assert_eq!(ok(None, &[]).qdrant().collection, "zotero");
+    }
+
+    #[test]
+    fn search_namespace_has_defaults_and_validates() {
+        use crate::semantic::qdrant::{DEFAULT_KEYWORD_STOPWORDS, Fusion};
+        use crate::semantic::search::SearchMode;
+        let load = |text: &str| load_from_sources(Some((Path::new("<test>"), text)), &[]);
+        let defaults = ok(None, &[]).search();
+        assert_eq!(defaults.mode, SearchMode::default());
+        assert_eq!((defaults.fusion, defaults.candidates), (Fusion::Rrf(None), 50));
+        assert_eq!(defaults.keyword.language, "english");
+        assert_eq!(defaults.keyword.stopwords.len(), DEFAULT_KEYWORD_STOPWORDS.len());
+        assert_eq!(load("[search]\n").expect("empty namespace").search(), defaults);
+
+        let full = load(
+            "[search]\nmode = \"keyword\"\nfusion = \"rrf\"\nrrf_k = 10\ncandidates = 1000\n\
+             keyword_language = \"none\"\nkeyword_stopwords = [\"zeta\", \"alpha\", \"zeta\"]\n",
+        )
+        .expect("full")
+        .search();
+        assert_eq!((full.mode, full.fusion, full.candidates), (SearchMode::Keyword, Fusion::Rrf(Some(10)), 1000));
+        assert_eq!(
+            (full.keyword.language.as_str(), full.keyword.stopwords),
+            ("none", vec!["alpha".to_owned(), "zeta".to_owned()])
+        );
+        assert_eq!(load("[search]\nfusion = \"dbsf\"\n").expect("dbsf").search().fusion, Fusion::Dbsf);
+
+        let conflict = load("[search]\nfusion = \"dbsf\"\nrrf_k = 10\n").expect_err("rrf_k with dbsf");
+        assert!(conflict.to_string().contains("search.rrf_k"), "{conflict}");
+        for bad in [
+            "[search]\nmode = \"sparse\"\n",
+            "[search]\nfusion = \"max\"\n",
+            "[search]\nrrf_k = 0\n",
+            "[search]\ncandidates = 0\n",
+            "[search]\ncandidates = 1001\n",
+            "[search]\nkeyword_language = \" \"\n",
+            "[search]\nkeyword_stopwords = [\"\"]\n",
+            "[search]\nkeyword_stopwords = [\"Foo\"]\n",
+            "[search]\nkeyword_stopwords = [\"two words\"]\n",
+            "[search]\nbackend = \"x\"\n",
+        ] {
+            assert!(load(bad).is_err(), "{bad} must be rejected");
+        }
     }
 
     #[test]

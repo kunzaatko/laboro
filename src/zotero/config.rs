@@ -87,7 +87,7 @@ impl ZoteroConfig {
     /// gateway (`crate::zotero::client::Client`) now owns transport construction
     /// via `Source`, superseding direct `ZoteroConfig` client building.
     pub fn local_client(&self) -> Result<zotero_web::Client, ZoteroApiError> {
-        Ok(zotero_web::Client::new(self.local_sdk_base()))
+        Ok(zotero_web::Client::new(self.local_sdk_base())?)
     }
     /// Builds a progenitor-generated web API [`zotero_web::Client`] for writes
     /// (and read fallback).
@@ -104,7 +104,7 @@ impl ZoteroConfig {
         if self.api_key.is_none() {
             return Err(ZoteroApiError::Config("API key required for web API access".into()));
         }
-        Ok(zotero_web::Client::new(self.web_sdk_base()))
+        Ok(zotero_web::Client::new(self.web_sdk_base())?)
     }
 
     /// Local base URL in the form the generated SDK expects.
@@ -161,7 +161,7 @@ mod tests {
 
     /// The generated SDK builds request URLs as `{baseurl}/path`.
     fn request_url(base: &str) -> String {
-        format!("{}/creatorFields", zotero_web::Client::new(base).baseurl)
+        format!("{}/creatorFields", zotero_web::Client::new(base).unwrap().baseurl)
     }
 
     #[test]

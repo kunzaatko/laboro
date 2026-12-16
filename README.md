@@ -21,8 +21,9 @@ an interrupted `index sync` is simply run again. See
 
 - **Zotero 7+** running, with the local API enabled (Settings > Advanced >
   "Allow other applications on this computer to communicate with Zotero").
-- **Qdrant**: `just qdrant-start` (Podman; gRPC on `localhost:6334`), then
-  `just qdrant-ready`.
+- **Qdrant 1.20 or newer**: `just qdrant-start` (Podman; gRPC on
+  `localhost:6334`), then `just qdrant-ready`. Keyword and hybrid search need
+  1.20; with an older server set `[search].mode = "dense"`.
 - **MinerU 4.x API server**: `just mineru-serve` runs a pinned server in the
   foreground on `127.0.0.1:8000` (needs [`uv`](https://docs.astral.sh/uv/)).
   The first parse loads models. Parsed results are cached, so each PDF is
@@ -99,7 +100,40 @@ query_prefix = "Instruct: Given a question about a scientific or mathematical te
 url = "http://localhost:6334"          # gRPC
 collection = "zotero"                  # one collection per configuration file
 # api_key_env = "QDRANT_API_KEY"
+
+[search]
+mode = "hybrid"                        # dense | hybrid | keyword (see below)
+# fusion = "rrf"                       # hybrid only: rrf | dbsf
+# rrf_k = 60                           # rrf only; Qdrant's default when unset
+# candidates = 50                      # per branch before fusion, 1-1000
+# keyword_language = "english"         # BM25 stemming and stopwords; "none" disables both
+# keyword_stopwords = ["mathbf", ...]  # extra stopwords; default: LaTeX markup commands
 ```
+
+Search modes (`[search].mode`, overridable per call):
+
+- `dense`: nearest chunks by embedding similarity. Best for questions and
+  paraphrases; works on any Qdrant version.
+- `keyword`: BM25 over the exact words of the chunk text. Best for symbols,
+  identifiers and exact terms (`g_ij`, a formula name); it does not call the
+  embedding endpoint.
+- `hybrid` (default): both, fused by reciprocal rank fusion (`fusion = "rrf"`)
+  or distribution-based score fusion (`"dbsf"`).
+
+On a 48-query set over seven math and science papers:
+
+| Mode | recall@10 | MRR |
+|---|---|---|
+| `dense` | 0.917 | 0.762 |
+| `keyword` | 0.979 | 0.802 |
+| `hybrid` | 1.000 | 0.802 |
+
+Hybrid recovered notation, equation and figure queries that dense search missed. It also never did worse than dense for any kind of query.
+
+The BM25 index on `chunk.text` is created by `index sync`, also on collections
+indexed before it existed, and without re-indexing any point. Changing
+`keyword_language` or `keyword_stopwords` re-declares it on the next sync.
+`index eval --mode M` measures one mode against the same collection.
 
 Configuration holds environment variable **names** for secrets, never the
 secrets. Changing the MinerU tier or OCR mode, any `[chunking]` option, the
@@ -131,15 +165,23 @@ where the chunk sits in the paper (`context`) and what its equations compute
 It costs one model call per chunk and target. Outputs are cached in
 `<cache_dir>/enrichment`.
 
-Enrichment is off by default. On a 48-query set over seven math and science
-papers, with `gemma4:e2b`, it raised recall@10 from 0.917 to 0.958. It mainly
-recovered equations that are written almost entirely in symbols. It also
-pushed some passages that had ranked first down to second, so MRR fell from
-0.762 to 0.726. Indexing took about 25 seconds per chunk on a laptop.
+Enrichment is off by default. With the default hybrid search it did not
+measurably help on a 48-query set over seven math and science papers:
 
-Enable it when finding the passage at all matters more than having it rank
-first, and you can afford the indexing time. Check the effect on your own
-library with `index eval`.
+| Enrichment (hybrid search) | recall@1 | recall@10 | MRR | Indexing time, 7 papers |
+|---|---|---|---|---|
+| none | 0.667 | 1.000 | 0.802 | – |
+| `equations`, `gemma4:e2b` | 0.646 | 1.000 | 0.791 | 13 min |
+| `equations`, `gemma4:latest` | 0.667 | 1.000 | 0.798 | 23 min |
+| `context`, `gemma4:e2b` | 0.688 | 1.000 | 0.810 | 124 min |
+
+One query moves recall@1 by 0.021, so these differences are within noise.
+With `search.mode = "dense"`, enrichment found a few more symbol-heavy
+equations but ranked first-place passages lower; keyword search now finds
+those equations without it.
+
+Try it when your library has passages that hybrid search still misses, and
+check the effect with `index eval` before paying the indexing time.
 
 ### Index
 
@@ -216,9 +258,11 @@ Add `"--config", "/path/to/config.toml"` to `args` for a non-default config.
 - filters, combined with AND: `item_keys`, `item_types`, `tags` (any of),
   `collection_key`, `creator` (full-text on names), `year_from`, `year_to`;
 - `include_bibliography` (default false): reference lists are excluded unless
-  set.
+  set;
+- `mode` (`dense`, `hybrid` or `keyword`, default `[search].mode`).
 
-Each hit has `score`, `item_key`, `title`, `creators`, `year`, `item_type`,
+Each hit has `score` (cosine similarity, BM25 score or fused score, by mode;
+comparable only within one response), `item_key`, `title`, `creators`, `year`, `item_type`,
 `attachment_key`, `heading_path`, `pages` and `text`, so it can be cited and
 then fetched with `zotero_get_items`. Hits whose text cites an equation,
 figure or table elsewhere in the document carry it in `references` (LaTeX or

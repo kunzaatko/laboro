@@ -85,16 +85,25 @@ For each target, `sync` SHALL compare the fingerprint and `index.parent_hash` st
 - **THEN** no points are deleted, the run reports the refused deletion count, and the exit status is non-zero
 
 ### Requirement: Collections SHALL be ensured idempotently
-Before writing, the CLI SHALL perform the following on the collection:
-- Create it if absent, with one named dense vector `dense` (cosine distance, size equal to the embedding dimension).
-- Fail with guidance to run `index rebuild` if the existing `dense` size differs.
-- Create every declared payload index; existing indexes are a success.
+Before writing, the CLI SHALL ensure the collection:
+- create it if absent, with the cosine vector `dense` of the embedding dimension;
+- fail with guidance to run `index rebuild` if the `dense` size differs;
+- create missing payload indexes;
+- re-declare a text index whose parameters differ.
 
 `index rebuild` SHALL delete and recreate the collection, then run `sync --all`.
 
 #### Scenario: Dimension mismatch
 - **WHEN** the configured model produces 1024-dimensional vectors and the collection has 768
 - **THEN** sync fails before writing, suggesting `zotero-mcp index rebuild`
+
+#### Scenario: Keyword index added to an existing collection
+- **WHEN** a collection indexed before this change is synced
+- **THEN** the BM25 index on `chunk.text` is created and no point is re-written
+
+#### Scenario: Keyword settings changed
+- **WHEN** `keyword_stopwords` changes, or the index was created without scoring
+- **THEN** sync re-declares the `chunk.text` index with the new parameters, and attachments stay unchanged
 
 ### Requirement: Dry run SHALL plan without side effects
 `sync --dry-run` SHALL list each target with its action (`index`, `reindex`, `update-metadata`, `unchanged`, `skip`, `delete`) and print totals. To do so it reads only Zotero, the cache directory and the collection. It SHALL NOT contact MinerU or the embedding endpoint, write to Qdrant, or take the lock. If the collection is absent, every target is planned as `index`.
@@ -129,7 +138,7 @@ An attachment whose parsed document yields no chunks SHALL be reported as failed
 - **THEN** sync reports that attachment as failed and exits non-zero
 
 ### Requirement: Eval SHALL measure retrieval for a query file
-`zotero-mcp index eval --queries FILE` SHALL run each query of a TOML file through the search used by `zotero_semantic_search` (`--limit`, default 20) and report each query's first matching rank, recall at 1, 5, 10 and 20, MRR, and recall@10 per `kind`, as a table or with `--json` as JSON. Eval SHALL take no lock and write nothing.
+`zotero-mcp index eval --queries FILE` SHALL run each query of a TOML file through the search used by `zotero_semantic_search`. It takes `--limit` (default 20) and `--mode` (default `[search].mode`). It SHALL report each query's first matching rank, recall at 1, 5, 10 and 20, MRR, and recall@10 per `kind`, together with the mode, as a table or with `--json` as JSON. Eval SHALL take no lock and write nothing.
 
 #### Scenario: Query file
 - **WHEN** the file is read
@@ -146,3 +155,7 @@ An attachment whose parsed document yields no chunks SHALL be reported as failed
 #### Scenario: Invalid query file
 - **WHEN** a query has neither `item_key` nor `attachment_key`
 - **THEN** eval fails before searching, naming the query index
+
+#### Scenario: Comparing modes
+- **WHEN** eval runs with `--mode keyword` and then `--mode hybrid` on one collection
+- **THEN** both runs use the same collection and report their mode

@@ -69,7 +69,7 @@ The PDF attachment the chunk comes from; payload names differ from the Zotero fi
 
 | Field | Type | Indexed | Meaning |
 |---|---|---|---|
-| `text` | string | no | The chunk text (Markdown; equations as `$$...$$`, tables as Markdown pipe tables with their caption). |
+| `text` | string | yes (full-text, BM25) | The chunk text (Markdown; equations as `$$...$$`, tables as Markdown pipe tables with their caption). |
 | `heading_path` | string[] | no | Enclosing section headings, outermost first. |
 | `pages` | integer[] | no | 1-based PDF page numbers the chunk spans. |
 | `block_types` | string[] | no | MinerU block types in the chunk (`text`, `table`, `equation`, ...). |
@@ -108,6 +108,9 @@ Only these paths are indexed, so only these can be filtered efficiently:
 - `zotero.parent_item.year`: integer
 - `zotero.parent_item.creators`: full-text
 - `chunk.bibliography`: bool
+- `chunk.text`: full-text, BM25
+
+The BM25 index on `chunk.text` serves `keyword` and `hybrid` search (Qdrant 1.20 or newer). Its stemmer and stopwords come from `[search]`; `chunk.text` is not meant for filters.
 
 ## Example payload
 

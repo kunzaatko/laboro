@@ -33,8 +33,9 @@ fn generation_settings() -> GenerationSettings {
     settings
         .with_interface(InterfaceStyle::Builder)
         .with_tag(TagStyle::Merged)
-        .with_derive("Clone")
-        .with_derive("schemars::JsonSchema");
+        // `Clone` is part of typify's baseline traits. `JsonSchema` is added as a plain derive attribute:
+        // typespace's modeled `JsonSchema` trait hand-writes schemars 0.8 impls, but rmcp needs schemars 1.
+        .map_typespace_settings(|typespace| typespace.with_attr("#[derive(schemars::JsonSchema)]"));
     let mut defaults = progenitor::TypePatch::default();
     defaults.with_derive("Default");
     for name in ["ItemData", "ReadItemData", "Item", "CollectionData", "Collection"] {
@@ -52,14 +53,13 @@ pub(crate) fn load_spec(spec_path: &Path) -> BuildResult<OpenAPI> {
 
 /// Generate the builder-pattern client into `dest`.
 ///
-/// Uses a fresh `Generator` so repeated calls never share type-space state.
 pub(crate) fn generate_client(spec: &OpenAPI, dest: &Path) -> BuildResult<()> {
     let settings = generation_settings();
-    let mut generator = Generator::new(&settings);
 
     let start = std::time::Instant::now();
-    let tokens =
-        generator.generate_tokens(spec).map_err(|e| format!("failed to generate progenitor client tokens: {e}"))?;
+    let generator =
+        Generator::build(&settings, spec).map_err(|e| format!("failed to build progenitor generator: {e}"))?;
+    let tokens = generator.generate_sdk().into_stream();
     eprintln!("[INFO] Code generation took: {:?}", start.elapsed());
 
     let syntax = syn::parse2(tokens).map_err(|e| format!("failed to parse generated tokens: {e}"))?;
@@ -73,15 +73,11 @@ pub(crate) fn generate_client(spec: &OpenAPI, dest: &Path) -> BuildResult<()> {
 /// without live HTTP (design decision: "Use Progenitor-generated HTTP mocks for
 /// client-level unit tests").
 ///
-/// A fresh `Generator` is used because `generate_tokens` mutates internal
-/// type-space state; reusing it for `httpmock` would duplicate type
-/// registrations.
 pub(crate) fn generate_httpmock(spec: &OpenAPI, dest: &Path) -> BuildResult<()> {
     let settings = generation_settings();
-    let mut generator = Generator::new(&settings);
-    let tokens = generator
-        .httpmock(spec, GENERATED_CLIENT_CRATE_PATH)
-        .map_err(|e| format!("failed to generate httpmock helpers: {e}"))?;
+    let generator =
+        Generator::build(&settings, spec).map_err(|e| format!("failed to build progenitor generator: {e}"))?;
+    let tokens = generator.generate_httpmock(GENERATED_CLIENT_CRATE_PATH).into_stream();
     let syntax = syn::parse2(tokens).map_err(|e| format!("failed to parse generated tokens: {e}"))?;
     write_generated_file(syntax, dest, "httpmock helpers")
 }

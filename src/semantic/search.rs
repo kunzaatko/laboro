@@ -4,13 +4,15 @@
 //! [`Searcher::search`] performs I/O. Hits come from the point payload alone, so no
 //! Zotero request is needed to cite them.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use qdrant_client::qdrant::{Condition, Filter, Range};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::semantic::embedding::{EmbeddingClient, EmbeddingError};
 use crate::semantic::mineru::references::Reference;
-use crate::semantic::qdrant::{QdrantError, QdrantStore};
+use crate::semantic::qdrant::{Fusion, KeywordConfig, QdrantError, QdrantStore, supports_text_queries};
 use crate::semantic::resource_uri;
 
 pub(crate) const ITEM_KEY: &str = "zotero.parent_item.key";
@@ -20,6 +22,55 @@ pub(crate) const COLLECTIONS: &str = "zotero.parent_item.collections";
 pub(crate) const CREATORS: &str = "zotero.parent_item.creators";
 pub(crate) const YEAR: &str = "zotero.parent_item.year";
 pub(crate) const BIBLIOGRAPHY: &str = "chunk.bibliography";
+
+/// How a query retrieves chunks. The default is the one place that decides the unconfigured mode.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize, schemars::JsonSchema, clap::ValueEnum)]
+#[serde(rename_all = "snake_case")]
+#[value(rename_all = "snake_case")]
+pub(crate) enum SearchMode {
+    /// Nearest neighbours of the query embedding; `score` is the cosine similarity.
+    Dense,
+    /// Dense and BM25 candidates fused; `score` is the fused score.
+    #[default]
+    Hybrid,
+    /// BM25 over the chunk text only, no embedding; `score` is the BM25 score.
+    Keyword,
+}
+
+impl std::fmt::Display for SearchMode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Dense => "dense",
+            Self::Hybrid => "hybrid",
+            Self::Keyword => "keyword",
+        })
+    }
+}
+
+/// Default for `[search].candidates`: candidates fetched per branch before fusion.
+pub(crate) const DEFAULT_CANDIDATES: u64 = 50;
+
+/// Resolved `[search]` settings.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SearchConfig {
+    pub(crate) mode: SearchMode,
+    pub(crate) fusion: Fusion,
+    /// Candidates per branch before fusion (at least the result limit applies).
+    pub(crate) candidates: u64,
+    /// BM25 settings of the `chunk.text` index, used by sync.
+    pub(crate) keyword: KeywordConfig,
+}
+
+impl Default for SearchConfig {
+    fn default() -> Self {
+        Self {
+            mode: SearchMode::default(),
+            fusion: Fusion::Rrf(None),
+            candidates: DEFAULT_CANDIDATES,
+            keyword: KeywordConfig::default(),
+        }
+    }
+}
 
 /// Curated search filters; every present filter must match (AND).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -77,7 +128,9 @@ pub(crate) fn build_filter(filters: &SemanticFilters) -> Option<Filter> {
 /// One matching chunk with the facts needed to cite it.
 #[derive(Debug, Clone, PartialEq, Serialize, schemars::JsonSchema)]
 pub(crate) struct SearchHit {
-    /// Cosine similarity of the chunk to the query; higher is closer.
+    /// Relevance of the chunk to the query; higher is better. Its meaning depends on the search
+    /// mode: cosine similarity (`dense`), BM25 score (`keyword`) or fused score (`hybrid`). Scores
+    /// compare only within one response, never across queries or modes.
     pub score: f32,
     /// Zotero key of the parent item; pass it to `zotero_get_items`.
     pub item_key: String,
@@ -166,39 +219,97 @@ pub(crate) enum SearchError {
     CollectionMissing(String),
     #[error("the embedding endpoint returned no vector for the query")]
     NoVector,
+    #[error(
+        "keyword and hybrid search need Qdrant 1.20 or newer (server is {0}); set `[search].mode = \"dense\"` or \
+         upgrade"
+    )]
+    ServerTooOld(String),
 }
 
-/// Embeds a query and searches the collection's `dense` vector.
+/// Retrieves chunks in the configured or requested [`SearchMode`]: embeds the query when the mode
+/// needs the `dense` vector and queries the collection.
 pub(crate) struct Searcher {
     embedder: EmbeddingClient,
     store: QdrantStore,
     query_prefix: String,
     collection: String,
+    config: SearchConfig,
+    /// Set once the server version has been seen to support keyword and hybrid queries.
+    text_queries_verified: AtomicBool,
 }
 
 impl Searcher {
-    pub(crate) fn new(embedder: EmbeddingClient, store: QdrantStore, query_prefix: String, collection: String) -> Self {
+    pub(crate) fn new(
+        embedder: EmbeddingClient,
+        store: QdrantStore,
+        query_prefix: String,
+        collection: String,
+        config: SearchConfig,
+    ) -> Self {
         Self {
             embedder,
             store,
             query_prefix,
             collection,
+            config,
+            text_queries_verified: AtomicBool::new(false),
         }
     }
 
-    /// Hits ordered by score, at most `limit`.
+    /// The mode a search runs in: the per-call override, else `[search].mode`.
+    pub(crate) fn effective_mode(&self, mode: Option<SearchMode>) -> SearchMode {
+        mode.unwrap_or(self.config.mode)
+    }
+
+    /// Fails when the server is older than Qdrant 1.20; the check runs once per searcher.
+    async fn require_text_queries(&self) -> Result<(), SearchError> {
+        if self.text_queries_verified.load(Ordering::Relaxed) {
+            return Ok(());
+        }
+        let (version, parsed) = self.store.server_version().await?;
+        if !supports_text_queries(parsed) {
+            return Err(SearchError::ServerTooOld(version));
+        }
+        self.text_queries_verified.store(true, Ordering::Relaxed);
+        Ok(())
+    }
+
+    /// The query embedded with the query prefix; the prefix belongs to the dense side only.
+    async fn embed_query(&self, query: &str) -> Result<Vec<f32>, SearchError> {
+        let text = format!("{}{query}", self.query_prefix);
+        self.embedder.embed(&[text]).await?.into_iter().next().ok_or(SearchError::NoVector)
+    }
+
+    /// Hits ordered by score, at most `limit`, in `mode` (default `[search].mode`).
     pub(crate) async fn search(
         &self,
         query: &str,
         limit: u64,
         filters: &SemanticFilters,
+        mode: Option<SearchMode>,
     ) -> Result<Vec<SearchHit>, SearchError> {
+        let mode = self.effective_mode(mode);
         if !self.store.collection_exists().await? {
             return Err(SearchError::CollectionMissing(self.collection.clone()));
         }
-        let text = format!("{}{query}", self.query_prefix);
-        let vector = self.embedder.embed(&[text]).await?.into_iter().next().ok_or(SearchError::NoVector)?;
-        let points = self.store.search(vector, build_filter(filters), limit).await?;
+        let filter = build_filter(filters);
+        let points = match mode {
+            SearchMode::Dense => {
+                let vector = self.embed_query(query).await?;
+                self.store.search(vector, filter, limit).await?
+            }
+            SearchMode::Keyword => {
+                self.require_text_queries().await?;
+                self.store.search_keyword(query, filter, limit).await?
+            }
+            SearchMode::Hybrid => {
+                self.require_text_queries().await?;
+                let vector = self.embed_query(query).await?;
+                self.store
+                    .search_hybrid(vector, query, filter, limit, self.config.candidates, self.config.fusion)
+                    .await?
+            }
+        };
         Ok(points.iter().filter_map(|(score, payload)| hit_from_payload(*score, payload)).collect())
     }
 }
@@ -208,6 +319,28 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn search_modes_parse_display_and_default() {
+        assert_eq!(SearchMode::default(), SearchMode::Hybrid);
+        for (text, mode) in
+            [("dense", SearchMode::Dense), ("hybrid", SearchMode::Hybrid), ("keyword", SearchMode::Keyword)]
+        {
+            assert_eq!(serde_json::from_value::<SearchMode>(json!(text)).expect("parses"), mode);
+            assert_eq!(mode.to_string(), text);
+        }
+        assert!(serde_json::from_value::<SearchMode>(json!("sparse")).is_err());
+        assert_eq!(SearchConfig::default().mode, SearchMode::default());
+    }
+
+    #[test]
+    fn old_server_error_names_the_version_and_the_way_out() {
+        let message = SearchError::ServerTooOld("1.19.0".to_owned()).to_string();
+        assert!(
+            message.contains("1.20") && message.contains("1.19.0") && message.contains("mode = \"dense\""),
+            "{message}"
+        );
+    }
 
     #[test]
     fn default_filter_only_excludes_bibliography_chunks() {

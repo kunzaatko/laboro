@@ -20,7 +20,7 @@ MinerU API server  ──►  result ZIP cache  ──►  parse + chunk  ──
  (external process)     (<cache_dir>/mineru)   (structured_content.json)  (optional chat,  (OpenAI-compatible)  (points)
                                                                            <cache_dir>/enrichment)
                                                                                       │
-MCP client ──► zotero_semantic_search ──► embed query ──► Qdrant query ──► self-describing hits
+MCP client ──► zotero_semantic_search ──► [embed query] ──► dense / BM25 / fused Qdrant query ──► self-describing hits
 ```
 
 1. **Zotero** lists the PDF attachments in scope (`--item`, `--collection`,
@@ -42,8 +42,14 @@ MCP client ──► zotero_semantic_search ──► embed query ──► Qdra
    endpoint.
 6. **Qdrant** receives points with deterministic UUIDv5 IDs and a four-root
    payload. The collection has one named dense vector, `dense` (cosine).
-7. **Search** embeds the query (with the configured query prefix), queries
-   `dense` with curated filters and returns hits built from the payload alone.
+   `chunk.text` also has a BM25 full-text index, declared with the other payload
+   indexes and re-declared when `[search]` changes its parameters.
+7. **Search** runs in one of three modes. `dense` embeds the query (with the
+   configured query prefix) and queries `dense`; `keyword` queries the BM25 text
+   index with the raw query and never calls the embedding endpoint; `hybrid`
+   fuses both with RRF or DBSF. Curated filters apply to every prefetch and to
+   the fused query. Keyword and hybrid need Qdrant 1.20 and fail with a pointer
+   to `mode = "dense"` otherwise. Hits are built from the payload alone.
 
 ## Module map
 
@@ -52,7 +58,7 @@ MCP client ──► zotero_semantic_search ──► embed query ──► Qdra
 | `delivery::cli` | `index` and `mcp` argument parsing, progress output, exit codes | Zotero/MinerU/Qdrant internals |
 | `delivery::mcp` | MCP tool surface (`tools`, `models`, `server`) | semantic internals beyond the `Searcher` |
 | `zotero` | bounded Zotero capability: generated SDK, local-first reads, web writes, `indexing_service` (attachment listing for indexing) | semantic internals, MCP presentation |
-| `config` | strict TOML grammar (`[zotero]`, `[storage]`, `[mineru]`, `[chunking]`, `[embedding]`, `[enrichment]`, `[qdrant]`), source precedence, secret resolution | secret values in diagnostics |
+| `config` | strict TOML grammar (`[zotero]`, `[storage]`, `[mineru]`, `[chunking]`, `[embedding]`, `[enrichment]`, `[qdrant]`, `[search]`), source precedence, secret resolution | secret values in diagnostics |
 | `semantic::mineru::client` | the MinerU `/v1/tasks` HTTP client, origin-scoped bearer auth, health check | caching, chunking |
 | `semantic::mineru::document` | hand-written, unknown-tolerant serde types for `structured_content.json` | MinerU transport |
 | `semantic::mineru::chunker` | `ChunkingConfig`, packing units into chunks, page Markdown, `CHUNKER_VERSION`; `units` (element policy, unit building), `table` (HTML to Markdown), `references` (cross-reference labels) | Zotero metadata, Qdrant, I/O |
@@ -62,10 +68,10 @@ MCP client ──► zotero_semantic_search ──► embed query ──► Qdra
 | `semantic::payload` | Zotero parent/attachment projection through a constant field allowlist | chunking |
 | `semantic::index` | pure functions: fingerprint, `parent_hash`, UUIDv5 point IDs, four-root payload composition, `PAYLOAD_VERSION` | I/O |
 | `semantic::embedding` | OpenAI-compatible embeddings client: batching, dimension probe, bounded retry; embed-text composition | Qdrant |
-| `semantic::qdrant` | the only `qdrant-client` user: `ensure_collection`, the one `PAYLOAD_INDEXES` list, state scroll, upsert, delete/set-payload by filter, search | embedding, Zotero |
+| `semantic::qdrant` | the only `qdrant-client` user: `ensure_collection`, the one `PAYLOAD_INDEXES` list, state scroll, upsert, delete/set-payload by filter, dense/keyword/hybrid queries, BM25 index parameters and the server version | embedding, Zotero |
 | `semantic::extract` | resolves selectors to targets and runs extraction into the cache | embedding, Qdrant |
 | `semantic::sync` | classification, deletion planning, the sync/dry-run/rebuild loop | transport details |
-| `semantic::search` | filter mapping, hit mapping, embed-then-query | MCP presentation |
+| `semantic::search` | `SearchMode`, filter mapping, hit mapping, mode selection and the version check | MCP presentation |
 | `semantic::lock` | advisory file lock for writing index commands | everything else |
 
 `src/lib.rs` owns the module tree and a narrow `test_support` facade for the
@@ -156,11 +162,14 @@ declared in that document.
 
 - Build `just build`; format `just format`; lint
   `cargo clippy --locked --all-features --all-targets -- -D warnings --no-deps`.
-- Test `just test` (`cargo nextest run --workspace --no-fail-fast`);
-  `just test-unit` for the main crate only. Integration tests
-  (`tests/tests/integration/{read,write}.rs`) need a live Zotero.
-- The Qdrant store has an ignored live test (`live_store_roundtrip`, needs
-  `QDRANT_URL`); it uses a temporary collection.
+- Test tiers are nextest profiles in `.config/nextest.toml`:
+  - `ci` covers unit and snapshot tests, and is what CI runs.
+  - `default` (`just test`) adds the read integration tests, which need a live Zotero.
+  - `gate` (`just test-gate`) adds the write integration tests against the Zotero web API. It is for final gates only, because frequent calls get 403s.
+- `just test-unit` runs the main crate only.
+- The Qdrant store has ignored live tests (`live_store_roundtrip`;
+  `live_keyword_and_hybrid_queries`, which needs Qdrant 1.20+). Both need
+  `QDRANT_URL` and use a temporary collection.
 - Developer services: `just qdrant-start` (Podman) and `just mineru-serve`.
 - Release `just release <patch|minor|major>` (cargo-release, cargo-dist, signed
   tags, git-cliff).
@@ -229,8 +238,8 @@ Nine tools over the configured Zotero library.
 - `zotero_get_attachment_content` — metadata, fulltext, file reference, page text
 
 ### Semantic search (Qdrant)
-- `zotero_semantic_search` — query embedded and matched against indexed PDF
-  chunks; optional filters `item_keys`, `item_types`, `tags`, `collection_key`,
+- `zotero_semantic_search` — indexed PDF chunks retrieved by embedding
+  similarity, BM25 or both (`mode`, default `[search].mode`); optional filters `item_keys`, `item_types`, `tags`, `collection_key`,
   `creator`, `year_from`, `year_to`, `include_bibliography`. Hits carry score,
   item key, title, creators, year, item type, attachment key, heading path,
   pages, text and resolved `references` (equations, figures, tables cited in

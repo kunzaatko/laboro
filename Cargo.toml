@@ -24,12 +24,17 @@ path = "src/main.rs"
 # CLI argument parsing with derive macros for subcommands.
 clap = { version = "4.6", features = ["derive"] }
 
+# Shell completions for clap CLIs via the COMPLETE env protocol; the only
+# implementation Homebrew's `generate_completions_from_executable(..., shell_parameter_format: :clap)`
+# invokes, so the tap formula's completions depend on it.
+clap_complete = { version = "4.6", features = ["unstable-dynamic"] }
+
 # MCP SDK: server handler model, tool routing, stdio transport.
-rmcp = { version = "2.2", features = ["transport-io", "schemars"] }
+rmcp = { version = "3.14", features = ["transport-io", "schemars"] }
 
 # Base64 for MCP blob resource contents (images). rmcp requires it but does not re-export it, and
 # the encoding is the standard alphabet; already in the lockfile, so this adds no new crate.
-base64 = "0.22"
+base64 = "0.23"
 
 # Ergonomic error handling at the binary boundary.
 anyhow = "1.0"
@@ -62,9 +67,9 @@ reqwest = { version = "0.13", features = ["json", "query", "stream"] }
 # `progenitor_client::{Error, ResponseValue, ...}` directly, so this crate
 # must be a regular dependency. The schema itself is the single source of
 # truth for the web API surface — generation happens in `build.rs`.
-progenitor-client = "0.14"
-schemars = { version = "=1.2.2", features = ["uuid1"] }
-uuid = { version = "1.23.4", features = ["serde", "v4", "v5"] }
+progenitor-client = "0.17"
+schemars = { version = "=1.2.3", features = ["uuid1"] }
+uuid = { version = "1.29", features = ["serde", "v4", "v5"] }
 
 # Async stream support required by progenitor's generated paginated/binaries
 # response handling.
@@ -81,14 +86,14 @@ chrono = { version = "0.4", default-features = false, features = [
 # ECMA regex engine used by typify-generated types for OpenAPI string pattern
 # validation. Required because progenitor's generated `types` module references
 # `::regress::Regex` directly for schemas that carry `pattern` constraints.
-regress = "0.11"
+regress = "0.12"
 
 # Typed user-facing TOML configuration parsing (Phase 1 of
 # add-rust-ocr-chunking-pipeline; task 1.7 pins `toml = 1.1`). Justified: the
 # application-owned configuration loader deserializes one strict typed root
 # config with serde `deny_unknown_fields`; toml 1.x is the canonical TOML 1.1
 # grammar crate, and hand-rolling a parser would be error-prone and unverified.
-toml = "1.1"
+toml = "1.2"
 
 # Secret-value wrapper for resolved credential references (task 1.7 pins
 # `secrecy = 0.10`). Justified: configuration secrets are resolved once into
@@ -129,7 +134,7 @@ bytes = "1"
 
 # Reads the MinerU result ZIP (cache validation and `structured_content.json`).
 # Hand-rolling ZIP is infeasible.
-zip = { version = "8.6", default-features = false, features = ["deflate"] }
+zip = { version = "9.9", default-features = false, features = ["deflate"] }
 
 # MD5 hashing for Zotero file upload protocol (authorization requires file MD5).
 # Justified: the Zotero web API requires an MD5 hash of file content for the
@@ -145,7 +150,7 @@ qdrant-client = { version = "=1.20.0", default-features = false, features = [
 ] }
 
 # SHA-256 for MinerU cache keys and the task upload checksum (`sha256sum`).
-sha2 = "0.10"
+sha2 = "0.11"
 
 # Lowercase hex for cache keys and the MinerU upload checksum.
 hex = "0.4.3"
@@ -203,35 +208,35 @@ rustix = { version = "1.1", features = ["fs", "process"] }
 [build-dependencies]
 # OpenAPI client generator (build-time only). `default-features = false`
 # avoids pulling in the proc-macro crate — we only need `Generator`.
-progenitor = { version = "0.14", default-features = false }
+progenitor = { version = "0.17", default-features = false }
 # OpenAPI 3.0 spec model — used to parse the schema for progenitor.
 openapiv3 = "2.2"
 # JSON parsing of the OpenAPI schema in build.rs.
 serde_json = "1.0"
 # Parsing the generated token stream for pretty-printing.
-syn = { version = "2", features = ["full"] }
+syn = { version = "3", features = ["full"] }
 # Pretty-printing the generated Rust source.
-prettyplease = "0.2"
+prettyplease = "0.3"
 
 [dev-dependencies]
 # Exercise the actual offline build generators in unit tests rather than a
 # second test implementation. These reuse the existing build-time crates.
-progenitor = { version = "0.14", default-features = false }
+progenitor = { version = "0.17", default-features = false }
 openapiv3 = "2.2"
 # AST boundary checks reuse Syn's visitor instead of maintaining a token parser.
-syn = { version = "2", features = ["full"] }
-prettyplease = "0.2"
+syn = { version = "3", features = ["full"] }
+prettyplease = "0.3"
 # HTTP mock server for unit testing the progenitor-generated Zotero client.
 # Justified by the OpenSpec spec (zotero-write-tools/spec.md): Progenitor
 # generates typed `httpmock` helpers that keep unit tests aligned with the
 # OpenAPI surface. This is the recommended way to test generated clients
 # without live HTTP (design.md: "Use Progenitor-generated HTTP mocks for
 # client-level unit tests").
-httpmock = "0.8"
+httpmock = "0.9"
 # Pretty UTF-8 table rendering for the `list_tools` example, which observes the
 # MCP tool surface. The `custom_styling` feature makes comfy-table strip the
 # manual ANSI escape sequences we embed in cells when measuring column widths.
-comfy-table = { version = "7", features = ["custom_styling"] }
+comfy-table = { version = "8", features = ["custom_styling"] }
 # Terminal-width detection so the `list_tools` example can size and center its
 # table, with a graceful fallback when output is piped or headless.
 terminal_size = "0.4"

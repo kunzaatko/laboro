@@ -169,7 +169,8 @@ fn open_validated<R: Read + Seek>(reader: R) -> Result<zip::ZipArchive<R>, Cache
     let archive = zip::ZipArchive::new(reader).map_err(classify_zip_error)?;
     let mut found = false;
     for name in archive.file_names() {
-        if is_unsafe_name(name) {
+        let name = name.map_err(classify_zip_error)?;
+        if is_unsafe_name(&name) {
             return Err(CacheError::InvalidEntry(format!("unsafe entry name {name:?}")));
         }
         found |= name == STRUCTURED_CONTENT;

@@ -60,6 +60,7 @@ fn index_kind_label(kind: IndexKind) -> &'static str {
         IndexKind::Keyword => "keyword",
         IndexKind::Integer => "integer",
         IndexKind::FullText => "full-text",
+        IndexKind::Bm25Text => "full-text, BM25",
         IndexKind::Bool => "bool",
     }
 }
@@ -136,6 +137,10 @@ pub(crate) fn point_schema_markdown() -> String {
         let _ = writeln!(out, "- `{path}`: {}", index_kind_label(*kind));
     }
     out.push_str(
+        "\nThe BM25 index on `chunk.text` serves `keyword` and `hybrid` search (Qdrant 1.20 or newer). Its \
+         stemmer and stopwords come from `[search]`; `chunk.text` is not meant for filters.\n",
+    );
+    out.push_str(
         "\n## Example payload\n\n```json\n{\n  \"zotero\": {\n    \"parent_item\": {\"key\": \"ABCD2345\", \
          \"itemType\": \"journalArticle\", \"title\": \"A Paper\", \"date\": \"March 2019\", \"year\": 2019,\n      \
          \"creators\": [\"Lovelace, Ada\"], \"tags\": [\"nlp\"], \"collections\": [\"COLL0001\"]},\n    \
@@ -152,8 +157,8 @@ pub(crate) fn filtering_markdown() -> String {
     let mut out = String::from(
         "# Filtering `zotero_semantic_search`\n\n\
          Every filter you pass must match (AND); omitted filters do not constrain. Filters apply to the \
-         chunk's parent item, so they select chunks of matching items. The query is embedded and compared with \
-         the `dense` vector; filters only narrow the candidates.\n\n\
+         chunk's parent item, so they select chunks of matching items. They apply in every search mode (`dense`, \
+         `keyword`, `hybrid`) and only narrow the candidates.\n\n\
          | Input | Payload field | Qdrant condition | Indexed |\n|---|---|---|---|\n",
     );
     let rows: [(&str, &str, &str); 8] = [
