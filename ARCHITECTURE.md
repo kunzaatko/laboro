@@ -12,15 +12,25 @@ and never call MCP tools internally.
 
 ## Data flow
 
-```
-Zotero (local API, web fallback)
-   │  PDF attachments + parent item data
-   ▼
-MinerU API server  ──►  result ZIP cache  ──►  parse + chunk  ──►  [enrich]  ──►  embed  ──►  Qdrant
- (external process)     (<cache_dir>/mineru)   (structured_content.json)  (optional chat,  (OpenAI-compatible)  (points)
-                                                                           <cache_dir>/enrichment)
-                                                                                      │
-MCP client ──► zotero_semantic_search ──► [embed query] ──► dense / BM25 / fused Qdrant query ──► self-describing hits
+```mermaid
+flowchart LR
+    zotero["Zotero<br/>(local API, web fallback)"]
+    mineru["MinerU API server<br/>(external process)"]
+    zipcache["result ZIP cache<br/>(#lt;cache_dir#gt;/mineru)"]
+    chunk["parse + chunk<br/>(structured_content.json)"]
+    enrich["[enrich]<br/>(optional chat,<br/>#lt;cache_dir#gt;/enrichment)"]
+    embed["embed<br/>(OpenAI-compatible)"]
+    qdrant[("Qdrant<br/>(points)")]
+    client["MCP client"]
+    search["zotero_semantic_search"]
+    embedquery["[embed query]"]
+    query["dense / BM25 / fused Qdrant query"]
+    hits["self-describing hits"]
+
+    zotero -- "PDF attachments + parent item data" --> mineru
+    mineru --> zipcache --> chunk --> enrich --> embed --> qdrant
+    client --> search --> embedquery --> query --> hits
+    qdrant --> query
 ```
 
 1. **Zotero** lists the PDF attachments in scope (`--item`, `--collection`,
@@ -80,12 +90,13 @@ MCP client ──► zotero_semantic_search ──► [embed query] ──► de
 
 ## Layering
 
-```
-CLI / MCP handlers (thin adapters, anyhow errors)
-        ↓
-semantic and Zotero capability modules (concrete types, thiserror errors)
-        ↓
-external boundaries: Zotero APIs, MinerU server, embedding endpoint, Qdrant
+```mermaid
+flowchart TD
+    adapters["CLI / MCP handlers<br/>(thin adapters, anyhow errors)"]
+    capabilities["semantic and Zotero capability modules<br/>(concrete types, thiserror errors)"]
+    external["external boundaries: Zotero APIs, MinerU server, embedding endpoint, Qdrant"]
+
+    adapters --> capabilities --> external
 ```
 
 ## Invariants
