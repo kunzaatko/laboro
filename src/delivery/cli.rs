@@ -14,6 +14,8 @@ use anyhow::Context as _;
 use clap::{CommandFactory as _, Parser, Subcommand};
 
 use super::mcp;
+use super::output::{ConfigSummary, Reporter, summary_table};
+use super::status;
 use crate::config::{ConfigSource, ResolvedConfig};
 use crate::semantic::embedding::EmbeddingClient;
 use crate::semantic::enrich::Enricher;
@@ -78,6 +80,19 @@ pub(crate) enum IndexCommand {
     Rebuild,
     /// Measure retrieval quality for a TOML query file (reads only: no lock, no writes).
     Eval(EvalArgs),
+    /// Report the configuration, Qdrant, library coverage and caches (reads only: no lock, never
+    /// contacts MinerU or the embedding endpoint). Defaults to `--all`.
+    Status(StatusArgs),
+}
+
+/// Arguments of `index status`.
+#[derive(clap::Args, Debug)]
+pub(crate) struct StatusArgs {
+    #[command(flatten)]
+    pub(crate) scope: IndexScope,
+    /// Print the report as JSON on stdout.
+    #[arg(long)]
+    pub(crate) json: bool,
 }
 
 /// Arguments of `index eval`.
@@ -108,9 +123,19 @@ pub(crate) struct SyncArgs {
     pub(crate) force: bool,
 }
 
-/// Repeatable selector flags shared by the index subcommands.
+/// Repeatable selector flags shared by the index subcommands, plus `--dry-run`.
 #[derive(clap::Args, Debug)]
 pub(crate) struct IndexSelectors {
+    #[command(flatten)]
+    pub(crate) scope: IndexScope,
+    /// List targets and their planned actions without writing anything.
+    #[arg(long = "dry-run")]
+    pub(crate) dry_run: bool,
+}
+
+/// The repeatable selector flags.
+#[derive(clap::Args, Debug)]
+pub(crate) struct IndexScope {
     /// Include descendants of an exactly named Zotero collection (repeatable).
     #[arg(long = "collection", value_name = "COLLECTION_NAME")]
     pub(crate) collection: Vec<String>,
@@ -120,12 +145,16 @@ pub(crate) struct IndexSelectors {
     /// Include all items in the configured library.
     #[arg(long)]
     pub(crate) all: bool,
-    /// List targets and their planned actions without writing anything.
-    #[arg(long = "dry-run")]
-    pub(crate) dry_run: bool,
 }
 
 impl IndexSelectors {
+    /// Converts the repeats into the deduplicated selector union.
+    fn union(&self) -> SelectorUnion {
+        self.scope.union()
+    }
+}
+
+impl IndexScope {
     /// Converts the repeats into the deduplicated selector union.
     fn union(&self) -> SelectorUnion {
         SelectorUnion::new(&self.collection, &self.item, self.all)
@@ -150,6 +179,7 @@ pub(crate) async fn run() -> std::process::ExitCode {
         Command::Index(IndexCommand::Sync(args)) => run_index_sync(source, args).await,
         Command::Index(IndexCommand::Rebuild) => run_index_rebuild(source).await,
         Command::Index(IndexCommand::Eval(args)) => run_index_eval(source, args).await,
+        Command::Index(IndexCommand::Status(args)) => run_index_status(source, args).await,
         Command::Config(ConfigCommand::Init) => {
             print!("{}", crate::config::SAMPLE_TOML);
             Ok(std::process::ExitCode::SUCCESS)
@@ -203,6 +233,19 @@ fn load_config(source: ConfigSource) -> anyhow::Result<ResolvedConfig> {
     Ok(crate::config::load(source)?)
 }
 
+/// The configuration file a source loads: the explicit path, else the discovered one.
+fn config_file(source: &ConfigSource) -> Option<std::path::PathBuf> {
+    match source {
+        ConfigSource::Explicit(path) => Some(path.clone()),
+        ConfigSource::Default => crate::config::discovered_config_path(),
+    }
+}
+
+/// Prints the configuration header of an index command on stderr.
+fn print_header(title: &str, file: Option<&std::path::Path>, resolved: &ResolvedConfig, mode: Option<SearchMode>) {
+    eprint!("{}", ConfigSummary::new(file, resolved, mode).header(title));
+}
+
 /// Run the MCP server until the transport closes.
 async fn run_mcp(source: ConfigSource) -> anyhow::Result<std::process::ExitCode> {
     let resolved = load_config(source)?;
@@ -216,7 +259,9 @@ async fn run_mcp(source: ConfigSource) -> anyhow::Result<std::process::ExitCode>
 /// safe summary facts and maps failures to the exit code (0 = all targets
 /// extracted, cached or skipped; 1 = at least one failure).
 async fn run_index_extract(source: ConfigSource, selectors: IndexSelectors) -> anyhow::Result<std::process::ExitCode> {
+    let file = config_file(&source);
     let resolved = load_config(source)?;
+    print_header("laboro index extract", file.as_deref(), &resolved, None);
     let _lock = write_lock(&resolved, selectors.dry_run)?;
     let service = extract_service(&resolved, !selectors.dry_run).await?;
     let plan = service.plan(&selectors.union()).await?;
@@ -234,20 +279,24 @@ async fn run_index_extract(source: ConfigSource, selectors: IndexSelectors) -> a
             signal.cancel();
         }
     });
-    let outcomes = service
-        .execute(plan, &cancel, |outcome| {
-            eprintln!(
-                "index: progress: {:?} {}/{}: {}",
-                outcome.kind,
-                outcome.parent_key,
-                outcome.attachment_key,
-                safe_text(&outcome.message),
-            );
-        })
-        .await;
+    let started = std::time::Instant::now();
+    let reporter = Reporter::stderr();
+    let outcomes = service.execute(plan, &cancel, &reporter).await;
     listener.abort();
-    let failed = outcomes.iter().filter(|outcome| outcome.kind == OutcomeKind::Failed).count();
-    let extracted = outcomes.iter().filter(|outcome| outcome.kind == OutcomeKind::Extracted).count();
+    reporter.finish();
+    let count = |kind: OutcomeKind| outcomes.iter().filter(|outcome| outcome.kind == kind).count();
+    let failed = count(OutcomeKind::Failed);
+    let extracted = count(OutcomeKind::Extracted);
+    if reporter.is_live() {
+        let rows = [
+            ("extracted", extracted),
+            ("cached", count(OutcomeKind::Cached)),
+            ("skipped", count(OutcomeKind::Skipped)),
+            ("failed", failed),
+            ("total", outcomes.len()),
+        ];
+        eprintln!("{}", summary_table(&rows, started.elapsed()));
+    }
     println!("index: extracted={extracted} failed={failed} total={}", outcomes.len());
     Ok(exit_code(failed > 0))
 }
@@ -273,15 +322,37 @@ async fn run_index_eval(source: ConfigSource, args: EvalArgs) -> anyhow::Result<
     let text = std::fs::read_to_string(&args.queries)
         .with_context(|| format!("failed to read query file {}", args.queries.display()))?;
     let queries = eval::parse_queries(&text)?;
+    let file = config_file(&source);
     let resolved = load_config(source)?;
     let searcher = mcp::server::semantic_search(&resolved).map_err(anyhow::Error::msg)?;
-    let report = eval::run(&searcher, &queries, args.limit, args.mode).await?;
+    print_header("laboro index eval", file.as_deref(), &resolved, Some(searcher.effective_mode(args.mode)));
+    let reporter = Reporter::stderr();
+    let report = eval::run(&searcher, &queries, args.limit, args.mode, &reporter).await;
+    reporter.finish();
+    let report = report?;
     if args.json {
         println!("{}", serde_json::to_string_pretty(&report)?);
     } else {
         print!("{}", report.table());
     }
     Ok(std::process::ExitCode::SUCCESS)
+}
+
+/// `index status`: report the configuration, Qdrant, coverage and caches; exit 1 if a section failed.
+async fn run_index_status(source: ConfigSource, args: StatusArgs) -> anyhow::Result<std::process::ExitCode> {
+    let mut selectors = args.scope.union();
+    if selectors.require_selection().is_err() {
+        selectors.all = true;
+    }
+    let file = config_file(&source);
+    let resolved = load_config(source)?;
+    let report = status::gather(file.as_deref(), &resolved, &selectors).await;
+    if args.json {
+        println!("{}", serde_json::to_string_pretty(&report)?);
+    } else {
+        print!("{}", report.text());
+    }
+    Ok(exit_code(report.is_failure()))
 }
 
 /// `index rebuild`: recreate the collection, then sync the whole library.
@@ -296,7 +367,14 @@ async fn sync_collection(
     force: bool,
     rebuild: bool,
 ) -> anyhow::Result<std::process::ExitCode> {
+    let file = config_file(&source);
     let resolved = load_config(source)?;
+    let title = if rebuild {
+        "laboro index rebuild"
+    } else {
+        "laboro index sync"
+    };
+    print_header(title, file.as_deref(), &resolved, None);
     let embedding = resolved.embedding()?;
     let _lock = write_lock(&resolved, dry_run)?;
     let store = QdrantStore::new(&resolved.qdrant(), resolved.qdrant_api_key()?)?;
@@ -335,16 +413,20 @@ async fn sync_collection(
             rebuild,
         },
     };
-    let summary = sync::run(&service, &store, &settings, selectors, mode, |line| {
-        if dry_run {
-            println!("{line}");
-        } else {
-            eprintln!("{line}");
-        }
-    })
-    .await?;
+    let started = std::time::Instant::now();
+    // A dry run's plan is its output, so it goes to stdout without a live display.
+    let reporter = if dry_run {
+        Reporter::stdout()
+    } else {
+        Reporter::stderr()
+    };
+    let summary = sync::run(&service, &store, &settings, selectors, mode, &reporter).await;
+    reporter.finish();
+    let summary = summary?;
     if dry_run {
         println!("{}", summary.line(true));
+    } else if reporter.is_live() {
+        eprintln!("{}", summary_table(&summary.rows(), started.elapsed()));
     } else {
         eprintln!("{}", summary.line(false));
     }
@@ -359,7 +441,7 @@ fn exit_code(failed: bool) -> std::process::ExitCode {
     }
 }
 
-async fn extract_service(
+pub(super) async fn extract_service(
     resolved: &ResolvedConfig,
     with_mineru_key: bool,
 ) -> anyhow::Result<ExtractService<ZoteroDriver>> {

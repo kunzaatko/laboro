@@ -21,6 +21,7 @@ use sha2::{Digest, Sha256};
 
 use crate::semantic::embedding::RETRY_DELAYS;
 use crate::semantic::mineru::chunker::Chunk;
+use crate::semantic::progress::{Progress, Stage};
 use crate::text::safe_text;
 
 /// Bumped whenever the prompts change, so cached outputs and fingerprints are invalidated.
@@ -160,10 +161,27 @@ impl Enricher {
         })
     }
 
-    /// Sets `enrichment` on every chunk a configured target applies to. Requests are sequential.
-    pub(crate) async fn enrich(&self, title: &str, chunks: &mut [Chunk]) -> Result<EnrichStats, EnrichError> {
+    /// Sets `enrichment` on every chunk a configured target applies to. Requests are sequential;
+    /// `progress` sees a [`Stage::Enrich`] count over the chunks that any target applies to.
+    pub(crate) async fn enrich(
+        &self,
+        title: &str,
+        chunks: &mut [Chunk],
+        progress: &dyn Progress,
+    ) -> Result<EnrichStats, EnrichError> {
         let mut stats = EnrichStats::default();
+        let applies = |chunk: &Chunk| self.config.targets.iter().any(|target| target.applies_to(chunk));
+        let total = chunks.iter().filter(|chunk| applies(chunk)).count();
+        let mut done = 0;
         for index in 0..chunks.len() {
+            if !applies(&chunks[index]) {
+                continue;
+            }
+            progress.stage(Stage::Enrich {
+                done,
+                total,
+            });
+            done += 1;
             let mut outputs = Vec::new();
             for target in &self.config.targets {
                 if !target.applies_to(&chunks[index]) {
@@ -365,6 +383,11 @@ fn user_prompt(target: Target, title: &str, chunks: &[Chunk], index: usize, wind
     prompt
 }
 
+/// The number and total size of the cached enrichment outputs below `cache_dir`. Reads only.
+pub(crate) fn cache_usage(cache_dir: &Path) -> std::io::Result<crate::semantic::cache::Usage> {
+    crate::semantic::cache::directory_usage(&EnrichmentCache::new(cache_dir).dir, "json")
+}
+
 /// Disk cache of enrichment outputs, one JSON file per key.
 #[derive(Debug, Clone)]
 struct EnrichmentCache {
@@ -424,6 +447,7 @@ mod tests {
     use httpmock::prelude::*;
 
     use super::*;
+    use crate::semantic::progress::NoProgress;
 
     fn chunk(text: &str, types: &[&str], path: &[&str]) -> Chunk {
         Chunk {
@@ -546,7 +570,7 @@ mod tests {
             chunk("$$x$$", &["equation"], &["1 Intro"]),
         ];
         let stats = enricher(&server, &[Target::Context, Target::Equations], dir.path(), Some("secret"))
-            .enrich("Paper", &mut chunks)
+            .enrich("Paper", &mut chunks, &NoProgress)
             .await
             .expect("enriches");
         assert_eq!(
@@ -574,9 +598,9 @@ mod tests {
         let make = || vec![chunk("Prose", &["text"], &["1 Intro"])];
         let enricher = enricher(&server, &[Target::Context], dir.path(), None);
         let mut first = make();
-        assert_eq!(enricher.enrich("Paper", &mut first).await.expect("first").requests, 1);
+        assert_eq!(enricher.enrich("Paper", &mut first, &NoProgress).await.expect("first").requests, 1);
         let mut second = make();
-        let stats = enricher.enrich("Paper", &mut second).await.expect("second");
+        let stats = enricher.enrich("Paper", &mut second, &NoProgress).await.expect("second");
         assert_eq!(
             stats,
             EnrichStats {
@@ -589,7 +613,7 @@ mod tests {
         assert!(dir.path().join("enrichment").read_dir().expect("dir").count() == 1);
         // A different title changes the prompt and therefore the key.
         let mut other = make();
-        assert_eq!(enricher.enrich("Other paper", &mut other).await.expect("third").requests, 1);
+        assert_eq!(enricher.enrich("Other paper", &mut other, &NoProgress).await.expect("third").requests, 1);
     }
 
     #[tokio::test]
@@ -602,7 +626,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("dir");
         let enricher = enricher(&server, &[Target::Context], dir.path(), None);
         let mut chunks = vec![chunk("Prose", &["text"], &[])];
-        let error = enricher.enrich("Paper", &mut chunks).await.expect_err("fails");
+        let error = enricher.enrich("Paper", &mut chunks, &NoProgress).await.expect_err("fails");
         assert!(error.to_string().contains("500") && error.to_string().contains("model crashed"), "{error}");
         assert_eq!(chunks[0].enrichment, None);
         failing.assert_calls(3);
@@ -612,12 +636,12 @@ mod tests {
             when.method(POST).path("/v1/chat/completions");
             then.status(400).body("no such model");
         });
-        assert!(enricher.enrich("Paper", &mut chunks).await.is_err());
+        assert!(enricher.enrich("Paper", &mut chunks, &NoProgress).await.is_err());
         rejected.assert_calls(1);
         rejected.delete();
 
         reply(&server, "<think>only thoughts</think>");
-        let error = enricher.enrich("Paper", &mut chunks).await.expect_err("empty");
+        let error = enricher.enrich("Paper", &mut chunks, &NoProgress).await.expect_err("empty");
         assert!(matches!(error, EnrichError::Response(_)), "{error}");
         assert!(!dir.path().join("enrichment").exists(), "nothing was cached");
     }

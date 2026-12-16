@@ -203,6 +203,16 @@ regex = "1"
 # `CancellationToken` for Ctrl-C handling during extraction.
 tokio-util = { version = "0.7.19", default-features = false }
 
+# Terminal progress for the index commands: a redrawn bar with ETA, lines printed above it, and
+# `suspend` so log lines do not tear it. Justified: terminal detection, rate-limited redraw and
+# multi-line output are far more than a small hand-written renderer (laboro-cli proposal).
+indicatif = "0.18"
+
+# UTF-8 tables: the index commands' summary on terminals and the `list_tools` example's view of
+# the MCP tool surface. The `custom_styling` feature makes comfy-table strip the manual ANSI
+# escape sequences the example embeds in cells when measuring column widths.
+comfy-table = { version = "8", features = ["custom_styling"] }
+
 [features]
 test-support = []
 
@@ -239,10 +249,6 @@ prettyplease = "0.3"
 # without live HTTP (design.md: "Use Progenitor-generated HTTP mocks for
 # client-level unit tests").
 httpmock = "0.9"
-# Pretty UTF-8 table rendering for the `list_tools` example, which observes the
-# MCP tool surface. The `custom_styling` feature makes comfy-table strip the
-# manual ANSI escape sequences we embed in cells when measuring column widths.
-comfy-table = { version = "8", features = ["custom_styling"] }
 # Terminal-width detection so the `list_tools` example can size and center its
 # table, with a graceful fallback when output is piped or headless.
 terminal_size = "0.4"

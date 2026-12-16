@@ -15,13 +15,14 @@ use tokio_util::sync::CancellationToken;
 use crate::semantic::embedding::{EmbeddingClient, EmbeddingConfig};
 use crate::semantic::enrich::{EnrichStats, Enricher, EnrichmentConfig};
 use crate::semantic::extract::{
-    ExtractService, ITEM_NOT_FOUND, Prepared, SelectorUnion, TargetRow, TargetStatus, no_chunks,
+    ExtractPlan, ExtractService, ITEM_NOT_FOUND, Prepared, SelectorUnion, TargetRow, TargetStatus, no_chunks,
 };
 use crate::semantic::index::{self, FingerprintInputs, IndexStamp};
 use crate::semantic::mineru::MineruConfig;
 use crate::semantic::mineru::chunker::{CHUNKER_VERSION, ChunkingConfig, chunk_document};
 use crate::semantic::mineru::document;
 use crate::semantic::payload::{attachment_payload, parent_item_payload};
+use crate::semantic::progress::{Progress, Stage};
 use crate::semantic::qdrant::{IndexedAttachment, KeywordConfig, Point, QdrantStore};
 use crate::text::safe_text;
 use crate::zotero::indexing::IndexingSource;
@@ -40,8 +41,6 @@ pub(crate) enum Action {
     /// Same content: remove leftover stale points and refresh the parent metadata.
     UpdateMetadata,
     Unchanged,
-    /// Not indexable: not a PDF, or its file is unavailable.
-    Skip,
 }
 
 impl Action {
@@ -51,7 +50,6 @@ impl Action {
             Self::Reindex => "reindex",
             Self::UpdateMetadata => "update-metadata",
             Self::Unchanged => "unchanged",
-            Self::Skip => "skip",
         }
     }
 
@@ -205,13 +203,26 @@ impl Summary {
         )
     }
 
+    /// Label and count rows for the summary table, in the order of [`Summary::line`].
+    pub(crate) fn rows(&self) -> [(&'static str, usize); 8] {
+        [
+            ("indexed", self.indexed),
+            ("reindexed", self.reindexed),
+            ("updated metadata", self.metadata_updated),
+            ("unchanged", self.unchanged),
+            ("skipped", self.skipped),
+            ("deleted", self.deleted),
+            ("failed", self.failed),
+            ("refused deletions", self.refused_deletions),
+        ]
+    }
+
     fn count(&mut self, action: Action) {
         match action {
             Action::Index => self.indexed += 1,
             Action::Reindex => self.reindexed += 1,
             Action::UpdateMetadata => self.metadata_updated += 1,
             Action::Unchanged => self.unchanged += 1,
-            Action::Skip => self.skipped += 1,
         }
     }
 }
@@ -222,6 +233,140 @@ struct Planned<'a> {
     action: Action,
 }
 
+/// What sync would do with a listing: the classified targets, the report lines of the rows that
+/// are no targets, and the deletion check of an unscoped sync. Pure: the dry run, the write run
+/// and `index status` all classify through it.
+pub(crate) struct Classification<'a> {
+    planned: Vec<Planned<'a>>,
+    /// Lines for failed listings or lookups and for skipped attachments, in listing order.
+    notes: Vec<String>,
+    failed: usize,
+    skipped: usize,
+    deletion: Option<Deletion>,
+}
+
+/// Classifies every listed row against the collection `state`. `dimension` is the dense size the
+/// fingerprints use (`None` while no collection exists); `all` enables the deletion check.
+pub(crate) fn classify_targets<'a>(
+    plan: &'a ExtractPlan,
+    state: &BTreeMap<String, IndexedAttachment>,
+    dimension: Option<usize>,
+    settings: &Settings<'_>,
+    all: bool,
+    force: bool,
+) -> Classification<'a> {
+    let mut classification = Classification {
+        planned: Vec::new(),
+        notes: Vec::new(),
+        failed: 0,
+        skipped: 0,
+        deletion: None,
+    };
+    for row in &plan.rows {
+        let Some(prepared) = &row.prepared else {
+            // Rows without a key come from failed listings or lookups; the rest are skipped.
+            if row.attachment_key.is_empty() {
+                classification.failed += 1;
+                classification.notes.push(match (&row.selector, row.status) {
+                    (Some(selector), TargetStatus::Unavailable(ITEM_NOT_FOUND)) => {
+                        format!("index: no Zotero item matches '{}'", safe_text(selector))
+                    }
+                    (Some(selector), _) => format!("index: FAILED looking up item '{}'", safe_text(selector)),
+                    (None, _) => {
+                        format!("index: FAILED listing parent {} (attachments could not be read)", row.parent_key)
+                    }
+                });
+            } else {
+                classification.skipped += 1;
+                classification
+                    .notes
+                    .push(format!("index: skip [{}] (not an indexable PDF or file unavailable)", row.attachment_key));
+            }
+            continue;
+        };
+        let fingerprint = fingerprint_for(prepared, settings, dimension.unwrap_or(0));
+        let parent_item = parent_item_payload(&prepared.parent.data);
+        let action = classify(&fingerprint, &index::parent_hash(&parent_item), state.get(&row.attachment_key));
+        classification.planned.push(Planned {
+            row,
+            fingerprint,
+            action,
+        });
+    }
+    classification.deletion = all.then(|| {
+        let listed: BTreeSet<String> = plan
+            .rows
+            .iter()
+            .filter(|row| !row.attachment_key.is_empty() && row.status != TargetStatus::Skipped)
+            .map(|row| row.attachment_key.clone())
+            .collect();
+        let complete = plan.rows.iter().all(|row| !row.attachment_key.is_empty());
+        plan_deletions(&listed, state, complete, force)
+    });
+    classification
+}
+
+impl Classification<'_> {
+    /// The counts `index status` reports. Classify with `force` so that the deletion check counts
+    /// every attachment missing from the listing instead of refusing.
+    pub(crate) fn coverage(&self) -> Coverage {
+        Coverage::count(self.planned.iter().map(|item| item.action), self.skipped, self.failed, self.deletion.as_ref())
+    }
+}
+
+/// How much of the selected part of the library the collection covers.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub(crate) struct Coverage {
+    /// Inspected PDF attachments in scope: the sum of the four action counts below.
+    pub(crate) pdf_attachments: usize,
+    pub(crate) up_to_date: usize,
+    pub(crate) reindex: usize,
+    pub(crate) update_metadata: usize,
+    pub(crate) not_indexed: usize,
+    /// Attachments in scope that are not indexable PDFs or whose file is unavailable.
+    pub(crate) skipped: usize,
+    /// Failed attachment listings or item lookups.
+    pub(crate) failed: usize,
+    /// Indexed attachments missing from the library listing; only with `--all` and a complete
+    /// listing.
+    pub(crate) no_longer_in_library: Option<usize>,
+    /// `up_to_date` as a percentage of `pdf_attachments`; absent when there are none.
+    pub(crate) up_to_date_percent: Option<f64>,
+}
+
+impl Coverage {
+    /// Counts the planned actions; `deletion` is the result of an unforced or forced deletion check.
+    pub(crate) fn count(
+        actions: impl IntoIterator<Item = Action>,
+        skipped: usize,
+        failed: usize,
+        deletion: Option<&Deletion>,
+    ) -> Self {
+        let mut summary = Summary::default();
+        for action in actions {
+            summary.count(action);
+        }
+        let pdf_attachments = summary.indexed + summary.reindexed + summary.metadata_updated + summary.unchanged;
+        let no_longer_in_library = match deletion {
+            Some(Deletion::Delete(keys)) => Some(keys.len()),
+            Some(Deletion::Refused(count)) => Some(*count),
+            Some(Deletion::IncompleteListing) | None => None,
+        };
+        Self {
+            pdf_attachments,
+            up_to_date: summary.unchanged,
+            reindex: summary.reindexed,
+            update_metadata: summary.metadata_updated,
+            not_indexed: summary.indexed,
+            skipped,
+            failed,
+            no_longer_in_library,
+            up_to_date_percent: (pdf_attachments > 0)
+                .then(|| summary.unchanged as f64 * 100.0 / pdf_attachments as f64),
+        }
+    }
+}
+
 /// Runs a sync (or its dry run) and reports each target through `progress`.
 pub(crate) async fn run<S: IndexingSource>(
     service: &ExtractService<S>,
@@ -229,12 +374,12 @@ pub(crate) async fn run<S: IndexingSource>(
     settings: &Settings<'_>,
     selectors: &SelectorUnion,
     mode: Mode<'_>,
-    mut progress: impl FnMut(&str),
+    progress: &dyn Progress,
 ) -> anyhow::Result<Summary> {
     let plan = service.plan(selectors).await.context("listing Zotero targets failed")?;
 
     let (dimension, state) = match &mode {
-        Mode::DryRun => dry_run_state(store, settings.embedding).await?,
+        Mode::DryRun => collection_state(store, settings.embedding).await?,
         Mode::Write {
             embedder,
             rebuild,
@@ -250,58 +395,28 @@ pub(crate) async fn run<S: IndexingSource>(
         }
     };
 
-    let mut summary = Summary::default();
-    let mut planned = Vec::new();
-    for row in &plan.rows {
-        let Some(prepared) = &row.prepared else {
-            // Rows without a key come from failed listings or lookups; the rest are skipped.
-            if row.attachment_key.is_empty() {
-                summary.failed += 1;
-                match (&row.selector, row.status) {
-                    (Some(selector), TargetStatus::Unavailable(ITEM_NOT_FOUND)) => {
-                        progress(&format!("index: no Zotero item matches '{}'", safe_text(selector)));
-                    }
-                    (Some(selector), _) => {
-                        progress(&format!("index: FAILED looking up item '{}'", safe_text(selector)));
-                    }
-                    (None, _) => progress(&format!(
-                        "index: FAILED listing parent {} (attachments could not be read)",
-                        row.parent_key
-                    )),
-                }
-            } else {
-                summary.count(Action::Skip);
-                progress(&format!("index: skip [{}] (not an indexable PDF or file unavailable)", row.attachment_key));
-            }
-            continue;
-        };
-        let fingerprint = fingerprint_for(prepared, settings, dimension.unwrap_or(0));
-        let parent_item = parent_item_payload(&prepared.parent.data);
-        let action = classify(&fingerprint, &index::parent_hash(&parent_item), state.get(&row.attachment_key));
-        planned.push(Planned {
-            row,
-            fingerprint,
-            action,
-        });
+    let force = matches!(
+        mode,
+        Mode::Write {
+            force: true,
+            ..
+        }
+    );
+    let Classification {
+        planned,
+        notes,
+        failed,
+        skipped,
+        deletion,
+    } = classify_targets(&plan, &state, dimension, settings, selectors.all, force);
+    let mut summary = Summary {
+        failed,
+        skipped,
+        ..Summary::default()
+    };
+    for note in &notes {
+        progress.note(note);
     }
-
-    let deletion = selectors.all.then(|| {
-        let listed: BTreeSet<String> = plan
-            .rows
-            .iter()
-            .filter(|row| !row.attachment_key.is_empty() && row.status != TargetStatus::Skipped)
-            .map(|row| row.attachment_key.clone())
-            .collect();
-        let complete = plan.rows.iter().all(|row| !row.attachment_key.is_empty());
-        let force = matches!(
-            mode,
-            Mode::Write {
-                force: true,
-                ..
-            }
-        );
-        plan_deletions(&listed, &state, complete, force)
-    });
 
     let Mode::Write {
         embedder,
@@ -311,7 +426,7 @@ pub(crate) async fn run<S: IndexingSource>(
     else {
         // Dry run: print the plan and the totals only.
         for item in &planned {
-            progress(&format!(
+            progress.note(&format!(
                 "{:<15} {} [{}]{}",
                 item.action.label(),
                 safe_text(item.row.parent_title.as_deref().unwrap_or("(untitled)")),
@@ -327,15 +442,17 @@ pub(crate) async fn run<S: IndexingSource>(
         match deletion {
             Some(Deletion::Delete(keys)) => {
                 for key in &keys {
-                    progress(&format!("{:<15} [{key}]", "delete"));
+                    progress.note(&format!("{:<15} [{key}]", "delete"));
                 }
                 summary.deleted = keys.len();
             }
             Some(Deletion::Refused(count)) => {
-                progress(&format!("deletion of {count} attachments would be refused without --force"));
+                progress.note(&format!("deletion of {count} attachments would be refused without --force"));
                 summary.refused_deletions = count;
             }
-            Some(Deletion::IncompleteListing) => progress("deletion skipped: the attachment listing is incomplete"),
+            Some(Deletion::IncompleteListing) => {
+                progress.note("deletion skipped: the attachment listing is incomplete");
+            }
             None => {}
         }
         return Ok(summary);
@@ -351,16 +468,18 @@ pub(crate) async fn run<S: IndexingSource>(
             signal.cancel();
         }
     });
+    progress.planned(planned.iter().filter(|item| item.action != Action::Unchanged).count());
     for item in &planned {
         if item.action == Action::Unchanged {
             summary.count(item.action);
             continue;
         }
         let started = Instant::now();
+        progress.started(&item.row.label());
         let result = if cancel.is_cancelled() {
             Err(anyhow::anyhow!("cancelled before this target"))
         } else {
-            process(service, store, embedder, enricher, settings, item, &cancel).await
+            process(service, store, embedder, enricher, settings, item, &cancel, progress).await
         };
         let (result, enrichment) = match result {
             Ok(written) => (Ok(written.chunks), written.enrichment),
@@ -379,7 +498,7 @@ pub(crate) async fn run<S: IndexingSource>(
         } else {
             summary.count(item.action);
         }
-        progress(&outcome.line());
+        progress.finished(Some(&outcome.line()));
     }
     listener.abort();
 
@@ -389,17 +508,21 @@ pub(crate) async fn run<S: IndexingSource>(
             summary.deleted = keys.len();
         }
         Some(Deletion::Refused(count)) => {
-            progress(&format!("index: refused to delete {count} attachments; rerun with --force if intended"));
+            progress.note(&format!("index: refused to delete {count} attachments; rerun with --force if intended"));
             summary.refused_deletions = count;
         }
-        Some(Deletion::IncompleteListing) => progress("index: deletion skipped: the attachment listing is incomplete"),
+        Some(Deletion::IncompleteListing) => {
+            progress.note("index: deletion skipped: the attachment listing is incomplete");
+        }
         _ => {}
     }
     Ok(summary)
 }
 
-/// Dry-run view of the collection: its dense size and indexed state, both empty when absent.
-async fn dry_run_state(
+/// Read-only view of the collection for dry runs and `index status`: the dense size fingerprints
+/// use (`[embedding].dimensions`, else the collection's) and the indexed state, both empty when the
+/// collection is absent. Never contacts the embedding endpoint.
+pub(crate) async fn collection_state(
     store: &QdrantStore,
     embedding: &EmbeddingConfig,
 ) -> anyhow::Result<(Option<usize>, BTreeMap<String, IndexedAttachment>)> {
@@ -446,6 +569,7 @@ impl Written {
 }
 
 /// Performs the action's writes for one target.
+#[allow(clippy::too_many_arguments, reason = "the run's services, its target and the display hook")]
 async fn process<S: IndexingSource>(
     service: &ExtractService<S>,
     store: &QdrantStore,
@@ -454,13 +578,16 @@ async fn process<S: IndexingSource>(
     settings: &Settings<'_>,
     item: &Planned<'_>,
     cancel: &CancellationToken,
+    progress: &dyn Progress,
 ) -> anyhow::Result<Written> {
     let attachment_key = item.row.attachment_key.as_str();
     let prepared = item.row.prepared.as_ref().context("target was not inspected")?;
     let parent_item = parent_item_payload(&prepared.parent.data);
     match item.action {
         Action::Index | Action::Reindex => {
+            progress.stage(Stage::Extract);
             let structured = service.structured_content(item.row, cancel).await?;
+            progress.stage(Stage::Chunk);
             let parsed = document::parse(&structured)?;
             let mut chunks = chunk_document(&parsed, settings.chunking);
             if chunks.is_empty() {
@@ -470,7 +597,9 @@ async fn process<S: IndexingSource>(
             let title = prepared.parent.title().unwrap_or_default();
             // A failed enrichment fails the attachment before anything is written.
             let enrichment = match enricher {
-                Some(enricher) => Some(enricher.enrich(title, &mut chunks).await.context("enrichment failed")?),
+                Some(enricher) => {
+                    Some(enricher.enrich(title, &mut chunks, progress).await.context("enrichment failed")?)
+                }
                 None => None,
             };
             let texts: Vec<String> = chunks
@@ -484,6 +613,7 @@ async fn process<S: IndexingSource>(
                     )
                 })
                 .collect();
+            progress.stage(Stage::Embed);
             let vectors = embedder.embed(&texts).await?;
             let attachment = attachment_payload(&prepared.metadata.data);
             let indexed_at = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
@@ -509,6 +639,7 @@ async fn process<S: IndexingSource>(
                     ),
                 })
                 .collect();
+            progress.stage(Stage::Write);
             if !points.is_empty() {
                 store.upsert(points).await?;
             }
@@ -519,11 +650,12 @@ async fn process<S: IndexingSource>(
             })
         }
         Action::UpdateMetadata => {
+            progress.stage(Stage::Write);
             store.delete_stale(attachment_key, &item.fingerprint).await?;
             store.set_parent(attachment_key, &parent_item, &index::parent_hash(&parent_item)).await?;
             Ok(Written::NONE)
         }
-        Action::Unchanged | Action::Skip => Ok(Written::NONE),
+        Action::Unchanged => Ok(Written::NONE),
     }
 }
 
@@ -629,6 +761,50 @@ mod tests {
             }
             .is_failure()
         );
+    }
+
+    fn actions(counts: &[(Action, usize)]) -> Vec<Action> {
+        counts.iter().flat_map(|(action, count)| std::iter::repeat_n(*action, *count)).collect()
+    }
+
+    #[test]
+    fn coverage_of_a_partly_indexed_library() {
+        let coverage =
+            Coverage::count(actions(&[(Action::Unchanged, 40), (Action::Reindex, 3), (Action::Index, 7)]), 0, 0, None);
+        assert_eq!(
+            coverage,
+            Coverage {
+                pdf_attachments: 50,
+                up_to_date: 40,
+                reindex: 3,
+                update_metadata: 0,
+                not_indexed: 7,
+                skipped: 0,
+                failed: 0,
+                no_longer_in_library: None,
+                up_to_date_percent: Some(80.0),
+            }
+        );
+    }
+
+    #[test]
+    fn coverage_excludes_skips_and_counts_absent_attachments() {
+        let deletion = Deletion::Delete(vec!["GONE0001".into(), "GONE0002".into()]);
+        let coverage =
+            Coverage::count(actions(&[(Action::Unchanged, 1), (Action::UpdateMetadata, 3)]), 2, 1, Some(&deletion));
+        assert_eq!(coverage.pdf_attachments, 4, "skipped attachments are not in the share");
+        assert_eq!(coverage.skipped, 2);
+        assert_eq!(coverage.failed, 1);
+        assert_eq!(coverage.update_metadata, 3);
+        assert_eq!(coverage.no_longer_in_library, Some(2));
+        assert_eq!(coverage.up_to_date_percent, Some(25.0));
+
+        let refused = Coverage::count([], 0, 0, Some(&Deletion::Refused(12)));
+        assert_eq!(refused.no_longer_in_library, Some(12));
+        assert_eq!(refused.up_to_date_percent, None, "no PDF attachments, no share");
+        let incomplete = Coverage::count([Action::Index], 0, 1, Some(&Deletion::IncompleteListing));
+        assert_eq!(incomplete.no_longer_in_library, None, "an incomplete listing proves nothing");
+        assert_eq!(incomplete.up_to_date_percent, Some(0.0), "an absent collection indexes nothing");
     }
 
     #[test]

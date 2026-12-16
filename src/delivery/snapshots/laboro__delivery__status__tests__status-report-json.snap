@@ -1,0 +1,64 @@
+---
+source: src/delivery/status.rs
+expression: "serde_json::to_string_pretty(&report).expect(\"serializes\")"
+---
+{
+  "configuration": {
+    "file": "/home/u/.config/laboro/config.toml",
+    "zotero_library": "users/0",
+    "zotero_local_api": "http://localhost:23119/api/",
+    "qdrant_url": "http://localhost:6334/",
+    "collection": "zotero",
+    "embedding_model": "qwen3-embedding:0.6b",
+    "embedding_url": "http://localhost:11434/v1",
+    "embedding_dimensions": 1024,
+    "mineru_url": "http://127.0.0.1:8000/",
+    "mineru_tier": "standard",
+    "enrichment_model": "gemma4:e2b",
+    "search_mode": "hybrid"
+  },
+  "scope": {
+    "all": true,
+    "collections": [],
+    "items": []
+  },
+  "qdrant": {
+    "status": "ok",
+    "server_version": "1.20.3",
+    "collection": "zotero",
+    "exists": true,
+    "points": 5120,
+    "dense_size": 1024,
+    "keyword_index": "current"
+  },
+  "zotero": {
+    "status": "ok",
+    "pdf_attachments": 50,
+    "skipped": 2,
+    "failed": 0
+  },
+  "coverage": {
+    "status": "ok",
+    "pdf_attachments": 50,
+    "up_to_date": 40,
+    "reindex": 3,
+    "update_metadata": 0,
+    "not_indexed": 7,
+    "skipped": 2,
+    "failed": 0,
+    "no_longer_in_library": 1,
+    "up_to_date_percent": 80.0
+  },
+  "mineru_cache": {
+    "status": "ok",
+    "directory": "/cache/laboro/mineru",
+    "entries": 47,
+    "bytes": 123456789
+  },
+  "enrichment_cache": {
+    "status": "ok",
+    "directory": "/cache/laboro/enrichment",
+    "entries": 0,
+    "bytes": 0
+  }
+}

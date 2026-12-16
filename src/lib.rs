@@ -44,12 +44,14 @@ mod build_support;
 #[cfg(test)]
 mod schema_codegen_tests;
 
-/// Binary entry point: parses the command line and runs the selected command.
+/// Binary entry point: installs the log subscriber, parses the command line and runs the
+/// selected command.
 ///
 /// The binary target is a one-line wrapper over this function so the whole
 /// module tree is compiled once, as part of the library.
 #[doc(hidden)]
 pub async fn run() -> std::process::ExitCode {
+    delivery::output::init_tracing();
     delivery::cli::run().await
 }
 

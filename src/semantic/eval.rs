@@ -9,6 +9,7 @@ use std::fmt::Write as _;
 
 use serde::{Deserialize, Serialize};
 
+use crate::semantic::progress::Progress;
 use crate::semantic::search::{SearchError, SearchHit, SearchMode, Searcher, SemanticFilters};
 use crate::text::safe_text;
 
@@ -250,17 +251,20 @@ impl Report {
 }
 
 /// Runs every query through the search with the default filters and summarizes the ranks. `mode`
-/// overrides `[search].mode`; the report names the mode that ran.
+/// overrides `[search].mode`; the report names the mode that ran. Each query is one `progress` target.
 pub(crate) async fn run(
     searcher: &Searcher,
     queries: &[Query],
     limit: u64,
     mode: Option<SearchMode>,
+    progress: &dyn Progress,
 ) -> Result<Report, EvalError> {
     let filters = SemanticFilters::default();
     let mode = searcher.effective_mode(mode);
     let mut results = Vec::with_capacity(queries.len());
+    progress.planned(queries.len());
     for (position, query) in queries.iter().enumerate() {
+        progress.started(&format!("query {}: {}", position + 1, safe_text(&query.text)));
         let hits =
             searcher.search(&query.text, limit, &filters, Some(mode)).await.map_err(|source| EvalError::Search {
                 index: position + 1,
@@ -272,6 +276,7 @@ pub(crate) async fn run(
             kind: query.kind.clone(),
             rank: first_rank(query, &hits),
         });
+        progress.finished(None);
     }
     Ok(summarize(results, mode, limit))
 }

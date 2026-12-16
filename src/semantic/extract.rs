@@ -18,6 +18,8 @@ use crate::semantic::mineru::MineruConfig;
 use crate::semantic::mineru::chunker::{ChunkingConfig, chunk_document};
 use crate::semantic::mineru::client::{MineruClient, MineruError};
 use crate::semantic::mineru::document::{self, DocumentError};
+use crate::semantic::progress::{Progress, Stage};
+use crate::text::safe_text;
 use crate::zotero::contracts::ReadError;
 use crate::zotero::indexing::IndexingSource;
 use crate::zotero::indexing_service::IndexingSourceError;
@@ -152,7 +154,8 @@ pub(crate) struct Prepared {
 }
 
 impl TargetRow {
-    fn new(parent_key: String, attachment_key: String) -> Self {
+    /// An uninspected row: unavailable until planning fills it in.
+    pub(crate) fn new(parent_key: String, attachment_key: String) -> Self {
         Self {
             parent_key,
             attachment_key,
@@ -189,6 +192,11 @@ impl TargetRow {
     pub(crate) fn is_cached(&self) -> bool {
         self.status == TargetStatus::Cached
     }
+
+    /// The parent title and attachment key, for progress displays.
+    pub(crate) fn label(&self) -> String {
+        format!("{} [{}]", safe_text(self.parent_title.as_deref().unwrap_or("(untitled)")), self.attachment_key)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -209,6 +217,17 @@ pub(crate) struct TargetOutcome {
 }
 
 impl TargetOutcome {
+    /// One progress line: no secrets and no local paths.
+    pub(crate) fn line(&self) -> String {
+        format!(
+            "index: progress: {:?} {}/{}: {}",
+            self.kind,
+            self.parent_key,
+            self.attachment_key,
+            safe_text(&self.message)
+        )
+    }
+
     fn new(row: &TargetRow, kind: OutcomeKind, message: impl Into<String>) -> Self {
         Self {
             parent_key: row.parent_key.clone(),
@@ -418,17 +437,15 @@ impl<S: IndexingSource> ExtractService<S> {
             .map_err(ExtractError::from)
     }
 
-    /// Extracts every target that needs it, forwarding each terminal outcome
-    /// to `on_outcome` as soon as it is known.
-    pub(crate) async fn execute<F>(
+    /// Extracts every target that needs it, reporting each terminal outcome's line to `progress`
+    /// as soon as it is known.
+    pub(crate) async fn execute(
         &self,
         plan: ExtractPlan,
         cancel: &CancellationToken,
-        mut on_outcome: F,
-    ) -> Vec<TargetOutcome>
-    where
-        F: FnMut(&TargetOutcome),
-    {
+        progress: &dyn Progress,
+    ) -> Vec<TargetOutcome> {
+        progress.planned(plan.rows.len());
         let mut outcomes = Vec::with_capacity(plan.rows.len());
         for row in &plan.rows {
             let outcome = match (row.status, &row.prepared) {
@@ -441,22 +458,36 @@ impl<S: IndexingSource> ExtractService<S> {
                 (TargetStatus::NeedsExtraction(_), Some(_)) if cancel.is_cancelled() => {
                     TargetOutcome::new(row, OutcomeKind::Failed, "cancelled before this target")
                 }
-                (TargetStatus::NeedsExtraction(_), Some(prepared)) => match self.extract_one(prepared, cancel).await {
-                    Ok(chunks) => {
-                        TargetOutcome::new(row, OutcomeKind::Extracted, format!("extraction cached ({chunks} chunks)"))
+                (TargetStatus::NeedsExtraction(_), Some(prepared)) => {
+                    progress.started(&row.label());
+                    match self.extract_one(prepared, cancel, progress).await {
+                        Ok(chunks) => TargetOutcome::new(
+                            row,
+                            OutcomeKind::Extracted,
+                            format!("extraction cached ({chunks} chunks)"),
+                        ),
+                        Err(error) => {
+                            TargetOutcome::new(row, OutcomeKind::Failed, format!("extraction failed: {error}"))
+                        }
                     }
-                    Err(error) => TargetOutcome::new(row, OutcomeKind::Failed, format!("extraction failed: {error}")),
-                },
+                }
             };
-            on_outcome(&outcome);
+            progress.finished(Some(&outcome.line()));
             outcomes.push(outcome);
         }
         outcomes
     }
 
     /// Extracts one target and returns the number of chunks the result yields.
-    async fn extract_one(&self, prepared: &Prepared, cancel: &CancellationToken) -> Result<usize, ExtractError> {
+    async fn extract_one(
+        &self,
+        prepared: &Prepared,
+        cancel: &CancellationToken,
+        progress: &dyn Progress,
+    ) -> Result<usize, ExtractError> {
+        progress.stage(Stage::Extract);
         let structured = self.extract_to_cache(prepared, cancel).await?;
+        progress.stage(Stage::Chunk);
         match chunk_document(&document::parse(&structured)?, &self.chunking).len() {
             0 => Err(no_chunks(&self.config)),
             count => Ok(count),
@@ -544,6 +575,17 @@ mod tests {
         assert!(is_not_found(&api(404)));
         assert!(!is_not_found(&api(500)));
         assert!(!is_not_found(&IndexingSourceError::Decode("x".into())));
+    }
+
+    #[test]
+    fn outcome_lines_keep_the_plain_format() {
+        let mut row = TargetRow::new("PARENT01".into(), "ATTACH01".into());
+        row.parent_title = Some("A\nTitle".into());
+        assert_eq!(row.label(), "A Title [ATTACH01]");
+        let outcome = TargetOutcome::new(&row, OutcomeKind::Failed, "extraction failed: boom\nbad");
+        assert_eq!(outcome.line(), "index: progress: Failed PARENT01/ATTACH01: extraction failed: boom bad");
+        let cached = TargetOutcome::new(&row, OutcomeKind::Cached, "valid extraction exists");
+        assert_eq!(cached.line(), "index: progress: Cached PARENT01/ATTACH01: valid extraction exists");
     }
 
     #[test]
