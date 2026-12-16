@@ -31,8 +31,8 @@ use crate::zotero::driver::{TransportEnablement, ZoteroDriver};
 #[command(name = "laboro")]
 #[command(about = "Zotero research workflows over MCP, with a semantic index of your library's PDFs")]
 pub(crate) struct Cli {
-    /// Explicit configuration file; omit to use the platform default
-    /// (absent platform default is valid and means built-in defaults).
+    /// Configuration file; omit to use ~/.config/laboro/config.toml or the platform configuration
+    /// directory (`laboro config path` shows which). Without any file, built-in defaults apply.
     #[arg(long = "config", value_name = "PATH", global = true)]
     pub(crate) config: Option<std::path::PathBuf>,
     #[command(subcommand)]
@@ -47,6 +47,19 @@ pub(crate) enum Command {
     /// Manage the semantic index.
     #[command(subcommand)]
     Index(IndexCommand),
+    /// Create and locate the configuration file.
+    #[command(subcommand)]
+    Config(ConfigCommand),
+}
+
+/// Subcommands for the `config` command.
+#[derive(Subcommand)]
+pub(crate) enum ConfigCommand {
+    /// Print a complete, commented default configuration to stdout, for example
+    /// `laboro config init > ~/.config/laboro/config.toml`.
+    Init,
+    /// Print the configuration file that would be loaded and the cache directory.
+    Path,
 }
 
 /// Subcommands for the `index` command.
@@ -137,9 +150,47 @@ pub(crate) async fn run() -> std::process::ExitCode {
         Command::Index(IndexCommand::Sync(args)) => run_index_sync(source, args).await,
         Command::Index(IndexCommand::Rebuild) => run_index_rebuild(source).await,
         Command::Index(IndexCommand::Eval(args)) => run_index_eval(source, args).await,
+        Command::Config(ConfigCommand::Init) => {
+            print!("{}", crate::config::SAMPLE_TOML);
+            Ok(std::process::ExitCode::SUCCESS)
+        }
+        Command::Config(ConfigCommand::Path) => Ok(run_config_path(source)),
     };
     match result {
         Ok(code) => code,
+        Err(error) => {
+            eprintln!("error: {error:#}");
+            std::process::ExitCode::FAILURE
+        }
+    }
+}
+
+/// `config path`: the configuration file discovery selects (or the candidates) and the cache directory.
+fn run_config_path(source: ConfigSource) -> std::process::ExitCode {
+    match &source {
+        ConfigSource::Explicit(path) => {
+            let state = if path.is_file() {
+                ""
+            } else {
+                " (missing)"
+            };
+            println!("config file: {}{state}", path.display());
+        }
+        ConfigSource::Default => match crate::config::discovered_config_path() {
+            Some(path) => println!("config file: {}", path.display()),
+            None => {
+                println!("config file: none, using built-in defaults; looked for:");
+                for candidate in crate::config::config_candidates() {
+                    println!("  {}", candidate.display());
+                }
+            }
+        },
+    }
+    match load_config(source) {
+        Ok(resolved) => {
+            println!("cache dir:   {}", resolved.storage().cache_dir.display());
+            std::process::ExitCode::SUCCESS
+        }
         Err(error) => {
             eprintln!("error: {error:#}");
             std::process::ExitCode::FAILURE

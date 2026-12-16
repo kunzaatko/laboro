@@ -24,12 +24,19 @@ If none exists, configuration resolves from defaults and environment overrides a
 - **THEN** the XDG file is loaded and the platform file is ignored
 
 ### Requirement: The CLI SHALL print a default configuration
-`laboro config init` SHALL print to stdout a complete configuration in which every namespace and key appears with its default value or, where there is no default, a commented placeholder and an explanation. The printed text SHALL load without error as the only configuration file, and SHALL contain no secrets. It SHALL NOT write files. `laboro config path` SHALL print the configuration file that discovery selects (or the candidates when none exists) and the resolved cache directory.
+`laboro config init` SHALL print to stdout a complete configuration in which every namespace and key appears with its default value or, where there is no default, a commented placeholder and an explanation. `[embedding]`, which has no default model, SHALL hold the recommended local setup (Ollama with `qwen3-embedding:0.6b`). The printed text SHALL load without error as the only configuration file, and SHALL contain no secrets. It SHALL NOT write files.
 
 #### Scenario: Instantiating a configuration
 - **WHEN** a user runs `laboro config init > ~/.config/laboro/config.toml`
-- **THEN** the next command loads that file without error and behaves as with no configuration file
+- **THEN** the next command loads that file without error, resolves every other namespace to the built-in defaults, and can index with a local Ollama
 
 #### Scenario: Configuration sample stays current
 - **WHEN** a configuration key is added, removed or its default changes
 - **THEN** a test fails until the `config init` output reflects it
+
+### Requirement: The CLI SHALL show the configuration location
+`laboro config path` SHALL print the configuration file that discovery selects, or the candidates when none exists, and the resolved cache directory.
+
+#### Scenario: No configuration file
+- **WHEN** no candidate file exists and `--config` is not given
+- **THEN** it prints both candidate paths and the default cache directory

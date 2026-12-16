@@ -30,6 +30,10 @@ use crate::zotero::indexing_source::LibraryIdentity;
 
 // TODO: library_id="0" is a bit weird. How is it used later in the pipeline? <17-09-2026>
 
+/// The annotated default configuration printed by `laboro config init`. Tests keep it equal to
+/// the built-in defaults and naming every key of the grammar.
+pub(crate) const SAMPLE_TOML: &str = include_str!("sample.toml");
+
 /// Built-in default root (lowest precedence), written in the documented V1
 /// grammar. Namespaces that are absent here stay absent unless a higher
 /// source introduces them.
@@ -970,6 +974,59 @@ local_base_url = "http://127.0.0.1:23119/api/"
         assert_eq!(resolved.zotero().local_base_url.as_str(), "http://env-extra:1/");
         let resolved = ok(Some(toml_with_env), &[]);
         assert_eq!(resolved.zotero().local_base_url.as_str(), "http://127.0.0.1:23119/api/");
+    }
+
+    #[test]
+    fn sample_resolves_to_the_built_in_defaults() {
+        let sample = ok(Some(SAMPLE_TOML), &[]);
+        let defaults = ok(None, &[]);
+        assert_eq!(format!("{:?}", sample.zotero()), format!("{:?}", defaults.zotero()));
+        assert_eq!(sample.storage(), defaults.storage());
+        assert_eq!(format!("{:?}", sample.mineru()), format!("{:?}", defaults.mineru()));
+        assert_eq!(format!("{:?}", sample.chunking()), format!("{:?}", defaults.chunking()));
+        assert_eq!(format!("{:?}", sample.qdrant()), format!("{:?}", defaults.qdrant()));
+        assert_eq!(format!("{:?}", sample.search()), format!("{:?}", defaults.search()));
+        assert!(sample.enrichment().is_none());
+        // `[embedding]` has no default; the sample carries the recommended local setup.
+        assert_eq!(sample.embedding().expect("sample configures embedding").model, "qwen3-embedding:0.6b");
+    }
+
+    #[test]
+    fn sample_names_every_namespace_and_key() {
+        // Field names are read from the grammar source, so a new key fails this test until the
+        // sample shows it (commented out when it has no default).
+        let grammar = include_str!("grammar.rs");
+        let mut current: Option<&str> = None;
+        let mut missing = Vec::new();
+        for line in grammar.lines() {
+            let line = line.trim();
+            if let Some(rest) = line.strip_prefix("pub(crate) struct ") {
+                current = rest.split_whitespace().next().filter(|name| name.ends_with("Raw"));
+            } else if line == "}" {
+                current = None;
+            } else if let (Some(owner), Some(rest)) = (current, line.strip_prefix("pub(crate) ")) {
+                let Some((field, _)) = rest.split_once(':') else {
+                    continue;
+                };
+                let present = if owner == "RootRaw" {
+                    SAMPLE_TOML.lines().any(|l| l.trim_start_matches("# ").starts_with(&format!("[{field}]")))
+                } else {
+                    SAMPLE_TOML.lines().any(|l| l.trim_start_matches("# ").starts_with(&format!("{field} = ")))
+                };
+                if !present {
+                    missing.push(format!("{owner}.{field}"));
+                }
+            }
+        }
+        assert!(missing.is_empty(), "config sample lacks: {missing:?}");
+    }
+
+    #[test]
+    fn readme_shows_the_sample() {
+        assert!(
+            include_str!("../../README.md").contains(SAMPLE_TOML),
+            "README must embed src/config/sample.toml verbatim"
+        );
     }
 
     #[test]
