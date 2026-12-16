@@ -17,8 +17,8 @@ Prerequisites:
 - [`just`](https://github.com/casey/just) task runner
 - [`uv`](https://docs.astral.sh/uv/) (pre-commit hooks)
 - [`cargo-nextest`](https://nexte.st/) (for tests)
-- Podman, only if using the optional local Qdrant service (see
-  [Local Qdrant](#local-qdrant))
+- Podman, only if using the optional local services pod (see
+  [Local services](#local-services))
 - [`git-cliff`](https://git-cliff.org/) (for changelog, release only)
 - [`cargo-release`](https://github.com/crate-ci/cargo-release) (release only)
 
@@ -105,43 +105,46 @@ collections and items with a unique prefix (process ID + timestamp) and
 cleans up via a `WriteFixtureGuard` that supports explicit cleanup (failures
 surface as test errors) with an RAII fallback for unexpected exits.
 
-### Local Qdrant
+### Local services
+
+`just services-up [tier]` runs the pinned Qdrant and MinerU API server in one
+Podman pod named `laboro`, publishing only on loopback: Qdrant REST at
+`127.0.0.1:6333`, gRPC at `127.0.0.1:6334`, MinerU at `127.0.0.1:8000`.
+`just services-ready` waits for Qdrant's `/readyz` and MinerU's `/v1/health`,
+`just services-logs [qdrant|mineru]` follows the logs, and `just services-down`
+removes the pod. The volumes `laboro-qdrant-data` (Qdrant storage) and
+`laboro-mineru-models` (MinerU models) are never deleted by these recipes.
+`services-up` refuses to replace an existing pod; to change the tier, run
+`services-down` first.
+
+MinerU publishes no CPU image, so `just mineru-image` builds one from
+`deploy/mineru/Containerfile` (Python 3.12 slim with the pinned `mineru`); the
+first `services-up` builds it when it is missing. In the container MinerU runs
+on CPU (ONNX Runtime and llama.cpp). On macOS a container cannot use the Apple
+GPU: run `just services-up none` (Qdrant only) and `just mineru-serve [tier]`,
+which runs the pinned server natively in the foreground through `uvx`;
+`just mineru-ready` checks either server's health endpoint. On Linux with an
+NVIDIA GPU, build with `just mineru-image '[torch]'` and set
+`MINERU_PODMAN_ARGS` (see the `justfile`). Laboro only talks to these services
+over HTTP and gRPC and never starts them.
+
+Ports, the pod name and the volume names are `justfile` variables, so a second
+pod can run next to the default one:
+
+```bash
+just SERVICES_POD=laboro-test QDRANT_PORT=7333 QDRANT_GRPC_PORT=7334 MINERU_PORT=8001 \
+  QDRANT_VOLUME=laboro-test-qdrant-data MINERU_VOLUME=laboro-test-mineru-models services-up flash
+```
 
 An optional ignored test (`live_store_roundtrip`) exercises the Qdrant store
 against a local Qdrant 1.20.3 service using the pinned `qdrant-client` 1.20.0.
 It is not part of normal test runs, never starts a service, and works in a
-uniquely named temporary collection that it removes afterward.
-
-Start the Podman service and wait for its REST readiness endpoint:
-
-```bash
-just qdrant-start
-just qdrant-ready
-```
-
-The service publishes REST at `127.0.0.1:6333` and gRPC at
-`127.0.0.1:6334`. It stores data in the named volume
-`laboro-qdrant-data`. `just qdrant-start` refuses to replace an existing
-container named `laboro-qdrant`; `just qdrant-stop` stops and removes only
-that disposable container and preserves the volume.
-
-Run the ignored test by setting the gRPC endpoint:
+uniquely named temporary collection that it removes afterward. Run it by
+setting the gRPC endpoint:
 
 ```bash
 QDRANT_URL=http://127.0.0.1:6334 cargo nextest run --locked --all-features --run-ignored ignored-only -E 'test(live_store_roundtrip)'
 ```
-
-Stop and remove the container when finished; the named data volume remains:
-
-```bash
-just qdrant-stop
-```
-
-### Local MinerU
-
-`just mineru-serve [tier]` runs the pinned MinerU API server in the foreground
-(through `uvx`); `just mineru-ready` checks its health endpoint. Laboro
-only talks to it over HTTP and never starts it.
 
 ### Pre-commit hooks
 

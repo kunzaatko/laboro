@@ -23,5 +23,5 @@
 
 - [x] 5.1 Publish the crate to crates.io from a dist custom publish job; make the package build from its `.crate` (`cargo publish --dry-run`).
 - [x] 5.2 Rename the Homebrew formula to `laboro` with a `formula_renames.json` entry in the tap.
-- [ ] 5.3 Run Qdrant and MinerU in one Podman pod; keep the native `mineru-serve` recipe.
-- [ ] 5.4 Remove the unused `gen-schema` recipe; convert the ARCHITECTURE diagram to Mermaid.
+- [x] 5.3 Run Qdrant and MinerU in one Podman pod; keep the native `mineru-serve` recipe.
+- [x] 5.4 Remove the unused `gen-schema` recipe; convert the ARCHITECTURE diagram to Mermaid.

@@ -150,6 +150,7 @@ laboro (root crate)
 ├── tests/                 # laboro-tests member (live Zotero integration tests)
 ├── openapi/               # Zotero web API OpenAPI document (Progenitor input)
 ├── build_support/         # build-time client and httpmock helper generation
+├── deploy/mineru/         # MinerU image for the local services pod (Podman)
 ├── openspec/              # change proposals, designs, specs, tasks
 └── build.rs               # build-support coordinator
 ```
@@ -170,7 +171,8 @@ declared in that document.
 - The Qdrant store has ignored live tests (`live_store_roundtrip`;
   `live_keyword_and_hybrid_queries`, which needs Qdrant 1.20+). Both need
   `QDRANT_URL` and use a temporary collection.
-- Developer services: `just qdrant-start` (Podman) and `just mineru-serve`.
+- Developer services: `just services-up` runs Qdrant and MinerU in one Podman
+  pod; `just mineru-serve` runs MinerU natively (for the Apple GPU).
 - Release `just release <patch|minor|major>` (cargo-release, cargo-dist, signed
   tags, git-cliff).
 - Edition 2024, stable Rust; `Cargo.toml` `rust-version` is the declared

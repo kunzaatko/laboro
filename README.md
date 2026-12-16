@@ -25,14 +25,27 @@ an interrupted `index sync` is simply run again. See
 
 - **Zotero 7+** running, with the local API enabled (Settings > Advanced >
   "Allow other applications on this computer to communicate with Zotero").
-- **Qdrant 1.20 or newer**: `just qdrant-start` (Podman; gRPC on
-  `localhost:6334`), then `just qdrant-ready`. Keyword and hybrid search need
-  1.20; with an older server set `[search].mode = "dense"`.
-- **MinerU 4.x API server**: `just mineru-serve` runs a pinned server in the
+- **Qdrant 1.20 or newer** and a **MinerU 4.x API server**. `just services-up
+  [tier]` runs both, pinned, in one Podman pod: Qdrant REST and gRPC on
+  `127.0.0.1:6333` and `127.0.0.1:6334`, MinerU on `127.0.0.1:8000`. Wait for
+  them with `just services-ready`; `just services-down` removes the pod and
+  keeps the named volumes with the Qdrant data (`laboro-qdrant-data`) and the
+  MinerU models (`laboro-mineru-models`, about 1.4 GB, downloaded on first
+  use). The first `services-up` builds the MinerU image (`just mineru-image`,
+  about 1 GB). Keyword and hybrid search need Qdrant 1.20; with an older server
+  set `[search].mode = "dense"`.
+
+  The containerised MinerU runs on CPU; a container on macOS cannot use the
+  Apple GPU. For GPU speed on a Mac, run `just services-up none` (Qdrant only)
+  and `just mineru-serve [tier]`, which runs the pinned server natively in the
   foreground on `127.0.0.1:8000` (needs [`uv`](https://docs.astral.sh/uv/)).
-  The first parse loads models. Parsed results are cached, so each PDF is
-  parsed once. Choosing a tier (`tier` in `[mineru]`; `just mineru-serve
-  <tier>` sets the server's ceiling):
+  On Linux, an NVIDIA GPU can be passed to the pod (see `MINERU_PODMAN_ARGS` in
+  the `justfile`). `standard` and `advanced` load a 1.2B VLM through llama.cpp,
+  which does not fit a Podman machine with 2 GB of memory; give it more
+  (`podman machine set --memory`) or choose a lower tier.
+
+  Parsed results are cached, so each PDF is parsed once. Choosing a tier
+  (`tier` in `[mineru]`; the server's tier sets the ceiling):
 
   | Tier | Equations | Time per page (Apple silicon GPU) | Use for |
   |---|---|---|---|

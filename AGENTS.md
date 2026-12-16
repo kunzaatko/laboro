@@ -20,6 +20,10 @@ just test-gate        # final gate: every test, including live Zotero web API wr
 just clean            # cargo clean
 just changelog        # regenerate CHANGELOG.md (requires GITHUB_TOKEN or gh)
 just release <level> # cargo-release: patch|minor|major (--dry-run to preview)
+just services-up [tier] # Qdrant + MinerU in one Podman pod (tier `none`: Qdrant only)
+just services-ready   # wait for Qdrant /readyz and MinerU /v1/health
+just services-down    # remove the pod; keeps the Qdrant data and MinerU model volumes
+just mineru-serve [tier] # native MinerU in the foreground (Apple GPU on macOS)
 ```
 
 CI gates (must pass before merge):
@@ -66,8 +70,9 @@ tests/                       # laboro-tests workspace member
 tests/src/                   # shared test support (fixtures, guards, helpers)
 tests/tests/                 # integration tests (integration/{read,write}.rs; need live Zotero)
 openspec/                    # OpenSpec changes: design, proposals, specs, tasks
-.github/workflows/           # CI: lint, unit-tests (ci profile), release
-justfile                     # task runner (format, test, build, release, qdrant, mineru)
+.github/workflows/           # CI: lint, unit-tests (ci profile), release (dist), publish-crates
+deploy/mineru/Containerfile  # MinerU API server image for the services pod (CPU)
+justfile                     # task runner (format, test, build, release, services pod, mineru)
 Cargo.toml                   # workspace root + root crate manifest (edition 2024)
 tests/Cargo.toml             # tests workspace member manifest
 rustfmt.toml                 # rustfmt config (max_width=120)
@@ -97,8 +102,9 @@ edits:
   (`PAYLOAD_VERSION` and `CHUNKER_VERSION` are part of the fingerprint, so bump them
   when payload or chunk output changes). Only unscoped `sync --all` deletes, and
   never on an incomplete or empty listing; large deletions need `--force`.
-- MinerU is an external 4.x API server (`just mineru-serve`); Laboro is an
-  HTTP client of `/v1/tasks` and never starts it. Result ZIPs are cached
+- MinerU is an external 4.x API server (`just services-up` runs it with Qdrant
+  in a Podman pod, `just mineru-serve` natively); Laboro is an HTTP client of
+  `/v1/tasks` and never starts it. Result ZIPs are cached
   unchanged under `<cache_dir>/mineru`.
 - One advisory file lock (`<cache_dir>/index.lock`) serialises writing index
   commands; dry runs and the MCP server take none.
