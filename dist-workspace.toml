@@ -11,6 +11,8 @@ ci = "github"
 installers = ["shell", "powershell", "homebrew"]
 # Publish jobs to run in CI
 publish-jobs = ["homebrew", "./publish-crates"]
+# The crates.io job only needs to read the repository (the token is a secret)
+github-custom-job-permissions = { "publish-crates" = { contents = "read" } }
 # Post-announce jobs to run in CI
 post-announce-jobs = ["./patch-release"]
 # A GitHub repo to push Homebrew formulas to

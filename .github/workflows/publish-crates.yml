@@ -2,6 +2,8 @@
 # `laboro` crate to crates.io from the release tag. Needs the repository secret
 # CARGO_REGISTRY_TOKEN (a crates.io token with the publish-update scope). The
 # release workflow only calls it for tag pushes and skips prereleases.
+# It declares no permissions: a called workflow may not ask for more than the
+# calling job grants, which dist sets from `github-custom-job-permissions`.
 name: Publish to crates.io
 
 on:
@@ -10,9 +12,6 @@ on:
       plan:
         required: true
         type: string
-
-permissions:
-  contents: read
 
 jobs:
   publish-crates:
