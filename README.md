@@ -1,9 +1,5 @@
 # Laboro
 
-*Laboro* is Latin for "I work". It does the laborious part of research
-with a Zotero library: reading the papers, indexing them, and finding the
-passage you need.
-
 Laboro is a Rust application that serves Zotero research workflows over MCP
 and can index the PDFs of a Zotero library into Qdrant for semantic search.
 
@@ -361,6 +357,16 @@ serve extracted content from the MinerU cache only (they never extract; run
   and how long a full sync takes.
 - **Missing filters**: what would you want to narrow a search by that is not
   in the list above (for example attachment, section, or date added)?
+
+## About the name
+
+**Laboro** is Latin for "I work" or "I toil" (*laborare*), and it's also a piece of hidden history behind the word "robot."
+
+When Karel Čapek was writing the play *R.U.R.* (1920), which introduced the word to the world, he first considered calling the artificial workers *laboři*, from the Latin *labor*. He wasn't satisfied with it and asked his brother Josef, who suggested *roboti*, from the Czech *robota*, meaning forced labor or drudgery.
+
+Laboro takes the road not taken. Like Zotero, whose name is loosely derived from the Albanian *zotëroj* ("to master"), it borrows an old word about effort and mastery and reshapes it into something short and memorable. The tedious work of tagging, enriching and searching your library gets done for you, so you can spend your time reading.
+
+It also starts with *lab*, which suits a research tool, and it happens to sound a bit like *labyrinth*, which is no etymological connection, just a happy accident. A large reference library can feel like a maze, and Laboro is meant to be your Ariadne's thread through it.
 
 ## Development
 
