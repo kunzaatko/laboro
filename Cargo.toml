@@ -1,13 +1,19 @@
 [package]
-name = "zotero-mcp"
+name = "laboro"
 version = "0.2.0"
 edition = "2024"
 authors = ["Martin Kunz <martin.kunz@gmail.com>"]
 license = "MIT"
-description = "MCP server and RAG indexing pipeline for Zotero"
-repository = "https://github.com/kunzaatko/zotero-mcp"
-# homepage = "https://github.com/kunzaatko/zotero-mcp" # TODO: Update the home page when the documentation is available
+description = "Zotero research workflows over MCP, with a semantic index of your library's PDFs"
+repository = "https://github.com/kunzaatko/laboro"
+readme = "README.md"
+keywords = ["zotero", "mcp", "rag", "qdrant", "research"]
+categories = ["command-line-utilities", "science"]
 rust-version = "1.94"
+# The published crate holds what the build needs (`build.rs`, `build_support/`,
+# the OpenAPI document) and the sources with their unit-test fixtures and
+# snapshots; `tests/` is the unpublished `laboro-tests` member.
+include = ["/src", "/build.rs", "/build_support", "/openapi", "/examples", "/README.md", "/LICENSE"]
 
 [workspace]
 members = ["tests"]
@@ -17,7 +23,7 @@ resolver = "3"
 workspace = true
 
 [[bin]]
-name = "zotero-mcp"
+name = "laboro"
 path = "src/main.rs"
 
 [dependencies]
@@ -197,6 +203,16 @@ regex = "1"
 # `CancellationToken` for Ctrl-C handling during extraction.
 tokio-util = { version = "0.7.19", default-features = false }
 
+# Terminal progress for the index commands: a redrawn bar with ETA, lines printed above it, and
+# `suspend` so log lines do not tear it. Justified: terminal detection, rate-limited redraw and
+# multi-line output are far more than a small hand-written renderer (laboro-cli proposal).
+indicatif = "0.18"
+
+# UTF-8 tables: the index commands' summary on terminals and the `list_tools` example's view of
+# the MCP tool surface. The `custom_styling` feature makes comfy-table strip the manual ANSI
+# escape sequences the example embeds in cells when measuring column widths.
+comfy-table = { version = "8", features = ["custom_styling"] }
+
 [features]
 test-support = []
 
@@ -233,10 +249,6 @@ prettyplease = "0.3"
 # without live HTTP (design.md: "Use Progenitor-generated HTTP mocks for
 # client-level unit tests").
 httpmock = "0.9"
-# Pretty UTF-8 table rendering for the `list_tools` example, which observes the
-# MCP tool surface. The `custom_styling` feature makes comfy-table strip the
-# manual ANSI escape sequences we embed in cells when measuring column widths.
-comfy-table = { version = "8", features = ["custom_styling"] }
 # Terminal-width detection so the `list_tools` example can size and center its
 # table, with a graceful fallback when output is piped or headless.
 terminal_size = "0.4"

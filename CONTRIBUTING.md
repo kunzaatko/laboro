@@ -6,8 +6,8 @@ See the [README](README.md) for the quick start (Qdrant, MinerU, Ollama,
 configuration) and `index` command examples.
 
 ```bash
-git clone https://github.com/kunzaatko/zotero-mcp.git
-cd zotero-mcp
+git clone https://github.com/kunzaatko/laboro.git
+cd laboro
 just setup-dev     # creates .env from .env.example + installs pre-commit hooks
 just build         # verify the build works
 ```
@@ -17,8 +17,8 @@ Prerequisites:
 - [`just`](https://github.com/casey/just) task runner
 - [`uv`](https://docs.astral.sh/uv/) (pre-commit hooks)
 - [`cargo-nextest`](https://nexte.st/) (for tests)
-- Podman, only if using the optional local Qdrant service (see
-  [Local Qdrant](#local-qdrant))
+- Podman, only if using the optional local services pod (see
+  [Local services](#local-services))
 - [`git-cliff`](https://git-cliff.org/) (for changelog, release only)
 - [`cargo-release`](https://github.com/crate-ci/cargo-release) (release only)
 
@@ -61,8 +61,8 @@ The Zotero web API answers 403 when it is called often, so don't run the write s
 
 ### Running tests
 
-The project is a Cargo workspace with a root crate (`zotero-mcp`) and a tests
-member (`zotero-mcp-tests` at `tests/`). Use the `just` recipes for focused
+The project is a Cargo workspace with a root crate (`laboro`) and a tests
+member (`laboro-tests` at `tests/`). Use the `just` recipes for focused
 test execution:
 
 ```bash
@@ -92,7 +92,7 @@ Integration tests require a running Zotero instance. They fail clearly with an
 actionable message when prerequisites are missing.
 
 **Read integration tests** use seeded fixtures managed by the
-`zotero-mcp-test-helper` binary:
+`laboro-test-helper` binary:
 
 ```bash
 just test-integration-read-bootstrap   # sync fixtures before tests
@@ -105,43 +105,46 @@ collections and items with a unique prefix (process ID + timestamp) and
 cleans up via a `WriteFixtureGuard` that supports explicit cleanup (failures
 surface as test errors) with an RAII fallback for unexpected exits.
 
-### Local Qdrant
+### Local services
+
+`just services-up [tier]` runs the pinned Qdrant and MinerU API server in one
+Podman pod named `laboro`, publishing only on loopback: Qdrant REST at
+`127.0.0.1:6333`, gRPC at `127.0.0.1:6334`, MinerU at `127.0.0.1:8000`.
+`just services-ready` waits for Qdrant's `/readyz` and MinerU's `/v1/health`,
+`just services-logs [qdrant|mineru]` follows the logs, and `just services-down`
+removes the pod. The volumes `laboro-qdrant-data` (Qdrant storage) and
+`laboro-mineru-models` (MinerU models) are never deleted by these recipes.
+`services-up` refuses to replace an existing pod; to change the tier, run
+`services-down` first.
+
+MinerU publishes no CPU image, so `just mineru-image` builds one from
+`deploy/mineru/Containerfile` (Python 3.12 slim with the pinned `mineru`); the
+first `services-up` builds it when it is missing. In the container MinerU runs
+on CPU (ONNX Runtime and llama.cpp). On macOS a container cannot use the Apple
+GPU: run `just services-up none` (Qdrant only) and `just mineru-serve [tier]`,
+which runs the pinned server natively in the foreground through `uvx`;
+`just mineru-ready` checks either server's health endpoint. On Linux with an
+NVIDIA GPU, build with `just mineru-image '[torch]'` and set
+`MINERU_PODMAN_ARGS` (see the `justfile`). Laboro only talks to these services
+over HTTP and gRPC and never starts them.
+
+Ports, the pod name and the volume names are `justfile` variables, so a second
+pod can run next to the default one:
+
+```bash
+just SERVICES_POD=laboro-test QDRANT_PORT=7333 QDRANT_GRPC_PORT=7334 MINERU_PORT=8001 \
+  QDRANT_VOLUME=laboro-test-qdrant-data MINERU_VOLUME=laboro-test-mineru-models services-up flash
+```
 
 An optional ignored test (`live_store_roundtrip`) exercises the Qdrant store
 against a local Qdrant 1.20.3 service using the pinned `qdrant-client` 1.20.0.
 It is not part of normal test runs, never starts a service, and works in a
-uniquely named temporary collection that it removes afterward.
-
-Start the Podman service and wait for its REST readiness endpoint:
-
-```bash
-just qdrant-start
-just qdrant-ready
-```
-
-The service publishes REST at `127.0.0.1:6333` and gRPC at
-`127.0.0.1:6334`. It stores data in the named volume
-`zotero-mcp-qdrant-data`. `just qdrant-start` refuses to replace an existing
-container named `zotero-mcp-qdrant`; `just qdrant-stop` stops and removes only
-that disposable container and preserves the volume.
-
-Run the ignored test by setting the gRPC endpoint:
+uniquely named temporary collection that it removes afterward. Run it by
+setting the gRPC endpoint:
 
 ```bash
 QDRANT_URL=http://127.0.0.1:6334 cargo nextest run --locked --all-features --run-ignored ignored-only -E 'test(live_store_roundtrip)'
 ```
-
-Stop and remove the container when finished; the named data volume remains:
-
-```bash
-just qdrant-stop
-```
-
-### Local MinerU
-
-`just mineru-serve [tier]` runs the pinned MinerU API server in the foreground
-(through `uvx`); `just mineru-ready` checks its health endpoint. ZoteroMCP
-only talks to it over HTTP and never starts it.
 
 ### Pre-commit hooks
 
@@ -180,9 +183,19 @@ just release patch          # patch|minor|major; use --dry-run to preview
 The release process:
 1. `git-cliff` generates the changelog (pre-release hook)
 2. `cargo-release` bumps the version, creates a signed tag, and pushes
-3. `cargo-dist` builds release artifacts and publishes to GitHub Releases +
-   Homebrew tap (via `.github/workflows/v-release.yml`)
+3. `cargo-dist` builds release artifacts and publishes to GitHub Releases,
+   the Homebrew tap and crates.io (via `.github/workflows/v-release.yml`; the
+   crates.io job is the custom publish job `.github/workflows/publish-crates.yml`)
 4. `CHANGELOG.md` must exist and be non-empty before tagging
+
+The crates.io job needs the repository secret `CARGO_REGISTRY_TOKEN`, added once
+under Settings > Secrets and variables > Actions: a crates.io API token with the
+`publish-new` and `publish-update` scopes, optionally restricted to the crate
+`laboro`. Check that the crate still packages and builds on its own with
+`cargo publish -p laboro --dry-run` (`cargo package -p laboro --list` shows its
+files; `include` in `Cargo.toml` selects them). After changing
+`dist-workspace.toml`, regenerate the release workflow with `dist generate`
+(the pre-commit hook does this).
 
 Signed tags are enabled (`release.toml`: `sign-commit = true`, `sign-tag = true`).
 

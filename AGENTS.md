@@ -1,6 +1,6 @@
 # Agent Instructions
 
-ZoteroMCP is a single Rust binary exposing Zotero research assistant workflows
+Laboro is a single Rust binary exposing Zotero research assistant workflows
 via MCP tools and a semantic indexing CLI. `index extract|sync|rebuild` turns
 the library's PDFs (parsed by a separately run MinerU server) into a Qdrant
 collection through an OpenAI-compatible embedding endpoint, and the MCP tool
@@ -20,6 +20,10 @@ just test-gate        # final gate: every test, including live Zotero web API wr
 just clean            # cargo clean
 just changelog        # regenerate CHANGELOG.md (requires GITHUB_TOKEN or gh)
 just release <level> # cargo-release: patch|minor|major (--dry-run to preview)
+just services-up [tier] # Qdrant + MinerU in one Podman pod (tier `none`: Qdrant only)
+just services-ready   # wait for Qdrant /readyz and MinerU /v1/health
+just services-down    # remove the pod; keeps the Qdrant data and MinerU model volumes
+just mineru-serve [tier] # native MinerU in the foreground (Apple GPU on macOS)
 ```
 
 CI gates (must pass before merge):
@@ -51,7 +55,7 @@ The web API answers 403 when it is called often. Run the `gate` profile only as 
 
 ```
 src/                         # root crate: binary + lib (test_support re-exports)
-src/main.rs                  # thin binary entry point (tracing + zotero_mcp::run)
+src/main.rs                  # thin binary entry point (tracing + laboro::run)
 src/lib.rs                   # owns the module tree; narrow test_support module
 src/delivery/                # CLI (`cli.rs`) and MCP (`mcp/`) adapters
 src/zotero/                  # bounded Zotero capability (local reads, web writes)
@@ -62,12 +66,13 @@ src/semantic/                # mineru/{client,document,chunker}, cache, payload,
 src/httpmock_client_tests.rs # unit tests with Progenitor-generated httpmock helpers
 build.rs, build_support/     # Progenitor client + httpmock helper generation
 openapi/                     # Zotero web API OpenAPI spec
-tests/                       # zotero-mcp-tests workspace member
+tests/                       # laboro-tests workspace member
 tests/src/                   # shared test support (fixtures, guards, helpers)
 tests/tests/                 # integration tests (integration/{read,write}.rs; need live Zotero)
 openspec/                    # OpenSpec changes: design, proposals, specs, tasks
-.github/workflows/           # CI: lint, unit-tests (ci profile), release
-justfile                     # task runner (format, test, build, release, qdrant, mineru)
+.github/workflows/           # CI: lint, unit-tests (ci profile), release (dist), publish-crates
+deploy/mineru/Containerfile  # MinerU API server image for the services pod (CPU)
+justfile                     # task runner (format, test, build, release, services pod, mineru)
 Cargo.toml                   # workspace root + root crate manifest (edition 2024)
 tests/Cargo.toml             # tests workspace member manifest
 rustfmt.toml                 # rustfmt config (max_width=120)
@@ -97,8 +102,9 @@ edits:
   (`PAYLOAD_VERSION` and `CHUNKER_VERSION` are part of the fingerprint, so bump them
   when payload or chunk output changes). Only unscoped `sync --all` deletes, and
   never on an incomplete or empty listing; large deletions need `--force`.
-- MinerU is an external 4.x API server (`just mineru-serve`); ZoteroMCP is an
-  HTTP client of `/v1/tasks` and never starts it. Result ZIPs are cached
+- MinerU is an external 4.x API server (`just services-up` runs it with Qdrant
+  in a Podman pod, `just mineru-serve` natively); Laboro is an HTTP client of
+  `/v1/tasks` and never starts it. Result ZIPs are cached
   unchanged under `<cache_dir>/mineru`.
 - One advisory file lock (`<cache_dir>/index.lock`) serialises writing index
   commands; dry runs and the MCP server take none.
@@ -181,7 +187,7 @@ edits:
 
 The workspace has unit tests (in-crate `#[cfg(test)] mod tests`), httpmock-based
 client unit tests (`src/httpmock_client_tests.rs`), and integration tests in
-the `zotero-mcp-tests` member (`tests/tests/integration/read.rs`,
+the `laboro-tests` member (`tests/tests/integration/read.rs`,
 `tests/tests/integration/write.rs`; they require a live Zotero instance and API key). General guidance for adding new tests:
 
 - Unit tests live in the same file as the code they test (`#[cfg(test)] mod tests`)

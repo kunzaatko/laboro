@@ -38,13 +38,13 @@ Zotero research assistant over one Zotero library.
 `zotero_list_tags`, `zotero_get_attachment_content`) search and read library metadata by keyword, key, \
 collection or tag.
 - `zotero_semantic_search` finds passages of indexed PDFs by meaning. Prefer it for conceptual questions; \
-prefer the native search for titles, authors and exact fields. It needs `zotero-mcp index sync` to have run.
+prefer the native search for titles, authors and exact fields. It needs `laboro index sync` to have run.
 - Cite a hit by its `item_key` and `pages`. Fetch the full record (title, creators, DOI, ...) with \
 `zotero_get_items` using that key.
 - Each hit lists `resources`: URIs of its pages (Markdown text) and images. Read them with resources/read. \
 Other content resources: `zotero://items/{item_key}/abstract` and \
 `zotero://attachments/{attachment_key}/document`. They only read the extraction cache; a miss tells you \
-to run `zotero-mcp index sync --item <key>`.
+to run `laboro index sync --item <key>`.
 - Documentation resources: `zotero://docs/semantic/point-schema` (payload fields and which are indexed), \
 `zotero://docs/semantic/filtering` (how each search filter maps to the payload, and pitfalls), \
 `zotero://docs/zotero/item-types` and `zotero://docs/zotero/item-types/{item_type}/fields` (item types, \
@@ -299,7 +299,7 @@ fn cache_error(attachment: &str, error: CacheError) -> McpError {
     match error {
         CacheError::Io(io) if io.kind() == std::io::ErrorKind::NotFound => McpError::resource_not_found(
             format!(
-                "attachment {attachment} has no cached extraction; run `zotero-mcp index sync --item {attachment}` \
+                "attachment {attachment} has no cached extraction; run `laboro index sync --item {attachment}` \
                  (resources never trigger extraction)"
             ),
             None,

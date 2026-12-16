@@ -1,7 +1,7 @@
 //! Delivery layer: CLI and MCP transport/tool adapters.
 //!
 //! This internal module is the home for the runtime delivery surface — the CLI
-//! command/argument parsing ([`cli`]) and the MCP server/transport/tool/model
+//! command/argument parsing ([`cli`]) with its terminal [`output`] and `index status` report, and the MCP server/transport/tool/model
 //! adapters ([`mcp`]). It is deliberately private to the crate (design decision
 //! #2): only `main.rs` and the lib facade's narrow public entry points touch it.
 //!
@@ -13,3 +13,5 @@
 
 pub(crate) mod cli;
 pub(crate) mod mcp;
+pub(crate) mod output;
+mod status;

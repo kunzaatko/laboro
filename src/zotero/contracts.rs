@@ -17,7 +17,7 @@
 //! Types defined here are `pub(crate)` by default and re-exported through the
 //! curated [`crate::zotero`] facade. A narrow subset (write outcomes/errors,
 //! [`VersionedResponse`], read errors) is additionally surfaced through the
-//! crate's [`crate::test_support`] module for the `zotero-mcp-tests` workspace
+//! crate's [`crate::test_support`] module for the `laboro-tests` workspace
 //! member.
 //!
 //! ## Routing Boundary (ARCHITECTURAL INVARIANT)

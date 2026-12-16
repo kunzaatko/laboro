@@ -1,4 +1,4 @@
-//! Test-support binary for ZoteroMCP integration tests.
+//! Test-support binary for Laboro integration tests.
 //!
 //! This binary provides subcommands for managing integration test fixtures:
 //!
@@ -18,11 +18,11 @@
 use anyhow::Result;
 use clap::{Parser, Subcommand};
 
-use zotero_mcp_tests::harness;
+use laboro_tests::harness;
 
-/// Test-support binary for ZoteroMCP integration test fixture management.
+/// Test-support binary for Laboro integration test fixture management.
 #[derive(Parser)]
-#[command(name = "zotero-mcp-test-helper", about = "Manage ZoteroMCP integration test fixtures (bootstrap, cleanup)")]
+#[command(name = "laboro-test-helper", about = "Manage Laboro integration test fixtures (bootstrap, cleanup)")]
 struct Cli {
     #[command(subcommand)]
     command: Command,
@@ -56,7 +56,7 @@ async fn run_bootstrap() -> Result<()> {
     println!("=== ZoteroMCP Read Test Bootstrap ===");
     println!();
 
-    let config = zotero_mcp::test_support::zotero_config_from_default_env().expect("valid ZOTERO_* base URLs");
+    let config = laboro::test_support::zotero_config_from_default_env().expect("valid ZOTERO_* base URLs");
     let client = harness::FixtureClient::new(&config)?;
 
     println!("Creating or refreshing seeded read test collection...");
@@ -90,7 +90,7 @@ async fn run_cleanup() -> Result<()> {
     println!("=== ZoteroMCP Read Test Cleanup ===");
     println!();
 
-    let config = zotero_mcp::test_support::zotero_config_from_default_env().expect("valid ZOTERO_* base URLs");
+    let config = laboro::test_support::zotero_config_from_default_env().expect("valid ZOTERO_* base URLs");
     let client = harness::FixtureClient::new(&config)?;
 
     println!("Removing seeded read test fixtures...");

@@ -176,22 +176,48 @@ pub(crate) enum QdrantError {
     },
     #[error(
         "collection {collection:?} has dense vector size {existing} but the embedding model produces {expected}; \
-         run `zotero-mcp index rebuild`"
+         run `laboro index rebuild`"
     )]
     DimensionMismatch {
         collection: String,
         existing: u64,
         expected: usize,
     },
-    #[error("collection {0:?} has no `dense` named vector; run `zotero-mcp index rebuild`")]
+    #[error("collection {0:?} has no `dense` named vector; run `laboro index rebuild`")]
     MissingDenseVector(String),
     #[error("payload is not a JSON object")]
     Payload,
     #[error(
         "keyword and hybrid search need the BM25 text index on `chunk.text`, which the collection lacks or has \
-         without scoring; run `zotero-mcp index sync` (qdrant said: {0})"
+         without scoring; run `laboro index sync` (qdrant said: {0})"
     )]
     TextIndexUnavailable(String),
+}
+
+/// The state of the BM25 text index on `chunk.text`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum KeywordIndexState {
+    /// No text index; the next sync creates it.
+    Missing,
+    /// A text index whose parameters differ from `[search]`; the next sync re-declares it.
+    Outdated,
+    /// A text index with the configured parameters.
+    Current,
+}
+
+/// Server and collection facts for `index status`.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub(crate) struct CollectionStatus {
+    pub(crate) server_version: String,
+    pub(crate) collection: String,
+    pub(crate) exists: bool,
+    /// Absent while the collection does not exist.
+    pub(crate) points: Option<u64>,
+    /// Size of the `dense` vector; absent without a collection or without that vector.
+    pub(crate) dense_size: Option<u64>,
+    /// Absent while the collection does not exist.
+    pub(crate) keyword_index: Option<KeywordIndexState>,
 }
 
 /// What the collection records about one indexed attachment.
@@ -262,8 +288,9 @@ impl QdrantStore {
                 .map_err(|error| self.request_error(error))?;
         }
         let info = self.info().await?;
-        let existing =
-            dense_size(info.config.and_then(|config| config.params).and_then(|params| params.vectors_config));
+        let existing = dense_size(
+            info.config.as_ref().and_then(|config| config.params.clone()).and_then(|params| params.vectors_config),
+        );
         match existing {
             None => return Err(QdrantError::MissingDenseVector(self.collection.clone())),
             Some(size) if size != dimension as u64 => {
@@ -280,15 +307,10 @@ impl QdrantStore {
             let mut request =
                 CreateFieldIndexCollectionBuilder::new(&self.collection, *field, kind.field_type()).wait(true);
             if *kind == IndexKind::Bm25Text {
-                let desired = bm25_index_params(keyword);
-                let current = existing
-                    .and_then(|schema| schema.params.as_ref())
-                    .and_then(|params| params.index_params.as_ref())
-                    .is_some_and(|params| matches!(params, IndexParams::TextIndexParams(have) if text_params_match(have, &desired)));
-                if current {
+                if keyword_index_state(&info, keyword) == KeywordIndexState::Current {
                     continue;
                 }
-                request = request.field_index_params(desired);
+                request = request.field_index_params(bm25_index_params(keyword));
             } else if existing.is_some() {
                 continue;
             }
@@ -301,6 +323,27 @@ impl QdrantStore {
         let response =
             self.client.collection_info(&self.collection).await.map_err(|error| self.request_error(error))?;
         Ok(response.result.unwrap_or_default())
+    }
+
+    /// What the server and the collection look like, for `index status`. Reads only.
+    pub(crate) async fn collection_status(&self, keyword: &KeywordConfig) -> Result<CollectionStatus, QdrantError> {
+        let (server_version, _) = self.server_version().await?;
+        let mut status = CollectionStatus {
+            server_version,
+            collection: self.collection.clone(),
+            exists: self.collection_exists().await?,
+            points: None,
+            dense_size: None,
+            keyword_index: None,
+        };
+        if status.exists {
+            let info = self.info().await?;
+            status.points = info.points_count;
+            status.keyword_index = Some(keyword_index_state(&info, keyword));
+            status.dense_size =
+                dense_size(info.config.and_then(|config| config.params).and_then(|params| params.vectors_config));
+        }
+        Ok(status)
     }
 
     /// The `dense` vector size of the existing collection; `None` when absent or without one.
@@ -536,6 +579,18 @@ fn bm25_index_params(keyword: &KeywordConfig) -> TextIndexParams {
     builder.build()
 }
 
+/// Whether the collection's `chunk.text` index exists and carries the parameters `keyword` asks for.
+fn keyword_index_state(info: &CollectionInfo, keyword: &KeywordConfig) -> KeywordIndexState {
+    let Some(schema) = info.payload_schema.get(CHUNK_TEXT) else {
+        return KeywordIndexState::Missing;
+    };
+    let desired = bm25_index_params(keyword);
+    match schema.params.as_ref().and_then(|params| params.index_params.as_ref()) {
+        Some(IndexParams::TextIndexParams(have)) if text_params_match(have, &desired) => KeywordIndexState::Current,
+        _ => KeywordIndexState::Outdated,
+    }
+}
+
 /// Whether `existing` (as Qdrant reports it) is the index `desired` asks for. Only the settings
 /// `bm25_index_params` makes are compared; stopword order is ignored because Qdrant returns the
 /// lists sorted, and an empty stopword set equals none.
@@ -679,6 +734,31 @@ mod tests {
     }
 
     #[test]
+    fn keyword_index_state_compares_the_chunk_text_parameters() {
+        use qdrant_client::qdrant::{PayloadIndexParams, PayloadSchemaInfo, PayloadSchemaType};
+        let keyword = KeywordConfig::default();
+        let with = |params: Option<TextIndexParams>| CollectionInfo {
+            payload_schema: HashMap::from([(
+                CHUNK_TEXT.to_owned(),
+                PayloadSchemaInfo {
+                    data_type: PayloadSchemaType::Text as i32,
+                    params: params.map(|params| PayloadIndexParams {
+                        index_params: Some(IndexParams::TextIndexParams(params)),
+                    }),
+                    ..Default::default()
+                },
+            )]),
+            ..Default::default()
+        };
+        assert_eq!(keyword_index_state(&CollectionInfo::default(), &keyword), KeywordIndexState::Missing);
+        assert_eq!(keyword_index_state(&with(Some(bm25_index_params(&keyword))), &keyword), KeywordIndexState::Current);
+        let mut unscored = bm25_index_params(&keyword);
+        unscored.scoring = None;
+        assert_eq!(keyword_index_state(&with(Some(unscored)), &keyword), KeywordIndexState::Outdated);
+        assert_eq!(keyword_index_state(&with(None), &keyword), KeywordIndexState::Outdated);
+    }
+
+    #[test]
     fn server_versions_gate_text_queries() {
         assert_eq!(parse_major_minor("1.20.3"), Some((1, 20)));
         assert_eq!(parse_major_minor("v1.19.0"), Some((1, 19)));
@@ -697,7 +777,7 @@ mod tests {
         assert!(is_text_index_message("A text query needs a text index on `chunk.text`, which has none"));
         assert!(!is_text_index_message("Wrong input: dimension mismatch"));
         let error = QdrantError::TextIndexUnavailable("x".to_owned());
-        assert!(error.to_string().contains("zotero-mcp index sync"));
+        assert!(error.to_string().contains("laboro index sync"));
     }
 
     #[test]
@@ -718,14 +798,26 @@ mod tests {
         };
         let config = QdrantConfig {
             url: Url::parse(&url).expect("QDRANT_URL"),
-            collection: format!("zotero_mcp_test_{}", uuid::Uuid::new_v4().simple()),
+            collection: format!("laboro_test_{}", uuid::Uuid::new_v4().simple()),
             api_key_env: None,
         };
         let store = QdrantStore::new(&config, None).expect("client");
         let keyword = KeywordConfig::default();
         assert!(!store.collection_exists().await.expect("exists"));
+        let absent = store.collection_status(&keyword).await.expect("status");
+        assert!(!absent.exists && absent.points.is_none() && absent.keyword_index.is_none());
         store.ensure_collection(3, &keyword).await.expect("creates");
         store.ensure_collection(3, &keyword).await.expect("idempotent");
+        let created = store.collection_status(&keyword).await.expect("status");
+        assert_eq!((created.dense_size, created.keyword_index), (Some(3), Some(KeywordIndexState::Current)));
+        let other = KeywordConfig {
+            language: NO_LANGUAGE.to_owned(),
+            ..KeywordConfig::default()
+        };
+        assert_eq!(
+            store.collection_status(&other).await.expect("status").keyword_index,
+            Some(KeywordIndexState::Outdated)
+        );
         let mismatch = store.ensure_collection(4, &keyword).await.expect_err("size mismatch");
         assert!(mismatch.to_string().contains("index rebuild"), "{mismatch}");
 
@@ -797,7 +889,7 @@ mod tests {
         };
         let config = QdrantConfig {
             url: Url::parse(&url).expect("QDRANT_URL"),
-            collection: format!("zotero_mcp_test_{}", uuid::Uuid::new_v4().simple()),
+            collection: format!("laboro_test_{}", uuid::Uuid::new_v4().simple()),
             api_key_env: None,
         };
         let store = QdrantStore::new(&config, None).expect("client");

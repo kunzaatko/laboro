@@ -1,7 +1,7 @@
 //! MCP tool routing and handler adaptation.
 //!
 //! This module owns the MCP-server struct ([`ZoteroLibraryTools`], aliased as
-//! [`ZoteroMcpServer`]) and its router handlers — the thin adapters that parse
+//! [`LaboroServer`]) and its router handlers — the thin adapters that parse
 //! typed request parameters, delegate to the shared [`ZoteroDriver`] selection
 //! boundary, and wrap results into structured MCP responses. It also owns the
 //! result-shaping helpers (`success`, cursor/error mapping, write envelope
@@ -64,8 +64,8 @@ use crate::zotero::item_schema::ItemTypeCatalog;
 ///
 /// ## Construction
 ///
-/// A server only exists with a driver: [`new`](ZoteroMcpServer::new) takes an
-/// already-built [`ZoteroDriver`], and [`connect`](ZoteroMcpServer::connect)
+/// A server only exists with a driver: [`new`](LaboroServer::new) takes an
+/// already-built [`ZoteroDriver`], and [`connect`](LaboroServer::connect)
 /// builds one from a [`ZoteroConfig`] (async — it verifies the local and
 /// remote transports). Tool metadata is compiled by the `#[tool_router]` macro
 /// and is available without a server via
@@ -189,7 +189,7 @@ impl ZoteroLibraryTools {
     }
 }
 
-pub type ZoteroMcpServer = ZoteroLibraryTools;
+pub type LaboroServer = ZoteroLibraryTools;
 
 #[tool_router(vis = "pub")]
 impl ZoteroLibraryTools {
@@ -268,7 +268,7 @@ impl ZoteroLibraryTools {
     /// Searches the indexed PDF passages by meaning.
     ///
     /// Distinct from `zotero_search_items` (native metadata search): this retrieves the chunks
-    /// written by `zotero-mcp index sync` by embedding similarity, BM25 or both. Hits carry everything
+    /// written by `laboro index sync` by embedding similarity, BM25 or both. Hits carry everything
     /// needed to cite them from the Qdrant payload; no Zotero request is made.
     #[tool(description = "Search indexed PDF passages: returns the best matching chunks with score, item key, title, \
                        creators, year, page numbers and text. `mode` picks dense (meaning), keyword (BM25 on exact \
@@ -276,7 +276,7 @@ impl ZoteroLibraryTools {
                        cosine similarity, BM25 score or fused score by mode, and compares only within one response. \
                        Optional filters (item keys, item types, tags, collection, creator, year range) are ANDed; \
                        reference lists are excluded unless include_bibliography is set. Use the returned item_key \
-                       with zotero_get_items. Requires `zotero-mcp index sync` to have run.")]
+                       with zotero_get_items. Requires `laboro index sync` to have run.")]
     async fn zotero_semantic_search(
         &self,
         Parameters(params): Parameters<SemanticSearchParams>,
@@ -886,7 +886,7 @@ mod tests {
     /// See ARCHITECTURE.md §V1 MCP Tool Catalog for the intended tool set.
     #[test]
     fn mcp_tool_surface_snapshot() {
-        let tools = ZoteroMcpServer::tool_router().list_all();
+        let tools = LaboroServer::tool_router().list_all();
         assert_eq!(tools.len(), 10, "tool set changed: add/remove snapshots deliberately");
         for tool in &tools {
             let definition = serde_json::to_string_pretty(tool).expect("tool definition serializes");
@@ -1159,7 +1159,7 @@ mod tests {
     async fn mcp_server_connects_without_an_api_key() {
         let mut config = test_config();
         config.api_key = None;
-        ZoteroMcpServer::connect(&config).await.expect("connect should succeed even without API key");
+        LaboroServer::connect(&config).await.expect("connect should succeed even without API key");
     }
 
     // ===================================================================
@@ -1172,7 +1172,7 @@ mod tests {
 
     #[tokio::test]
     async fn library_context_for_reads_sets_local_api_source() {
-        let server = ZoteroMcpServer::connect(&test_config()).await.expect("configure should succeed");
+        let server = LaboroServer::connect(&test_config()).await.expect("configure should succeed");
         let ctx = server.library_context("local-api", Some(42));
         assert_eq!(ctx.source, "local-api");
         assert_eq!(ctx.library.library_type, "users");
@@ -1182,7 +1182,7 @@ mod tests {
 
     #[tokio::test]
     async fn library_context_for_writes_sets_web_api_source() {
-        let server = ZoteroMcpServer::connect(&test_config()).await.expect("configure should succeed");
+        let server = LaboroServer::connect(&test_config()).await.expect("configure should succeed");
         let ctx = server.library_context("web-api", Some(99));
         assert_eq!(ctx.source, "web-api");
         assert_eq!(ctx.library.library_type, "users");
@@ -1192,7 +1192,7 @@ mod tests {
 
     #[tokio::test]
     async fn library_context_supports_missing_version() {
-        let server = ZoteroMcpServer::connect(&test_config()).await.expect("configure should succeed");
+        let server = LaboroServer::connect(&test_config()).await.expect("configure should succeed");
         let ctx = server.library_context("local-api", None);
         assert!(ctx.library_version.is_none(), "library_version should be None when not provided");
     }
@@ -1204,14 +1204,14 @@ mod tests {
 
     #[tokio::test]
     async fn build_write_envelope_sets_web_api_source() {
-        let server = ZoteroMcpServer::connect(&test_config()).await.expect("configure should succeed");
+        let server = LaboroServer::connect(&test_config()).await.expect("configure should succeed");
         let envelope = build_write_envelope(&server, &[], &WriteOptions::default(), "items");
         assert_eq!(envelope.envelope.context.source, "web-api", "write envelope must route through web-api");
     }
 
     #[tokio::test]
     async fn build_write_envelope_with_empty_outcomes_has_zero_results() {
-        let server = ZoteroMcpServer::connect(&test_config()).await.expect("configure should succeed");
+        let server = LaboroServer::connect(&test_config()).await.expect("configure should succeed");
         let envelope = build_write_envelope(&server, &[], &WriteOptions::default(), "items");
         assert!(envelope.results.is_empty());
         assert!(envelope.envelope.partial_failures.is_empty());
@@ -1342,7 +1342,7 @@ mod tests {
 
         // Mock-server tests must not inherit the production throttle/backoff
         // policies — they exercise routing/dispatch, not rate limiting.
-        let server = ZoteroMcpServer::connect_with_policies(
+        let server = LaboroServer::connect_with_policies(
             &config_at_urls(&mock_server.base_url(), &mock_server.base_url(), Some(api_key)),
             TransportEnablement::all(),
             &no_throttle_no_backoff_policies(),
@@ -1435,7 +1435,7 @@ mod tests {
             then.not_found();
         });
 
-        let server = ZoteroMcpServer::connect_with_policies(
+        let server = LaboroServer::connect_with_policies(
             &config_at_urls(&mock_server.base_url(), &mock_server.base_url(), Some(api_key)),
             TransportEnablement::all(),
             &no_throttle_no_backoff_policies(),
@@ -1498,7 +1498,7 @@ mod tests {
                 .header(LAST_MODIFIED_VERSION_HEADER, "11");
         });
 
-        let server = ZoteroMcpServer::connect_with_policies(
+        let server = LaboroServer::connect_with_policies(
             &config_at_urls(&mock_server.base_url(), &mock_server.base_url(), Some(api_key)),
             TransportEnablement::all(),
             &no_throttle_no_backoff_policies(),
@@ -1555,7 +1555,7 @@ mod tests {
             then.ok(&empty).into_inner().header(LAST_MODIFIED_VERSION_HEADER, "20");
         });
 
-        let server = ZoteroMcpServer::connect_with_policies(
+        let server = LaboroServer::connect_with_policies(
             &config_at_urls(&mock_server.base_url(), &mock_server.base_url(), Some(api_key)),
             TransportEnablement::all(),
             &no_throttle_no_backoff_policies(),
@@ -1602,7 +1602,7 @@ mod tests {
             then.ok(&empty.into()).into_inner().header(LAST_MODIFIED_VERSION_HEADER, "21");
         });
 
-        let local_router = ZoteroMcpServer::connect_with_policies(
+        let local_router = LaboroServer::connect_with_policies(
             &config_at_urls(&local_server.base_url(), &local_server.base_url(), Some(api_key)),
             TransportEnablement {
                 local: true,
@@ -1639,7 +1639,7 @@ mod tests {
             then.ok(&empty.into()).into_inner().header(LAST_MODIFIED_VERSION_HEADER, "31");
         });
 
-        let remote_router = ZoteroMcpServer::connect_with_policies(
+        let remote_router = LaboroServer::connect_with_policies(
             &config_at_urls(&remote_server.base_url(), &remote_server.base_url(), Some(api_key)),
             TransportEnablement {
                 local: false,
@@ -1670,7 +1670,7 @@ mod tests {
 
     #[tokio::test]
     async fn read_handler_returns_error_when_no_backend_is_usable() {
-        let router = ZoteroMcpServer::connect_with_policies(
+        let router = LaboroServer::connect_with_policies(
             &config_at_urls("http://127.0.0.1:1", "http://127.0.0.1:2", None),
             TransportEnablement {
                 local: false,
@@ -1717,7 +1717,7 @@ mod tests {
             then.ok(&empty.into()).into_inner().header(LAST_MODIFIED_VERSION_HEADER, "40");
         });
 
-        let router = ZoteroMcpServer::connect_with_policies(
+        let router = LaboroServer::connect_with_policies(
             &config_at_urls(&local_server.base_url(), &remote_server.base_url(), Some(api_key)),
             TransportEnablement::all(),
             &no_throttle_no_backoff_policies(),
@@ -1764,13 +1764,13 @@ mod tests {
     }
 
     /// A local-only server over `mock`, with content resources over `cache_dir`.
-    async fn resource_server(mock: &httpmock::MockServer, cache_dir: &std::path::Path) -> ZoteroMcpServer {
+    async fn resource_server(mock: &httpmock::MockServer, cache_dir: &std::path::Path) -> LaboroServer {
         mock_local_versions_ok(mock);
         let enablement = TransportEnablement {
             local: true,
             remote: false,
         };
-        ZoteroMcpServer::connect_with_policies(
+        LaboroServer::connect_with_policies(
             &config_at_urls(&mock.base_url(), &mock.base_url(), None),
             enablement,
             &no_throttle_no_backoff_policies(),
@@ -2016,7 +2016,7 @@ mod tests {
         mock_item(&mock, item("PARENTAB", 1, "book", "Not an attachment"));
         let error = server.read_resource_uri("zotero://attachments/ATTACHCD/pages/1").await.expect_err("miss");
         assert_eq!(error.code, ErrorCode::RESOURCE_NOT_FOUND);
-        assert!(error.message.contains("zotero-mcp index sync --item ATTACHCD"), "{}", error.message);
+        assert!(error.message.contains("laboro index sync --item ATTACHCD"), "{}", error.message);
         assert!(!cache.path().join("mineru").exists(), "reading never writes the cache");
 
         let error =
@@ -2032,7 +2032,7 @@ mod tests {
             local: true,
             remote: false,
         };
-        let server = ZoteroMcpServer::connect_with_policies(
+        let server = LaboroServer::connect_with_policies(
             &config_at_urls(&mock.base_url(), &mock.base_url(), None),
             enablement,
             &no_throttle_no_backoff_policies(),

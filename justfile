@@ -14,17 +14,31 @@ default:
 
 required_vars := ""
 
-# Pinned local Qdrant development service (external runtime, developer-only).
-# The application never manages this server; these recipes are convenience only.
-QDRANT_VERSION := "1.20.3"
-QDRANT_CONTAINER := "zotero-mcp-qdrant"
-QDRANT_VOLUME := "zotero-mcp-qdrant-data"
+# Local development services (external runtimes, developer-only): Qdrant and
+# MinerU in one Podman pod. Laboro only consumes their endpoints and never
+# starts or manages them; these recipes are convenience only. Override any of
+# these per call, e.g. `just QDRANT_PORT=7333 services-up`.
+SERVICES_POD := "laboro"
 
-# Pinned MinerU API server (external runtime, developer-only). ZoteroMCP is an
-# HTTP client of it and never starts it.
+# Pinned Qdrant; REST and gRPC on loopback.
+QDRANT_VERSION := "1.20.3"
+QDRANT_VOLUME := "laboro-qdrant-data"
+QDRANT_PORT := "6333"
+QDRANT_GRPC_PORT := "6334"
+
+# Pinned MinerU API server, either in the pod (`services-up`) or native
+# (`mineru-serve`); both listen on MINERU_HOST:MINERU_PORT.
 MINERU_VERSION := "4.4.6"
 MINERU_HOST := "127.0.0.1"
 MINERU_PORT := "8000"
+MINERU_IMAGE := "localhost/laboro-mineru:" + MINERU_VERSION
+MINERU_VOLUME := "laboro-mineru-models"
+
+# Extra `podman run` arguments for the MinerU container. On Linux with an NVIDIA
+# GPU and the NVIDIA Container Toolkit's CDI spec, pass the GPU through (and
+# build the image with `just mineru-image '[torch]'`):
+# MINERU_PODMAN_ARGS := "--device nvidia.com/gpu=all"
+MINERU_PODMAN_ARGS := ""
 
 [doc("Verify environment variables required for backend")]
 [private]
@@ -100,11 +114,11 @@ test-examples:
 [script("fish")]
 test-snapshots:
     echo "{{ progress }} Running snapshot tests..." >&2
-    if not cargo nextest run --package zotero-mcp -E 'test(mcp_tool_surface_snapshot)' --no-fail-fast
+    if not cargo nextest run --package laboro -E 'test(mcp_tool_surface_snapshot)' --no-fail-fast
         echo "{{ warn }} Snapshot tests failed — opening snapshot review..." >&2
         cargo insta review
         echo "{{ progress }} Re-running snapshot tests after review..." >&2
-        cargo nextest run --package zotero-mcp -E 'test(mcp_tool_surface_snapshot)' --no-fail-fast
+        cargo nextest run --package laboro -E 'test(mcp_tool_surface_snapshot)' --no-fail-fast
     end
     if test $status -eq 0
         echo "{{ ok }} Snapshot tests passed." >&2
@@ -129,42 +143,42 @@ test-gate: test-examples
 [script("fish")]
 test-unit:
     echo "{{ progress }} Running unit tests..." >&2
-    cargo nextest run --package zotero-mcp -E 'not test(mcp_tool_surface_snapshot)' --no-fail-fast
+    cargo nextest run --package laboro -E 'not test(mcp_tool_surface_snapshot)' --no-fail-fast
 
 [doc("Bootstrap read integration tests")]
 [group("test")]
 [script("fish")]
 test-integration-read-bootstrap:
     echo "{{ progress }} Running read integration tests bootstrap..." >&2
-    cargo run --package zotero-mcp-tests --bin zotero-mcp-test-helper -- read-tests-bootstrap
+    cargo run --package laboro-tests --bin laboro-test-helper -- read-tests-bootstrap
 
 [doc("Cleanup read integration tests")]
 [group("test")]
 [script("fish")]
 test-integration-read-cleanup:
     echo "{{ progress }} Running read integration tests cleanup..." >&2
-    cargo run --package zotero-mcp-tests --bin zotero-mcp-test-helper -- read-tests-cleanup
+    cargo run --package laboro-tests --bin laboro-test-helper -- read-tests-cleanup
 
 [doc("Run read integration tests")]
 [group("test")]
 [script("fish")]
 test-integration-read:
     echo "{{ progress }} Running read integration tests..." >&2
-    cargo nextest run --workspace -E 'package(zotero-mcp-tests) & test(read_integration)' --no-fail-fast
+    cargo nextest run --workspace -E 'package(laboro-tests) & test(read_integration)' --no-fail-fast
 
 [doc("Run write integration tests")]
 [group("test")]
 [script("fish")]
 test-integration-write:
     echo "{{ progress }} Running write integration tests..." >&2
-    cargo nextest run --workspace --profile gate -E 'package(zotero-mcp-tests) & test(write_integration)' --no-fail-fast -j 4
+    cargo nextest run --workspace --profile gate -E 'package(laboro-tests) & test(write_integration)' --no-fail-fast -j 4
 
 [doc("Run all integration tests (read + write)")]
 [group("test")]
 [script("fish")]
 test-integration:
     echo "{{ progress }} Running all integration tests..." >&2
-    cargo nextest run --package zotero-mcp-tests --profile gate --no-fail-fast
+    cargo nextest run --package laboro-tests --profile gate --no-fail-fast
 
 [doc("""
 Internal: ensure a GitHub token is available for remote metadata.
@@ -228,7 +242,7 @@ release level="patch" dry-run="false": _gh-authenticated
     if not set -q GITHUB_TOKEN 
         set -gx GITHUB_TOKEN (gh auth token)
     end
-    SKIP=lockfile-check cargo release -p zotero-mcp --no-publish --push-remote origin {{ level }} {{ if dry-run == "false" { "--execute" } else { "" } }}
+    SKIP=lockfile-check cargo release -p laboro --no-publish --push-remote origin {{ level }} {{ if dry-run == "false" { "--execute" } else { "" } }}
 
     {{ if dry-run == "true" { 'echo "' + progress + ' Restoring CHANGELOG.md..." >&2 && git restore CHANGELOG.md &&
     echo "' + ok + ' Restored" >&2' } else { 'echo "' + ok + ' Released: $(git describe --tags)" >&2' } }}
@@ -259,21 +273,6 @@ release level="patch" dry-run="false": _gh-authenticated
 @doc open="false":
     cargo doc --document-private-items {{ if open == "true" { "--open" } else { "" } }}
 
-# NOTE: Unused argument is intentional. If one needs to supply a glob with a '('...')' path this would try to substitute
-# and fail
-[doc("Generate a JSON schema from sample JSON files using `quicktype`.")]
-[group("schema")]
-[positional-arguments]
-[script("fish")]
-gen-schema output +files:
-    echo "{{ progress }} Generating schema {{ output }} from $(count $argv[2..]) sample file(s)..." >&2
-    quicktype -o "{{ output }}" --src-lang json --lang schema $argv[2..] 
-    if test $status -eq 0
-        echo "{{ ok }} Schema written to {{ output }}" >&2
-    else
-        echo "{{ fail }} Schema generation failed." >&2
-    end
-
 # Local MinerU API server. Runs in the foreground until interrupted; the first
 # start downloads Python, MinerU and its models. `flash` and `basic` are the
 # small-model tiers that run on CPU; `standard` (the default) gives clean LaTeX
@@ -298,65 +297,135 @@ mineru-ready:
 list-tools:
     cargo run --example list_tools
 
-# Local Qdrant development service.
-#
-# Qdrant is an externally managed service in V1: the application only consumes a
-# configured endpoint. These recipes start, wait for, and stop a disposable
-# Podman container using the pinned official image, publishing REST and gRPC on
-# loopback only. Data lives in the named volume, which stop never deletes.
-[doc("Start the pinned local Qdrant container (Podman, loopback only)")]
-[group("qdrant")]
+# Image for the pod's MinerU container (deploy/mineru/Containerfile). The pinned
+# MinerU has no CPU image of its own; without extras it runs on CPU (ONNX Runtime
+# and llama.cpp). On Linux with an NVIDIA GPU, build with extras `[torch]` (or
+# `[full]` for vLLM) and set MINERU_PODMAN_ARGS.
+[doc("Build the pinned MinerU API server image for the services pod (extras: '' or '[torch]' or '[full]')")]
+[group("mineru")]
 [script("fish")]
-qdrant-start:
-    set -l container {{ QDRANT_CONTAINER }}
-    podman container exists $container
+mineru-image extras="":
+    echo "{{ progress }} Building {{ MINERU_IMAGE }} (mineru{{ extras }}=={{ MINERU_VERSION }})..." >&2
+    podman build --build-arg MINERU_VERSION={{ MINERU_VERSION }} --build-arg 'MINERU_EXTRAS={{ extras }}' --tag {{ MINERU_IMAGE }} deploy/mineru
+    or begin
+        echo "{{ fail }} Building {{ MINERU_IMAGE }} failed." >&2
+        exit 1
+    end
+    echo "{{ ok }} Built {{ MINERU_IMAGE }}." >&2
+
+# Qdrant and MinerU in one Podman pod, publishing only on loopback. Data lives in
+# the named volumes QDRANT_VOLUME and MINERU_VOLUME (downloaded models), which
+# services-down never deletes. On macOS the containerised MinerU runs on CPU; to
+# use the Apple GPU, start the pod with tier `none` (Qdrant only) and run
+# `just mineru-serve` natively.
+[doc("Start Qdrant and MinerU in the services pod (tier: flash|basic|standard|advanced, or none for Qdrant only)")]
+[group("services")]
+[script("fish")]
+services-up tier="standard":
+    set -l pod {{ SERVICES_POD }}
+    set -l tier {{ tier }}
+    if not contains -- $tier flash basic standard advanced none
+        echo "{{ fail }} Unknown tier '$tier'; expected flash, basic, standard, advanced or none." >&2
+        exit 2
+    end
+    podman pod exists $pod
     set -l exists_status $status
     if test $exists_status -eq 0
-        echo "{{ fail }} Container $container already exists; qdrant-start never replaces it." >&2
-        echo "{{ hint }} Stop it first with 'just qdrant-stop' (the data volume is retained)." >&2
+        echo "{{ fail }} Pod $pod already exists; services-up never replaces it." >&2
+        echo "{{ hint }} Remove it first with 'just services-down' (the volumes are retained)." >&2
         exit 1
     end
     if test $exists_status -ne 1
-        echo "{{ fail }} Could not inspect container $container (podman exit $exists_status)." >&2
+        echo "{{ fail }} Could not inspect pod $pod (podman exit $exists_status)." >&2
         exit $exists_status
     end
-    podman run --detach --name $container --publish 127.0.0.1:6333:6333 --publish 127.0.0.1:6334:6334 --volume {{ QDRANT_VOLUME }}:/qdrant/storage docker.io/qdrant/qdrant:v{{ QDRANT_VERSION }}
-    or exit 1
-    echo "{{ ok }} Started $container. Wait for readiness with 'just qdrant-ready'." >&2
-
-[doc("Wait until the local Qdrant REST endpoint reports ready")]
-[group("qdrant")]
-[script("fish")]
-qdrant-ready attempts="30":
-    set -l attempts {{ attempts }}
-    set -l url http://127.0.0.1:6333/readyz
-    for attempt in (seq 1 $attempts)
-        if curl --fail --silent --show-error --max-time 2 $url >/dev/null 2>&1
-            echo "{{ ok }} Qdrant is ready at $url." >&2
-            exit 0
+    set -l publish --publish 127.0.0.1:{{ QDRANT_PORT }}:6333 --publish 127.0.0.1:{{ QDRANT_GRPC_PORT }}:6334
+    if test $tier != none
+        if not podman image exists {{ MINERU_IMAGE }}
+            echo "{{ progress }} Image {{ MINERU_IMAGE }} is missing; building it once." >&2
+            {{ just_executable() }} --justfile {{ justfile() }} MINERU_VERSION={{ MINERU_VERSION }} MINERU_IMAGE={{ MINERU_IMAGE }} mineru-image
+            or exit 1
         end
-        sleep 1
+        set -a publish --publish {{ MINERU_HOST }}:{{ MINERU_PORT }}:8000
     end
-    echo "{{ fail }} Qdrant was not ready at $url after $attempts attempt(s)." >&2
-    exit 1
+    podman pod create --name $pod --infra-name $pod-infra $publish >/dev/null
+    or exit 1
+    podman run --detach --pod $pod --name $pod-qdrant --volume {{ QDRANT_VOLUME }}:/qdrant/storage docker.io/qdrant/qdrant:v{{ QDRANT_VERSION }} >/dev/null
+    or begin
+        podman pod rm --force $pod >/dev/null
+        echo "{{ fail }} Could not start Qdrant; removed pod $pod." >&2
+        exit 1
+    end
+    if test $tier != none
+        podman run --detach --pod $pod --name $pod-mineru --volume {{ MINERU_VOLUME }}:/mineru {{ MINERU_PODMAN_ARGS }} {{ MINERU_IMAGE }} --host 0.0.0.0 --port 8000 --tier $tier >/dev/null
+        or begin
+            podman pod rm --force $pod >/dev/null
+            echo "{{ fail }} Could not start MinerU; removed pod $pod." >&2
+            exit 1
+        end
+    end
+    set -l started "Qdrant 127.0.0.1:{{ QDRANT_PORT }}/{{ QDRANT_GRPC_PORT }}"
+    if test $tier != none
+        set started "$started, MinerU $tier {{ MINERU_HOST }}:{{ MINERU_PORT }}"
+    end
+    echo "{{ ok }} Started pod $pod ($started)." >&2
+    echo "{{ hint }} Wait for readiness with 'just services-ready'." >&2
 
-[doc("Stop and remove the local Qdrant container (the data volume is retained)")]
-[group("qdrant")]
+[doc("Wait until Qdrant (and MinerU, if the pod runs it) report ready")]
+[group("services")]
 [script("fish")]
-qdrant-stop:
-    set -l container {{ QDRANT_CONTAINER }}
-    podman container exists $container
+services-ready attempts="300":
+    set -l attempts {{ attempts }}
+    set -l urls http://127.0.0.1:{{ QDRANT_PORT }}/readyz
+    if podman container exists {{ SERVICES_POD }}-mineru
+        set -a urls http://{{ MINERU_HOST }}:{{ MINERU_PORT }}/v1/health
+    end
+    for url in $urls
+        set -l ready 0
+        for attempt in (seq 1 $attempts)
+            if curl --fail --silent --show-error --max-time 2 $url >/dev/null 2>&1
+                set ready 1
+                break
+            end
+            sleep 1
+        end
+        if test $ready -eq 0
+            echo "{{ fail }} $url was not ready after $attempts attempt(s)." >&2
+            echo "{{ hint }} Inspect the containers with 'just services-logs'." >&2
+            exit 1
+        end
+        echo "{{ ok }} Ready: $url" >&2
+    end
+
+[doc("Show the services pod logs (container: qdrant|mineru, default both)")]
+[group("services")]
+[script("fish")]
+services-logs container="" follow="true":
+    set -l args --names
+    if test "{{ follow }}" = true
+        set -a args --follow
+    end
+    if test -n "{{ container }}"
+        set -a args --container {{ SERVICES_POD }}-{{ container }}
+    end
+    podman pod logs $args {{ SERVICES_POD }}
+
+[doc("Stop and remove the services pod (the data and model volumes are retained)")]
+[group("services")]
+[script("fish")]
+services-down:
+    set -l pod {{ SERVICES_POD }}
+    podman pod exists $pod
     set -l exists_status $status
     if test $exists_status -eq 1
-        echo "{{ hint }} Container $container is already absent." >&2
+        echo "{{ hint }} Pod $pod is already absent." >&2
         exit 0
     end
     if test $exists_status -ne 0
-        echo "{{ fail }} Could not inspect container $container (podman exit $exists_status)." >&2
+        echo "{{ fail }} Could not inspect pod $pod (podman exit $exists_status)." >&2
         exit $exists_status
     end
-    podman stop --time 10 $container
+    # Stops and removes the containers; named volumes are never removed.
+    podman pod rm --force --time 10 $pod >/dev/null
     or exit 1
-    podman rm $container
-    or exit 1
-    echo "{{ ok }} Removed $container; volume {{ QDRANT_VOLUME }} retained." >&2
+    echo "{{ ok }} Removed pod $pod; volumes {{ QDRANT_VOLUME }} and {{ MINERU_VOLUME }} retained." >&2

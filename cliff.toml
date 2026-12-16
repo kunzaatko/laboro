@@ -2,7 +2,7 @@
 header = "## Changelog\n"
 body = """
 {% macro remote_url() -%}
-  https://github.com/kunzaatko/zotero-mcp
+  https://github.com/kunzaatko/laboro
 {%- endmacro -%}
 
 {% if version %}\
@@ -30,7 +30,7 @@ conventional_commits = true
 filter_unconventional = true
 split_commits = false
 commit_preprocessors = [
-  { pattern = '\\((\\w+\\s)?#([0-9]+)\\)', replace = "([#${2}](https://github.com/kunzaatko/zotero-mcp/issues/${2}))" },
+  { pattern = '\\((\\w+\\s)?#([0-9]+)\\)', replace = "([#${2}](https://github.com/kunzaatko/laboro/issues/${2}))" },
 ]
 commit_parsers = [
   { message = "^feat", group = "<!-- 0 -->Features" },
@@ -50,9 +50,9 @@ tag_pattern = "v[0-9].*"
 topo_order = false
 sort_commits = "newest"
 link_parsers = [
-  { pattern = "#([0-9]+)", href = "https://github.com/kunzaatko/zotero-mcp/issues/$1" },
+  { pattern = "#([0-9]+)", href = "https://github.com/kunzaatko/laboro/issues/$1" },
 ]
 
 [remote.github]
 owner = "kunzaatko"
-repo = "zotero-mcp"
+repo = "laboro"

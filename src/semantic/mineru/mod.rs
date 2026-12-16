@@ -1,6 +1,6 @@
 //! MinerU 4.x API-server provider.
 //!
-//! ZoteroMCP never starts or supervises MinerU: it is an HTTP [`client`] of a
+//! Laboro never starts or supervises MinerU: it is an HTTP [`client`] of a
 //! separately operated `mineru-api` server. The server's result ZIP is cached
 //! unchanged ([`crate::semantic::cache`]); [`document`] parses its
 //! `structured_content.json` and [`chunker`] turns that into chunks.

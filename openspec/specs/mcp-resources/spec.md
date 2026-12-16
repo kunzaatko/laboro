@@ -41,7 +41,7 @@ The `initialize` result SHALL carry short `instructions` and advertise the `reso
 
 #### Scenario: Cache miss
 - **WHEN** the attachment has no valid cache entry
-- **THEN** the read fails with a resource-not-found error suggesting `zotero-mcp index sync --item <key>`
+- **THEN** the read fails with a resource-not-found error suggesting `laboro index sync --item <key>`
 
 #### Scenario: Document and abstract
 - **WHEN** `document` is read for a cached attachment

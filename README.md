@@ -1,11 +1,15 @@
-# ZoteroMCP
+# Laboro
 
-ZoteroMCP is a Rust application that serves Zotero research workflows over MCP
+*Laboro* is Latin for "I work". It does the laborious part of research
+with a Zotero library: reading the papers, indexing them, and finding the
+passage you need.
+
+Laboro is a Rust application that serves Zotero research workflows over MCP
 and can index the PDFs of a Zotero library into Qdrant for semantic search.
 
-- `zotero-mcp mcp` serves Zotero read/write tools and `zotero_semantic_search`
+- `laboro mcp` serves Zotero read/write tools and `zotero_semantic_search`
   over stdio.
-- `zotero-mcp index extract | sync | rebuild` parses PDFs with a MinerU server,
+- `laboro index extract | sync | rebuild` parses PDFs with a MinerU server,
   chunks them along their structure (sections, equations with their context,
   theorems, tables, figures), embeds the chunks with an OpenAI-compatible
   endpoint (for example Ollama) and writes them to one Qdrant collection.
@@ -21,14 +25,27 @@ an interrupted `index sync` is simply run again. See
 
 - **Zotero 7+** running, with the local API enabled (Settings > Advanced >
   "Allow other applications on this computer to communicate with Zotero").
-- **Qdrant 1.20 or newer**: `just qdrant-start` (Podman; gRPC on
-  `localhost:6334`), then `just qdrant-ready`. Keyword and hybrid search need
-  1.20; with an older server set `[search].mode = "dense"`.
-- **MinerU 4.x API server**: `just mineru-serve` runs a pinned server in the
+- **Qdrant 1.20 or newer** and a **MinerU 4.x API server**. `just services-up
+  [tier]` runs both, pinned, in one Podman pod: Qdrant REST and gRPC on
+  `127.0.0.1:6333` and `127.0.0.1:6334`, MinerU on `127.0.0.1:8000`. Wait for
+  them with `just services-ready`; `just services-down` removes the pod and
+  keeps the named volumes with the Qdrant data (`laboro-qdrant-data`) and the
+  MinerU models (`laboro-mineru-models`, about 1.4 GB, downloaded on first
+  use). The first `services-up` builds the MinerU image (`just mineru-image`,
+  about 1 GB). Keyword and hybrid search need Qdrant 1.20; with an older server
+  set `[search].mode = "dense"`.
+
+  The containerised MinerU runs on CPU; a container on macOS cannot use the
+  Apple GPU. For GPU speed on a Mac, run `just services-up none` (Qdrant only)
+  and `just mineru-serve [tier]`, which runs the pinned server natively in the
   foreground on `127.0.0.1:8000` (needs [`uv`](https://docs.astral.sh/uv/)).
-  The first parse loads models. Parsed results are cached, so each PDF is
-  parsed once. Choosing a tier (`tier` in `[mineru]`; `just mineru-serve
-  <tier>` sets the server's ceiling):
+  On Linux, an NVIDIA GPU can be passed to the pod (see `MINERU_PODMAN_ARGS` in
+  the `justfile`). `standard` and `advanced` load a 1.2B VLM through llama.cpp,
+  which does not fit a Podman machine with 2 GB of memory; give it more
+  (`podman machine set --memory`) or choose a lower tier.
+
+  Parsed results are cached, so each PDF is parsed once. Choosing a tier
+  (`tier` in `[mineru]`; the server's tier sets the ceiling):
 
   | Tier | Equations | Time per page (Apple silicon GPU) | Use for |
   |---|---|---|---|
@@ -43,58 +60,85 @@ an interrupted `index sync` is simply run again. See
 - **Ollama** with an embedding model, for example
   `ollama pull qwen3-embedding:0.6b`.
 - Stable Rust (minimum 1.94, edition 2024), [`just`](https://github.com/casey/just).
-  Build with `just build-release` or install with `cargo install --path .`.
+  Install with `cargo install laboro`, or from a checkout with `just
+  build-release` or `cargo install --path .`.
 
 ### Configuration
 
 The configuration file is optional for `[zotero]`, `[mineru]`, `[qdrant]`, but
-`[embedding]` must be configured for indexing and search. Put it at the platform
-default path (macOS:
-`~/Library/Application Support/dev.zotero-mcp.zotero-mcp/config.toml`; Linux:
-`~/.config/zotero-mcp/config.toml`) or pass `--config PATH`:
+`[embedding]` must be configured for indexing and search. Laboro loads the
+first file that exists of `~/.config/laboro/config.toml` (or
+`$XDG_CONFIG_HOME/laboro/config.toml`) and the platform configuration directory
+(macOS: `~/Library/Application Support/laboro/config.toml`). `--config PATH`
+loads another file. The MinerU results and the index lock live in the cache
+directory (macOS: `~/Library/Caches/laboro`; Linux: `~/.cache/laboro`).
+`laboro config path` shows which file is loaded and where the cache is.
+
+Create a configuration with every key and its default, then set your library
+and adjust what you need:
+
+```bash
+mkdir -p ~/.config/laboro
+laboro config init > ~/.config/laboro/config.toml
+```
+
+It prints:
+
+If you used `zotero-mcp` before, move your configuration to one of these paths
+and the cache from `~/Library/Caches/dev.zotero-mcp.zotero-mcp/zotero-mcp` to
+`~/Library/Caches/laboro`, so parsed PDFs are not parsed again, and change
+`zotero-mcp mcp` to `laboro mcp` in your MCP client configuration.
 
 ```toml
+# Laboro configuration. Generated by `laboro config init`; every key shows its
+# default. Save it as ~/.config/laboro/config.toml (or pass --config PATH).
+
 [zotero]
-library_type = "users"
-library_id = "0"                       # 0 = the local library
+library_type = "users"                 # users | groups
+library_id = "0"                       # 0 = the local library; your user or group ID for web access
 local_base_url = "http://localhost:23119/api/"
 web_base_url = "https://api.zotero.org"
 api_key_env = "ZOTERO_API_KEY"         # name of the env var; only needed for web access/writes
 
 [storage]
-# cache_dir = "/path/to/cache"         # default: platform cache dir; holds MinerU ZIPs and index.lock
+# cache_dir = "/path/to/cache"         # default: platform cache dir; holds MinerU results and index.lock
 
 [mineru]
 url = "http://127.0.0.1:8000"
-tier = "standard"                      # flash | basic | standard | advanced
+# tier = "standard"                    # flash | basic | standard | advanced; default: standard
 ocr_mode = "auto"                      # auto | txt | ocr
 timeout_seconds = 1800                 # per PDF
 poll_interval_ms = 1000
 # api_key_env = "MINERU_API_KEY"
 
-[chunking]                             # all optional; defaults shown
-# drop = ["header", "footer", "page_number", "aside_text", "index"]  # MinerU block types to discard
-# bibliography = "flag"                # flag (searchable with include_bibliography) | drop
-# target_chars = 1600                  # pack units up to this size (about 400 tokens)
-# max_chars = 3200                     # split units above this size
-# min_chars = 300                      # merge a short section tail into the previous chunk
+[chunking]
+drop = ["header", "footer", "page_number", "aside_text", "index"]  # MinerU block types to discard
+bibliography = "flag"                  # flag (searchable with include_bibliography) | drop
+target_chars = 1600                    # pack units up to this size (about 400 tokens)
+max_chars = 3200                       # split units above this size
+min_chars = 300                        # merge a short section tail into the previous chunk
 
+# Required for indexing and semantic search; there is no default model. These
+# values are the recommended local setup with Ollama
+# (`ollama pull qwen3-embedding:0.6b`).
 [embedding]
-base_url = "http://localhost:11434/v1" # Ollama's OpenAI-compatible endpoint
+base_url = "http://localhost:11434/v1" # any OpenAI-compatible endpoint
 model = "qwen3-embedding:0.6b"
 batch_size = 32
 query_prefix = "Instruct: Given a question about a scientific or mathematical text, retrieve passages that answer it\nQuery: "
-# document_prefix = ""                 # Qwen3: leave empty; nomic-embed-text: "search_document: "
-# embed_parts = ["title", "headings", "enrichment"]  # also: "references"
-# dimensions = 1024
+document_prefix = ""                   # Qwen3: leave empty; nomic-embed-text: "search_document: "
+embed_parts = ["title", "headings", "enrichment"]  # also: "references"
+# dimensions = 1024                    # default: the model's native size
 # api_key_env = "OPENAI_API_KEY"
 
-# [enrichment]                         # optional LLM annotations; off unless present
+# Optional LLM annotations embedded with each chunk; off unless present.
+# [enrichment]
 # base_url = "http://localhost:11434/v1"
 # model = "gemma4:e2b"                 # any OpenAI-compatible chat model
 # targets = ["context", "equations"]   # also: "tables", "figures"
 # window_chars = 6000                  # section text given to the model for context
 # timeout_seconds = 120
+# api_key_env = "OPENAI_API_KEY"
 
 [qdrant]
 url = "http://localhost:6334"          # gRPC
@@ -102,12 +146,12 @@ collection = "zotero"                  # one collection per configuration file
 # api_key_env = "QDRANT_API_KEY"
 
 [search]
-mode = "hybrid"                        # dense | hybrid | keyword (see below)
-# fusion = "rrf"                       # hybrid only: rrf | dbsf
-# rrf_k = 60                           # rrf only; Qdrant's default when unset
-# candidates = 50                      # per branch before fusion, 1-1000
-# keyword_language = "english"         # BM25 stemming and stopwords; "none" disables both
-# keyword_stopwords = ["mathbf", ...]  # extra stopwords; default: LaTeX markup commands
+mode = "hybrid"                        # dense | hybrid | keyword
+fusion = "rrf"                         # hybrid only: rrf | dbsf
+# rrf_k = 60                           # rrf only; default: Qdrant's
+candidates = 50                        # per branch before fusion, 1-1000
+keyword_language = "english"           # BM25 stemming and stopwords; "none" disables both
+# keyword_stopwords = ["mathbf", "boldsymbol"]  # extra stopwords; default: LaTeX markup commands
 ```
 
 Search modes (`[search].mode`, overridable per call):
@@ -190,21 +234,25 @@ Zotero collection name and includes its subcollections. `--item` takes an item
 key or an exact title. Only PDF attachments (`application/pdf`) are indexed.
 
 ```bash
+# How much of the library is indexed, and are Qdrant and the caches in order? Read-only.
+laboro index status
+laboro index status --collection "Thesis" --json
+
 # See what would happen; reads Zotero, the cache and Qdrant only.
-zotero-mcp index sync --item ABCD1234 --dry-run
+laboro index sync --item ABCD1234 --dry-run
 
 # Index one collection, then the whole library.
-zotero-mcp index sync --collection "Thesis"
-zotero-mcp index sync --all
+laboro index sync --collection "Thesis"
+laboro index sync --all
 
 # Only parse PDFs into the cache (needs MinerU, not Ollama or Qdrant).
-zotero-mcp index extract --all
+laboro index extract --all
 
 # Recreate the collection (for example after changing embedding dimensions) and re-sync.
-zotero-mcp index rebuild
+laboro index rebuild
 
 # Measure retrieval: recall@1/5/10/20 and MRR for a query file (read-only).
-zotero-mcp index eval --queries my-queries.toml
+laboro index eval --queries my-queries.toml
 ```
 
 A query file lists questions with the item or attachment and the page that
@@ -222,19 +270,44 @@ kind = "equation"             # optional label; recall@10 is reported per kind
 Only `sync --all` removes points of PDFs that left the library; it refuses to
 remove more than half of the indexed attachments (and more than 10) without
 `--force`. One writing index command runs at a time (an advisory lock in the
-cache directory). Progress is printed per attachment on stderr, and the exit
-status is non-zero if any attachment failed.
+cache directory).
 
-If you used an earlier build, the old `state.sqlite` (on macOS under
-`~/Library/Application Support/dev.zotero-mcp.zotero-mcp/zotero-mcp/`) is no
-longer read and can be deleted, and old cached MinerU results are ignored.
+`extract`, `sync`, `rebuild` and `eval` start with a header on stderr naming
+the configuration file, the Zotero library, the Qdrant URL and collection, the
+embedding model, the MinerU URL and tier, and whether enrichment is on. In a
+terminal, a progress bar follows with done/total, elapsed time, ETA and the
+current attachment's stage (`extract`, `chunk`, `enrich n/m`, `embed`,
+`write`); one result line per attachment scrolls above it, and a table of the
+counts and the total time ends the run. Piped or redirected, stderr gets the
+same header, result lines and summary as plain lines without control sequences:
+
+```text
+laboro index sync
+  configuration  /Users/me/.config/laboro/config.toml
+  ...
+index: reindex Structured illumination microscopy [ABCD1234] 42 chunks (8.1s)
+index: summary: indexed=0 reindexed=1 updated-metadata=0 unchanged=36 skipped=2 deleted=0 failed=0 refused-deletions=0
+```
+
+The exit status is non-zero if any attachment failed. `NO_COLOR` turns colours
+off; `RUST_LOG` log lines print above the progress bar.
+
+`index status` takes the sync selectors (default `--all`) and never contacts
+MinerU or the embedding endpoint, writes nothing and takes no lock. It reports
+the configuration and search mode; Qdrant's version, the collection's points,
+vector size and whether its `chunk.text` keyword index matches `[search]`; the
+PDF attachments in scope that are up to date (with their share), need
+re-indexing, a metadata update or indexing, or are skipped, and with `--all`
+the indexed attachments no longer in the library; and the size of the MinerU
+and enrichment caches. A service that cannot be reached is reported in its
+section, the rest of the report still prints, and the exit status is non-zero.
 
 ### Use from an MCP client
 
 Claude Code:
 
 ```bash
-claude mcp add zotero -- zotero-mcp mcp
+claude mcp add zotero -- laboro mcp
 ```
 
 Any other client that takes a JSON config:
@@ -243,7 +316,7 @@ Any other client that takes a JSON config:
 {
   "mcpServers": {
     "zotero": {
-      "command": "zotero-mcp",
+      "command": "laboro",
       "args": ["mcp"]
     }
   }

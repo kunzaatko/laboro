@@ -215,7 +215,7 @@ pub(crate) enum SearchError {
     Embedding(#[from] EmbeddingError),
     #[error(transparent)]
     Qdrant(#[from] QdrantError),
-    #[error("collection {0:?} does not exist; run `zotero-mcp index sync --all` first")]
+    #[error("collection {0:?} does not exist; run `laboro index sync --all` first")]
     CollectionMissing(String),
     #[error("the embedding endpoint returned no vector for the query")]
     NoVector,

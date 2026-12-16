@@ -1,4 +1,4 @@
-//! Integration test harness for ZoteroMCP.
+//! Integration test harness for Laboro.
 //!
 //! This module provides fixture lifecycle management, test-environment helpers,
 //! and shared orchestration used by both read and write integration test suites.
@@ -6,7 +6,7 @@
 //! ## Read Fixture Lifecycle
 //!
 //! Read integration tests use a **seeded read collection** that is prepared
-//! ahead of the test run by the `zotero-mcp-test-helper` binary (see
+//! ahead of the test run by the `laboro-test-helper` binary (see
 //! `src/bin/test_helper.rs`). The lifecycle is:
 //!
 //! 1. **Bootstrap** (`read-tests-bootstrap`): creates or refreshes the seeded
@@ -37,9 +37,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use anyhow::{Context, Result};
-use zotero_mcp::test_support::LibraryType;
-use zotero_mcp::test_support::zotero_web::types;
-use zotero_mcp::test_support::{Client, RequestClass, Source, WriteError, WriteResult, ZoteroConfig, remote_policy};
+use laboro::test_support::LibraryType;
+use laboro::test_support::zotero_web::types;
+use laboro::test_support::{Client, RequestClass, Source, WriteError, WriteResult, ZoteroConfig, remote_policy};
 
 /// Name of the seeded read test collection.
 ///
@@ -88,7 +88,7 @@ fn shared_remote_gateway(config: &ZoteroConfig) -> Arc<Client> {
 }
 
 pub fn shared_remote_client() -> Arc<Client> {
-    let config = zotero_mcp::test_support::zotero_config_from_default_env().expect("valid ZOTERO_* base URLs");
+    let config = laboro::test_support::zotero_config_from_default_env().expect("valid ZOTERO_* base URLs");
     shared_remote_gateway(&config)
 }
 

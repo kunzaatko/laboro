@@ -4,7 +4,7 @@ expression: definition
 ---
 {
   "name": "zotero_semantic_search",
-  "description": "Search indexed PDF passages: returns the best matching chunks with score, item key, title, creators, year, page numbers and text. `mode` picks dense (meaning), keyword (BM25 on exact words and symbols) or hybrid (both fused); it defaults to the server setting. `score` is the cosine similarity, BM25 score or fused score by mode, and compares only within one response. Optional filters (item keys, item types, tags, collection, creator, year range) are ANDed; reference lists are excluded unless include_bibliography is set. Use the returned item_key with zotero_get_items. Requires `zotero-mcp index sync` to have run.",
+  "description": "Search indexed PDF passages: returns the best matching chunks with score, item key, title, creators, year, page numbers and text. `mode` picks dense (meaning), keyword (BM25 on exact words and symbols) or hybrid (both fused); it defaults to the server setting. `score` is the cosine similarity, BM25 score or fused score by mode, and compares only within one response. Optional filters (item keys, item types, tags, collection, creator, year range) are ANDed; reference lists are excluded unless include_bibliography is set. Use the returned item_key with zotero_get_items. Requires `laboro index sync` to have run.",
   "inputSchema": {
     "$defs": {
       "SearchMode": {

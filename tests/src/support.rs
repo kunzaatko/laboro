@@ -1,4 +1,4 @@
-//! Shared test support utilities for ZoteroMCP integration tests.
+//! Shared test support utilities for Laboro integration tests.
 //!
 //! This module holds common test helpers, assertion utilities, and shared
 //! fixtures used across integration test suites.
@@ -18,11 +18,11 @@
 /// Returns `true` if the local API responds, `false` otherwise. This is used
 /// by read integration tests to fail clearly when Zotero is not running.
 ///
-/// The probe URL is built from `zotero_mcp::test_support::zotero_config_from_default_env()` so it respects
+/// The probe URL is built from `laboro::test_support::zotero_config_from_default_env()` so it respects
 /// non-default `ZOTERO_LOCAL_BASE_URL`, `ZOTERO_LIBRARY_ID`, and
 /// `ZOTERO_LIBRARY_TYPE` settings.
 pub async fn is_local_api_available() -> bool {
-    let config = zotero_mcp::test_support::zotero_config_from_default_env().expect("valid ZOTERO_* base URLs");
+    let config = laboro::test_support::zotero_config_from_default_env().expect("valid ZOTERO_* base URLs");
     let url =
         format!("{}{}/{}/collections", config.local_base_url, config.library.library_type, config.library.library_id);
     // The local API requires no API key — reads are unauthenticated.
@@ -44,7 +44,7 @@ Zotero local API not available or seeded fixtures not found.
 
 Before running the read integration suite:
   1. Ensure Zotero is running with the local API enabled.
-  2. Run: cargo run -p zotero-mcp-tests --bin zotero-mcp-test-helper -- read-tests-bootstrap
+  2. Run: cargo run -p laboro-tests --bin laboro-test-helper -- read-tests-bootstrap
   3. Sync Zotero (so the fixtures become visible through the local API).
   4. Re-run the read integration suite.
 

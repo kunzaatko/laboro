@@ -2,25 +2,44 @@
 //! response-header extraction, secret cloaking, and the transport error type.
 
 /// Cloaks a secret (e.g. an API key) for safe inclusion in logs and error
-/// messages: all characters except the first three are replaced by `*`.
+/// messages: only the first three characters are kept, the rest become `*`.
 ///
 /// Examples:
-/// - `Some("abcdefgh")` → `"fgh*****"`
-/// - `Some("ab")` → `"ab"` (nothing to hide below 3 chars)
+/// - `Some("abcdefgh")` → `"abc*****"`
+/// - `Some("ab")` → `"***"` (too short to show any of it)
 /// - `None` → `"<unset>"`
 ///
-/// The first three characters are kept so operators can correlate a configured
-/// key against the one expected on the account without exposing it in full.
-/// The API key itself must never be logged verbatim (see the verification
-/// logging contract); this helper is the only sanctioned way to log it.
+/// The prefix lets operators correlate a configured key with the one expected
+/// on the account without exposing it. The API key itself must never be
+/// logged verbatim (see the verification logging contract); this helper is
+/// the only sanctioned way to log it.
 pub fn cloak_secret(secret: Option<&str>) -> String {
+    const VISIBLE: usize = 3;
     match secret {
         None => "<unset>".to_string(),
-        Some(s) if s.len() <= 3 => s.to_string(),
         Some(s) => {
-            let visible = &s[3..];
-            format!("{}{}", visible, "*".repeat(s.len() - 3))
+            let len = s.chars().count();
+            if len <= VISIBLE {
+                return "*".repeat(VISIBLE);
+            }
+            let prefix: String = s.chars().take(VISIBLE).collect();
+            format!("{prefix}{}", "*".repeat(len - VISIBLE))
         }
+    }
+}
+
+#[cfg(test)]
+mod cloak_tests {
+    use super::cloak_secret;
+
+    #[test]
+    fn keeps_only_a_short_prefix() {
+        assert_eq!(cloak_secret(Some("abcdefgh")), "abc*****");
+        assert_eq!(cloak_secret(Some("ab")), "***");
+        assert_eq!(cloak_secret(Some("abc")), "***");
+        assert_eq!(cloak_secret(None), "<unset>");
+        // Characters, not bytes: no panic and no partial character on non-ASCII input.
+        assert_eq!(cloak_secret(Some("ééééé")), "ééé**");
     }
 }
 

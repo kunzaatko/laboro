@@ -141,6 +141,43 @@ impl MineruCache {
     fn path_for(&self, key: &CacheKey) -> PathBuf {
         self.dir.join(format!("{}.zip", key.hex()))
     }
+
+    /// The number and total size of the cached result ZIPs. Reads only.
+    pub(crate) fn usage(&self) -> std::io::Result<Usage> {
+        directory_usage(&self.dir, "zip")
+    }
+}
+
+/// Entries and bytes of a cache directory.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
+pub(crate) struct Usage {
+    pub(crate) entries: u64,
+    pub(crate) bytes: u64,
+}
+
+/// Counts the regular files with `extension` directly in `dir`, skipping in-flight temporary files
+/// (their names start with a dot). A missing directory is an empty cache.
+pub(crate) fn directory_usage(dir: &Path, extension: &str) -> std::io::Result<Usage> {
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Usage::default()),
+        Err(error) => return Err(error),
+    };
+    let mut usage = Usage::default();
+    for entry in entries {
+        let entry = entry?;
+        let path = entry.path();
+        let hidden = entry.file_name().to_string_lossy().starts_with('.');
+        if hidden || path.extension().is_none_or(|found| found != extension) {
+            continue;
+        }
+        let metadata = entry.metadata()?;
+        if metadata.is_file() {
+            usage.entries += 1;
+            usage.bytes += metadata.len();
+        }
+    }
+    Ok(usage)
 }
 
 #[cfg(unix)]
@@ -297,6 +334,25 @@ mod tests {
         assert_eq!(cache.read_member(&key, "markdown.md").expect("member"), b"# hi");
         assert_eq!(cache.read_member(&key, "images/page_0_image_0.png").expect("image"), b"png");
         assert!(matches!(cache.read_member(&key, "images/none.png"), Err(CacheError::MissingMember(_))));
+    }
+
+    #[test]
+    fn usage_counts_published_zips_only() {
+        let temporary = tempfile::tempdir().expect("temporary directory");
+        let cache = MineruCache::new(temporary.path());
+        assert_eq!(cache.usage().expect("missing directory"), Usage::default());
+        let zip = valid_zip(b"{}");
+        cache.publish(&CacheKey::derive("A", None, None, "auto"), &zip).expect("publishes");
+        cache.publish(&CacheKey::derive("B", None, None, "auto"), &zip).expect("publishes");
+        std::fs::write(cache.dir.join(".partial.zip"), b"x").expect("temporary file");
+        std::fs::write(cache.dir.join("notes.txt"), b"x").expect("other file");
+        assert_eq!(
+            cache.usage().expect("usage"),
+            Usage {
+                entries: 2,
+                bytes: 2 * zip.len() as u64
+            }
+        );
     }
 
     #[test]

@@ -1,0 +1,28 @@
+# MinerU API server image for the `laboro` Podman pod (`just mineru-image`).
+#
+# MinerU publishes no CPU image. Without extras, MinerU runs its small models
+# on ONNX Runtime and the `standard` tier's VLM on llama.cpp, both on CPU, which
+# is what a container on macOS gets (it cannot use the Apple GPU; run
+# `just mineru-serve` natively there for GPU speed). On Linux with an NVIDIA GPU,
+# build with `MINERU_EXTRAS=[torch]` (or `[full]` for vLLM) and pass the GPU to
+# the container (see `MINERU_PODMAN_ARGS` in the justfile).
+#
+# Models are downloaded on first use into $MINERU_HOME/models; the pod mounts a
+# named volume at $MINERU_HOME so they survive restarts.
+FROM docker.io/library/python:3.12-slim
+
+ARG MINERU_VERSION
+ARG MINERU_EXTRAS=""
+
+ENV PYTHONUNBUFFERED=1 \
+    PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    MINERU_HOME=/mineru
+
+RUN test -n "$MINERU_VERSION" \
+    && pip install --no-cache-dir "mineru${MINERU_EXTRAS}==${MINERU_VERSION}"
+
+WORKDIR /mineru
+EXPOSE 8000
+
+ENTRYPOINT ["mineru-api"]
+CMD ["--host", "0.0.0.0", "--port", "8000", "--tier", "standard"]

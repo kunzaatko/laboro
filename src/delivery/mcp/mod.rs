@@ -13,4 +13,4 @@ pub(crate) mod tools;
 // Narrow internal re-exports so entry points (the binary, the lib facade) can
 // reach the MCP server without coupling to the submodule layout.
 pub(crate) use server::serve;
-pub use tools::ZoteroMcpServer;
+pub use tools::LaboroServer;

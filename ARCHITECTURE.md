@@ -1,26 +1,37 @@
 # Architecture
 
-ZoteroMCP is a single Rust binary for one user, one machine and one Zotero
+Laboro is a single Rust binary for one user, one machine and one Zotero
 library. It has two commands:
 
 - `mcp` serves Zotero read/write tools and `zotero_semantic_search` over stdio.
 - `index extract | sync | rebuild` turns the library's PDFs into a Qdrant
-  collection for semantic search.
+  collection for semantic search; `index eval` measures retrieval and
+  `index status` reports the index's state and coverage, both read-only.
 
 Both commands reuse the same capability modules; MCP handlers are thin adapters
 and never call MCP tools internally.
 
 ## Data flow
 
-```
-Zotero (local API, web fallback)
-   │  PDF attachments + parent item data
-   ▼
-MinerU API server  ──►  result ZIP cache  ──►  parse + chunk  ──►  [enrich]  ──►  embed  ──►  Qdrant
- (external process)     (<cache_dir>/mineru)   (structured_content.json)  (optional chat,  (OpenAI-compatible)  (points)
-                                                                           <cache_dir>/enrichment)
-                                                                                      │
-MCP client ──► zotero_semantic_search ──► [embed query] ──► dense / BM25 / fused Qdrant query ──► self-describing hits
+```mermaid
+flowchart LR
+    zotero["Zotero<br/>(local API, web fallback)"]
+    mineru["MinerU API server<br/>(external process)"]
+    zipcache["result ZIP cache<br/>(#lt;cache_dir#gt;/mineru)"]
+    chunk["parse + chunk<br/>(structured_content.json)"]
+    enrich["[enrich]<br/>(optional chat,<br/>#lt;cache_dir#gt;/enrichment)"]
+    embed["embed<br/>(OpenAI-compatible)"]
+    qdrant[("Qdrant<br/>(points)")]
+    client["MCP client"]
+    search["zotero_semantic_search"]
+    embedquery["[embed query]"]
+    query["dense / BM25 / fused Qdrant query"]
+    hits["self-describing hits"]
+
+    zotero -- "PDF attachments + parent item data" --> mineru
+    mineru --> zipcache --> chunk --> enrich --> embed --> qdrant
+    client --> search --> embedquery --> query --> hits
+    qdrant --> query
 ```
 
 1. **Zotero** lists the PDF attachments in scope (`--item`, `--collection`,
@@ -55,7 +66,9 @@ MCP client ──► zotero_semantic_search ──► [embed query] ──► de
 
 | Module | Owns | Must not know about |
 |---|---|---|
-| `delivery::cli` | `index` and `mcp` argument parsing, progress output, exit codes | Zotero/MinerU/Qdrant internals |
+| `delivery::cli` | `index` and `mcp` argument parsing, exit codes | Zotero/MinerU/Qdrant internals |
+| `delivery::output` | configuration header, live progress bar or plain lines, summary table, the `tracing` writer that suspends the bar | the domain's control flow |
+| `delivery::status` | `index status`: sections gathered independently (Qdrant, Zotero listing, coverage, caches), text and JSON | writes of any kind |
 | `delivery::mcp` | MCP tool surface (`tools`, `models`, `server`) | semantic internals beyond the `Searcher` |
 | `zotero` | bounded Zotero capability: generated SDK, local-first reads, web writes, `indexing_service` (attachment listing for indexing) | semantic internals, MCP presentation |
 | `config` | strict TOML grammar (`[zotero]`, `[storage]`, `[mineru]`, `[chunking]`, `[embedding]`, `[enrichment]`, `[qdrant]`, `[search]`), source precedence, secret resolution | secret values in diagnostics |
@@ -70,22 +83,24 @@ MCP client ──► zotero_semantic_search ──► [embed query] ──► de
 | `semantic::embedding` | OpenAI-compatible embeddings client: batching, dimension probe, bounded retry; embed-text composition | Qdrant |
 | `semantic::qdrant` | the only `qdrant-client` user: `ensure_collection`, the one `PAYLOAD_INDEXES` list, state scroll, upsert, delete/set-payload by filter, dense/keyword/hybrid queries, BM25 index parameters and the server version | embedding, Zotero |
 | `semantic::extract` | resolves selectors to targets and runs extraction into the cache | embedding, Qdrant |
-| `semantic::sync` | classification, deletion planning, the sync/dry-run/rebuild loop | transport details |
+| `semantic::sync` | classification, deletion planning, coverage counts, the sync/dry-run/rebuild loop | transport details |
+| `semantic::progress` | the display-only `Progress` hook (targets and their stages) and `NoProgress` | rendering |
 | `semantic::search` | `SearchMode`, filter mapping, hit mapping, mode selection and the version check | MCP presentation |
 | `semantic::lock` | advisory file lock for writing index commands | everything else |
 
 `src/lib.rs` owns the module tree and a narrow `test_support` facade for the
-`zotero-mcp-tests` workspace member. Internal modules are private or
+`laboro-tests` workspace member. Internal modules are private or
 `pub(crate)`.
 
 ## Layering
 
-```
-CLI / MCP handlers (thin adapters, anyhow errors)
-        ↓
-semantic and Zotero capability modules (concrete types, thiserror errors)
-        ↓
-external boundaries: Zotero APIs, MinerU server, embedding endpoint, Qdrant
+```mermaid
+flowchart TD
+    adapters["CLI / MCP handlers<br/>(thin adapters, anyhow errors)"]
+    capabilities["semantic and Zotero capability modules<br/>(concrete types, thiserror errors)"]
+    external["external boundaries: Zotero APIs, MinerU server, embedding endpoint, Qdrant"]
+
+    adapters --> capabilities --> external
 ```
 
 ## Invariants
@@ -108,7 +123,7 @@ external boundaries: Zotero APIs, MinerU server, embedding endpoint, Qdrant
 4. **One advisory lock** (`<cache_dir>/index.lock`, `File::try_lock`) serialises
    writing index commands (`extract`, non-dry-run `sync`, `rebuild`). Dry runs
    and the MCP server take no lock.
-5. **MinerU is an external server.** ZoteroMCP is an HTTP client of a
+5. **MinerU is an external server.** Laboro is an HTTP client of a
    separately operated MinerU 4.x API server and never starts or supervises it.
 6. **Secrets are never logged.** Configuration holds environment variable names
    (`api_key_env`); values are resolved only where a client is built, are never
@@ -120,8 +135,12 @@ external boundaries: Zotero APIs, MinerU server, embedding endpoint, Qdrant
    the web API only.
 9. **Semantic search and Zotero-native search stay separate tools**
    (`zotero_semantic_search` versus `zotero_search_items`).
-10. **Dry runs are read-only**: Zotero, the cache directory and the collection
-    only; no MinerU, embedding endpoint, Qdrant writes or lock.
+10. **Dry runs and `index status` are read-only**: Zotero, the cache directory
+    and the collection only; no MinerU, embedding endpoint, Qdrant writes or
+    lock. Status classifies with the same planner as the dry run.
+11. **Progress is display-only.** `extract`, `sync` and `eval` report targets
+    and stages through `&dyn Progress`; nothing the hook does feeds back into
+    the run, and `NoProgress` is a complete implementation.
 
 ## Error handling
 
@@ -139,17 +158,18 @@ external boundaries: Zotero APIs, MinerU server, embedding endpoint, Qdrant
 ## Workspace structure
 
 ```
-zotero-mcp (root crate)
+laboro (root crate)
 ├── src/
 │   ├── main.rs, lib.rs    # thin binary entry point; module tree + test_support
-│   ├── delivery/          # cli.rs and mcp/ (tools, models, server)
+│   ├── delivery/          # cli.rs, output.rs, status.rs and mcp/ (tools, models, server)
 │   ├── zotero/            # bounded Zotero capability
 │   ├── semantic/          # extraction, chunking, cache, payload, vectors, search
 │   ├── config/            # strict TOML grammar and resolution
 │   └── text.rs            # safe text rendering for progress output
-├── tests/                 # zotero-mcp-tests member (live Zotero integration tests)
+├── tests/                 # laboro-tests member (live Zotero integration tests)
 ├── openapi/               # Zotero web API OpenAPI document (Progenitor input)
 ├── build_support/         # build-time client and httpmock helper generation
+├── deploy/mineru/         # MinerU image for the local services pod (Podman)
 ├── openspec/              # change proposals, designs, specs, tasks
 └── build.rs               # build-support coordinator
 ```
@@ -170,7 +190,8 @@ declared in that document.
 - The Qdrant store has ignored live tests (`live_store_roundtrip`;
   `live_keyword_and_hybrid_queries`, which needs Qdrant 1.20+). Both need
   `QDRANT_URL` and use a temporary collection.
-- Developer services: `just qdrant-start` (Podman) and `just mineru-serve`.
+- Developer services: `just services-up` runs Qdrant and MinerU in one Podman
+  pod; `just mineru-serve` runs MinerU natively (for the Apple GPU).
 - Release `just release <patch|minor|major>` (cargo-release, cargo-dist, signed
   tags, git-cliff).
 - Edition 2024, stable Rust; `Cargo.toml` `rust-version` is the declared
@@ -194,7 +215,7 @@ declared in that document.
    bump `CHUNKER_VERSION`.
 2. The fingerprint changes, so the next `index sync` re-embeds from the cached
    MinerU results.
-3. Measure before and after with `zotero-mcp index eval --queries FILE`
+3. Measure before and after with `laboro index eval --queries FILE`
    against two collections (two config files).
 
 ### Change the payload layout
