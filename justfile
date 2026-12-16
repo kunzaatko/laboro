@@ -259,21 +259,6 @@ release level="patch" dry-run="false": _gh-authenticated
 @doc open="false":
     cargo doc --document-private-items {{ if open == "true" { "--open" } else { "" } }}
 
-# NOTE: Unused argument is intentional. If one needs to supply a glob with a '('...')' path this would try to substitute
-# and fail
-[doc("Generate a JSON schema from sample JSON files using `quicktype`.")]
-[group("schema")]
-[positional-arguments]
-[script("fish")]
-gen-schema output +files:
-    echo "{{ progress }} Generating schema {{ output }} from $(count $argv[2..]) sample file(s)..." >&2
-    quicktype -o "{{ output }}" --src-lang json --lang schema $argv[2..] 
-    if test $status -eq 0
-        echo "{{ ok }} Schema written to {{ output }}" >&2
-    else
-        echo "{{ fail }} Schema generation failed." >&2
-    end
-
 # Local MinerU API server. Runs in the foreground until interrupted; the first
 # start downloads Python, MinerU and its models. `flash` and `basic` are the
 # small-model tiers that run on CPU; `standard` (the default) gives clean LaTeX
