@@ -234,6 +234,10 @@ Zotero collection name and includes its subcollections. `--item` takes an item
 key or an exact title. Only PDF attachments (`application/pdf`) are indexed.
 
 ```bash
+# How much of the library is indexed, and are Qdrant and the caches in order? Read-only.
+laboro index status
+laboro index status --collection "Thesis" --json
+
 # See what would happen; reads Zotero, the cache and Qdrant only.
 laboro index sync --item ABCD1234 --dry-run
 
@@ -266,8 +270,37 @@ kind = "equation"             # optional label; recall@10 is reported per kind
 Only `sync --all` removes points of PDFs that left the library; it refuses to
 remove more than half of the indexed attachments (and more than 10) without
 `--force`. One writing index command runs at a time (an advisory lock in the
-cache directory). Progress is printed per attachment on stderr, and the exit
-status is non-zero if any attachment failed.
+cache directory).
+
+`extract`, `sync`, `rebuild` and `eval` start with a header on stderr naming
+the configuration file, the Zotero library, the Qdrant URL and collection, the
+embedding model, the MinerU URL and tier, and whether enrichment is on. In a
+terminal, a progress bar follows with done/total, elapsed time, ETA and the
+current attachment's stage (`extract`, `chunk`, `enrich n/m`, `embed`,
+`write`); one result line per attachment scrolls above it, and a table of the
+counts and the total time ends the run. Piped or redirected, stderr gets the
+same header, result lines and summary as plain lines without control sequences:
+
+```text
+laboro index sync
+  configuration  /Users/me/.config/laboro/config.toml
+  ...
+index: reindex Structured illumination microscopy [ABCD1234] 42 chunks (8.1s)
+index: summary: indexed=0 reindexed=1 updated-metadata=0 unchanged=36 skipped=2 deleted=0 failed=0 refused-deletions=0
+```
+
+The exit status is non-zero if any attachment failed. `NO_COLOR` turns colours
+off; `RUST_LOG` log lines print above the progress bar.
+
+`index status` takes the sync selectors (default `--all`) and never contacts
+MinerU or the embedding endpoint, writes nothing and takes no lock. It reports
+the configuration and search mode; Qdrant's version, the collection's points,
+vector size and whether its `chunk.text` keyword index matches `[search]`; the
+PDF attachments in scope that are up to date (with their share), need
+re-indexing, a metadata update or indexing, or are skipped, and with `--all`
+the indexed attachments no longer in the library; and the size of the MinerU
+and enrichment caches. A service that cannot be reached is reported in its
+section, the rest of the report still prints, and the exit status is non-zero.
 
 ### Use from an MCP client
 

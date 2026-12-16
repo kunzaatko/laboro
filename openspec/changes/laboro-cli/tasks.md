@@ -10,14 +10,14 @@
 
 ## 3. Status
 
-- [ ] 3.1 Add Qdrant collection info (server version, existence, points, vector size, keyword index parameters).
-- [ ] 3.2 Add `index status` with selectors, `--json`, per-section errors and a non-zero exit on any error; test the coverage arithmetic and the JSON shape.
+- [x] 3.1 Add Qdrant collection info (server version, existence, points, vector size, keyword index parameters).
+- [x] 3.2 Add `index status` with selectors, `--json`, per-section errors and a non-zero exit on any error; test the coverage arithmetic and the JSON shape.
 
 ## 4. Progress output
 
-- [ ] 4.1 Add a CLI output module: header, progress display on terminals, line output otherwise, summary table.
-- [ ] 4.2 Report stages from `extract` and `sync` (`extract`, `chunk`, `enrich n/m`, `embed`, `write`) through a progress callback that the domain code does not depend on for correctness.
-- [ ] 4.3 Use it in `extract`, `sync`, `rebuild` and `eval`; keep the line format of the non-terminal output covered by tests.
+- [x] 4.1 Add a CLI output module: header, progress display on terminals, line output otherwise, summary table.
+- [x] 4.2 Report stages from `extract` and `sync` (`extract`, `chunk`, `enrich n/m`, `embed`, `write`) through a progress callback that the domain code does not depend on for correctness.
+- [x] 4.3 Use it in `extract`, `sync`, `rebuild` and `eval`; keep the line format of the non-terminal output covered by tests.
 
 ## 5. Packaging and tooling
 

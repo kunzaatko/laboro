@@ -5,7 +5,8 @@ library. It has two commands:
 
 - `mcp` serves Zotero read/write tools and `zotero_semantic_search` over stdio.
 - `index extract | sync | rebuild` turns the library's PDFs into a Qdrant
-  collection for semantic search.
+  collection for semantic search; `index eval` measures retrieval and
+  `index status` reports the index's state and coverage, both read-only.
 
 Both commands reuse the same capability modules; MCP handlers are thin adapters
 and never call MCP tools internally.
@@ -65,7 +66,9 @@ flowchart LR
 
 | Module | Owns | Must not know about |
 |---|---|---|
-| `delivery::cli` | `index` and `mcp` argument parsing, progress output, exit codes | Zotero/MinerU/Qdrant internals |
+| `delivery::cli` | `index` and `mcp` argument parsing, exit codes | Zotero/MinerU/Qdrant internals |
+| `delivery::output` | configuration header, live progress bar or plain lines, summary table, the `tracing` writer that suspends the bar | the domain's control flow |
+| `delivery::status` | `index status`: sections gathered independently (Qdrant, Zotero listing, coverage, caches), text and JSON | writes of any kind |
 | `delivery::mcp` | MCP tool surface (`tools`, `models`, `server`) | semantic internals beyond the `Searcher` |
 | `zotero` | bounded Zotero capability: generated SDK, local-first reads, web writes, `indexing_service` (attachment listing for indexing) | semantic internals, MCP presentation |
 | `config` | strict TOML grammar (`[zotero]`, `[storage]`, `[mineru]`, `[chunking]`, `[embedding]`, `[enrichment]`, `[qdrant]`, `[search]`), source precedence, secret resolution | secret values in diagnostics |
@@ -80,7 +83,8 @@ flowchart LR
 | `semantic::embedding` | OpenAI-compatible embeddings client: batching, dimension probe, bounded retry; embed-text composition | Qdrant |
 | `semantic::qdrant` | the only `qdrant-client` user: `ensure_collection`, the one `PAYLOAD_INDEXES` list, state scroll, upsert, delete/set-payload by filter, dense/keyword/hybrid queries, BM25 index parameters and the server version | embedding, Zotero |
 | `semantic::extract` | resolves selectors to targets and runs extraction into the cache | embedding, Qdrant |
-| `semantic::sync` | classification, deletion planning, the sync/dry-run/rebuild loop | transport details |
+| `semantic::sync` | classification, deletion planning, coverage counts, the sync/dry-run/rebuild loop | transport details |
+| `semantic::progress` | the display-only `Progress` hook (targets and their stages) and `NoProgress` | rendering |
 | `semantic::search` | `SearchMode`, filter mapping, hit mapping, mode selection and the version check | MCP presentation |
 | `semantic::lock` | advisory file lock for writing index commands | everything else |
 
@@ -131,8 +135,12 @@ flowchart TD
    the web API only.
 9. **Semantic search and Zotero-native search stay separate tools**
    (`zotero_semantic_search` versus `zotero_search_items`).
-10. **Dry runs are read-only**: Zotero, the cache directory and the collection
-    only; no MinerU, embedding endpoint, Qdrant writes or lock.
+10. **Dry runs and `index status` are read-only**: Zotero, the cache directory
+    and the collection only; no MinerU, embedding endpoint, Qdrant writes or
+    lock. Status classifies with the same planner as the dry run.
+11. **Progress is display-only.** `extract`, `sync` and `eval` report targets
+    and stages through `&dyn Progress`; nothing the hook does feeds back into
+    the run, and `NoProgress` is a complete implementation.
 
 ## Error handling
 
@@ -153,7 +161,7 @@ flowchart TD
 laboro (root crate)
 ├── src/
 │   ├── main.rs, lib.rs    # thin binary entry point; module tree + test_support
-│   ├── delivery/          # cli.rs and mcp/ (tools, models, server)
+│   ├── delivery/          # cli.rs, output.rs, status.rs and mcp/ (tools, models, server)
 │   ├── zotero/            # bounded Zotero capability
 │   ├── semantic/          # extraction, chunking, cache, payload, vectors, search
 │   ├── config/            # strict TOML grammar and resolution
