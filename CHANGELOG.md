@@ -1,5 +1,25 @@
 ## Changelog
-## [0.2.0](https://github.com/kunzaatko/zotero-mcp/compare/v0.1.0...v0.2.0) - 2026-12-16
+## [0.3.0](https://github.com/kunzaatko/laboro/compare/v0.2.0...v0.3.0) - 2026-12-16
+
+### Features
+- *(cli)* Add index status and terminal progress output by [@kunzaatko](https://github.com/kunzaatko)
+- *(qdrant)* Report the server version and collection state by [@kunzaatko](https://github.com/kunzaatko)
+- *(cli)* Add config init and config path by [@kunzaatko](https://github.com/kunzaatko)
+### Bug Fixes
+- *(zotero)* Cloak API keys to a three-character prefix by [@kunzaatko](https://github.com/kunzaatko)
+### Refactoring
+- [**breaking**] Rename the application to laboro and discover config in ~/.config by [@kunzaatko](https://github.com/kunzaatko)
+### Documentation
+- *(readme)* Add the About the name section by [@kunzaatko](https://github.com/kunzaatko)
+- Describe index status and the progress output by [@kunzaatko](https://github.com/kunzaatko)
+- *(architecture)* Draw the data flow and layering diagrams in Mermaid by [@kunzaatko](https://github.com/kunzaatko)
+- *(openspec)* Propose laboro-cli (rename, config discovery, status, progress output) by [@kunzaatko](https://github.com/kunzaatko)
+### Build and CI
+- *(dev)* Run Qdrant and MinerU in one Podman pod by [@kunzaatko](https://github.com/kunzaatko)
+- *(release)* Publish the crate to crates.io from a dist publish job by [@kunzaatko](https://github.com/kunzaatko)
+### Maintenance
+- *(openspec)* Archive laboro-cli by [@kunzaatko](https://github.com/kunzaatko)
+- *(just)* Remove the unused gen-schema recipe by [@kunzaatko](https://github.com/kunzaatko)## [0.2.0](https://github.com/kunzaatko/laboro/compare/v0.1.0...v0.2.0) - 2026-12-16
 
 ### Features
 - *(cli)* Add shell completion support for Homebrew by [@kunzaatko](https://github.com/kunzaatko)
@@ -21,6 +41,7 @@
 - *(deps)* Migrate to zip 9, sha2 0.11, base64 0.23, httpmock 0.9 and comfy-table 8 by [@kunzaatko](https://github.com/kunzaatko)
 - *(deps)* Update semver-compatible dependencies by [@kunzaatko](https://github.com/kunzaatko)
 ### Maintenance
+- *(release)* Version `v0.2.0` by [@kunzaatko](https://github.com/kunzaatko)
 - *(openspec)* Archive hybrid-search by [@kunzaatko](https://github.com/kunzaatko)## [0.1.0] - 2026-12-15
 
 ### Features
@@ -217,7 +238,7 @@
 - *(tasks)* Simplify GitHub authentication in justfile by [@kunzaatko](https://github.com/kunzaatko)
 - Align workspace test commands and docs by [@kunzaatko](https://github.com/kunzaatko)
 ### Maintenance
-- feature/initial version by [@kunzaatko](https://github.com/kunzaatko) in [#1](https://github.com/kunzaatko/zotero-mcp/pull/1)
+- feature/initial version by [@kunzaatko](https://github.com/kunzaatko) in [#1](https://github.com/kunzaatko/laboro/pull/1)
 - *(manifest)* Defer homepage until documentation is ready by [@kunzaatko](https://github.com/kunzaatko)
 - *(openspec)* Archive science-aware-chunking by [@kunzaatko](https://github.com/kunzaatko)
 - *(lint)* Activate a curated workspace clippy lint set by [@kunzaatko](https://github.com/kunzaatko)
