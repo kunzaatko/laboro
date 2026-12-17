@@ -56,18 +56,25 @@ finds every PDF in the cache.
 
 ## Selectors
 
-`extract`, `sync` and `status` take selectors. They are repeatable and form a
-union; `extract` and `sync` need at least one, `status` defaults to `--all`.
+`extract`, `sync` and `status` take selectors, and so do `item enrich` and
+`item list`. `--collection` and `--item` take one or more values each and are
+repeatable; everything selected forms one union. `extract` and `sync` need at
+least one selector, `status` and `item list` default to `--all`.
 
 | Selector | Selects |
 |---|---|
 | `--all` | every PDF attachment in the configured library |
-| `--collection NAME` | the items of the collection with exactly this name, including its subcollections |
-| `--item KEY_OR_TITLE` | one item, by item key or by exact title |
+| `--collection NAME_OR_KEY...` | the items of collections given by key or exact name, including their subcollections |
+| `--item KEY_OR_TITLE...` | items by item key or exact title |
 
 ```bash
-laboro index sync --collection "Thesis" --collection "Reading group" --item ABCD1234
+laboro index sync --collection "Thesis" "Reading group" --item ABCD1234 EFGH5678
+laboro index sync --item $(laboro item list --collection Thesis --json | jq -r '.[] | select(.itemType == "journalArticle") | .key')
 ```
+
+A value holding several lines counts as one value per line, so a quoted
+`"$(jq -r …)"` works too. A list flag takes the following words until the next
+flag: in `item enrich`, put identifiers before `--item` or after `--`.
 
 ## Dry runs
 

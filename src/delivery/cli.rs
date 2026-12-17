@@ -74,6 +74,19 @@ pub(crate) enum ItemCommand {
     Add(ItemAddArgs),
     /// Fill empty fields of library items from their DOI, ISBN, PMID or arXiv ID (with --apply).
     Enrich(ItemEnrichArgs),
+    /// List the selected items (all without selectors): key, item type, year and title per line,
+    /// or with --json their full Zotero data for jq. Reads only.
+    List(ItemListArgs),
+}
+
+/// Arguments of `item list`.
+#[derive(clap::Args, Debug)]
+pub(crate) struct ItemListArgs {
+    #[command(flatten)]
+    pub(crate) scope: IndexScope,
+    /// Print a JSON array of the items' Zotero `data` objects (every field, Zotero's names).
+    #[arg(long)]
+    pub(crate) json: bool,
 }
 
 /// Arguments of `item add`.
@@ -90,11 +103,12 @@ pub(crate) struct ItemAddArgs {
     /// Also create items whose identifier the library already holds.
     #[arg(long)]
     pub(crate) allow_duplicate: bool,
-    /// Put the created items into this collection (collection key, repeatable).
-    #[arg(long = "collection", value_name = "KEY")]
+    /// Put the created items into these collections (collection keys; one or more values,
+    /// repeatable).
+    #[arg(long = "collection", value_name = "KEY", num_args = 1..)]
     pub(crate) collections: Vec<String>,
-    /// Tag the created items (repeatable).
-    #[arg(long = "tag", value_name = "TAG")]
+    /// Tag the created items (one or more values; repeatable).
+    #[arg(long = "tag", value_name = "TAG", num_args = 1..)]
     pub(crate) tags: Vec<String>,
     /// Ask the translation server again instead of using cached answers.
     #[arg(long)]
@@ -206,11 +220,12 @@ pub(crate) struct IndexSelectors {
 /// The repeatable selector flags.
 #[derive(clap::Args, Debug)]
 pub(crate) struct IndexScope {
-    /// Include descendants of an exactly named Zotero collection (repeatable).
-    #[arg(long = "collection", value_name = "COLLECTION_NAME")]
+    /// Include Zotero collections, with their subcollections, by key or exact name (one or more
+    /// values; repeatable).
+    #[arg(long = "collection", value_name = "NAME_OR_KEY", num_args = 1..)]
     pub(crate) collection: Vec<String>,
-    /// Include one Zotero item by key or exact normalized title (repeatable).
-    #[arg(long = "item", value_name = "TITLE_OR_KEY")]
+    /// Include Zotero items by key or exact normalized title (one or more values; repeatable).
+    #[arg(long = "item", value_name = "TITLE_OR_KEY", num_args = 1..)]
     pub(crate) item: Vec<String>,
     /// Include all items in the configured library.
     #[arg(long)]
@@ -225,10 +240,22 @@ impl IndexSelectors {
 }
 
 impl IndexScope {
-    /// Converts the repeats into the deduplicated selector union.
+    /// Converts the repeats into the deduplicated selector union. A value holding several lines
+    /// (a quoted `"$(jq -r …)"`) counts as one value per non-empty line.
     fn union(&self) -> SelectorUnion {
-        SelectorUnion::new(&self.collection, &self.item, self.all)
+        SelectorUnion::new(&lines(&self.collection), &lines(&self.item), self.all)
     }
+}
+
+/// Splits values on newlines, trimming each line and dropping empty ones.
+fn lines(values: &[String]) -> Vec<String> {
+    values
+        .iter()
+        .flat_map(|value| value.lines())
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(str::to_owned)
+        .collect()
 }
 
 /// Parses the command line, dispatches to the selected command, and maps the
@@ -252,6 +279,7 @@ pub(crate) async fn run() -> std::process::ExitCode {
         Command::Index(IndexCommand::Status(args)) => run_index_status(source, args).await,
         Command::Item(ItemCommand::Add(args)) => run_item_add(source, args).await,
         Command::Item(ItemCommand::Enrich(args)) => run_item_enrich(source, args).await,
+        Command::Item(ItemCommand::List(args)) => run_item_list(source, args).await,
         Command::Config(ConfigCommand::Init) => {
             print!("{}", crate::config::SAMPLE_TOML);
             Ok(std::process::ExitCode::SUCCESS)
@@ -826,7 +854,7 @@ async fn run_item_add(source: ConfigSource, args: ItemAddArgs) -> anyhow::Result
         identifiers: args.identifiers,
         add: args.apply,
         allow_duplicate: args.allow_duplicate,
-        collections: args.collections,
+        collections: lines(&args.collections),
         tags: args.tags,
         refresh: args.refresh,
     };
@@ -849,6 +877,46 @@ async fn run_item_add(source: ConfigSource, args: ItemAddArgs) -> anyhow::Result
 }
 
 /// `item enrich`: plan the fills of the selected items; with `--apply`, write them.
+async fn run_item_list(source: ConfigSource, args: ItemListArgs) -> anyhow::Result<std::process::ExitCode> {
+    use std::io::Write as _;
+
+    use crate::zotero::listing::{self, ListRequest};
+
+    let selectors = args.scope.union();
+    let resolved = load_config(source)?;
+    // The spinner goes to stderr on a terminal only; stdout stays the listing.
+    let reporter = (!args.json).then(Reporter::stdout);
+    if let Some(reporter) = &reporter {
+        reporter.step(Step::ConnectingZotero);
+    }
+    let zotero = zotero_driver(&resolved).await?;
+    let request = ListRequest {
+        items: &selectors.items,
+        collections: &selectors.collections,
+        all: selectors.all,
+    };
+    let items = listing::list(&zotero, &request, |step| {
+        if let Some(reporter) = &reporter {
+            reporter.message(step);
+        }
+    })
+    .await;
+    if let Some(reporter) = &reporter {
+        reporter.finish();
+    }
+    let items = items?;
+    let mut stdout = std::io::stdout().lock();
+    if args.json {
+        serde_json::to_writer_pretty(&mut stdout, &items)?;
+        writeln!(stdout)?;
+    } else {
+        for item in &items {
+            writeln!(stdout, "{}", listing::line(item))?;
+        }
+    }
+    Ok(std::process::ExitCode::SUCCESS)
+}
+
 async fn run_item_enrich(source: ConfigSource, args: ItemEnrichArgs) -> anyhow::Result<std::process::ExitCode> {
     let selectors = args.scope.union();
     if args.identifiers.is_empty() {
@@ -954,9 +1022,55 @@ mod delivery_contract_tests {
         let extract =
             command.find_subcommand_mut("index").expect("index").find_subcommand_mut("extract").expect("extract");
         let help = extract.render_long_help().to_string();
-        assert!(help.contains("COLLECTION_NAME"));
+        assert!(help.contains("NAME_OR_KEY"));
         assert!(help.contains("TITLE_OR_KEY"));
         assert!(help.contains("--dry-run"));
+    }
+
+    fn parse(args: &[&str]) -> Command {
+        use clap::Parser as _;
+        Cli::try_parse_from(std::iter::once("laboro").chain(args.iter().copied())).expect("parses").command
+    }
+
+    /// `--item` and `--collection` take several values per flag and stay repeatable.
+    #[test]
+    fn selector_flags_take_lists() {
+        let Command::Index(IndexCommand::Sync(args)) =
+            parse(&["index", "sync", "--item", "A", "B", "--collection", "X", "Y", "--item", "C"])
+        else {
+            panic!("index sync");
+        };
+        assert_eq!(args.selectors.scope.item, ["A", "B", "C"]);
+        assert_eq!(args.selectors.scope.collection, ["X", "Y"]);
+
+        // One argument holding a newline-separated list, as from a quoted `"$(jq -r …)"`.
+        let Command::Item(ItemCommand::List(args)) = parse(&["item", "list", "--item", "K1\nK2\n", "K2"]) else {
+            panic!("item list");
+        };
+        assert_eq!(args.scope.union().items, ["K1", "K2"]);
+
+        let Command::Item(ItemCommand::List(args)) = parse(&["item", "list", "--item", "K1", "K2", "--json"]) else {
+            panic!("item list");
+        };
+        assert_eq!(args.scope.item, ["K1", "K2"]);
+        assert!(args.json);
+
+        // Identifiers go before `--item` or after `--`.
+        let Command::Item(ItemCommand::Enrich(args)) =
+            parse(&["item", "enrich", "10.1/x", "--item", "K1", "K2", "--", "10.1/y"])
+        else {
+            panic!("item enrich");
+        };
+        assert_eq!(args.scope.item, ["K1", "K2"]);
+        assert_eq!(args.identifiers, ["10.1/x", "10.1/y"]);
+
+        let Command::Item(ItemCommand::Add(args)) =
+            parse(&["item", "add", "10.1/x", "--collection", "C1", "C2", "--tag", "a", "b"])
+        else {
+            panic!("item add");
+        };
+        assert_eq!(args.collections, ["C1", "C2"]);
+        assert_eq!(args.tags, ["a", "b"]);
     }
 
     /// Selector repeats collapse into one union (set semantics).

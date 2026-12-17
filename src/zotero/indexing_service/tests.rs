@@ -1137,3 +1137,27 @@ async fn local_probe_classifies_a_dangling_redirect_as_missing_bytes() {
         .expect_err("a redirect to a nonexistent file is missing bytes");
     assert!(matches!(outcome, SourceOutcome::MissingBytes { .. }));
 }
+
+#[tokio::test]
+async fn a_collection_key_selects_that_collection_even_when_names_are_ambiguous() {
+    let server = httpmock::MockServer::start();
+    let first = serde_json::to_value(collection("RSCH2345", "Research", None)).expect("serialize collection");
+    let second = serde_json::to_value(collection("RSCH2346", "Research", None)).expect("serialize collection");
+    server.mock(|when, then| {
+        when.method(httpmock::Method::GET).path("/users/0/collections");
+        then.status(200)
+            .header("Total-Results", "2")
+            .header("Content-Type", "application/json")
+            .body(json!([first, second]).to_string());
+    });
+    let children = server.mock(|when, then| {
+        when.method(httpmock::Method::GET)
+            .path_matches(regex::Regex::new("^/users/0/collections/RSCH2346/(collections|items)").expect("regex"));
+        then.status(200).header("Total-Results", "0").header("Content-Type", "application/json").body("[]");
+    });
+
+    let service = local_service(&server);
+    let parents = service.resolve_collection_parents_by_name("RSCH2346").await.expect("the key selects one collection");
+    assert!(parents.is_empty());
+    assert!(children.calls() >= 1, "the keyed collection was traversed");
+}

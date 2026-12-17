@@ -13,7 +13,34 @@ downloaded until you ask for it.
 | | CLI | MCP tool |
 |---|---|---|
 | Look up, and add what the library lacks | `laboro item add IDENTIFIER... [--apply]` | `zotero_lookup_identifier` (`add: true` writes) |
-| Fill empty fields of library items | `laboro item enrich [IDENTIFIER...] [--item KEY] [--collection NAME] [--all] [--apply]` | `zotero_enrich_items` (`apply: true` writes) |
+| Fill empty fields of library items | `laboro item enrich [IDENTIFIER...] [--item KEY...] [--collection NAME_OR_KEY...] [--all] [--apply]` | `zotero_enrich_items` (`apply: true` writes) |
+| List item metadata (read-only) | `laboro item list [--item KEY...] [--collection NAME_OR_KEY...] [--all] [--json]` | – |
+
+## Listing items
+
+`item list` prints the selected top-level items, all of them without selectors:
+one tab-separated line per item with key, item type, year and title, or with
+`--json` a JSON array of each item's full Zotero `data` (every field under
+Zotero's own names, `key`, `version`, `creators`, `tags`, `collections` and
+`DOI` included). It only reads.
+
+```bash
+laboro item list --collection Thesis
+# ABCD1234	journalArticle	2023	Structured illumination microscopy …
+
+# Items of a collection without a DOI:
+laboro item list --collection Thesis --json | jq -r '.[] | select((.DOI // "") == "") | .key'
+
+# Enrich the journal articles that have no abstract:
+laboro item enrich --item $(laboro item list --json \
+  | jq -r '.[] | select(.itemType == "journalArticle" and (.abstractNote // "") == "") | .key')
+
+# Index the papers tagged "to-read":
+laboro index sync --item $(laboro item list --json | jq -r '.[] | select(any((.tags // [])[]; .tag == "to-read")) | .key')
+```
+
+The `collections` of a listed item are collection keys, which `--collection`
+accepts as well as names.
 
 ## The translation server
 
@@ -84,7 +111,9 @@ laboro item enrich --collection Thesis --apply  # write
 ```
 
 `item enrich` takes identifiers (it enriches the library items that carry them)
-or the selectors `--item`, `--collection` and `--all`, like `index sync`.
+or the selectors `--item`, `--collection` and `--all`, like `index sync`; the
+first two take several values each (identifiers go before `--item` or after
+`--`).
 Collections and `--all` take regular top-level items; attachments and notes are
 never enriched. Each item is looked up by its first identifier: `DOI`, an
 `extra` line `DOI: …`, `ISBN`, its arXiv ID, an `extra` line `PMID: …`, or a
