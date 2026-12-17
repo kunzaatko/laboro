@@ -661,3 +661,71 @@ pub(crate) struct WriteAttachmentsParams {
     pub operations: Vec<AttachmentOperation>,
     pub options: Option<WriteOptions>,
 }
+
+// --- Metadata translation params and results ---
+
+/// Parameters for `zotero_lookup_identifier`.
+#[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct LookupIdentifierParams {
+    /// 1-100 DOIs, ISBNs, PMIDs or arXiv IDs: bare (`10.2307/4486062`, `9780262033848`,
+    /// `30044970`, `1706.03762`), prefixed (`doi:`, `ISBN`, `PMID:`, `arXiv:`) or as doi.org and
+    /// arxiv.org URLs.
+    pub identifiers: Vec<String>,
+    /// Create the items that are not in the library yet. Default false: look up and report only.
+    #[serde(default)]
+    pub add: bool,
+    /// With `add`, also create items whose identifier the library already holds. Default false.
+    #[serde(default)]
+    pub allow_duplicate: bool,
+    /// Collection keys every created item joins.
+    #[serde(default)]
+    pub collections: Vec<String>,
+    /// Tags every created item gets.
+    #[serde(default)]
+    pub tags: Vec<String>,
+    /// Ask the translation server again instead of using its cached answers. Default false.
+    #[serde(default)]
+    pub refresh: bool,
+}
+
+/// One item to enrich: a library item `key`, an `identifier` the library holds, or both.
+#[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct EnrichItemTarget {
+    /// The library item key.
+    pub key: Option<String>,
+    /// A DOI, ISBN, PMID or arXiv ID. Alone, it selects the library item that carries it; with
+    /// `key`, it replaces the identifier read from the item.
+    pub identifier: Option<String>,
+}
+
+/// Parameters for `zotero_enrich_items`.
+#[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct EnrichItemsParams {
+    /// 1-100 items.
+    pub items: Vec<EnrichItemTarget>,
+    /// Write the filled fields. Default false: report what would be filled.
+    #[serde(default)]
+    pub apply: bool,
+    /// Ask the translation server again instead of using its cached answers. Default false.
+    #[serde(default)]
+    pub refresh: bool,
+}
+
+/// Result for `zotero_lookup_identifier`: one result per distinct identifier.
+#[derive(Debug, Clone, serde::Serialize, schemars::JsonSchema)]
+pub(crate) struct LookupIdentifierResult {
+    #[serde(flatten)]
+    pub envelope: Envelope,
+    pub results: Vec<crate::zotero::translation::operation::LookupResult>,
+}
+
+/// Result for `zotero_enrich_items`: one result per item.
+#[derive(Debug, Clone, serde::Serialize, schemars::JsonSchema)]
+pub(crate) struct EnrichItemsResult {
+    #[serde(flatten)]
+    pub envelope: Envelope,
+    pub results: Vec<crate::zotero::translation::operation::EnrichResult>,
+}

@@ -56,12 +56,14 @@ fn schema_codegen_sdk_construction_defaults_match_wire_omission() {
         assert_eq!(serde_json::to_value(value).expect("serialize read flag")["deleted"], flag);
     }
 
-    // Unknown read-only fields are discarded by the existing write SDK type;
-    // they can never be re-emitted in a create payload.
-    let raw_create = json!([{"itemType":"book","deleted":true}]);
-    let write_items: Vec<types::ItemData> = serde_json::from_value(raw_create).expect("write SDK item data");
-    let serialized_create = serde_json::to_value(write_items).expect("serialize create payload");
-    assert!(serialized_create[0].get("deleted").is_none());
+    // Fields the write SDK type does not declare (the type-specific ones) are kept in its flattened
+    // `extra` map and sent unchanged; the Zotero API validates them per item type.
+    let raw_create = json!([{"itemType":"book","ISBN":"9780262033848","extra":"note","numPages":"1312"}]);
+    let write_items: Vec<types::ItemData> = serde_json::from_value(raw_create.clone()).expect("write SDK item data");
+    assert_eq!(serde_json::to_value(write_items).expect("serialize create payload"), raw_create);
+    let patch = json!({"DOI":"10.1234/example","date":"2020"});
+    let typed_patch: types::ItemPatch = serde_json::from_value(patch.clone()).expect("patch");
+    assert_eq!(serde_json::to_value(typed_patch).expect("serialize patch"), patch);
 
     let item = types::Item {
         data,

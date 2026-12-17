@@ -17,6 +17,9 @@ use crate::zotero::{
     transport::{ZoteroApiError, extract_total_results, extract_version},
 };
 
+/// Most objects one write request may carry (the web and the local API alike).
+pub(crate) const MAX_WRITE_OBJECTS: usize = 50;
+
 /// Default page size when the caller does not specify a limit.
 pub(crate) const DEFAULT_PAGE_SIZE: usize = 50;
 
@@ -208,6 +211,61 @@ where
         Fut: Future<Output = Result<ResponseValue<T>, ProgenitorError<()>>>,
     {
         self.raw_call(class, build).await.map_err(|e| map_write_error(e, item_key, expected_version))
+    }
+}
+
+/// The local API's own requests (Zotero 10): its server ID and write authorization.
+impl ZoteroService<crate::zotero::driver::LocalClient> {
+    /// The `Zotero-Server-ID` the local API reports (on a one-item read); `None` when the running
+    /// Zotero sends none, which means it has no local write API.
+    pub(crate) async fn local_server_id(&self) -> Result<Option<String>, ReadError> {
+        let rv = self
+            .call(RequestClass::get(), |r| async move {
+                r.sdk
+                    .list_top_items()
+                    .library_type(r.lt)
+                    .library_id(r.id)
+                    .limit(NonZeroU64::MIN)
+                    .format(types::OutputFormat::Json)
+                    .zotero_api_version(3)
+                    .send()
+                    .await
+            })
+            .await?;
+        Ok(crate::zotero::transport::server_id_from(rv.headers()))
+    }
+}
+
+impl<TClient> ZoteroService<TClient>
+where
+    TClient: TransportClient,
+{
+    /// Asks the local API for a write key (`POST /api/local/authorize`). Zotero answers once the
+    /// user decides in its dialog, so the transport's timeout must allow for that; a denial is
+    /// HTTP 403.
+    pub(crate) async fn authorize_local_writes(
+        &self,
+        app_name: &str,
+        server_id: &str,
+    ) -> Result<types::LocalApiKeyGrant, ZoteroApiError> {
+        let body = types::LocalAuthorizeRequest {
+            app_name: app_name.to_owned(),
+        };
+        let rv = self
+            .call(RequestClass::post(), |r| {
+                let body = body.clone();
+                async move {
+                    r.sdk
+                        .authorize_local_writes()
+                        .zotero_api_version(3)
+                        .zotero_server_id(server_id)
+                        .body(body)
+                        .send()
+                        .await
+                }
+            })
+            .await?;
+        Ok(rv.into_inner())
     }
 }
 
@@ -867,7 +925,33 @@ where
         item: types::ItemData,
         library_version: Option<i64>,
     ) -> Result<WriteResult, WriteError> {
-        let items = vec![item];
+        let mut results = self.create_items(vec![item], library_version).await?;
+        results.pop().unwrap_or_else(|| {
+            Err(WriteError::Api {
+                status: 200,
+                message: "Missing item key in create response success field".into(),
+            })
+        })
+    }
+
+    /// Creates up to [`MAX_WRITE_OBJECTS`] items in one POST (the same request
+    /// as [`Self::create_item`]).
+    ///
+    /// The outer error is a failed request; otherwise there is one result per
+    /// item, in input order, whose `new_version` is the library version after
+    /// the write.
+    pub async fn create_items(
+        &self,
+        items: Vec<types::ItemData>,
+        library_version: Option<i64>,
+    ) -> Result<Vec<Result<WriteResult, WriteError>>, WriteError> {
+        if items.is_empty() || items.len() > MAX_WRITE_OBJECTS {
+            return Err(WriteError::Config(format!(
+                "a create request carries 1 to {MAX_WRITE_OBJECTS} items, not {}",
+                items.len()
+            )));
+        }
+        let count = items.len();
         let write_token = library_version.is_none().then(generate_write_token);
         // For creates, the "expected version" is the library version if supplied.
         let rv = self
@@ -892,7 +976,16 @@ where
                 }
             })
             .await?;
-        created(rv)
+        let new_version = last_modified_version(&rv)?;
+        let response = rv.into_inner();
+        Ok((0..count)
+            .map(|index| {
+                created_key_at(&response, index).map(|item_key| WriteResult {
+                    item_key,
+                    new_version,
+                })
+            })
+            .collect())
     }
 
     /// Deletes an item via DELETE.
@@ -1488,9 +1581,6 @@ where
         let filename = filename_from_path(file_path)?;
 
         let content_type = mime_type_from_extension(filename);
-        let md5_hash = compute_md5_hex(&file_data);
-        let filesize = file_data.len() as i64;
-        let mtime = current_mtime_millis();
 
         // Step 1: Create attachment item.
         let attachment_title = title.unwrap_or(filename);
@@ -1504,21 +1594,37 @@ where
             ..Default::default()
         };
         let create_result = self.create_item(attachment_item, library_version).await?;
-        let attachment_key = &create_result.item_key;
+        self.upload_new_file(&create_result.item_key, filename, &file_data).await?;
+        Ok(create_result)
+    }
+
+    /// Uploads the file of a new (fileless) stored attachment: upload authorization with
+    /// `If-None-Match: *`, the upload itself unless the server already has the file, and its
+    /// registration (steps 2-4 of [`Self::attach_file`]). The local API answers with an upload URL
+    /// on itself, the web API with one on its storage service.
+    pub(crate) async fn upload_new_file(
+        &self,
+        attachment_key: &str,
+        filename: &str,
+        file_data: &[u8],
+    ) -> Result<(), WriteError> {
+        let md5_hash = compute_md5_hex(file_data);
+        let filesize = file_data.len() as i64;
+        let mtime = current_mtime_millis();
 
         // Step 2: Get upload authorization.
         let auth_response = self.authorize_upload(attachment_key, filename, &md5_hash, filesize, mtime, None).await?;
 
         // If the file already exists (exists=1), skip upload.
         if auth_response.exists.map(|e| *e == 1).unwrap_or(false) {
-            return Ok(create_result);
+            return Ok(());
         }
 
         // Step 3: Upload file to the returned URL.
         if let (Some(upload_url), Some(prefix), Some(suffix)) =
             (auth_response.url.as_deref(), auth_response.prefix.as_deref(), auth_response.suffix.as_deref())
         {
-            self.upload_file(upload_url, &auth_response.content_type, prefix, &file_data, suffix).await?;
+            self.upload_file(upload_url, &auth_response.content_type, prefix, file_data, suffix).await?;
         } else {
             return Err(WriteError::Api {
                 status: 200,
@@ -1532,8 +1638,7 @@ where
             message: "Upload authorization response missing uploadKey".into(),
         })?;
         self.register_upload(attachment_key, &upload_key).await?;
-
-        Ok(create_result)
+        Ok(())
     }
 
     /// Replaces the file content of an existing attachment.
@@ -1740,8 +1845,8 @@ where
             upload: Some(upload_key.to_owned()),
             ..Default::default()
         };
-        let rv = self
-            .write_call(RequestClass::post(), item_key, 0, |r| {
+        let registered = self
+            .raw_call(RequestClass::post(), |r| {
                 let ik = ik.clone();
                 let register_request = register_request.clone();
                 async move {
@@ -1758,8 +1863,16 @@ where
                         .await
                 }
             })
-            .await?;
-        Ok(extract_version(rv.headers()))
+            .await;
+        match registered {
+            Ok(rv) => Ok(extract_version(rv.headers())),
+            // Zotero answers a registration with 204 No Content, which the generated operation
+            // (typed by its 200 authorization answer) reports as an unexpected response.
+            Err(ProgenitorError::UnexpectedResponse(response)) if response.status().as_u16() == 204 => {
+                Ok(extract_version(response.headers()))
+            }
+            Err(error) => Err(map_write_error(error, item_key, 0)),
+        }
     }
 }
 
@@ -1918,14 +2031,20 @@ pub(crate) fn mime_type_from_extension(filename: &str) -> &'static str {
 /// Returns an error if the create failed (present in the `failed` map) or if
 /// the success entry is missing.
 pub(crate) fn extract_created_key(response: &types::MultiWriteResponse) -> Result<String, WriteError> {
-    if let Some(failure) = response.failed.get("0") {
+    created_key_at(response, 0)
+}
+
+/// The created key of the object at `index` of a multi-object create (see [`extract_created_key`]).
+pub(crate) fn created_key_at(response: &types::MultiWriteResponse, index: usize) -> Result<String, WriteError> {
+    let index = index.to_string();
+    if let Some(failure) = response.failed.get(&index) {
         let msg = failure.message.as_deref().unwrap_or("unknown error");
         return Err(WriteError::Api {
             status: 200,
             message: format!("Item creation failed: {msg}"),
         });
     }
-    response.success.get("0").map(|s| s.to_owned()).ok_or_else(|| WriteError::Api {
+    response.success.get(&index).map(|s| s.to_owned()).ok_or_else(|| WriteError::Api {
         status: 200,
         message: "Missing item key in create response success field".into(),
     })

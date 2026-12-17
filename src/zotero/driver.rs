@@ -368,6 +368,17 @@ impl<'a> SelectedReadService<'a> {
         }
     }
 
+    /// The attachment children of `item_key`.
+    pub(crate) async fn attachment_children(
+        &self,
+        item_key: &str,
+    ) -> Result<VersionedResponse<Vec<zotero_web::types::Item>>, ReadError> {
+        match self {
+            Self::Local(service) => service.get_item_children_filtered(item_key, Some("attachment")).await,
+            Self::Remote(service) => service.get_item_children_filtered(item_key, Some("attachment")).await,
+        }
+    }
+
     pub(crate) async fn search_items_advanced(
         &self,
         params: &SearchParams<'_>,
@@ -444,6 +455,11 @@ pub struct SelectedWriteService<'a>(&'a ZoteroService<RemoteClient>);
 impl<'a> SelectedWriteService<'a> {
     pub(crate) fn new(svc: &'a ZoteroService<RemoteClient>) -> Self {
         Self(svc)
+    }
+
+    /// The web-API service itself, for the raw-JSON writes of metadata translation.
+    pub(crate) fn service(&self) -> &'a ZoteroService<RemoteClient> {
+        self.0
     }
 
     /// Executes a batch of item operations.
@@ -531,6 +547,8 @@ pub struct ZoteroDriver {
     context: DriverContext,
     /// The transport enablement the driver was constructed with.
     enablement: TransportEnablement,
+    /// Where local write keys live, when the caller allows local writes (metadata translation).
+    local_keys: Option<crate::zotero::local_write::LocalKeyStore>,
 }
 
 // FIX: Is this not derivable? <12-11-2026>
@@ -691,6 +709,7 @@ impl ZoteroDriver {
             remote,
             context,
             enablement,
+            local_keys: None,
         })
     }
 
@@ -729,6 +748,33 @@ impl ZoteroDriver {
             }
         }
         Err(last)
+    }
+
+    /// Allows [`Self::local_writer`], keeping persistent local API keys in `keys`.
+    pub(crate) fn with_local_writes(mut self, keys: crate::zotero::local_write::LocalKeyStore) -> Self {
+        self.local_keys = Some(keys);
+        self
+    }
+
+    /// Whether [`Self::local_writer`] may be tried (local writes allowed, local API validated).
+    pub(crate) fn has_local_api(&self) -> bool {
+        self.local.is_some() && self.local_keys.is_some()
+    }
+
+    /// Opens write access through the local API (Zotero 10). Only the metadata-translation
+    /// operations use it; [`Self::write_service`] stays remote-only. Waits while Zotero asks the
+    /// user, when no stored key is valid.
+    pub(crate) async fn local_writer(
+        &self,
+    ) -> Result<crate::zotero::local_write::LocalWriter, crate::zotero::local_write::LocalWriteError> {
+        use crate::zotero::local_write::{LocalWriteError, LocalWriter};
+        let Some(keys) = &self.local_keys else {
+            return Err(LocalWriteError::NotEnabled);
+        };
+        let Some(local) = &self.local else {
+            return Err(LocalWriteError::NoLocalApi);
+        };
+        LocalWriter::open(local, keys).await
     }
 
     /// Returns the remote write-capable service behind the selected write facade.

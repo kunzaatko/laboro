@@ -1,7 +1,7 @@
 //! CLI argument parsing and subcommand dispatch.
 //!
 //! This module owns the top-level `Cli` parser, the `Command` /
-//! `IndexCommand` subcommands, and the `index extract` selector grammar:
+//! `IndexCommand` / `ItemCommand` subcommands, and the `index extract` selector grammar:
 //! repeatable set semantics for `--collection`/`--item` with optional `--all`
 //! and `--dry-run`, and the exit-code mapping (0 = success, 1 = a target
 //! failed; Clap itself exits 2 for usage/parsing errors).
@@ -28,6 +28,14 @@ use crate::semantic::search::SearchMode;
 use crate::semantic::sync;
 use crate::text::safe_text;
 use crate::zotero::driver::{TransportEnablement, ZoteroDriver};
+use crate::zotero::indexing_source::ItemSelector;
+use crate::zotero::local_write::LocalKeyStore;
+use crate::zotero::translation::cache::TranslationCache;
+use crate::zotero::translation::client::TranslatorClient;
+use crate::zotero::translation::operation::{
+    self, EnrichRequest, EnrichResult, EnrichStatus, EnrichTarget, LookupRequest, LookupResult, LookupStatus,
+    PdfReport, PdfStatus, Phase, Report,
+};
 
 /// Top-level CLI for the Zotero MCP server and indexing pipeline.
 #[derive(Parser)]
@@ -50,9 +58,70 @@ pub(crate) enum Command {
     /// Manage the semantic index.
     #[command(subcommand)]
     Index(IndexCommand),
+    /// Add items by identifier and fill missing metadata through the Zotero translation server.
+    #[command(subcommand)]
+    Item(ItemCommand),
     /// Create and locate the configuration file.
     #[command(subcommand)]
     Config(ConfigCommand),
+}
+
+/// Subcommands for the `item` command. Both preview by default; `--apply` writes through the
+/// Zotero web API.
+#[derive(Subcommand)]
+pub(crate) enum ItemCommand {
+    /// Look up DOIs, ISBNs, PMIDs or arXiv IDs and add those the library lacks (with --apply).
+    Add(ItemAddArgs),
+    /// Fill empty fields of library items from their DOI, ISBN, PMID or arXiv ID (with --apply).
+    Enrich(ItemEnrichArgs),
+}
+
+/// Arguments of `item add`.
+#[derive(clap::Args, Debug)]
+pub(crate) struct ItemAddArgs {
+    /// DOIs, ISBNs, PMIDs or arXiv IDs: bare, prefixed (doi:, ISBN, PMID:, arXiv:) or as doi.org and
+    /// arxiv.org URLs.
+    #[arg(value_name = "IDENTIFIER", required = true)]
+    pub(crate) identifiers: Vec<String>,
+    /// Create the items and attach an open-access PDF to each; without it nothing is written or
+    /// downloaded.
+    #[arg(long)]
+    pub(crate) apply: bool,
+    /// Also create items whose identifier the library already holds.
+    #[arg(long)]
+    pub(crate) allow_duplicate: bool,
+    /// Put the created items into this collection (collection key, repeatable).
+    #[arg(long = "collection", value_name = "KEY")]
+    pub(crate) collections: Vec<String>,
+    /// Tag the created items (repeatable).
+    #[arg(long = "tag", value_name = "TAG")]
+    pub(crate) tags: Vec<String>,
+    /// Ask the translation server again instead of using cached answers.
+    #[arg(long)]
+    pub(crate) refresh: bool,
+    /// Print the structured result as JSON.
+    #[arg(long)]
+    pub(crate) json: bool,
+}
+
+/// Arguments of `item enrich`: identifiers and the index selectors, at least one of them.
+#[derive(clap::Args, Debug)]
+pub(crate) struct ItemEnrichArgs {
+    /// Enrich the library item that carries this DOI, ISBN, PMID or arXiv ID (repeatable).
+    #[arg(value_name = "IDENTIFIER")]
+    pub(crate) identifiers: Vec<String>,
+    #[command(flatten)]
+    pub(crate) scope: IndexScope,
+    /// Write the filled fields and attach an open-access PDF to items without one; without it
+    /// nothing is written or downloaded.
+    #[arg(long)]
+    pub(crate) apply: bool,
+    /// Ask the translation server again instead of using cached answers.
+    #[arg(long)]
+    pub(crate) refresh: bool,
+    /// Print the structured result as JSON.
+    #[arg(long)]
+    pub(crate) json: bool,
 }
 
 /// Subcommands for the `config` command.
@@ -181,6 +250,8 @@ pub(crate) async fn run() -> std::process::ExitCode {
         Command::Index(IndexCommand::Rebuild) => run_index_rebuild(source).await,
         Command::Index(IndexCommand::Eval(args)) => run_index_eval(source, args).await,
         Command::Index(IndexCommand::Status(args)) => run_index_status(source, args).await,
+        Command::Item(ItemCommand::Add(args)) => run_item_add(source, args).await,
+        Command::Item(ItemCommand::Enrich(args)) => run_item_enrich(source, args).await,
         Command::Config(ConfigCommand::Init) => {
             print!("{}", crate::config::SAMPLE_TOML);
             Ok(std::process::ExitCode::SUCCESS)
@@ -468,13 +539,18 @@ fn exit_code(failed: bool) -> std::process::ExitCode {
     }
 }
 
+/// The Zotero driver for the configured library (local reads, web fallback and writes).
+async fn zotero_driver(resolved: &ResolvedConfig) -> anyhow::Result<ZoteroDriver> {
+    use secrecy::ExposeSecret;
+    let secret = resolved.zotero_api_key()?.map(|secret| secret.expose_secret().to_owned());
+    Ok(ZoteroDriver::new(&resolved.zotero_capability_value(secret), TransportEnablement::all()).await?)
+}
+
 pub(super) async fn extract_service(
     resolved: &ResolvedConfig,
     with_mineru_key: bool,
 ) -> anyhow::Result<ExtractService<ZoteroDriver>> {
-    use secrecy::ExposeSecret;
-    let secret = resolved.zotero_api_key()?.map(|secret| secret.expose_secret().to_owned());
-    let source = ZoteroDriver::new(&resolved.zotero_capability_value(secret), TransportEnablement::all()).await?;
+    let source = zotero_driver(resolved).await?;
     // Dry runs never contact MinerU, so they do not require its key.
     let mineru_key = if with_mineru_key {
         resolved.mineru_api_key()?
@@ -488,6 +564,339 @@ pub(super) async fn extract_service(
         resolved.chunking(),
         mineru_key,
     )?)
+}
+
+/// What the `item` commands share: the driver, the translator, the schema and the spinner.
+struct ItemContext {
+    zotero: ZoteroDriver,
+    translator: TranslatorClient,
+    catalog: crate::zotero::item_schema::ItemTypeCatalog,
+    /// The planning spinner on a terminal; none with `--json`.
+    reporter: Option<Reporter>,
+}
+
+impl ItemContext {
+    async fn new(source: ConfigSource, json: bool) -> anyhow::Result<Self> {
+        let resolved = load_config(source)?;
+        let reporter = (!json).then(Reporter::stdout);
+        if let Some(reporter) = &reporter {
+            reporter.step(Step::ConnectingZotero);
+        }
+        let zotero =
+            zotero_driver(&resolved).await?.with_local_writes(LocalKeyStore::new(&resolved.storage().cache_dir));
+        let translator = TranslatorClient::new(&resolved.translator())?
+            .with_cache(TranslationCache::new(&resolved.storage().cache_dir));
+        if let Some(reporter) = &reporter {
+            reporter.message(&Phase::ReadingSchema.to_string());
+        }
+        let catalog = operation::item_types(&zotero).await?;
+        Ok(Self {
+            zotero,
+            translator,
+            catalog,
+            reporter,
+        })
+    }
+
+    fn progress(&self, phase: Phase) {
+        if let Some(reporter) = &self.reporter {
+            reporter.message(&phase.to_string());
+        }
+    }
+
+    fn finish(&self) {
+        if let Some(reporter) = &self.reporter {
+            reporter.finish();
+        }
+    }
+}
+
+/// The `--json` form of an `item` command's report.
+#[derive(serde::Serialize)]
+struct ItemJson<'a, T> {
+    summary: &'a str,
+    /// `local-api` or `web-api` for the reads; `web-api` once anything was written.
+    source: &'a str,
+    library_version: Option<i64>,
+    warnings: &'a [String],
+    results: &'a [T],
+}
+
+/// Prints a report as one line per result and a summary line, or as JSON.
+fn print_item_report<T: serde::Serialize>(
+    report: &Report<T>,
+    summary: &str,
+    json: bool,
+    line: impl Fn(&T) -> String,
+) -> anyhow::Result<()> {
+    if json {
+        let output = ItemJson {
+            summary,
+            source: report.source,
+            library_version: report.version,
+            warnings: &report.warnings,
+            results: &report.results,
+        };
+        println!("{}", serde_json::to_string_pretty(&output)?);
+        return Ok(());
+    }
+    for result in &report.results {
+        print!("{}", line(result));
+    }
+    for warning in &report.warnings {
+        println!("warning: {}", safe_text(warning));
+    }
+    println!("{summary}");
+    Ok(())
+}
+
+/// `status=count` pairs in first-seen order.
+fn count_line<'a>(statuses: impl Iterator<Item = &'a str>) -> String {
+    let mut counts: Vec<(&str, usize)> = Vec::new();
+    for status in statuses {
+        match counts.iter_mut().find(|(name, _)| *name == status) {
+            Some((_, count)) => *count += 1,
+            None => counts.push((status, 1)),
+        }
+    }
+    counts.iter().map(|(name, count)| format!("{name}={count}")).collect::<Vec<_>>().join(" ")
+}
+
+fn quoted_title(item: Option<&serde_json::Value>) -> String {
+    item.and_then(|item| item.get("title"))
+        .and_then(serde_json::Value::as_str)
+        .map_or_else(String::new, |title| format!(" \"{}\"", safe_text(title)))
+}
+
+const fn lookup_status(status: LookupStatus) -> (&'static str, &'static str) {
+    match status {
+        LookupStatus::Found => ("+", "found"),
+        LookupStatus::Added => ("+", "added"),
+        LookupStatus::Duplicate => ("=", "duplicate"),
+        LookupStatus::NotFound => ("!", "not_found"),
+        LookupStatus::Invalid => ("!", "invalid"),
+        LookupStatus::Failed => ("!", "failed"),
+    }
+}
+
+fn lookup_line(result: &LookupResult) -> String {
+    use std::fmt::Write;
+    let (marker, status) = lookup_status(result.status);
+    let mut line =
+        format!("{marker} {status} {}", safe_text(result.normalized.as_deref().unwrap_or(&result.identifier)));
+    if let Some(key) = &result.key {
+        let _ = write!(line, " key={key}");
+    }
+    line.push_str(&quoted_title(result.item.as_ref()));
+    if let Some(item_type) = result.item.as_ref().and_then(|item| item.get("itemType")).and_then(|t| t.as_str()) {
+        let _ = write!(line, " ({item_type})");
+    }
+    if let Some(message) = &result.message {
+        let _ = write!(line, ": {}", safe_text(message));
+    }
+    line.push('\n');
+    line.push_str(&pdf_line(result.pdf.as_ref()));
+    for warning in &result.warnings {
+        let _ = writeln!(line, "  warning: {}", safe_text(warning));
+    }
+    line
+}
+
+/// `  pdf would_attach published https://...`, or nothing without a PDF result.
+fn pdf_line(pdf: Option<&PdfReport>) -> String {
+    use std::fmt::Write;
+    let Some(pdf) = pdf else {
+        return String::new();
+    };
+    let mut line = format!("  pdf {}", pdf_status(pdf.status));
+    if let Some(version) = pdf.version {
+        let _ = write!(
+            line,
+            " {}",
+            serde_json::to_value(version).ok().and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default()
+        );
+    }
+    if let Some(key) = &pdf.key {
+        let _ = write!(line, " key={key}");
+    }
+    if let Some(url) = &pdf.url {
+        let _ = write!(line, " {}", safe_text(url));
+    }
+    if let Some(message) = &pdf.message {
+        let _ = write!(line, ": {}", safe_text(message));
+    }
+    line.push('\n');
+    line
+}
+
+const fn pdf_status(status: PdfStatus) -> &'static str {
+    match status {
+        PdfStatus::Present => "present",
+        PdfStatus::WouldAttach => "would_attach",
+        PdfStatus::Attached => "attached",
+        PdfStatus::NoneFound => "none_found",
+        PdfStatus::Failed => "failed",
+    }
+}
+
+/// ` pdf: would_attach=1 none_found=2`, or nothing without PDF results.
+fn pdf_counts<'a>(pdfs: impl Iterator<Item = &'a PdfReport>) -> String {
+    let counts = count_line(pdfs.map(|pdf| pdf_status(pdf.status)));
+    if counts.is_empty() {
+        String::new()
+    } else {
+        format!(" pdf: {counts}")
+    }
+}
+
+const fn enrich_status(status: EnrichStatus) -> (&'static str, &'static str) {
+    match status {
+        EnrichStatus::Filled => ("+", "filled"),
+        EnrichStatus::WouldFill => ("+", "would_fill"),
+        EnrichStatus::Unchanged => ("=", "unchanged"),
+        EnrichStatus::Skipped => ("-", "skipped"),
+        EnrichStatus::NotInLibrary => ("!", "not_in_library"),
+        EnrichStatus::Conflict => ("!", "conflict"),
+        EnrichStatus::Failed => ("!", "failed"),
+    }
+}
+
+/// Field values are shown up to this many characters in conflict lines.
+const VALUE_CHARS: usize = 60;
+
+fn short_value(value: &serde_json::Value) -> String {
+    let text = match value {
+        serde_json::Value::String(text) => text.clone(),
+        serde_json::Value::Array(items) => format!("{} entries", items.len()),
+        other => other.to_string(),
+    };
+    let text = safe_text(&text);
+    match text.char_indices().nth(VALUE_CHARS) {
+        Some((cut, _)) => format!("{}…", &text[..cut]),
+        None => text,
+    }
+}
+
+fn enrich_line(result: &EnrichResult) -> String {
+    use std::fmt::Write;
+    let (marker, status) = enrich_status(result.status);
+    let mut line = format!("{marker} {status}");
+    if let Some(key) = &result.key {
+        let _ = write!(line, " {key}");
+    } else if let Some(selector) = &result.selector {
+        let _ = write!(line, " {}", safe_text(selector));
+    }
+    if let Some(title) = &result.title {
+        let _ = write!(line, " \"{}\"", safe_text(title));
+    }
+    if let Some(identifier) = &result.identifier {
+        let _ = write!(line, " {}", safe_text(identifier));
+    }
+    if !result.filled.is_empty() {
+        let fields: Vec<&str> = result.filled.keys().map(String::as_str).collect();
+        let _ = write!(line, " fill={}", fields.join(","));
+    }
+    if let Some(version) = result.version {
+        let _ = write!(line, " version={version}");
+    }
+    if let Some(message) = &result.message {
+        let _ = write!(line, ": {}", safe_text(message));
+    }
+    line.push('\n');
+    line.push_str(&pdf_line(result.pdf.as_ref()));
+    for conflict in &result.conflicts {
+        let _ = writeln!(
+            line,
+            "  conflict {}: keeps \"{}\", translation has \"{}\"",
+            conflict.field,
+            short_value(&conflict.current),
+            short_value(&conflict.translated)
+        );
+    }
+    for warning in &result.warnings {
+        let _ = writeln!(line, "  warning: {}", safe_text(warning));
+    }
+    line
+}
+
+/// `item add`: look up identifiers; with `--apply`, create those the library lacks.
+async fn run_item_add(source: ConfigSource, args: ItemAddArgs) -> anyhow::Result<std::process::ExitCode> {
+    let context = ItemContext::new(source, args.json).await?;
+    let request = LookupRequest {
+        identifiers: args.identifiers,
+        add: args.apply,
+        allow_duplicate: args.allow_duplicate,
+        collections: args.collections,
+        tags: args.tags,
+        refresh: args.refresh,
+    };
+    let report = operation::lookup(&context.zotero, &context.translator, &context.catalog, &request, &|phase| {
+        context.progress(phase)
+    })
+    .await;
+    context.finish();
+    let report = report?;
+    let counts = count_line(report.results.iter().map(|result| lookup_status(result.status).1));
+    let pdfs = pdf_counts(report.results.iter().filter_map(|result| result.pdf.as_ref()));
+    let preview = if request.add {
+        ""
+    } else {
+        " (preview: nothing written; --apply creates the found items and attaches their PDFs)"
+    };
+    let summary = format!("item add: {counts} total={}{pdfs}{preview}", report.results.len());
+    print_item_report(&report, &summary, args.json, lookup_line)?;
+    Ok(exit_code(report.results.iter().any(LookupResult::is_failure)))
+}
+
+/// `item enrich`: plan the fills of the selected items; with `--apply`, write them.
+async fn run_item_enrich(source: ConfigSource, args: ItemEnrichArgs) -> anyhow::Result<std::process::ExitCode> {
+    let selectors = args.scope.union();
+    if args.identifiers.is_empty() {
+        selectors
+            .require_selection()
+            .map_err(|_| anyhow::anyhow!("select items with IDENTIFIER arguments, --item, --collection or --all"))?;
+    }
+    let mut targets = Vec::new();
+    for item in &selectors.items {
+        let selector = ItemSelector::parse(item);
+        if matches!(&selector, ItemSelector::ExactTitle(title) if title.normalized.is_empty()) {
+            anyhow::bail!("item selector must not be empty");
+        }
+        targets.push(EnrichTarget {
+            item: Some(selector),
+            identifier: None,
+            label: item.clone(),
+        });
+    }
+    targets.extend(args.identifiers.iter().map(|identifier| EnrichTarget {
+        item: None,
+        identifier: Some(identifier.clone()),
+        label: identifier.clone(),
+    }));
+    let request = EnrichRequest {
+        targets,
+        collections: selectors.collections,
+        all: selectors.all,
+        apply: args.apply,
+        refresh: args.refresh,
+    };
+    let context = ItemContext::new(source, args.json).await?;
+    let report = operation::enrich(&context.zotero, &context.translator, &context.catalog, &request, &|phase| {
+        context.progress(phase)
+    })
+    .await;
+    context.finish();
+    let report = report?;
+    let counts = count_line(report.results.iter().map(|result| enrich_status(result.status).1));
+    let pdfs = pdf_counts(report.results.iter().filter_map(|result| result.pdf.as_ref()));
+    let preview = if request.apply {
+        ""
+    } else {
+        " (preview: nothing written; --apply fills the fields and attaches the PDFs)"
+    };
+    let summary = format!("item enrich: {counts} total={}{pdfs}{preview}", report.results.len());
+    print_item_report(&report, &summary, args.json, enrich_line)?;
+    Ok(exit_code(report.results.iter().any(EnrichResult::is_failure)))
 }
 
 fn safe_filename(value: &str) -> String {

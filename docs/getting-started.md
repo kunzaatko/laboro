@@ -84,7 +84,7 @@ laboro --help
 ### With the services pod
 
 A checkout of the repository has [`just`](https://github.com/casey/just)
-recipes that run the pinned Qdrant and MinerU in one
+recipes that run the pinned Qdrant, MinerU and Zotero translation server in one
 [Podman](https://podman.io) pod named `laboro`, published on loopback only:
 
 | Service | Address |
@@ -92,11 +92,12 @@ recipes that run the pinned Qdrant and MinerU in one
 | Qdrant REST | `127.0.0.1:6333` |
 | Qdrant gRPC (what Laboro uses) | `127.0.0.1:6334` |
 | MinerU API | `127.0.0.1:8000` |
+| Zotero translation server (for [adding items](items.md)) | `127.0.0.1:1969` |
 
 ```bash
 just services-up            # tier: flash | basic | standard (default) | advanced | none
-just services-ready         # wait for Qdrant /readyz and MinerU /v1/health
-just services-logs mineru   # follow one container's logs (qdrant | mineru; default both)
+just services-ready         # wait for Qdrant /readyz, MinerU /v1/health and the translation server
+just services-logs mineru   # follow one container's logs (qdrant | mineru | translator; default all)
 just services-down          # remove the pod; the volumes are kept
 ```
 
@@ -125,7 +126,7 @@ A container on macOS cannot use the Apple GPU, so the containerised MinerU runs
 on CPU. For GPU speed, run Qdrant alone in the pod and MinerU natively:
 
 ```bash
-just services-up none        # Qdrant only
+just services-up none        # Qdrant and the translation server, no MinerU
 just mineru-serve standard   # MinerU in the foreground on 127.0.0.1:8000 (needs uv)
 ```
 
@@ -136,6 +137,26 @@ and its models. `just mineru-ready` checks either server's health endpoint.
 On Linux with an NVIDIA GPU, build the image with `just mineru-image '[torch]'`
 and pass the GPU through with `MINERU_PODMAN_ARGS` (see the `justfile`).
 
+#### The translation server image
+
+By default the pod runs upstream's prebuilt translation server image
+(`zotero/translation-server` 2.0.6). It is published for linux/arm64 only and
+its translators date from January 2025, so on an amd64 host, or when a site's
+lookups fail because its translator has changed since, build the server from
+source instead:
+
+```bash
+just translator-image                         # pinned server commit and the translators it pins
+just translator-image master                  # the same, with the newest zotero/translators
+LABORO_TRANSLATOR_FROM=source just services-up  # run the built image (built on first use if missing)
+```
+
+The build takes about two minutes and needs network access; the container
+then starts offline and runs exactly the commits it was built from (the build
+prints them). Rerun `just translator-image master` to pick up newer
+translators, then `just services-down && LABORO_TRANSLATOR_FROM=source just
+services-up`.
+
 ### Without the repository
 
 The recipes are conveniences; any Qdrant and MinerU will do. The equivalent
@@ -145,7 +166,12 @@ commands are:
 podman run -d --name qdrant -p 127.0.0.1:6333:6333 -p 127.0.0.1:6334:6334 \
   -v laboro-qdrant-data:/qdrant/storage docker.io/qdrant/qdrant:v1.20.3
 uvx --python 3.12 --from "mineru==4.4.6" mineru-api --host 127.0.0.1 --port 8000 --tier standard
+podman run -d --name translation-server -p 127.0.0.1:1969:1969 docker.io/zotero/translation-server:2.0.6
+# or, on amd64 or for newer translators, from a checkout: podman build -t laboro-translator \
+#   --build-arg TRANSLATION_SERVER_REF=<commit> deploy/translator
 ```
+
+The translation server is needed only for [adding and enriching items](items.md).
 
 ### The MinerU tier
 

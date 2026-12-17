@@ -22,6 +22,7 @@ nav = [
     { "Indexing" = "indexing.md" },
     { "Search" = "search.md" },
     { "Chunking and enrichment" = "chunking.md" },
+    { "Adding and enriching items" = "items.md" },
     { "MCP clients" = "mcp-clients.md" },
   ] },
   { "Benchmarks" = "benchmarks.md" },

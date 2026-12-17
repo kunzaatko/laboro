@@ -14,6 +14,7 @@
 //! ([`zotero`], [`delivery`]) are private to the lib crate; their types reach
 //! external consumers only through those curated exports.
 
+mod atomic_file;
 mod config;
 mod delivery;
 mod semantic;
@@ -129,4 +130,67 @@ pub mod test_support {
     pub use crate::zotero::indexing_source::{LibraryIdentity, LibraryType, ServerId};
     pub use crate::zotero::service::ZoteroService;
     pub use serde_json;
+
+    /// The translator client of the metadata-translation tests (no answer cache).
+    fn translator(translator_url: &str) -> anyhow::Result<crate::zotero::translation::client::TranslatorClient> {
+        let config = crate::zotero::translation::TranslatorConfig {
+            base_url: translator_url.parse().context("translator URL")?,
+            timeout: std::time::Duration::from_secs(60),
+            concurrency: 1,
+        };
+        Ok(crate::zotero::translation::client::TranslatorClient::new(&config)?)
+    }
+
+    /// Runs the `zotero_lookup_identifier` operation (`add` writes; without local writes enabled
+    /// on `driver`, through the web API) and returns `{results, source, warnings}`.
+    pub async fn translation_lookup(
+        driver: &ZoteroDriver,
+        translator_url: &str,
+        identifiers: Vec<String>,
+        add: bool,
+        collections: Vec<String>,
+    ) -> anyhow::Result<serde_json::Value> {
+        use crate::zotero::translation::operation;
+        let translator = translator(translator_url)?;
+        let catalog = operation::item_types(driver).await?;
+        let request = operation::LookupRequest {
+            identifiers,
+            add,
+            allow_duplicate: true,
+            collections,
+            tags: Vec::new(),
+            refresh: true,
+        };
+        let report = operation::lookup(driver, &translator, &catalog, &request, &|_| {}).await?;
+        Ok(serde_json::json!({"results": report.results, "source": report.source, "warnings": report.warnings}))
+    }
+
+    /// Runs the `zotero_enrich_items` operation on items by key and returns
+    /// `{results, source, warnings}`.
+    pub async fn translation_enrich(
+        driver: &ZoteroDriver,
+        translator_url: &str,
+        keys: &[&str],
+        apply: bool,
+    ) -> anyhow::Result<serde_json::Value> {
+        use crate::zotero::translation::operation;
+        let translator = translator(translator_url)?;
+        let catalog = operation::item_types(driver).await?;
+        let targets = keys
+            .iter()
+            .map(|key| operation::EnrichTarget {
+                item: Some(crate::zotero::indexing_source::ItemSelector::parse(key)),
+                identifier: None,
+                label: (*key).to_owned(),
+            })
+            .collect();
+        let request = operation::EnrichRequest {
+            targets,
+            apply,
+            refresh: true,
+            ..Default::default()
+        };
+        let report = operation::enrich(driver, &translator, &catalog, &request, &|_| {}).await?;
+        Ok(serde_json::json!({"results": report.results, "source": report.source, "warnings": report.warnings}))
+    }
 }

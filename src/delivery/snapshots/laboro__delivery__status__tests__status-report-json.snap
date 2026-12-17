@@ -63,5 +63,11 @@ expression: "serde_json::to_string_pretty(&report).expect(\"serializes\")"
     "directory": "/cache/laboro/enrichment",
     "entries": 0,
     "bytes": 0
+  },
+  "translator_cache": {
+    "status": "ok",
+    "directory": "/cache/laboro/translator",
+    "entries": 3,
+    "bytes": 4096
   }
 }

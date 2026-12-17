@@ -50,8 +50,10 @@ If no file is found, the built-in defaults apply.
 ## The cache directory
 
 The cache directory holds the MinerU result ZIPs (`mineru/`), the enrichment
-outputs (`enrichment/`) and the index lock (`index.lock`). It is chosen in this
-order:
+outputs (`enrichment/`), the index lock (`index.lock`), the translation-server
+and open-access answers (`translator/`, see [Caching](items.md#caching)) and the
+keys Zotero granted for local writes (`zotero-local-keys.json`, readable only by
+you). It is chosen in this order:
 
 1. `LABORO_CACHE_DIR`, when set;
 2. `[storage].cache_dir` in the configuration file;
@@ -147,6 +149,7 @@ both.
 | `[enrichment]` | optional LLM annotations; off unless present | [Enrichment](chunking.md#enrichment) |
 | `[qdrant]` | the Qdrant gRPC URL and collection | |
 | `[search]` | default search mode, fusion, BM25 language and stopwords | [Search](search.md) |
+| `[translator]` | the Zotero translation server URL, lookup timeout and concurrency | [Adding and enriching items](items.md#the-translation-server) |
 
 `library_id = "0"` means the local library of the running Zotero. For web
 access and writes, set it to your numeric user ID (or a group ID with

@@ -1,0 +1,46 @@
+---
+source: src/zotero/translation/convert.rs
+expression: pretty(&converted)
+---
+{
+  "item": {
+    "DOI": "10.1109/CVPR.2016.90",
+    "ISBN": "9781467388511",
+    "accessDate": "2026-01-01T00:00:00Z",
+    "conferenceName": "2016 IEEE Conference on Computer Vision and Pattern Recognition (CVPR)",
+    "creators": [
+      {
+        "creatorType": "author",
+        "firstName": "Kaiming",
+        "lastName": "He"
+      },
+      {
+        "creatorType": "author",
+        "firstName": "Xiangyu",
+        "lastName": "Zhang"
+      },
+      {
+        "creatorType": "author",
+        "firstName": "Shaoqing",
+        "lastName": "Ren"
+      },
+      {
+        "creatorType": "author",
+        "firstName": "Jian",
+        "lastName": "Sun"
+      }
+    ],
+    "date": "6/2016",
+    "itemType": "conferencePaper",
+    "libraryCatalog": "DOI.org (Crossref)",
+    "pages": "770-778",
+    "place": "Las Vegas, NV, USA",
+    "proceedingsTitle": "2016 IEEE Conference on Computer Vision and Pattern Recognition (CVPR)",
+    "publisher": "IEEE",
+    "tags": [],
+    "title": "Deep Residual Learning for Image Recognition",
+    "url": "http://ieeexplore.ieee.org/document/7780459/"
+  },
+  "notes": [],
+  "warnings": []
+}

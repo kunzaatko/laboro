@@ -12,7 +12,6 @@
 //! Cache file I/O is synchronous and runs on the blocking executor.
 
 use std::collections::BTreeMap;
-use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -457,12 +456,7 @@ impl EnrichmentCache {
     }
 
     fn write(&self, key: &str, bytes: &[u8]) -> std::io::Result<()> {
-        std::fs::create_dir_all(&self.dir)?;
-        let mut tmp = tempfile::Builder::new().prefix(&format!(".{key}.")).suffix(".tmp").tempfile_in(&self.dir)?;
-        tmp.write_all(bytes)?;
-        tmp.as_file().sync_all()?;
-        tmp.persist(self.path_for(key)).map_err(|error| error.error)?;
-        Ok(())
+        crate::atomic_file::write(&self.dir, &format!("{key}.json"), bytes)
     }
 }
 

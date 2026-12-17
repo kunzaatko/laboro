@@ -63,3 +63,10 @@ fusion = "rrf"                         # hybrid only: rrf | dbsf
 candidates = 50                        # per branch before fusion, 1-1000
 keyword_language = "english"           # BM25 stemming and stopwords; "none" disables both
 # keyword_stopwords = ["mathbf", "boldsymbol"]  # extra stopwords; default: LaTeX markup commands
+
+# The Zotero translation server behind `laboro item add|enrich` and the MCP tools
+# zotero_lookup_identifier and zotero_enrich_items (`just services-up` runs it).
+[translator]
+base_url = "http://127.0.0.1:1969"
+timeout_seconds = 60                   # per lookup
+concurrency = 2                        # lookups in flight; the server queries rate-limited public APIs

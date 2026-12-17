@@ -96,7 +96,7 @@ API when needed.
 | `zotero_write_collections` | Batch collection changes: create, rename, reparent, trash. |
 | `zotero_write_attachments` | Batch attachment operations: attach a file, replace a file, trash. |
 
-The local Zotero API is read-only, so writes go through the
+These tools write through the
 [Zotero web API](https://www.zotero.org/support/dev/web_api/v3/start) and need:
 
 - an API key with write access, created at
@@ -107,6 +107,18 @@ The local Zotero API is read-only, so writes go through the
 
 Changes reach your Zotero desktop app with its next sync. The instructions the
 server sends tell the model to use the write tools only when asked.
+
+### Translation tools
+
+| Tool | Does |
+|---|---|
+| `zotero_lookup_identifier` | Looks up DOIs, ISBNs, PMIDs and arXiv IDs with Zotero's translators and checks the library for duplicates; with `add: true` it creates the new items and attaches open-access PDFs. |
+| `zotero_enrich_items` | Fills empty fields of library items from their identifiers and lists conflicts; with `apply: true` it writes them and attaches open-access PDFs to items without one. |
+
+Both preview unless asked to write and need the
+[translation server](items.md#the-translation-server). Their writes go to the
+local API of a running Zotero 10, which asks you once for permission, and to
+the web API otherwise; see [Adding and enriching items](items.md#where-the-writes-go).
 
 ## Resources
 

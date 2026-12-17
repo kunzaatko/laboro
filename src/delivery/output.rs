@@ -361,6 +361,13 @@ impl Reporter {
         }
     }
 
+    /// Sets the planning spinner's text (what the command is doing); a no-op without a spinner.
+    pub(crate) fn message(&self, text: &str) {
+        if let Some(spinner) = self.live().as_ref().and_then(|live| live.spinner.as_ref()) {
+            spinner.set_message(text.to_owned());
+        }
+    }
+
     fn live(&self) -> MutexGuard<'_, Option<Live>> {
         self.live.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -621,9 +628,7 @@ fn in_flight_labels<'a>(targets: impl Iterator<Item = &'a Target>) -> String {
 
 impl Progress for Reporter {
     fn step(&self, step: Step) {
-        if let Some(spinner) = self.live().as_ref().and_then(|live| live.spinner.as_ref()) {
-            spinner.set_message(step.to_string());
-        }
+        self.message(&step.to_string());
     }
 
     fn planned(&self, targets: &[TargetWeight]) {

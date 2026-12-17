@@ -27,6 +27,7 @@ use crate::semantic::mineru::chunker::ChunkingConfig;
 use crate::semantic::qdrant::{Fusion, KeywordConfig, QdrantConfig};
 use crate::semantic::search::SearchConfig;
 use crate::zotero::indexing_source::LibraryIdentity;
+use crate::zotero::translation::TranslatorConfig;
 
 // TODO: library_id="0" is a bit weird. How is it used later in the pipeline? <17-09-2026>
 
@@ -118,6 +119,7 @@ pub(crate) struct ResolvedConfig {
     enrichment: Option<EnrichmentConfig>,
     qdrant: QdrantConfig,
     search: SearchConfig,
+    translator: TranslatorConfig,
 }
 
 impl ResolvedConfig {
@@ -181,6 +183,11 @@ impl ResolvedConfig {
     /// Resolved `[search]` settings.
     pub(crate) fn search(&self) -> SearchConfig {
         self.search.clone()
+    }
+
+    /// Resolved `[translator]` settings.
+    pub(crate) fn translator(&self) -> TranslatorConfig {
+        self.translator.clone()
     }
 
     /// Resolves the optional Qdrant API key (see [`Self::mineru_api_key`]).
@@ -391,6 +398,7 @@ fn load_from_sources(source: Option<(&Path, &str)>, env: &[(String, String)]) ->
         api_key_env: None,
     }))?;
     let search = validate_search(raw.search.unwrap_or_default())?;
+    let translator = validate_translator(raw.translator.unwrap_or_default())?;
 
     Ok(ResolvedConfig {
         zotero,
@@ -401,6 +409,7 @@ fn load_from_sources(source: Option<(&Path, &str)>, env: &[(String, String)]) ->
         enrichment,
         qdrant,
         search,
+        translator,
     })
 }
 
@@ -634,6 +643,32 @@ fn validate_qdrant(raw: grammar::QdrantRaw) -> Result<QdrantConfig, ConfigError>
         url,
         collection,
         api_key_env: raw.api_key_env,
+    })
+}
+
+fn validate_translator(raw: grammar::TranslatorRaw) -> Result<TranslatorConfig, ConfigError> {
+    let field = |message: &str| ConfigError::InvalidCrossField {
+        message: message.to_owned(),
+    };
+    let base_url = match raw.base_url {
+        Some(url) => url,
+        None => crate::zotero::translation::DEFAULT_BASE_URL
+            .parse()
+            .map_err(|_| field("built-in translator.base_url is invalid"))?,
+    };
+    if !matches!(base_url.scheme(), "http" | "https") {
+        return Err(field("translator.base_url must be http(s)"));
+    }
+    if raw.timeout_seconds == 0 {
+        return Err(field("translator.timeout_seconds must be at least 1"));
+    }
+    if !(1..=MAX_CONCURRENCY).contains(&raw.concurrency) {
+        return Err(field("translator.concurrency must be between 1 and 64"));
+    }
+    Ok(TranslatorConfig {
+        base_url,
+        timeout: std::time::Duration::from_secs(raw.timeout_seconds),
+        concurrency: raw.concurrency,
     })
 }
 
@@ -922,6 +957,32 @@ mod tests {
     }
 
     #[test]
+    fn translator_namespace_has_defaults_and_validates() {
+        let load = |text: &str| load_from_sources(Some((Path::new("<test>"), text)), &[]);
+        let defaults = ok(None, &[]).translator();
+        assert_eq!(defaults.base_url.as_str(), "http://127.0.0.1:1969/");
+        assert_eq!((defaults.timeout.as_secs(), defaults.concurrency), (60, 2));
+        assert_eq!(load("[translator]\n").expect("empty namespace").translator(), defaults);
+
+        let full =
+            load("[translator]\nbase_url = \"https://translate.example/\"\ntimeout_seconds = 5\nconcurrency = 64\n")
+                .expect("full")
+                .translator();
+        assert_eq!(full.base_url.as_str(), "https://translate.example/");
+        assert_eq!((full.timeout.as_secs(), full.concurrency), (5, 64));
+        for bad in [
+            "[translator]\nbase_url = \"ftp://x\"\n",
+            "[translator]\nbase_url = \"not a url\"\n",
+            "[translator]\ntimeout_seconds = 0\n",
+            "[translator]\nconcurrency = 0\n",
+            "[translator]\nconcurrency = 65\n",
+            "[translator]\ntimeout_secs = 5\n",
+        ] {
+            assert!(load(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
     fn unset_secret_variable_is_named_but_no_value_is_printed() {
         let error =
             required_secret("embedding.api_key_env", Some("LABORO_TEST_SURELY_UNSET_VAR")).expect_err("unset variable");
@@ -1031,6 +1092,7 @@ local_base_url = "http://127.0.0.1:23119/api/"
         assert_eq!(format!("{:?}", sample.chunking()), format!("{:?}", defaults.chunking()));
         assert_eq!(format!("{:?}", sample.qdrant()), format!("{:?}", defaults.qdrant()));
         assert_eq!(format!("{:?}", sample.search()), format!("{:?}", defaults.search()));
+        assert_eq!(sample.translator(), defaults.translator());
         assert!(sample.enrichment().is_none());
         // `[embedding]` has no default; the sample carries the recommended local setup.
         assert_eq!(sample.embedding().expect("sample configures embedding").model, "qwen3-embedding:0.6b");

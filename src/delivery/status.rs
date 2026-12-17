@@ -98,6 +98,7 @@ pub(crate) struct StatusReport {
     pub(crate) coverage: Section<Coverage>,
     pub(crate) mineru_cache: Section<CacheSection>,
     pub(crate) enrichment_cache: Section<CacheSection>,
+    pub(crate) translator_cache: Section<CacheSection>,
 }
 
 /// Gathers every section, naming each step through `progress`. Failures end up in their section,
@@ -166,6 +167,10 @@ pub(crate) async fn gather(
         move || enrich::cache_usage(&cache_dir)
     })
     .await;
+    let translator_dir = crate::zotero::translation::cache::directory(&cache_dir);
+    let translator_cache =
+        cache_section(translator_dir.clone(), move || crate::semantic::cache::directory_usage(&translator_dir, "json"))
+            .await;
 
     StatusReport {
         configuration: ConfigSummary::new(file, resolved, Some(search.mode)),
@@ -179,6 +184,7 @@ pub(crate) async fn gather(
         coverage,
         mineru_cache,
         enrichment_cache,
+        translator_cache,
     }
 }
 
@@ -228,6 +234,7 @@ impl StatusReport {
             || self.coverage.ok().is_none()
             || self.mineru_cache.ok().is_none()
             || self.enrichment_cache.ok().is_none()
+            || self.translator_cache.ok().is_none()
     }
 
     /// The human-readable report.
@@ -295,6 +302,7 @@ impl StatusReport {
         });
         section(&mut out, "MinerU cache", &self.mineru_cache, |cache| cache_rows(cache, "results"));
         section(&mut out, "Enrichment cache", &self.enrichment_cache, |cache| cache_rows(cache, "outputs"));
+        section(&mut out, "Translator cache", &self.translator_cache, |cache| cache_rows(cache, "answers"));
         out
     }
 }
@@ -383,6 +391,13 @@ mod tests {
             enrichment_cache: Section::Ok(CacheSection {
                 directory: "/cache/laboro/enrichment".into(),
                 usage: Usage::default(),
+            }),
+            translator_cache: Section::Ok(CacheSection {
+                directory: "/cache/laboro/translator".into(),
+                usage: Usage {
+                    entries: 3,
+                    bytes: 4096,
+                },
             }),
         }
     }

@@ -1,0 +1,42 @@
+# Zotero translation server built from source for the `laboro` Podman pod
+# (`just translator-image`).
+#
+# Upstream's Docker Hub image (2.0.6, January 2025) is linux/arm64 only and its
+# translators are as old as the image. This builds the pinned server commit for
+# the host's architecture, with the translators, translate, utilities and schema
+# modules at the commits that server commit pins. TRANSLATORS_REF overrides the
+# translators (a commit, branch or tag of zotero/translators, e.g. `master` for
+# the newest site fixes). Unlike upstream's image, nothing is fetched at
+# start-up, so the container starts offline and runs exactly what was built.
+FROM docker.io/library/node:24-bookworm-slim AS build
+
+ARG TRANSLATION_SERVER_REF
+ARG TRANSLATORS_REF=""
+
+RUN apt-get update \
+    && apt-get install --yes --no-install-recommends git ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /app
+RUN test -n "$TRANSLATION_SERVER_REF" \
+    && git init --quiet . \
+    && git remote add origin https://github.com/zotero/translation-server.git \
+    && git fetch --quiet --depth 1 origin "$TRANSLATION_SERVER_REF" \
+    && git checkout --quiet FETCH_HEAD \
+    && git submodule update --quiet --init --recursive --depth 1 \
+    && if [ -n "$TRANSLATORS_REF" ]; then \
+         git -C modules/translators fetch --quiet --depth 1 origin "$TRANSLATORS_REF" \
+         && git -C modules/translators checkout --quiet FETCH_HEAD; \
+       fi \
+    && git rev-parse HEAD > /app/SERVER_COMMIT \
+    && git -C modules/translators rev-parse HEAD > /app/TRANSLATORS_COMMIT \
+    && npm ci --omit=dev --no-audit --no-fund \
+    && find . -name .git -prune -exec rm -rf {} +
+
+FROM docker.io/library/node:24-bookworm-slim
+COPY --from=build --chown=node:node /app /app
+WORKDIR /app
+USER node
+ENV NODE_ENV=production
+EXPOSE 1969
+CMD ["node", "src/server.js"]

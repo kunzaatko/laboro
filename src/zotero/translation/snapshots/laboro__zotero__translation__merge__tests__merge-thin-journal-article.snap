@@ -1,0 +1,19 @@
+---
+source: src/zotero/translation/merge.rs
+expression: snapshot(&plan)
+---
+{
+  "conflicts": [],
+  "fills": {
+    "ISSN": "0021-8723",
+    "issue": "1",
+    "journalAbbreviation": "Journal of American History",
+    "language": "en",
+    "pages": "117-146",
+    "publicationTitle": "Journal of American History",
+    "shortTitle": "Can History Be Open Source?",
+    "url": "https://academic.oup.com/jah/article-lookup/doi/10.2307/4486062",
+    "volume": "93"
+  },
+  "warnings": []
+}

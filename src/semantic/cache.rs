@@ -13,7 +13,7 @@
 //! This module is synchronous; async callers run it on a blocking executor.
 
 use std::fs::File;
-use std::io::{Cursor, Read, Seek, Write};
+use std::io::{Cursor, Read, Seek};
 use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
@@ -127,14 +127,7 @@ impl MineruCache {
     /// existing (invalid) entry.
     pub(crate) fn publish(&self, key: &CacheKey, zip: &[u8]) -> Result<(), CacheError> {
         validate_zip(Cursor::new(zip))?;
-        std::fs::create_dir_all(&self.dir)?;
-        // Temporary file in the final directory so the rename is atomic.
-        let mut tmp =
-            tempfile::Builder::new().prefix(&format!(".{}.", key.hex())).suffix(".tmp").tempfile_in(&self.dir)?;
-        tmp.write_all(zip)?;
-        tmp.as_file().sync_all()?;
-        tmp.persist(self.path_for(key)).map_err(|error| CacheError::Io(error.error))?;
-        sync_directory(&self.dir)?;
+        crate::atomic_file::write(&self.dir, &format!("{}.zip", key.hex()), zip)?;
         Ok(())
     }
 
@@ -178,19 +171,6 @@ pub(crate) fn directory_usage(dir: &Path, extension: &str) -> std::io::Result<Us
         }
     }
     Ok(usage)
-}
-
-#[cfg(unix)]
-fn sync_directory(dir: &Path) -> std::io::Result<()> {
-    match File::open(dir)?.sync_all() {
-        Err(error) if error.kind() == std::io::ErrorKind::Unsupported => Ok(()),
-        result => result,
-    }
-}
-
-#[cfg(not(unix))]
-fn sync_directory(_dir: &Path) -> std::io::Result<()> {
-    Ok(())
 }
 
 /// An entry name is unsafe when it is absolute (Unix, Windows or drive-letter)
@@ -249,6 +229,7 @@ fn classify_zip_error(error: zip::result::ZipError) -> CacheError {
 
 #[cfg(test)]
 pub(crate) fn test_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
+    use std::io::Write as _;
     let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
     let options = zip::write::SimpleFileOptions::default();
     for (name, bytes) in entries {

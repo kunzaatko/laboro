@@ -23,6 +23,10 @@ PDFs.
   OpenAI-compatible endpoint such as Ollama, and writes them to one
   [Qdrant](https://qdrant.tech) collection. Search runs dense, keyword (BM25)
   or hybrid.
+- `laboro item add` and `item enrich` (and two MCP tools) look up DOIs, ISBNs,
+  PMIDs and arXiv IDs with Zotero's translators, add the missing papers with
+  their open-access PDFs, and fill empty fields of the items you have; see
+  [Adding and enriching items](https://kunzaatko.github.io/laboro/items/).
 
 Qdrant is the only index state; there is no local database. Reruns converge, so
 an interrupted `index sync` is simply run again.
@@ -58,6 +62,7 @@ claude mcp add zotero -- laboro mcp             # search it from Claude Code
 - [Indexing](https://kunzaatko.github.io/laboro/indexing/): `index extract | sync | rebuild | status | eval`
 - [Search](https://kunzaatko.github.io/laboro/search/): dense, keyword and hybrid modes, filters
 - [Chunking and enrichment](https://kunzaatko.github.io/laboro/chunking/): how papers become chunks
+- [Adding and enriching items](https://kunzaatko.github.io/laboro/items/): `item add | enrich`, PDFs, local writes
 - [MCP clients](https://kunzaatko.github.io/laboro/mcp-clients/): Claude Code, Claude Desktop and others; tools and resources
 - [Benchmarks](https://kunzaatko.github.io/laboro/benchmarks/): MinerU tiers and the retrieval evaluation
 

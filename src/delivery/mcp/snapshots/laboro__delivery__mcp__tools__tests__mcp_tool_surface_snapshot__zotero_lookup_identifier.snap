@@ -1,0 +1,56 @@
+---
+source: src/delivery/mcp/tools.rs
+expression: definition
+---
+{
+  "name": "zotero_lookup_identifier",
+  "description": "Look up DOIs, ISBNs, PMIDs or arXiv IDs with Zotero's translators (the translation server) and optionally add them to the library. `add` defaults to false: nothing is written, and each result carries the translated item data (`item`) and whether the library already has it. With `add: true`, identifiers not yet in the library are created (in `collections`, with `tags`); one the library already holds is not created unless `allow_duplicate` is true. Result statuses: `found` (translated, not in the library; `add: true` would create it), `added` (created; `key` is the new item), `duplicate` (the library has it; `key` is the existing item), `not_found` (no metadata found), `invalid` (not a recognised identifier; nothing was sent), `failed` (see `message`). Child notes such as the arXiv comment are returned in `notes` but never created. Each new item also gets an open-access PDF when one is known (Zotero's open-access resolver for a DOI, arXiv for an arXiv ID); `pdf.status` is `would_attach` (preview; `version` and `url` say which PDF), `attached` (`key` is the attachment), `none_found` or `failed`. A PDF that cannot be attached never undoes the item. Writes go to the local Zotero API when Zotero 10 or later runs (the first write may wait until the user allows Laboro in a Zotero prompt; if the user denies it, the call fails and nothing is written), else to the web API. Answers are cached for 7 days, so a preview followed by `add: true` looks each identifier up once; `refresh: true` asks the translation server again.",
+  "inputSchema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "properties": {
+      "add": {
+        "default": false,
+        "description": "Create the items that are not in the library yet. Default false: look up and report only.",
+        "type": "boolean"
+      },
+      "allow_duplicate": {
+        "default": false,
+        "description": "With `add`, also create items whose identifier the library already holds. Default false.",
+        "type": "boolean"
+      },
+      "collections": {
+        "default": [],
+        "description": "Collection keys every created item joins.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "identifiers": {
+        "description": "1-100 DOIs, ISBNs, PMIDs or arXiv IDs: bare (`10.2307/4486062`, `9780262033848`,\n`30044970`, `1706.03762`), prefixed (`doi:`, `ISBN`, `PMID:`, `arXiv:`) or as doi.org and\narxiv.org URLs.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "refresh": {
+        "default": false,
+        "description": "Ask the translation server again instead of using its cached answers. Default false.",
+        "type": "boolean"
+      },
+      "tags": {
+        "default": [],
+        "description": "Tags every created item gets.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "identifiers"
+    ],
+    "type": "object"
+  }
+}

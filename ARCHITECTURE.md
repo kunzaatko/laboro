@@ -66,12 +66,13 @@ flowchart LR
 
 | Module | Owns | Must not know about |
 |---|---|---|
-| `delivery::cli` | `index` and `mcp` argument parsing, exit codes | Zotero/MinerU/Qdrant internals |
+| `delivery::cli` | `index`, `item` and `mcp` argument parsing, exit codes | Zotero/MinerU/Qdrant internals |
 | `delivery::output` | configuration header, planning spinner, per-lane and overall progress bars or plain lines, summary table, the `tracing` writer that suspends the display | the domain's control flow |
 | `delivery::status` | `index status`: sections gathered independently (Qdrant, Zotero listing, coverage, caches), text and JSON | writes of any kind |
 | `delivery::mcp` | MCP tool surface (`tools`, `models`, `server`) | semantic internals beyond the `Searcher` |
-| `zotero` | bounded Zotero capability: generated SDK, local-first reads, web writes, `indexing_service` (attachment listing for indexing) | semantic internals, MCP presentation |
-| `config` | strict TOML grammar (`[zotero]`, `[storage]`, `[mineru]`, `[chunking]`, `[embedding]`, `[enrichment]`, `[qdrant]`, `[search]`), source precedence, secret resolution | secret values in diagnostics |
+| `zotero` | bounded Zotero capability: generated SDK, local-first reads, web writes, `indexing_service` (attachment listing for indexing), `local_write` (local API keys and the local write transport of the translation operations) | semantic internals, MCP presentation |
+| `zotero::translation` | metadata translation: identifiers, conversion and merge (synchronous), the translation-server client and its answer cache, open-access PDFs, the write backend choice, and the `lookup`/`enrich` operations shared by MCP and `laboro item` | MCP presentation, CLI output |
+| `config` | strict TOML grammar (`[zotero]`, `[storage]`, `[mineru]`, `[chunking]`, `[embedding]`, `[enrichment]`, `[qdrant]`, `[search]`, `[translator]`), source precedence, secret resolution | secret values in diagnostics |
 | `semantic::mineru::client` | the MinerU `/v1/tasks` HTTP client, origin-scoped bearer auth, health check | caching, chunking |
 | `semantic::mineru::document` | hand-written, unknown-tolerant serde types for `structured_content.json` | MinerU transport |
 | `semantic::mineru::chunker` | `ChunkingConfig`, packing units into chunks, page Markdown, `CHUNKER_VERSION`; `units` (element policy, unit building), `table` (HTML to Markdown), `references` (cross-reference labels) | Zotero metadata, Qdrant, I/O |
@@ -134,7 +135,9 @@ flowchart TD
    `semantic::payload`; the `chunk` root comes from the chunker; the `index`
    root comes from `semantic::index`. There is no global chunk model.
 8. **Zotero reads are local-first** with authenticated web fallback; writes use
-   the web API only.
+   the web API, except the metadata-translation operations, which write through
+   Zotero 10's local API when it can write (chosen once per operation; a denied
+   authorisation is an error, not a fallback).
 9. **Semantic search and Zotero-native search stay separate tools**
    (`zotero_semantic_search` versus `zotero_search_items`).
 10. **Dry runs and `index status` are read-only**: Zotero, the cache directory
@@ -252,12 +255,13 @@ fingerprint inputs in `semantic::index` if the setting changes what is indexed.
 ### Change Zotero routing
 
 Reads prefer the local API and use the web API only after the local path fails;
-writes use the web API and never route through local. Record the decision in
+the core write tools use the web API and never route through local; the
+metadata-translation operations write local-first (`zotero::translation::writer`). Record the decision in
 the relevant OpenSpec change.
 
 ## V1 MCP tool catalog
 
-Nine tools over the configured Zotero library.
+Eleven tools over the configured Zotero library.
 
 ### Read tools (local API, web fallback)
 - `zotero_search_items` — search items with filters, sort, pagination
@@ -275,6 +279,12 @@ Nine tools over the configured Zotero library.
 
 ### Write tools (web API)
 - `zotero_write_items`, `zotero_write_collections`, `zotero_write_attachments`
+
+### Metadata translation (translation server; writes local-first)
+- `zotero_lookup_identifier` — look up DOIs, ISBNs, PMIDs, arXiv IDs; `add: true`
+  creates the missing items with an open-access PDF
+- `zotero_enrich_items` — fill empty fields of library items from their
+  identifier; `apply: true` writes and attaches missing PDFs
 
 ### Conventions
 - Library identity comes from configuration; every result carries it in

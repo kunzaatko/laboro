@@ -14,8 +14,8 @@ default:
 
 required_vars := ""
 
-# Local development services (external runtimes, developer-only): Qdrant and
-# MinerU in one Podman pod. Laboro only consumes their endpoints and never
+# Local development services (external runtimes, developer-only): Qdrant,
+# MinerU and the Zotero translation server in one Podman pod. Laboro only consumes their endpoints and never
 # starts or manages them; these recipes are convenience only. Override any of
 # these per call, e.g. `just QDRANT_PORT=7333 services-up`.
 SERVICES_POD := "laboro"
@@ -33,6 +33,18 @@ MINERU_HOST := "127.0.0.1"
 MINERU_PORT := "8000"
 MINERU_IMAGE := "localhost/laboro-mineru:" + MINERU_VERSION
 MINERU_VOLUME := "laboro-mineru-models"
+
+# Zotero translation server (metadata lookups by DOI, ISBN, PMID, arXiv ID), in
+# the pod for every tier. TRANSLATOR_FROM (or LABORO_TRANSLATOR_FROM) selects
+# `image`, upstream's pinned prebuilt image (linux/arm64 only, January 2025), or
+# `source`, the pinned server commit built locally by `just translator-image`
+# for the host's architecture with newer translators.
+TRANSLATOR_FROM := env("LABORO_TRANSLATOR_FROM", "image")
+TRANSLATOR_PREBUILT_IMAGE := "docker.io/zotero/translation-server:2.0.6@sha256:a80abfaaab0d84c8cc4b0ef79e4fde94b391420ee3a1e69d680fc89a18bff115"
+TRANSLATION_SERVER_REF := "dc641b4e03bd0ac9060ece42e4b823301475afbd"
+TRANSLATOR_SOURCE_IMAGE := "localhost/laboro-translator:" + TRANSLATION_SERVER_REF
+TRANSLATOR_IMAGE := if TRANSLATOR_FROM == "source" { TRANSLATOR_SOURCE_IMAGE } else { TRANSLATOR_PREBUILT_IMAGE }
+TRANSLATOR_PORT := "1969"
 
 # Extra `podman run` arguments for the MinerU container. On Linux with an NVIDIA
 # GPU and the NVIDIA Container Toolkit's CDI spec, pass the GPU through (and
@@ -327,12 +339,30 @@ mineru-image extras="":
     end
     echo "{{ ok }} Built {{ MINERU_IMAGE }}." >&2
 
-# Qdrant and MinerU in one Podman pod, publishing only on loopback. Data lives in
+# Image for the pod's translation server built from source
+# (deploy/translator/Containerfile): the pinned server commit with the modules
+# it pins, for the host's architecture. `translators` overrides the translators
+# (a commit, branch or tag of zotero/translators; `master` for the newest site
+# fixes); rerun to refresh. Used by `services-up` with TRANSLATOR_FROM=source.
+[doc("Build the translation server image from source (translators: '' for the pinned commit, or a ref such as 'master')")]
+[group("services")]
+[script("fish")]
+translator-image translators="":
+    echo "{{ progress }} Building {{ TRANSLATOR_SOURCE_IMAGE }} (translators: {{ if translators == "" { "pinned" } else { translators } }})..." >&2
+    podman build --build-arg TRANSLATION_SERVER_REF={{ TRANSLATION_SERVER_REF }} --build-arg 'TRANSLATORS_REF={{ translators }}' --tag {{ TRANSLATOR_SOURCE_IMAGE }} deploy/translator
+    or begin
+        echo "{{ fail }} Building {{ TRANSLATOR_SOURCE_IMAGE }} failed." >&2
+        exit 1
+    end
+    set -l commits (podman run --rm --entrypoint cat {{ TRANSLATOR_SOURCE_IMAGE }} /app/SERVER_COMMIT /app/TRANSLATORS_COMMIT)
+    echo "{{ ok }} Built {{ TRANSLATOR_SOURCE_IMAGE }} (server $commits[1], translators $commits[2])." >&2
+
+# Qdrant, MinerU and the translation server in one Podman pod, publishing only on loopback. Data lives in
 # the named volumes QDRANT_VOLUME and MINERU_VOLUME (downloaded models), which
 # services-down never deletes. On macOS the containerised MinerU runs on CPU; to
 # use the Apple GPU, start the pod with tier `none` (Qdrant only) and run
 # `just mineru-serve` natively.
-[doc("Start Qdrant and MinerU in the services pod (tier: flash|basic|standard|advanced, or none for Qdrant only)")]
+[doc("Start Qdrant, MinerU and the translation server in the services pod (tier: flash|basic|standard|advanced, or none without MinerU)")]
 [group("services")]
 [script("fish")]
 services-up tier="standard":
@@ -353,7 +383,16 @@ services-up tier="standard":
         echo "{{ fail }} Could not inspect pod $pod (podman exit $exists_status)." >&2
         exit $exists_status
     end
-    set -l publish --publish 127.0.0.1:{{ QDRANT_PORT }}:6333 --publish 127.0.0.1:{{ QDRANT_GRPC_PORT }}:6334
+    if not contains -- {{ TRANSLATOR_FROM }} image source
+        echo "{{ fail }} Unknown TRANSLATOR_FROM '{{ TRANSLATOR_FROM }}'; expected image or source." >&2
+        exit 2
+    end
+    if test {{ TRANSLATOR_FROM }} = source; and not podman image exists {{ TRANSLATOR_IMAGE }}
+        echo "{{ progress }} Image {{ TRANSLATOR_IMAGE }} is missing; building it once." >&2
+        {{ just_executable() }} --justfile {{ justfile() }} TRANSLATION_SERVER_REF={{ TRANSLATION_SERVER_REF }} translator-image
+        or exit 1
+    end
+    set -l publish --publish 127.0.0.1:{{ QDRANT_PORT }}:6333 --publish 127.0.0.1:{{ QDRANT_GRPC_PORT }}:6334 --publish 127.0.0.1:{{ TRANSLATOR_PORT }}:1969
     if test $tier != none
         if not podman image exists {{ MINERU_IMAGE }}
             echo "{{ progress }} Image {{ MINERU_IMAGE }} is missing; building it once." >&2
@@ -370,6 +409,12 @@ services-up tier="standard":
         echo "{{ fail }} Could not start Qdrant; removed pod $pod." >&2
         exit 1
     end
+    podman run --detach --pod $pod --name $pod-translator {{ TRANSLATOR_IMAGE }} >/dev/null
+    or begin
+        podman pod rm --force $pod >/dev/null
+        echo "{{ fail }} Could not start the translation server; removed pod $pod." >&2
+        exit 1
+    end
     if test $tier != none
         podman run --detach --pod $pod --name $pod-mineru --volume {{ MINERU_VOLUME }}:/mineru {{ MINERU_PODMAN_ARGS }} {{ MINERU_IMAGE }} --host 0.0.0.0 --port 8000 --tier $tier >/dev/null
         or begin
@@ -378,26 +423,37 @@ services-up tier="standard":
             exit 1
         end
     end
-    set -l started "Qdrant 127.0.0.1:{{ QDRANT_PORT }}/{{ QDRANT_GRPC_PORT }}"
+    set -l started "Qdrant 127.0.0.1:{{ QDRANT_PORT }}/{{ QDRANT_GRPC_PORT }}, translation server 127.0.0.1:{{ TRANSLATOR_PORT }}"
     if test $tier != none
         set started "$started, MinerU $tier {{ MINERU_HOST }}:{{ MINERU_PORT }}"
     end
     echo "{{ ok }} Started pod $pod ($started)." >&2
     echo "{{ hint }} Wait for readiness with 'just services-ready'." >&2
 
-[doc("Wait until Qdrant (and MinerU, if the pod runs it) report ready")]
+[doc("Wait until Qdrant, the translation server (and MinerU, if the pod runs it) answer")]
 [group("services")]
 [script("fish")]
 services-ready attempts="300":
     set -l attempts {{ attempts }}
-    set -l urls http://127.0.0.1:{{ QDRANT_PORT }}/readyz
-    if podman container exists {{ SERVICES_POD }}-mineru
-        set -a urls http://{{ MINERU_HOST }}:{{ MINERU_PORT }}/v1/health
+    # `fail:` URLs must answer with a success status; `any:` URLs with any HTTP
+    # status (the translation server answers 404 on /).
+    set -l urls fail:http://127.0.0.1:{{ QDRANT_PORT }}/readyz
+    if podman container exists {{ SERVICES_POD }}-translator
+        set -a urls any:http://127.0.0.1:{{ TRANSLATOR_PORT }}/
     end
-    for url in $urls
+    if podman container exists {{ SERVICES_POD }}-mineru
+        set -a urls fail:http://{{ MINERU_HOST }}:{{ MINERU_PORT }}/v1/health
+    end
+    for entry in $urls
+        set -l mode (string split --max 1 : $entry)[1]
+        set -l url (string split --max 1 : $entry)[2]
+        set -l check --silent --show-error --max-time 2 --output /dev/null
+        if test $mode = fail
+            set -a check --fail
+        end
         set -l ready 0
         for attempt in (seq 1 $attempts)
-            if curl --fail --silent --show-error --max-time 2 $url >/dev/null 2>&1
+            if curl $check $url >/dev/null 2>&1
                 set ready 1
                 break
             end
@@ -411,7 +467,7 @@ services-ready attempts="300":
         echo "{{ ok }} Ready: $url" >&2
     end
 
-[doc("Show the services pod logs (container: qdrant|mineru, default both)")]
+[doc("Show the services pod logs (container: qdrant|mineru|translator, default all)")]
 [group("services")]
 [script("fish")]
 services-logs container="" follow="true":
@@ -442,4 +498,4 @@ services-down:
     # Stops and removes the containers; named volumes are never removed.
     podman pod rm --force --time 10 $pod >/dev/null
     or exit 1
-    echo "{{ ok }} Removed pod $pod; volumes {{ QDRANT_VOLUME }} and {{ MINERU_VOLUME }} retained." >&2
+    echo "{{ ok }} Removed pod $pod (Qdrant, MinerU, translation server); volumes {{ QDRANT_VOLUME }} and {{ MINERU_VOLUME }} retained." >&2
