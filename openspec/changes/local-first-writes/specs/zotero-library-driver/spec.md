@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: Write service selection SHALL be local-first with web fallback
-`ZoteroDriver::write_service` SHALL select one backend per operation, before its first write: the local API when it is reachable, write-capable and authorised, otherwise the authenticated remote service, subject to the per-call `write_backend` override, else `[zotero].write_backend`. An operation SHALL NOT switch backend afterwards or retry a failed write through the other backend, and a denied local authorisation SHALL be an error, not a fallback.
+`ZoteroDriver::write_service` SHALL select one backend per operation, before its first write: the local API when it is reachable, write-capable and authorised, otherwise the authenticated remote service, subject to the command-line `--write-backend` override, else `[zotero].write_backend`. An operation SHALL NOT switch backend afterwards or retry a failed write through the other backend, and a denied local authorisation SHALL be an error, not a fallback.
 
 #### Scenario: Local API supports writes
 - **WHEN** a caller requests a Zotero write operation and the local API is reachable, write-capable and authorised

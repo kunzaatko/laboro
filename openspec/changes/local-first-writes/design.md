@@ -38,9 +38,9 @@ Shared with `metadata-translation`: keys are requested on first need (the call w
 
 The local write client speaks the same request shapes as the web client (items, collections, attachments, file upload). Where the generated SDK's operations match, the local client reuses them with the local base URL and the extra headers; differences (upload URL host, no partial uploads) are handled in the client, not in callers.
 
-### D7. Per-call override
+### D7. Command-line override, decided by the user only
 
-Every writing CLI command takes `--write-backend auto|local|web`, and every MCP tool that can write (`zotero_write_items`, `zotero_write_collections`, `zotero_write_attachments`, `zotero_lookup_identifier`, `zotero_enrich_items`) takes `write_backend` with the same values. Precedence: the per-call value, then `[zotero].write_backend`, then `auto`. `local` fails when the local API cannot write; `web` fails when no authenticated web client exists. The error for a denied local authorisation suggests `write_backend: "web"` (MCP) or `--write-backend web` (CLI), so choosing the web API is always explicit. Results report the backend used in `context.source`.
+The backend is the user's decision, never the model's. Every writing CLI command (`item add`, `item enrich`, and future ones) takes `--write-backend auto|local|web`, and `laboro mcp --write-backend …` sets it for the whole server session (the MCP client configuration holds the flag). MCP tools have no backend parameter. Precedence: the command-line flag, then `[zotero].write_backend`, then `auto`. `local` fails when the local API cannot write; `web` fails when no authenticated web client exists. The error for a denied local authorisation names `--write-backend web` (and, in MCP results, the server flag and the config key), so choosing the web API is always an explicit user action. Results report the backend used in `context.source`.
 
 ### D8. Web API backoff (fixes `ZoteroMCP-yxf`)
 
@@ -48,7 +48,7 @@ The transport already specifies server-directed pauses, but `Retry-After` and `B
 
 ### D6. Tests
 
-Write integration tests target the local test profile in the `default` nextest profile when a local key for the test profile's server ID is stored; otherwise they are skipped with a message naming `laboro zotero authorize`. A web-API subset (create, patch, conflict, upload, trash) stays in `gate`. Unit tests cover the selection decision table (including each per-call override), the key store, and header handling on undeclared statuses (httpmock `429` with `Retry-After`, `200` with `Backoff`, write-token retry) with httpmock.
+Write integration tests target the local test profile in the `default` nextest profile when a local key for the test profile's server ID is stored; otherwise they are skipped with a message naming `laboro zotero authorize`. A web-API subset (create, patch, conflict, upload, trash) stays in `gate`. Unit tests cover the selection decision table (including each override), the key store, and header handling on undeclared statuses (httpmock `429` with `Retry-After`, `200` with `Backoff`, write-token retry) with httpmock.
 
 ## Risks / Trade-offs
 

@@ -12,7 +12,7 @@
 
 ## 3. Delivery
 
-- [ ] 3.1 `laboro zotero authorize [--forget]`; `--write-backend` on writing CLI commands; `write_backend` on every MCP tool that can write (D7); denied-authorisation errors name the override.
+- [ ] 3.1 `laboro zotero authorize [--forget]`; `--write-backend` on writing CLI commands and on `laboro mcp` (D7; no MCP tool parameter); denied-authorisation errors name the override.
 - [ ] 3.2 Write tool descriptions: versions are per backend; the first local write may wait for Zotero's dialog. Tool-surface snapshot.
 
 ## 4. Tests
