@@ -179,6 +179,11 @@ impl LocalWriter {
         Ok(writer)
     }
 
+    /// The library type and ID the writer addresses.
+    pub(crate) fn library(&self) -> (crate::zotero::indexing_source::LibraryType, i64) {
+        (self.prompt.library_type, self.prompt.library_id)
+    }
+
     /// Asks Zotero for a key (`POST /api/local/authorize`); stores it when it is persistent.
     async fn authorize(&self) -> Result<String, LocalWriteError> {
         tracing::info!("asking Zotero for local write access; answer the prompt in Zotero");

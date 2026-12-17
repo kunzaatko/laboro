@@ -126,15 +126,12 @@ impl ZoteroConfig {
     }
 }
 
-/// The generated SDK appends `/path` to its base string, so a pathless URL must
-/// not keep the trailing slash that [`Url`] normalisation adds
-/// (`https://api.zotero.org` stays slash-less; a configured path such as `/api/` is kept verbatim).
+/// The generated SDK appends `/path` to its base string, so the base must not end in a slash:
+/// `https://api.zotero.org/` and the default `http://localhost:23119/api/` would otherwise
+/// produce `//path`. Zotero's local server tolerates `//` on library routes but answers 404 for
+/// others, such as `/api//local/authorize`.
 fn sdk_base(url: &Url) -> &str {
-    if url.path() == "/" {
-        url.as_str().trim_end_matches('/')
-    } else {
-        url.as_str()
-    }
+    url.as_str().trim_end_matches('/')
 }
 
 impl From<LibraryType> for zotero_web::types::LibraryType {
@@ -168,7 +165,7 @@ mod tests {
     fn sdk_request_urls_match_the_configured_base_string() {
         let config = config("http://localhost:23119/api/", "https://api.zotero.org");
         assert_eq!(request_url(config.web_sdk_base()), "https://api.zotero.org/creatorFields");
-        assert_eq!(request_url(config.local_sdk_base()), "http://localhost:23119/api//creatorFields");
+        assert_eq!(request_url(config.local_sdk_base()), "http://localhost:23119/api/creatorFields");
 
         let slashed = self::config("http://127.0.0.1:1/api", "https://api.zotero.org/");
         assert_eq!(request_url(slashed.web_sdk_base()), "https://api.zotero.org/creatorFields");

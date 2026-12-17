@@ -1444,8 +1444,13 @@ async fn replan(
     let (version, data) = writer
         .item(key)
         .await
-        .map_err(|error| format!("reading the item from the {} failed: {error}", writer.source()))?
-        .ok_or_else(|| format!("the item is not in the {}", writer.source()))?;
+        .map_err(|error| format!("reading the item from the {} failed: {error}", writer.library()))?
+        .ok_or_else(|| {
+            format!(
+                "the item is not in the {}; check that [zotero].library_id (or ZOTERO_LIBRARY_ID) is the library Zotero syncs",
+                writer.library()
+            )
+        })?;
     let item_type = data.get("itemType").and_then(Value::as_str).unwrap_or_default().to_owned();
     let fields =
         catalog.item_type(&item_type).ok_or_else(|| format!("the Zotero schema has no item type `{item_type}`"))?;

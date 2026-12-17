@@ -68,6 +68,15 @@ impl<'a> Writer<'a> {
         }
     }
 
+    /// The library this writer writes to, for messages (`web-api library users/12345`).
+    pub(crate) fn library(&self) -> String {
+        let (library_type, library_id) = match self {
+            Self::Local(local) => local.library(),
+            Self::Web(web) => (web.library_type, web.library_id),
+        };
+        format!("{} library {library_type}/{library_id}", self.source())
+    }
+
     /// Creates 1 to 50 items from their JSON in one request; one result per item, in order.
     pub(crate) async fn create_items(
         &self,
