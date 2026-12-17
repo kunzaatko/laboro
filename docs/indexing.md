@@ -126,13 +126,36 @@ the MCP server take no lock, so you can search while a sync runs.
 
 `extract`, `sync`, `rebuild` and `eval` start with a header on stderr naming the
 configuration file, the Zotero library, the Qdrant URL and collection, the
-embedding model, the MinerU URL and tier, and whether enrichment is on.
+embedding model, the MinerU URL and tier, whether enrichment is on, and how many
+requests each service may have in flight.
 
-In a terminal, a progress bar follows with done/total, elapsed time, ETA and the
-current attachment's stage (`extract`, `chunk`, `enrich n/m`, `embed`,
-`write`); one result line per attachment scrolls above it, and a table of the
-counts and the total time ends the run. Piped or redirected, stderr gets the
-same header, result lines and summary as plain lines without control sequences:
+While the commands plan (and while `index status` collects its report), a
+spinner names the current step: connecting to Zotero, listing the library,
+inspecting attachments n/N, connecting to Qdrant, reading the collection state,
+checking the MinerU server, counting pages, scanning the caches.
+
+Then, in a terminal, there is one bar per stage and an overall bar:
+
+```text
+ extract [=====>                  ]     41/183   pages        Diffusion models fo… (22 p), Neural radiance… (~31 p)
+  enrich [===========>            ]     88/190   chunks       Structured illumin… (13 p)
+   embed [===========>            ]    159/319   chunks       08 - Structured il… (13 p), 05 - An LED-Based… (22 p), +2 more
+   write [==========>             ]      3/7     attachments  11 - Inferring the… (8 p)
+ overall [======>                 ]     26/91    pages        28.0s elapsed, about 1m 09s left
+```
+
+Each stage bar lists up to three attachments it is working on, with their page
+counts (`~` marks an estimate), and `+N more`. The overall bar counts pages,
+not attachments, because a 40-page paper is far more work than a 4-page one. A
+page count is read from the local PDF, from the cached MinerU result, or
+estimated from the file size (about 100 KB per page) until MinerU reports the
+real one. The time left is the larger of what the extraction stage still needs
+at its current rate and what the whole run needs at its overall rate. One
+result line per attachment scrolls above the bars, in the order attachments
+finish, and a table of the counts and the total time ends the run.
+
+Piped or redirected, stderr gets the same header, result lines and summary as
+plain lines without control sequences:
 
 ```text
 laboro index sync
@@ -144,13 +167,59 @@ index: summary: indexed=0 reindexed=1 updated-metadata=0 unchanged=36 skipped=2 
 
 The exit status is non-zero if any attachment failed. `NO_COLOR` turns colours
 off. Only errors are logged by default; `RUST_LOG` raises the level (for example
-`RUST_LOG=laboro=debug`), and log lines print above the progress bar.
+`RUST_LOG=laboro=debug`), and log lines print above the bars.
 
-!!! info "Concurrency"
+## Concurrency
 
-    TODO: indexing will soon run the remote stages (MinerU, enrichment,
-    embedding, Qdrant) of several attachments concurrently. This section will
-    describe how and how to tune it.
+Indexing mostly waits on remote services: the MinerU server parses, the
+embedding endpoint embeds, the chat endpoint enriches. Laboro therefore works on
+many attachments at once, in two lanes:
+
+- **Extraction runs ahead.** Up to `[mineru].concurrency` MinerU tasks are in
+  flight at any time, in plan order. Results go straight to the cache, so the
+  MinerU server never waits for chunking, enrichment, embedding or Qdrant: it
+  works through the whole queue at its own pace.
+- **Processing follows.** Every attachment whose result is cached (from before,
+  or just extracted) is chunked, enriched, embedded and written, up to 16
+  attachments at a time. Their requests share one limit per service:
+  `[embedding].concurrency` and `[enrichment].concurrency` requests in flight in
+  total, however many attachments are in progress.
+
+The guarantees of a sequential run hold: an attachment is written to Qdrant
+only after all its chunks are embedded, and its stale points are removed right
+after; one attachment's failure does not stop the others; deletions of removed
+attachments (`sync --all`) happen after every attachment is done; and the
+summary counts are the same. Ctrl-C stops everything except an attachment that
+is already being written, which finishes its write.
+
+The `concurrency` settings (1–64) change only speed, never results, so changing
+them does not re-index anything.
+
+| Setting | Default | Raise it when |
+|---|---|---|
+| `[mineru].concurrency` | 2 | the MinerU server runs tasks in parallel (several GPUs, or a GPU with memory to spare) |
+| `[embedding].concurrency` | 4 | the endpoint is a hosted provider; keep it within the provider's rate limit |
+| `[enrichment].concurrency` | 4 | the chat endpoint is a hosted provider; a local Ollama may serve fewer requests per model at a time (see `OLLAMA_NUM_PARALLEL`) |
+
+!!! tip "Renting a GPU for MinerU"
+
+    MinerU is the only stage that needs the GPU, and its results are cached
+    under `<cache_dir>/mineru`. To keep the rental short:
+
+    1. Start the MinerU server on the GPU machine and point `[mineru].base_url`
+       at it.
+    2. Run `laboro index extract --all`. It needs neither the embedding
+       endpoint nor Qdrant, so nothing else slows it down; the extract bar
+       shows the pages left and the time left.
+    3. Stop the GPU server.
+    4. Run `laboro index sync --all`. Every PDF is now cached, so it needs only
+       the embedding (and enrichment) endpoint and Qdrant.
+
+    `index sync` on its own also keeps the GPU busy, because extraction runs
+    ahead of everything else, but the GPU then stays rented until the slowest
+    remaining stage is done with the last attachment. Raise
+    `[mineru].concurrency` until the server is fully used, without running out
+    of GPU memory.
 
 ## `index status`
 

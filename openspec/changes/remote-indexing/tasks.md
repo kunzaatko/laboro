@@ -21,4 +21,4 @@
 
 ## 5. Documentation
 
-- [ ] 5.1 Docs site: the Concurrency section (how the lanes work, choosing concurrency for a remote GPU and hosted providers, `index extract` first to shorten GPU rental), the env overrides, and the progress display.
+- [x] 5.1 Docs site: the Concurrency section (how the lanes work, choosing concurrency for a remote GPU and hosted providers, `index extract` first to shorten GPU rental), the env overrides, and the progress display.
