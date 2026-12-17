@@ -24,6 +24,8 @@ just services-up [tier] # Qdrant + MinerU in one Podman pod (tier `none`: Qdrant
 just services-ready   # wait for Qdrant /readyz and MinerU /v1/health
 just services-down    # remove the pod; keeps the Qdrant data and MinerU model volumes
 just mineru-serve [tier] # native MinerU in the foreground (Apple GPU on macOS)
+just docs             # serve the documentation site (Zensical) with live reload
+just docs-build       # build the site into site/ (--strict: fails on broken links)
 ```
 
 CI gates (must pass before merge):
@@ -70,7 +72,10 @@ tests/                       # laboro-tests workspace member
 tests/src/                   # shared test support (fixtures, guards, helpers)
 tests/tests/                 # integration tests (integration/{read,write}.rs; need live Zotero)
 openspec/                    # OpenSpec changes: design, proposals, specs, tasks
-.github/workflows/           # CI: lint, unit-tests (ci profile), release (dist), publish-crates
+.github/workflows/           # CI: lint, unit-tests (ci profile), release (dist), publish-crates,
+                             # docs (build the site; deploy to GitHub Pages from trunk)
+docs/                        # user documentation (Zensical site; includes src/config/sample.toml)
+zensical.toml                # documentation site configuration (nav, theme, extensions)
 deploy/mineru/Containerfile  # MinerU API server image for the services pod (CPU)
 justfile                     # task runner (format, test, build, release, services pod, mineru)
 Cargo.toml                   # workspace root + root crate manifest (edition 2024)
@@ -205,6 +210,7 @@ the `laboro-tests` member (`tests/tests/integration/read.rs`,
 
 - `ARCHITECTURE.md` — system map, module boundaries, invariants, change guide
 - `CONTRIBUTING.md` — contributor workflow, PR rules, release process
+- `docs/` — user documentation, published at <https://kunzaatko.github.io/laboro/>
 - `openspec/` — active OpenSpec changes (design, specs, tasks)
 - [Rust API Guidelines](https://rust-lang.github.io/api-guidelines/)
 - [Tokio: Bridging with sync code](https://tokio.rs/tokio/topics/bridging)
