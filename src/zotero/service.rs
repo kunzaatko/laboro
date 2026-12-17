@@ -17,7 +17,7 @@ use crate::zotero::{
     transport::{ZoteroApiError, extract_total_results, extract_version},
 };
 
-/// Most objects one web-API write request may carry.
+/// Most objects one write request may carry (the web and the local API alike).
 pub(crate) const MAX_WRITE_OBJECTS: usize = 50;
 
 /// Default page size when the caller does not specify a limit.
@@ -211,6 +211,61 @@ where
         Fut: Future<Output = Result<ResponseValue<T>, ProgenitorError<()>>>,
     {
         self.raw_call(class, build).await.map_err(|e| map_write_error(e, item_key, expected_version))
+    }
+}
+
+/// The local API's own requests (Zotero 10): its server ID and write authorization.
+impl ZoteroService<crate::zotero::driver::LocalClient> {
+    /// The `Zotero-Server-ID` the local API reports (on a one-item read); `None` when the running
+    /// Zotero sends none, which means it has no local write API.
+    pub(crate) async fn local_server_id(&self) -> Result<Option<String>, ReadError> {
+        let rv = self
+            .call(RequestClass::get(), |r| async move {
+                r.sdk
+                    .list_top_items()
+                    .library_type(r.lt)
+                    .library_id(r.id)
+                    .limit(NonZeroU64::MIN)
+                    .format(types::OutputFormat::Json)
+                    .zotero_api_version(3)
+                    .send()
+                    .await
+            })
+            .await?;
+        Ok(crate::zotero::transport::server_id_from(rv.headers()))
+    }
+}
+
+impl<TClient> ZoteroService<TClient>
+where
+    TClient: TransportClient,
+{
+    /// Asks the local API for a write key (`POST /api/local/authorize`). Zotero answers once the
+    /// user decides in its dialog, so the transport's timeout must allow for that; a denial is
+    /// HTTP 403.
+    pub(crate) async fn authorize_local_writes(
+        &self,
+        app_name: &str,
+        server_id: &str,
+    ) -> Result<types::LocalApiKeyGrant, ZoteroApiError> {
+        let body = types::LocalAuthorizeRequest {
+            app_name: app_name.to_owned(),
+        };
+        let rv = self
+            .call(RequestClass::post(), |r| {
+                let body = body.clone();
+                async move {
+                    r.sdk
+                        .authorize_local_writes()
+                        .zotero_api_version(3)
+                        .zotero_server_id(server_id)
+                        .body(body)
+                        .send()
+                        .await
+                }
+            })
+            .await?;
+        Ok(rv.into_inner())
     }
 }
 
@@ -1526,9 +1581,6 @@ where
         let filename = filename_from_path(file_path)?;
 
         let content_type = mime_type_from_extension(filename);
-        let md5_hash = compute_md5_hex(&file_data);
-        let filesize = file_data.len() as i64;
-        let mtime = current_mtime_millis();
 
         // Step 1: Create attachment item.
         let attachment_title = title.unwrap_or(filename);
@@ -1542,21 +1594,37 @@ where
             ..Default::default()
         };
         let create_result = self.create_item(attachment_item, library_version).await?;
-        let attachment_key = &create_result.item_key;
+        self.upload_new_file(&create_result.item_key, filename, &file_data).await?;
+        Ok(create_result)
+    }
+
+    /// Uploads the file of a new (fileless) stored attachment: upload authorization with
+    /// `If-None-Match: *`, the upload itself unless the server already has the file, and its
+    /// registration (steps 2-4 of [`Self::attach_file`]). The local API answers with an upload URL
+    /// on itself, the web API with one on its storage service.
+    pub(crate) async fn upload_new_file(
+        &self,
+        attachment_key: &str,
+        filename: &str,
+        file_data: &[u8],
+    ) -> Result<(), WriteError> {
+        let md5_hash = compute_md5_hex(file_data);
+        let filesize = file_data.len() as i64;
+        let mtime = current_mtime_millis();
 
         // Step 2: Get upload authorization.
         let auth_response = self.authorize_upload(attachment_key, filename, &md5_hash, filesize, mtime, None).await?;
 
         // If the file already exists (exists=1), skip upload.
         if auth_response.exists.map(|e| *e == 1).unwrap_or(false) {
-            return Ok(create_result);
+            return Ok(());
         }
 
         // Step 3: Upload file to the returned URL.
         if let (Some(upload_url), Some(prefix), Some(suffix)) =
             (auth_response.url.as_deref(), auth_response.prefix.as_deref(), auth_response.suffix.as_deref())
         {
-            self.upload_file(upload_url, &auth_response.content_type, prefix, &file_data, suffix).await?;
+            self.upload_file(upload_url, &auth_response.content_type, prefix, file_data, suffix).await?;
         } else {
             return Err(WriteError::Api {
                 status: 200,
@@ -1570,8 +1638,7 @@ where
             message: "Upload authorization response missing uploadKey".into(),
         })?;
         self.register_upload(attachment_key, &upload_key).await?;
-
-        Ok(create_result)
+        Ok(())
     }
 
     /// Replaces the file content of an existing attachment.

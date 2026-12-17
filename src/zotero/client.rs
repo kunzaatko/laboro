@@ -289,6 +289,9 @@ struct SharedState {
     pause_until: Mutex<Option<Instant>>,
 }
 
+/// Connect and request timeout of every Zotero request (except the local authorization prompt).
+pub(crate) const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
+
 /// A configurable wrapper around the generated Zotero SDK, owning request
 /// execution, retry behavior, and rate-limit enforcement for one transport.
 #[derive(Clone)]
@@ -307,14 +310,31 @@ impl Client {
     /// instance gets its own `governor` limiter(s) and concurrency gate from
     /// `policy`.
     pub fn new(source: Source, base_url: &str, policy: &ClientPolicy) -> Self {
+        Self::with_headers(source, base_url, policy, reqwest::header::HeaderMap::new(), REQUEST_TIMEOUT)
+    }
+
+    /// [`Self::new`] with headers sent on every request (the local write API's
+    /// `Zotero-Server-ID`) and a request timeout (the local authorization request waits for the
+    /// user).
+    pub(crate) fn with_headers(
+        source: Source,
+        base_url: &str,
+        policy: &ClientPolicy,
+        headers: reqwest::header::HeaderMap,
+        timeout: Duration,
+    ) -> Self {
         let semaphore = policy.concurrency.map(|n| Arc::new(tokio::sync::Semaphore::new(n)));
         let general_limiter = policy.general_quota.map(RateLimiter::direct);
         let dialog_limiter = policy.dialog_quota.map(RateLimiter::direct);
-        // The generated `Client::new` became fallible in progenitor 0.17; build the same 15 s timeout transport
-        // here to keep this constructor infallible. A failing TLS backend panics inside `reqwest::Client::default`,
+        // The generated `Client::new` became fallible in progenitor 0.17; build the transport (15 s timeouts by
+        // default) here to keep this constructor infallible. A failing TLS backend panics inside `reqwest::Client::default`,
         // exactly as the previously generated constructor did.
-        let timeout = Duration::from_secs(15);
-        let http = reqwest::Client::builder().connect_timeout(timeout).timeout(timeout).build().unwrap_or_default();
+        let http = reqwest::Client::builder()
+            .connect_timeout(REQUEST_TIMEOUT)
+            .timeout(timeout)
+            .default_headers(headers)
+            .build()
+            .unwrap_or_default();
         Self {
             state: Arc::new(SharedState {
                 sdk: zotero_web::Client::new_with_client(base_url, http),

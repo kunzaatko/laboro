@@ -478,6 +478,65 @@
         }
       }
     },
+    "/local/authorize": {
+      "post": {
+        "tags": [
+          "Keys"
+        ],
+        "operationId": "authorizeLocalWrites",
+        "summary": "Request a local API key (local API only)",
+        "description": "Local-only endpoint of the Zotero desktop local API (Zotero 10 and later; the base URL is `http://localhost:23119/api`); the web API has no such operation. Zotero shows a dialog naming `appName` and answers when the user decides: \"Allow\" returns a single-use key that the first successful write consumes (`remember: false`), \"Always Allow\" a persistent key (`remember: true`), \"Deny\" a 403. Local write requests send the key in `Zotero-API-Key` and the server's ID in `Zotero-Server-ID`; local keys are unrelated to zotero.org keys.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ZoteroApiVersion"
+          },
+          {
+            "$ref": "#/components/parameters/ZoteroServerId"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LocalAuthorizeRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Access granted.",
+            "headers": {},
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LocalApiKeyGrant"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "403": {
+            "description": "The user denied access (body `{\"denied\": true}`), or the local API is disabled."
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "412": {
+            "$ref": "#/components/responses/PreconditionFailed"
+          },
+          "428": {
+            "$ref": "#/components/responses/PreconditionRequired"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          }
+        }
+      }
+    },
     "/users/{userID}/groups": {
       "get": {
         "tags": [
@@ -4848,6 +4907,15 @@
           "type": "string"
         }
       },
+      "ZoteroServerId": {
+        "name": "Zotero-Server-ID",
+        "in": "header",
+        "required": true,
+        "description": "Local API only: the ID the local server reports in its `Zotero-Server-ID` response header. Write requests without it are rejected with 428, with another server's ID with 412.",
+        "schema": {
+          "type": "string"
+        }
+      },
       "Locale": {
         "name": "locale",
         "in": "query",
@@ -5622,6 +5690,37 @@
         "required": [
           "userID",
           "username"
+        ]
+      },
+      "LocalAuthorizeRequest": {
+        "type": "object",
+        "description": "Body of the local authorization request.",
+        "properties": {
+          "appName": {
+            "type": "string",
+            "description": "The application name Zotero shows in its dialog."
+          }
+        },
+        "required": [
+          "appName"
+        ]
+      },
+      "LocalApiKeyGrant": {
+        "type": "object",
+        "description": "A local API key granted by the user.",
+        "properties": {
+          "key": {
+            "type": "string",
+            "description": "The local API key (32 characters)."
+          },
+          "remember": {
+            "type": "boolean",
+            "description": "Whether the key is persistent (\"Always Allow\"); otherwise the first successful write consumes it."
+          }
+        },
+        "required": [
+          "key",
+          "remember"
         ]
       },
       "KeyAccess": {
