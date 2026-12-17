@@ -39,6 +39,9 @@ pub(crate) struct RootRaw {
     /// Optional: every key has a default.
     #[serde(default)]
     pub(crate) search: Option<SearchRaw>,
+    /// Optional: every key has a default.
+    #[serde(default)]
+    pub(crate) translator: Option<TranslatorRaw>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -214,6 +217,30 @@ impl Default for SearchRaw {
     }
 }
 
+/// The `[translator]` namespace: a separately operated Zotero translation server.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct TranslatorRaw {
+    #[serde(default, deserialize_with = "optional_absolute_url")]
+    pub(crate) base_url: Option<Url>,
+    /// Per lookup.
+    #[serde(default = "default_translator_timeout_seconds")]
+    pub(crate) timeout_seconds: u64,
+    /// Lookups in flight.
+    #[serde(default = "default_translator_concurrency")]
+    pub(crate) concurrency: usize,
+}
+
+impl Default for TranslatorRaw {
+    fn default() -> Self {
+        Self {
+            base_url: None,
+            timeout_seconds: default_translator_timeout_seconds(),
+            concurrency: default_translator_concurrency(),
+        }
+    }
+}
+
 // --- built-in Zotero defaults (lowest precedence) ---
 
 pub(crate) fn default_library_type() -> LibraryType {
@@ -234,6 +261,14 @@ fn default_keyword_language() -> String {
 
 fn default_keyword_stopwords() -> Vec<String> {
     DEFAULT_KEYWORD_STOPWORDS.iter().map(|word| (*word).to_owned()).collect()
+}
+
+fn default_translator_timeout_seconds() -> u64 {
+    crate::zotero::translation::DEFAULT_TIMEOUT_SECONDS
+}
+
+fn default_translator_concurrency() -> usize {
+    crate::zotero::translation::DEFAULT_CONCURRENCY
 }
 
 fn default_mineru_concurrency() -> usize {
