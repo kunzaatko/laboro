@@ -19,7 +19,7 @@ A lookup SHALL return the translated items with the server's `key` and `version`
 - **THEN** the result holds a `preprint` item and its comment note, and nothing is written
 
 ### Requirement: Adding by identifier SHALL be explicit and avoid duplicates
-`zotero_lookup_identifier` SHALL create items only with `add: true`, and `laboro item add` only with `--apply`. Before creating, the system SHALL search the library for an item with the same DOI, ISBN, arXiv ID or PMID (in its identifier fields, `extra` lines or URL); a match SHALL return the existing key with status `duplicate` and create nothing unless `allow_duplicate` is set. Created items SHALL go through the web API and MAY be placed in given collections with given tags.
+`zotero_lookup_identifier` SHALL create items only with `add: true`, and `laboro item add` only with `--apply`. Before creating, the system SHALL search the library for an item with the same DOI, ISBN, arXiv ID or PMID (in its identifier fields, `extra` lines or URL); a match SHALL return the existing key with status `duplicate` and create nothing unless `allow_duplicate` is set. Items SHALL be created in batches of at most 50, optionally in given collections with given tags.
 
 #### Scenario: The paper is already in the library
 - **WHEN** a caller adds a DOI that an existing item carries in its `DOI` field
@@ -64,3 +64,69 @@ Enrichment SHALL fill only fields that the item's type has and that are empty. I
 #### Scenario: Enrich a collection
 - **WHEN** a user runs `laboro item enrich --collection Thesis`
 - **THEN** every regular item in the collection and its subcollections is planned and nothing is written
+
+### Requirement: Translator answers SHALL be cached
+Every translation-server answer, a not-found answer included, and every open-access resolver answer SHALL be stored under `<cache_dir>/translator/`, keyed by the normalised identifier, and lookups SHALL use a cached answer instead of a request. The cache SHALL hold answers, not plans: duplicate checks and merges SHALL be recomputed on every run. Cache writes SHALL be atomic, an unreadable entry SHALL count as a miss, and `index status` SHALL report the cache.
+
+#### Scenario: A preview followed by the write
+- **WHEN** a caller previews an identifier and then adds it with `add: true`
+- **THEN** the translation server is asked once
+
+### Requirement: Cache entries SHALL last until a write uses them
+An entry SHALL be removed after the write that used it succeeds and kept when the write fails, conflicts or does not happen. Entries SHALL expire 7 days after they were fetched. `refresh` (MCP) and `--refresh` (CLI) SHALL bypass and overwrite them.
+
+#### Scenario: A successful add
+- **WHEN** an item is created from a cached translation
+- **THEN** its cache entry is gone
+
+#### Scenario: A write that conflicts
+- **WHEN** an applied enrichment is answered with `412`
+- **THEN** the cache entry stays, so the retry does not ask the translation server again
+
+#### Scenario: An old entry
+- **WHEN** a cached answer is older than 7 days
+- **THEN** the identifier is looked up again and the entry overwritten
+
+### Requirement: Written items SHALL get an open-access PDF
+When `item add` creates an item, and when `item enrich` writes for an item without a child PDF attachment, the system SHALL try to attach an open-access PDF. Candidates SHALL be the PDF URLs of Zotero's open-access resolver for the work's DOI and the arxiv.org PDF of its arXiv ID, tried published, accepted, then submitted version; the first download that starts with `%PDF-` (at most 200 MB) SHALL become an `imported_url` child attachment titled by its version.
+
+#### Scenario: A publisher answers with a bot challenge
+- **WHEN** the first candidate URL returns an HTML page and the second a PDF
+- **THEN** the second is attached and the result names its version
+
+#### Scenario: The item already has a PDF
+- **WHEN** an enriched item has a child attachment with content type `application/pdf`
+- **THEN** its result reports `pdf.status: present` and no PDF is looked up
+
+### Requirement: PDF results SHALL be reported without affecting the item
+Previews SHALL resolve PDF candidates without downloading. Each result SHALL report `pdf.status` as `present`, `would_attach`, `attached`, `none_found` or `failed`, and a PDF that cannot be attached SHALL NOT fail or undo the item's own write.
+
+#### Scenario: Preview of an open-access paper
+- **WHEN** a caller previews a DOI for which the resolver knows a published PDF
+- **THEN** the result's `pdf` has status `would_attach` with the version and URL, and nothing is downloaded
+
+#### Scenario: Every candidate fails
+- **WHEN** no candidate URL serves a PDF while adding an item
+- **THEN** the item is `added` and its `pdf.status` is `none_found`
+
+### Requirement: Translation writes SHALL go to the local API first
+The writes of the translation operations SHALL go through Zotero's local API when it is enabled, answers and supports writes, otherwise through the web API. The backend SHALL be chosen once per operation before its first write and SHALL NOT change afterwards. A denied or failed authorisation SHALL be an error of the operation, with nothing written. Item versions SHALL be read from the backend that is written.
+
+#### Scenario: Zotero 10 is running
+- **WHEN** an identifier is added while Zotero 10 runs with its local API and the user allows Laboro
+- **THEN** the item is created through the local API and the result's `context.source` is `local-api`
+
+#### Scenario: The user denies access
+- **WHEN** the user answers Zotero's dialog with Deny
+- **THEN** the operation fails with an error naming the denial and nothing is written through either API
+
+#### Scenario: An older Zotero
+- **WHEN** the local API runs without write support
+- **THEN** the items are written through the web API and the result carries a warning saying why
+
+### Requirement: Local API keys SHALL be requested on need and kept private
+A local API key SHALL be requested through Zotero's authorisation dialog only when a write needs one. Persistent keys SHALL be stored per Zotero server ID in a private file (mode 0600) under the cache directory and never logged or printed; single-use keys SHALL NOT be stored. A 401 SHALL drop the stored key and ask once more.
+
+#### Scenario: Always Allow
+- **WHEN** the user answers the dialog with "Always Allow"
+- **THEN** the key is stored for that server ID and the next operation writes without asking

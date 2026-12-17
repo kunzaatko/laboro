@@ -18,8 +18,12 @@ The TOML configuration SHALL accept only the namespaces `[zotero]`, `[storage]`,
 ## ADDED Requirements
 
 ### Requirement: The translator namespace SHALL describe a translation server
-`[translator]` SHALL accept `base_url` (default `http://127.0.0.1:1969`), `timeout_secs` (default 60, at least 1) and `concurrency` (default 2, 1–64: lookups in flight). The translation server is external; Laboro never starts it.
+`[translator]` SHALL accept `base_url` (default `http://127.0.0.1:1969`, http or https), `timeout_seconds` (default 60, at least 1) and `concurrency` (default 2, 1–64: lookups in flight). The translation server is external; Laboro never starts it.
 
 #### Scenario: Translator defaults
 - **WHEN** `[translator]` is absent
 - **THEN** lookups go to `http://127.0.0.1:1969` with a 60-second timeout and at most 2 in flight
+
+#### Scenario: Translator values out of range
+- **WHEN** `[translator]` sets `concurrency = 0` or `timeout_seconds = 0`
+- **THEN** loading fails with an error naming the key
