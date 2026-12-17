@@ -17,7 +17,6 @@
 
 - [ ] 4.1 Progress events with target ids, weights and lane advances; `NoProgress` stays complete.
 - [ ] 4.2 Multi-bar terminal display (lanes with in-flight targets, overall by pages with estimate); line output unchanged off a terminal; header shows concurrency.
-
 - [ ] 4.3 Planning steps on a terminal for `status`, `sync`, `rebuild` and `extract` (spinner naming the step, inspected/total attachments); concurrent Zotero lookups during planning with a fixed bound (`PLANNING_CONCURRENCY`, 8).
 
 ## 5. Documentation
