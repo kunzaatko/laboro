@@ -1,0 +1,164 @@
+---
+icon: lucide/settings
+---
+
+# Configuration
+
+Laboro reads one TOML file. Every key has a default except `[embedding]`, which
+indexing and semantic search need; without any file, the built-in defaults apply
+and the native Zotero tools work against the local library.
+
+## Create the file
+
+```bash
+mkdir -p ~/.config/laboro
+laboro config init > ~/.config/laboro/config.toml
+```
+
+`laboro config init` prints the [annotated sample](#the-annotated-sample) below:
+every key with its default. `laboro config path` prints the file that would be
+loaded (or, when none exists, every path it looked at) and the cache directory:
+
+```bash
+laboro config path
+laboro --config ./test.toml config path
+```
+
+The configuration is strict: an unknown key or a value of the wrong type is an
+error that names the key, not a silent default.
+
+## Where Laboro looks
+
+The first source that applies wins:
+
+1. `--config PATH`, a global option of every command. The file must exist.
+2. `$LABORO_CONFIG_DIR/config.toml`, when `LABORO_CONFIG_DIR` is set. Only this
+   directory is searched; when the file is missing, the built-in defaults
+   apply.
+3. `$XDG_CONFIG_HOME/laboro/config.toml`, or `~/.config/laboro/config.toml`
+   when `XDG_CONFIG_HOME` is unset, empty or relative.
+4. The platform configuration directory:
+
+    | Platform | Path |
+    |---|---|
+    | macOS | `~/Library/Application Support/laboro/config.toml` |
+    | Linux | `~/.config/laboro/config.toml` (the same as step 3) |
+    | Windows | `%APPDATA%\laboro\config.toml` |
+
+If no file is found, the built-in defaults apply.
+
+## The cache directory
+
+The cache directory holds the MinerU result ZIPs (`mineru/`), the enrichment
+outputs (`enrichment/`) and the index lock (`index.lock`). It is chosen in this
+order:
+
+1. `LABORO_CACHE_DIR`, when set;
+2. `[storage].cache_dir` in the configuration file;
+3. the platform cache directory: `~/Library/Caches/laboro` on macOS,
+   `$XDG_CACHE_HOME/laboro` or `~/.cache/laboro` on Linux,
+   `%LOCALAPPDATA%\laboro` on Windows.
+
+Parsing PDFs is by far the slowest step of indexing, so keep this directory
+when you rebuild the index, change the embedding model, or reinstall Laboro.
+
+## Environment variables
+
+| Variable | Overrides | Notes |
+|---|---|---|
+| `LABORO_CONFIG_DIR` | the configuration search | Directory holding `config.toml`; only it is searched. `--config` still wins. |
+| `LABORO_CACHE_DIR` | `[storage].cache_dir` and the platform default | |
+| `ZOTERO_LOCAL_BASE_URL` | `[zotero].local_base_url` | |
+| `ZOTERO_WEB_BASE_URL` | `[zotero].web_base_url` | |
+| `ZOTERO_LIBRARY_ID` | `[zotero].library_id` | |
+| `ZOTERO_LIBRARY_TYPE` | `[zotero].library_type` | `users` or `groups` |
+
+The `ZOTERO_*` overrides apply on top of the file. An unset or empty variable
+counts as absent, not as an empty value.
+
+Secrets are separate: the configuration holds the **name** of the environment
+variable that carries a key (`api_key_env`), never the key itself. Laboro reads
+the value only where it builds the client that needs it, never logs or prints
+it, and sends the MinerU key only to the configured MinerU server.
+
+| Key | Default variable | Needed for |
+|---|---|---|
+| `[zotero].api_key_env` | `ZOTERO_API_KEY` | web reads and all writes |
+| `[mineru].api_key_env` | none | a MinerU server behind a bearer token |
+| `[embedding].api_key_env` | none | hosted embedding endpoints, e.g. `OPENAI_API_KEY` |
+| `[enrichment].api_key_env` | none | hosted chat endpoints |
+| `[qdrant].api_key_env` | none | Qdrant Cloud or a secured server |
+
+### Example: a test profile next to your library
+
+`LABORO_CONFIG_DIR` and `LABORO_CACHE_DIR` keep two setups fully apart, for
+example a test Zotero profile and your personal library. Give each its own
+configuration directory, cache and Qdrant collection:
+
+```bash
+# ~/.config/laboro-test/config.toml sets [qdrant].collection = "zotero-test"
+# and the test profile's [zotero] library.
+export LABORO_CONFIG_DIR=~/.config/laboro-test
+export LABORO_CACHE_DIR=~/.cache/laboro-test
+
+laboro config path          # shows the test file and cache
+laboro index sync --all     # indexes the test library into its own collection
+```
+
+In a shell without these variables, `laboro` uses your normal configuration
+and cache again. The variables also work in the `env` block of an MCP client's
+server entry (see [MCP clients](mcp-clients.md)).
+
+## What re-indexes
+
+Each indexed attachment carries a fingerprint of everything that produced its
+points. Changing any of these changes every fingerprint, so the next
+`index sync` re-indexes the affected attachments:
+
+- the MinerU `tier` or `ocr_mode`;
+- any `[chunking]` option;
+- the embedding `base_url`, `model`, `dimensions`, `document_prefix` or
+  `embed_parts`;
+- the enrichment endpoint, model, `targets` or `window_chars`;
+- a new Laboro version that changes the chunker or the payload.
+
+MinerU results and enrichment outputs are cached by their own inputs, so only
+what changed is recomputed: a new embedding model re-embeds but does not
+re-parse. Changing the embedding size needs `laboro index rebuild`.
+
+Settings that do **not** re-index: `[search]` (the keyword index is re-declared
+in place on the next sync), `query_prefix`, `batch_size`, timeouts, and the
+parent item's metadata (title, tags, collections), which sync updates on the
+points without re-embedding.
+
+To compare two setups, use two configuration files with different
+`[qdrant].collection` values and run [`index eval`](indexing.md#index-eval) on
+both.
+
+## Sections
+
+| Section | Configures | Page |
+|---|---|---|
+| `[zotero]` | the library, the local and web API URLs, the API key variable | [MCP clients](mcp-clients.md) |
+| `[storage]` | the cache directory | [above](#the-cache-directory) |
+| `[mineru]` | the MinerU server, tier, OCR mode, timeouts | [Getting started](getting-started.md#the-mineru-tier) |
+| `[chunking]` | dropped block types, bibliography handling, chunk sizes | [Chunking](chunking.md) |
+| `[embedding]` | the embedding endpoint, model, prefixes, what is embedded | [Chunking](chunking.md#what-is-embedded) |
+| `[enrichment]` | optional LLM annotations; off unless present | [Enrichment](chunking.md#enrichment) |
+| `[qdrant]` | the Qdrant gRPC URL and collection | |
+| `[search]` | default search mode, fusion, BM25 language and stopwords | [Search](search.md) |
+
+`library_id = "0"` means the local library of the running Zotero. For web
+access and writes, set it to your numeric user ID (or a group ID with
+`library_type = "groups"`), shown at
+[zotero.org/settings/keys](https://www.zotero.org/settings/keys).
+
+## The annotated sample
+
+This is the output of `laboro config init`, included from
+[`src/config/sample.toml`](https://github.com/kunzaatko/laboro/blob/trunk/src/config/sample.toml),
+which the tests keep equal to the built-in defaults:
+
+```toml title="config.toml"
+--8<-- "src/config/sample.toml"
+```

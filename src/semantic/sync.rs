@@ -5,11 +5,17 @@
 //! upserted, then their stale points are deleted. Every write is idempotent
 //! (deterministic point IDs), so a rerun after any interruption converges.
 //! [`plan_deletions`] decides which indexed attachments an unscoped sync removes.
+//!
+//! Targets run through the concurrent [`pipeline`]: extraction runs ahead while earlier targets
+//! are chunked, enriched, embedded and written. An attachment's points are upserted only once all
+//! of them are embedded, a failure fails only its attachment, and deletions of absent attachments
+//! run after every target has finished.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
 use anyhow::Context as _;
+use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
 use crate::semantic::embedding::{EmbeddingClient, EmbeddingConfig};
@@ -21,8 +27,10 @@ use crate::semantic::index::{self, FingerprintInputs, IndexStamp};
 use crate::semantic::mineru::MineruConfig;
 use crate::semantic::mineru::chunker::{CHUNKER_VERSION, ChunkingConfig, chunk_document};
 use crate::semantic::mineru::document;
+use crate::semantic::pages::PageCount;
 use crate::semantic::payload::{attachment_payload, parent_item_payload};
-use crate::semantic::progress::{Progress, Stage};
+use crate::semantic::pipeline;
+use crate::semantic::progress::{Lane, Progress, Stage, Step, TargetId, TargetWeight};
 use crate::semantic::qdrant::{IndexedAttachment, KeywordConfig, Point, QdrantStore};
 use crate::text::safe_text;
 use crate::zotero::indexing::IndexingSource;
@@ -217,6 +225,15 @@ impl Summary {
         ]
     }
 
+    /// Counts one finished target: its action when it succeeded, a failure otherwise.
+    fn record(&mut self, action: Action, succeeded: bool) {
+        if succeeded {
+            self.count(action);
+        } else {
+            self.failed += 1;
+        }
+    }
+
     fn count(&mut self, action: Action) {
         match action {
             Action::Index => self.indexed += 1,
@@ -231,6 +248,13 @@ struct Planned<'a> {
     row: &'a TargetRow,
     fingerprint: String,
     action: Action,
+}
+
+impl Planned<'_> {
+    /// The target is (re-)embedded and has no cached MinerU result yet.
+    fn needs_extraction(&self) -> bool {
+        self.action.needs_embedding() && !self.row.is_cached()
+    }
 }
 
 /// What sync would do with a listing: the classified targets, the report lines of the rows that
@@ -376,21 +400,23 @@ pub(crate) async fn run<S: IndexingSource>(
     mode: Mode<'_>,
     progress: &dyn Progress,
 ) -> anyhow::Result<Summary> {
-    let plan = service.plan(selectors).await.context("listing Zotero targets failed")?;
+    let plan = service.plan(selectors, progress).await.context("listing Zotero targets failed")?;
 
     let (dimension, state) = match &mode {
-        Mode::DryRun => collection_state(store, settings.embedding).await?,
+        Mode::DryRun => collection_state(store, settings.embedding, progress).await?,
         Mode::Write {
             embedder,
             rebuild,
             ..
         } => {
             let dimension = embedder.resolve_dimension().await?;
+            progress.step(Step::ConnectingQdrant);
             if *rebuild {
                 store.recreate(dimension, settings.keyword).await?;
             } else {
                 store.ensure_collection(dimension, settings.keyword).await?;
             }
+            progress.step(Step::ReadingCollection);
             (Some(dimension), store.indexed_state().await?)
         }
     };
@@ -431,7 +457,7 @@ pub(crate) async fn run<S: IndexingSource>(
                 item.action.label(),
                 safe_text(item.row.parent_title.as_deref().unwrap_or("(untitled)")),
                 item.row.attachment_key,
-                if item.action.needs_embedding() && !item.row.is_cached() {
+                if item.needs_extraction() {
                     " (needs extraction)"
                 } else {
                     ""
@@ -458,9 +484,15 @@ pub(crate) async fn run<S: IndexingSource>(
         return Ok(summary);
     };
 
-    if planned.iter().any(|item| item.action.needs_embedding() && !item.row.is_cached()) {
+    if planned.iter().any(Planned::needs_extraction) {
+        progress.step(Step::CheckingMineru);
         service.ensure_server().await?;
     }
+    summary.unchanged = planned.iter().filter(|item| item.action == Action::Unchanged).count();
+    let targets: Vec<(TargetId, &Planned<'_>)> =
+        planned.iter().enumerate().filter(|(_, item)| item.action != Action::Unchanged).collect();
+    progress.planned(&weigh(service, &targets, progress).await);
+
     let cancel = CancellationToken::new();
     let signal = cancel.clone();
     let listener = tokio::spawn(async move {
@@ -468,38 +500,49 @@ pub(crate) async fn run<S: IndexingSource>(
             signal.cancel();
         }
     });
-    progress.planned(planned.iter().filter(|item| item.action != Action::Unchanged).count());
-    for item in &planned {
-        if item.action == Action::Unchanged {
-            summary.count(item.action);
-            continue;
-        }
-        let started = Instant::now();
-        progress.started(&item.row.label());
-        let result = if cancel.is_cancelled() {
-            Err(anyhow::anyhow!("cancelled before this target"))
-        } else {
-            process(service, store, embedder, enricher, settings, item, &cancel, progress).await
-        };
-        let (result, enrichment) = match result {
-            Ok(written) => (Ok(written.chunks), written.enrichment),
-            Err(error) => (Err(format!("{error:#}")), None),
-        };
-        let outcome = Outcome {
-            action: item.action,
-            title: item.row.parent_title.clone().unwrap_or_else(|| "(untitled)".to_owned()),
-            attachment_key: item.row.attachment_key.clone(),
-            result,
-            enrichment,
-            elapsed: started.elapsed(),
-        };
-        if outcome.result.is_err() {
-            summary.failed += 1;
-        } else {
-            summary.count(item.action);
-        }
-        progress.finished(Some(&outcome.line()));
-    }
+    let (to_extract, cached): (Vec<_>, Vec<_>) =
+        targets.iter().map(|(id, _)| *id).partition(|id| planned[*id].needs_extraction());
+    let run = Run {
+        service,
+        store,
+        embedder,
+        enricher,
+        settings,
+        planned: &planned,
+        cancel: &cancel,
+        progress,
+    };
+    pipeline::run(
+        cached
+            .into_iter()
+            .map(|id| Job {
+                id,
+                extracted: None,
+            })
+            .collect(),
+        to_extract,
+        settings.mineru.concurrency,
+        |id| run.extract(id),
+        |job| run.process(job),
+        |finished: Finished| {
+            let item = &planned[finished.id];
+            let (result, enrichment) = match finished.result {
+                Ok(written) => (Ok(written.chunks), written.enrichment),
+                Err(error) => (Err(format!("{error:#}")), None),
+            };
+            let outcome = Outcome {
+                action: item.action,
+                title: item.row.parent_title.clone().unwrap_or_else(|| "(untitled)".to_owned()),
+                attachment_key: item.row.attachment_key.clone(),
+                result,
+                enrichment,
+                elapsed: finished.started.elapsed(),
+            };
+            summary.record(item.action, outcome.result.is_ok());
+            progress.finished(finished.id, Some(&outcome.line()));
+        },
+    )
+    .await;
     listener.abort();
 
     match deletion {
@@ -519,18 +562,45 @@ pub(crate) async fn run<S: IndexingSource>(
     Ok(summary)
 }
 
+/// The targets' weights: pages for the ones to embed, one unit for metadata updates.
+async fn weigh<S: IndexingSource>(
+    service: &ExtractService<S>,
+    targets: &[(TargetId, &Planned<'_>)],
+    progress: &dyn Progress,
+) -> Vec<TargetWeight> {
+    let embedded: Vec<(TargetId, &TargetRow)> =
+        targets.iter().filter(|(_, item)| item.action.needs_embedding()).map(|(id, item)| (*id, item.row)).collect();
+    let counts: BTreeMap<TargetId, PageCount> = service.weigh(&embedded, progress).await.into_iter().collect();
+    targets
+        .iter()
+        .map(|(id, item)| {
+            let count = counts.get(id).copied().unwrap_or(PageCount::exact(1));
+            TargetWeight {
+                id: *id,
+                pages: count.pages,
+                estimated: count.estimated,
+                extract: item.needs_extraction(),
+                write: true,
+            }
+        })
+        .collect()
+}
+
 /// Read-only view of the collection for dry runs and `index status`: the dense size fingerprints
 /// use (`[embedding].dimensions`, else the collection's) and the indexed state, both empty when the
 /// collection is absent. Never contacts the embedding endpoint.
 pub(crate) async fn collection_state(
     store: &QdrantStore,
     embedding: &EmbeddingConfig,
+    progress: &dyn Progress,
 ) -> anyhow::Result<(Option<usize>, BTreeMap<String, IndexedAttachment>)> {
+    progress.step(Step::ConnectingQdrant);
     if !store.collection_exists().await? {
         return Ok((None, BTreeMap::new()));
     }
     let existing = store.dense_dimension().await?;
     let dimension = embedding.dimensions.map(|dimensions| dimensions as usize).or(existing.map(|size| size as usize));
+    progress.step(Step::ReadingCollection);
     Ok((dimension, store.indexed_state().await?))
 }
 
@@ -568,95 +638,219 @@ impl Written {
     };
 }
 
-/// Performs the action's writes for one target.
-#[allow(clippy::too_many_arguments, reason = "the run's services, its target and the display hook")]
-async fn process<S: IndexingSource>(
-    service: &ExtractService<S>,
-    store: &QdrantStore,
+/// A target on its way to the processing lane.
+struct Job {
+    id: TargetId,
+    /// When the extraction lane started the target; `None` for cached targets.
+    extracted: Option<Instant>,
+}
+
+/// A target's end: what it wrote, or why it failed.
+struct Finished {
+    id: TargetId,
+    started: Instant,
+    result: anyhow::Result<Written>,
+}
+
+/// The services and plan one write run shares between its targets.
+struct Run<'a, S> {
+    service: &'a ExtractService<S>,
+    store: &'a QdrantStore,
+    embedder: &'a EmbeddingClient,
+    enricher: Option<&'a Enricher>,
+    settings: &'a Settings<'a>,
+    planned: &'a [Planned<'a>],
+    cancel: &'a CancellationToken,
+    progress: &'a dyn Progress,
+}
+
+impl<S: IndexingSource> Run<'_, S> {
+    fn failed(&self, id: TargetId, started: Instant, error: anyhow::Error) -> Finished {
+        Finished {
+            id,
+            started,
+            result: Err(error),
+        }
+    }
+
+    /// The extraction lane's work: extract the target into the cache, or end it.
+    async fn extract(&self, id: TargetId) -> Result<Job, Finished> {
+        let started = Instant::now();
+        let row = self.planned[id].row;
+        if self.cancel.is_cancelled() {
+            return Err(self.failed(id, started, anyhow::anyhow!("cancelled before this target")));
+        }
+        let prepared = row
+            .prepared
+            .as_ref()
+            .ok_or_else(|| self.failed(id, started, anyhow::anyhow!("target was not inspected")))?;
+        self.progress.started(id, &row.label());
+        match self.service.extract_target(id, prepared, self.cancel, self.progress).await {
+            Ok(_) => Ok(Job {
+                id,
+                extracted: Some(started),
+            }),
+            Err(error) => Err(self.failed(id, started, error.into())),
+        }
+    }
+
+    /// The processing lane's work: everything after extraction.
+    async fn process(&self, job: Job) -> Finished {
+        let item = &self.planned[job.id];
+        let started = job.extracted.unwrap_or_else(|| {
+            self.progress.started(job.id, &item.row.label());
+            Instant::now()
+        });
+        let result = if self.cancel.is_cancelled() {
+            Err(anyhow::anyhow!("cancelled before this target"))
+        } else {
+            self.write(job.id, item).await
+        };
+        Finished {
+            id: job.id,
+            started,
+            result,
+        }
+    }
+
+    /// Performs the action's writes for one target. Points are upserted only after all of them
+    /// are embedded; an interruption before that writes nothing.
+    async fn write(&self, id: TargetId, item: &Planned<'_>) -> anyhow::Result<Written> {
+        let attachment_key = item.row.attachment_key.as_str();
+        let prepared = item.row.prepared.as_ref().context("target was not inspected")?;
+        let parent_item = parent_item_payload(&prepared.parent.data);
+        let progress = self.progress;
+        match item.action {
+            Action::Index | Action::Reindex => {
+                let target = TargetContext {
+                    attachment_key,
+                    fingerprint: &item.fingerprint,
+                    title: prepared.parent.title().unwrap_or_default(),
+                    parent_item: &parent_item,
+                    attachment: attachment_payload(&prepared.metadata.data),
+                };
+                let embedded = async {
+                    progress.stage(id, Stage::Read);
+                    let structured = self.service.read_cached(prepared).await?;
+                    embed_target(structured, &target, self.embedder, self.enricher, self.settings, id, progress).await
+                };
+                let embedded = tokio::select! {
+                    embedded = embedded => embedded?,
+                    () = self.cancel.cancelled() => anyhow::bail!("cancelled"),
+                };
+                progress.stage(id, Stage::Write);
+                if !embedded.points.is_empty() {
+                    self.store.upsert(embedded.points).await?;
+                }
+                self.store.delete_stale(attachment_key, &item.fingerprint).await?;
+                progress.advance(id, Lane::Write, 1);
+                Ok(Written {
+                    chunks: embedded.chunks,
+                    enrichment: embedded.enrichment,
+                })
+            }
+            Action::UpdateMetadata => {
+                progress.stage(id, Stage::Write);
+                self.store.delete_stale(attachment_key, &item.fingerprint).await?;
+                self.store.set_parent(attachment_key, &parent_item, &index::parent_hash(&parent_item)).await?;
+                progress.advance(id, Lane::Write, 1);
+                Ok(Written::NONE)
+            }
+            Action::Unchanged => Ok(Written::NONE),
+        }
+    }
+}
+
+/// The payload inputs of one target.
+struct TargetContext<'a> {
+    attachment_key: &'a str,
+    fingerprint: &'a str,
+    /// The parent item's title, used by enrichment prompts and embedded text.
+    title: &'a str,
+    parent_item: &'a Value,
+    attachment: Value,
+}
+
+/// A target's points, every one with its vector.
+struct Embedded {
+    points: Vec<Point>,
+    chunks: usize,
+    enrichment: Option<EnrichStats>,
+}
+
+/// Chunks, enriches and embeds one target's `structured_content.json` into its complete set of
+/// points. Fails without a partial result: nothing is written for a target whose enrichment or any
+/// embedding request fails.
+async fn embed_target(
+    structured: Vec<u8>,
+    target: &TargetContext<'_>,
     embedder: &EmbeddingClient,
     enricher: Option<&Enricher>,
     settings: &Settings<'_>,
-    item: &Planned<'_>,
-    cancel: &CancellationToken,
+    id: TargetId,
     progress: &dyn Progress,
-) -> anyhow::Result<Written> {
-    let attachment_key = item.row.attachment_key.as_str();
-    let prepared = item.row.prepared.as_ref().context("target was not inspected")?;
-    let parent_item = parent_item_payload(&prepared.parent.data);
-    match item.action {
-        Action::Index | Action::Reindex => {
-            progress.stage(Stage::Extract);
-            let structured = service.structured_content(item.row, cancel).await?;
-            progress.stage(Stage::Chunk);
-            let parsed = document::parse(&structured)?;
-            let mut chunks = chunk_document(&parsed, settings.chunking);
-            if chunks.is_empty() {
-                // Leaves the attachment's existing points untouched.
-                return Err(no_chunks(settings.mineru).into());
-            }
-            let title = prepared.parent.title().unwrap_or_default();
-            // A failed enrichment fails the attachment before anything is written.
-            let enrichment = match enricher {
-                Some(enricher) => {
-                    Some(enricher.enrich(title, &mut chunks, progress).await.context("enrichment failed")?)
-                }
-                None => None,
-            };
-            let texts: Vec<String> = chunks
-                .iter()
-                .map(|chunk| {
-                    index::document_text(
-                        &settings.embedding.document_prefix,
-                        title,
-                        &settings.embedding.embed_parts,
-                        chunk,
-                    )
-                })
-                .collect();
-            progress.stage(Stage::Embed);
-            let vectors = embedder.embed(&texts).await?;
-            let attachment = attachment_payload(&prepared.metadata.data);
-            let indexed_at = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
-            let stamp = IndexStamp {
-                fingerprint: &item.fingerprint,
-                chunker_version: CHUNKER_VERSION,
-                embedding_model: &settings.embedding.model,
-                indexed_at: &indexed_at,
-            };
-            let points: Vec<Point> = chunks
-                .iter()
-                .zip(vectors)
-                .map(|(chunk, vector)| Point {
-                    id: index::point_id(settings.library, attachment_key, &item.fingerprint, chunk.ordinal),
-                    vector,
-                    payload: index::compose_payload(
-                        &parent_item,
-                        &attachment,
-                        chunk,
-                        chunks.len(),
-                        parsed.producer_version.as_deref(),
-                        &stamp,
-                    ),
-                })
-                .collect();
-            progress.stage(Stage::Write);
-            if !points.is_empty() {
-                store.upsert(points).await?;
-            }
-            store.delete_stale(attachment_key, &item.fingerprint).await?;
-            Ok(Written {
-                chunks: chunks.len(),
-                enrichment,
-            })
-        }
-        Action::UpdateMetadata => {
-            progress.stage(Stage::Write);
-            store.delete_stale(attachment_key, &item.fingerprint).await?;
-            store.set_parent(attachment_key, &parent_item, &index::parent_hash(&parent_item)).await?;
-            Ok(Written::NONE)
-        }
-        Action::Unchanged => Ok(Written::NONE),
+) -> anyhow::Result<Embedded> {
+    progress.stage(id, Stage::Chunk);
+    let chunking = settings.chunking.clone();
+    let (mut chunks, producer_version) = tokio::task::spawn_blocking(move || {
+        document::parse(&structured).map(|parsed| (chunk_document(&parsed, &chunking), parsed.producer_version))
+    })
+    .await
+    .context("chunking task failed")??;
+    if chunks.is_empty() {
+        // Leaves the attachment's existing points untouched.
+        return Err(no_chunks(settings.mineru).into());
     }
+    // A failed enrichment fails the attachment before anything is written.
+    let enrichment = match enricher {
+        Some(enricher) => {
+            progress.stage(id, Stage::Enrich);
+            Some(enricher.enrich(target.title, &mut chunks, id, progress).await.context("enrichment failed")?)
+        }
+        None => None,
+    };
+    let texts: Vec<String> = chunks
+        .iter()
+        .map(|chunk| {
+            index::document_text(
+                &settings.embedding.document_prefix,
+                target.title,
+                &settings.embedding.embed_parts,
+                chunk,
+            )
+        })
+        .collect();
+    progress.stage(id, Stage::Embed);
+    progress.queued(id, Lane::Embed, texts.len() as u64);
+    let vectors = embedder.embed_with(&texts, &|count| progress.advance(id, Lane::Embed, count as u64)).await?;
+    let indexed_at = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    let stamp = IndexStamp {
+        fingerprint: target.fingerprint,
+        chunker_version: CHUNKER_VERSION,
+        embedding_model: &settings.embedding.model,
+        indexed_at: &indexed_at,
+    };
+    let points = chunks
+        .iter()
+        .zip(vectors)
+        .map(|(chunk, vector)| Point {
+            id: index::point_id(settings.library, target.attachment_key, target.fingerprint, chunk.ordinal),
+            vector,
+            payload: index::compose_payload(
+                target.parent_item,
+                &target.attachment,
+                chunk,
+                chunks.len(),
+                producer_version.as_deref(),
+                &stamp,
+            ),
+        })
+        .collect();
+    Ok(Embedded {
+        points,
+        chunks: chunks.len(),
+        enrichment,
+    })
 }
 
 #[cfg(test)]
@@ -835,5 +1029,167 @@ mod tests {
             ..enriched
         };
         assert_eq!(failed.line(), "index: reindex A Title [ABCD2345] FAILED: boom bad (1.5s)");
+    }
+
+    #[test]
+    fn summary_counts_successes_by_action_and_failures_once() {
+        let mut summary = Summary::default();
+        summary.record(Action::Index, true);
+        summary.record(Action::Reindex, false);
+        summary.record(Action::UpdateMetadata, true);
+        summary.record(Action::Index, false);
+        assert_eq!(
+            summary,
+            Summary {
+                indexed: 1,
+                metadata_updated: 1,
+                failed: 2,
+                ..Summary::default()
+            }
+        );
+    }
+
+    mod embedding {
+        use std::sync::Mutex;
+
+        use httpmock::prelude::*;
+        use serde_json::json;
+
+        use super::*;
+        use crate::semantic::mineru::{MineruOcrMode, MineruTier};
+        use crate::semantic::progress::NoProgress;
+        use crate::zotero::indexing_source::LibraryType;
+
+        const STRUCTURED: &[u8] = include_bytes!("mineru/fixtures/structured_content.json");
+
+        /// Records the lane events of a run.
+        #[derive(Default)]
+        struct Recorder(Mutex<Vec<(Lane, &'static str, u64)>>);
+
+        impl Progress for Recorder {
+            fn queued(&self, _id: TargetId, lane: Lane, units: u64) {
+                self.0.lock().expect("lock").push((lane, "queued", units));
+            }
+
+            fn advance(&self, _id: TargetId, lane: Lane, units: u64) {
+                self.0.lock().expect("lock").push((lane, "advance", units));
+            }
+        }
+
+        struct Fixture {
+            embedding: EmbeddingConfig,
+            mineru: MineruConfig,
+            chunking: ChunkingConfig,
+            keyword: KeywordConfig,
+        }
+
+        impl Fixture {
+            fn new(server: &MockServer) -> Self {
+                Self {
+                    embedding: EmbeddingConfig {
+                        base_url: server.url("/v1/").parse().expect("url"),
+                        model: "m".into(),
+                        api_key_env: None,
+                        dimensions: Some(2),
+                        batch_size: 1,
+                        concurrency: 4,
+                        query_prefix: String::new(),
+                        document_prefix: String::new(),
+                        embed_parts: Vec::new(),
+                    },
+                    mineru: MineruConfig {
+                        url: "http://127.0.0.1:8000".parse().expect("url"),
+                        api_key_env: None,
+                        tier: MineruTier::Standard,
+                        ocr_mode: MineruOcrMode::Txt,
+                        timeout: Duration::from_secs(1),
+                        poll_interval: Duration::from_millis(1),
+                        concurrency: 2,
+                    },
+                    chunking: ChunkingConfig::default(),
+                    keyword: KeywordConfig::default(),
+                }
+            }
+
+            fn settings(&self) -> Settings<'_> {
+                Settings {
+                    library: LibraryIdentity::new(LibraryType::Users, 0),
+                    embedding: &self.embedding,
+                    mineru: &self.mineru,
+                    chunking: &self.chunking,
+                    enrichment: None,
+                    keyword: &self.keyword,
+                }
+            }
+
+            /// The texts the fixture's chunks are embedded as, in order.
+            fn texts(&self) -> Vec<String> {
+                let parsed = document::parse(STRUCTURED).expect("fixture parses");
+                chunk_document(&parsed, &self.chunking)
+                    .iter()
+                    .map(|chunk| index::document_text("", "A Paper", &[], chunk))
+                    .collect()
+            }
+        }
+
+        async fn embed(fixture: &Fixture, progress: &dyn Progress) -> anyhow::Result<Embedded> {
+            let parent_item = json!({"key": "PARENT01", "version": 1, "title": "A Paper"});
+            let target = TargetContext {
+                attachment_key: "ABCD2345",
+                fingerprint: "fp",
+                title: "A Paper",
+                parent_item: &parent_item,
+                attachment: json!({"key": "ABCD2345"}),
+            };
+            let embedder = EmbeddingClient::new(&fixture.embedding, None).expect("client");
+            embed_target(STRUCTURED.to_vec(), &target, &embedder, None, &fixture.settings(), 0, progress).await
+        }
+
+        #[tokio::test]
+        async fn a_target_yields_all_of_its_points_or_none() {
+            let server = MockServer::start();
+            let fixture = Fixture::new(&server);
+            let texts = fixture.texts();
+            assert!(texts.len() > 2, "the fixture has several chunks");
+            let first = server.mock(|when, then| {
+                when.method(POST)
+                    .path("/v1/embeddings")
+                    .json_body(json!({"model": "m", "input": [texts[0]], "dimensions": 2}));
+                then.status(200).json_body(json!({"data": [{"index": 0, "embedding": [1.0, 0.0]}]}));
+            });
+            // Every later batch is rejected: the target must fail as a whole.
+            let rest = server.mock(|when, then| {
+                when.method(POST).path("/v1/embeddings");
+                then.status(400).body("rejected");
+            });
+            let error = embed(&fixture, &NoProgress).await.err().expect("a failed batch fails the target");
+            assert!(format!("{error:#}").contains("rejected"), "{error:#}");
+            first.assert_calls(1);
+            assert!(rest.calls() >= 1);
+        }
+
+        #[tokio::test]
+        async fn every_chunk_gets_its_vector_before_the_points_are_returned() {
+            let server = MockServer::start();
+            let fixture = Fixture::new(&server);
+            let mock = server.mock(|when, then| {
+                when.method(POST).path("/v1/embeddings");
+                then.status(200).json_body(json!({"data": [{"index": 0, "embedding": [0.5, 0.5]}]}));
+            });
+            let recorder = Recorder::default();
+            let embedded = embed(&fixture, &recorder).await.expect("embeds");
+            let chunks = fixture.texts().len();
+            assert_eq!(embedded.chunks, chunks);
+            assert_eq!(embedded.points.len(), chunks);
+            assert!(embedded.points.iter().all(|point| point.vector == [0.5, 0.5]));
+            let ids: BTreeSet<&str> = embedded.points.iter().map(|point| point.id.as_str()).collect();
+            assert_eq!(ids.len(), chunks, "point IDs are distinct");
+            mock.assert_calls(chunks);
+            let events = recorder.0.into_inner().expect("lock");
+            assert_eq!(events.first(), Some(&(Lane::Embed, "queued", chunks as u64)));
+            let advanced: u64 =
+                events.iter().filter(|(_, kind, _)| *kind == "advance").map(|(_, _, units)| units).sum();
+            assert_eq!(advanced, chunks as u64, "the embed lane counts every chunk once");
+        }
     }
 }

@@ -336,6 +336,7 @@ mod tests {
             ocr_mode: MineruOcrMode::Auto,
             timeout,
             poll_interval: Duration::from_millis(20),
+            concurrency: 2,
         };
         MineruClient::new(&config, key.map(|key| SecretString::from(key.to_owned()))).expect("client")
     }

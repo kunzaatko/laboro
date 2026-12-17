@@ -9,7 +9,7 @@ use std::fmt::Write as _;
 
 use serde::{Deserialize, Serialize};
 
-use crate::semantic::progress::Progress;
+use crate::semantic::progress::{Progress, TargetWeight};
 use crate::semantic::search::{SearchError, SearchHit, SearchMode, Searcher, SemanticFilters};
 use crate::text::safe_text;
 
@@ -262,9 +262,18 @@ pub(crate) async fn run(
     let filters = SemanticFilters::default();
     let mode = searcher.effective_mode(mode);
     let mut results = Vec::with_capacity(queries.len());
-    progress.planned(queries.len());
+    let weights: Vec<TargetWeight> = (0..queries.len())
+        .map(|id| TargetWeight {
+            id,
+            pages: 1,
+            estimated: false,
+            extract: false,
+            write: false,
+        })
+        .collect();
+    progress.planned(&weights);
     for (position, query) in queries.iter().enumerate() {
-        progress.started(&format!("query {}: {}", position + 1, safe_text(&query.text)));
+        progress.started(position, &format!("query {}: {}", position + 1, safe_text(&query.text)));
         let hits =
             searcher.search(&query.text, limit, &filters, Some(mode)).await.map_err(|source| EvalError::Search {
                 index: position + 1,
@@ -276,7 +285,7 @@ pub(crate) async fn run(
             kind: query.kind.clone(),
             rank: first_rank(query, &hits),
         });
-        progress.finished(None);
+        progress.finished(position, None);
     }
     Ok(summarize(results, mode, limit))
 }

@@ -12,9 +12,12 @@ expression: "serde_json::to_string_pretty(&report).expect(\"serializes\")"
     "embedding_model": "qwen3-embedding:0.6b",
     "embedding_url": "http://localhost:11434/v1",
     "embedding_dimensions": 1024,
+    "embedding_concurrency": 4,
     "mineru_url": "http://127.0.0.1:8000/",
     "mineru_tier": "standard",
+    "mineru_concurrency": 2,
     "enrichment_model": "gemma4:e2b",
+    "enrichment_concurrency": 4,
     "search_mode": "hybrid"
   },
   "scope": {

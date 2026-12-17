@@ -2,8 +2,8 @@
 
 ## Getting Started
 
-See the [README](README.md) for the quick start (Qdrant, MinerU, Ollama,
-configuration) and `index` command examples.
+See the [documentation](https://kunzaatko.github.io/laboro/) for installation,
+the services (Qdrant, MinerU, Ollama), configuration and the `index` commands.
 
 ```bash
 git clone https://github.com/kunzaatko/laboro.git
@@ -145,6 +145,28 @@ setting the gRPC endpoint:
 ```bash
 QDRANT_URL=http://127.0.0.1:6334 cargo nextest run --locked --all-features --run-ignored ignored-only -E 'test(live_store_roundtrip)'
 ```
+
+### Documentation
+
+The user documentation is a [Zensical](https://zensical.org) site: the pages
+are in `docs/`, the navigation, theme and Markdown extensions in
+`zensical.toml`. The Zensical version is pinned in the `justfile`
+(`ZENSICAL_VERSION`) and in `.github/workflows/docs.yml`; change both together.
+
+```bash
+just docs          # serve on localhost:8000 with live reload (needs uv)
+just docs-build    # build into site/ (git-ignored); --strict fails on broken links
+```
+
+`docs/configuration.md` includes `src/config/sample.toml` with a snippet
+(`--8<--`), so the annotated sample cannot drift from `laboro config init`;
+a missing file fails the build. Benchmark figures on `docs/benchmarks.md` come
+from the design records under `openspec/changes/archive/`; name the source of
+any figure you add.
+
+The `Docs` workflow builds the site on pull requests that touch it, and builds
+and deploys it to GitHub Pages on pushes to `trunk` (and on manual dispatch).
+Publishing needs *Settings > Pages > Source: GitHub Actions* once.
 
 ### Pre-commit hooks
 

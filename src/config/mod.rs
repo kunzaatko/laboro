@@ -239,16 +239,35 @@ fn required_secret(field: &'static str, env_var: Option<&str>) -> Result<Option<
 /// The directory name under the XDG, platform configuration and platform cache roots.
 const APP_DIR: &str = "laboro";
 
+/// Selects the directory holding `config.toml`; when set, no other location is searched.
+pub(crate) const CONFIG_DIR_ENV: &str = "LABORO_CONFIG_DIR";
+
+/// Overrides `[storage].cache_dir` and the platform cache directory.
+pub(crate) const CACHE_DIR_ENV: &str = "LABORO_CACHE_DIR";
+
 /// Configuration file candidates in discovery order: `$XDG_CONFIG_HOME/laboro/config.toml`
 /// (`~/.config/laboro/config.toml` when unset or empty), then the platform configuration directory
 /// (`~/Library/Application Support/laboro/config.toml` on macOS). Duplicates are dropped.
 pub(crate) fn config_candidates() -> Vec<PathBuf> {
+    if let Some(dir) = config_dir_override() {
+        return vec![dir.join("config.toml")];
+    }
     let base = BaseDirs::new();
     candidates_from(
         std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from),
         base.as_ref().map(BaseDirs::home_dir),
         base.as_ref().map(BaseDirs::config_dir),
     )
+}
+
+/// The directory `LABORO_CONFIG_DIR` selects, made absolute against the current directory.
+pub(crate) fn config_dir_override() -> Option<PathBuf> {
+    non_empty_dir(std::env::var_os(CONFIG_DIR_ENV))
+}
+
+fn non_empty_dir(value: Option<std::ffi::OsString>) -> Option<PathBuf> {
+    let dir = PathBuf::from(value.filter(|value| !value.is_empty())?);
+    Some(std::path::absolute(&dir).unwrap_or(dir))
 }
 
 fn candidates_from(xdg_config_home: Option<PathBuf>, home: Option<&Path>, platform: Option<&Path>) -> Vec<PathBuf> {
@@ -330,7 +349,12 @@ fn env_overlay(env: &[(String, String)]) -> toml::Value {
             (!value.is_empty()).then(|| (key.to_owned(), toml::Value::String(value.clone())))
         })
         .collect();
-    toml::Value::Table(toml::Table::from_iter([("zotero".to_owned(), toml::Value::Table(zotero))]))
+    let mut root = toml::Table::from_iter([("zotero".to_owned(), toml::Value::Table(zotero))]);
+    if let Some((_, dir)) = env.iter().find(|(name, value)| name == CACHE_DIR_ENV && !value.is_empty()) {
+        let storage = toml::Table::from_iter([("cache_dir".to_owned(), toml::Value::String(dir.clone()))]);
+        root.insert("storage".to_owned(), toml::Value::Table(storage));
+    }
+    toml::Value::Table(root)
 }
 
 /// Parses the built-in TOML defaults; a parse failure would be a build-time
@@ -410,7 +434,9 @@ pub(crate) fn load(source: ConfigSource) -> Result<ResolvedConfig, ConfigError> 
 fn current_env() -> Vec<(String, String)> {
     ENV_OVERRIDES
         .into_iter()
-        .filter_map(|(variable, _)| std::env::var(variable).ok().map(|value| (variable.to_owned(), value)))
+        .map(|(variable, _)| variable)
+        .chain([CACHE_DIR_ENV])
+        .filter_map(|variable| std::env::var(variable).ok().map(|value| (variable.to_owned(), value)))
         .collect()
 }
 
@@ -431,6 +457,9 @@ fn validate_zotero(raw: ZoteroRaw) -> Result<ZoteroRaw, ConfigError> {
     Ok(raw)
 }
 
+/// Upper bound of every `concurrency` key.
+const MAX_CONCURRENCY: usize = 64;
+
 fn validate_mineru(raw: grammar::MineruRaw) -> Result<MineruConfig, ConfigError> {
     let field = |message: &str| ConfigError::InvalidCrossField {
         message: message.to_owned(),
@@ -440,6 +469,9 @@ fn validate_mineru(raw: grammar::MineruRaw) -> Result<MineruConfig, ConfigError>
     }
     if raw.api_key_env.as_deref().is_some_and(str::is_empty) {
         return Err(field("mineru.api_key_env must be non-empty when set"));
+    }
+    if !(1..=MAX_CONCURRENCY).contains(&raw.concurrency) {
+        return Err(field("mineru.concurrency must be between 1 and 64"));
     }
     if raw.timeout_seconds == 0 {
         return Err(field("mineru.timeout_seconds must be positive"));
@@ -453,6 +485,7 @@ fn validate_mineru(raw: grammar::MineruRaw) -> Result<MineruConfig, ConfigError>
         tier: raw.tier.unwrap_or_default(),
         ocr_mode: raw.ocr_mode,
         timeout: std::time::Duration::from_secs(raw.timeout_seconds),
+        concurrency: raw.concurrency,
         poll_interval: std::time::Duration::from_millis(raw.poll_interval_ms),
     })
 }
@@ -513,6 +546,9 @@ fn validate_embedding(raw: grammar::EmbeddingRaw) -> Result<EmbeddingConfig, Con
     if !(1..=2048).contains(&raw.batch_size) {
         return Err(field("embedding.batch_size must be between 1 and 2048"));
     }
+    if !(1..=MAX_CONCURRENCY).contains(&raw.concurrency) {
+        return Err(field("embedding.concurrency must be between 1 and 64"));
+    }
     let mut embed_parts = raw.embed_parts;
     embed_parts.sort();
     if embed_parts.windows(2).any(|pair| pair[0] == pair[1]) {
@@ -524,6 +560,7 @@ fn validate_embedding(raw: grammar::EmbeddingRaw) -> Result<EmbeddingConfig, Con
         api_key_env: raw.api_key_env,
         dimensions: raw.dimensions,
         batch_size: raw.batch_size,
+        concurrency: raw.concurrency,
         query_prefix: raw.query_prefix,
         document_prefix: raw.document_prefix,
         embed_parts,
@@ -547,6 +584,9 @@ fn validate_enrichment(raw: grammar::EnrichmentRaw) -> Result<EnrichmentConfig, 
     if raw.api_key_env.as_deref().is_some_and(str::is_empty) {
         return Err(field("enrichment.api_key_env must be non-empty when set"));
     }
+    if !(1..=MAX_CONCURRENCY).contains(&raw.concurrency) {
+        return Err(field("enrichment.concurrency must be between 1 and 64"));
+    }
     if raw.window_chars == 0 {
         return Err(field("enrichment.window_chars must be positive"));
     }
@@ -568,6 +608,7 @@ fn validate_enrichment(raw: grammar::EnrichmentRaw) -> Result<EnrichmentConfig, 
         targets,
         window_chars: raw.window_chars,
         timeout: std::time::Duration::from_secs(raw.timeout_seconds),
+        concurrency: raw.concurrency,
     })
 }
 
@@ -697,6 +738,8 @@ mod tests {
             "[mineru]\nurl = \"not a url\"\n",
             "[mineru]\nocr_mode = \"fast\"\n",
             "[mineru]\ntimeout_seconds = 0\n",
+            "[mineru]\nconcurrency = 0\n",
+            "[mineru]\nconcurrency = 65\n",
         ] {
             assert!(load(bad).is_err(), "{bad} must be rejected");
         }
@@ -726,6 +769,7 @@ mod tests {
             "[embedding]\nmodel = \"m\"\ndimensions = 0\n",
             "[embedding]\nmodel = \"m\"\nbatch_size = 0\n",
             "[embedding]\nmodel = \"m\"\nbatch_size = 2049\n",
+            "[embedding]\nmodel = \"m\"\nconcurrency = 0\n",
             "[embedding]\nmodel = \"m\"\nbackend = \"x\"\n",
             "[embedding]\nmodel = \"m\"\nbase_url = \"ftp://x\"\n",
             "[qdrant]\ncollection = \"\"\n",
@@ -868,6 +912,7 @@ mod tests {
             "[enrichment]\nmodel = \"m\"\ntargets = [\"abstracts\"]\n",
             "[enrichment]\nmodel = \"m\"\nwindow_chars = 0\n",
             "[enrichment]\nmodel = \"m\"\ntimeout_seconds = 0\n",
+            "[enrichment]\nmodel = \"m\"\nconcurrency = 65\n",
             "[enrichment]\nmodel = \"m\"\nbase_url = \"ftp://x\"\n",
             "[enrichment]\nmodel = \"m\"\napi_key_env = \"\"\n",
             "[enrichment]\nmodel = \"m\"\ntemperature = 1\n",
@@ -1022,11 +1067,23 @@ local_base_url = "http://127.0.0.1:23119/api/"
     }
 
     #[test]
-    fn readme_shows_the_sample() {
-        assert!(
-            include_str!("../../README.md").contains(SAMPLE_TOML),
-            "README must embed src/config/sample.toml verbatim"
-        );
+    fn cache_dir_from_the_environment_beats_the_file() {
+        let file = "[storage]\ncache_dir = \"/from/file\"\n";
+        assert_eq!(ok(Some(file), &[]).storage().cache_dir, PathBuf::from("/from/file"));
+        let env = [(CACHE_DIR_ENV, "/from/env")];
+        assert_eq!(ok(Some(file), &env).storage().cache_dir, PathBuf::from("/from/env"));
+        assert_eq!(ok(None, &env).storage().cache_dir, PathBuf::from("/from/env"));
+        // Empty means unset.
+        assert_eq!(ok(Some(file), &[(CACHE_DIR_ENV, "")]).storage().cache_dir, PathBuf::from("/from/file"));
+    }
+
+    #[test]
+    fn config_dir_override_ignores_empty_and_resolves_relative_values() {
+        assert_eq!(non_empty_dir(None), None);
+        assert_eq!(non_empty_dir(Some("".into())), None);
+        assert_eq!(non_empty_dir(Some("/t".into())), Some(PathBuf::from("/t")));
+        let relative = non_empty_dir(Some("rel".into())).expect("set");
+        assert!(relative.is_absolute() && relative.ends_with("rel"));
     }
 
     #[test]
