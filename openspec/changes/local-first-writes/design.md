@@ -38,9 +38,17 @@ Shared with `metadata-translation`: keys are requested on first need (the call w
 
 The local write client speaks the same request shapes as the web client (items, collections, attachments, file upload). Where the generated SDK's operations match, the local client reuses them with the local base URL and the extra headers; differences (upload URL host, no partial uploads) are handled in the client, not in callers.
 
+### D7. Per-call override
+
+Every writing CLI command takes `--write-backend auto|local|web`, and every MCP tool that can write (`zotero_write_items`, `zotero_write_collections`, `zotero_write_attachments`, `zotero_lookup_identifier`, `zotero_enrich_items`) takes `write_backend` with the same values. Precedence: the per-call value, then `[zotero].write_backend`, then `auto`. `local` fails when the local API cannot write; `web` fails when no authenticated web client exists. The error for a denied local authorisation suggests `write_backend: "web"` (MCP) or `--write-backend web` (CLI), so choosing the web API is always explicit. Results report the backend used in `context.source`.
+
+### D8. Web API backoff (fixes `ZoteroMCP-yxf`)
+
+The transport already specifies server-directed pauses, but `Retry-After` and `Backoff` are read only from responses the OpenAPI document declares; most endpoints declare no `429`, so it arrives as an unexpected response and its headers are dropped, and retries fall back to the 2-second capped exponential delay, which keeps a rate-limited key blocked. The client reads both headers from every response, whatever its status or how the generated SDK classifies it. A `Retry-After` longer than a cap (10 minutes) is not slept through: the request fails with the time to wait. Creates (`POST`) carry a `Zotero-Write-Token` (both APIs support it; the client already sends one when no library version precondition is given) and are retried after `429` and `503` with `Retry-After`, the two statuses where Zotero has not processed the request; a repeat of a processed token answers `412`, reported as "already written, re-read before retrying". Transport errors on `POST` are still not retried.
+
 ### D6. Tests
 
-Write integration tests target the local test profile in the `default` nextest profile when a local key for the test profile's server ID is stored; otherwise they are skipped with a message naming `laboro zotero authorize`. A web-API subset (create, patch, conflict, upload, trash) stays in `gate`. Unit tests cover the selection decision table and key store with httpmock.
+Write integration tests target the local test profile in the `default` nextest profile when a local key for the test profile's server ID is stored; otherwise they are skipped with a message naming `laboro zotero authorize`. A web-API subset (create, patch, conflict, upload, trash) stays in `gate`. Unit tests cover the selection decision table (including each per-call override), the key store, and header handling on undeclared statuses (httpmock `429` with `Retry-After`, `200` with `Backoff`, write-token retry) with httpmock.
 
 ## Risks / Trade-offs
 

@@ -13,6 +13,17 @@ The core write tools `zotero_write_items`, `zotero_write_collections` and `zoter
 - **WHEN** a caller submits a collection mutation through `zotero_write_collections` and the local API is unreachable
 - **THEN** the write goes through the Zotero web API and the result reports `context.source` as `web-api`
 
+### Requirement: Write tools SHALL accept a per-call backend override
+Every MCP tool that can write SHALL accept `write_backend` (`auto`, `local` or `web`), overriding `[zotero].write_backend` for that call; the CLI's writing commands SHALL accept `--write-backend` with the same values. An error for a denied local authorisation SHALL name the override that selects the web API.
+
+#### Scenario: The user denied local writes but wants the web API
+- **WHEN** a caller invokes `zotero_write_items` with `write_backend: "web"` while Zotero is running
+- **THEN** the write goes through the web API and the result reports `context.source` as `web-api`
+
+#### Scenario: Denied local authorisation
+- **WHEN** a write with `write_backend: "auto"` is denied in Zotero's dialog
+- **THEN** the error says local writes were denied and that `write_backend: "web"` uses the web API
+
 ## MODIFIED Requirements
 
 ### Requirement: Metadata edits SHALL support optimistic concurrency controls
