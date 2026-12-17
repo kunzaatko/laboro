@@ -1,0 +1,140 @@
+---
+icon: lucide/scissors
+---
+
+# Chunking and enrichment
+
+A search hit is a chunk: a passage of a few paragraphs. How the chunks are cut
+decides what search can find, so Laboro cuts along the structure of a
+scientific document rather than at a fixed length. The chunker works on the
+blocks of MinerU's `structured_content.json` and is deterministic; the same
+PDF, tier and settings always give the same chunks.
+
+## How documents are chunked
+
+- **Page furniture is dropped.** Running headers, footers, page numbers, margin
+  notes and book indexes are discarded (`[chunking].drop`). Footnotes are
+  attached to the text of their page. Paragraphs continued on the next page are
+  joined.
+- **Sections never share a chunk.** Heading depth comes from the numbering:
+  `2.1` is under `2`, and `Chapter 6`, `Part II` and `Appendix A` are top-level.
+  Each chunk records its heading path, such as
+  `3 Methods > 3.2 Phase estimation`.
+- **Equations keep their context.** Display equations are kept as LaTeX,
+  together with the sentence that introduces them and the "where …" sentence
+  that defines their symbols. Consecutive equations stay together.
+- **Statements stay whole.** Theorems, lemmas, propositions, corollaries,
+  definitions, remarks, examples and their proofs, as well as lists and code,
+  stay in one chunk when they fit.
+- **Tables and figures are floats.** Tables become Markdown with their caption;
+  figures become caption chunks. Neither is packed with other text, and neither
+  splits the paragraph around it, wherever MinerU placed it on the page.
+- **References are resolved.** In-text references such as "Eq. (3)",
+  "Figure 2" or "Table 1" are resolved within the document and returned on hits
+  as `references`, with the equation's LaTeX or the caption and its page.
+- **Bibliographies are flagged.** Reference lists are kept but marked, and
+  search excludes them unless `include_bibliography` is set.
+  `bibliography = "drop"` discards them instead.
+
+### Sizes
+
+Units (paragraphs, equation groups, statements, lists) are packed into a chunk
+until the next one would exceed `target_chars`. A unit larger than
+`max_chars` is split: text at sentence boundaries (repeating the last sentence
+as overlap), lists between items, tables by row groups with the caption and
+header repeated, statements at paragraph boundaries with their label repeated.
+An equation itself is never split. A section's last chunk shorter than
+`min_chars` is merged into the previous one when the result fits.
+
+| Key | Default | About |
+|---|---|---|
+| `target_chars` | 1600 | 400 tokens |
+| `max_chars` | 3200 | 800 tokens |
+| `min_chars` | 300 | 75 tokens |
+
+Sizes are in characters, so the chunker needs no tokenizer. Both 1,000 and
+2,400 characters retrieved worse than 1,600 on the evaluation set (see
+[Benchmarks](benchmarks.md#chunking)).
+
+The quality of the chunks depends on the MinerU tier: `flash` produces equations
+as images only, so their text is lost to search. See
+[the tier table](getting-started.md#the-mineru-tier).
+
+## What is embedded
+
+The embedded text of a chunk is composed from `[embedding].embed_parts`, each
+part on its own line, then a blank line, then the chunk text:
+
+1. `title`: the item's title;
+2. `headings`: the heading path joined by ` > `;
+3. `enrichment`: the enrichment sentences, when enrichment is configured;
+4. `references`: the resolved references, one per line, for example
+   `Equation (3): …`.
+
+The default is `["title", "headings", "enrichment"]`. `references` is off
+because it lowered first-place ranking on the evaluation set; try it if your
+queries ask about what a passage refers to. `document_prefix` is put in front
+of the whole text; the stored `chunk.text`, and what hits return, is the chunk
+text alone.
+
+For Qwen3 embedding models, leave `document_prefix` empty and keep the default
+`query_prefix`, an instruction for the query side only:
+
+```toml
+query_prefix = "Instruct: Given a question about a scientific or mathematical text, retrieve passages that answer it\nQuery: "
+```
+
+Other models want other prefixes; `nomic-embed-text`, for example, expects
+`search_document: ` and `search_query: `.
+
+## Enrichment
+
+Enrichment asks a chat model for one or two sentences per chunk and target, and
+embeds them with the chunk. They are never shown as the chunk's text and are not
+returned on hits.
+
+| Target | The model writes |
+|---|---|
+| `context` | where the chunk sits in the paper; the prompt gets the title, the heading path, up to `window_chars` of the section and the chunk |
+| `equations` | what each equation group states, naming its symbols as the text defines them |
+| `tables` | what each table reports |
+| `figures` | what each figure shows, from its caption (images are not sent) |
+
+Enrichment is off unless the `[enrichment]` section is present; its default
+`targets` are `["context", "equations"]`. It works with any OpenAI-compatible
+`/chat/completions` endpoint, for example Ollama:
+
+```toml
+[enrichment]
+base_url = "http://localhost:11434/v1"
+model = "gemma4:e2b"
+targets = ["equations"]
+```
+
+Requests use temperature 0 and are cached in `<cache_dir>/enrichment`, keyed by
+the endpoint, model, prompt version, target and input, so a re-index with the
+same settings costs nothing. A failed request fails that attachment, which the
+next sync retries.
+
+### When to use it
+
+Enrichment costs one model call per chunk and target, which makes indexing
+much slower: enriching the seven evaluation papers took 13 minutes for
+`equations` with `gemma4:e2b` and 124 minutes for `context`. With the default
+hybrid search, it did not measurably help on the evaluation set:
+
+| Enrichment (hybrid search) | recall@1 | recall@10 | MRR |
+|---|---|---|---|
+| none | 0.667 | 1.000 | 0.802 |
+| `equations`, `gemma4:e2b` | 0.646 | 1.000 | 0.791 |
+| `context`, `gemma4:e2b` | 0.688 | 1.000 | 0.810 |
+
+One query moves recall@1 by 0.021, so these differences are within noise. With
+dense search alone, enrichment found a few more symbol-heavy equations but
+ranked first-place passages lower; keyword search now finds those equations
+without it.
+
+Try enrichment when your library has passages that hybrid search still misses,
+and check the effect with [`index eval`](indexing.md#index-eval) on a second
+collection before paying the indexing time for the whole library. All variants
+are on the [Benchmarks](benchmarks.md#enrichment) page.
