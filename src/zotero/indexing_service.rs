@@ -133,7 +133,7 @@ pub(crate) trait IndexingSourceReads {
     /// Resolves one parent item by canonical key or exact normalized title.
     async fn resolve_parent_item(&self, selector: &ItemSelector) -> Result<ResolvedParentItem, IndexingSourceError>;
 
-    /// Resolves an exact collection name and traverses its descendants.
+    /// Resolves a collection key or exact name (a key wins) and traverses its descendants.
     async fn resolve_collection_parents_by_name(
         &self,
         name: &str,
@@ -197,6 +197,11 @@ where
         name: &str,
     ) -> Result<Vec<ResolvedParentItem>, IndexingSourceError> {
         let collections = self.list_all_collections().await?;
+        // A collection key wins over a name, so the `collections` keys of `item list --json`
+        // can be passed back.
+        if let Some(collection) = collections.iter().find(|item| item.key == name) {
+            return self.resolve_collection_parents(std::slice::from_ref(&collection.key)).await;
+        }
         let mut matches: Vec<_> = collections.into_iter().filter(|item| item.data.name == name).collect();
         matches.sort_by(|left, right| left.key.cmp(&right.key));
         match matches.as_slice() {
