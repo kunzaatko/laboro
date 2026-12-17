@@ -239,7 +239,7 @@ release level="patch" dry-run="false": _gh-authenticated
         end
     end
 
-    if not set -q GITHUB_TOKEN 
+    if not set -q GITHUB_TOKEN
         set -gx GITHUB_TOKEN (gh auth token)
     end
     SKIP=lockfile-check cargo release -p laboro --no-publish --push-remote origin {{ level }} {{ if dry-run == "false" { "--execute" } else { "" } }}
@@ -272,6 +272,20 @@ release level="patch" dry-run="false": _gh-authenticated
 [group("dev")]
 @doc open="false":
     cargo doc --document-private-items {{ if open == "true" { "--open" } else { "" } }}
+
+# Pinned Zensical for the documentation site (zensical.toml, docs/); keep it equal
+# to ZENSICAL_VERSION in .github/workflows/docs.yml.
+ZENSICAL_VERSION := "0.1.6"
+
+[doc("Serve the documentation site with live reload on localhost:8000")]
+[group("docs")]
+docs:
+    uvx "zensical@{{ ZENSICAL_VERSION }}" serve --open
+
+[doc("Build the documentation site into site/; fails on warnings such as broken links")]
+[group("docs")]
+docs-build:
+    uvx "zensical@{{ ZENSICAL_VERSION }}" build --strict --clean
 
 # Local MinerU API server. Runs in the foreground until interrupted; the first
 # start downloads Python, MinerU and its models. `flash` and `basic` are the
