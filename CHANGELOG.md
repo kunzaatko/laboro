@@ -1,5 +1,30 @@
 ## Changelog
-## [0.4.0](https://github.com/kunzaatko/laboro/compare/v0.3.0...v0.4.0) - 2026-12-17
+## [0.5.0](https://github.com/kunzaatko/laboro/compare/v0.4.0...v0.5.0) - 2026-12-17
+
+### Features
+- *(translation)* Open-access PDFs and local-first writes by [@kunzaatko](https://github.com/kunzaatko)
+- *(zotero)* Local authorisation endpoint and local write path by [@kunzaatko](https://github.com/kunzaatko)
+- Zotero_lookup_identifier, zotero_enrich_items and laboro item add|enrich by [@kunzaatko](https://github.com/kunzaatko)
+- *(config)* [translator] namespace by [@kunzaatko](https://github.com/kunzaatko)
+- *(zotero)* Metadata translation domain, translator client and cache by [@kunzaatko](https://github.com/kunzaatko)
+### Bug Fixes
+- *(zotero)* Drop the trailing slash of SDK base URLs by [@kunzaatko](https://github.com/kunzaatko)
+- *(translation)* Expire cached not-found answers after an hour by [@kunzaatko](https://github.com/kunzaatko)
+- *(zotero)* Accept the 204 that registers an upload by [@kunzaatko](https://github.com/kunzaatko)
+- *(zotero)* Keep type-specific item fields by [@kunzaatko](https://github.com/kunzaatko)
+### Refactoring
+- *(cache)* Share the atomic cache-file writer by [@kunzaatko](https://github.com/kunzaatko)
+### Documentation
+- Adding and enriching items by [@kunzaatko](https://github.com/kunzaatko)
+- *(openspec)* Record PDFs, local writes and the deviations of metadata-translation by [@kunzaatko](https://github.com/kunzaatko)
+- *(openspec)* Local-first-writes: backend override on the command line only by [@kunzaatko](https://github.com/kunzaatko)
+- *(openspec)* Local-first-writes: per-call backend override and web API backoff by [@kunzaatko](https://github.com/kunzaatko)
+- *(openspec)* Propose local-first-writes (Zotero 10 local API writes, web fallback) by [@kunzaatko](https://github.com/kunzaatko)
+- *(openspec)* Propose metadata-translation (add by identifier, enrich from the translation server) by [@kunzaatko](https://github.com/kunzaatko)
+- *(readme)* Add badges by [@kunzaatko](https://github.com/kunzaatko)
+### Build and CI
+- *(translator)* Build the translation server from source by [@kunzaatko](https://github.com/kunzaatko)
+- *(just)* Translation server in the services pod by [@kunzaatko](https://github.com/kunzaatko)## [0.4.0](https://github.com/kunzaatko/laboro/compare/v0.3.0...v0.4.0) - 2026-12-17
 
 ### Features
 - *(index)* Concurrent pipeline with page-weighted progress by [@kunzaatko](https://github.com/kunzaatko)
@@ -16,7 +41,9 @@
 - *(openspec)* Propose remote-indexing (env directory overrides, concurrent pipeline, page-weighted progress) by [@kunzaatko](https://github.com/kunzaatko)
 ### Build and CI
 - *(docs)* Build the site and deploy it to GitHub Pages by [@kunzaatko](https://github.com/kunzaatko)
-- *(just)* Add docs and docs-build recipes by [@kunzaatko](https://github.com/kunzaatko)## [0.3.0](https://github.com/kunzaatko/laboro/compare/v0.2.0...v0.3.0) - 2026-12-16
+- *(just)* Add docs and docs-build recipes by [@kunzaatko](https://github.com/kunzaatko)
+### Maintenance
+- *(release)* Version `v0.4.0` by [@kunzaatko](https://github.com/kunzaatko)## [0.3.0](https://github.com/kunzaatko/laboro/compare/v0.2.0...v0.3.0) - 2026-12-16
 
 ### Features
 - *(cli)* Add index status and terminal progress output by [@kunzaatko](https://github.com/kunzaatko)
