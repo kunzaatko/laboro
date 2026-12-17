@@ -6,7 +6,8 @@
 //! and the fetch time. A translation is keyed by its normalised identifier (`doi:10.2307/4486062`),
 //! an open-access PDF lookup by `oa:` and the DOI (`oa:doi:10.1371/journal.pone.0000308`, D11). They hold translations, never plans: duplicates and merges are recomputed
 //! against the library on every run. The operations remove an entry once a write that used it
-//! succeeded; unused entries expire after [`TRANSLATION_CACHE_TTL`]. Writes are atomic and an
+//! succeeded; unused entries expire after [`TRANSLATION_CACHE_TTL`], not-found answers (which public
+//! sources also give transiently) after [`NOT_FOUND_TTL`]. Writes are atomic and an
 //! unreadable entry is a miss, because the MCP server and the CLI may use the cache at once.
 
 use std::path::{Path, PathBuf};
@@ -18,6 +19,10 @@ use sha2::{Digest, Sha256};
 
 /// How long an entry that no write consumed stays valid.
 pub(crate) const TRANSLATION_CACHE_TTL: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+
+/// How long a not-found answer stays valid: long enough to cover a preview and its `--apply`,
+/// short enough that a source's transient failure is not remembered for days.
+pub(crate) const NOT_FOUND_TTL: Duration = Duration::from_secs(60 * 60);
 
 /// The cache directory below `cache_dir`.
 pub(crate) fn directory(cache_dir: &Path) -> PathBuf {
@@ -66,7 +71,7 @@ impl TranslationCache {
     }
 
     /// The answer cached for `key` unless it is missing, unreadable, for another key or older
-    /// than [`TRANSLATION_CACHE_TTL`] at `now`.
+    /// than [`TRANSLATION_CACHE_TTL`] ([`NOT_FOUND_TTL`] for not-found answers) at `now`.
     pub(crate) fn get(&self, key: &str, now: SystemTime) -> Option<Cached> {
         let bytes = std::fs::read(self.dir.join(Self::file_name(key))).ok()?;
         let entry: Entry = serde_json::from_slice(&bytes).ok()?;
@@ -76,8 +81,8 @@ impl TranslationCache {
         }
         match (entry.items, entry.not_found) {
             (Some(items), _) => Some(Cached::Found(items)),
-            (None, Some(message)) => Some(Cached::NotFound(message)),
-            (None, None) => None,
+            (None, Some(message)) if age <= NOT_FOUND_TTL.as_secs() => Some(Cached::NotFound(message)),
+            (None, _) => None,
         }
     }
 
@@ -135,6 +140,8 @@ mod tests {
         let missing = id("10.9999/missing");
         cache.put(&missing, "s", &Cached::NotFound("No items".into()), now).expect("put");
         assert_eq!(cache.get(&missing, now), Some(Cached::NotFound("No items".into())));
+        let after_an_hour = now + NOT_FOUND_TTL + Duration::from_secs(1);
+        assert_eq!(cache.get(&missing, after_an_hour), None, "not-found answers expire sooner");
         cache.remove(&missing).expect("remove");
         cache.remove(&missing).expect("removing twice is fine");
         assert_eq!(cache.get(&missing, now), None);

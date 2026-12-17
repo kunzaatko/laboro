@@ -168,12 +168,13 @@ the web API.
 Answers of the translation server and of the open-access resolver are cached in
 `translator/` in the [cache directory](configuration.md#the-cache-directory), so
 a preview followed by `--apply` looks each identifier up once. An answer is
-dropped once a write has used it, and expires after 7 days otherwise; a failed
-or conflicting write keeps it for the retry. The plan itself is never cached:
+dropped once a write has used it, and expires after 7 days otherwise (a
+`not_found` answer after one hour, because public sources sometimes fail
+briefly); a failed or conflicting write keeps it for the retry. The plan itself is never cached:
 duplicates and fills are worked out again against the library on every run.
 `--refresh` (MCP: `refresh: true`) asks again and overwrites the cached answers;
 use it when a lookup said `not_found` because a public source was briefly
-unavailable: such an answer is cached like any other.
+unavailable and you don't want to wait for the hour to pass.
 
 ## Privacy
 

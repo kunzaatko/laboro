@@ -73,7 +73,7 @@ Every translation-server answer, a not-found answer included, and every open-acc
 - **THEN** the translation server is asked once
 
 ### Requirement: Cache entries SHALL last until a write uses them
-An entry SHALL be removed after the write that used it succeeds and kept when the write fails, conflicts or does not happen. Entries SHALL expire 7 days after they were fetched. `refresh` (MCP) and `--refresh` (CLI) SHALL bypass and overwrite them.
+An entry SHALL be removed after the write that used it succeeds and kept when the write fails, conflicts or does not happen. Entries SHALL expire 7 days after they were fetched, not-found answers one hour after. `refresh` (MCP) and `--refresh` (CLI) SHALL bypass and overwrite them.
 
 #### Scenario: A successful add
 - **WHEN** an item is created from a cached translation
