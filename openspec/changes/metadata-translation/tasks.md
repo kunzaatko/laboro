@@ -2,6 +2,7 @@
 
 - [x] 1.1 `[translator]` namespace (`base_url`, `timeout_seconds`, `concurrency`) with defaults, ranges and tests; `src/config/sample.toml`; `index status`/`config path` unaffected.
 - [x] 1.2 `justfile`: translation server (`docker.io/zotero/translation-server`, version and digest pinned) in the `laboro` pod for every tier, readiness in `services-ready`, listed by `services-down`.
+- [x] 1.3 Source build: `deploy/translator/Containerfile`, `just translator-image [translators]`, `TRANSLATOR_FROM=source` in `services-up`.
 
 ## 2. Domain (synchronous)
 

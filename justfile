@@ -34,10 +34,16 @@ MINERU_PORT := "8000"
 MINERU_IMAGE := "localhost/laboro-mineru:" + MINERU_VERSION
 MINERU_VOLUME := "laboro-mineru-models"
 
-# Pinned Zotero translation server (metadata lookups by DOI, ISBN, PMID, arXiv
-# ID), in the pod for every tier. The tag's image is linux/arm64 only; other
-# hosts run it under emulation.
-TRANSLATOR_IMAGE := "docker.io/zotero/translation-server:2.0.6@sha256:a80abfaaab0d84c8cc4b0ef79e4fde94b391420ee3a1e69d680fc89a18bff115"
+# Zotero translation server (metadata lookups by DOI, ISBN, PMID, arXiv ID), in
+# the pod for every tier. TRANSLATOR_FROM (or LABORO_TRANSLATOR_FROM) selects
+# `image`, upstream's pinned prebuilt image (linux/arm64 only, January 2025), or
+# `source`, the pinned server commit built locally by `just translator-image`
+# for the host's architecture with newer translators.
+TRANSLATOR_FROM := env("LABORO_TRANSLATOR_FROM", "image")
+TRANSLATOR_PREBUILT_IMAGE := "docker.io/zotero/translation-server:2.0.6@sha256:a80abfaaab0d84c8cc4b0ef79e4fde94b391420ee3a1e69d680fc89a18bff115"
+TRANSLATION_SERVER_REF := "dc641b4e03bd0ac9060ece42e4b823301475afbd"
+TRANSLATOR_SOURCE_IMAGE := "localhost/laboro-translator:" + TRANSLATION_SERVER_REF
+TRANSLATOR_IMAGE := if TRANSLATOR_FROM == "source" { TRANSLATOR_SOURCE_IMAGE } else { TRANSLATOR_PREBUILT_IMAGE }
 TRANSLATOR_PORT := "1969"
 
 # Extra `podman run` arguments for the MinerU container. On Linux with an NVIDIA
@@ -333,6 +339,24 @@ mineru-image extras="":
     end
     echo "{{ ok }} Built {{ MINERU_IMAGE }}." >&2
 
+# Image for the pod's translation server built from source
+# (deploy/translator/Containerfile): the pinned server commit with the modules
+# it pins, for the host's architecture. `translators` overrides the translators
+# (a commit, branch or tag of zotero/translators; `master` for the newest site
+# fixes); rerun to refresh. Used by `services-up` with TRANSLATOR_FROM=source.
+[doc("Build the translation server image from source (translators: '' for the pinned commit, or a ref such as 'master')")]
+[group("services")]
+[script("fish")]
+translator-image translators="":
+    echo "{{ progress }} Building {{ TRANSLATOR_SOURCE_IMAGE }} (translators: {{ if translators == "" { "pinned" } else { translators } }})..." >&2
+    podman build --build-arg TRANSLATION_SERVER_REF={{ TRANSLATION_SERVER_REF }} --build-arg 'TRANSLATORS_REF={{ translators }}' --tag {{ TRANSLATOR_SOURCE_IMAGE }} deploy/translator
+    or begin
+        echo "{{ fail }} Building {{ TRANSLATOR_SOURCE_IMAGE }} failed." >&2
+        exit 1
+    end
+    set -l commits (podman run --rm --entrypoint cat {{ TRANSLATOR_SOURCE_IMAGE }} /app/SERVER_COMMIT /app/TRANSLATORS_COMMIT)
+    echo "{{ ok }} Built {{ TRANSLATOR_SOURCE_IMAGE }} (server $commits[1], translators $commits[2])." >&2
+
 # Qdrant, MinerU and the translation server in one Podman pod, publishing only on loopback. Data lives in
 # the named volumes QDRANT_VOLUME and MINERU_VOLUME (downloaded models), which
 # services-down never deletes. On macOS the containerised MinerU runs on CPU; to
@@ -358,6 +382,15 @@ services-up tier="standard":
     if test $exists_status -ne 1
         echo "{{ fail }} Could not inspect pod $pod (podman exit $exists_status)." >&2
         exit $exists_status
+    end
+    if not contains -- {{ TRANSLATOR_FROM }} image source
+        echo "{{ fail }} Unknown TRANSLATOR_FROM '{{ TRANSLATOR_FROM }}'; expected image or source." >&2
+        exit 2
+    end
+    if test {{ TRANSLATOR_FROM }} = source; and not podman image exists {{ TRANSLATOR_IMAGE }}
+        echo "{{ progress }} Image {{ TRANSLATOR_IMAGE }} is missing; building it once." >&2
+        {{ just_executable() }} --justfile {{ justfile() }} TRANSLATION_SERVER_REF={{ TRANSLATION_SERVER_REF }} translator-image
+        or exit 1
     end
     set -l publish --publish 127.0.0.1:{{ QDRANT_PORT }}:6333 --publish 127.0.0.1:{{ QDRANT_GRPC_PORT }}:6334 --publish 127.0.0.1:{{ TRANSLATOR_PORT }}:1969
     if test $tier != none

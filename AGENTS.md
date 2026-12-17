@@ -21,6 +21,7 @@ just clean            # cargo clean
 just changelog        # regenerate CHANGELOG.md (requires GITHUB_TOKEN or gh)
 just release <level> # cargo-release: patch|minor|major (--dry-run to preview)
 just services-up [tier] # Qdrant + MinerU + translation server in one Podman pod (tier `none`: no MinerU)
+just translator-image [translators] # translation server from source (LABORO_TRANSLATOR_FROM=source services-up uses it)
 just services-ready   # wait for Qdrant /readyz, the translation server and MinerU /v1/health
 just services-down    # remove the pod; keeps the Qdrant data and MinerU model volumes
 just mineru-serve [tier] # native MinerU in the foreground (Apple GPU on macOS)
