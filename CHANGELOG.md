@@ -1,5 +1,22 @@
 ## Changelog
-## [0.3.0](https://github.com/kunzaatko/laboro/compare/v0.2.0...v0.3.0) - 2026-12-16
+## [0.4.0](https://github.com/kunzaatko/laboro/compare/v0.3.0...v0.4.0) - 2026-12-17
+
+### Features
+- *(index)* Concurrent pipeline with page-weighted progress by [@kunzaatko](https://github.com/kunzaatko)
+- *(config)* LABORO_CONFIG_DIR, LABORO_CACHE_DIR and concurrency keys by [@kunzaatko](https://github.com/kunzaatko)
+### Documentation
+- *(openspec)* Archive remote-indexing by [@kunzaatko](https://github.com/kunzaatko)
+- *(indexing)* Concurrency and the multi-stage progress display by [@kunzaatko](https://github.com/kunzaatko)
+- *(benchmarks)* Retrieval by MinerU tier by [@kunzaatko](https://github.com/kunzaatko)
+- *(readme)* Move usage documentation to the site by [@kunzaatko](https://github.com/kunzaatko)
+- Point AGENTS.md and CONTRIBUTING.md at the documentation site by [@kunzaatko](https://github.com/kunzaatko)
+- Add the Zensical documentation site by [@kunzaatko](https://github.com/kunzaatko)
+- *(openspec)* Remote-indexing: tidy task list by [@kunzaatko](https://github.com/kunzaatko)
+- *(openspec)* Remote-indexing: show planning steps and plan concurrently by [@kunzaatko](https://github.com/kunzaatko)
+- *(openspec)* Propose remote-indexing (env directory overrides, concurrent pipeline, page-weighted progress) by [@kunzaatko](https://github.com/kunzaatko)
+### Build and CI
+- *(docs)* Build the site and deploy it to GitHub Pages by [@kunzaatko](https://github.com/kunzaatko)
+- *(just)* Add docs and docs-build recipes by [@kunzaatko](https://github.com/kunzaatko)## [0.3.0](https://github.com/kunzaatko/laboro/compare/v0.2.0...v0.3.0) - 2026-12-16
 
 ### Features
 - *(cli)* Add index status and terminal progress output by [@kunzaatko](https://github.com/kunzaatko)
@@ -15,9 +32,11 @@
 - *(architecture)* Draw the data flow and layering diagrams in Mermaid by [@kunzaatko](https://github.com/kunzaatko)
 - *(openspec)* Propose laboro-cli (rename, config discovery, status, progress output) by [@kunzaatko](https://github.com/kunzaatko)
 ### Build and CI
+- *(release)* Grant the crates.io job only contents: read by [@kunzaatko](https://github.com/kunzaatko)
 - *(dev)* Run Qdrant and MinerU in one Podman pod by [@kunzaatko](https://github.com/kunzaatko)
 - *(release)* Publish the crate to crates.io from a dist publish job by [@kunzaatko](https://github.com/kunzaatko)
 ### Maintenance
+- *(release)* Version `v0.3.0` by [@kunzaatko](https://github.com/kunzaatko)
 - *(openspec)* Archive laboro-cli by [@kunzaatko](https://github.com/kunzaatko)
 - *(just)* Remove the unused gen-schema recipe by [@kunzaatko](https://github.com/kunzaatko)## [0.2.0](https://github.com/kunzaatko/laboro/compare/v0.1.0...v0.2.0) - 2026-12-16
 
