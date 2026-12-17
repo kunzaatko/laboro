@@ -203,7 +203,17 @@ near-identical `context` sentences.
 
 ### `advanced` versus `standard`
 
-!!! info "TODO: retrieval by MinerU tier"
+*Source: the maintainer's evaluation on 2026-12-15, dense search on the same
+7 papers and 48 queries, default chunking (results not yet part of a design
+record).*
 
-    The retrieval comparison of the `advanced` and `standard` tiers on the
-    48-query set is not yet recorded in the repository. Its table goes here.
+| Tier | recall@1 | recall@5 | recall@10 | recall@20 | MRR | Extraction time, 7 papers |
+|---|---|---|---|---|---|---|
+| `standard` (default) | **0.646** | 0.896 | 0.917 | **0.979** | **0.762** | – |
+| `advanced` | 0.604 | 0.896 | **0.938** | 0.958 | 0.735 | 41 min |
+
+`advanced` found more display equations (58 against 50) but did not retrieve
+better: with 48 queries one query moves recall by 0.021, and of the 12
+queries whose rank changed, 10 moved by one or two places either way. One
+concept query rose into the top 10 and one figure query fell out of the top
+20. `standard` stays the default.
