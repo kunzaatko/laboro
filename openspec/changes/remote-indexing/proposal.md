@@ -14,6 +14,7 @@ Separately, testing against a Zotero test profile while also using the personal 
   - enrichment and embedding requests from all attachments share limits of `[enrichment].concurrency` and `[embedding].concurrency` requests in flight;
   - per-attachment guarantees are unchanged: nothing of an attachment is written until all its chunks are embedded, a failure fails only that attachment, and stale points are removed after the new ones are written.
 - **Per-stage progress weighted by work.** On a terminal, one bar per stage: extract (pages), enrich (requests), embed (chunks), write (attachments), and an overall bar by pages with an estimate of the remaining time. Each stage lists the attachments in flight; result lines still scroll above. Page counts come from the PDFs before extraction and from the MinerU result for cached attachments.
+- **Planning feedback.** `index status` and the planning phase of the index commands show which step they are on (Qdrant, listing the library, inspecting attachments n/N, caches), and planning runs Zotero lookups concurrently, so a large library no longer sits silent.
 - **Configuration:** new keys `[mineru].concurrency` (default 2), `[embedding].concurrency` (default 4), `[enrichment].concurrency` (default 4). They do not affect fingerprints.
 
 ## Capabilities

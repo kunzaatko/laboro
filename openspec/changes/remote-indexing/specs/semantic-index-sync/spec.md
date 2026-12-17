@@ -36,3 +36,10 @@ The overall estimate SHALL count work in PDF pages: page counts are read from th
 #### Scenario: One long and many short papers
 - **WHEN** a sync covers one 300-page thesis and ten 10-page papers and the ten papers are done
 - **THEN** the overall bar shows about a quarter of the work done, not ten of eleven
+
+### Requirement: Planning SHALL show its current step
+`index status`, `sync`, `rebuild` and `extract` SHALL, on a terminal, show the step they are working on while they plan and collect state: connecting to Qdrant, listing the Zotero library, inspecting attachments with a count of inspected and total, reading the collection state, and scanning the caches. Zotero lookups during planning SHALL run concurrently with a fixed bound.
+
+#### Scenario: Status of a large library
+- **WHEN** `index status` runs in a terminal on a library of 2000 items
+- **THEN** a spinner names the step and counts inspected attachments until the report prints
