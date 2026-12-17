@@ -324,6 +324,71 @@ async fn write_methods_and_batch_execution_use_gateway() {
     assert_eq!(outcomes[0].target_key.as_deref(), Some("NOTE0001"));
 }
 
+/// Regression: the generated item types used to drop every field they do not declare, so a
+/// `create_item` or `patch_item` of `zotero_write_items` silently lost `DOI`, `date`,
+/// `publicationTitle` and the other type-specific fields.
+#[tokio::test]
+async fn item_operations_keep_type_specific_fields() {
+    let api_key = "test-key";
+    let server = httpmock::MockServer::start();
+    mock_remote_auth(&server, api_key);
+    let item = serde_json::json!({
+        "itemType": "journalArticle", "title": "T", "DOI": "10.1000/xyz", "date": "2020",
+        "publicationTitle": "Journal", "journalAbbreviation": "J.", "extra": "PMID: 1"
+    });
+    let created = server.mock(|when, then| {
+        when.method(POST).path("/users/0/items").json_body(serde_json::json!([item.clone()]));
+        let mut response = types::MultiWriteResponse::default();
+        response.success.insert("0".to_owned(), "NEWITEM2".to_owned());
+        then.status(200).header(LAST_MODIFIED_VERSION_HEADER, "5").json_body_obj(&response);
+    });
+    let fields = serde_json::json!({"DOI": "10.1000/abc", "volume": "7", "extra": "x"});
+    let patched = server.mock(|when, then| {
+        when.method(PATCH).path("/users/0/items/PATCHAB2").json_body(fields.clone());
+        then.status(204).header(LAST_MODIFIED_VERSION_HEADER, "6");
+    });
+    let driver = ZoteroDriver::new(
+        &config_at(&server.base_url(), Some(api_key)),
+        TransportEnablement {
+            local: false,
+            remote: true,
+        },
+    )
+    .await
+    .expect("driver should construct");
+    let service = driver.write_service().expect("remote write service should be available");
+    let outcomes = service
+        .execute_item_operations(
+            &[
+                ItemOperation::CreateItem {
+                    item: item.clone(),
+                },
+                ItemOperation::PatchItem {
+                    item_key: "PATCHAB2".to_owned(),
+                    expected_version: 5,
+                    changes: crate::zotero::contracts::PatchChanges {
+                        fields: fields.clone(),
+                    },
+                },
+            ],
+            &WriteOptions::default(),
+        )
+        .await;
+    assert!(outcomes.iter().all(|outcome| outcome.status == WriteOutcomeStatus::Success), "{outcomes:?}");
+    created.assert();
+    patched.assert();
+
+    // Typed reads keep them too.
+    server.mock(|when, then| {
+        when.method(GET).path("/users/0/items/PATCHAB2");
+        then.status(200)
+            .header(LAST_MODIFIED_VERSION_HEADER, "6")
+            .json_body(serde_json::json!({"key": "PATCHAB2", "version": 6, "data": item.clone()}));
+    });
+    let read = driver.read_service().expect("read service").get_item("PATCHAB2").await.expect("read");
+    assert_eq!(serde_json::to_value(&read.data.data).expect("serialize"), item, "reads keep every field");
+}
+
 #[tokio::test]
 async fn update_relations_preserves_single_targets_and_rejects_multi_target_current_values() {
     let api_key = "relation-test-key";

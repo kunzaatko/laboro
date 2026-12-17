@@ -2,7 +2,7 @@
   "openapi": "3.0.3",
   "info": {
     "title": "Zotero Web API v3",
-    "description": "OpenAPI 3.0.3 specification of the Zotero Web API v3 (https://www.zotero.org/support/dev/web_api/v3). Authored for clean code generation with the Rust `progenitor` crate.\n\n## Progenitor compatibility\n- Auth is modeled as explicit header parameters (Zotero-API-Key) because progenitor does not interpret OpenAPI security schemes.\n- JSON request/response bodies use application/json. Binary downloads use application/octet-stream (maps to ByteStream).\n- No multipart/form-data: file upload auth/register steps use application/x-www-form-urlencoded (as Zotero does).\n- One response content type per status code.\n- nullable: true (3.0 style) is used instead of 3.1 null-union types.\n- libraryType path parameter (users|groups) + libraryId collapses duplicated user/group endpoints into a single operation.\n- The external file-upload POST (to the storage URL returned by authorization) is out-of-band and intentionally not modeled; clients handle it with their own HTTP client.\n",
+    "description": "OpenAPI 3.0.3 specification of the Zotero Web API v3 (https://www.zotero.org/support/dev/web_api/v3). Authored for clean code generation with the Rust `progenitor` crate.\n\n## Progenitor compatibility\n- Auth is modeled as explicit header parameters (Zotero-API-Key) because progenitor does not interpret OpenAPI security schemes.\n- JSON request/response bodies use application/json. Binary downloads use application/octet-stream (maps to ByteStream).\n- No multipart/form-data: file upload auth/register steps use application/x-www-form-urlencoded (as Zotero does).\n- One response content type per status code.\n- nullable: true (3.0 style) is used instead of 3.1 null-union types.\n- Item data schemas (ItemData, ItemPatch, ReadItemData) declare `additionalProperties: {}` rather than `true`: typify ignores `true` (serde then drops every type-specific field such as DOI or date) but generates a flattened `extra` map for an explicit schema, so those fields survive reads and writes.\n- libraryType path parameter (users|groups) + libraryId collapses duplicated user/group endpoints into a single operation.\n- The external file-upload POST (to the storage URL returned by authorization) is out-of-band and intentionally not modeled; clients handle it with their own HTTP client.\n",
     "version": "3.0.0",
     "contact": {
       "name": "Zotero",
@@ -5322,7 +5322,7 @@
         "required": [
           "itemType"
         ],
-        "additionalProperties": true
+        "additionalProperties": {}
       },
       "ItemPatch": {
         "type": "object",
@@ -5400,7 +5400,7 @@
             "description": "Attachment file modification time in milliseconds since epoch."
           }
         },
-        "additionalProperties": true
+        "additionalProperties": {}
       },
       "ItemTemplate": {
         "type": "object",
@@ -6060,7 +6060,7 @@
       },
       "ReadItemData": {
         "type": "object",
-        "description": "Editable JSON for an item. Fields depend on itemType; additionalProperties captures type-specific fields.",
+        "description": "Editable JSON for an item. Fields depend on itemType; additionalProperties captures type-specific fields. The Extra field (`extra`) is not declared: the generated type keeps it, with every other undeclared field, in its flattened `extra` map (typify names that map `extra`, so a declared `extra` property would collide).",
         "properties": {
           "key": {
             "type": "string"
@@ -6211,9 +6211,6 @@
           "libraryCatalog": {
             "type": "string"
           },
-          "extra": {
-            "type": "string"
-          },
           "charset": {
             "type": "string"
           },
@@ -6224,7 +6221,7 @@
         "required": [
           "itemType"
         ],
-        "additionalProperties": true
+        "additionalProperties": {}
       },
       "ReadTrashFlag": {
         "oneOf": [
