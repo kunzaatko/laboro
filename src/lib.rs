@@ -14,6 +14,7 @@
 //! ([`zotero`], [`delivery`]) are private to the lib crate; their types reach
 //! external consumers only through those curated exports.
 
+mod atomic_file;
 mod config;
 mod delivery;
 mod semantic;
