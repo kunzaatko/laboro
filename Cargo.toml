@@ -213,6 +213,13 @@ indicatif = "0.18"
 # escape sequences the example embeds in cells when measuring column widths.
 comfy-table = { version = "8", features = ["custom_styling"] }
 
+# Page counts of local PDFs before extraction, which weight the index commands' progress and
+# estimates (remote-indexing design, D4). Justified: `Document::load_metadata` reads only the
+# cross-reference table, trailer and page tree; counting pages by hand across cross-reference
+# streams, object streams, incremental updates and broken files is error-prone. Default features
+# (rayon, chrono) are off: nothing else of the crate is used.
+lopdf = { version = "0.48", default-features = false }
+
 [features]
 test-support = []
 

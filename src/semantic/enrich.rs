@@ -5,23 +5,28 @@
 //! keyed by base URL, model, [`ENRICHMENT_PROMPT_VERSION`], target, prompt input and context window,
 //! so a re-index with unchanged chunks sends no request. The chunker stays pure: sync calls
 //! [`Enricher::enrich`] between chunking and embedding, and a failed request fails the attachment.
+//! At most `[enrichment].concurrency` requests are in flight per enricher, shared by every
+//! attachment; a retry keeps its slot.
 //!
 //! Which chunks a target applies to follows from the chunk's `block_types` ([`Target::applies_to`]).
 //! Cache file I/O is synchronous and runs on the blocking executor.
 
+use std::collections::BTreeMap;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use futures::{StreamExt as _, TryStreamExt as _, stream};
 use reqwest::Url;
 use secrecy::{ExposeSecret, SecretString};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use tokio::sync::Semaphore;
 
 use crate::semantic::embedding::RETRY_DELAYS;
 use crate::semantic::mineru::chunker::Chunk;
-use crate::semantic::progress::{Progress, Stage};
+use crate::semantic::progress::{Lane, Progress, TargetId};
 use crate::text::safe_text;
 
 /// Bumped whenever the prompts change, so cached outputs and fingerprints are invalidated.
@@ -125,6 +130,8 @@ pub(crate) struct Enricher {
     api_key: Option<SecretString>,
     cache: EnrichmentCache,
     retry_delays: [Duration; 2],
+    /// Chat requests in flight, shared by every attachment.
+    requests: Semaphore,
 }
 
 #[derive(Deserialize)]
@@ -160,50 +167,59 @@ impl Enricher {
             api_key,
             cache: EnrichmentCache::new(cache_dir),
             retry_delays: RETRY_DELAYS,
+            requests: Semaphore::new(config.concurrency.max(1)),
         })
     }
 
-    /// Sets `enrichment` on every chunk a configured target applies to. Requests are sequential;
-    /// `progress` sees a [`Stage::Enrich`] count over the chunks that any target applies to.
+    /// Sets `enrichment` on every chunk a configured target applies to. Requests run concurrently
+    /// within the enricher's shared limit; outputs keep the chunk and target order. `progress`
+    /// sees one [`Lane::Enrich`] unit per chunk target, whether answered by a request or the cache.
     pub(crate) async fn enrich(
         &self,
         title: &str,
         chunks: &mut [Chunk],
+        id: TargetId,
         progress: &dyn Progress,
     ) -> Result<EnrichStats, EnrichError> {
+        let items: Vec<(usize, Target)> = chunks
+            .iter()
+            .enumerate()
+            .flat_map(|(index, chunk)| {
+                self.config.targets.iter().filter(|target| target.applies_to(chunk)).map(move |target| (index, *target))
+            })
+            .collect();
+        progress.queued(id, Lane::Enrich, items.len() as u64);
+        let view: &[Chunk] = chunks;
+        let results: Vec<(usize, String, bool)> = stream::iter(items)
+            .map(|(index, target)| async move {
+                let input = user_prompt(target, title, view, index, self.config.window_chars);
+                let key = self.cache_key(target, &input);
+                let result = match self.cache.get(&key).await? {
+                    Some(text) => (index, text, false),
+                    None => {
+                        let text = self.complete(&input).await?;
+                        self.cache.put(&key, &text).await?;
+                        (index, text, true)
+                    }
+                };
+                progress.advance(id, Lane::Enrich, 1);
+                Ok::<_, EnrichError>(result)
+            })
+            .buffered(self.config.concurrency.max(1))
+            .try_collect()
+            .await?;
         let mut stats = EnrichStats::default();
-        let applies = |chunk: &Chunk| self.config.targets.iter().any(|target| target.applies_to(chunk));
-        let total = chunks.iter().filter(|chunk| applies(chunk)).count();
-        let mut done = 0;
-        for index in 0..chunks.len() {
-            if !applies(&chunks[index]) {
-                continue;
-            }
-            progress.stage(Stage::Enrich {
-                done,
-                total,
-            });
-            done += 1;
-            let mut outputs = Vec::new();
-            for target in &self.config.targets {
-                if !target.applies_to(&chunks[index]) {
-                    continue;
-                }
-                let input = user_prompt(*target, title, chunks, index, self.config.window_chars);
-                let key = self.cache_key(*target, &input);
-                if let Some(text) = self.cache.get(&key).await? {
-                    stats.cache_hits += 1;
-                    outputs.push(text);
-                    continue;
-                }
-                let text = self.complete(&input).await?;
-                self.cache.put(&key, &text).await?;
+        let mut outputs: BTreeMap<usize, Vec<String>> = BTreeMap::new();
+        for (index, text, requested) in results {
+            if requested {
                 stats.requests += 1;
-                outputs.push(text);
+            } else {
+                stats.cache_hits += 1;
             }
-            if !outputs.is_empty() {
-                chunks[index].enrichment = Some(outputs.join(" "));
-            }
+            outputs.entry(index).or_default().push(text);
+        }
+        for (index, texts) in outputs {
+            chunks[index].enrichment = Some(texts.join(" "));
         }
         Ok(stats)
     }
@@ -221,8 +237,14 @@ impl Enricher {
         hex::encode(Sha256::digest(canonical.to_string().as_bytes()))
     }
 
-    /// One chat completion, retried like embedding requests on transport errors, 429 and 5xx.
+    /// One chat completion, retried like embedding requests on transport errors, 429 and 5xx,
+    /// inside one slot of the shared request limit.
     async fn complete(&self, input: &str) -> Result<String, EnrichError> {
+        let _slot = self
+            .requests
+            .acquire()
+            .await
+            .map_err(|error| EnrichError::Transport(format!("request limit closed: {error}")))?;
         let mut attempt = 0;
         loop {
             match self.request(input).await {
@@ -573,7 +595,7 @@ mod tests {
             chunk("$$x$$", &["equation"], &["1 Intro"]),
         ];
         let stats = enricher(&server, &[Target::Context, Target::Equations], dir.path(), Some("secret"))
-            .enrich("Paper", &mut chunks, &NoProgress)
+            .enrich("Paper", &mut chunks, 0, &NoProgress)
             .await
             .expect("enriches");
         assert_eq!(
@@ -601,9 +623,9 @@ mod tests {
         let make = || vec![chunk("Prose", &["text"], &["1 Intro"])];
         let enricher = enricher(&server, &[Target::Context], dir.path(), None);
         let mut first = make();
-        assert_eq!(enricher.enrich("Paper", &mut first, &NoProgress).await.expect("first").requests, 1);
+        assert_eq!(enricher.enrich("Paper", &mut first, 0, &NoProgress).await.expect("first").requests, 1);
         let mut second = make();
-        let stats = enricher.enrich("Paper", &mut second, &NoProgress).await.expect("second");
+        let stats = enricher.enrich("Paper", &mut second, 0, &NoProgress).await.expect("second");
         assert_eq!(
             stats,
             EnrichStats {
@@ -616,7 +638,7 @@ mod tests {
         assert!(dir.path().join("enrichment").read_dir().expect("dir").count() == 1);
         // A different title changes the prompt and therefore the key.
         let mut other = make();
-        assert_eq!(enricher.enrich("Other paper", &mut other, &NoProgress).await.expect("third").requests, 1);
+        assert_eq!(enricher.enrich("Other paper", &mut other, 0, &NoProgress).await.expect("third").requests, 1);
     }
 
     #[tokio::test]
@@ -629,7 +651,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("dir");
         let enricher = enricher(&server, &[Target::Context], dir.path(), None);
         let mut chunks = vec![chunk("Prose", &["text"], &[])];
-        let error = enricher.enrich("Paper", &mut chunks, &NoProgress).await.expect_err("fails");
+        let error = enricher.enrich("Paper", &mut chunks, 0, &NoProgress).await.expect_err("fails");
         assert!(error.to_string().contains("500") && error.to_string().contains("model crashed"), "{error}");
         assert_eq!(chunks[0].enrichment, None);
         failing.assert_calls(3);
@@ -639,12 +661,12 @@ mod tests {
             when.method(POST).path("/v1/chat/completions");
             then.status(400).body("no such model");
         });
-        assert!(enricher.enrich("Paper", &mut chunks, &NoProgress).await.is_err());
+        assert!(enricher.enrich("Paper", &mut chunks, 0, &NoProgress).await.is_err());
         rejected.assert_calls(1);
         rejected.delete();
 
         reply(&server, "<think>only thoughts</think>");
-        let error = enricher.enrich("Paper", &mut chunks, &NoProgress).await.expect_err("empty");
+        let error = enricher.enrich("Paper", &mut chunks, 0, &NoProgress).await.expect_err("empty");
         assert!(matches!(error, EnrichError::Response(_)), "{error}");
         assert!(!dir.path().join("enrichment").exists(), "nothing was cached");
     }
@@ -667,5 +689,54 @@ mod tests {
         changed.model = "other".into();
         let other = Enricher::new(&changed, None, dir.path()).expect("enricher");
         assert_ne!(key, other.cache_key(Target::Context, "input"));
+    }
+
+    #[tokio::test]
+    async fn requests_in_flight_stay_within_the_limit_shared_by_all_attachments() {
+        const DELAY: Duration = Duration::from_millis(150);
+        let server = MockServer::start();
+        let mock = server.mock(|when, then| {
+            when.method(POST).path("/v1/chat/completions");
+            then.status(200).delay(DELAY).json_body(json!({"choices": [{"message": {"content": "Note."}}]}));
+        });
+        let dir = tempfile::tempdir().expect("dir");
+        let mut limited = config(&server, &[Target::Context]);
+        limited.concurrency = 2;
+        let enricher = Enricher::new(&limited, None, dir.path()).expect("enricher");
+        let make = |prefix: &str| (0..4).map(|n| chunk(&format!("{prefix} {n}"), &["text"], &[])).collect::<Vec<_>>();
+        let (mut first, mut second) = (make("first"), make("second"));
+        let started = std::time::Instant::now();
+        let (a, b) = tokio::join!(
+            enricher.enrich("Paper", &mut first, 0, &NoProgress),
+            enricher.enrich("Paper", &mut second, 1, &NoProgress)
+        );
+        let elapsed = started.elapsed();
+        assert_eq!(a.expect("first").requests + b.expect("second").requests, 8);
+        mock.assert_calls(8);
+        assert!(elapsed >= DELAY * 4, "at most two requests in flight: {elapsed:?}");
+        assert!(elapsed < DELAY * 8, "requests overlap: {elapsed:?}");
+    }
+
+    #[tokio::test]
+    async fn concurrent_requests_keep_chunk_and_target_order() {
+        let server = MockServer::start();
+        for (passage, answer, delay) in [("one", "First.", 120), ("two", "Second.", 10), ("three", "Third.", 60)] {
+            server.mock(move |when, then| {
+                when.method(POST).path("/v1/chat/completions").body_includes(format!("<passage>\\n{passage}\\n"));
+                then.status(200)
+                    .delay(Duration::from_millis(delay))
+                    .json_body(json!({"choices": [{"message": {"content": answer}}]}));
+            });
+        }
+        let dir = tempfile::tempdir().expect("dir");
+        let mut chunks =
+            vec![chunk("one", &["text"], &["A"]), chunk("two", &["text"], &["B"]), chunk("three", &["text"], &["C"])];
+        let stats = enricher(&server, &[Target::Context], dir.path(), None)
+            .enrich("Paper", &mut chunks, 0, &NoProgress)
+            .await
+            .expect("enriches");
+        assert_eq!(stats.requests, 3);
+        let enrichments: Vec<_> = chunks.iter().map(|chunk| chunk.enrichment.as_deref()).collect();
+        assert_eq!(enrichments, [Some("First."), Some("Second."), Some("Third.")]);
     }
 }

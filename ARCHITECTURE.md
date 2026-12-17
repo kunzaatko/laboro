@@ -67,7 +67,7 @@ flowchart LR
 | Module | Owns | Must not know about |
 |---|---|---|
 | `delivery::cli` | `index` and `mcp` argument parsing, exit codes | Zotero/MinerU/Qdrant internals |
-| `delivery::output` | configuration header, live progress bar or plain lines, summary table, the `tracing` writer that suspends the bar | the domain's control flow |
+| `delivery::output` | configuration header, planning spinner, per-lane and overall progress bars or plain lines, summary table, the `tracing` writer that suspends the display | the domain's control flow |
 | `delivery::status` | `index status`: sections gathered independently (Qdrant, Zotero listing, coverage, caches), text and JSON | writes of any kind |
 | `delivery::mcp` | MCP tool surface (`tools`, `models`, `server`) | semantic internals beyond the `Searcher` |
 | `zotero` | bounded Zotero capability: generated SDK, local-first reads, web writes, `indexing_service` (attachment listing for indexing) | semantic internals, MCP presentation |
@@ -75,16 +75,18 @@ flowchart LR
 | `semantic::mineru::client` | the MinerU `/v1/tasks` HTTP client, origin-scoped bearer auth, health check | caching, chunking |
 | `semantic::mineru::document` | hand-written, unknown-tolerant serde types for `structured_content.json` | MinerU transport |
 | `semantic::mineru::chunker` | `ChunkingConfig`, packing units into chunks, page Markdown, `CHUNKER_VERSION`; `units` (element policy, unit building), `table` (HTML to Markdown), `references` (cross-reference labels) | Zotero metadata, Qdrant, I/O |
-| `semantic::enrich` | optional chat-endpoint enrichment, its disk cache and `ENRICHMENT_PROMPT_VERSION` | chunking, Qdrant |
+| `semantic::enrich` | optional chat-endpoint enrichment, its disk cache, the shared `[enrichment].concurrency` request limit and `ENRICHMENT_PROMPT_VERSION` | chunking, Qdrant |
 | `semantic::eval` | `index eval`: query file, hit matching, recall@k and MRR | writes of any kind |
 | `semantic::cache` | result-ZIP cache: key, validation, atomic publication | MinerU transport |
 | `semantic::payload` | Zotero parent/attachment projection through a constant field allowlist | chunking |
 | `semantic::index` | pure functions: fingerprint, `parent_hash`, UUIDv5 point IDs, four-root payload composition, `PAYLOAD_VERSION` | I/O |
-| `semantic::embedding` | OpenAI-compatible embeddings client: batching, dimension probe, bounded retry; embed-text composition | Qdrant |
+| `semantic::embedding` | OpenAI-compatible embeddings client: batching, dimension probe, bounded retry, the shared `[embedding].concurrency` request limit; embed-text composition | Qdrant |
 | `semantic::qdrant` | the only `qdrant-client` user: `ensure_collection`, the one `PAYLOAD_INDEXES` list, state scroll, upsert, delete/set-payload by filter, dense/keyword/hybrid queries, BM25 index parameters and the server version | embedding, Zotero |
-| `semantic::extract` | resolves selectors to targets and runs extraction into the cache | embedding, Qdrant |
-| `semantic::sync` | classification, deletion planning, coverage counts, the sync/dry-run/rebuild loop | transport details |
-| `semantic::progress` | the display-only `Progress` hook (targets and their stages) and `NoProgress` | rendering |
+| `semantic::extract` | resolves selectors to targets (concurrent lookups), weighs them and runs extraction into the cache | embedding, Qdrant |
+| `semantic::pipeline` | the two lanes: extraction ahead (`[mineru].concurrency`), processing (`DOCUMENTS_IN_FLIGHT`); `PLANNING_CONCURRENCY` | services, Zotero, Qdrant |
+| `semantic::pages` | page counts of local PDFs (`lopdf` metadata) and MinerU results, size-based estimates | everything else |
+| `semantic::sync` | classification, deletion planning, coverage counts, the per-target sync/dry-run/rebuild work run through the pipeline | transport details |
+| `semantic::progress` | the display-only `Progress` hook (planning steps, target weights, stages, lane units) and `NoProgress` | rendering |
 | `semantic::search` | `SearchMode`, filter mapping, hit mapping, mode selection and the version check | MCP presentation |
 | `semantic::lock` | advisory file lock for writing index commands | everything else |
 
@@ -138,9 +140,14 @@ flowchart TD
 10. **Dry runs and `index status` are read-only**: Zotero, the cache directory
     and the collection only; no MinerU, embedding endpoint, Qdrant writes or
     lock. Status classifies with the same planner as the dry run.
-11. **Progress is display-only.** `extract`, `sync` and `eval` report targets
-    and stages through `&dyn Progress`; nothing the hook does feeds back into
-    the run, and `NoProgress` is a complete implementation.
+11. **Progress is display-only.** `status`, `extract`, `sync` and `eval`
+    report planning steps, targets, stages and lane units through
+    `&dyn Progress`; nothing the hook does feeds back into the run, and
+    `NoProgress` is a complete implementation.
+12. **Concurrency keeps per-attachment guarantees.** Extraction runs ahead of
+    the other stages; an attachment's points are upserted only once all of
+    them are embedded, a failure fails only its attachment, and deletions of
+    absent attachments run after every target has finished.
 
 ## Error handling
 

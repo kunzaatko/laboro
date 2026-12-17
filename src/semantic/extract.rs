@@ -3,12 +3,16 @@
 //!
 //! Extraction success is the presence of a valid cache entry; failures are
 //! reported per target and nothing else is recorded. Rerunning converges.
+//! Planning looks targets up concurrently ([`PLANNING_CONCURRENCY`]) and keeps
+//! the result order deterministic; `index extract` runs the pipeline's
+//! extraction lane only.
 
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use bytes::Bytes;
+use futures::{StreamExt as _, stream};
 
 use thiserror::Error;
 use tokio_util::sync::CancellationToken;
@@ -18,7 +22,9 @@ use crate::semantic::mineru::MineruConfig;
 use crate::semantic::mineru::chunker::{ChunkingConfig, chunk_document};
 use crate::semantic::mineru::client::{MineruClient, MineruError};
 use crate::semantic::mineru::document::{self, DocumentError};
-use crate::semantic::progress::{Progress, Stage};
+use crate::semantic::pages::{self, PageCount};
+use crate::semantic::pipeline::{self, PLANNING_CONCURRENCY};
+use crate::semantic::progress::{Lane, Progress, Stage, Step, TargetId, TargetWeight};
 use crate::text::safe_text;
 use crate::zotero::contracts::ReadError;
 use crate::zotero::indexing::IndexingSource;
@@ -151,6 +157,8 @@ pub(crate) struct Prepared {
     pub(crate) parent: ResolvedParentItem,
     pub(crate) metadata: ResolvedAttachmentMetadata,
     pub(crate) key: CacheKey,
+    /// The local PDF of a target that needs extraction, for its page count. Never displayed.
+    pub(crate) local_path: Option<PathBuf>,
 }
 
 impl TargetRow {
@@ -273,26 +281,67 @@ impl<S: IndexingSource> ExtractService<S> {
     }
 
     /// Resolves the selectors into targets and inspects each one's cache
-    /// status. Never opens Web byte streams and never writes.
-    pub(crate) async fn plan(&self, selectors: &SelectorUnion) -> Result<ExtractPlan, ExtractError> {
+    /// status. Never opens Web byte streams and never writes. Lookups run
+    /// concurrently; the rows come out sorted by parent and attachment key.
+    pub(crate) async fn plan(
+        &self,
+        selectors: &SelectorUnion,
+        progress: &dyn Progress,
+    ) -> Result<ExtractPlan, ExtractError> {
         selectors.require_selection()?;
         let mut rows = Vec::new();
+        progress.step(Step::ListingLibrary);
         let parents = self.resolve_parents(selectors, &mut rows).await?;
+        let total = parents.len();
+        let mut done = 0;
+        progress.step(Step::ListingAttachments {
+            done,
+            total,
+        });
+        let listings: Vec<_> = stream::iter(&parents)
+            .map(|parent| async move { (parent, self.source.attachment_metadata(parent).await) })
+            .buffered(PLANNING_CONCURRENCY)
+            .inspect(|_| {
+                done += 1;
+                progress.step(Step::ListingAttachments {
+                    done,
+                    total,
+                });
+            })
+            .collect()
+            .await;
         let mut seen = BTreeSet::new();
-        for parent in parents {
-            let metadata = match self.source.attachment_metadata(&parent).await {
-                Ok(metadata) => metadata,
-                Err(_) => {
-                    rows.push(TargetRow::new(parent.key.clone(), String::new()));
-                    continue;
-                }
+        let mut pending = Vec::new();
+        for (parent, listing) in listings {
+            let Ok(metadata) = listing else {
+                rows.push(TargetRow::new(parent.key.clone(), String::new()));
+                continue;
             };
             for resolution in metadata {
                 if seen.insert((parent.key.clone(), resolution.key.clone())) {
-                    rows.push(self.plan_target(&parent, resolution.key, resolution.result).await);
+                    pending.push((parent, resolution.key, resolution.result));
                 }
             }
         }
+        let total = pending.len();
+        let mut done = 0;
+        progress.step(Step::InspectingAttachments {
+            done,
+            total,
+        });
+        let inspected: Vec<TargetRow> = stream::iter(pending)
+            .map(|(parent, key, result)| self.plan_target(parent, key, result))
+            .buffered(PLANNING_CONCURRENCY)
+            .inspect(|_| {
+                done += 1;
+                progress.step(Step::InspectingAttachments {
+                    done,
+                    total,
+                });
+            })
+            .collect()
+            .await;
+        rows.extend(inspected);
         rows.sort_by(|left, right| {
             (&left.parent_key, &left.attachment_key, &left.selector).cmp(&(
                 &right.parent_key,
@@ -378,7 +427,7 @@ impl<S: IndexingSource> ExtractService<S> {
             Err(_) => return row,
         };
         match self.inspect(&metadata).await {
-            Ok((status, key)) => {
+            Ok((status, key, local_path)) => {
                 row.attachment_title = metadata.title().map(str::to_owned);
                 row.filename = Some(metadata.freshness.filename.clone());
                 row.byte_length = metadata.freshness.byte_length;
@@ -387,6 +436,7 @@ impl<S: IndexingSource> ExtractService<S> {
                     parent: parent.clone(),
                     metadata,
                     key,
+                    local_path,
                 });
             }
             Err(error) => {
@@ -396,7 +446,11 @@ impl<S: IndexingSource> ExtractService<S> {
         row
     }
 
-    async fn inspect(&self, metadata: &ResolvedAttachmentMetadata) -> Result<(TargetStatus, CacheKey), ExtractError> {
+    /// The target's cache status and key, and the local PDF of a cache miss stored locally.
+    async fn inspect(
+        &self,
+        metadata: &ResolvedAttachmentMetadata,
+    ) -> Result<(TargetStatus, CacheKey, Option<PathBuf>), ExtractError> {
         if metadata.freshness.library != self.source.library() {
             return Err(ExtractError::IdentityMismatch);
         }
@@ -408,7 +462,7 @@ impl<S: IndexingSource> ExtractService<S> {
             self.config.ocr_mode.as_str(),
         );
         if self.cached(&key).await? {
-            return Ok((TargetStatus::Cached, key));
+            return Ok((TargetStatus::Cached, key, None));
         }
         // Resolution yields a local reference or a deferred Web descriptor;
         // it never opens the Web byte stream.
@@ -416,15 +470,15 @@ impl<S: IndexingSource> ExtractService<S> {
         if target.freshness != metadata.freshness {
             return Err(ExtractError::SourceChanged);
         }
-        let source = match target.source {
+        let (source, local_path) = match target.source {
             AttachmentSource::LocalStored {
-                ..
-            } => "local-file",
+                path,
+            } => ("local-file", Some(path)),
             AttachmentSource::WebBinary {
                 ..
-            } => "web-binary",
+            } => ("web-binary", None),
         };
-        Ok((TargetStatus::NeedsExtraction(source), key))
+        Ok((TargetStatus::NeedsExtraction(source), key, local_path))
     }
 
     /// Whether a valid cache entry exists. An invalid entry is a miss.
@@ -437,74 +491,170 @@ impl<S: IndexingSource> ExtractService<S> {
             .map_err(ExtractError::from)
     }
 
-    /// Extracts every target that needs it, reporting each terminal outcome's line to `progress`
-    /// as soon as it is known.
+    /// The weights of `targets` (plan rows by id): pages of the cached result, else of the local
+    /// PDF, else estimated from the file size. Reads files concurrently on the blocking executor.
+    pub(crate) async fn weigh(
+        &self,
+        targets: &[(TargetId, &TargetRow)],
+        progress: &dyn Progress,
+    ) -> Vec<(TargetId, PageCount)> {
+        let total = targets.len();
+        let mut done = 0;
+        progress.step(Step::CountingPages {
+            done,
+            total,
+        });
+        stream::iter(targets)
+            .map(|(id, row)| async move { (*id, self.page_count(row).await) })
+            .buffered(PLANNING_CONCURRENCY)
+            .inspect(|_| {
+                done += 1;
+                progress.step(Step::CountingPages {
+                    done,
+                    total,
+                });
+            })
+            .collect()
+            .await
+    }
+
+    async fn page_count(&self, row: &TargetRow) -> PageCount {
+        let bytes = row.byte_length;
+        let Some(prepared) = &row.prepared else {
+            return PageCount::estimate(bytes);
+        };
+        let count = if row.is_cached() {
+            let cache = Arc::clone(&self.cache);
+            let key = prepared.key.clone();
+            tokio::task::spawn_blocking(move || {
+                let pages =
+                    cache.read_structured_content(&key).ok().and_then(|structured| pages::result_pages(&structured));
+                pages.map_or_else(|| PageCount::estimate(bytes), PageCount::exact)
+            })
+            .await
+        } else {
+            let path = prepared.local_path.clone();
+            tokio::task::spawn_blocking(move || PageCount::of_pdf(path.as_deref(), bytes)).await
+        };
+        count.unwrap_or_else(|_| PageCount::estimate(bytes))
+    }
+
+    /// Extracts every target that needs it, up to `[mineru].concurrency` at a time, reporting
+    /// each terminal outcome's line to `progress` as soon as it is known. Outcomes of targets that
+    /// need no extraction come first, the others in completion order.
     pub(crate) async fn execute(
         &self,
         plan: ExtractPlan,
         cancel: &CancellationToken,
         progress: &dyn Progress,
     ) -> Vec<TargetOutcome> {
-        progress.planned(plan.rows.len());
         let mut outcomes = Vec::with_capacity(plan.rows.len());
-        for row in &plan.rows {
+        let mut to_extract = Vec::new();
+        for (id, row) in plan.rows.iter().enumerate() {
             let outcome = match (row.status, &row.prepared) {
+                (TargetStatus::NeedsExtraction(_), Some(_)) => {
+                    to_extract.push((id, row));
+                    continue;
+                }
                 (TargetStatus::Skipped, _) => {
                     TargetOutcome::new(row, OutcomeKind::Skipped, "not a compatible PDF attachment")
                 }
                 (TargetStatus::Unavailable(reason), _) => TargetOutcome::new(row, OutcomeKind::Failed, reason),
                 (TargetStatus::Cached, _) => TargetOutcome::new(row, OutcomeKind::Cached, "valid extraction exists"),
                 (TargetStatus::NeedsExtraction(_), None) => TargetOutcome::new(row, OutcomeKind::Failed, "unplanned"),
-                (TargetStatus::NeedsExtraction(_), Some(_)) if cancel.is_cancelled() => {
-                    TargetOutcome::new(row, OutcomeKind::Failed, "cancelled before this target")
-                }
-                (TargetStatus::NeedsExtraction(_), Some(prepared)) => {
-                    progress.started(&row.label());
-                    match self.extract_one(prepared, cancel, progress).await {
-                        Ok(chunks) => TargetOutcome::new(
-                            row,
-                            OutcomeKind::Extracted,
-                            format!("extraction cached ({chunks} chunks)"),
-                        ),
-                        Err(error) => {
-                            TargetOutcome::new(row, OutcomeKind::Failed, format!("extraction failed: {error}"))
-                        }
-                    }
-                }
             };
-            progress.finished(Some(&outcome.line()));
+            progress.note(&outcome.line());
             outcomes.push(outcome);
         }
+        let weights: Vec<TargetWeight> = self
+            .weigh(&to_extract, progress)
+            .await
+            .into_iter()
+            .map(|(id, count)| TargetWeight {
+                id,
+                pages: count.pages,
+                estimated: count.estimated,
+                extract: true,
+                write: false,
+            })
+            .collect();
+        progress.planned(&weights);
+        pipeline::extraction_lane(
+            to_extract,
+            self.config.concurrency,
+            |(id, row)| async move {
+                let outcome = match &row.prepared {
+                    _ if cancel.is_cancelled() => {
+                        TargetOutcome::new(row, OutcomeKind::Failed, "cancelled before this target")
+                    }
+                    None => TargetOutcome::new(row, OutcomeKind::Failed, "unplanned"),
+                    Some(prepared) => {
+                        progress.started(id, &row.label());
+                        match self.extract_one(id, prepared, cancel, progress).await {
+                            Ok(chunks) => TargetOutcome::new(
+                                row,
+                                OutcomeKind::Extracted,
+                                format!("extraction cached ({chunks} chunks)"),
+                            ),
+                            Err(error) => {
+                                TargetOutcome::new(row, OutcomeKind::Failed, format!("extraction failed: {error}"))
+                            }
+                        }
+                    }
+                };
+                (id, outcome)
+            },
+            |(id, outcome): (TargetId, TargetOutcome)| {
+                progress.finished(id, Some(&outcome.line()));
+                outcomes.push(outcome);
+            },
+        )
+        .await;
         outcomes
     }
 
     /// Extracts one target and returns the number of chunks the result yields.
     async fn extract_one(
         &self,
+        id: TargetId,
         prepared: &Prepared,
         cancel: &CancellationToken,
         progress: &dyn Progress,
     ) -> Result<usize, ExtractError> {
-        progress.stage(Stage::Extract);
-        let structured = self.extract_to_cache(prepared, cancel).await?;
-        progress.stage(Stage::Chunk);
-        match chunk_document(&document::parse(&structured)?, &self.chunking).len() {
+        let structured = self.extract_target(id, prepared, cancel, progress).await?;
+        progress.stage(id, Stage::Chunk);
+        let chunking = self.chunking.clone();
+        let count = tokio::task::spawn_blocking(move || {
+            document::parse(&structured).map(|parsed| chunk_document(&parsed, &chunking).len())
+        })
+        .await
+        .map_err(|error| ExtractError::Blocking(error.to_string()))??;
+        match count {
             0 => Err(no_chunks(&self.config)),
             count => Ok(count),
         }
     }
 
-    /// The target's `structured_content.json`: read from the cache on a hit, otherwise
-    /// extracted through MinerU and published first.
-    pub(crate) async fn structured_content(
+    /// The extraction lane's work for one target: extracts it into the cache, reports its real
+    /// page count and returns its `structured_content.json`.
+    pub(crate) async fn extract_target(
         &self,
-        row: &TargetRow,
+        id: TargetId,
+        prepared: &Prepared,
         cancel: &CancellationToken,
+        progress: &dyn Progress,
     ) -> Result<Vec<u8>, ExtractError> {
-        let prepared = row.prepared.as_ref().ok_or(ExtractError::SourceChanged)?;
-        if !row.is_cached() {
-            return self.extract_to_cache(prepared, cancel).await;
+        progress.stage(id, Stage::Extract);
+        let (structured, pages) = self.extract_to_cache(prepared, cancel).await?;
+        if let Some(pages) = pages {
+            progress.pages(id, pages);
+            progress.advance(id, Lane::Extract, u64::from(pages));
         }
+        Ok(structured)
+    }
+
+    /// The target's cached `structured_content.json`.
+    pub(crate) async fn read_cached(&self, prepared: &Prepared) -> Result<Vec<u8>, ExtractError> {
         let cache = Arc::clone(&self.cache);
         let key = prepared.key.clone();
         tokio::task::spawn_blocking(move || cache.read_structured_content(&key))
@@ -514,8 +664,12 @@ impl<S: IndexingSource> ExtractService<S> {
     }
 
     /// Downloads the PDF, runs it through MinerU, validates the result, publishes it and
-    /// returns its `structured_content.json`.
-    async fn extract_to_cache(&self, prepared: &Prepared, cancel: &CancellationToken) -> Result<Vec<u8>, ExtractError> {
+    /// returns its `structured_content.json` and page count.
+    async fn extract_to_cache(
+        &self,
+        prepared: &Prepared,
+        cancel: &CancellationToken,
+    ) -> Result<(Vec<u8>, Option<u32>), ExtractError> {
         let resolved = self.source.resolve_attachment_bytes(&prepared.metadata).await?;
         if resolved.freshness != prepared.metadata.freshness {
             return Err(ExtractError::SourceChanged);
@@ -548,11 +702,11 @@ impl<S: IndexingSource> ExtractService<S> {
         };
         let cache = Arc::clone(&self.cache);
         let key = prepared.key.clone();
-        tokio::task::spawn_blocking(move || -> Result<Vec<u8>, ExtractError> {
+        tokio::task::spawn_blocking(move || -> Result<(Vec<u8>, Option<u32>), ExtractError> {
             let structured = cache::read_structured_content(std::io::Cursor::new(&zip))?;
-            document::parse(&structured)?;
+            let pages = pages::document_pages(&document::parse(&structured)?);
             cache.publish(&key, &zip)?;
-            Ok(structured)
+            Ok((structured, pages))
         })
         .await
         .map_err(|error| ExtractError::Blocking(error.to_string()))?

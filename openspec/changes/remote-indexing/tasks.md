@@ -8,16 +8,16 @@
 
 ## 3. Pipeline
 
-- [ ] 3.1 Page counts: read from local PDFs during planning (`lopdf` metadata load), from cached results, size-based estimate otherwise; tests with small fixture PDFs.
-- [ ] 3.2 Shared request limits in `Enricher` and `EmbeddingClient` (semaphores; concurrent requests within one attachment keep chunk order); tests that the in-flight maximum is respected (httpmock with delays).
-- [ ] 3.3 `semantic::pipeline`: the extraction lane (`buffer_unordered` by `[mineru].concurrency`, unbounded completion channel) and the processing lane (`DOCUMENTS_IN_FLIGHT`), used by `sync`, `rebuild` and `extract`; cancellation; deletions after all targets.
-- [ ] 3.4 Tests: extraction keeps running while processing is blocked; per-attachment failure isolation; nothing written before all chunks are embedded; summary counts unchanged.
+- [x] 3.1 Page counts: read from local PDFs during planning (`lopdf` metadata load), from cached results, size-based estimate otherwise; tests with small fixture PDFs.
+- [x] 3.2 Shared request limits in `Enricher` and `EmbeddingClient` (semaphores; concurrent requests within one attachment keep chunk order); tests that the in-flight maximum is respected (httpmock with delays).
+- [x] 3.3 `semantic::pipeline`: the extraction lane (`buffer_unordered` by `[mineru].concurrency`, unbounded completion channel) and the processing lane (`DOCUMENTS_IN_FLIGHT`), used by `sync`, `rebuild` and `extract`; cancellation; deletions after all targets.
+- [x] 3.4 Tests: extraction keeps running while processing is blocked; per-attachment failure isolation; nothing written before all chunks are embedded; summary counts unchanged.
 
 ## 4. Progress
 
-- [ ] 4.1 Progress events with target ids, weights and lane advances; `NoProgress` stays complete.
-- [ ] 4.2 Multi-bar terminal display (lanes with in-flight targets, overall by pages with estimate); line output unchanged off a terminal; header shows concurrency.
-- [ ] 4.3 Planning steps on a terminal for `status`, `sync`, `rebuild` and `extract` (spinner naming the step, inspected/total attachments); concurrent Zotero lookups during planning with a fixed bound (`PLANNING_CONCURRENCY`, 8).
+- [x] 4.1 Progress events with target ids, weights and lane advances; `NoProgress` stays complete.
+- [x] 4.2 Multi-bar terminal display (lanes with in-flight targets, overall by pages with estimate); line output unchanged off a terminal; header shows concurrency.
+- [x] 4.3 Planning steps on a terminal for `status`, `sync`, `rebuild` and `extract` (spinner naming the step, inspected/total attachments); concurrent Zotero lookups during planning with a fixed bound (`PLANNING_CONCURRENCY`, 8).
 
 ## 5. Documentation
 

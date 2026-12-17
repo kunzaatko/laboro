@@ -1,6 +1,7 @@
 //! `index status`: a read-only report of the configuration, Qdrant, library coverage and caches.
 //!
-//! Status never contacts MinerU or the embedding endpoint, never writes and takes no lock. Each
+//! Status never contacts MinerU or the embedding endpoint, never writes and takes no lock. On a
+//! terminal, a spinner names the step it is on while it collects. Each
 //! section is gathered on its own: a failing service fills its section with the error (naming the
 //! configured URL) and the report goes on. Coverage classifies the listing with the same planner
 //! as `index sync --dry-run`.
@@ -14,6 +15,7 @@ use crate::config::ResolvedConfig;
 use crate::semantic::cache::{MineruCache, Usage};
 use crate::semantic::enrich;
 use crate::semantic::extract::{ExtractPlan, SelectorUnion};
+use crate::semantic::progress::{Progress, Step};
 use crate::semantic::qdrant::{CollectionStatus, KeywordIndexState, QdrantStore};
 use crate::semantic::sync::{self, Coverage};
 use crate::text::safe_text;
@@ -98,8 +100,14 @@ pub(crate) struct StatusReport {
     pub(crate) enrichment_cache: Section<CacheSection>,
 }
 
-/// Gathers every section. Failures end up in their section, never in the result.
-pub(crate) async fn gather(file: Option<&Path>, resolved: &ResolvedConfig, selectors: &SelectorUnion) -> StatusReport {
+/// Gathers every section, naming each step through `progress`. Failures end up in their section,
+/// never in the result.
+pub(crate) async fn gather(
+    file: Option<&Path>,
+    resolved: &ResolvedConfig,
+    selectors: &SelectorUnion,
+    progress: &dyn Progress,
+) -> StatusReport {
     let search = resolved.search();
     let qdrant_config = resolved.qdrant();
     let qdrant_url = qdrant_config.url.origin().ascii_serialization();
@@ -117,6 +125,7 @@ pub(crate) async fn gather(file: Option<&Path>, resolved: &ResolvedConfig, selec
         .map_err(anyhow::Error::from)
         .and_then(|key| Ok(QdrantStore::new(&qdrant_config, key)?))
         .map_err(|error| in_qdrant(&format!("{error:#}")));
+    progress.step(Step::ConnectingQdrant);
     let qdrant = match &store {
         Ok(store) => match store.collection_status(&search.keyword).await {
             Ok(status) => Section::Ok(status),
@@ -126,8 +135,9 @@ pub(crate) async fn gather(file: Option<&Path>, resolved: &ResolvedConfig, selec
     };
 
     let zotero_url = resolved.zotero_capability_value(None).local_base_url;
+    progress.step(Step::ConnectingZotero);
     let plan = match super::cli::extract_service(resolved, false).await {
-        Ok(service) => service.plan(selectors).await.map_err(anyhow::Error::from),
+        Ok(service) => service.plan(selectors, progress).await.map_err(anyhow::Error::from),
         Err(error) => Err(error),
     }
     .map_err(|error| format!("Zotero at {zotero_url}: {error:#}"));
@@ -138,12 +148,13 @@ pub(crate) async fn gather(file: Option<&Path>, resolved: &ResolvedConfig, selec
     let coverage = match (&plan, &store, qdrant.ok()) {
         (Err(_), ..) => Section::error("needs the Zotero listing (see the zotero section)"),
         (_, Err(_), _) | (_, _, None) => Section::error("needs Qdrant (see the qdrant section)"),
-        (Ok(plan), Ok(store), Some(_)) => match coverage(resolved, plan, store, selectors).await {
+        (Ok(plan), Ok(store), Some(_)) => match coverage(resolved, plan, store, selectors, progress).await {
             Ok(coverage) => Section::Ok(coverage),
             Err(error) => Section::error(format!("{error:#}")),
         },
     };
 
+    progress.step(Step::ScanningCaches);
     let cache_dir = resolved.storage().cache_dir.clone();
     let mineru_cache = cache_section(cache_dir.join("mineru"), {
         let cache = MineruCache::new(&cache_dir);
@@ -178,9 +189,10 @@ async fn coverage(
     plan: &ExtractPlan,
     store: &QdrantStore,
     selectors: &SelectorUnion,
+    progress: &dyn Progress,
 ) -> anyhow::Result<Coverage> {
     let embedding = resolved.embedding()?;
-    let (dimension, state) = sync::collection_state(store, &embedding).await?;
+    let (dimension, state) = sync::collection_state(store, &embedding, progress).await?;
     let (mineru, chunking, enrichment, search) =
         (resolved.mineru(), resolved.chunking(), resolved.enrichment(), resolved.search());
     let settings = sync::Settings {
@@ -327,9 +339,12 @@ mod tests {
                 embedding_model: Some("qwen3-embedding:0.6b".into()),
                 embedding_url: Some("http://localhost:11434/v1".into()),
                 embedding_dimensions: Some(1024),
+                embedding_concurrency: Some(4),
                 mineru_url: "http://127.0.0.1:8000/".into(),
                 mineru_tier: "standard".into(),
+                mineru_concurrency: 2,
                 enrichment_model: Some("gemma4:e2b".into()),
+                enrichment_concurrency: Some(4),
                 search_mode: Some(SearchMode::Hybrid),
             },
             scope: Scope {

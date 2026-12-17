@@ -22,6 +22,7 @@ use crate::semantic::enrich::Enricher;
 use crate::semantic::eval;
 use crate::semantic::extract::{ExtractPlan, ExtractService, OutcomeKind, SelectorUnion, TargetStatus};
 use crate::semantic::lock::IndexLock;
+use crate::semantic::progress::{NoProgress, Progress, Step};
 use crate::semantic::qdrant::QdrantStore;
 use crate::semantic::search::SearchMode;
 use crate::semantic::sync;
@@ -275,13 +276,18 @@ async fn run_index_extract(source: ConfigSource, selectors: IndexSelectors) -> a
     let resolved = load_config(source)?;
     print_header("laboro index extract", file.as_deref(), &resolved, None);
     let _lock = write_lock(&resolved, selectors.dry_run)?;
+    let reporter = Reporter::stderr("pages");
+    reporter.step(Step::ConnectingZotero);
     let service = extract_service(&resolved, !selectors.dry_run).await?;
-    let plan = service.plan(&selectors.union()).await?;
-    print!("{}", render_plan(&plan));
+    let plan = service.plan(&selectors.union(), &reporter).await?;
     if selectors.dry_run {
+        reporter.finish();
+        print!("{}", render_plan(&plan));
         return Ok(exit_code(plan.has_failures()));
     }
+    reporter.suspend(|| print!("{}", render_plan(&plan)));
     if plan.needs_extraction() {
+        reporter.step(Step::CheckingMineru);
         service.ensure_server().await?;
     }
     let cancel = tokio_util::sync::CancellationToken::new();
@@ -292,7 +298,6 @@ async fn run_index_extract(source: ConfigSource, selectors: IndexSelectors) -> a
         }
     });
     let started = std::time::Instant::now();
-    let reporter = Reporter::stderr();
     let outcomes = service.execute(plan, &cancel, &reporter).await;
     listener.abort();
     reporter.finish();
@@ -338,7 +343,7 @@ async fn run_index_eval(source: ConfigSource, args: EvalArgs) -> anyhow::Result<
     let resolved = load_config(source)?;
     let searcher = mcp::server::semantic_search(&resolved).map_err(anyhow::Error::msg)?;
     print_header("laboro index eval", file.as_deref(), &resolved, Some(searcher.effective_mode(args.mode)));
-    let reporter = Reporter::stderr();
+    let reporter = Reporter::stderr("queries");
     let report = eval::run(&searcher, &queries, args.limit, args.mode, &reporter).await;
     reporter.finish();
     let report = report?;
@@ -358,7 +363,16 @@ async fn run_index_status(source: ConfigSource, args: StatusArgs) -> anyhow::Res
     }
     let file = config_file(&source);
     let resolved = load_config(source)?;
-    let report = status::gather(file.as_deref(), &resolved, &selectors).await;
+    // The spinner goes to stderr on a terminal only, and never with `--json`.
+    let reporter = (!args.json).then(|| Reporter::stderr("pages"));
+    let progress: &dyn Progress = match &reporter {
+        Some(reporter) => reporter,
+        None => &NoProgress,
+    };
+    let report = status::gather(file.as_deref(), &resolved, &selectors, progress).await;
+    if let Some(reporter) = &reporter {
+        reporter.finish();
+    }
     if args.json {
         println!("{}", serde_json::to_string_pretty(&report)?);
     } else {
@@ -396,6 +410,13 @@ async fn sync_collection(
     } else {
         Some(EmbeddingClient::new(&embedding, resolved.embedding_api_key()?)?)
     };
+    // A dry run's plan is its output, so it goes to stdout, with only the planning spinner live.
+    let reporter = if dry_run {
+        Reporter::stdout()
+    } else {
+        Reporter::stderr("pages")
+    };
+    reporter.step(Step::ConnectingZotero);
     let service = extract_service(&resolved, !dry_run).await?;
     let mineru = resolved.mineru();
     let chunking = resolved.chunking();
@@ -426,12 +447,6 @@ async fn sync_collection(
         },
     };
     let started = std::time::Instant::now();
-    // A dry run's plan is its output, so it goes to stdout without a live display.
-    let reporter = if dry_run {
-        Reporter::stdout()
-    } else {
-        Reporter::stderr()
-    };
     let summary = sync::run(&service, &store, &settings, selectors, mode, &reporter).await;
     reporter.finish();
     let summary = summary?;

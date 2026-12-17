@@ -4,13 +4,17 @@
 //! (plus `"dimensions"` only when configured). Results are re-ordered by the
 //! response `index`. Rate limits (429), server errors (5xx) and connection
 //! failures are retried with a small fixed backoff; everything else fails fast.
+//! At most `[embedding].concurrency` requests are in flight per client, shared by
+//! every caller; a retry keeps its slot.
 
 use std::time::Duration;
 
+use futures::{StreamExt as _, TryStreamExt as _, stream};
 use reqwest::{StatusCode, Url};
 use secrecy::{ExposeSecret, SecretString};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use tokio::sync::Semaphore;
 
 use crate::text::safe_text;
 
@@ -73,6 +77,9 @@ pub(crate) struct EmbeddingClient {
     batch_size: usize,
     api_key: Option<SecretString>,
     retry_delays: [Duration; 2],
+    /// Requests in flight, shared by every attachment.
+    requests: Semaphore,
+    concurrency: usize,
 }
 
 #[derive(Deserialize)]
@@ -100,6 +107,8 @@ impl EmbeddingClient {
             batch_size: config.batch_size,
             api_key,
             retry_delays: RETRY_DELAYS,
+            requests: Semaphore::new(config.concurrency.max(1)),
+            concurrency: config.concurrency.max(1),
         })
     }
 
@@ -114,14 +123,41 @@ impl EmbeddingClient {
 
     /// Embeds `texts` in batches of `batch_size`, preserving input order.
     pub(crate) async fn embed(&self, texts: &[String]) -> Result<Vec<Vec<f32>>, EmbeddingError> {
-        let mut vectors = Vec::with_capacity(texts.len());
-        for batch in texts.chunks(self.batch_size) {
-            vectors.extend(self.embed_batch(batch).await?);
-        }
+        self.embed_with(texts, &|_| {}).await
+    }
+
+    /// Embeds `texts` like [`Self::embed`], with up to `concurrency` batches in flight (within the
+    /// client's shared limit); `embedded` sees the size of every finished batch.
+    pub(crate) async fn embed_with(
+        &self,
+        texts: &[String],
+        embedded: &(dyn Fn(usize) + Sync),
+    ) -> Result<Vec<Vec<f32>>, EmbeddingError> {
+        // The futures are built before the stream so that the stream holds no closure over
+        // borrowed batches (which would keep callers' futures from being `Send`).
+        let requests: Vec<_> =
+            texts.chunks(self.batch_size.max(1)).map(|batch| self.embed_reported(batch, embedded)).collect();
+        let batches: Vec<Vec<Vec<f32>>> = stream::iter(requests).buffered(self.concurrency).try_collect().await?;
+        Ok(batches.into_iter().flatten().collect())
+    }
+
+    async fn embed_reported(
+        &self,
+        batch: &[String],
+        embedded: &(dyn Fn(usize) + Sync),
+    ) -> Result<Vec<Vec<f32>>, EmbeddingError> {
+        let vectors = self.embed_batch(batch).await?;
+        embedded(batch.len());
         Ok(vectors)
     }
 
+    /// One batch request, retried inside its slot of the shared limit.
     async fn embed_batch(&self, batch: &[String]) -> Result<Vec<Vec<f32>>, EmbeddingError> {
+        let _slot = self
+            .requests
+            .acquire()
+            .await
+            .map_err(|error| EmbeddingError::Transport(format!("request limit closed: {error}")))?;
         let mut body = json!({"model": self.model, "input": batch});
         if let (Some(dimensions), Some(object)) = (self.dimensions, body.as_object_mut()) {
             object.insert("dimensions".into(), dimensions.into());
@@ -199,6 +235,16 @@ mod tests {
     use super::*;
 
     fn client(server: &MockServer, dimensions: Option<u32>, batch_size: usize, key: Option<&str>) -> EmbeddingClient {
+        limited_client(server, dimensions, batch_size, key, 4)
+    }
+
+    fn limited_client(
+        server: &MockServer,
+        dimensions: Option<u32>,
+        batch_size: usize,
+        key: Option<&str>,
+        concurrency: usize,
+    ) -> EmbeddingClient {
         let config = EmbeddingConfig {
             base_url: Url::parse(&server.url("/v1/")).expect("url"),
             model: "m".into(),
@@ -208,7 +254,7 @@ mod tests {
             query_prefix: String::new(),
             document_prefix: String::new(),
             embed_parts: Vec::new(),
-            concurrency: 4,
+            concurrency,
         };
         let mut client =
             EmbeddingClient::new(&config, key.map(|key| SecretString::from(key.to_owned()))).expect("client");
@@ -306,5 +352,47 @@ mod tests {
         });
         assert!(client(&server, None, 32, None).embed(&texts(1)).await.is_err());
         mock.assert_calls(3);
+    }
+
+    #[tokio::test]
+    async fn requests_in_flight_stay_within_the_limit_shared_by_all_callers() {
+        const DELAY: Duration = Duration::from_millis(150);
+        let server = MockServer::start();
+        let mock = server.mock(|when, then| {
+            when.method(POST).path("/v1/embeddings");
+            then.status(200).delay(DELAY).json_body(json!({"data": [{"index": 0, "embedding": [1.0]}]}));
+        });
+        let client = limited_client(&server, None, 1, None, 2);
+        let finished = std::sync::Mutex::new(0);
+        let count = |size: usize| *finished.lock().expect("lock") += size;
+        let started = std::time::Instant::now();
+        // Two attachments of four batches each against a limit of two: at least four rounds.
+        let (one, two) = (texts(4), texts(4));
+        let (first, second) = tokio::join!(client.embed_with(&one, &count), client.embed(&two));
+        let elapsed = started.elapsed();
+        assert_eq!(first.expect("first").len(), 4);
+        assert_eq!(second.expect("second").len(), 4);
+        mock.assert_calls(8);
+        assert_eq!(*finished.lock().expect("lock"), 4, "every finished batch is reported");
+        assert!(elapsed >= DELAY * 4, "at most two requests in flight: {elapsed:?}");
+        assert!(elapsed < DELAY * 8, "requests overlap: {elapsed:?}");
+    }
+
+    #[tokio::test]
+    async fn concurrent_batches_keep_the_input_order() {
+        let server = MockServer::start();
+        for index in 0..4 {
+            server.mock(move |when, then| {
+                when.method(POST)
+                    .path("/v1/embeddings")
+                    .json_body(json!({"model": "m", "input": [format!("t{index}")]}));
+                // Later batches answer first.
+                then.status(200)
+                    .delay(Duration::from_millis(40 * (4 - index)))
+                    .json_body(json!({"data": [{"index": 0, "embedding": [index as f32]}]}));
+            });
+        }
+        let vectors = limited_client(&server, None, 1, None, 4).embed(&texts(4)).await.expect("embeds");
+        assert_eq!(vectors, vec![vec![0.0], vec![1.0], vec![2.0], vec![3.0]]);
     }
 }
