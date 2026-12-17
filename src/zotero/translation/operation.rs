@@ -1,15 +1,17 @@
 //! The two translation operations shared by the MCP tools and the `laboro item` commands.
 //!
 //! [`lookup`] translates identifiers, checks the library for duplicates and, with `add`, creates
-//! the new items through the web API in batches of at most 50. [`enrich`] resolves library items,
-//! derives an identifier for each, translates it and plans the merge; with `apply` it patches the
-//! filled fields with the item's version as `If-Unmodified-Since-Version`. Without `add`/`apply`
-//! nothing is written and the result is the same per-item report the write would give
-//! (`design.md` D7, D8).
+//! the new items in batches of at most 50 and attaches an open-access PDF to each. [`enrich`]
+//! resolves library items, derives an identifier for each, translates it and plans the merge; with
+//! `apply` it patches the filled fields with the item's version as `If-Unmodified-Since-Version` and
+//! attaches a PDF to items that have none. Without `add`/`apply` nothing is written or downloaded
+//! and the result is the same per-item report the write would give (`design.md` D7, D8, D11).
 //!
-//! Reads go through the driver's selected read service (local-first); translations run
-//! `[translator].concurrency` at a time and come from the translator cache when it has them
-//! (D10). A write that succeeded drops the cache entry it used; `refresh` bypasses the cache.
+//! Reads go through the driver's selected read service (local-first); writes go to the local API
+//! when Zotero offers local writes, else to the web API (D12, [`Writer`]).
+//! Translations and open-access lookups run `[translator].concurrency` at a time and come from the
+//! translator cache when it has them (D10). A write that succeeded drops the cache entry it used;
+//! `refresh` bypasses the cache.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -23,8 +25,10 @@ use super::client::{TranslatorClient, TranslatorError};
 use super::convert::{Translation, convert};
 use super::identifier::{Identifier, carries_any, identifiers_of};
 use super::merge::{FieldConflict, plan};
+use super::pdf::{self, Candidate, PdfFinder, PdfVersion};
+use super::writer::{PdfFile, Writer};
 use crate::zotero::contracts::{ReadError, SearchParams, WriteError};
-use crate::zotero::driver::{DriverError, SelectedReadService, SelectedWriteService, ZoteroDriver};
+use crate::zotero::driver::{DriverError, SelectedReadService, ZoteroDriver};
 use crate::zotero::generated::zotero_web::types;
 use crate::zotero::indexing::IndexingSource as _;
 use crate::zotero::indexing_service::IndexingSourceError;
@@ -54,6 +58,16 @@ pub(crate) enum Phase {
         done: usize,
         total: usize,
     },
+    FindingPdfs {
+        done: usize,
+        total: usize,
+    },
+    AttachingPdfs {
+        done: usize,
+        total: usize,
+    },
+    /// Waiting for the user to allow local writes in Zotero.
+    OpeningWriter,
 }
 
 impl fmt::Display for Phase {
@@ -73,6 +87,15 @@ impl fmt::Display for Phase {
                 done,
                 total,
             } => write!(f, "writing items {done}/{total}"),
+            Self::FindingPdfs {
+                done,
+                total,
+            } => write!(f, "looking for open-access PDFs {done}/{total}"),
+            Self::AttachingPdfs {
+                done,
+                total,
+            } => write!(f, "downloading and attaching PDFs {done}/{total}"),
+            Self::OpeningWriter => f.write_str("opening write access (answer Zotero's prompt if it asks)"),
         }
     }
 }
@@ -86,6 +109,16 @@ pub(crate) enum OperationError {
     Schema(String),
     #[error(transparent)]
     Selection(#[from] IndexingSourceError),
+    /// Neither the local nor the web API can take the writes.
+    #[error("{driver}; the local API cannot take them either: {local}")]
+    NoWriter {
+        driver: DriverError,
+        local: String,
+    },
+    /// The local API was chosen but refused the writes (the user denied access, or the prompt
+    /// failed); nothing was written, and the web API is not used instead.
+    #[error(transparent)]
+    LocalWrites(#[from] crate::zotero::local_write::LocalWriteError),
 }
 
 /// Fetches the Zotero schema (local API first) that decides the valid fields per item type.
@@ -98,11 +131,206 @@ pub(crate) async fn item_types(zotero: &ZoteroDriver) -> Result<ItemTypeCatalog,
 #[derive(Debug, Clone)]
 pub(crate) struct Report<T> {
     pub(crate) results: Vec<T>,
-    /// `web-api` when anything was written, else the read backend (`local-api` or `web-api`).
+    /// The API written to (`local-api` or `web-api`) when anything was written, else the read
+    /// backend.
     pub(crate) source: &'static str,
     /// The highest library or item version a write returned.
     pub(crate) version: Option<i64>,
     pub(crate) warnings: Vec<String>,
+}
+
+/// Opens the writer of an operation (once, before its first write).
+async fn open_writer<'a>(
+    zotero: &'a ZoteroDriver,
+    warnings: &mut Vec<String>,
+    progress: &(dyn Fn(Phase) + Sync),
+) -> Result<Writer<'a>, OperationError> {
+    progress(Phase::OpeningWriter);
+    let (writer, note) = Writer::select(zotero).await?;
+    warnings.extend(note);
+    Ok(writer)
+}
+
+// =========================================================================
+// Open-access PDFs
+// =========================================================================
+
+/// What happened (or would happen) with a PDF for an item.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum PdfStatus {
+    /// The item already has a PDF attachment; nothing is looked up.
+    Present,
+    /// An open-access PDF is known; `add`/`apply` downloads and attaches it.
+    WouldAttach,
+    /// Attached as a child of the item.
+    Attached,
+    /// No open-access PDF is known, or no candidate URL served a PDF.
+    NoneFound,
+    /// The lookup or the upload failed; the item's own result stands.
+    Failed,
+}
+
+/// The PDF part of a result.
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub(crate) struct PdfReport {
+    pub(crate) status: PdfStatus,
+    /// Which version the PDF is (`would_attach`, `attached`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) version: Option<PdfVersion>,
+    /// Where it is (or would be) downloaded from.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) url: Option<String>,
+    /// The attachment item (`attached`, `present`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) key: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) message: Option<String>,
+}
+
+impl PdfReport {
+    fn new(status: PdfStatus) -> Self {
+        Self {
+            status,
+            version: None,
+            url: None,
+            key: None,
+            message: None,
+        }
+    }
+
+    fn with_message(mut self, message: impl Into<String>) -> Self {
+        self.message = Some(message.into());
+        self
+    }
+
+    fn at(mut self, candidate: &Candidate) -> Self {
+        self.version = Some(candidate.version);
+        self.url = Some(candidate.url.clone());
+        self
+    }
+}
+
+/// The PDF plan of one work: the report a preview gives and what a write would try.
+#[derive(Debug, Clone)]
+struct PdfPlan {
+    report: PdfReport,
+    candidates: Vec<Candidate>,
+    /// The DOI whose open-access lookup the plan used.
+    doi: Option<String>,
+}
+
+impl PdfPlan {
+    fn done(report: PdfReport) -> Self {
+        Self {
+            report,
+            candidates: Vec::new(),
+            doi: None,
+        }
+    }
+}
+
+/// Finds the PDF candidates of the work with `identifiers` (one resolver request, or none when
+/// cached).
+async fn plan_pdf(pdfs: &PdfFinder, identifiers: &[Identifier], refresh: bool) -> PdfPlan {
+    let (doi, arxiv) = pdf::sources(identifiers);
+    if doi.is_none() && arxiv.is_none() {
+        return PdfPlan::done(
+            PdfReport::new(PdfStatus::NoneFound).with_message("no DOI or arXiv ID to find an open-access PDF by"),
+        );
+    }
+    let mut entries = Vec::new();
+    let mut problem = None;
+    if let Some(doi) = &doi {
+        match pdfs.resolve(doi, refresh).await {
+            Ok(found) => entries = found,
+            Err(error) => problem = Some(error.to_string()),
+        }
+    }
+    let candidates = pdf::candidates(&entries, arxiv.as_deref());
+    let report = match (candidates.first(), problem) {
+        (Some(first), problem) => {
+            let report = PdfReport::new(PdfStatus::WouldAttach).at(first);
+            match problem {
+                Some(problem) => report.with_message(problem),
+                None => report,
+            }
+        }
+        (None, Some(problem)) => PdfReport::new(PdfStatus::Failed).with_message(problem),
+        (None, None) => PdfReport::new(PdfStatus::NoneFound).with_message("no open-access PDF is known"),
+    };
+    PdfPlan {
+        report,
+        candidates,
+        doi,
+    }
+}
+
+/// Downloads the first candidate that is a PDF and attaches it to `parent`.
+async fn attach_pdf(
+    writer: &Writer<'_>,
+    pdfs: &PdfFinder,
+    parent: &str,
+    title: Option<&str>,
+    plan: &PdfPlan,
+) -> PdfReport {
+    if plan.report.status != PdfStatus::WouldAttach {
+        return plan.report.clone();
+    }
+    let mut tried = Vec::new();
+    for candidate in &plan.candidates {
+        let bytes = match pdfs.download(&candidate.url).await {
+            Ok(bytes) => bytes,
+            Err(reason) => {
+                tried.push(format!("{} ({reason})", candidate.url));
+                continue;
+            }
+        };
+        let file_name = pdf::file_name(title, &candidate.url);
+        let file = PdfFile {
+            parent,
+            url: &candidate.url,
+            version: candidate.version,
+            file_name: &file_name,
+            bytes: &bytes,
+        };
+        return match writer.attach_pdf(&file).await {
+            Ok(key) => {
+                if let Some(doi) = &plan.doi {
+                    pdfs.consumed(doi).await;
+                }
+                PdfReport {
+                    key: Some(key),
+                    ..PdfReport::new(PdfStatus::Attached).at(candidate)
+                }
+            }
+            Err(error) => PdfReport::new(PdfStatus::Failed).at(candidate).with_message(upload_failure(&error)),
+        };
+    }
+    PdfReport::new(PdfStatus::NoneFound).with_message(format!("no candidate served a PDF: {}", tried.join("; ")))
+}
+
+fn upload_failure(error: &WriteError) -> String {
+    match error {
+        WriteError::Api {
+            status: 413,
+            ..
+        } => "the zotero.org file storage quota is exhausted (HTTP 413); the PDF was not attached".to_owned(),
+        other => format!("attaching the PDF failed: {other}"),
+    }
+}
+
+/// The child PDF attachment of `key`, if any (stored or linked; not a link to a web page).
+async fn pdf_child(read: &SelectedReadService<'_>, key: &str) -> Result<Option<String>, ReadError> {
+    let children = read.attachment_children(key).await?.data;
+    Ok(children.into_iter().find_map(|child| {
+        let data = serde_json::to_value(&child.data).ok()?;
+        let text = |field: &str| data.get(field).and_then(Value::as_str).unwrap_or_default().to_owned();
+        (text("itemType") == "attachment"
+            && text("contentType") == "application/pdf"
+            && text("linkMode") != "linked_url")
+            .then_some(child.key)
+    }))
 }
 
 // =========================================================================
@@ -153,6 +381,11 @@ pub(crate) struct LookupResult {
     /// Why the status is `invalid`, `not_found` or `failed`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) message: Option<String>,
+    /// The open-access PDF (`found`: would attach; `added`: attached or not).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) pdf: Option<PdfReport>,
+    #[serde(skip)]
+    pdf_plan: Option<PdfPlan>,
 }
 
 impl LookupResult {
@@ -167,6 +400,8 @@ impl LookupResult {
             notes: Vec::new(),
             warnings: Vec::new(),
             message: None,
+            pdf: None,
+            pdf_plan: None,
         }
     }
 
@@ -211,6 +446,14 @@ impl LibraryItem {
             key: parent.key,
             version: parent.version.0,
             data: parent.data,
+        }
+    }
+
+    fn from_item(item: &types::Item) -> Self {
+        Self {
+            key: item.key.clone(),
+            version: item.version,
+            data: serde_json::to_value(&item.data).unwrap_or(Value::Null),
         }
     }
 
@@ -279,12 +522,7 @@ async fn library_matches(
             cursor: None,
         };
         for item in read.search_items_advanced(&params).await?.data {
-            let data = serde_json::to_value(&item.data).unwrap_or(Value::Null);
-            let candidate = LibraryItem {
-                key: item.key.clone(),
-                version: item.version,
-                data,
-            };
+            let candidate = LibraryItem::from_item(&item);
             if candidate.is_regular()
                 && carries_any(&candidate.data, identifiers)
                 && !matches.iter().any(|known| known.key == candidate.key)
@@ -326,11 +564,10 @@ pub(crate) async fn lookup(
     progress: &(dyn Fn(Phase) + Sync),
 ) -> Result<Report<LookupResult>, OperationError> {
     let read = zotero.read_service()?;
-    let write = if request.add {
-        Some(zotero.write_service()?)
-    } else {
-        None
-    };
+    if request.add {
+        // Fail before any lookup when nothing could take the writes.
+        zotero.write_service().map(|_| ()).or_else(|error| zotero.has_local_api().then_some(()).ok_or(error))?;
+    }
     let mut results = Vec::with_capacity(request.identifiers.len());
     let mut warnings = Vec::new();
     let mut pending: Vec<(usize, Identifier)> = Vec::new();
@@ -377,6 +614,7 @@ pub(crate) async fn lookup(
         .buffered(translator.concurrency().max(1));
     let mut done = 0;
     let mut to_create: Vec<(usize, Identifier, Value)> = Vec::new();
+    let mut pdf_works: Vec<(usize, Vec<Identifier>)> = Vec::new();
     while let Some((index, identifier, looked)) = lookups.next().await {
         done += 1;
         progress(Phase::LookingUp {
@@ -398,8 +636,9 @@ pub(crate) async fn lookup(
         };
         let item = placed(&looked.translation.item, &request.collections, &request.tags);
         result.item = Some(item.clone());
+        result.warnings = looked.translation.warnings.clone();
+        let identifiers = work_identifiers(&identifier, &looked.translation);
         result.notes = looked.translation.notes;
-        result.warnings = looked.translation.warnings;
         match looked.duplicates {
             Err(message) => {
                 result.status = LookupStatus::Failed;
@@ -416,7 +655,8 @@ pub(crate) async fn lookup(
                 if !keys.is_empty() {
                     result.warnings.push(format!("created although the library holds it: {}", keys.join(", ")));
                 }
-                if write.is_some() {
+                pdf_works.push((index, identifiers));
+                if request.add {
                     to_create.push((index, identifier, item));
                 }
             }
@@ -424,18 +664,46 @@ pub(crate) async fn lookup(
     }
     drop(lookups);
 
-    let mut version = None;
-    if let Some(write) = &write {
-        version = create(write, translator, to_create, &mut results, progress).await;
+    // The PDF each new item would get (a resolver request per DOI unless cached; no download).
+    let pdf_total = pdf_works.len();
+    progress(Phase::FindingPdfs {
+        done: 0,
+        total: pdf_total,
+    });
+    let mut plans =
+        futures::stream::iter(pdf_works)
+            .map(|(index, identifiers)| async move {
+                (index, plan_pdf(translator.pdfs(), &identifiers, request.refresh).await)
+            })
+            .buffered(translator.concurrency().max(1));
+    let mut planned = 0;
+    while let Some((index, plan)) = plans.next().await {
+        planned += 1;
+        progress(Phase::FindingPdfs {
+            done: planned,
+            total: pdf_total,
+        });
+        results[index].pdf = Some(plan.report.clone());
+        results[index].pdf_plan = Some(plan);
+    }
+    drop(plans);
+
+    let mut written = None;
+    if !to_create.is_empty() {
+        let writer = open_writer(zotero, &mut warnings, progress).await?;
+        let version = create(&writer, translator, to_create, &mut results, progress).await;
+        attach_new_pdfs(&writer, translator.pdfs(), &mut results, progress).await;
+        written = Some((writer.source(), version));
+    }
+    for result in &mut results {
+        if result.status != LookupStatus::Found && result.status != LookupStatus::Added {
+            result.pdf = None;
+        }
     }
     Ok(Report {
         results,
-        source: if version.is_some() {
-            "web-api"
-        } else {
-            read.source_label()
-        },
-        version,
+        source: written.map_or(read.source_label(), |(source, _)| source),
+        version: written.and_then(|(_, version)| version),
         warnings,
     })
 }
@@ -460,7 +728,7 @@ fn placed(item: &Map<String, Value>, collections: &[String], tags: &[String]) ->
 
 /// Creates the queued items in batches of at most 50; returns the highest library version.
 async fn create(
-    write: &SelectedWriteService<'_>,
+    writer: &Writer<'_>,
     translator: &TranslatorClient,
     queued: Vec<(usize, Identifier, Value)>,
     results: &mut [LookupResult],
@@ -474,28 +742,12 @@ async fn create(
             done,
             total,
         });
-        let mut indices = Vec::with_capacity(batch.len());
-        let mut items = Vec::with_capacity(batch.len());
-        for (index, identifier, item) in batch {
-            match serde_json::from_value::<types::ItemData>(item.clone()) {
-                Ok(data) => {
-                    indices.push((*index, identifier));
-                    items.push(data);
-                }
-                Err(error) => {
-                    results[*index].status = LookupStatus::Failed;
-                    results[*index].message = Some(format!("the translated item is not valid item data: {error}"));
-                }
-            }
-        }
         done += batch.len();
-        if items.is_empty() {
-            continue;
-        }
-        match write.create_items(items).await {
+        let items: Vec<Value> = batch.iter().map(|(_, _, item)| item.clone()).collect();
+        match writer.create_items(&items).await {
             Ok(outcomes) => {
-                for ((index, identifier), outcome) in indices.into_iter().zip(outcomes) {
-                    let result = &mut results[index];
+                for ((index, identifier, _), outcome) in batch.iter().zip(outcomes) {
+                    let result = &mut results[*index];
                     match outcome {
                         Ok(written) => {
                             translator.consumed(identifier).await;
@@ -512,14 +764,36 @@ async fn create(
                 }
             }
             Err(error) => {
-                for (index, _) in indices {
-                    results[index].status = LookupStatus::Failed;
-                    results[index].message = Some(error.to_string());
+                for (index, _, _) in batch {
+                    results[*index].status = LookupStatus::Failed;
+                    results[*index].message = Some(error.to_string());
                 }
             }
         }
     }
     version
+}
+
+/// Attaches the planned PDF to every created item; a PDF failure leaves the item as created.
+async fn attach_new_pdfs(
+    writer: &Writer<'_>,
+    pdfs: &PdfFinder,
+    results: &mut [LookupResult],
+    progress: &(dyn Fn(Phase) + Sync),
+) {
+    let total = results.iter().filter(|result| result.status == LookupStatus::Added).count();
+    let added = results.iter_mut().filter(|result| result.status == LookupStatus::Added);
+    for (done, result) in added.enumerate() {
+        progress(Phase::AttachingPdfs {
+            done,
+            total,
+        });
+        let (Some(key), Some(plan)) = (result.key.clone(), result.pdf_plan.take()) else {
+            continue;
+        };
+        let title = result.item.as_ref().and_then(|item| item.get("title")).and_then(Value::as_str).map(str::to_owned);
+        result.pdf = Some(attach_pdf(writer, pdfs, &key, title.as_deref(), &plan).await);
+    }
 }
 
 // =========================================================================
@@ -575,12 +849,23 @@ pub(crate) struct EnrichResult {
     /// The item version after the write (`filled`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) version: Option<i64>,
+    /// The item's PDF: `present`, or what was (would be) attached.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) pdf: Option<PdfReport>,
     /// The version the item was read at; the patch is conditional on it.
     #[serde(skip)]
     read_version: Option<i64>,
     /// The identifier whose translation the plan used.
     #[serde(skip)]
     used: Option<Identifier>,
+    /// The translated item data the plan merged, to plan again against a fresh read.
+    #[serde(skip)]
+    translated: Option<Map<String, Value>>,
+    /// The identifiers of the work, for its PDF.
+    #[serde(skip)]
+    work: Vec<Identifier>,
+    #[serde(skip)]
+    pdf_plan: Option<PdfPlan>,
 }
 
 impl EnrichResult {
@@ -596,8 +881,12 @@ impl EnrichResult {
             warnings: Vec::new(),
             message: None,
             version: None,
+            pdf: None,
             read_version: None,
             used: None,
+            translated: None,
+            work: Vec::new(),
+            pdf_plan: None,
         }
     }
 
@@ -647,7 +936,7 @@ pub(crate) struct EnrichRequest {
 
 /// A selection entry on its way through [`enrich`].
 enum Entry {
-    Done(EnrichResult),
+    Done(Box<EnrichResult>),
     /// An identifier to find in the library once it is translated.
     Find {
         label: String,
@@ -659,6 +948,12 @@ enum Entry {
         identifier: Identifier,
         warnings: Vec<String>,
     },
+}
+
+impl Entry {
+    fn done(result: EnrichResult) -> Self {
+        Self::Done(Box::new(result))
+    }
 }
 
 /// An item's identifier: the explicit one, else the first the item carries (D5).
@@ -675,7 +970,7 @@ fn item_entry(item: LibraryItem, label: Option<String>, explicit: Option<&str>) 
             warnings: Vec::new(),
         },
         Err(reason) => {
-            Entry::Done(EnrichResult::for_item(&item, label.as_deref(), EnrichStatus::Skipped).with_message(reason))
+            Entry::done(EnrichResult::for_item(&item, label.as_deref(), EnrichStatus::Skipped).with_message(reason))
         }
     }
 }
@@ -691,7 +986,7 @@ async fn select(zotero: &ZoteroDriver, request: &EnrichRequest) -> Result<Vec<En
                     label: target.label.clone(),
                     identifier,
                 },
-                None => Entry::Done(EnrichResult {
+                None => Entry::done(EnrichResult {
                     selector: label,
                     ..EnrichResult::new(EnrichStatus::Skipped)
                         .with_message("not a recognised DOI, ISBN, PMID or arXiv ID")
@@ -703,7 +998,7 @@ async fn select(zotero: &ZoteroDriver, request: &EnrichRequest) -> Result<Vec<En
         let entry = match zotero.resolve_parent(selector).await {
             Ok(parent) if parent.selected_attachment_key.is_some() => {
                 let item = LibraryItem::from_parent(parent);
-                Entry::Done(
+                Entry::done(
                     EnrichResult::for_item(&item, label.as_deref(), EnrichStatus::Skipped)
                         .with_message("attachments are not enriched"),
                 )
@@ -713,17 +1008,17 @@ async fn select(zotero: &ZoteroDriver, request: &EnrichRequest) -> Result<Vec<En
                 if item.is_regular() {
                     item_entry(item, label, target.identifier.as_deref())
                 } else {
-                    Entry::Done(
+                    Entry::done(
                         EnrichResult::for_item(&item, label.as_deref(), EnrichStatus::Skipped)
                             .with_message(format!("a {} is not enriched", item.item_type())),
                     )
                 }
             }
-            Err(IndexingSourceError::ParentNotFound) => Entry::Done(EnrichResult {
+            Err(IndexingSourceError::ParentNotFound) => Entry::done(EnrichResult {
                 selector: label,
                 ..EnrichResult::new(EnrichStatus::Failed).with_message("no item matches")
             }),
-            Err(error) => Entry::Done(EnrichResult {
+            Err(error) => Entry::done(EnrichResult {
                 selector: label,
                 ..EnrichResult::new(EnrichStatus::Failed).with_message(error.to_string())
             }),
@@ -769,11 +1064,10 @@ pub(crate) async fn enrich(
     progress: &(dyn Fn(Phase) + Sync),
 ) -> Result<Report<EnrichResult>, OperationError> {
     let read = zotero.read_service()?;
-    let write = if request.apply {
-        Some(zotero.write_service()?)
-    } else {
-        None
-    };
+    if request.apply {
+        // Fail before any lookup when nothing could take the writes.
+        zotero.write_service().map(|_| ()).or_else(|error| zotero.has_local_api().then_some(()).ok_or(error))?;
+    }
     progress(Phase::ReadingItems);
     let mut entries = select(zotero, request).await?;
 
@@ -827,7 +1121,7 @@ pub(crate) async fn enrich(
     let mut results: Vec<EnrichResult> = entries
         .into_iter()
         .map(|entry| match entry {
-            Entry::Done(result) => result,
+            Entry::Done(result) => *result,
             Entry::Find {
                 label,
                 ..
@@ -848,20 +1142,95 @@ pub(crate) async fn enrich(
         })
         .collect();
 
-    let mut version = None;
-    if let Some(write) = &write {
-        version = apply(write, translator, &mut results, progress).await;
+    find_pdfs(&read, translator.pdfs(), &mut results, translator.concurrency(), request.refresh, progress).await;
+
+    let mut warnings = Vec::new();
+    let mut written = None;
+    let writes = results.iter().any(|result| {
+        result.status == EnrichStatus::WouldFill
+            || result.pdf.as_ref().is_some_and(|pdf| pdf.status == PdfStatus::WouldAttach)
+    });
+    if request.apply && writes {
+        let writer = open_writer(zotero, &mut warnings, progress).await?;
+        let version = apply(&writer, read.source_label(), translator, catalog, &mut results, progress).await;
+        attach_missing_pdfs(&writer, translator.pdfs(), &mut results, progress).await;
+        written = Some((writer.source(), version));
     }
     Ok(Report {
         results,
-        source: if version.is_some() {
-            "web-api"
-        } else {
-            read.source_label()
-        },
-        version,
-        warnings: Vec::new(),
+        source: written.map_or(read.source_label(), |(source, _)| source),
+        version: written.and_then(|(_, version)| version),
+        warnings,
     })
+}
+
+/// Checks every enriched item for a PDF child and plans one for those without.
+async fn find_pdfs(
+    read: &SelectedReadService<'_>,
+    pdfs: &PdfFinder,
+    results: &mut [EnrichResult],
+    concurrency: usize,
+    refresh: bool,
+    progress: &(dyn Fn(Phase) + Sync),
+) {
+    let works: Vec<(usize, String, Vec<Identifier>)> = results
+        .iter()
+        .enumerate()
+        .filter(|(_, result)| !result.work.is_empty())
+        .filter_map(|(index, result)| Some((index, result.key.clone()?, result.work.clone())))
+        .collect();
+    let total = works.len();
+    progress(Phase::FindingPdfs {
+        done: 0,
+        total,
+    });
+    let mut plans = futures::stream::iter(works)
+        .map(|(index, key, work)| async move {
+            let plan = match pdf_child(read, &key).await {
+                Ok(Some(child)) => PdfPlan::done(PdfReport {
+                    key: Some(child),
+                    ..PdfReport::new(PdfStatus::Present)
+                }),
+                Ok(None) => plan_pdf(pdfs, &work, refresh).await,
+                Err(error) => PdfPlan::done(
+                    PdfReport::new(PdfStatus::Failed).with_message(format!("reading the attachments failed: {error}")),
+                ),
+            };
+            (index, plan)
+        })
+        .buffered(concurrency.max(1));
+    let mut done = 0;
+    while let Some((index, plan)) = plans.next().await {
+        done += 1;
+        progress(Phase::FindingPdfs {
+            done,
+            total,
+        });
+        results[index].pdf = Some(plan.report.clone());
+        results[index].pdf_plan = Some(plan);
+    }
+}
+
+/// Attaches the planned PDFs; a PDF failure leaves the item's own result as it is.
+async fn attach_missing_pdfs(
+    writer: &Writer<'_>,
+    pdfs: &PdfFinder,
+    results: &mut [EnrichResult],
+    progress: &(dyn Fn(Phase) + Sync),
+) {
+    let wanted = |result: &EnrichResult| result.pdf.as_ref().is_some_and(|pdf| pdf.status == PdfStatus::WouldAttach);
+    let total = results.iter().filter(|result| wanted(result)).count();
+    let planned = results.iter_mut().filter(|result| wanted(result));
+    for (done, result) in planned.enumerate() {
+        progress(Phase::AttachingPdfs {
+            done,
+            total,
+        });
+        let (Some(key), Some(plan)) = (result.key.clone(), result.pdf_plan.take()) else {
+            continue;
+        };
+        result.pdf = Some(attach_pdf(writer, pdfs, &key, result.title.as_deref(), &plan).await);
+    }
 }
 
 async fn translate_all(
@@ -902,7 +1271,7 @@ async fn find(
     keys: &mut Vec<String>,
 ) -> Entry {
     let failed = |status: EnrichStatus, message: String| {
-        Entry::Done(EnrichResult {
+        Entry::done(EnrichResult {
             selector: Some(label.to_owned()),
             identifier: Some(identifier.to_string()),
             ..EnrichResult::new(status).with_message(message)
@@ -922,7 +1291,7 @@ async fn find(
     };
     let others: Vec<String> = matches.map(|other| other.key).collect();
     if keys.contains(&item.key) {
-        return Entry::Done(
+        return Entry::done(
             EnrichResult::for_item(&item, Some(label), EnrichStatus::Skipped)
                 .with_message("the item is already selected"),
         );
@@ -952,6 +1321,17 @@ fn planned(
         identifier: Some(identifier.to_string()),
         ..EnrichResult::for_item(item, label, EnrichStatus::Unchanged)
     };
+    result.work = identifiers_of(&item.data);
+    if !result.work.contains(identifier) {
+        result.work.insert(0, identifier.clone());
+    }
+    if let Some(Ok(translation)) = translation {
+        for own in identifiers_of(&Value::Object(translation.item.clone())) {
+            if !result.work.contains(&own) {
+                result.work.push(own);
+            }
+        }
+    }
     let translation = match translation {
         Some(Ok(translation)) => translation,
         Some(Err((true, message))) => {
@@ -983,14 +1363,20 @@ fn planned(
         result.status = EnrichStatus::WouldFill;
         result.read_version = Some(item.version);
         result.used = Some(identifier.clone());
+        result.translated = Some(translation.item.clone());
     }
     result
 }
 
 /// Patches the planned fills one item at a time; returns the highest new item version.
+///
+/// When the writer is not the API the items were read from, each item is read again from the
+/// writer and its fills planned again, because versions of the two APIs are unrelated (D12).
 async fn apply(
-    write: &SelectedWriteService<'_>,
+    writer: &Writer<'_>,
+    read_source: &str,
     translator: &TranslatorClient,
+    catalog: &ItemTypeCatalog,
     results: &mut [EnrichResult],
     progress: &(dyn Fn(Phase) + Sync),
 ) -> Option<i64> {
@@ -1002,18 +1388,21 @@ async fn apply(
             done,
             total,
         });
-        let (Some(key), Some(expected)) = (result.key.clone(), result.read_version) else {
+        let (Some(key), Some(mut expected)) = (result.key.clone(), result.read_version) else {
             continue;
         };
-        let patch = match serde_json::from_value::<types::ItemPatch>(Value::Object(result.filled.clone())) {
-            Ok(patch) => patch,
-            Err(error) => {
-                result.status = EnrichStatus::Failed;
-                result.message = Some(format!("the planned fields are not a valid patch: {error}"));
-                continue;
+        if writer.source() != read_source {
+            match replan(writer, catalog, &key, result).await {
+                Ok(Some(fresh)) => expected = fresh,
+                Ok(None) => continue,
+                Err(message) => {
+                    result.status = EnrichStatus::Failed;
+                    result.message = Some(message);
+                    continue;
+                }
             }
-        };
-        match write.patch_item(&key, expected, patch).await {
+        }
+        match writer.patch_item(&key, expected, &Value::Object(result.filled.clone())).await {
             Ok(written) => {
                 if let Some(identifier) = &result.used {
                     translator.consumed(identifier).await;
@@ -1039,4 +1428,34 @@ async fn apply(
         }
     }
     version
+}
+
+/// Reads `key` from the writer's API and plans its fills again; the version to patch, or `None`
+/// when nothing is left to fill (the result says so).
+async fn replan(
+    writer: &Writer<'_>,
+    catalog: &ItemTypeCatalog,
+    key: &str,
+    result: &mut EnrichResult,
+) -> Result<Option<i64>, String> {
+    let Some(translated) = &result.translated else {
+        return Err("the translation of the plan is missing".to_owned());
+    };
+    let (version, data) = writer
+        .item(key)
+        .await
+        .map_err(|error| format!("reading the item from the {} failed: {error}", writer.source()))?
+        .ok_or_else(|| format!("the item is not in the {}", writer.source()))?;
+    let item_type = data.get("itemType").and_then(Value::as_str).unwrap_or_default().to_owned();
+    let fields =
+        catalog.item_type(&item_type).ok_or_else(|| format!("the Zotero schema has no item type `{item_type}`"))?;
+    let merge = plan(&data, translated, fields);
+    result.filled = merge.fills;
+    result.conflicts = merge.conflicts;
+    if result.filled.is_empty() {
+        result.status = EnrichStatus::Unchanged;
+        result.message = Some(format!("the {} copy has nothing left to fill", writer.source()));
+        return Ok(None);
+    }
+    Ok(Some(version))
 }

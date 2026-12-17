@@ -135,6 +135,12 @@ impl WriteFixtureGuard {
         self.client.get_item(item_key).await
     }
 
+    /// Deletes `item_key` at cleanup too, before the items tracked so far (an item created outside
+    /// the guard; track a parent before its children, so the children go first).
+    pub fn track_item(&mut self, item_key: &str) {
+        self.item_keys.insert(0, item_key.to_owned());
+    }
+
     /// Returns the collection key for this guard's isolated collection.
     pub fn collection_key(&self) -> Option<&str> {
         self.collection_key.as_deref()

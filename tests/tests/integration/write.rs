@@ -540,3 +540,55 @@ async fn write_integration_attachment_write_workflow() {
         let _ = parent;
     }
 }
+
+/// Metadata translation end to end against the web API: adds a public DOI (with its open-access
+/// PDF, if Zotero's resolver knows one) into the guard's collection, then thins a copy of it and
+/// enriches the copy back; the guard trashes everything. Needs the translation server
+/// (`TRANSLATOR_URL`, default `http://127.0.0.1:1969`, as `just services-up` runs it).
+#[tokio::test]
+async fn write_integration_translation_adds_and_enriches_by_identifier() {
+    let mut guard = require_write_guard().await.expect("Failed to create write fixture guard");
+    let driver = require_write_service().await.expect("Failed to create write driver");
+    let translator = std::env::var("TRANSLATOR_URL").unwrap_or_else(|_| "http://127.0.0.1:1969".to_owned());
+    let collection = guard.collection_key().expect("guard collection").to_owned();
+
+    let added = laboro::test_support::translation_lookup(
+        &driver,
+        &translator,
+        vec!["10.1109/CVPR.2016.90".to_owned()],
+        true,
+        vec![collection],
+    )
+    .await
+    .expect("lookup with add");
+    let result = &added["results"][0];
+    let key = result["key"].as_str().unwrap_or_else(|| panic!("no key: {added}")).to_owned();
+    guard.track_item(&key);
+    if let Some(pdf) = result["pdf"]["key"].as_str() {
+        guard.track_item(pdf);
+    }
+    assert_eq!(result["status"], "added", "{added} (is the translation server at {translator} running?)");
+    assert_eq!(added["source"], "web-api");
+    let item = guard.get_item(&key).await.expect("read the added item");
+    let data = serde_json::to_value(&item.data).expect("item data");
+    assert_eq!(data["DOI"], "10.1109/CVPR.2016.90", "type-specific fields reach the library");
+
+    // A thinned copy: the title and DOI only.
+    let thin = guard.create_item("Translation enrich").await.expect("create a thin item");
+    let version = guard.get_item(&thin).await.expect("read the thin item").version;
+    let patch: types::ItemPatch =
+        serde_json::from_value(serde_json::json!({"DOI": "10.1109/CVPR.2016.90"})).expect("patch");
+    guard.patch_item(&thin, version, patch).await.expect("give the thin item a DOI");
+    let enriched = laboro::test_support::translation_enrich(&driver, &translator, &[&thin], true)
+        .await
+        .expect("enrich with apply");
+    let result = &enriched["results"][0];
+    if let Some(pdf) = result["pdf"]["key"].as_str() {
+        guard.track_item(pdf);
+    }
+    assert_eq!(result["status"], "filled", "{enriched}");
+    let data = serde_json::to_value(&guard.get_item(&thin).await.expect("read").data).expect("data");
+    assert!(data["publicationTitle"].as_str().is_some_and(|title| !title.is_empty()), "{data}");
+
+    guard.cleanup().await.expect("Cleanup should succeed");
+}

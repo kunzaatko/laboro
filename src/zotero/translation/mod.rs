@@ -22,6 +22,8 @@ pub(crate) mod convert;
 pub(crate) mod identifier;
 pub(crate) mod merge;
 pub(crate) mod operation;
+pub(crate) mod pdf;
+pub(crate) mod writer;
 
 use std::time::Duration;
 

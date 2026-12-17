@@ -1,9 +1,10 @@
 //! On-disk cache of translation-server answers (`design.md` D10).
 //!
 //! A preview and the write that follows it ask the server for the same identifiers; the cache
-//! makes the second run free. Entries live in `<cache_dir>/translator/<sha256 of kind:value>.json`
+//! makes the second run free. Entries live in `<cache_dir>/translator/<sha256 of the key>.json`
 //! and hold the server's answer (its item array, or the `501` not-found message), the server URL
-//! and the fetch time. They hold translations, never plans: duplicates and merges are recomputed
+//! and the fetch time. A translation is keyed by its normalised identifier (`doi:10.2307/4486062`),
+//! an open-access PDF lookup by `oa:` and the DOI (`oa:doi:10.1371/journal.pone.0000308`, D11). They hold translations, never plans: duplicates and merges are recomputed
 //! against the library on every run. The operations remove an entry once a write that used it
 //! succeeded; unused entries expire after [`TRANSLATION_CACHE_TTL`]. Writes are atomic and an
 //! unreadable entry is a miss, because the MCP server and the CLI may use the cache at once.
@@ -14,8 +15,6 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-
-use super::identifier::Identifier;
 
 /// How long an entry that no write consumed stays valid.
 pub(crate) const TRANSLATION_CACHE_TTL: Duration = Duration::from_secs(7 * 24 * 60 * 60);
@@ -62,17 +61,17 @@ impl TranslationCache {
         }
     }
 
-    fn file_name(identifier: &Identifier) -> String {
-        format!("{}.json", hex::encode(Sha256::digest(identifier.to_string().as_bytes())))
+    fn file_name(key: &str) -> String {
+        format!("{}.json", hex::encode(Sha256::digest(key.as_bytes())))
     }
 
-    /// The answer cached for `identifier` unless it is missing, unreadable, for another identifier
-    /// or older than [`TRANSLATION_CACHE_TTL`] at `now`.
-    pub(crate) fn get(&self, identifier: &Identifier, now: SystemTime) -> Option<Cached> {
-        let bytes = std::fs::read(self.dir.join(Self::file_name(identifier))).ok()?;
+    /// The answer cached for `key` unless it is missing, unreadable, for another key or older
+    /// than [`TRANSLATION_CACHE_TTL`] at `now`.
+    pub(crate) fn get(&self, key: &str, now: SystemTime) -> Option<Cached> {
+        let bytes = std::fs::read(self.dir.join(Self::file_name(key))).ok()?;
         let entry: Entry = serde_json::from_slice(&bytes).ok()?;
         let age = seconds(now).saturating_sub(entry.fetched_at);
-        if entry.identifier != identifier.to_string() || age > TRANSLATION_CACHE_TTL.as_secs() {
+        if entry.identifier != key || age > TRANSLATION_CACHE_TTL.as_secs() {
             return None;
         }
         match (entry.items, entry.not_found) {
@@ -82,32 +81,26 @@ impl TranslationCache {
         }
     }
 
-    /// Stores (or replaces) the answer for `identifier`, fetched from `server` at `now`.
-    pub(crate) fn put(
-        &self,
-        identifier: &Identifier,
-        server: &str,
-        answer: &Cached,
-        now: SystemTime,
-    ) -> std::io::Result<()> {
+    /// Stores (or replaces) the answer for `key`, fetched from `server` at `now`.
+    pub(crate) fn put(&self, key: &str, server: &str, answer: &Cached, now: SystemTime) -> std::io::Result<()> {
         let (items, not_found) = match answer {
             Cached::Found(items) => (Some(items.clone()), None),
             Cached::NotFound(message) => (None, Some(message.clone())),
         };
         let entry = Entry {
-            identifier: identifier.to_string(),
+            identifier: key.to_owned(),
             server: server.to_owned(),
             fetched_at: seconds(now),
             items,
             not_found,
         };
         let bytes = serde_json::to_vec_pretty(&entry).map_err(std::io::Error::other)?;
-        crate::atomic_file::write(&self.dir, &Self::file_name(identifier), &bytes)
+        crate::atomic_file::write(&self.dir, &Self::file_name(key), &bytes)
     }
 
-    /// Removes the entry for `identifier`; a missing entry is fine.
-    pub(crate) fn remove(&self, identifier: &Identifier) -> std::io::Result<()> {
-        match std::fs::remove_file(self.dir.join(Self::file_name(identifier))) {
+    /// Removes the entry for `key`; a missing entry is fine.
+    pub(crate) fn remove(&self, key: &str) -> std::io::Result<()> {
+        match std::fs::remove_file(self.dir.join(Self::file_name(key))) {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
             result => result,
         }
@@ -119,9 +112,10 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+    use crate::zotero::translation::identifier::Identifier;
 
-    fn id(input: &str) -> Identifier {
-        Identifier::parse(input).expect(input)
+    fn id(input: &str) -> String {
+        Identifier::parse(input).expect(input).to_string()
     }
 
     #[test]

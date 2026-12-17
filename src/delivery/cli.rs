@@ -29,11 +29,12 @@ use crate::semantic::sync;
 use crate::text::safe_text;
 use crate::zotero::driver::{TransportEnablement, ZoteroDriver};
 use crate::zotero::indexing_source::ItemSelector;
+use crate::zotero::local_write::LocalKeyStore;
 use crate::zotero::translation::cache::TranslationCache;
 use crate::zotero::translation::client::TranslatorClient;
 use crate::zotero::translation::operation::{
-    self, EnrichRequest, EnrichResult, EnrichStatus, EnrichTarget, LookupRequest, LookupResult, LookupStatus, Phase,
-    Report,
+    self, EnrichRequest, EnrichResult, EnrichStatus, EnrichTarget, LookupRequest, LookupResult, LookupStatus,
+    PdfReport, PdfStatus, Phase, Report,
 };
 
 /// Top-level CLI for the Zotero MCP server and indexing pipeline.
@@ -82,7 +83,8 @@ pub(crate) struct ItemAddArgs {
     /// arxiv.org URLs.
     #[arg(value_name = "IDENTIFIER", required = true)]
     pub(crate) identifiers: Vec<String>,
-    /// Create the items; without it nothing is written.
+    /// Create the items and attach an open-access PDF to each; without it nothing is written or
+    /// downloaded.
     #[arg(long)]
     pub(crate) apply: bool,
     /// Also create items whose identifier the library already holds.
@@ -110,7 +112,8 @@ pub(crate) struct ItemEnrichArgs {
     pub(crate) identifiers: Vec<String>,
     #[command(flatten)]
     pub(crate) scope: IndexScope,
-    /// Write the filled fields; without it nothing is written.
+    /// Write the filled fields and attach an open-access PDF to items without one; without it
+    /// nothing is written or downloaded.
     #[arg(long)]
     pub(crate) apply: bool,
     /// Ask the translation server again instead of using cached answers.
@@ -579,7 +582,8 @@ impl ItemContext {
         if let Some(reporter) = &reporter {
             reporter.step(Step::ConnectingZotero);
         }
-        let zotero = zotero_driver(&resolved).await?;
+        let zotero =
+            zotero_driver(&resolved).await?.with_local_writes(LocalKeyStore::new(&resolved.storage().cache_dir));
         let translator = TranslatorClient::new(&resolved.translator())?
             .with_cache(TranslationCache::new(&resolved.storage().cache_dir));
         if let Some(reporter) = &reporter {
@@ -691,10 +695,58 @@ fn lookup_line(result: &LookupResult) -> String {
         let _ = write!(line, ": {}", safe_text(message));
     }
     line.push('\n');
+    line.push_str(&pdf_line(result.pdf.as_ref()));
     for warning in &result.warnings {
         let _ = writeln!(line, "  warning: {}", safe_text(warning));
     }
     line
+}
+
+/// `  pdf would_attach published https://...`, or nothing without a PDF result.
+fn pdf_line(pdf: Option<&PdfReport>) -> String {
+    use std::fmt::Write;
+    let Some(pdf) = pdf else {
+        return String::new();
+    };
+    let mut line = format!("  pdf {}", pdf_status(pdf.status));
+    if let Some(version) = pdf.version {
+        let _ = write!(
+            line,
+            " {}",
+            serde_json::to_value(version).ok().and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default()
+        );
+    }
+    if let Some(key) = &pdf.key {
+        let _ = write!(line, " key={key}");
+    }
+    if let Some(url) = &pdf.url {
+        let _ = write!(line, " {}", safe_text(url));
+    }
+    if let Some(message) = &pdf.message {
+        let _ = write!(line, ": {}", safe_text(message));
+    }
+    line.push('\n');
+    line
+}
+
+const fn pdf_status(status: PdfStatus) -> &'static str {
+    match status {
+        PdfStatus::Present => "present",
+        PdfStatus::WouldAttach => "would_attach",
+        PdfStatus::Attached => "attached",
+        PdfStatus::NoneFound => "none_found",
+        PdfStatus::Failed => "failed",
+    }
+}
+
+/// ` pdf: would_attach=1 none_found=2`, or nothing without PDF results.
+fn pdf_counts<'a>(pdfs: impl Iterator<Item = &'a PdfReport>) -> String {
+    let counts = count_line(pdfs.map(|pdf| pdf_status(pdf.status)));
+    if counts.is_empty() {
+        String::new()
+    } else {
+        format!(" pdf: {counts}")
+    }
 }
 
 const fn enrich_status(status: EnrichStatus) -> (&'static str, &'static str) {
@@ -751,6 +803,7 @@ fn enrich_line(result: &EnrichResult) -> String {
         let _ = write!(line, ": {}", safe_text(message));
     }
     line.push('\n');
+    line.push_str(&pdf_line(result.pdf.as_ref()));
     for conflict in &result.conflicts {
         let _ = writeln!(
             line,
@@ -784,12 +837,13 @@ async fn run_item_add(source: ConfigSource, args: ItemAddArgs) -> anyhow::Result
     context.finish();
     let report = report?;
     let counts = count_line(report.results.iter().map(|result| lookup_status(result.status).1));
+    let pdfs = pdf_counts(report.results.iter().filter_map(|result| result.pdf.as_ref()));
     let preview = if request.add {
         ""
     } else {
-        " (preview: nothing written; --apply creates the found items)"
+        " (preview: nothing written; --apply creates the found items and attaches their PDFs)"
     };
-    let summary = format!("item add: {counts} total={}{preview}", report.results.len());
+    let summary = format!("item add: {counts} total={}{pdfs}{preview}", report.results.len());
     print_item_report(&report, &summary, args.json, lookup_line)?;
     Ok(exit_code(report.results.iter().any(LookupResult::is_failure)))
 }
@@ -834,12 +888,13 @@ async fn run_item_enrich(source: ConfigSource, args: ItemEnrichArgs) -> anyhow::
     context.finish();
     let report = report?;
     let counts = count_line(report.results.iter().map(|result| enrich_status(result.status).1));
+    let pdfs = pdf_counts(report.results.iter().filter_map(|result| result.pdf.as_ref()));
     let preview = if request.apply {
         ""
     } else {
-        " (preview: nothing written; --apply fills the fields)"
+        " (preview: nothing written; --apply fills the fields and attaches the PDFs)"
     };
-    let summary = format!("item enrich: {counts} total={}{preview}", report.results.len());
+    let summary = format!("item enrich: {counts} total={}{pdfs}{preview}", report.results.len());
     print_item_report(&report, &summary, args.json, enrich_line)?;
     Ok(exit_code(report.results.iter().any(EnrichResult::is_failure)))
 }

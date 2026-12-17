@@ -70,7 +70,7 @@ impl Identifier {
 
     /// The form two identifiers of the same work share: ISBNs as ISBN-13, arXiv IDs without a
     /// version suffix, and an arXiv DataCite DOI as its arXiv ID.
-    fn canonical(&self) -> Self {
+    pub(crate) fn canonical(&self) -> Self {
         match self {
             Self::Isbn(digits) => Self::Isbn(isbn13(digits)),
             Self::Arxiv(id) => Self::Arxiv(strip_version(id).to_owned()),

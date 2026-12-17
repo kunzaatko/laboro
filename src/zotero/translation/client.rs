@@ -13,6 +13,7 @@ use serde_json::Value;
 use super::TranslatorConfig;
 use super::cache::{Cached, TranslationCache};
 use super::identifier::Identifier;
+use super::pdf::{OA_RESOLVER_URL, PdfFinder};
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum TranslatorError {
@@ -44,6 +45,8 @@ pub(crate) struct TranslatorClient {
     timeout: Duration,
     concurrency: usize,
     cache: Option<TranslationCache>,
+    /// Open-access PDFs for the translated works (D11).
+    pdfs: PdfFinder,
 }
 
 impl TranslatorClient {
@@ -53,19 +56,40 @@ impl TranslatorClient {
             .connect_timeout(Duration::from_secs(10))
             .build()
             .map_err(|error| TranslatorError::Protocol(error.without_url().to_string()))?;
+        let resolver = Url::parse(OA_RESOLVER_URL).map_err(|error| TranslatorError::Protocol(error.to_string()))?;
+        let pdfs = PdfFinder::new(resolver).map_err(|error| TranslatorError::Protocol(error.to_string()))?;
         Ok(Self {
             http,
             base: config.base_url.clone(),
             timeout: config.timeout,
             concurrency: config.concurrency,
             cache: None,
+            pdfs,
         })
     }
 
-    /// Reads and stores answers in `cache`.
+    /// Reads and stores answers (translations and open-access lookups) in `cache`.
     pub(crate) fn with_cache(mut self, cache: TranslationCache) -> Self {
+        self.pdfs = self.pdfs.with_cache(cache.clone());
         self.cache = Some(cache);
         self
+    }
+
+    /// Asks `resolver` instead of Zotero's open-access resolver (tests).
+    #[cfg(test)]
+    pub(crate) fn with_pdf_resolver(mut self, resolver: Url) -> Self {
+        let cache = self.cache.clone();
+        let mut pdfs = PdfFinder::new(resolver).expect("PDF finder");
+        if let Some(cache) = cache {
+            pdfs = pdfs.with_cache(cache);
+        }
+        self.pdfs = pdfs;
+        self
+    }
+
+    /// The open-access PDF finder.
+    pub(crate) fn pdfs(&self) -> &PdfFinder {
+        &self.pdfs
     }
 
     /// Lookups in flight (`[translator].concurrency`).
@@ -79,7 +103,7 @@ impl TranslatorClient {
         if let Some(cache) = &self.cache
             && !refresh
         {
-            let (cache, key) = (cache.clone(), identifier.clone());
+            let (cache, key) = (cache.clone(), identifier.to_string());
             let cached = tokio::task::spawn_blocking(move || cache.get(&key, std::time::SystemTime::now()))
                 .await
                 .unwrap_or(None);
@@ -96,7 +120,7 @@ impl TranslatorClient {
             Err(_) => None,
         };
         if let (Some(cache), Some(cacheable)) = (&self.cache, cacheable) {
-            let (cache, key, server) = (cache.clone(), identifier.clone(), self.base.to_string());
+            let (cache, key, server) = (cache.clone(), identifier.to_string(), self.base.to_string());
             let stored =
                 tokio::task::spawn_blocking(move || cache.put(&key, &server, &cacheable, std::time::SystemTime::now()))
                     .await;
@@ -112,7 +136,7 @@ impl TranslatorClient {
         let Some(cache) = self.cache.clone() else {
             return;
         };
-        let key = identifier.clone();
+        let key = identifier.to_string();
         if let Ok(Err(error)) = tokio::task::spawn_blocking(move || cache.remove(&key)).await {
             tracing::warn!(%error, "a used translation could not be removed from the cache");
         }
