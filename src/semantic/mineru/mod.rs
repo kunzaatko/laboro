@@ -69,4 +69,6 @@ pub(crate) struct MineruConfig {
     /// Per-attachment deadline.
     pub(crate) timeout: Duration,
     pub(crate) poll_interval: Duration,
+    /// MinerU tasks in flight (scheduling only; not a fingerprint input).
+    pub(crate) concurrency: usize,
 }

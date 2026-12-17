@@ -78,6 +78,8 @@ pub(crate) struct EnrichmentConfig {
     /// Characters of the chunk's section sent as context.
     pub(crate) window_chars: usize,
     pub(crate) timeout: Duration,
+    /// Requests in flight (scheduling only; not a fingerprint input).
+    pub(crate) concurrency: usize,
 }
 
 impl EnrichmentConfig {
@@ -472,6 +474,7 @@ mod tests {
             targets: targets.to_vec(),
             window_chars: 6000,
             timeout: Duration::from_secs(5),
+            concurrency: 4,
         }
     }
 

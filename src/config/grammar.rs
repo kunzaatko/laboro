@@ -80,6 +80,9 @@ pub(crate) struct MineruRaw {
     pub(crate) timeout_seconds: u64,
     #[serde(default = "default_mineru_poll_interval_ms")]
     pub(crate) poll_interval_ms: u64,
+    /// MinerU tasks in flight.
+    #[serde(default = "default_mineru_concurrency")]
+    pub(crate) concurrency: usize,
 }
 
 /// The `[embedding]` namespace: one OpenAI-compatible embeddings endpoint.
@@ -95,6 +98,9 @@ pub(crate) struct EmbeddingRaw {
     pub(crate) dimensions: Option<u32>,
     #[serde(default = "default_embedding_batch_size")]
     pub(crate) batch_size: usize,
+    /// Embedding requests in flight across all attachments.
+    #[serde(default = "default_request_concurrency")]
+    pub(crate) concurrency: usize,
     /// Prepended to query texts before embedding (instruction-tuned models).
     #[serde(default)]
     pub(crate) query_prefix: String,
@@ -121,6 +127,9 @@ pub(crate) struct EnrichmentRaw {
     pub(crate) window_chars: usize,
     #[serde(default = "default_enrichment_timeout_seconds")]
     pub(crate) timeout_seconds: u64,
+    /// Chat requests in flight across all attachments.
+    #[serde(default = "default_request_concurrency")]
+    pub(crate) concurrency: usize,
 }
 
 /// The `[chunking]` namespace: element policy and chunk sizes.
@@ -225,6 +234,14 @@ fn default_keyword_language() -> String {
 
 fn default_keyword_stopwords() -> Vec<String> {
     DEFAULT_KEYWORD_STOPWORDS.iter().map(|word| (*word).to_owned()).collect()
+}
+
+fn default_mineru_concurrency() -> usize {
+    2
+}
+
+fn default_request_concurrency() -> usize {
+    4
 }
 
 fn default_embedding_batch_size() -> usize {

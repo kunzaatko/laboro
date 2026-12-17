@@ -1,10 +1,10 @@
 ## 1. Directory overrides
 
-- [ ] 1.1 `LABORO_CONFIG_DIR` in discovery and `LABORO_CACHE_DIR` in storage resolution, with precedence tests on injected environments; `config path` names environment sources.
+- [x] 1.1 `LABORO_CONFIG_DIR` in discovery and `LABORO_CACHE_DIR` in storage resolution, with precedence tests on injected environments; `config path` names environment sources.
 
 ## 2. Configuration
 
-- [ ] 2.1 Add `concurrency` to `[mineru]`, `[embedding]` and `[enrichment]` with ranges and defaults; keep them out of fingerprints (test); update `src/config/sample.toml`.
+- [x] 2.1 Add `concurrency` to `[mineru]`, `[embedding]` and `[enrichment]` with ranges and defaults; keep them out of fingerprints (test); update `src/config/sample.toml`.
 
 ## 3. Pipeline
 

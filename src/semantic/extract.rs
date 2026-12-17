@@ -597,6 +597,7 @@ mod tests {
             ocr_mode: crate::semantic::mineru::MineruOcrMode::Txt,
             timeout: std::time::Duration::from_secs(1),
             poll_interval: std::time::Duration::from_millis(1),
+            concurrency: 2,
         };
         let message = no_chunks(&config).to_string();
         assert!(message.contains("`standard`") && message.contains("`txt`"), "message: {message}");

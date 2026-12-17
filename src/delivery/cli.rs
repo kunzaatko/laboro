@@ -207,7 +207,14 @@ fn run_config_path(source: ConfigSource) -> std::process::ExitCode {
             println!("config file: {}{state}", path.display());
         }
         ConfigSource::Default => match crate::config::discovered_config_path() {
-            Some(path) => println!("config file: {}", path.display()),
+            Some(path) => {
+                let origin = if crate::config::config_dir_override().is_some() {
+                    format!(" (from {})", crate::config::CONFIG_DIR_ENV)
+                } else {
+                    String::new()
+                };
+                println!("config file: {}{origin}", path.display());
+            }
             None => {
                 println!("config file: none, using built-in defaults; looked for:");
                 for candidate in crate::config::config_candidates() {
@@ -218,7 +225,12 @@ fn run_config_path(source: ConfigSource) -> std::process::ExitCode {
     }
     match load_config(source) {
         Ok(resolved) => {
-            println!("cache dir:   {}", resolved.storage().cache_dir.display());
+            let origin = if std::env::var_os(crate::config::CACHE_DIR_ENV).is_some_and(|value| !value.is_empty()) {
+                format!(" (from {})", crate::config::CACHE_DIR_ENV)
+            } else {
+                String::new()
+            };
+            println!("cache dir:   {}{origin}", resolved.storage().cache_dir.display());
             std::process::ExitCode::SUCCESS
         }
         Err(error) => {

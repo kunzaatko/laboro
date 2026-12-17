@@ -1760,6 +1760,7 @@ mod tests {
             ocr_mode: MineruOcrMode::Auto,
             timeout: std::time::Duration::from_secs(1),
             poll_interval: std::time::Duration::from_millis(10),
+            concurrency: 2,
         }
     }
 

@@ -25,4 +25,5 @@ MineruConfig {
     ocr_mode: Auto,
     timeout: 1800s,
     poll_interval: 1s,
+    concurrency: 2,
 }

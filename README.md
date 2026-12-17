@@ -105,6 +105,7 @@ url = "http://127.0.0.1:8000"
 ocr_mode = "auto"                      # auto | txt | ocr
 timeout_seconds = 1800                 # per PDF
 poll_interval_ms = 1000
+concurrency = 2                        # MinerU tasks in flight; raise for a server that runs tasks in parallel
 # api_key_env = "MINERU_API_KEY"
 
 [chunking]
@@ -121,6 +122,7 @@ min_chars = 300                        # merge a short section tail into the pre
 base_url = "http://localhost:11434/v1" # any OpenAI-compatible endpoint
 model = "qwen3-embedding:0.6b"
 batch_size = 32
+concurrency = 4                        # requests in flight across all attachments
 query_prefix = "Instruct: Given a question about a scientific or mathematical text, retrieve passages that answer it\nQuery: "
 document_prefix = ""                   # Qwen3: leave empty; nomic-embed-text: "search_document: "
 embed_parts = ["title", "headings", "enrichment"]  # also: "references"
@@ -134,6 +136,7 @@ embed_parts = ["title", "headings", "enrichment"]  # also: "references"
 # targets = ["context", "equations"]   # also: "tables", "figures"
 # window_chars = 6000                  # section text given to the model for context
 # timeout_seconds = 120
+# concurrency = 4                     # requests in flight across all attachments
 # api_key_env = "OPENAI_API_KEY"
 
 [qdrant]

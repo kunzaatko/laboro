@@ -43,6 +43,8 @@ pub(crate) struct EmbeddingConfig {
     pub(crate) api_key_env: Option<String>,
     pub(crate) dimensions: Option<u32>,
     pub(crate) batch_size: usize,
+    /// Requests in flight (scheduling only; not a fingerprint input).
+    pub(crate) concurrency: usize,
     pub(crate) query_prefix: String,
     pub(crate) document_prefix: String,
     /// Sorted and distinct, so the fingerprint does not depend on how the list was written.
@@ -206,6 +208,7 @@ mod tests {
             query_prefix: String::new(),
             document_prefix: String::new(),
             embed_parts: Vec::new(),
+            concurrency: 4,
         };
         let mut client =
             EmbeddingClient::new(&config, key.map(|key| SecretString::from(key.to_owned()))).expect("client");

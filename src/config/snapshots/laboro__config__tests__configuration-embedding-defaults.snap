@@ -24,6 +24,7 @@ EmbeddingConfig {
     api_key_env: None,
     dimensions: None,
     batch_size: 32,
+    concurrency: 4,
     query_prefix: "",
     document_prefix: "",
     embed_parts: [
