@@ -1,8 +1,9 @@
 //! Item-type documentation from the Zotero schema JSON (`GET /schema`).
 //!
-//! Only what the documentation needs is parsed: item types with their ordered fields (and base
-//! field), creator types, and the `en-US` labels. Unknown fields are ignored. The raw schema is
-//! fetched by the driver; this module is pure parsing and Markdown rendering.
+//! Only what the documentation and the metadata translation need is parsed: item types with their
+//! ordered fields (and base field), creator types, and the `en-US` labels. Unknown fields are
+//! ignored. The raw schema is fetched by the driver; this module is pure parsing, the per-type
+//! field lookup ([`ItemTypeFields`]) and Markdown rendering.
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
@@ -69,6 +70,11 @@ impl ItemTypeCatalog {
         })
     }
 
+    /// The fields and creator types of one item type; `None` for an unknown type.
+    pub(crate) fn item_type(&self, name: &str) -> Option<ItemTypeFields<'_>> {
+        self.raw.iter().find(|item_type| item_type.item_type == name).map(ItemTypeFields)
+    }
+
     fn label<'a>(labels: &'a HashMap<String, String>, name: &'a str) -> &'a str {
         labels.get(name).map_or(name, String::as_str)
     }
@@ -120,6 +126,34 @@ impl ItemTypeCatalog {
     }
 }
 
+/// The fields and creator types valid for one item type.
+#[derive(Clone, Copy)]
+pub(crate) struct ItemTypeFields<'a>(&'a RawItemType);
+
+impl ItemTypeFields<'_> {
+    /// The item type's internal name.
+    pub(crate) fn name(&self) -> &str {
+        &self.0.item_type
+    }
+
+    /// Whether `field` is one of the type's fields (`itemType`, `creators`, `tags` and the other
+    /// structural keys are not fields).
+    pub(crate) fn has_field(&self, field: &str) -> bool {
+        self.0.fields.iter().any(|candidate| candidate.field == field)
+    }
+
+    /// Whether `creator_type` is valid for the type.
+    pub(crate) fn has_creator_type(&self, creator_type: &str) -> bool {
+        self.0.creator_types.iter().any(|candidate| candidate.creator_type == creator_type)
+    }
+
+    /// The primary creator type (usually `author`), if the type has creators at all.
+    pub(crate) fn primary_creator_type(&self) -> Option<&str> {
+        let types = &self.0.creator_types;
+        types.iter().find(|candidate| candidate.primary).or(types.first()).map(|c| c.creator_type.as_str())
+    }
+}
+
 #[cfg(test)]
 pub(crate) const FIXTURE_SCHEMA: &str = r#"{
   "version": 42,
@@ -166,6 +200,17 @@ mod tests {
         assert!(article.contains("- `author`: Author (primary)"));
         assert!(article.contains("- `editor`: Editor\n"));
         assert!(catalog.fields_markdown("nope").is_none());
+    }
+
+    #[test]
+    fn item_type_fields_answer_field_and_creator_questions() {
+        let catalog = ItemTypeCatalog::parse(FIXTURE_SCHEMA.as_bytes()).expect("parses");
+        let article = catalog.item_type("journalArticle").expect("known");
+        assert_eq!(article.name(), "journalArticle");
+        assert!(article.has_field("publicationTitle") && !article.has_field("proceedingsTitle"));
+        assert!(article.has_creator_type("editor") && !article.has_creator_type("contributor"));
+        assert_eq!(article.primary_creator_type(), Some("author"));
+        assert!(catalog.item_type("nope").is_none());
     }
 
     #[test]

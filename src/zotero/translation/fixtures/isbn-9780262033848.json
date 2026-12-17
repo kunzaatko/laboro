@@ -1,0 +1,33 @@
+[
+  {
+    "key": "TRANSLTR",
+    "version": 0,
+    "itemType": "book",
+    "creators": [
+      {
+        "firstName": "Thomas H.",
+        "lastName": "Cormen",
+        "creatorType": "editor"
+      }
+    ],
+    "tags": [
+      {
+        "tag": "Computer programming",
+        "type": 1
+      },
+      {
+        "tag": "Computer algorithms",
+        "type": 1
+      }
+    ],
+    "ISBN": "9780262033848 9780262533058",
+    "title": "Introduction to algorithms",
+    "edition": "3rd ed",
+    "place": "Cambridge, Mass",
+    "publisher": "MIT Press",
+    "date": "2009",
+    "numPages": "1292",
+    "callNumber": "QA76.6 .C662 2009",
+    "libraryCatalog": "Library of Congress ISBN"
+  }
+]

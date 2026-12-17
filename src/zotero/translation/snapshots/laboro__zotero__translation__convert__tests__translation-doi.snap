@@ -1,0 +1,33 @@
+---
+source: src/zotero/translation/convert.rs
+expression: pretty(&converted)
+---
+{
+  "item": {
+    "DOI": "10.2307/4486062",
+    "ISSN": "0021-8723",
+    "accessDate": "2026-01-01T00:00:00Z",
+    "creators": [
+      {
+        "creatorType": "author",
+        "firstName": "R.",
+        "lastName": "Rosenzweig"
+      }
+    ],
+    "date": "2006-06-01",
+    "issue": "1",
+    "itemType": "journalArticle",
+    "journalAbbreviation": "Journal of American History",
+    "language": "en",
+    "libraryCatalog": "DOI.org (Crossref)",
+    "pages": "117-146",
+    "publicationTitle": "Journal of American History",
+    "shortTitle": "Can History Be Open Source?",
+    "tags": [],
+    "title": "Can History Be Open Source? Wikipedia and the Future of the Past",
+    "url": "https://academic.oup.com/jah/article-lookup/doi/10.2307/4486062",
+    "volume": "93"
+  },
+  "notes": [],
+  "warnings": []
+}

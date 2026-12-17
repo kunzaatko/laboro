@@ -1,0 +1,29 @@
+[
+  {
+    "key": "TRANSLTR",
+    "version": 0,
+    "itemType": "journalArticle",
+    "creators": [
+      {
+        "firstName": "R.",
+        "lastName": "Rosenzweig",
+        "creatorType": "author"
+      }
+    ],
+    "tags": [],
+    "publicationTitle": "Journal of American History",
+    "journalAbbreviation": "Journal of American History",
+    "volume": "93",
+    "issue": "1",
+    "language": "en",
+    "ISSN": "0021-8723",
+    "date": "2006-06-01",
+    "pages": "117-146",
+    "DOI": "10.2307/4486062",
+    "url": "https://academic.oup.com/jah/article-lookup/doi/10.2307/4486062",
+    "title": "Can History Be Open Source? Wikipedia and the Future of the Past",
+    "libraryCatalog": "DOI.org (Crossref)",
+    "accessDate": "2026-01-01T00:00:00Z",
+    "shortTitle": "Can History Be Open Source?"
+  }
+]

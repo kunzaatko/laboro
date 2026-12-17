@@ -1,0 +1,37 @@
+---
+source: src/zotero/translation/convert.rs
+expression: pretty(&converted)
+---
+{
+  "item": {
+    "ISBN": "9780262033848 9780262533058",
+    "callNumber": "QA76.6 .C662 2009",
+    "creators": [
+      {
+        "creatorType": "editor",
+        "firstName": "Thomas H.",
+        "lastName": "Cormen"
+      }
+    ],
+    "date": "2009",
+    "edition": "3rd ed",
+    "itemType": "book",
+    "libraryCatalog": "Library of Congress ISBN",
+    "numPages": "1292",
+    "place": "Cambridge, Mass",
+    "publisher": "MIT Press",
+    "tags": [
+      {
+        "tag": "Computer programming",
+        "type": 1
+      },
+      {
+        "tag": "Computer algorithms",
+        "type": 1
+      }
+    ],
+    "title": "Introduction to algorithms"
+  },
+  "notes": [],
+  "warnings": []
+}

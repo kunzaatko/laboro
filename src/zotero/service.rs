@@ -17,6 +17,9 @@ use crate::zotero::{
     transport::{ZoteroApiError, extract_total_results, extract_version},
 };
 
+/// Most objects one web-API write request may carry.
+pub(crate) const MAX_WRITE_OBJECTS: usize = 50;
+
 /// Default page size when the caller does not specify a limit.
 pub(crate) const DEFAULT_PAGE_SIZE: usize = 50;
 
@@ -867,7 +870,33 @@ where
         item: types::ItemData,
         library_version: Option<i64>,
     ) -> Result<WriteResult, WriteError> {
-        let items = vec![item];
+        let mut results = self.create_items(vec![item], library_version).await?;
+        results.pop().unwrap_or_else(|| {
+            Err(WriteError::Api {
+                status: 200,
+                message: "Missing item key in create response success field".into(),
+            })
+        })
+    }
+
+    /// Creates up to [`MAX_WRITE_OBJECTS`] items in one POST (the same request
+    /// as [`Self::create_item`]).
+    ///
+    /// The outer error is a failed request; otherwise there is one result per
+    /// item, in input order, whose `new_version` is the library version after
+    /// the write.
+    pub async fn create_items(
+        &self,
+        items: Vec<types::ItemData>,
+        library_version: Option<i64>,
+    ) -> Result<Vec<Result<WriteResult, WriteError>>, WriteError> {
+        if items.is_empty() || items.len() > MAX_WRITE_OBJECTS {
+            return Err(WriteError::Config(format!(
+                "a create request carries 1 to {MAX_WRITE_OBJECTS} items, not {}",
+                items.len()
+            )));
+        }
+        let count = items.len();
         let write_token = library_version.is_none().then(generate_write_token);
         // For creates, the "expected version" is the library version if supplied.
         let rv = self
@@ -892,7 +921,16 @@ where
                 }
             })
             .await?;
-        created(rv)
+        let new_version = last_modified_version(&rv)?;
+        let response = rv.into_inner();
+        Ok((0..count)
+            .map(|index| {
+                created_key_at(&response, index).map(|item_key| WriteResult {
+                    item_key,
+                    new_version,
+                })
+            })
+            .collect())
     }
 
     /// Deletes an item via DELETE.
@@ -1918,14 +1956,20 @@ pub(crate) fn mime_type_from_extension(filename: &str) -> &'static str {
 /// Returns an error if the create failed (present in the `failed` map) or if
 /// the success entry is missing.
 pub(crate) fn extract_created_key(response: &types::MultiWriteResponse) -> Result<String, WriteError> {
-    if let Some(failure) = response.failed.get("0") {
+    created_key_at(response, 0)
+}
+
+/// The created key of the object at `index` of a multi-object create (see [`extract_created_key`]).
+pub(crate) fn created_key_at(response: &types::MultiWriteResponse, index: usize) -> Result<String, WriteError> {
+    let index = index.to_string();
+    if let Some(failure) = response.failed.get(&index) {
         let msg = failure.message.as_deref().unwrap_or("unknown error");
         return Err(WriteError::Api {
             status: 200,
             message: format!("Item creation failed: {msg}"),
         });
     }
-    response.success.get("0").map(|s| s.to_owned()).ok_or_else(|| WriteError::Api {
+    response.success.get(&index).map(|s| s.to_owned()).ok_or_else(|| WriteError::Api {
         status: 200,
         message: "Missing item key in create response success field".into(),
     })

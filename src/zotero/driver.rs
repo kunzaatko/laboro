@@ -492,6 +492,14 @@ impl<'a> SelectedWriteService<'a> {
         self.0.create_item(item, library_version).await
     }
 
+    /// Creates up to 50 items in one request; one result per item, in order.
+    pub(crate) async fn create_items(
+        &self,
+        items: Vec<zotero_web::types::ItemData>,
+    ) -> Result<Vec<Result<WriteResult, WriteError>>, WriteError> {
+        self.0.create_items(items, None).await
+    }
+
     /// Deletes an item (used by lower-level write tests).
     pub async fn delete_item(&self, item_key: &str, version: i64) -> Result<WriteResult, WriteError> {
         self.0.delete_item(item_key, version).await
