@@ -11,6 +11,8 @@ use crate::config::ResolvedConfig;
 use crate::semantic::embedding::EmbeddingClient;
 use crate::semantic::qdrant::QdrantStore;
 use crate::semantic::search::Searcher;
+use crate::zotero::translation::cache::TranslationCache;
+use crate::zotero::translation::client::TranslatorClient;
 use secrecy::ExposeSecret;
 
 use super::resources::DocumentStore;
@@ -31,6 +33,11 @@ pub(crate) async fn serve(resolved: ResolvedConfig) -> anyhow::Result<()> {
     let service = LaboroServer::connect(&config)
         .await?
         .with_semantic(semantic_search(&resolved))
+        .with_translator(
+            TranslatorClient::new(&resolved.translator())
+                .map(|client| client.with_cache(TranslationCache::new(&resolved.storage().cache_dir)))
+                .map_err(|error| error.to_string()),
+        )
         .with_documents(DocumentStore::new(&resolved.storage().cache_dir, &resolved.mineru(), resolved.chunking()));
     let transport = rmcp::transport::stdio();
     let peer = rmcp::ServiceExt::serve(service, transport).await?;

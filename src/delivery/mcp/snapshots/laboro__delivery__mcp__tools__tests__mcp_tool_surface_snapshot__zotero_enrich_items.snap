@@ -1,0 +1,58 @@
+---
+source: src/delivery/mcp/tools.rs
+expression: definition
+---
+{
+  "name": "zotero_enrich_items",
+  "description": "Fill empty metadata fields of library items from their DOI, ISBN, PMID or arXiv ID with Zotero's translators. Each entry of `items` names a library item by `key`, an `identifier` the library already holds, or both (the identifier then replaces the one read from the item). Only empty fields that the item's type has are filled; the item type, `extra`, tags, notes, collections, `accessDate` and `libraryCatalog` never change, and creators are filled only when the item has none. Non-empty values that differ from the translation are listed in `conflicts` and kept. `apply` defaults to false: nothing is written and `filled` shows what would be filled. With `apply: true` the fields are written, conditional on the item's version. Result statuses: `would_fill` (preview), `filled` (written; `version` is the new item version), `unchanged` (nothing to fill), `skipped` (no identifier, not a regular item, or no metadata found; see `message`), `not_in_library` (no item carries the identifier; add it with zotero_lookup_identifier), `conflict` (the item changed since it was read; nothing written, retry), `failed`.",
+  "inputSchema": {
+    "$defs": {
+      "EnrichItemTarget": {
+        "additionalProperties": false,
+        "description": "One item to enrich: a library item `key`, an `identifier` the library holds, or both.",
+        "properties": {
+          "identifier": {
+            "description": "A DOI, ISBN, PMID or arXiv ID. Alone, it selects the library item that carries it; with\n`key`, it replaces the identifier read from the item.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "key": {
+            "description": "The library item key.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "properties": {
+      "apply": {
+        "default": false,
+        "description": "Write the filled fields. Default false: report what would be filled.",
+        "type": "boolean"
+      },
+      "items": {
+        "description": "1-100 items.",
+        "items": {
+          "$ref": "#/$defs/EnrichItemTarget"
+        },
+        "type": "array"
+      },
+      "refresh": {
+        "default": false,
+        "description": "Ask the translation server again instead of using its cached answers. Default false.",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "items"
+    ],
+    "type": "object"
+  }
+}

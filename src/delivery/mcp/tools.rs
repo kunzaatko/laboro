@@ -37,6 +37,9 @@ use crate::zotero::TransportEnablement;
 use crate::zotero::ZoteroDriver;
 use crate::zotero::client::ClientPolicies;
 use crate::zotero::config::ZoteroConfig;
+use crate::zotero::indexing_source::{ItemSelector, is_canonical_attachment_key};
+use crate::zotero::translation::client::TranslatorClient;
+use crate::zotero::translation::operation::{self, EnrichRequest, EnrichTarget, LookupRequest, OperationError, Report};
 use crate::zotero::transport::ZoteroApiError;
 use crate::zotero::{ReadError, WriteOutcome, WriteOutcomeStatus};
 
@@ -82,6 +85,9 @@ pub struct ZoteroLibraryTools {
     pub(super) documents: Option<DocumentStore>,
     /// The Zotero item-type catalog, fetched lazily once per process.
     pub(super) schema: Arc<tokio::sync::OnceCell<ItemTypeCatalog>>,
+    /// The translation-server client behind the metadata translation tools, or why it is
+    /// unavailable.
+    translator: Result<Arc<TranslatorClient>, String>,
 }
 
 impl ZoteroLibraryTools {
@@ -94,7 +100,14 @@ impl ZoteroLibraryTools {
                 .to_owned()),
             documents: None,
             schema: Arc::default(),
+            translator: Err("metadata translation is not configured".to_owned()),
         }
+    }
+
+    /// Enables the metadata translation tools with a translation-server client.
+    pub(crate) fn with_translator(mut self, translator: Result<TranslatorClient, String>) -> Self {
+        self.translator = translator.map(Arc::new);
+        self
     }
 
     /// Enables the document content resources over the MinerU result cache.
@@ -138,6 +151,29 @@ impl ZoteroLibraryTools {
     /// remote backend is available.
     fn write_service(&self) -> Result<crate::zotero::driver::SelectedWriteService<'_>, McpError> {
         self.driver.write_service().map_err(|e| McpError::internal_error(e.to_string(), None))
+    }
+
+    /// The translation-server client, or an MCP error naming why it is unavailable.
+    fn translator(&self) -> Result<&TranslatorClient, McpError> {
+        self.translator.as_deref().map_err(|message| McpError::internal_error(message.clone(), None))
+    }
+
+    /// Wraps a translation report into the write-tool envelope: per-item failures become
+    /// `partial_failures`, and a preview says how to write.
+    fn translation_envelope<T>(
+        &self,
+        report: &Report<T>,
+        summary: String,
+        failures: impl Iterator<Item = PartialFailure>,
+        preview_hint: Option<&str>,
+    ) -> Envelope {
+        let mut warnings = report.warnings.clone();
+        warnings.extend(preview_hint.map(str::to_owned));
+        Envelope {
+            warnings,
+            partial_failures: failures.collect(),
+            ..Envelope::new(summary, self.library_context(report.source, report.version))
+        }
     }
 
     /// Returns the active library identity for tool result context.
@@ -638,6 +674,123 @@ impl ZoteroLibraryTools {
         let envelope = build_write_envelope(self, &outcomes, &options, "attachments");
         Ok(success(&envelope.envelope.summary, &envelope))
     }
+
+    // --- Metadata translation tools (reads local-first, writes through the web API) ---
+
+    /// Looks up identifiers with the Zotero translators and optionally adds them.
+    #[tool(description = "Look up DOIs, ISBNs, PMIDs or arXiv IDs with Zotero's translators (the translation \
+                       server) and optionally add them to the library. `add` defaults to false: nothing is \
+                       written, and each result carries the translated item data (`item`) and whether the library \
+                       already has it. With `add: true`, identifiers not yet in the library are created (in \
+                       `collections`, with `tags`); one the library already holds is not created unless \
+                       `allow_duplicate` is true. Result statuses: `found` (translated, not in the library; \
+                       `add: true` would create it), `added` (created; `key` is the new item), `duplicate` (the \
+                       library has it; `key` is the existing item), `not_found` (no metadata found), `invalid` \
+                       (not a recognised identifier; nothing was sent), `failed` (see `message`). Child notes \
+                       such as the arXiv comment are returned in `notes` but never created.")]
+    async fn zotero_lookup_identifier(
+        &self,
+        Parameters(params): Parameters<LookupIdentifierParams>,
+    ) -> Result<CallToolResult, McpError> {
+        check_count("identifiers", params.identifiers.len())?;
+        let translator = self.translator()?;
+        let catalog = self.item_types().await?;
+        let request = LookupRequest {
+            identifiers: params.identifiers,
+            add: params.add,
+            allow_duplicate: params.allow_duplicate,
+            collections: params.collections,
+            tags: params.tags,
+            refresh: params.refresh,
+        };
+        let report = operation::lookup(&self.driver, translator, catalog, &request, &|_| {})
+            .await
+            .map_err(map_operation_error)?;
+        let counts = status_counts(report.results.iter().map(|result| status_name(&result.status)));
+        let summary = format!("{} identifier(s): {counts}", report.results.len());
+        let failures = report.results.iter().filter(|result| result.is_failure()).map(|result| PartialFailure {
+            target: result.identifier.clone(),
+            message: result.message.clone().unwrap_or_else(|| status_name(&result.status)),
+            retryable: false,
+        });
+        let would_add = report.results.iter().any(|result| result.status == operation::LookupStatus::Found);
+        let hint = (!request.add && would_add).then_some("preview only: nothing was written; set add: true to create");
+        let result = LookupIdentifierResult {
+            envelope: self.translation_envelope(&report, summary, failures, hint),
+            results: report.results,
+        };
+        Ok(success(&result.envelope.summary, &result))
+    }
+
+    /// Fills empty fields of library items from their identifiers.
+    #[tool(description = "Fill empty metadata fields of library items from their DOI, ISBN, PMID or arXiv ID with \
+                       Zotero's translators. Each entry of `items` names a library item by `key`, an `identifier` \
+                       the library already holds, or both (the identifier then replaces the one read from the \
+                       item). Only empty fields that the item's type has are filled; the item type, `extra`, \
+                       tags, notes, collections, `accessDate` and `libraryCatalog` never change, and creators \
+                       are filled only when the item has none. Non-empty values that differ from the translation \
+                       are listed in `conflicts` and kept. `apply` defaults to false: nothing is written and \
+                       `filled` shows what would be filled. With `apply: true` the fields are written, \
+                       conditional on the item's version. Result statuses: `would_fill` (preview), `filled` \
+                       (written; `version` is the new item version), `unchanged` (nothing to fill), `skipped` \
+                       (no identifier, not a regular item, or no metadata found; see `message`), \
+                       `not_in_library` (no item carries the identifier; add it with zotero_lookup_identifier), \
+                       `conflict` (the item changed since it was read; nothing written, retry), `failed`.")]
+    async fn zotero_enrich_items(
+        &self,
+        Parameters(params): Parameters<EnrichItemsParams>,
+    ) -> Result<CallToolResult, McpError> {
+        check_count("items", params.items.len())?;
+        let mut targets = Vec::with_capacity(params.items.len());
+        for target in params.items {
+            let item = match target.key {
+                Some(key) if is_canonical_attachment_key(&key) => Some(ItemSelector::Key(key)),
+                Some(key) => {
+                    return Err(McpError::invalid_params(
+                        format!("{key:?} is not an item key (8 upper-case letters or digits)"),
+                        None,
+                    ));
+                }
+                None => None,
+            };
+            let label = match (&item, &target.identifier) {
+                (Some(ItemSelector::Key(key)), _) => key.clone(),
+                (_, Some(identifier)) => identifier.clone(),
+                _ => return Err(McpError::invalid_params("each item needs a key, an identifier or both", None)),
+            };
+            targets.push(EnrichTarget {
+                item,
+                identifier: target.identifier,
+                label,
+            });
+        }
+        let translator = self.translator()?;
+        let catalog = self.item_types().await?;
+        let request = EnrichRequest {
+            targets,
+            apply: params.apply,
+            refresh: params.refresh,
+            ..EnrichRequest::default()
+        };
+        let report = operation::enrich(&self.driver, translator, catalog, &request, &|_| {})
+            .await
+            .map_err(map_operation_error)?;
+        let counts = status_counts(report.results.iter().map(|result| status_name(&result.status)));
+        let summary = format!("{} item(s): {counts}", report.results.len());
+        let failures = report.results.iter().filter(|result| result.is_failure()).map(|result| PartialFailure {
+            target: result.key.clone().or_else(|| result.selector.clone()).unwrap_or_default(),
+            message: result.message.clone().unwrap_or_else(|| status_name(&result.status)),
+            retryable: result.status == operation::EnrichStatus::Conflict,
+        });
+        let would_fill = report.results.iter().any(|result| result.status == operation::EnrichStatus::WouldFill);
+        let hint =
+            (!request.apply && would_fill).then_some("preview only: nothing was written; set apply: true to fill");
+        let result = EnrichItemsResult {
+            envelope: self.translation_envelope(&report, summary, failures, hint),
+            results: report.results,
+        };
+        Ok(success(&result.envelope.summary, &result))
+    }
 }
 
 /// Tools come from the router; resources and instructions from [`resources`].
@@ -817,6 +970,41 @@ fn build_write_envelope(
     }
 }
 
+/// Most identifiers or items per translation tool call.
+const MAX_TRANSLATION_TARGETS: usize = 100;
+
+fn check_count(field: &str, count: usize) -> Result<(), McpError> {
+    if (1..=MAX_TRANSLATION_TARGETS).contains(&count) {
+        Ok(())
+    } else {
+        Err(McpError::invalid_params(format!("{field} must hold 1 to {MAX_TRANSLATION_TARGETS} entries"), None))
+    }
+}
+
+/// A status's wire name (`would_fill`).
+fn status_name(status: &impl serde::Serialize) -> String {
+    serde_json::to_value(status).ok().and_then(|value| value.as_str().map(str::to_owned)).unwrap_or_default()
+}
+
+/// `2 found, 1 duplicate`, in first-seen order.
+fn status_counts(statuses: impl Iterator<Item = String>) -> String {
+    let mut counts: Vec<(String, usize)> = Vec::new();
+    for status in statuses {
+        match counts.iter_mut().find(|(name, _)| *name == status) {
+            Some((_, count)) => *count += 1,
+            None => counts.push((status, 1)),
+        }
+    }
+    counts.iter().map(|(name, count)| format!("{count} {name}")).collect::<Vec<_>>().join(", ")
+}
+
+fn map_operation_error(error: OperationError) -> McpError {
+    match error {
+        OperationError::Selection(error) => McpError::invalid_params(error.to_string(), None),
+        error => McpError::internal_error(error.to_string(), None),
+    }
+}
+
 /// Returns `true` when a read error is the documented Zotero "no full-text
 /// content" response (`404 Not Found` from `GET /items/{key}/fulltext`).
 ///
@@ -887,7 +1075,7 @@ mod tests {
     #[test]
     fn mcp_tool_surface_snapshot() {
         let tools = LaboroServer::tool_router().list_all();
-        assert_eq!(tools.len(), 10, "tool set changed: add/remove snapshots deliberately");
+        assert_eq!(tools.len(), 12, "tool set changed: add/remove snapshots deliberately");
         for tool in &tools {
             let definition = serde_json::to_string_pretty(tool).expect("tool definition serializes");
             insta::assert_snapshot!(format!("mcp_tool_surface_snapshot__{}", tool.name), definition);
@@ -2042,5 +2230,252 @@ mod tests {
         .expect("configure");
         let error = server.read_resource_uri("zotero://attachments/ATTACHAB/document").await.expect_err("unconfigured");
         assert_eq!(error.code, ErrorCode::INTERNAL_ERROR);
+    }
+
+    // --- Metadata translation tools ---
+
+    mod translation {
+        use std::path::Path;
+
+        use serde_json::{Value, json};
+
+        use super::*;
+        use crate::zotero::translation::TranslatorConfig;
+        use crate::zotero::translation::cache::TranslationCache;
+        use crate::zotero::translation::convert::tests::{SCHEMA, fixture};
+
+        const API_KEY: &str = "test-key";
+
+        /// A server over one mock Zotero (local and web), a mock translator and a cache directory.
+        async fn translation_server(
+            zotero: &httpmock::MockServer,
+            translator: &httpmock::MockServer,
+            cache: &Path,
+        ) -> LaboroServer {
+            mock_local_versions_ok(zotero);
+            mock_remote_auth_ok(zotero, API_KEY);
+            mock_remote_versions_ok(zotero, API_KEY);
+            zotero.mock(|when, then| {
+                when.method(httpmock::Method::GET).path("/schema");
+                then.status(200).header("content-type", "application/json").body(SCHEMA);
+            });
+            let client = TranslatorClient::new(&TranslatorConfig {
+                base_url: translator.base_url().parse().expect("URL"),
+                timeout: std::time::Duration::from_secs(5),
+                concurrency: 2,
+            })
+            .expect("client")
+            .with_cache(TranslationCache::new(cache));
+            LaboroServer::connect_with_policies(
+                &config_at_urls(&zotero.base_url(), &zotero.base_url(), Some(API_KEY)),
+                TransportEnablement::all(),
+                &no_throttle_no_backoff_policies(),
+            )
+            .await
+            .expect("configure")
+            .with_translator(Ok(client))
+        }
+
+        fn translates<'a>(
+            translator: &'a httpmock::MockServer,
+            identifier: &str,
+            fixture_name: &str,
+        ) -> httpmock::Mock<'a> {
+            let body = serde_json::to_string(&fixture(fixture_name)).expect("serialises");
+            translator.mock(|when, then| {
+                when.method(httpmock::Method::POST).path("/search").body(identifier);
+                then.status(200).header("content-type", "application/json").body(body);
+            })
+        }
+
+        fn library_search<'a>(zotero: &'a httpmock::MockServer, items: Vec<types::Item>) -> httpmock::Mock<'a> {
+            zotero.list_items(|when, then| {
+                when.library_type(types::LibraryType::Users).library_id(0).zotero_api_version(3);
+                then.ok(&items.into()).into_inner().header(LAST_MODIFIED_VERSION_HEADER, "20");
+            })
+        }
+
+        fn library_item(data: Value) -> types::Item {
+            let key = data["key"].clone();
+            let version = data["version"].clone();
+            serde_json::from_value(json!({"key": key, "version": version, "data": data})).expect("item")
+        }
+
+        fn cached_entries(cache: &Path) -> usize {
+            std::fs::read_dir(cache.join("translator")).map_or(0, |entries| entries.count())
+        }
+
+        fn lookup(identifiers: &[&str], add: bool) -> Parameters<LookupIdentifierParams> {
+            Parameters(LookupIdentifierParams {
+                identifiers: identifiers.iter().map(|id| (*id).to_owned()).collect(),
+                add,
+                allow_duplicate: false,
+                collections: vec!["COLL1234".into()],
+                tags: vec!["to-read".into()],
+                refresh: false,
+            })
+        }
+
+        fn enrich(key: &str, apply: bool) -> Parameters<EnrichItemsParams> {
+            Parameters(EnrichItemsParams {
+                items: vec![EnrichItemTarget {
+                    key: Some(key.into()),
+                    identifier: None,
+                }],
+                apply,
+                refresh: false,
+            })
+        }
+
+        #[tokio::test]
+        async fn a_preview_then_add_asks_the_translator_once_and_consumes_the_cache() {
+            let (zotero, translator) = (httpmock::MockServer::start(), httpmock::MockServer::start());
+            let cache = tempfile::tempdir().expect("dir");
+            let server = translation_server(&zotero, &translator, cache.path()).await;
+            let doi = translates(&translator, "10.2307/4486062", "doi");
+            library_search(&zotero, Vec::new());
+            let create = zotero.create_items(|when, then| {
+                when.library_type(types::LibraryType::Users).library_id(0).zotero_api_key(API_KEY);
+                let mut response = types::MultiWriteResponse::default();
+                response.success.insert("0".into(), "NEWITEM1".into());
+                then.ok(&response).into_inner().header(LAST_MODIFIED_VERSION_HEADER, "21");
+            });
+
+            let preview = structured_json(
+                &server
+                    .zotero_lookup_identifier(lookup(&["https://doi.org/10.2307/4486062", "nonsense"], false))
+                    .await
+                    .expect("preview"),
+            );
+            assert_eq!(preview["results"][0]["status"], "found");
+            assert_eq!(preview["results"][0]["normalized"], "doi:10.2307/4486062");
+            assert_eq!(preview["results"][0]["item"]["collections"], json!(["COLL1234"]));
+            assert_eq!(preview["results"][1]["status"], "invalid");
+            assert_eq!(preview["partial_failures"][0]["target"], "nonsense");
+            assert!(preview["warnings"][0].as_str().expect("hint").contains("add: true"));
+            assert_eq!(preview["context"]["source"], "local-api");
+            assert_eq!(create.calls(), 0, "a preview writes nothing");
+            assert_eq!(cached_entries(cache.path()), 1);
+
+            let added = structured_json(
+                &server.zotero_lookup_identifier(lookup(&["10.2307/4486062"], true)).await.expect("add"),
+            );
+            assert_eq!(added["results"][0]["status"], "added");
+            assert_eq!(added["results"][0]["key"], "NEWITEM1");
+            assert_eq!(added["context"]["source"], "web-api");
+            assert_eq!(added["context"]["library_version"], 21);
+            assert_eq!(create.calls(), 1);
+            assert_eq!(doi.calls(), 1, "the add used the cached translation");
+            assert_eq!(cached_entries(cache.path()), 0, "a successful write consumes the entry");
+        }
+
+        #[tokio::test]
+        async fn a_duplicate_is_reported_and_not_created() {
+            let (zotero, translator) = (httpmock::MockServer::start(), httpmock::MockServer::start());
+            let cache = tempfile::tempdir().expect("dir");
+            let server = translation_server(&zotero, &translator, cache.path()).await;
+            translates(&translator, "10.2307/4486062", "doi");
+            library_search(
+                &zotero,
+                vec![library_item(json!({"key": "HAVE1234", "version": 3, "itemType": "journalArticle",
+                                         "title": "Other", "DOI": "10.2307/4486062"}))],
+            );
+            let create = zotero.create_items(|when, then| {
+                when.library_type(types::LibraryType::Users).library_id(0);
+                then.ok(&types::MultiWriteResponse::default());
+            });
+            let result = structured_json(
+                &server.zotero_lookup_identifier(lookup(&["10.2307/4486062"], true)).await.expect("add"),
+            );
+            assert_eq!(result["results"][0]["status"], "duplicate");
+            assert_eq!(result["results"][0]["key"], "HAVE1234");
+            assert_eq!(create.calls(), 0);
+            assert_eq!(cached_entries(cache.path()), 1, "a duplicate keeps the entry");
+        }
+
+        fn thin_article(zotero: &httpmock::MockServer) {
+            let item = library_item(json!({"key": "ABCD2345", "version": 7, "itemType": "journalArticle",
+                                           "title": "Can History Be Open Source? Wikipedia and the Future of the Past",
+                                           "DOI": "10.2307/4486062", "date": "2006",
+                                           "creators": [{"creatorType": "author", "firstName": "R.", "lastName": "Rosenzweig"}]}));
+            zotero.get_item(|when, then| {
+                when.library_type(types::LibraryType::Users)
+                    .library_id(0)
+                    .item_key(&"ABCD2345".parse().expect("valid key"))
+                    .zotero_api_version(3);
+                then.ok(&item).into_inner().header(LAST_MODIFIED_VERSION_HEADER, "7");
+            });
+        }
+
+        #[tokio::test]
+        async fn enrichment_previews_then_fills_with_the_items_version() {
+            let (zotero, translator) = (httpmock::MockServer::start(), httpmock::MockServer::start());
+            let cache = tempfile::tempdir().expect("dir");
+            let server = translation_server(&zotero, &translator, cache.path()).await;
+            let doi = translates(&translator, "10.2307/4486062", "doi");
+            thin_article(&zotero);
+            let patch = zotero.patch_item(|when, then| {
+                when.item_key(&"ABCD2345".parse().expect("valid key"))
+                    .if_unmodified_since_version(7)
+                    .zotero_api_key(API_KEY);
+                then.no_content().into_inner().header(LAST_MODIFIED_VERSION_HEADER, "8");
+            });
+
+            let preview =
+                structured_json(&server.zotero_enrich_items(enrich("ABCD2345", false)).await.expect("preview"));
+            let result = &preview["results"][0];
+            assert_eq!(result["status"], "would_fill");
+            assert_eq!(result["filled"]["pages"], "117-146");
+            assert!(result["filled"].get("date").is_none());
+            assert_eq!(result["conflicts"][0]["field"], "date");
+            assert_eq!(result["conflicts"][0]["current"], "2006");
+            assert!(result.get("version").is_none(), "no version before a write");
+            assert_eq!(patch.calls(), 0);
+
+            let applied = structured_json(&server.zotero_enrich_items(enrich("ABCD2345", true)).await.expect("apply"));
+            assert_eq!(applied["results"][0]["status"], "filled");
+            assert_eq!(applied["results"][0]["version"], 8);
+            assert_eq!(patch.calls(), 1);
+            assert_eq!(doi.calls(), 1);
+            assert_eq!(cached_entries(cache.path()), 0);
+        }
+
+        #[tokio::test]
+        async fn a_changed_item_is_a_conflict_and_keeps_the_cache_for_the_retry() {
+            let (zotero, translator) = (httpmock::MockServer::start(), httpmock::MockServer::start());
+            let cache = tempfile::tempdir().expect("dir");
+            let server = translation_server(&zotero, &translator, cache.path()).await;
+            translates(&translator, "10.2307/4486062", "doi");
+            thin_article(&zotero);
+            zotero.patch_item(|when, then| {
+                when.item_key(&"ABCD2345".parse().expect("valid key"));
+                then.into_inner().status(412).header(LAST_MODIFIED_VERSION_HEADER, "9");
+            });
+            let applied = structured_json(&server.zotero_enrich_items(enrich("ABCD2345", true)).await.expect("apply"));
+            assert_eq!(applied["results"][0]["status"], "conflict");
+            assert!(applied["results"][0]["message"].as_str().expect("message").contains("now 9"));
+            assert_eq!(applied["partial_failures"][0]["retryable"], true);
+            assert_eq!(cached_entries(cache.path()), 1, "a failed write keeps the entry");
+        }
+
+        #[tokio::test]
+        async fn malformed_requests_are_invalid_params() {
+            let (zotero, translator) = (httpmock::MockServer::start(), httpmock::MockServer::start());
+            let cache = tempfile::tempdir().expect("dir");
+            let server = translation_server(&zotero, &translator, cache.path()).await;
+            let error = server.zotero_lookup_identifier(lookup(&[], false)).await.expect_err("empty");
+            assert_eq!(error.code, ErrorCode::INVALID_PARAMS);
+            let error = server.zotero_enrich_items(enrich("not-a-key", false)).await.expect_err("bad key");
+            assert_eq!(error.code, ErrorCode::INVALID_PARAMS);
+            let neither = Parameters(EnrichItemsParams {
+                items: vec![EnrichItemTarget {
+                    key: None,
+                    identifier: None,
+                }],
+                apply: false,
+                refresh: false,
+            });
+            assert_eq!(server.zotero_enrich_items(neither).await.expect_err("neither").code, ErrorCode::INVALID_PARAMS);
+        }
     }
 }

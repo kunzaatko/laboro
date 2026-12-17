@@ -1,0 +1,56 @@
+---
+source: src/delivery/mcp/tools.rs
+expression: definition
+---
+{
+  "name": "zotero_lookup_identifier",
+  "description": "Look up DOIs, ISBNs, PMIDs or arXiv IDs with Zotero's translators (the translation server) and optionally add them to the library. `add` defaults to false: nothing is written, and each result carries the translated item data (`item`) and whether the library already has it. With `add: true`, identifiers not yet in the library are created (in `collections`, with `tags`); one the library already holds is not created unless `allow_duplicate` is true. Result statuses: `found` (translated, not in the library; `add: true` would create it), `added` (created; `key` is the new item), `duplicate` (the library has it; `key` is the existing item), `not_found` (no metadata found), `invalid` (not a recognised identifier; nothing was sent), `failed` (see `message`). Child notes such as the arXiv comment are returned in `notes` but never created.",
+  "inputSchema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "properties": {
+      "add": {
+        "default": false,
+        "description": "Create the items that are not in the library yet. Default false: look up and report only.",
+        "type": "boolean"
+      },
+      "allow_duplicate": {
+        "default": false,
+        "description": "With `add`, also create items whose identifier the library already holds. Default false.",
+        "type": "boolean"
+      },
+      "collections": {
+        "default": [],
+        "description": "Collection keys every created item joins.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "identifiers": {
+        "description": "1-100 DOIs, ISBNs, PMIDs or arXiv IDs: bare (`10.2307/4486062`, `9780262033848`,\n`30044970`, `1706.03762`), prefixed (`doi:`, `ISBN`, `PMID:`, `arXiv:`) or as doi.org and\narxiv.org URLs.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "refresh": {
+        "default": false,
+        "description": "Ask the translation server again instead of using its cached answers. Default false.",
+        "type": "boolean"
+      },
+      "tags": {
+        "default": [],
+        "description": "Tags every created item gets.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "identifiers"
+    ],
+    "type": "object"
+  }
+}

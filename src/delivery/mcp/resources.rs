@@ -186,7 +186,7 @@ impl ZoteroLibraryTools {
     }
 
     /// The Zotero item-type catalog, fetched on first use and cached for the process.
-    async fn item_types(&self) -> Result<&ItemTypeCatalog, McpError> {
+    pub(super) async fn item_types(&self) -> Result<&ItemTypeCatalog, McpError> {
         self.schema
             .get_or_try_init(|| async {
                 let bytes = self.driver.fetch_schema().await.map_err(|error| {
