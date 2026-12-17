@@ -1,5 +1,8 @@
 ## Changelog
-## [0.5.0](https://github.com/kunzaatko/laboro/compare/v0.4.0...v0.5.0) - 2026-12-17
+## [0.6.0](https://github.com/kunzaatko/laboro/compare/v0.5.0...v0.6.0) - 2026-12-17
+
+### Features
+- *(cli)* Item list, list values for --item and --collection, collections by key by [@kunzaatko](https://github.com/kunzaatko)## [0.5.0](https://github.com/kunzaatko/laboro/compare/v0.4.0...v0.5.0) - 2026-12-17
 
 ### Features
 - *(translation)* Open-access PDFs and local-first writes by [@kunzaatko](https://github.com/kunzaatko)
@@ -24,7 +27,9 @@
 - *(readme)* Add badges by [@kunzaatko](https://github.com/kunzaatko)
 ### Build and CI
 - *(translator)* Build the translation server from source by [@kunzaatko](https://github.com/kunzaatko)
-- *(just)* Translation server in the services pod by [@kunzaatko](https://github.com/kunzaatko)## [0.4.0](https://github.com/kunzaatko/laboro/compare/v0.3.0...v0.4.0) - 2026-12-17
+- *(just)* Translation server in the services pod by [@kunzaatko](https://github.com/kunzaatko)
+### Maintenance
+- *(release)* Version `v0.5.0` by [@kunzaatko](https://github.com/kunzaatko)## [0.4.0](https://github.com/kunzaatko/laboro/compare/v0.3.0...v0.4.0) - 2026-12-17
 
 ### Features
 - *(index)* Concurrent pipeline with page-weighted progress by [@kunzaatko](https://github.com/kunzaatko)
