@@ -84,7 +84,7 @@ laboro --help
 ### With the services pod
 
 A checkout of the repository has [`just`](https://github.com/casey/just)
-recipes that run the pinned Qdrant and MinerU in one
+recipes that run the pinned Qdrant, MinerU and Zotero translation server in one
 [Podman](https://podman.io) pod named `laboro`, published on loopback only:
 
 | Service | Address |
@@ -92,11 +92,12 @@ recipes that run the pinned Qdrant and MinerU in one
 | Qdrant REST | `127.0.0.1:6333` |
 | Qdrant gRPC (what Laboro uses) | `127.0.0.1:6334` |
 | MinerU API | `127.0.0.1:8000` |
+| Zotero translation server (for [adding items](items.md)) | `127.0.0.1:1969` |
 
 ```bash
 just services-up            # tier: flash | basic | standard (default) | advanced | none
-just services-ready         # wait for Qdrant /readyz and MinerU /v1/health
-just services-logs mineru   # follow one container's logs (qdrant | mineru; default both)
+just services-ready         # wait for Qdrant /readyz, MinerU /v1/health and the translation server
+just services-logs mineru   # follow one container's logs (qdrant | mineru | translator; default all)
 just services-down          # remove the pod; the volumes are kept
 ```
 
@@ -125,7 +126,7 @@ A container on macOS cannot use the Apple GPU, so the containerised MinerU runs
 on CPU. For GPU speed, run Qdrant alone in the pod and MinerU natively:
 
 ```bash
-just services-up none        # Qdrant only
+just services-up none        # Qdrant and the translation server, no MinerU
 just mineru-serve standard   # MinerU in the foreground on 127.0.0.1:8000 (needs uv)
 ```
 
@@ -145,7 +146,10 @@ commands are:
 podman run -d --name qdrant -p 127.0.0.1:6333:6333 -p 127.0.0.1:6334:6334 \
   -v laboro-qdrant-data:/qdrant/storage docker.io/qdrant/qdrant:v1.20.3
 uvx --python 3.12 --from "mineru==4.4.6" mineru-api --host 127.0.0.1 --port 8000 --tier standard
+podman run -d --name translation-server -p 127.0.0.1:1969:1969 docker.io/zotero/translation-server:2.0.6
 ```
+
+The translation server is needed only for [adding and enriching items](items.md).
 
 ### The MinerU tier
 
