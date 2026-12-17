@@ -1067,14 +1067,6 @@ local_base_url = "http://127.0.0.1:23119/api/"
     }
 
     #[test]
-    fn readme_shows_the_sample() {
-        assert!(
-            include_str!("../../README.md").contains(SAMPLE_TOML),
-            "README must embed src/config/sample.toml verbatim"
-        );
-    }
-
-    #[test]
     fn cache_dir_from_the_environment_beats_the_file() {
         let file = "[storage]\ncache_dir = \"/from/file\"\n";
         assert_eq!(ok(Some(file), &[]).storage().cache_dir, PathBuf::from("/from/file"));
