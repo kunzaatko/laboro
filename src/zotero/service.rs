@@ -1778,8 +1778,8 @@ where
             upload: Some(upload_key.to_owned()),
             ..Default::default()
         };
-        let rv = self
-            .write_call(RequestClass::post(), item_key, 0, |r| {
+        let registered = self
+            .raw_call(RequestClass::post(), |r| {
                 let ik = ik.clone();
                 let register_request = register_request.clone();
                 async move {
@@ -1796,8 +1796,16 @@ where
                         .await
                 }
             })
-            .await?;
-        Ok(extract_version(rv.headers()))
+            .await;
+        match registered {
+            Ok(rv) => Ok(extract_version(rv.headers())),
+            // Zotero answers a registration with 204 No Content, which the generated operation
+            // (typed by its 200 authorization answer) reports as an unexpected response.
+            Err(ProgenitorError::UnexpectedResponse(response)) if response.status().as_u16() == 204 => {
+                Ok(extract_version(response.headers()))
+            }
+            Err(error) => Err(map_write_error(error, item_key, 0)),
+        }
     }
 }
 

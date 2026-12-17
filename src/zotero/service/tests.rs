@@ -389,6 +389,61 @@ async fn item_operations_keep_type_specific_fields() {
     assert_eq!(serde_json::to_value(&read.data.data).expect("serialize"), item, "reads keep every field");
 }
 
+/// Regression: Zotero answers the upload registration with 204 No Content, which the generated
+/// operation reports as an unexpected response; `attach_file` used to fail on it after the upload.
+#[tokio::test]
+async fn attach_file_accepts_the_204_that_registers_the_upload() {
+    let api_key = "test-key";
+    let server = httpmock::MockServer::start();
+    mock_remote_auth(&server, api_key);
+    let dir = tempfile::tempdir().expect("dir");
+    let path = dir.path().join("paper.pdf");
+    std::fs::write(&path, b"%PDF-1.4 test").expect("file");
+    let created = server.mock(|when, then| {
+        when.method(POST).path("/users/0/items").body_includes("\"itemType\":\"attachment\"");
+        let mut response = types::MultiWriteResponse::default();
+        response.success.insert("0".to_owned(), "ATTACHAB".to_owned());
+        then.status(200).header(LAST_MODIFIED_VERSION_HEADER, "5").json_body_obj(&response);
+    });
+    let authorized = server.mock(|when, then| {
+        when.method(POST).path("/users/0/items/ATTACHAB/file").body_includes("md5=");
+        then.status(200).json_body(serde_json::json!({"url": server.url("/upload"), "contentType": "application/pdf",
+                                                      "prefix": "P", "suffix": "S", "uploadKey": "UPKEY"}));
+    });
+    let uploaded = server.mock(|when, then| {
+        when.method(POST).path("/upload").body("P%PDF-1.4 testS");
+        then.status(201);
+    });
+    let registered = server.mock(|when, then| {
+        when.method(POST).path("/users/0/items/ATTACHAB/file").body_includes("upload=UPKEY");
+        then.status(204).header(LAST_MODIFIED_VERSION_HEADER, "6");
+    });
+    let driver = ZoteroDriver::new(
+        &config_at(&server.base_url(), Some(api_key)),
+        TransportEnablement {
+            local: false,
+            remote: true,
+        },
+    )
+    .await
+    .expect("driver should construct");
+    let service = driver.write_service().expect("remote write service should be available");
+    let attached = service
+        .execute_attachment_operations(
+            &[crate::zotero::contracts::AttachmentOperation::AttachFile {
+                parent_item_key: "PARENTAB".to_owned(),
+                file_path: path.to_string_lossy().into_owned(),
+                title: None,
+            }],
+            &WriteOptions::default(),
+        )
+        .await;
+    assert_eq!(attached[0].status, WriteOutcomeStatus::Success, "{attached:?}");
+    for mock in [&created, &authorized, &uploaded, &registered] {
+        mock.assert();
+    }
+}
+
 #[tokio::test]
 async fn update_relations_preserves_single_targets_and_rejects_multi_target_current_values() {
     let api_key = "relation-test-key";
