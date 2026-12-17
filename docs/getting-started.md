@@ -139,11 +139,13 @@ and pass the GPU through with `MINERU_PODMAN_ARGS` (see the `justfile`).
 
 #### The translation server image
 
-By default the pod runs upstream's prebuilt translation server image
-(`zotero/translation-server` 2.0.6). It is published for linux/arm64 only and
-its translators date from January 2025, so on an amd64 host, or when a site's
-lookups fail because its translator has changed since, build the server from
-source instead:
+On arm64 hosts (Apple Silicon, arm64 Linux) the pod runs upstream's prebuilt
+translation server image (`zotero/translation-server` 2.0.6) by default. It is
+published for linux/arm64 only, so on any other host (amd64) `services-up`
+builds the server from source on first use instead; that first start takes a
+couple of minutes longer. The prebuilt image's translators date from January
+2025, so when a site's lookups fail because its translator has changed since,
+build from source on arm64 too:
 
 ```bash
 just translator-image                         # pinned server commit and the translators it pins

@@ -128,8 +128,9 @@ NVIDIA GPU, build with `just mineru-image '[torch]'` and set
 `MINERU_PODMAN_ARGS` (see the `justfile`). Laboro only talks to these services
 over HTTP and gRPC and never starts them.
 
-The pod's translation server is upstream's prebuilt image by default
-(linux/arm64 only, January 2025 translators). `just translator-image
+The pod's translation server is upstream's prebuilt image by default on arm64
+hosts (it is linux/arm64 only, with January 2025 translators) and the source
+build everywhere else. `just translator-image
 [translators]` builds the pinned `TRANSLATION_SERVER_REF` from source with
 `deploy/translator/Containerfile` (Node 24, the submodules that commit pins,
 optionally another `zotero/translators` ref such as `master`), and

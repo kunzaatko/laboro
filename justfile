@@ -38,8 +38,9 @@ MINERU_VOLUME := "laboro-mineru-models"
 # the pod for every tier. TRANSLATOR_FROM (or LABORO_TRANSLATOR_FROM) selects
 # `image`, upstream's pinned prebuilt image (linux/arm64 only, January 2025), or
 # `source`, the pinned server commit built locally by `just translator-image`
-# for the host's architecture with newer translators.
-TRANSLATOR_FROM := env("LABORO_TRANSLATOR_FROM", "image")
+# for the host's architecture with newer translators. The default is `image` on
+# arm64 hosts and `source` elsewhere, where the prebuilt image cannot run.
+TRANSLATOR_FROM := env("LABORO_TRANSLATOR_FROM", if arch() == "aarch64" { "image" } else { "source" })
 TRANSLATOR_PREBUILT_IMAGE := "docker.io/zotero/translation-server:2.0.6@sha256:a80abfaaab0d84c8cc4b0ef79e4fde94b391420ee3a1e69d680fc89a18bff115"
 TRANSLATION_SERVER_REF := "dc641b4e03bd0ac9060ece42e4b823301475afbd"
 TRANSLATOR_SOURCE_IMAGE := "localhost/laboro-translator:" + TRANSLATION_SERVER_REF
