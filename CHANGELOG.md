@@ -1,10 +1,24 @@
 ## Changelog
-## [0.6.1](https://github.com/kunzaatko/laboro/compare/v0.6.0...v0.6.1) - 2026-12-18
+## [0.7.0](https://github.com/kunzaatko/laboro/compare/v0.6.1...v0.7.0) - 2026-12-18
+
+### Features
+- *(semantic)* [**breaking**] Embedding and retrieval profiles by [@kunzaatko](https://github.com/kunzaatko)
+- *(semantic)* Zotero desktop links in points and hits; laboro:// resources by [@kunzaatko](https://github.com/kunzaatko)
+### Bug Fixes
+- *(semantic)* Score document hits of attachment-keyed eval queries by [@kunzaatko](https://github.com/kunzaatko)
+### Documentation
+- *(openspec)* Zotero-desktop-links: page links verified in Zotero 10 by [@kunzaatko](https://github.com/kunzaatko)
+- *(openspec)* Record profile implementation decisions and results by [@kunzaatko](https://github.com/kunzaatko)
+- Embedding and retrieval profiles by [@kunzaatko](https://github.com/kunzaatko)
+- *(openspec)* Archive metadata-translation, item-list and batched-zotero-reads by [@kunzaatko](https://github.com/kunzaatko)
+- *(openspec)* Plan desktop links, embedding and retrieval profiles, multimodal vectors by [@kunzaatko](https://github.com/kunzaatko)## [0.6.1](https://github.com/kunzaatko/laboro/compare/v0.6.0...v0.6.1) - 2026-12-18
 
 ### Bug Fixes
 - *(just)* fix(just): build the translation server from source on non-arm64 hosts by [@kunzaatko](https://github.com/kunzaatko) in [#7](https://github.com/kunzaatko/laboro/pull/7)
 ### Performance
-- *(zotero)* perf(zotero): batched zotero reads by [@kunzaatko](https://github.com/kunzaatko) in [#8](https://github.com/kunzaatko/laboro/pull/8)## [0.6.0](https://github.com/kunzaatko/laboro/compare/v0.5.0...v0.6.0) - 2026-12-17
+- *(zotero)* perf(zotero): batched zotero reads by [@kunzaatko](https://github.com/kunzaatko) in [#8](https://github.com/kunzaatko/laboro/pull/8)
+### Maintenance
+- *(release)* Version `v0.6.1` by [@kunzaatko](https://github.com/kunzaatko)## [0.6.0](https://github.com/kunzaatko/laboro/compare/v0.5.0...v0.6.0) - 2026-12-17
 
 ### Features
 - *(cli)* Item list, list values for --item and --collection, collections by key by [@kunzaatko](https://github.com/kunzaatko)
