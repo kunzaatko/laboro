@@ -229,6 +229,17 @@ pub fn build_client(source: Source, base_url: &str, policies: &ClientPolicies) -
     Client::new(source, base_url, policy)
 }
 
+/// The web API client, sending the API key with every request: reads need it as much as writes
+/// on a private library. The header is marked sensitive, so it never appears in debug output.
+fn web_client(base_url: &str, policies: &ClientPolicies, api_key: &str) -> Client {
+    let mut headers = reqwest::header::HeaderMap::new();
+    if let Ok(mut value) = reqwest::header::HeaderValue::from_str(api_key) {
+        value.set_sensitive(true);
+        headers.insert("Zotero-API-Key", value);
+    }
+    Client::with_headers(Source::Remote, base_url, &policies.remote, headers, crate::zotero::client::REQUEST_TIMEOUT)
+}
+
 /// `GET {base}schema` through the shared execution gateway (raw: the schema is not in the OpenAPI document).
 async fn fetch_schema_from(client: &Client) -> Result<Vec<u8>, crate::zotero::transport::ZoteroApiError> {
     use crate::zotero::transport::ZoteroApiError;
@@ -659,7 +670,7 @@ impl ZoteroDriver {
         // Remote transport: authenticate if enabled and an API key is present.
         if enablement.remote {
             if let Some(api_key) = config.api_key() {
-                let inner = build_client(Source::Remote, config.web_sdk_base(), policies);
+                let inner = web_client(config.web_sdk_base(), policies, api_key);
                 match RemoteClient::authenticate(inner, api_key, library_type, library_id).await {
                     Ok(authenticated) => {
                         tracing::debug!(
@@ -865,6 +876,60 @@ impl crate::zotero::indexing::IndexingSource for ZoteroDriver {
     > + Send
     + 'a {
         async move { self.resolve_indexing_parent(selector).await }
+    }
+
+    fn resolve_parent_keys<'a>(
+        &'a self,
+        keys: &'a [String],
+    ) -> impl Future<
+        Output = Result<
+            Vec<crate::zotero::indexing_service::ParentKeyResolution>,
+            crate::zotero::indexing_service::IndexingSourceError,
+        >,
+    > + Send
+    + 'a {
+        async move {
+            use crate::zotero::indexing_service::IndexingSourceReads;
+            let local = match &self.local {
+                Some(local) => match local.resolve_parent_keys(keys).await {
+                    Ok(results) => Some(results),
+                    Err(error) if self.remote.is_some() && indexing_read_may_fallback_to_web(&error) => None,
+                    Err(error) => return Err(error),
+                },
+                None => None,
+            };
+            let Some(mut results) = local else {
+                return match &self.remote {
+                    Some(remote) => remote.resolve_parent_keys(keys).await,
+                    None => Err(indexing_no_read_backend()),
+                };
+            };
+            // Keys whose local read may fall back (missing locally, say) are read from the web
+            // API together; the others keep their local result.
+            let Some(remote) = &self.remote else {
+                return Ok(results);
+            };
+            let retry: Vec<String> = results
+                .iter()
+                .filter(|(_, result)| result.as_ref().is_err_and(indexing_read_may_fallback_to_web))
+                .map(|(key, _)| key.clone())
+                .collect();
+            if retry.is_empty() {
+                return Ok(results);
+            }
+            match remote.resolve_parent_keys(&retry).await {
+                Ok(remote_results) => {
+                    let mut remote_results: std::collections::HashMap<_, _> = remote_results.into_iter().collect();
+                    for (key, result) in &mut results {
+                        if let Some(remote_result) = remote_results.remove(key) {
+                            *result = remote_result;
+                        }
+                    }
+                }
+                Err(error) => tracing::warn!(%error, "web fallback for item keys failed; keeping the local results"),
+            }
+            Ok(results)
+        }
     }
 
     fn collection_parents<'a>(

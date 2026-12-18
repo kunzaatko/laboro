@@ -469,6 +469,18 @@ pub(crate) struct ResolvedParentItem {
     /// The attachment key that referred to this parent during an
     /// attachment-first resolution, when one did.
     pub(crate) selected_attachment_key: Option<String>,
+    /// The child attachments the listing that produced this parent returned, when one did.
+    pub(crate) prefetched: Option<PrefetchedAttachments>,
+}
+
+/// Child attachments a library or collection listing returned alongside their parent, so
+/// attachment resolution needs no further request. Only the service reading from the same
+/// source uses them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PrefetchedAttachments {
+    pub(crate) source: ObservationSource,
+    /// Each attachment item as the listing returned it, with the server identity of its response.
+    pub(crate) items: Vec<(serde_json::Value, Option<ServerId>)>,
 }
 
 impl ResolvedParentItem {
@@ -495,7 +507,13 @@ impl ResolvedParentItem {
             observation,
             data,
             selected_attachment_key,
+            prefetched: None,
         }
+    }
+
+    /// The attachments a listing from `source` returned for this parent, if any.
+    pub(crate) fn prefetched_from(&self, source: ObservationSource) -> Option<&PrefetchedAttachments> {
+        self.prefetched.as_ref().filter(|prefetched| prefetched.source == source)
     }
 }
 

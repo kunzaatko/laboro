@@ -7,7 +7,7 @@
 //! the result order deterministic; `index extract` runs the pipeline's
 //! extraction lane only.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -366,12 +366,39 @@ impl<S: IndexingSource> ExtractService<S> {
         for name in &selectors.collections {
             parents.extend(self.source.collection_parents(name).await?);
         }
-        for item in &selectors.items {
-            let selector = ItemSelector::parse(item);
-            if matches!(&selector, ItemSelector::ExactTitle(title) if title.normalized.is_empty()) {
-                return Err(ExtractError::EmptyItemSelector);
-            }
-            match self.source.resolve_parent(&selector).await {
+        let parsed: Vec<(&String, ItemSelector)> =
+            selectors.items.iter().map(|item| (item, ItemSelector::parse(item))).collect();
+        if parsed
+            .iter()
+            .any(|(_, selector)| matches!(selector, ItemSelector::ExactTitle(title) if title.normalized.is_empty()))
+        {
+            return Err(ExtractError::EmptyItemSelector);
+        }
+        // Keys are read in batches; titles are searched one by one.
+        let mut keys: Vec<String> = parsed
+            .iter()
+            .filter_map(|(_, selector)| match selector {
+                ItemSelector::Key(key) => Some(key.clone()),
+                ItemSelector::ExactTitle(_) => None,
+            })
+            .collect();
+        keys.sort();
+        keys.dedup();
+        let mut by_key: BTreeMap<String, Result<ResolvedParentItem, IndexingSourceError>> = if keys.is_empty() {
+            BTreeMap::new()
+        } else {
+            self.source.resolve_parent_keys(&keys).await?.into_iter().collect()
+        };
+        for (item, selector) in &parsed {
+            let resolved = match selector {
+                ItemSelector::Key(key) => match by_key.remove(key) {
+                    Some(result) => result,
+                    // A repeated key: its first occurrence already resolved it.
+                    None => continue,
+                },
+                ItemSelector::ExactTitle(_) => self.source.resolve_parent(selector).await,
+            };
+            match resolved {
                 Ok(parent) => parents.push(parent),
                 Err(
                     error @ (IndexingSourceError::AmbiguousTitle {
@@ -384,7 +411,7 @@ impl<S: IndexingSource> ExtractService<S> {
                 ) => return Err(error.into()),
                 Err(error) => {
                     let mut row = TargetRow::new(String::new(), String::new());
-                    row.selector = Some(item.clone());
+                    row.selector = Some((*item).clone());
                     row.status = TargetStatus::Unavailable(if is_not_found(&error) {
                         ITEM_NOT_FOUND
                     } else {

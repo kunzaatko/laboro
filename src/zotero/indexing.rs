@@ -9,7 +9,7 @@ use std::future::Future;
 use bytes::Bytes;
 use futures::stream::BoxStream;
 
-use crate::zotero::indexing_service::{AttachmentMetadataResolution, IndexingSourceError};
+use crate::zotero::indexing_service::{AttachmentMetadataResolution, IndexingSourceError, ParentKeyResolution};
 use crate::zotero::indexing_source::{
     ItemSelector, LibraryIdentity, ResolvedAttachmentMetadata, ResolvedAttachmentTarget, ResolvedParentItem,
     SourceOutcome,
@@ -29,6 +29,13 @@ pub(crate) trait IndexingSource: std::fmt::Debug + Send + Sync {
         &'a self,
         selector: &'a ItemSelector,
     ) -> impl Future<Output = Result<ResolvedParentItem, IndexingSourceError>> + Send + 'a;
+
+    /// Resolve parents by canonical item key in batches, in key order; each key carries its
+    /// own result.
+    fn resolve_parent_keys<'a>(
+        &'a self,
+        keys: &'a [String],
+    ) -> impl Future<Output = Result<Vec<ParentKeyResolution>, IndexingSourceError>> + Send + 'a;
 
     /// Resolve every parent reachable from the uniquely named collection.
     fn collection_parents<'a>(
