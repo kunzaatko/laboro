@@ -1,7 +1,7 @@
 ## MODIFIED Requirements
 
 ### Requirement: Embedded text SHALL carry context
-For each vector, the embedded text SHALL be the vector's `context` lines in fixed order (title, abstract, headings, enrichment, references), each on its own line when non-empty, then a blank line and the content of the chunk's units whose block type is in the vector's `blocks`. A dense vector's endpoint `document_prefix` SHALL be prepended. The stored `chunk.text` SHALL be the full chunk text.
+For each vector, the embedded text SHALL be the vector's `context` lines in fixed order (title, abstract, headings, enrichment, references), each on its own line when non-empty, then a blank line and the content of the chunk's units whose block type is in the vector's `blocks`. A chunk whose text is empty for every vector of its index SHALL get no point. A dense vector's endpoint `document_prefix` SHALL be prepended. The stored `chunk.text` SHALL be the full chunk text.
 
 #### Scenario: No headings
 - **WHEN** a document has no headings and no enrichment, and the vector's context is `["title", "headings"]`
@@ -50,7 +50,7 @@ Every point SHALL hold `index.level`, `chunk` or `document`, and `index.level` S
 - **THEN** only document points are returned
 
 ### Requirement: Document points SHALL describe one item
-An index with a document-level vector SHALL hold one document point per regular parent item in the sync scope that has a title, whether or not it has a PDF. Its payload SHALL have the roots `zotero.parent_item`, `index` and `links`, and its embedded text SHALL be the vector's `fields`, one per line, labelled with the field name.
+An index with a document-level vector SHALL hold one document point per regular parent item in the sync scope that has a title, whether or not it has a PDF. Its payload SHALL have the roots `zotero.parent_item`, `index` and `links` (only `links.item`), and its embedded text SHALL be the vector's `fields` (default `title` and `abstractNote`), one `field: value` line each, leaving out fields without a value.
 
 #### Scenario: Item without a PDF
 - **WHEN** an item with a title and an abstract has no attachment

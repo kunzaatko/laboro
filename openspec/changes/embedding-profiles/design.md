@@ -82,9 +82,11 @@ The stemmer language and stopwords move into the vector. Verify the BM25 inferen
 ### D5. Embedding cache
 
 Layout: `<cache_dir>/embeddings/<vector-id>/<content-id>`.
-- **`vector-id`:** a hash of the vector definition and its endpoint identity: adapter, base URL, model, dimensions, document prefix, composition.
-- **`content-id`:** for chunk vectors, the MinerU cache key, the effective chunking, the chunker version and the enrichment settings. For document vectors, the parent hash.
-- **Contents:** each file holds the vectors of one attachment (or item) in chunk order.
+- **`vector-id`:** a hash of the endpoint identity: adapter, base URL, model and dimensions.
+- **`content-id`:** a hash of the composed texts sent to the endpoint, in order. The texts already carry the composition (context lines, selected blocks, document fields) and the document prefix.
+- **Contents:** each file holds the vectors of one attachment (or item) and vector, in chunk order (little-endian `f32`, with a small header).
+
+Decided during implementation: keying by the texts instead of by the MinerU key, chunking and enrichment settings is simpler and caches more. Two vectors with different names but the same endpoint and composition share entries, an unchanged chunk keeps its entry when other settings change, and a cache entry can never be stale, because its key is its input.
 
 Behaviour:
 - Sync looks a vector up before calling the endpoint and writes it after.
@@ -98,13 +100,38 @@ Each index's fingerprint covers what it writes:
 - the effective chunking and chunker version;
 - the enrichment settings;
 - the payload version;
-- the definitions of its vectors with their endpoints, excluding scheduling-only keys (`batch_size`, `concurrency`).
+- the definitions of its chunk-level vectors with their endpoints (`api`, `base_url`, `model`, configured `dimensions`, `document_prefix`), excluding scheduling-only keys (`batch_size`, `concurrency`) and `query_prefix`.
 
 Changing one vector re-embeds that index only, and the cache answers every unchanged vector.
+
+Decided during implementation:
+- The chunk fingerprint covers chunk-level vectors only; document points have their own fingerprint (item key, parent hash, payload version, the document-level vector definitions), so changing `fields` rewrites only document points.
+- `dimensions` is the configured value, not the one resolved by probing: a dry run and `index status` never call the endpoint, yet they compute the same fingerprints as a sync.
 
 ### D7. Sync fan-out
 
 Per attachment, sync extracts once, then chunks once per distinct effective chunking and enriches once per distinct chunking. It then embeds each needed vector, from the cache or the endpoint, and writes one point set per index. Writes per index keep the existing all-or-nothing guarantee per attachment. `--index NAME` (repeatable) restricts the fan-out, and `status` reports coverage per index.
+
+## Decisions on contact with the code and Qdrant 1.20.3
+
+### D8. Verified BM25 request shape
+
+Verified on Qdrant 1.20.3 with a probe collection and pinned in the ignored live test `live_bm25_vectors`:
+- **Collection:** `sparse_vectors: {NAME: {modifier: "idf"}}`.
+- **Point and query value:** a `Document` `{text, model: "qdrant/bm25", options: {language, stopwords?}}`; queries put the same `Document` in `query` with `using: NAME`, alone or as a prefetch.
+- **Options:** `language` is a lowercase Snowball name (`english`), or `"none"` to disable stemming and stopwords. A `stopwords` object `{languages: [...], custom: [...]}` replaces the language's stopwords, so Laboro lists the vector's language there along with the custom words. Unknown or capitalised languages silently disable stemming and unknown options are ignored, so the configuration validates languages against the Snowball list. `avg_len` changes the scores; Laboro leaves Qdrant's default.
+
+### D9. Smaller decisions
+
+- **Context order:** the configured `context` list is a set; lines always come in the order title, abstract, headings, enrichment, references.
+- **Defaults:** `context` defaults to none; document `fields` default to `title` and `abstractNote`. `config init` sets both explicitly.
+- **Document scope:** document points exist for regular items (not attachments, notes or annotations) with a title. An item that stops qualifying (lost its title, or left the scope of an unscoped sync) gets its document point deleted; scoped syncs never delete.
+- **Document links:** document points hold only `links.item`; `pdf` and `pages` are chunk-only.
+- **Write order:** document points are written after every attachment of the run, in their own phase; their failure fails the run but not the chunk writes.
+- **Summary counts** are per (attachment, index); the summary adds a `documents` count.
+- **Schema mismatch:** an index whose collection lacks a configured vector, has an extra one, or has a different dense size fails sync before writing with guidance to run `laboro index rebuild --index NAME`. `index status` reports the same differences.
+- **Empty vectors:** a chunk with no text for any of its index's vectors gets no point.
+- **No compatibility:** the old `[embedding]` and `[search]` tables are unknown keys; there is no migration code and old collections are rebuilt.
 
 ## Risks
 

@@ -24,15 +24,26 @@ The TOML configuration SHALL accept only `[zotero]`, `[storage]`, `[mineru]`, `[
 ## ADDED Requirements
 
 ### Requirement: Retrieval profiles SHALL describe one query
-`[retrieval.NAME]` SHALL declare `description`, `index` and `prefetch` (one or more `{vector, candidates, level}` with vectors of that index and `candidates` 1–1,000), and MAY declare `fusion` (`rrf` with optional `rrf_k`, or `dbsf`; required with several prefetches), `rerank`, `group_by_item` and `documents` (`{vector, candidates}` of a document-level vector). `[retrieval].default` SHALL name a profile.
+`[retrieval.NAME]` SHALL declare `description`, `index` and `prefetch` (one or more `{vector, candidates}` with vectors of that index and `candidates` 1–1,000, default 50; each prefetch searches its vector's level), and MAY declare `fusion` (`rrf` with optional `rrf_k`, or `dbsf`; required with several prefetches and rejected with one), `rerank`, `group_by_item` and `documents`. `[retrieval].default` SHALL name a profile.
 
 #### Scenario: Vector from another index
 - **WHEN** a profile on index `main` prefetches a vector `main` does not hold
 - **THEN** loading fails, naming the profile and the vector
 
+#### Scenario: Fusion with one prefetch
+- **WHEN** a profile has one prefetch and `fusion = "rrf"`
+- **THEN** loading fails, naming the profile's `fusion`
+
 #### Scenario: Missing default
 - **WHEN** profiles are configured but `[retrieval].default` is absent
 - **THEN** loading fails, naming `retrieval.default`
+
+### Requirement: A documents stage SHALL name a document-level vector
+A profile's `documents` SHALL be `{vector, candidates}` with a document-level vector of the profile's index and `candidates` 1–1,000 (default 10), and the profile SHALL have at least one chunk-level prefetch.
+
+#### Scenario: Chunk vector as documents stage
+- **WHEN** a profile's `documents.vector` is a chunk-level vector
+- **THEN** loading fails, naming the profile's `documents` stage and the vector's level
 
 ### Requirement: Rerankers SHALL be named endpoints
 `[rerankers.NAME]` SHALL declare `api` (`cohere`: `POST {base_url}/rerank` with `model`, `query`, `documents`, `top_n`), `base_url`, `model`, optional `api_key_env` and `concurrency` (1–64, default 4). A profile's `rerank` SHALL name a reranker and MAY set `candidates` (1–1,000, default 50) and `text` (from `title`, `headings`, `text`, `abstract`).
