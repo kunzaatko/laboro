@@ -305,7 +305,8 @@ async fn title_resolution_pages_all_results_and_matches_exactly() {
         then.ok(&item("BBBB2345", 2, "book", "Distributed")).into_inner().header(LAST_MODIFIED_VERSION_HEADER, "5");
     });
 
-    let service = local_service(&server);
+    // Web listings are paged; the local API is read unpaged.
+    let service = remote_service(&server);
     let resolved = service
         .resolve_parent_item(&ItemSelector::ExactTitle(TitleSelector::normalize("distributed")))
         .await
@@ -853,195 +854,239 @@ async fn standalone_pdf_attachments_are_their_own_parent() {
 }
 
 #[tokio::test]
-async fn collection_traversal_reaches_descendants_and_deduplicates() {
+async fn collection_selection_reads_one_listing_per_reached_collection() {
     let server = httpmock::MockServer::start();
-    // root R1 -> child R2 -> child R3, and R3 links back to R1 (cycle)
-    let root = collection("STEM2345", "Root Collection", None);
-    let child = collection("CHLD2345", "Child Collection", Some("STEM2345"));
-    let grandchild = collection("GRND2345", "Grandchild", Some("CHLD2345"));
-    server.list_subcollections(|when, then| {
-        when.library_type(types::LibraryType::Users)
-            .library_id(0)
-            .collection_key(&"STEM2345".parse().expect("valid key"))
-            .zotero_api_version(3);
-        then.ok(&vec![child]).into_inner();
+    // STEM -> CHLD -> GRND, and GRND claims STEM as its child again (cycle); OTHR is unrelated.
+    let collections = server.mock(|when, then| {
+        when.method(httpmock::Method::GET).path("/users/0/collections").query_param_missing("limit");
+        then.status(200).header("Content-Type", "application/json").json_body(json!([
+            collection("STEM2345", "Root Collection", Some("GRND2345")),
+            collection("CHLD2345", "Child Collection", Some("STEM2345")),
+            collection("GRND2345", "Grandchild", Some("CHLD2345")),
+            collection("OTHR2345", "Other", None),
+        ]));
     });
-    server.list_subcollections(|when, then| {
-        when.library_type(types::LibraryType::Users)
-            .library_id(0)
-            .collection_key(&"CHLD2345".parse().expect("valid key"))
-            .zotero_api_version(3);
-        then.ok(&vec![grandchild]).into_inner();
-    });
-    server.list_subcollections(|when, then| {
-        when.library_type(types::LibraryType::Users)
-            .library_id(0)
-            .collection_key(&"GRND2345".parse().expect("valid key"))
-            .zotero_api_version(3);
-        // cycle: grandchild lists root as its child again
-        let cycle = collection("STEM2345", "Root Collection", Some("GRND2345"));
-        then.ok(&vec![cycle]).into_inner();
-    });
-    // items only under the grandchild
-    server.list_collection_items(|when, then| {
-        when.library_type(types::LibraryType::Users)
-            .library_id(0)
-            .collection_key(&"GRND2345".parse().expect("valid key"))
-            .zotero_api_version(3);
-        let items = vec![{
-            let mut parent = item("DCMT2345", 4, "journalArticle", "Deep Item");
-            parent.data.collections = vec!["GRND2345".into()];
-            parent
-        }];
-        then.ok(&items).into_inner().header("Total-Results", "1");
-    });
-    server.list_collection_items(|when, then| {
-        when.library_type(types::LibraryType::Users)
-            .library_id(0)
-            .collection_key(&"STEM2345".parse().expect("valid key"))
-            .zotero_api_version(3);
-        let empty: Vec<types::Item> = Vec::new();
-        then.ok(&empty).into_inner().header("Total-Results", "0");
-    });
-    server.list_collection_items(|when, then| {
-        when.library_type(types::LibraryType::Users)
-            .library_id(0)
-            .collection_key(&"CHLD2345".parse().expect("valid key"))
-            .zotero_api_version(3);
-        let empty: Vec<types::Item> = Vec::new();
-        then.ok(&empty).into_inner().header("Total-Results", "0");
-    });
-    // item + member-collection fetches
-    server.get_item(|when, then| {
-        when.library_type(types::LibraryType::Users)
-            .library_id(0)
-            .item_key(&"DCMT2345".parse().expect("valid key"))
-            .zotero_api_version(3);
-        then.ok(&{
-            let mut parent = item("DCMT2345", 4, "journalArticle", "Deep Item");
-            parent.data.collections = vec!["GRND2345".into()];
-            parent
+    let member = {
+        let mut parent = item("DCMT2345", 4, "journalArticle", "Deep Item");
+        parent.data.collections = vec!["GRND2345".into(), "STEM2345".into()];
+        serde_json::to_value(parent).expect("serialize item")
+    };
+    let mut note = raw_attachment("NOTE2345", "DCMT2345", None, "imported_file");
+    note["data"]["itemType"] = json!("note");
+    let listing = |key: &str, body: Value| {
+        server.mock(move |when, then| {
+            when.method(httpmock::Method::GET)
+                .path(format!("/users/0/collections/{key}/items"))
+                .query_param_missing("limit");
+            then.status(200).header("Content-Type", "application/json").json_body(body);
         })
-        .into_inner();
+    };
+    let grandchild = listing(
+        "GRND2345",
+        json!([member, raw_attachment("ATTACH34", "DCMT2345", Some("application/pdf"), "imported_file"), note]),
+    );
+    let root = listing("STEM2345", json!([member]));
+    let child = listing("CHLD2345", json!([]));
+    let per_item = server.mock(|when, then| {
+        when.method(httpmock::Method::GET).path_matches(regex::Regex::new("^/users/0/items").expect("regex"));
+        then.status(500);
     });
-    server.get_collection(|when, then| {
-        when.library_type(types::LibraryType::Users)
-            .library_id(0)
-            .collection_key(&"GRND2345".parse().expect("valid key"))
-            .zotero_api_version(3);
-        then.ok(&collection("GRND2345", "Grandchild", Some("CHLD2345"))).into_inner();
-    });
-    server.get_collection(|when, then| {
-        when.library_type(types::LibraryType::Users)
-            .library_id(0)
-            .collection_key(&"CHLD2345".parse().expect("valid key"))
-            .zotero_api_version(3);
-        then.ok(&collection("CHLD2345", "Child Collection", Some("STEM2345"))).into_inner();
-    });
-    server.get_collection(|when, then| {
-        when.library_type(types::LibraryType::Users)
-            .library_id(0)
-            .collection_key(&"STEM2345".parse().expect("valid key"))
-            .zotero_api_version(3);
-        then.ok(&root).into_inner();
+    let per_collection = server.mock(|when, then| {
+        when.method(httpmock::Method::GET)
+            .path_matches(regex::Regex::new("^/users/0/collections/[A-Z0-9]{8}($|/collections)").expect("regex"));
+        then.status(500);
     });
 
     let service = local_service(&server);
-    let resolved = service
-        .resolve_collection_parents(&["STEM2345".to_owned()])
-        .await
-        .expect("traversal succeeds through the cycle");
-    assert_eq!(resolved.len(), 1, "the descendant item resolves exactly once");
+    let resolved =
+        service.resolve_collection_parents_by_name("STEM2345").await.expect("traversal succeeds through the cycle");
+    assert_eq!(resolved.len(), 1, "the member of two collections resolves once");
     assert_eq!(resolved[0].key, "DCMT2345");
-    assert_eq!(resolved[0].data["collections"], json!(["GRND2345"]), "collections are carried as keys");
+    assert_eq!(resolved[0].data["collections"], json!(["GRND2345", "STEM2345"]), "collections are carried as keys");
+    let attachments = service
+        .resolve_attachment_metadata(LibraryIdentity::new(LibraryType::Users, 0), &resolved[0])
+        .await
+        .expect("listed attachments resolve");
+    assert_eq!(attachments.iter().map(|resolution| resolution.key.as_str()).collect::<Vec<_>>(), ["ATTACH34"]);
+    assert!(attachments[0].result.is_ok(), "the listed PDF curates against its parent");
+
+    collections.assert_calls(1);
+    for listing in [grandchild, root, child] {
+        listing.assert_calls(1);
+    }
+    per_item.assert_calls(0);
+    per_collection.assert_calls(0);
 }
 
 #[tokio::test]
-async fn subcollection_listing_paginates_before_traversal() {
+async fn web_collection_listing_pages_before_traversal() {
     let server = httpmock::MockServer::start();
-    // The first child page fills the traversal limit exactly; the deep
-    // item hangs under a child that arrives only on the SECOND page, so
-    // reaching it proves ordinary pagination ran before traversal.
-    let page1: Vec<types::Collection> = (0..u64::from(PAGE_LIMIT))
-        .map(|i| collection(&canonical_test_key(i as usize + 1), &format!("Child {i}"), Some("TRUNK234")))
-        .collect();
+    // The first page is full, so the deep child on the second page is reached only if paging
+    // continues.
+    let mut page1 = vec![collection("TRUNK234", "Root Collection", None)];
+    page1.extend(
+        (1..u64::from(PAGE_LIMIT))
+            .map(|i| collection(&canonical_test_key(i as usize), &format!("Child {i}"), Some("TRUNK234"))),
+    );
     let deep_child_key = canonical_test_key(u64::from(PAGE_LIMIT) as usize + 1);
     let page2 = vec![collection(&deep_child_key, "Deep Child", Some("TRUNK234"))];
-    let page1_mock = server.list_subcollections(|when, then| {
-        when.library_type(types::LibraryType::Users)
-            .library_id(0)
-            .collection_key(&"TRUNK234".parse().expect("valid key"))
-            .start(0)
-            .zotero_api_version(3);
-        then.ok(&page1).into_inner();
+    let page1_mock = server.mock(|when, then| {
+        when.method(httpmock::Method::GET)
+            .path("/users/0/collections")
+            .query_param("start", "0")
+            .query_param("limit", PAGE_LIMIT.to_string());
+        then.status(200).header("Content-Type", "application/json").json_body(json!(page1));
     });
-    let page2_mock = server.list_subcollections(|when, then| {
-        when.library_type(types::LibraryType::Users)
-            .library_id(0)
-            .collection_key(&"TRUNK234".parse().expect("valid key"))
-            .start(u64::from(PAGE_LIMIT))
-            .zotero_api_version(3);
-        then.ok(&page2).into_inner();
+    let page2_mock = server.mock(|when, then| {
+        when.method(httpmock::Method::GET)
+            .path("/users/0/collections")
+            .query_param("start", PAGE_LIMIT.to_string())
+            .query_param("limit", PAGE_LIMIT.to_string());
+        then.status(200).header("Content-Type", "application/json").json_body(json!(page2));
     });
     let mut deep_item = item("DEEP2234", 5, "journalArticle", "Deep Item");
     deep_item.data.collections = vec![deep_child_key.clone()];
-    let deep_item = deep_item;
-    // Definition order matters: the first matching mock serves, so the
-    // deep child's items mock precedes the empty catch-all below.
-    server.list_collection_items(|when, then| {
-        when.library_type(types::LibraryType::Users)
-            .library_id(0)
-            .collection_key(&deep_child_key.parse().expect("valid key"))
-            .zotero_api_version(3);
-        then.ok(&vec![deep_item.clone()]).into_inner().header("Total-Results", "1");
+    // Definition order matters: the first matching mock serves.
+    let deep = server.mock(|when, then| {
+        when.method(httpmock::Method::GET).path(format!("/users/0/collections/{deep_child_key}/items"));
+        then.status(200).header("Content-Type", "application/json").json_body(json!([deep_item]));
     });
-    // Deep child collections have no children of their own; a catch-all
-    // mock covers the per-child subcollection lookups after the ordered
-    // TRUNK pages above.
     server.mock(|when, then| {
         when.method(httpmock::Method::GET)
-            .path_matches(regex::Regex::new("^/[^/]+/[^/]+/collections/[A-Z2-9]{8}/collections$").expect("regex"));
-        then.status(200).json_body(serde_json::json!([]));
-    });
-    // Every reached collection contributes its directly associated items;
-    // only the deep child holds one.
-    server.mock(|when, then| {
-        when.method(httpmock::Method::GET)
-            .path_matches(regex::Regex::new("^/users/0/collections/[A-Z2-9]{8}/items$").expect("regex"));
-        then.status(200).json_body(serde_json::json!([])).header("Total-Results", "0");
-    });
-    server.get_item(|when, then| {
-        when.library_type(types::LibraryType::Users)
-            .library_id(0)
-            .item_key(&"DEEP2234".parse().expect("valid key"))
-            .zotero_api_version(3);
-        then.ok(&deep_item).into_inner();
-    });
-    server.get_collection(|when, then| {
-        when.library_type(types::LibraryType::Users)
-            .library_id(0)
-            .collection_key(&deep_child_key.parse().expect("valid key"))
-            .zotero_api_version(3);
-        then.ok(&collection(&deep_child_key, "Deep Child", Some("TRUNK234"))).into_inner();
-    });
-    server.get_collection(|when, then| {
-        when.library_type(types::LibraryType::Users)
-            .library_id(0)
-            .collection_key(&"TRUNK234".parse().expect("valid key"))
-            .zotero_api_version(3);
-        then.ok(&collection("TRUNK234", "Root Collection", None)).into_inner();
+            .path_matches(regex::Regex::new("^/users/0/collections/[A-Z0-9]{8}/items$").expect("regex"));
+        then.status(200).header("Content-Type", "application/json").json_body(json!([]));
     });
 
-    let service = local_service(&server);
+    let service = remote_service(&server);
     let resolved = service
-        .resolve_collection_parents(&["TRUNK234".to_owned()])
+        .resolve_collection_parents_by_name("TRUNK234")
         .await
-        .expect("traversal resolves across both subcollection pages");
+        .expect("traversal resolves across both collection pages");
     page1_mock.assert();
     page2_mock.assert();
+    deep.assert();
     assert_eq!(resolved.len(), 1, "the deep item resolves exactly once");
     assert_eq!(resolved[0].key, "DEEP2234");
     assert_eq!(resolved[0].data["collections"], json!([deep_child_key]));
+}
+
+#[tokio::test]
+async fn whole_library_listing_carries_child_attachments() {
+    let server = httpmock::MockServer::start();
+    let mut note = raw_attachment("NOTE2345", "PARENTAB", None, "imported_file");
+    note["data"]["itemType"] = json!("note");
+    let listing = server.mock(|when, then| {
+        when.method(httpmock::Method::GET).path("/users/0/items").query_param_missing("limit");
+        then.status(200)
+            .header("Total-Results", "3")
+            .header(LAST_MODIFIED_VERSION_HEADER, "11")
+            .header("Content-Type", "application/json")
+            .json_body(json!([
+                raw_parent_with_key("PARENTAB", "Regular"),
+                raw_attachment("ATTACHAB", "PARENTAB", Some("application/pdf"), "imported_file"),
+                note
+            ]));
+    });
+    let per_item = server.mock(|when, then| {
+        when.method(httpmock::Method::GET).path_matches(regex::Regex::new("^/users/0/items/").expect("regex"));
+        then.status(500);
+    });
+
+    let service = local_service(&server);
+    let parents = service.resolve_all_parent_items().await.expect("listing resolves");
+    assert_eq!(parents.iter().map(|parent| parent.key.as_str()).collect::<Vec<_>>(), ["PARENTAB"]);
+    let attachments = service
+        .resolve_attachment_metadata(LibraryIdentity::new(LibraryType::Users, 0), &parents[0])
+        .await
+        .expect("listed attachments resolve");
+    assert_eq!(attachments.iter().map(|resolution| resolution.key.as_str()).collect::<Vec<_>>(), ["ATTACHAB"]);
+    assert!(attachments[0].result.is_ok());
+    listing.assert_calls(1);
+    per_item.assert_calls(0);
+}
+
+#[tokio::test]
+async fn attachments_listed_by_another_source_are_read_again() {
+    let server = httpmock::MockServer::start();
+    server.mock(|when, then| {
+        when.method(httpmock::Method::GET).path("/users/0/items");
+        then.status(200).header("Content-Type", "application/json").json_body(json!([
+            raw_parent_with_key("PARENTAB", "Regular"),
+            raw_attachment("ATTACHAB", "PARENTAB", Some("application/pdf"), "imported_file")
+        ]));
+    });
+    let children = server.mock(|when, then| {
+        when.method(httpmock::Method::GET).path("/users/0/items/PARENTAB/children");
+        then.status(200).header("Content-Type", "application/json").json_body(json!([raw_attachment(
+            "ATTACHAB",
+            "PARENTAB",
+            Some("application/pdf"),
+            "imported_file"
+        )]));
+    });
+
+    // A parent listed by the web service, resolved by the local one (the driver's fallback
+    // path), lists its children itself instead of trusting another source's listing.
+    let parents = remote_service(&server).resolve_all_parent_items().await.expect("listing resolves");
+    let attachments = local_service(&server)
+        .resolve_attachment_metadata(LibraryIdentity::new(LibraryType::Users, 0), &parents[0])
+        .await
+        .expect("children resolve");
+    assert_eq!(attachments.len(), 1);
+    children.assert_calls(1);
+}
+
+#[tokio::test]
+async fn item_keys_are_read_in_batches_with_attachment_parents_and_missing_keys() {
+    let server = httpmock::MockServer::start();
+    let first = server.mock(|when, then| {
+        when.method(httpmock::Method::GET).path("/users/0/items").query_param("itemKey", "PARENTAB,MISSING2,ATTACHAB");
+        then.status(200).header("Content-Type", "application/json").json_body(json!([
+            raw_parent_with_key("PARENTAB", "First"),
+            raw_attachment("ATTACHAB", "PRNT0002", Some("application/pdf"), "imported_file"),
+            // The local API also returns children of the requested keys.
+            raw_attachment("CHILD234", "PARENTAB", Some("application/pdf"), "imported_file")
+        ]));
+    });
+    let parents = server.mock(|when, then| {
+        when.method(httpmock::Method::GET).path("/users/0/items").query_param("itemKey", "PRNT0002");
+        then.status(200)
+            .header("Content-Type", "application/json")
+            .json_body(json!([raw_parent_with_key("PRNT0002", "Second")]));
+    });
+    let keys = ["PARENTAB", "MISSING2", "ATTACHAB"].map(str::to_owned);
+
+    let resolved = local_service(&server).resolve_parent_keys(&keys).await.expect("batch reads succeed");
+    first.assert_calls(1);
+    parents.assert_calls(1);
+    assert_eq!(resolved.iter().map(|(key, _)| key.as_str()).collect::<Vec<_>>(), keys);
+    let parent = resolved[0].1.as_ref().expect("a regular item is its own parent");
+    assert_eq!((parent.key.as_str(), parent.selected_attachment_key.as_deref()), ("PARENTAB", None));
+    assert!(matches!(
+        &resolved[1].1,
+        Err(IndexingSourceError::Read(crate::zotero::contracts::ReadError(
+            crate::zotero::transport::ZoteroApiError::Api {
+                status: 404,
+                ..
+            }
+        )))
+    ));
+    let pinned = resolved[2].1.as_ref().expect("an attachment key resolves to its parent");
+    assert_eq!((pinned.key.as_str(), pinned.selected_attachment_key.as_deref()), ("PRNT0002", Some("ATTACHAB")));
+}
+
+#[tokio::test]
+async fn item_keys_are_read_fifty_at_a_time() {
+    let server = httpmock::MockServer::start();
+    let reads = server.mock(|when, then| {
+        when.method(httpmock::Method::GET).path("/users/0/items").query_param_exists("itemKey");
+        then.status(200).header("Content-Type", "application/json").json_body(json!([]));
+    });
+    let keys: Vec<String> = (1..=120).map(canonical_test_key).collect();
+    let resolved = remote_service(&server).resolve_parent_keys(&keys).await.expect("batch reads succeed");
+    reads.assert_calls(3);
+    assert_eq!(resolved.len(), 120);
+    assert!(resolved.iter().all(|(_, result)| result.is_err()), "absent keys are not found");
 }
 
 fn collection(key: &str, name: &str, parent: Option<&str>) -> types::Collection {

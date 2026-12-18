@@ -37,15 +37,46 @@ pub(crate) async fn list(
     step: impl Fn(&str),
 ) -> Result<Vec<Value>, ListError> {
     let mut parents: Vec<ResolvedParentItem> = Vec::new();
-    for (index, item) in request.items.iter().enumerate() {
-        step(&format!("resolving items {}/{}", index + 1, request.items.len()));
-        let selector = ItemSelector::parse(item);
-        if matches!(&selector, ItemSelector::ExactTitle(title) if title.normalized.is_empty()) {
-            return Err(ListError::EmptySelector);
-        }
-        match zotero.resolve_parent(&selector).await {
+    let parsed: Vec<(&String, ItemSelector)> =
+        request.items.iter().map(|item| (item, ItemSelector::parse(item))).collect();
+    if parsed
+        .iter()
+        .any(|(_, selector)| matches!(selector, ItemSelector::ExactTitle(title) if title.normalized.is_empty()))
+    {
+        return Err(ListError::EmptySelector);
+    }
+    // Keys are read in batches; titles are searched one by one.
+    let keys: Vec<String> = parsed
+        .iter()
+        .filter_map(|(_, selector)| match selector {
+            ItemSelector::Key(key) => Some(key.clone()),
+            ItemSelector::ExactTitle(_) => None,
+        })
+        .collect();
+    let mut by_key = std::collections::HashMap::new();
+    if !keys.is_empty() {
+        step(&format!("reading {} items", keys.len()));
+        by_key.extend(zotero.resolve_parent_keys(&keys).await?);
+    }
+    let titles = parsed.iter().filter(|(_, selector)| matches!(selector, ItemSelector::ExactTitle(_))).count();
+    let mut searched = 0;
+    for (item, selector) in &parsed {
+        let resolved = match selector {
+            ItemSelector::Key(key) => match by_key.remove(key) {
+                Some(result) => result,
+                // A repeated key: its first occurrence already resolved it.
+                None => continue,
+            },
+            ItemSelector::ExactTitle(_) => {
+                searched += 1;
+                step(&format!("searching titles {searched}/{titles}"));
+                zotero.resolve_parent(selector).await
+            }
+        };
+        match resolved {
             Ok(parent) => parents.push(parent),
-            Err(IndexingSourceError::ParentNotFound) => return Err(ListError::NoMatch(item.clone())),
+            Err(IndexingSourceError::ParentNotFound) => return Err(ListError::NoMatch((*item).clone())),
+            Err(error) if is_not_found(&error) => return Err(ListError::NoMatch((*item).clone())),
             Err(error) => return Err(error.into()),
         }
     }
@@ -59,6 +90,17 @@ pub(crate) async fn list(
         }
     }
     Ok(dedup(parents))
+}
+
+/// Whether a key read found no item (the 404 a single read gives).
+fn is_not_found(error: &IndexingSourceError) -> bool {
+    matches!(
+        error,
+        IndexingSourceError::Read(crate::zotero::contracts::ReadError(crate::zotero::transport::ZoteroApiError::Api {
+            status: 404,
+            ..
+        }))
+    )
 }
 
 /// Keeps the first item of each key, in order.

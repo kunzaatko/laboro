@@ -626,3 +626,59 @@ async fn verification_failures_do_not_surface_api_key_in_error_strings() {
     assert!(!read_msg.contains(secret));
     assert!(!write_msg.contains(secret));
 }
+
+#[tokio::test]
+async fn item_keys_missing_locally_are_read_from_the_web_together() {
+    use crate::zotero::indexing::IndexingSource;
+
+    let api_key = "batch-fallback-secret";
+    let local_server = httpmock::MockServer::start();
+    mock_versions_ok_local(&local_server);
+    let local_reads = local_server.mock(|when, then| {
+        when.method(httpmock::Method::GET).path("/users/0/items").query_param("itemKey", "PARENTAB,WEBONLY2,MISSING3");
+        then.status(200)
+            .header("Content-Type", "application/json")
+            .json_body(serde_json::to_value(vec![driver_parent_item()]).expect("serialize item"));
+    });
+    let web_server = httpmock::MockServer::start();
+    mock_get_current_key_ok(&web_server, api_key);
+    mock_versions_ok_remote(&web_server, api_key);
+    let web_only = types::Item {
+        key: "WEBONLY2".to_owned(),
+        data: types::ReadItemData {
+            key: Some("WEBONLY2".to_owned()),
+            ..driver_parent_item().data
+        },
+        ..driver_parent_item()
+    };
+    let web_reads = web_server.mock(|when, then| {
+        // Reads carry the API key: a private library answers 403 without it.
+        when.method(httpmock::Method::GET)
+            .path("/users/0/items")
+            .query_param("itemKey", "WEBONLY2,MISSING3")
+            .header("Zotero-API-Key", api_key);
+        then.status(200)
+            .header("Content-Type", "application/json")
+            .json_body(serde_json::to_value(vec![web_only]).expect("serialize item"));
+    });
+    let driver = ZoteroDriver::new(
+        &config_at_urls(&local_server.base_url(), &web_server.base_url(), Some(api_key)),
+        TransportEnablement::all(),
+    )
+    .await
+    .expect("both configured source transports validate");
+
+    let keys = ["PARENTAB", "WEBONLY2", "MISSING3"].map(str::to_owned);
+    let resolved = driver.resolve_parent_keys(&keys).await.expect("batched reads succeed");
+    local_reads.assert_calls(1);
+    web_reads.assert_calls(1);
+    let sources: Vec<_> = resolved
+        .iter()
+        .map(|(key, result)| (key.as_str(), result.as_ref().map(|parent| parent.observation.source).ok()))
+        .collect();
+    use crate::zotero::indexing_source::ObservationSource;
+    assert_eq!(
+        sources,
+        [("PARENTAB", Some(ObservationSource::Local)), ("WEBONLY2", Some(ObservationSource::Web)), ("MISSING3", None)]
+    );
+}
