@@ -45,8 +45,8 @@ Or via just:
 
 ```bash
 just format      # applies formatting
-just test        # unit, snapshot and read integration tests
-just test-gate   # final gate: also the write tests against the live web API
+just test        # unit, snapshot, read and local write integration tests
+just test-gate   # final gate: also the web write subset against the live web API
 ```
 
 Tests come in three tiers, which are nextest profiles in `.config/nextest.toml`:
@@ -54,10 +54,12 @@ Tests come in three tiers, which are nextest profiles in `.config/nextest.toml`:
 | Profile | Runs | Needs | Used by |
 |---|---|---|---|
 | `ci` | unit and snapshot tests | nothing | GitHub Actions |
-| `default` | adds the read integration tests | Zotero running with the seeded test fixtures | `just test` |
-| `gate` | adds the write integration tests | a `ZOTERO_API_KEY` for the test library | `just test-gate`, once before merging or releasing |
+| `default` | adds the read integration tests and the write integration tests through the local API | Zotero 10 running on the test profile with the seeded test fixtures; for the writes, a stored local key (`laboro zotero authorize`), without which they are skipped | `just test` |
+| `gate` | adds the web write subset (create, patch, conflict, upload, trash) | a `ZOTERO_API_KEY` for the test library | `just test-gate`, once before merging or releasing |
 
-The Zotero web API answers 403 when it is called often, so don't run the write suite in an edit-test loop.
+The local write tests have no rate limit and belong in the edit-test loop. The
+Zotero web API answers 403 or 429 when it is called often, so don't run the web
+write subset in an edit-test loop.
 
 ### Running tests
 
@@ -66,11 +68,12 @@ member (`laboro-tests` at `tests/`). Use the `just` recipes for focused
 test execution:
 
 ```bash
-just test                       # unit, snapshot and read integration tests
+just test                       # unit, snapshot, read and local write integration tests
 just test-gate                  # everything, including live web API writes
 just test-unit                  # unit tests only (main crate, fast)
 just test-integration-read      # read integration tests
-just test-integration-write     # write integration tests (gate profile)
+just test-integration-write     # write integration tests through the local API
+just test-integration-write-web # the web write subset (gate profile)
 just test-integration           # all integration tests (gate profile)
 ```
 
@@ -103,7 +106,14 @@ just test-integration-read-cleanup     # remove fixtures after tests
 **Write integration tests** are self-sustained — each test creates its own
 collections and items with a unique prefix (process ID + timestamp) and
 cleans up via a `WriteFixtureGuard` that supports explicit cleanup (failures
-surface as test errors) with an RAII fallback for unexpected exits.
+surface as test errors) with an RAII fallback for unexpected exits. Each test
+body runs through the local API (`<test>::local_write_integration`, the
+`default` profile), and a subset also through the web API
+(`<test>::web_write_integration`, `gate` only). The local tests write to the
+library of the running Zotero (use a test profile) with the key stored for its
+server ID; run `laboro zotero authorize` once on the test profile and choose
+**Always Allow**. Without a stored key they are skipped with a message; they
+never show Zotero's authorization dialog themselves.
 
 ### Local services
 

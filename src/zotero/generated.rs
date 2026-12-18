@@ -14,12 +14,12 @@
 //! (read/write services) can deserialize responses into the same structs (the
 //! local and web APIs share identical JSON shapes for read responses). The
 //! routing boundary is enforced by the base URL passed to `Client::new`
-//! (local URL for reads, web URL for writes), not by separate client types.
+//! (local or web URL), not by separate client types.
 //!
 //! ## Role in the routing boundary
 //!
 //! - **Reads**: local API (`http://localhost:23119/api/`), web API fallback.
-//! - **Writes**: web API (`https://api.zotero.org`) only.
+//! - **Writes**: local API from Zotero 10 (with a local key), web API fallback.
 
 pub mod zotero_web {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, reason = "generated code")]

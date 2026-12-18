@@ -27,7 +27,8 @@
 //! ## Write Fixture Lifecycle
 //!
 //! Write integration tests use a [`WriteFixtureGuard`] that creates isolated
-//! test collections and items at runtime through the web API. The guard owns
+//! test collections and items at runtime through the API under test (the local
+//! API of the test profile, or the web API in the `gate` subset). The guard owns
 //! the cleanup contract: explicit async cleanup surfaces teardown failures as
 //! test failures, and a `Drop` impl performs best-effort cleanup as a
 //! panic-safety fallback. See the design.md decision "Use a hybrid
@@ -119,6 +120,19 @@ impl FixtureClient {
             client,
             api_key,
             library_type: config.library.library_type,
+            library_id,
+        })
+    }
+
+    /// A fixture client on the local API of the running Zotero, with the stored local key (the
+    /// local write tests; see `laboro::test_support::local_write_access`).
+    pub fn local(access: &laboro::test_support::LocalWriteAccess) -> Result<Self> {
+        let library_id = i64::try_from(access.config.library.library_id)
+            .with_context(|| format!("invalid ZOTERO_LIBRARY_ID: {}", access.config.library.library_id))?;
+        Ok(Self {
+            client: Arc::new(access.client.clone()),
+            api_key: access.api_key.clone(),
+            library_type: access.config.library.library_type,
             library_id,
         })
     }

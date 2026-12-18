@@ -90,7 +90,7 @@ it, and sends the MinerU key only to the configured MinerU server.
 
 | Key | Default variable | Needed for |
 |---|---|---|
-| `[zotero].api_key_env` | `ZOTERO_API_KEY` | web reads and all writes |
+| `[zotero].api_key_env` | `ZOTERO_API_KEY` | web reads and web writes |
 | `[mineru].api_key_env` | none | a MinerU server behind a bearer token |
 | `[embeddings.NAME].api_key_env` | none | hosted embedding endpoints, e.g. `OPENAI_API_KEY` |
 | `[rerankers.NAME].api_key_env` | none | hosted rerankers, e.g. `COHERE_API_KEY` |
@@ -209,9 +209,15 @@ one index) and compare retrieval profiles over them with
 | `[usage]` | whether the usage log is written (costs are in US dollars) | [Indexing](indexing.md#costs) |
 
 `library_id = "0"` means the local library of the running Zotero. For web
-access and writes, set it to your numeric user ID (or a group ID with
+access and web writes, set it to your numeric user ID (or a group ID with
 `library_type = "groups"`), shown at
 [zotero.org/settings/keys](https://www.zotero.org/settings/keys).
+
+`[zotero].write_backend` says where writes go: `auto` (the default) writes
+through the local API of a running Zotero 10 when it can write and through the
+web API otherwise, `local` and `web` only through that one. `--write-backend` on
+`laboro mcp` and `laboro item add|enrich` overrides it. See
+[Where writes go](mcp-clients.md#where-writes-go).
 
 ## The annotated sample
 

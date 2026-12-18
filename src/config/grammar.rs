@@ -15,6 +15,7 @@ use crate::semantic::mineru::chunker::BibliographyPolicy;
 use crate::semantic::mineru::{MineruOcrMode, MineruTier};
 use crate::semantic::profiles::{ContextPart, Level, RerankText};
 use crate::semantic::rerank::RerankApi;
+use crate::zotero::driver::WriteBackend;
 use crate::zotero::indexing_source::LibraryType;
 
 /// Whole-root TOML view.
@@ -71,6 +72,10 @@ pub(crate) struct ZoteroRaw {
     pub(crate) web_base_url: Url,
     #[serde(default = "default_api_key_env")]
     pub(crate) api_key_env: String,
+    /// Where writes go: `auto` (the local API when it can write, else the web API), `local` or
+    /// `web`. The `--write-backend` flag overrides it.
+    #[serde(default)]
+    pub(crate) write_backend: WriteBackend,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]

@@ -178,13 +178,28 @@ where
     where
         Fut: Future<Output = Result<ResponseValue<T>, ProgenitorError<()>>>,
     {
-        let req = Req {
+        let mut req = Req {
             sdk: self.gateway().sdk().clone(),
             lt: types::LibraryType::from(self.library_type),
             id: self.library_id,
             api_key: self.api_key.clone().unwrap_or_default(),
         };
-        self.gateway().execute(class, move || build(req.clone())).await
+        let Some(auth) = self.client.local_auth() else {
+            return self.gateway().execute(class, move || build(req.clone())).await;
+        };
+        // A local write session: its current key, and after a 401 (revoked or consumed) one new key
+        // and one resend of this request. A refused key ends here; nothing goes to the web API.
+        req.api_key = auth.key().await;
+        let first = self.gateway().execute(class, || build(req.clone())).await;
+        match first {
+            Err(error) if error.status().is_some_and(|status| status.as_u16() == 401) => {
+                // Boxed: renewing sends the authorization request through this method again.
+                let renewed = Box::pin(auth.renew(&req.api_key)).await;
+                req.api_key = renewed.map_err(|refused| ProgenitorError::Custom(refused.to_string()))?;
+                self.gateway().execute(class, move || build(req.clone())).await
+            }
+            other => other,
+        }
     }
 
     /// [`Self::raw_call`] for reads: transport/API failures map to [`ZoteroApiError`].
@@ -197,6 +212,32 @@ where
         Fut: Future<Output = Result<ResponseValue<T>, ProgenitorError<()>>>,
     {
         self.raw_call(class, build).await.map_err(map_progenitor_error)
+    }
+
+    /// [`Self::raw_call`] for a create (`POST` of new objects), retried after `429`, or `503` with
+    /// `Retry-After` (`RequestClass::create`). With a write token (`tokened`) a `412` means Zotero
+    /// already processed a request with that token; with a library version it is a conflict.
+    async fn create_call<T, Fut>(
+        &self,
+        placeholder: &str,
+        library_version: Option<i64>,
+        tokened: bool,
+        build: impl Fn(Req) -> Fut,
+    ) -> Result<ResponseValue<T>, WriteError>
+    where
+        Fut: Future<Output = Result<ResponseValue<T>, ProgenitorError<()>>>,
+    {
+        self.raw_call(RequestClass::create(), build).await.map_err(|e| {
+            if tokened && e.status().is_some_and(|status| status.as_u16() == 412) {
+                return WriteError::Api {
+                    status: 412,
+                    message: "already written: Zotero has processed a create with this write token; re-read the \
+                              library before retrying"
+                        .into(),
+                };
+            }
+            map_write_error(e, placeholder, library_version.unwrap_or(0))
+        })
     }
 
     /// [`Self::raw_call`] for writes: a 412 maps to [`WriteError::Conflict`] for `item_key`.
@@ -252,7 +293,7 @@ where
             app_name: app_name.to_owned(),
         };
         let rv = self
-            .call(RequestClass::post(), |r| {
+            .call(RequestClass::post().with_dialog(), |r| {
                 let body = body.clone();
                 async move {
                     r.sdk
@@ -955,7 +996,7 @@ where
         let write_token = library_version.is_none().then(generate_write_token);
         // For creates, the "expected version" is the library version if supplied.
         let rv = self
-            .write_call(RequestClass::post(), "new-item", library_version.unwrap_or(0), |r| {
+            .create_call("new-item", library_version, write_token.is_some(), |r| {
                 let (items, write_token) = (items.clone(), write_token.clone());
                 async move {
                     let mut builder = r
@@ -1059,7 +1100,7 @@ where
                 item_key,
                 expected_version,
             } => {
-                outcome("trash_item", dry, Some(item_key), item_key, || self.delete_item(item_key, *expected_version))
+                outcome("trash_item", dry, Some(item_key), item_key, || self.trash_item(item_key, *expected_version))
                     .await
             }
             ItemOperation::CreateNote {
@@ -1217,7 +1258,7 @@ where
                 expected_version,
             } => {
                 outcome("trash_attachment", dry, Some(attachment_key), attachment_key, || {
-                    self.delete_item(attachment_key, *expected_version)
+                    self.trash_item(attachment_key, *expected_version)
                 })
                 .await
             }
@@ -1249,6 +1290,16 @@ where
         let typed = serde_json::from_value::<types::ItemPatch>(patch.clone())
             .map_err(|e| WriteError::Config(format!("invalid item patch payload: {e}")))?;
         self.patch_item(item_key, expected_version, typed).await
+    }
+
+    /// Moves an item (or attachment) to Zotero's trash: a versioned PATCH setting `deleted` to 1,
+    /// which the user can undo in Zotero, unlike [`Self::delete_item`].
+    pub async fn trash_item(&self, item_key: &str, expected_version: i64) -> Result<WriteResult, WriteError> {
+        let patch = types::ItemPatch {
+            deleted: Some(1),
+            ..Default::default()
+        };
+        self.patch_item(item_key, expected_version, patch).await
     }
 
     /// Creates a note item as a child of the specified parent.
@@ -1306,7 +1357,7 @@ where
                 .collect()
         } else {
             // Need to fetch current tags for incremental update.
-            let current = self.get_item_web(item_key).await?;
+            let current = self.get_item_to_write(item_key).await?;
             let mut current_tags: Vec<String> = current.data.tags.iter().map(|t| t.tag.clone()).collect();
             if let Some(remove_tags) = remove {
                 current_tags.retain(|t| !remove_tags.contains(t));
@@ -1345,7 +1396,7 @@ where
         add: Option<&[crate::zotero::contracts::Relation]>,
         remove: Option<&[crate::zotero::contracts::Relation]>,
     ) -> Result<WriteResult, WriteError> {
-        let current = self.get_item_web(item_key).await?;
+        let current = self.get_item_to_write(item_key).await?;
         let mut relations = std::collections::HashMap::<String, String>::new();
         if let Some(current_relations) = current.data.relations {
             for (predicate, value) in current_relations.0 {
@@ -1401,7 +1452,7 @@ where
         let new_collections: Vec<String> = if let Some(set_cols) = set {
             set_cols.to_vec()
         } else {
-            let current = self.get_item_web(item_key).await?;
+            let current = self.get_item_to_write(item_key).await?;
             let mut cols = current.data.collections;
             if let Some(remove_cols) = remove {
                 cols.retain(|c| !remove_cols.contains(c));
@@ -1445,7 +1496,7 @@ where
         };
         let write_token = library_version.is_none().then(generate_write_token);
         let rv = self
-            .write_call(RequestClass::post(), "new-item", library_version.unwrap_or(0), |r| {
+            .create_call("new-collection", library_version, write_token.is_some(), |r| {
                 let (collection, write_token) = (collection.clone(), write_token.clone());
                 async move {
                     let mut builder = r
@@ -1593,9 +1644,39 @@ where
             title: Some(attachment_title.to_owned()),
             ..Default::default()
         };
-        let create_result = self.create_item(attachment_item, library_version).await?;
+        let create_result = self.create_attachment(attachment_item, library_version).await?;
         self.upload_new_file(&create_result.item_key, filename, &file_data).await?;
         Ok(create_result)
+    }
+
+    /// Creates an attachment item. Zotero applies the fields of a created item in the order of its
+    /// JSON, and `filename` needs `linkMode` set first (the local API refuses the item otherwise:
+    /// "Link mode must be set before setting attachment path"). Serialised items order their
+    /// fields alphabetically, so the filename follows in a patch of the new attachment; when that
+    /// patch fails the attachment is deleted again.
+    pub(crate) async fn create_attachment(
+        &self,
+        mut attachment: types::ItemData,
+        library_version: Option<i64>,
+    ) -> Result<WriteResult, WriteError> {
+        let filename = attachment.filename.take();
+        let created = self.create_item(attachment, library_version).await?;
+        let Some(filename) = filename else {
+            return Ok(created);
+        };
+        let patch = types::ItemPatch {
+            filename: Some(filename),
+            ..Default::default()
+        };
+        match self.patch_item(&created.item_key, created.new_version, patch).await {
+            Ok(patched) => Ok(patched),
+            Err(error) => {
+                if let Err(cleanup) = self.delete_item(&created.item_key, created.new_version).await {
+                    tracing::warn!(attachment = %created.item_key, error = %cleanup, "a nameless attachment could not be deleted");
+                }
+                Err(error)
+            }
+        }
     }
 
     /// Uploads the file of a new (fileless) stored attachment: upload authorization with
@@ -1711,7 +1792,7 @@ where
     ///
     /// The `expected_version` is used only for conflict reporting metadata.
     async fn get_attachment_md5(&self, item_key: &str, expected_version: i64) -> Result<Option<String>, WriteError> {
-        let rv = self.get_item_web_with(item_key, expected_version).await?;
+        let rv = self.get_item_to_write_with(item_key, expected_version).await?;
         Ok(rv.data.md5.filter(|s| !s.is_empty()))
     }
 
@@ -1719,17 +1800,18 @@ where
     // Internal helpers (file upload protocol)
     // =====================================================================
 
-    /// Fetches an item via the web API (for incremental updates in write flows).
+    /// Fetches an item through this write service's own API (for incremental updates in write
+    /// flows).
     ///
     /// This is used by `update_tags`, `update_relations`, and `update_collections`
-    /// to fetch the current item state before computing incremental changes.
-    /// Reads through the web API (not local) because this is part of a write flow.
-    async fn get_item_web(&self, item_key: &str) -> Result<types::Item, WriteError> {
-        self.get_item_web_with(item_key, 0).await
+    /// to fetch the current item state before computing incremental changes. It reads through the
+    /// API that writes (not the read routing) because versions are per API.
+    async fn get_item_to_write(&self, item_key: &str) -> Result<types::Item, WriteError> {
+        self.get_item_to_write_with(item_key, 0).await
     }
 
-    /// [`Self::get_item_web`] reporting `expected_version` if the read conflicts.
-    async fn get_item_web_with(&self, item_key: &str, expected_version: i64) -> Result<types::Item, WriteError> {
+    /// [`Self::get_item_to_write`] reporting `expected_version` if the read conflicts.
+    async fn get_item_to_write_with(&self, item_key: &str, expected_version: i64) -> Result<types::Item, WriteError> {
         let ik = key::<types::GetItemItemKey>(item_key)?;
         let rv = self
             .write_call(RequestClass::get(), item_key, expected_version, |r| {
@@ -1927,9 +2009,13 @@ pub(crate) fn build_item_type_query(item_types: &[String]) -> String {
 /// map to [`ZoteroApiError::Http`] or [`ZoteroApiError::Config`].
 pub(crate) fn map_progenitor_error(e: ProgenitorError<()>) -> ZoteroApiError {
     if let Some(status) = e.status() {
+        let wait = crate::zotero::client::error_headers(&e)
+            .and_then(crate::zotero::client::retry_after_header)
+            .map(|wait| format!("; Zotero asks to wait {} s before retrying (Retry-After)", wait.as_secs()))
+            .unwrap_or_default();
         return ZoteroApiError::Api {
             status: status.as_u16(),
-            message: format!("Zotero API returned {status}"),
+            message: format!("Zotero API returned {status}{wait}"),
         };
     }
     match e {
@@ -1937,7 +2023,12 @@ pub(crate) fn map_progenitor_error(e: ProgenitorError<()>) -> ZoteroApiError {
         ProgenitorError::InvalidUpgrade(e) => ZoteroApiError::Http(e),
         ProgenitorError::ResponseBodyError(e) => ZoteroApiError::Http(e),
         ProgenitorError::InvalidRequest(msg) => ZoteroApiError::Config(msg),
-        ProgenitorError::Custom(msg) => ZoteroApiError::Config(msg),
+        // Laboro's only `Custom` error: a local write session could not renew its key after a 401
+        // (`ZoteroService::raw_call`); the message says why (a denial names the web override).
+        ProgenitorError::Custom(msg) => ZoteroApiError::Api {
+            status: 401,
+            message: msg,
+        },
         // These variants have status codes and should have been handled above,
         // but we map them defensively.
         ProgenitorError::ErrorResponse(_) => {
@@ -2069,11 +2160,7 @@ pub(crate) fn map_write_error(e: ProgenitorError<()>, item_key: &str, expected_v
 /// `Last-Modified-Version` header, allowing the caller to retry with the
 /// correct version.
 pub(crate) fn extract_error_version<T>(e: &ProgenitorError<T>) -> Option<i64> {
-    match e {
-        ProgenitorError::ErrorResponse(rv) => extract_version(rv.headers()),
-        ProgenitorError::UnexpectedResponse(response) => extract_version(response.headers()),
-        _ => None,
-    }
+    crate::zotero::client::error_headers(e).and_then(extract_version)
 }
 
 /// Generates a 32-character lowercase-hex `Zotero-Write-Token` for unversioned writes, unique per

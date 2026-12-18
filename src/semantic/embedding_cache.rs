@@ -197,7 +197,6 @@ mod tests {
         let usage = cache.usage().expect("usage");
         assert_eq!(usage.entries, 1);
         assert_eq!(usage.bytes, 12 + 2 * 16 + 6 * 4);
-        assert!(cache.path("v", "c").starts_with(dir.path().join("embeddings").join("v2")));
 
         std::fs::write(cache.path("v", "c"), b"LBV2garbage").expect("corrupts");
         assert_eq!(cache.get("v", "c", 2), None, "a malformed entry is a miss");

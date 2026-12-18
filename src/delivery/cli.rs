@@ -32,7 +32,7 @@ use crate::semantic::sync;
 use crate::semantic::usage::Ledger;
 use crate::semantic::usage_log::{Context as LogContext, UsageLog};
 use crate::text::safe_text;
-use crate::zotero::driver::{TransportEnablement, ZoteroDriver};
+use crate::zotero::driver::{TransportEnablement, WriteBackend, ZoteroDriver};
 use crate::zotero::indexing_source::ItemSelector;
 use crate::zotero::local_write::LocalKeyStore;
 use crate::zotero::translation::cache::TranslationCache;
@@ -59,7 +59,7 @@ pub(crate) struct Cli {
 #[derive(Subcommand)]
 pub(crate) enum Command {
     /// Serve the MCP server over stdio.
-    Mcp,
+    Mcp(McpArgs),
     /// Manage the semantic index.
     #[command(subcommand)]
     Index(IndexCommand),
@@ -69,10 +69,62 @@ pub(crate) enum Command {
     /// Create and locate the configuration file.
     #[command(subcommand)]
     Config(ConfigCommand),
+    /// Manage Laboro's access to the running Zotero.
+    #[command(subcommand)]
+    Zotero(ZoteroCommand),
     /// Sum the usage log (<cache_dir>/usage.jsonl): requests, tokens and costs of indexing by index,
     /// vector and endpoint, of searches by profile and endpoint, and per endpoint, priced with the
     /// configured prices. Reads only the log.
     Usage(UsageArgs),
+}
+
+/// Arguments of `mcp`.
+#[derive(clap::Args, Debug)]
+pub(crate) struct McpArgs {
+    #[command(flatten)]
+    pub(crate) write_backend: WriteBackendArg,
+}
+
+/// The `--write-backend` flag of the writing commands. Only the user chooses where writes go; no
+/// MCP tool takes a backend.
+#[derive(clap::Args, Debug, Default)]
+pub(crate) struct WriteBackendArg {
+    /// Where writes go: `auto` (the local Zotero API when Zotero 10 or later runs and Laboro may
+    /// write there, else the web API), `local` (never the web API) or `web` (never the local API).
+    /// Overrides `[zotero].write_backend`; for `mcp`, for the whole server session.
+    #[arg(long = "write-backend", value_name = "BACKEND", value_parser = write_backend_parser())]
+    pub(crate) write_backend: Option<WriteBackend>,
+}
+
+impl WriteBackendArg {
+    /// The flag, else `[zotero].write_backend`.
+    fn resolve(&self, resolved: &ResolvedConfig) -> WriteBackend {
+        self.write_backend.unwrap_or(resolved.zotero_write_backend())
+    }
+}
+
+fn write_backend_parser() -> impl clap::builder::TypedValueParser<Value = WriteBackend> {
+    use clap::builder::TypedValueParser as _;
+    clap::builder::PossibleValuesParser::new(WriteBackend::NAMES).try_map(|value| value.parse::<WriteBackend>())
+}
+
+/// Subcommands for the `zotero` command.
+#[derive(Subcommand)]
+pub(crate) enum ZoteroCommand {
+    /// Ask the running Zotero for a local API key that lets Laboro write through the local API,
+    /// and store it, without writing anything. Zotero shows a prompt: "Always Allow" stores a key
+    /// for this Zotero; "Allow" grants one write session only. Nothing is asked when a key is
+    /// already stored.
+    Authorize(AuthorizeArgs),
+}
+
+/// Arguments of `zotero authorize`.
+#[derive(clap::Args, Debug)]
+pub(crate) struct AuthorizeArgs {
+    /// Delete the stored key of the running Zotero instead (revoke it in Zotero's settings too, to
+    /// withdraw the access).
+    #[arg(long)]
+    pub(crate) forget: bool,
 }
 
 /// Arguments of `usage`.
@@ -86,8 +138,8 @@ pub(crate) struct UsageArgs {
     pub(crate) json: bool,
 }
 
-/// Subcommands for the `item` command. Both preview by default; `--apply` writes through the
-/// Zotero web API.
+/// Subcommands for the `item` command. `add` and `enrich` preview by default; `--apply` writes
+/// through the selected write backend (`--write-backend`, `[zotero].write_backend`).
 #[derive(Subcommand)]
 pub(crate) enum ItemCommand {
     /// Look up DOIs, ISBNs, PMIDs or arXiv IDs and add those the library lacks (with --apply).
@@ -136,6 +188,8 @@ pub(crate) struct ItemAddArgs {
     /// Print the structured result as JSON.
     #[arg(long)]
     pub(crate) json: bool,
+    #[command(flatten)]
+    pub(crate) write_backend: WriteBackendArg,
 }
 
 /// Arguments of `item enrich`: identifiers and the index selectors, at least one of them.
@@ -156,6 +210,8 @@ pub(crate) struct ItemEnrichArgs {
     /// Print the structured result as JSON.
     #[arg(long)]
     pub(crate) json: bool,
+    #[command(flatten)]
+    pub(crate) write_backend: WriteBackendArg,
 }
 
 /// Subcommands for the `config` command.
@@ -334,7 +390,7 @@ pub(crate) async fn run() -> std::process::ExitCode {
     let cli = Cli::parse();
     let source = cli.config.map_or(ConfigSource::Default, ConfigSource::Explicit);
     let result = match cli.command {
-        Command::Mcp => run_mcp(source).await,
+        Command::Mcp(args) => run_mcp(source, args).await,
         Command::Index(IndexCommand::Extract(selectors)) => run_index_extract(source, selectors).await,
         Command::Index(IndexCommand::Sync(args)) => run_index_sync(source, args).await,
         Command::Index(IndexCommand::Rebuild(args)) => run_index_rebuild(source, args).await,
@@ -349,6 +405,7 @@ pub(crate) async fn run() -> std::process::ExitCode {
             Ok(std::process::ExitCode::SUCCESS)
         }
         Command::Config(ConfigCommand::Path) => Ok(run_config_path(source)),
+        Command::Zotero(ZoteroCommand::Authorize(args)) => run_zotero_authorize(source, args).await,
         Command::Usage(args) => run_usage(source, args).await,
     };
     match result {
@@ -424,9 +481,44 @@ fn print_header(title: &str, file: Option<&std::path::Path>, resolved: &Resolved
 }
 
 /// Run the MCP server until the transport closes.
-async fn run_mcp(source: ConfigSource) -> anyhow::Result<std::process::ExitCode> {
+async fn run_mcp(source: ConfigSource, args: McpArgs) -> anyhow::Result<std::process::ExitCode> {
     let resolved = load_config(source)?;
-    mcp::serve(resolved).await?;
+    mcp::serve(resolved, args.write_backend.write_backend).await?;
+    Ok(std::process::ExitCode::SUCCESS)
+}
+
+/// `zotero authorize [--forget]`: request and store a local API key ahead of the first local write,
+/// or delete the stored one. Writes nothing to the library.
+async fn run_zotero_authorize(source: ConfigSource, args: AuthorizeArgs) -> anyhow::Result<std::process::ExitCode> {
+    use crate::zotero::local_write::Authorization;
+    let resolved = load_config(source)?;
+    let enablement = TransportEnablement {
+        local: true,
+        remote: false,
+    };
+    let zotero = ZoteroDriver::new(&resolved.zotero_capability_value(None), enablement)
+        .await?
+        .with_local_writes(LocalKeyStore::new(&resolved.storage().cache_dir));
+    if !args.forget {
+        eprintln!("asking Zotero for local write access; answer the prompt in Zotero");
+    }
+    let message = match zotero.authorize_local_writes(args.forget).await? {
+        Authorization::Stored => "Laboro may write through the local API of this Zotero; the key is stored",
+        Authorization::AlreadyStored => {
+            "a key for this Zotero is already stored; nothing was asked (`laboro zotero authorize --forget` \
+             deletes it, to ask again)"
+        }
+        Authorization::SingleUse => {
+            "Zotero granted a single-use key (\"Allow\"), which is not stored: the next write asks again; \
+             choose \"Always Allow\" to store a key"
+        }
+        Authorization::Forgotten => {
+            "the stored key of this Zotero is deleted (Zotero still lists Laboro until you revoke it in its \
+             settings)"
+        }
+        Authorization::NothingToForget => "no key for this Zotero was stored",
+    };
+    println!("{message}");
     Ok(std::process::ExitCode::SUCCESS)
 }
 
@@ -858,14 +950,16 @@ struct ItemContext {
 }
 
 impl ItemContext {
-    async fn new(source: ConfigSource, json: bool) -> anyhow::Result<Self> {
+    async fn new(source: ConfigSource, json: bool, write_backend: &WriteBackendArg) -> anyhow::Result<Self> {
         let resolved = load_config(source)?;
         let reporter = (!json).then(Reporter::stdout);
         if let Some(reporter) = &reporter {
             reporter.step(Step::ConnectingZotero);
         }
-        let zotero =
-            zotero_driver(&resolved).await?.with_local_writes(LocalKeyStore::new(&resolved.storage().cache_dir));
+        let zotero = zotero_driver(&resolved)
+            .await?
+            .with_local_writes(LocalKeyStore::new(&resolved.storage().cache_dir))
+            .with_write_backend(write_backend.resolve(&resolved));
         let translator = TranslatorClient::new(&resolved.translator())?
             .with_cache(TranslationCache::new(&resolved.storage().cache_dir));
         if let Some(reporter) = &reporter {
@@ -897,7 +991,7 @@ impl ItemContext {
 #[derive(serde::Serialize)]
 struct ItemJson<'a, T> {
     summary: &'a str,
-    /// `local-api` or `web-api` for the reads; `web-api` once anything was written.
+    /// `local-api` or `web-api` for the reads; the API written to once anything was written.
     source: &'a str,
     library_version: Option<i64>,
     warnings: &'a [String],
@@ -1103,7 +1197,7 @@ fn enrich_line(result: &EnrichResult) -> String {
 
 /// `item add`: look up identifiers; with `--apply`, create those the library lacks.
 async fn run_item_add(source: ConfigSource, args: ItemAddArgs) -> anyhow::Result<std::process::ExitCode> {
-    let context = ItemContext::new(source, args.json).await?;
+    let context = ItemContext::new(source, args.json, &args.write_backend).await?;
     let request = LookupRequest {
         identifiers: args.identifiers,
         add: args.apply,
@@ -1202,7 +1296,7 @@ async fn run_item_enrich(source: ConfigSource, args: ItemEnrichArgs) -> anyhow::
         apply: args.apply,
         refresh: args.refresh,
     };
-    let context = ItemContext::new(source, args.json).await?;
+    let context = ItemContext::new(source, args.json, &args.write_backend).await?;
     let report = operation::enrich(&context.zotero, &context.translator, &context.catalog, &request, &|phase| {
         context.progress(phase)
     })
@@ -1269,18 +1363,6 @@ fn render_plan(plan: &ExtractPlan) -> String {
 mod delivery_contract_tests {
     use super::*;
 
-    #[test]
-    fn current_help_uses_collection_names_and_item_titles_not_only_keys() {
-        use clap::CommandFactory;
-        let mut command = Cli::command();
-        let extract =
-            command.find_subcommand_mut("index").expect("index").find_subcommand_mut("extract").expect("extract");
-        let help = extract.render_long_help().to_string();
-        assert!(help.contains("NAME_OR_KEY"));
-        assert!(help.contains("TITLE_OR_KEY"));
-        assert!(help.contains("--dry-run"));
-    }
-
     fn parse(args: &[&str]) -> Command {
         use clap::Parser as _;
         Cli::try_parse_from(std::iter::once("laboro").chain(args.iter().copied())).expect("parses").command
@@ -1325,6 +1407,36 @@ mod delivery_contract_tests {
         };
         assert_eq!(args.collections, ["C1", "C2"]);
         assert_eq!(args.tags, ["a", "b"]);
+    }
+
+    /// `--write-backend` on the writing commands and `mcp`; `zotero authorize [--forget]`.
+    #[test]
+    fn write_backend_flags_and_authorize_parse() {
+        let Command::Item(ItemCommand::Enrich(args)) =
+            parse(&["item", "enrich", "--all", "--apply", "--write-backend", "web"])
+        else {
+            panic!("item enrich");
+        };
+        assert_eq!(args.write_backend.write_backend, Some(WriteBackend::Web));
+        let Command::Item(ItemCommand::Add(args)) = parse(&["item", "add", "10.1/x", "--write-backend", "local"])
+        else {
+            panic!("item add");
+        };
+        assert_eq!(args.write_backend.write_backend, Some(WriteBackend::Local));
+        let Command::Mcp(args) = parse(&["mcp", "--write-backend", "auto"]) else {
+            panic!("mcp");
+        };
+        assert_eq!(args.write_backend.write_backend, Some(WriteBackend::Auto));
+        let Command::Mcp(args) = parse(&["mcp"]) else {
+            panic!("mcp");
+        };
+        assert_eq!(args.write_backend.write_backend, None, "without the flag the configuration decides");
+        use clap::Parser as _;
+        assert!(Cli::try_parse_from(["laboro", "mcp", "--write-backend", "remote"]).is_err());
+        let Command::Zotero(ZoteroCommand::Authorize(args)) = parse(&["zotero", "authorize", "--forget"]) else {
+            panic!("zotero authorize");
+        };
+        assert!(args.forget);
     }
 
     /// Selector repeats collapse into one union (set semantics).

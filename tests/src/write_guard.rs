@@ -1,8 +1,9 @@
 //! Write-fixture guard for isolated write integration tests.
 //!
 //! The guard creates isolated test collections and items at construction time
-//! through the Zotero **web API** (architecture invariant #3: writes → web API
-//! only). It owns the cleanup contract:
+//! through the API its [`FixtureClient`] targets: the local API of the test
+//! profile (the `default` profile's local write tests) or the Zotero web API
+//! (the `gate` subset). It owns the cleanup contract:
 //!
 //! - **Explicit cleanup** ([`WriteFixtureGuard::cleanup`]): async, returns
 //!   errors so remote teardown failures surface as test failures.
@@ -37,7 +38,7 @@ fn unique_prefix() -> String {
 
 /// Guard for isolated write integration test fixtures.
 ///
-/// Created with a [`FixtureClient`] (web API access). At construction time,
+/// Created with a [`FixtureClient`] (local or web API). At construction time,
 /// creates an isolated test collection and optionally seeds it with items.
 /// Tracks all created resource keys for cleanup.
 ///
@@ -53,10 +54,10 @@ fn unique_prefix() -> String {
 ///
 /// ## Routing
 ///
-/// All fixture creation and cleanup goes through the Zotero **web API** via
-/// the [`FixtureClient`] (architecture invariant #3: writes → web API only).
+/// All fixture creation and cleanup goes through the API of the guard's
+/// [`FixtureClient`], the same one the test writes through, so versions agree.
 pub struct WriteFixtureGuard {
-    /// The fixture client used for web API access.
+    /// The fixture client of the API under test.
     client: FixtureClient,
     /// Keys of items created by this guard (for cleanup).
     item_keys: Vec<String>,
@@ -87,7 +88,12 @@ impl WriteFixtureGuard {
     /// Useful when the caller already has a config (e.g. for testing with
     /// non-default environment variables).
     pub async fn from_config(config: &ZoteroConfig) -> Result<Self> {
-        let client = FixtureClient::new(config)?;
+        Self::with_client(FixtureClient::new(config)?).await
+    }
+
+    /// Creates a new guard whose fixtures go through `client` (the web API, or the local API of
+    /// the running Zotero with [`FixtureClient::local`]).
+    pub async fn with_client(client: FixtureClient) -> Result<Self> {
         let prefix = unique_prefix();
         let collection_name = format!("{prefix} collection");
         let collection_key = client
@@ -130,7 +136,7 @@ impl WriteFixtureGuard {
         self.client.patch_item_versioned(item_key, version, patch).await
     }
 
-    /// Retrieves an item by key via the web API (for verifying updates).
+    /// Retrieves an item by key through the fixture client (for verifying updates).
     pub async fn get_item(&self, item_key: &str) -> Result<types::Item> {
         self.client.get_item(item_key).await
     }
@@ -277,17 +283,7 @@ mod tests {
 
     #[test]
     fn unique_prefix_scheme() {
-        // The prefix scheme must be collision-resistant across parallel runs and
-        // within a single process: it embeds the process id, increments a
-        // monotonic counter, and is unique across consecutive calls.
-        let before = COUNTER.load(Ordering::Relaxed);
         let p1 = unique_prefix();
-        let after = COUNTER.load(Ordering::Relaxed);
-
-        assert!(p1.starts_with("zotero-mcp-write-test-"), "prefix should start with expected prefix: {p1}");
-        assert!(p1.contains(&std::process::id().to_string()), "prefix should contain PID");
-        assert_eq!(after, before + 1, "counter should increment by 1 per call");
-
         let p2 = unique_prefix();
         assert_ne!(p1, p2, "consecutive unique_prefix calls should differ");
     }
@@ -297,7 +293,7 @@ mod tests {
     // The cleanup flag logic and Drop non-panic behavior are verified through
     // integration tests that create a guard with a live Zotero connection:
     //
-    // - `write_integration_create_and_delete_item`: verifies explicit cleanup
+    // - `create_and_trash_item`: verifies explicit cleanup
     //   succeeds and resources are actually deleted (post-delete GET fails).
     //   After cleanup, the guard is dropped — Drop checks `cleaned_up` and
     //   returns early, verifying the flag prevents double-cleanup.

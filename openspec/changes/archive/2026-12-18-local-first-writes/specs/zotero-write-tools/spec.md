@@ -28,7 +28,44 @@ The CLI's writing commands SHALL accept `--write-backend` (`auto`, `local` or `w
 - **WHEN** a write with the backend `auto` is denied in Zotero's dialog
 - **THEN** the error says local writes were denied and names `--write-backend web` and `[zotero].write_backend`
 
+### Requirement: Trash operations SHALL move items to Zotero's trash
+`trash_item` and `trash_attachment` SHALL move the item to Zotero's trash by setting `deleted` to `1` with a versioned partial update, so the user can restore it from Zotero; they SHALL NOT delete the item permanently. `trash_collection` deletes the collection, as Zotero offers no collection trash through its APIs.
+
+#### Scenario: Caller trashes an item
+- **WHEN** a caller submits `trash_item` with the item's current version
+- **THEN** the item is in Zotero's trash with a new version, it can be restored in Zotero, and the outcome reports that version
+
+#### Scenario: Caller trashes an item with a stale version
+- **WHEN** a caller submits `trash_item` with a version older than the item's
+- **THEN** the item is not trashed and the outcome is a conflict with the current version
+
 ## MODIFIED Requirements
+
+### Requirement: Attachment writes SHALL be first-class
+The system SHALL provide `zotero_write_attachments` as a first-class write tool for attachment/file workflows.
+
+The tool SHALL support explicit attachment-oriented operations that cover adding a file-backed attachment, replacing attachment file content or metadata where supported, and trashing an attachment.
+
+For v1, file-backed attachment operations SHALL accept a host-local absolute `file_path` and SHALL NOT require the caller to provide raw Zotero upload protocol details as tool parameters.
+
+#### Scenario: Caller adds a file-backed attachment
+- **WHEN** a caller submits an `attach_file` operation for a Zotero item
+- **THEN** the MCP orchestrates the attachment-write workflow through the selected write backend behind the `zotero_write_attachments` tool and returns a normalized attachment-write result
+
+#### Scenario: Caller deletes an attachment
+- **WHEN** a caller submits a trash operation for an attachment
+- **THEN** the MCP moves the attachment to Zotero's trash through the selected write backend and returns the resulting write outcome with version context
+
+### Requirement: Metadata-translation tools SHALL write local-first
+Besides the three core write tools, `zotero_lookup_identifier` (with `add: true`) and `zotero_enrich_items` (with `apply: true`) SHALL write to the active configured library without per-call library or backend parameters, through the write backend the driver selects for every write. Without those toggles they SHALL NOT write.
+
+#### Scenario: An identifier is added while Zotero 10 runs
+- **WHEN** a caller adds an identifier with `zotero_lookup_identifier` and `add: true`, and the local API supports writes and is authorised
+- **THEN** the item is created through the local API for the active configured library and `context.source` is `local-api`
+
+#### Scenario: An identifier is added without a local API
+- **WHEN** a caller adds an identifier with `add: true` and Zotero is not running
+- **THEN** the item is created through the Zotero web API and `context.source` is `web-api`
 
 ### Requirement: Metadata edits SHALL support optimistic concurrency controls
 Mutations of existing objects SHALL require an expected version, interpreted by the backend that writes (local and web versions are unrelated); creates MAY take an expected library version. Successful writes SHALL return the new version and `context.source`; mismatches SHALL return a conflict naming the object, the expected version, the writing backend's current version when available, and retry guidance.

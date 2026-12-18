@@ -1,0 +1,46 @@
+---
+source: src/delivery/mcp/tools.rs
+expression: "serde_json::to_string_pretty(&result).expect(\"serializes\")"
+---
+{
+  "summary": "1 succeeded, 1 conflict",
+  "context": {
+    "library": {
+      "type": "users",
+      "id": "0"
+    },
+    "source": "local-api",
+    "library_version": 42
+  },
+  "warnings": [
+    "writing through the web API: Zotero is not running"
+  ],
+  "partial_failures": [
+    {
+      "target": "KEY2",
+      "message": "Version conflict",
+      "retryable": true
+    }
+  ],
+  "results": [
+    {
+      "op": "create_item",
+      "status": "success",
+      "target_key": "KEY1",
+      "new_version": 42,
+      "conflict": null
+    },
+    {
+      "op": "patch_item",
+      "status": "conflict",
+      "target_key": "KEY2",
+      "new_version": null,
+      "conflict": {
+        "expected_version": 7,
+        "server_version": 9,
+        "message": "Version conflict: KEY2 is not at version 7 in the API written to (context.source); its current version there is 9. Versions are per API: retry with a version read from that API.",
+        "retryable": true
+      }
+    }
+  ]
+}

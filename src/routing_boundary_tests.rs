@@ -1,7 +1,9 @@
-//! Routing boundary tests — prove reads use the local API and writes use the web API.
+//! Routing boundary tests — prove reads use the local API and that a driver without a writing
+//! local API writes through the web API.
 //!
-//! These tests enforce ARCHITECTURE.md invariant #3 (the local-read / web-write
-//! routing boundary) at the structural and config level. They live inside the
+//! These tests enforce ARCHITECTURE.md invariant 8 (local-first reads and writes, web fallback)
+//! at the structural and config level; the write-service selection itself is tested in
+//! `zotero::driver::tests::write_selection`. They live inside the
 //! crate (not in `tests/`) because the types under test are `pub(crate)` and
 //! must not be made public just for tests.
 //!
@@ -17,9 +19,9 @@
 //!    `ZoteroConfig::local_client()` (local base URL) and succeeds without an
 //!    API key (the local API is unauthenticated).
 //!
-//! 3. **Write service uses the web path** — `ZoteroWriteService` is built from
-//!    `ZoteroConfig::web_client()` (web base URL) and requires an API key
-//!    (the web API requires auth).
+//! 3. **The web write path needs a key** — without a writing local API the write
+//!    service is built from `ZoteroConfig::web_client()` (web base URL) and
+//!    requires an API key (the web API requires auth).
 //!
 //! 4. **No separate local client type** — both paths use the same generated
 //!    `zotero_web::Client`; the routing boundary is the base URL, not a type
@@ -112,9 +114,9 @@ fn write_service_fails_without_api_key() {
     let config = config_without_key();
     let rt = tokio::runtime::Runtime::new().expect("runtime should build");
     let driver = rt.block_on(ZoteroDriver::new(&config, TransportEnablement::all())).expect("driver should construct");
-    let err = match driver.write_service() {
+    let err = match rt.block_on(driver.write_service()) {
         Ok(_) => panic!("write service should be unavailable without API key"),
         Err(err) => err,
     };
-    assert!(matches!(err, DriverError::NoWriteBackend), "expected NoWriteBackend without API key, got {err:?}");
+    assert!(matches!(err, DriverError::NoWriteBackend(_)), "expected NoWriteBackend without API key, got {err:?}");
 }

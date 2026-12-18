@@ -125,8 +125,63 @@ pub mod test_support {
     pub use crate::zotero::contracts::{ReadError, VersionedResponse};
     pub use crate::zotero::driver::{
         LocalClient, ReadCapable, RemoteClient, SelectedReadService, SelectedWriteService, TransportEnablement,
-        WriteCapable, ZoteroDriver,
+        WriteBackend, WriteCapable, ZoteroDriver,
     };
+
+    /// How to make the local write tests run, printed when they skip.
+    pub const LOCAL_WRITE_SKIP_HINT: &str = "Approve Laboro once on the test profile: run `laboro zotero authorize` \
+                                             with Zotero running and choose \"Always Allow\".";
+
+    /// Local write access of the live write tests: a driver writing only through the local API of
+    /// the running Zotero (never the web API, never Zotero's authorization prompt), plus the local
+    /// transport and stored key for the fixture client. The key must never be printed.
+    pub struct LocalWriteAccess {
+        pub driver: ZoteroDriver,
+        pub client: Client,
+        pub api_key: String,
+        pub config: ZoteroConfig,
+    }
+
+    /// Local write access when Zotero runs with a local write API and a key for its server ID is
+    /// stored (keys live in `<cache_dir>/zotero-local-keys.json` of the default configuration);
+    /// otherwise why the local write tests skip.
+    pub async fn local_write_access() -> Result<LocalWriteAccess, String> {
+        let config = zotero_config_from_default_env().map_err(|error| error.to_string())?;
+        let resolved = crate::config::load(crate::config::ConfigSource::Default)
+            .map_err(|error| format!("the configuration does not load: {error}"))?;
+        let keys = crate::zotero::local_write::LocalKeyStore::new(&resolved.storage().cache_dir);
+        let enablement = TransportEnablement {
+            local: true,
+            remote: false,
+        };
+        let driver = ZoteroDriver::new(&config, enablement)
+            .await
+            .map_err(|error| error.to_string())?
+            .with_local_writes(keys)
+            .with_write_backend(WriteBackend::Local)
+            .without_local_prompt();
+        match driver.local_key_stored().await {
+            Some(true) => {}
+            Some(false) => {
+                return Err(format!("no local API key is stored for the running Zotero. {LOCAL_WRITE_SKIP_HINT}"));
+            }
+            None => {
+                return Err(
+                    "Zotero is not running with a local write API (Zotero 10 or later, local API enabled).".to_owned()
+                );
+            }
+        }
+        let (client, api_key) = driver
+            .local_fixture_access()
+            .await
+            .ok_or_else(|| format!("the local key is not readable. {LOCAL_WRITE_SKIP_HINT}"))?;
+        Ok(LocalWriteAccess {
+            driver,
+            client,
+            api_key,
+            config,
+        })
+    }
     pub use crate::zotero::generated::zotero_web;
     pub use crate::zotero::indexing_source::{LibraryIdentity, LibraryType, ServerId};
     pub use crate::zotero::service::ZoteroService;

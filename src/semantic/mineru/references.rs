@@ -5,9 +5,8 @@
 //! labels that exist in the document are resolved; everything else is silently ignored.
 
 use std::collections::BTreeMap;
-use std::sync::LazyLock;
 
-use regex::Regex;
+use lazy_regex::{Lazy, Regex, lazy_regex};
 use serde::{Deserialize, Serialize};
 
 use super::document::{Block, Document};
@@ -53,27 +52,20 @@ impl Reference {
 /// A labelled object a block defines.
 pub(super) type Defined = (RefKind, String);
 
-pub(super) fn compile(pattern: &str) -> Option<Regex> {
-    Regex::new(pattern).ok()
-}
-
 /// `\tag{3}`; the `advanced` tier writes `\tag {3}` and `basic` may space the label (`{1 0}`).
-static TAG: LazyLock<Option<Regex>> = LazyLock::new(|| compile(r"\\tag\*?\s*\{\s*\(?([^})]+?)\)?\s*\}"));
-static FIGURE_CAPTION: LazyLock<Option<Regex>> =
-    LazyLock::new(|| compile(r"(?i)^\W*(?:figure|fig\.?)\s*(\d+(?:\.\d+)*)"));
-static TABLE_CAPTION: LazyLock<Option<Regex>> = LazyLock::new(|| compile(r"(?i)^\W*table\s+(\d+(?:\.\d+)*)"));
+static TAG: Lazy<Regex> = lazy_regex!(r"\\tag\*?\s*\{\s*\(?([^})]+?)\)?\s*\}");
+static FIGURE_CAPTION: Lazy<Regex> = lazy_regex!(r"(?i)^\W*(?:figure|fig\.?)\s*(\d+(?:\.\d+)*)");
+static TABLE_CAPTION: Lazy<Regex> = lazy_regex!(r"(?i)^\W*table\s+(\d+(?:\.\d+)*)");
 
-static EQUATION_WORD: LazyLock<Option<Regex>> =
-    LazyLock::new(|| compile(r"(?i)\b(?:eqs?\.|equations?)\s*\(\s*([A-Za-z]?\d+(?:\.\d+)*[a-z]?)\s*\)"));
-static EQUATION_DOTTED: LazyLock<Option<Regex>> = LazyLock::new(|| compile(r"\((\d+\.\d+[a-z]?)\)"));
-static EQUATION_PREPOSITION: LazyLock<Option<Regex>> =
-    LazyLock::new(|| compile(r"(?i)\b(?:in|by|from|see|of|and)\s+\((\d+[a-z]?)\)"));
-static FIGURE_MENTION: LazyLock<Option<Regex>> =
-    LazyLock::new(|| compile(r"(?i)\b(?:figures?|figs?\.)\s*(\d+(?:\.\d+)*)"));
-static TABLE_MENTION: LazyLock<Option<Regex>> = LazyLock::new(|| compile(r"(?i)\btables?\s+(\d+(?:\.\d+)*)"));
+static EQUATION_WORD: Lazy<Regex> =
+    lazy_regex!(r"(?i)\b(?:eqs?\.|equations?)\s*\(\s*([A-Za-z]?\d+(?:\.\d+)*[a-z]?)\s*\)");
+static EQUATION_DOTTED: Lazy<Regex> = lazy_regex!(r"\((\d+\.\d+[a-z]?)\)");
+static EQUATION_PREPOSITION: Lazy<Regex> = lazy_regex!(r"(?i)\b(?:in|by|from|see|of|and)\s+\((\d+[a-z]?)\)");
+static FIGURE_MENTION: Lazy<Regex> = lazy_regex!(r"(?i)\b(?:figures?|figs?\.)\s*(\d+(?:\.\d+)*)");
+static TABLE_MENTION: Lazy<Regex> = lazy_regex!(r"(?i)\btables?\s+(\d+(?:\.\d+)*)");
 
-fn first_capture(pattern: &LazyLock<Option<Regex>>, text: &str) -> Option<String> {
-    let captures = pattern.as_ref()?.captures(text)?;
+fn first_capture(pattern: &Lazy<Regex>, text: &str) -> Option<String> {
+    let captures = pattern.captures(text)?;
     captures.get(1).map(|label| label.as_str().trim().to_owned())
 }
 
@@ -135,9 +127,6 @@ impl Labels {
         ];
         let mut mentions: Vec<(usize, Defined)> = Vec::new();
         for (kind, pattern) in patterns {
-            let Some(pattern) = pattern.as_ref() else {
-                continue;
-            };
             for captures in pattern.captures_iter(text) {
                 if let (Some(whole), Some(label)) = (captures.get(0), captures.get(1)) {
                     mentions.push((whole.start(), (kind, label.as_str().to_owned())));
@@ -172,22 +161,6 @@ impl Labels {
 mod tests {
     use super::*;
     use crate::semantic::mineru::document::{Note, Page};
-
-    #[test]
-    fn patterns_compile() {
-        for pattern in [
-            &TAG,
-            &FIGURE_CAPTION,
-            &TABLE_CAPTION,
-            &EQUATION_WORD,
-            &EQUATION_DOTTED,
-            &EQUATION_PREPOSITION,
-            &FIGURE_MENTION,
-            &TABLE_MENTION,
-        ] {
-            assert!(pattern.is_some());
-        }
-    }
 
     fn block(block_type: &str, content: &str, captions: &[&str]) -> Block {
         Block {

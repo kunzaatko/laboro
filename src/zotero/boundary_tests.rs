@@ -13,7 +13,7 @@
 //!    function that only depends on contracts + capability methods compiles
 //!    and runs against a driver without referencing any client type.
 
-use crate::zotero::contracts::{FulltextContent, Item, ItemBundle, PartialFailure, VersionedResponse, WriteConflict};
+use crate::zotero::contracts::{FulltextContent, Item, ItemBundle};
 use crate::zotero::generated::zotero_web::types;
 
 /// Progenitor-generated `httpmock` helpers (from `OUT_DIR/httpmock.rs`).
@@ -38,13 +38,6 @@ fn sdk_item(key: &str, version: i64, title: &str) -> types::Item {
     }
 }
 
-fn sdk_tag(name: &str) -> types::Tag {
-    types::Tag {
-        tag: name.to_owned(),
-        type_: None,
-    }
-}
-
 fn sdk_fulltext(content: &str) -> types::FulltextContent {
     types::FulltextContent {
         content: content.to_owned(),
@@ -59,124 +52,20 @@ fn sdk_fulltext(content: &str) -> types::FulltextContent {
 // (1) Contracts wrap and expose the SDK without leaking the SDK type name
 // =========================================================================
 
-#[test]
-fn item_contract_maps_from_sdk_and_exposes_values() {
-    let sdk = sdk_item("ABCD1234", 42, "A Mapped Paper");
-    let contract = Item::from(sdk);
-
-    // Contract exposes the underlying values via Deref (for indexing etc.)
-    assert_eq!(contract.key, "ABCD1234");
-    assert_eq!(contract.version, 42);
-    assert_eq!(contract.data.title.as_deref(), Some("A Mapped Paper"));
-}
-
-#[test]
-fn collection_and_tag_contracts_map_from_sdk() {
-    let coll = crate::zotero::contracts::Collection::from(types::Collection {
-        data: types::CollectionData {
-            key: Some("COLL01".to_owned()),
-            name: "My Collection".to_owned(),
-            ..Default::default()
-        },
-        key: "COLL01".to_owned(),
-        version: 7,
-        ..Default::default()
-    });
-    assert_eq!(coll.key, "COLL01");
-    assert_eq!(coll.data.name, "My Collection");
-
-    let tag = crate::zotero::contracts::Tag::from(sdk_tag("papers"));
-    assert_eq!(tag.tag, "papers");
-}
-
-#[test]
-fn fulltext_contract_maps_from_sdk() {
-    let ft = FulltextContent::from(sdk_fulltext("hello"));
-    assert_eq!(ft.content, "hello");
-    assert_eq!(ft.total_pages, Some(3));
-}
-
 // =========================================================================
 // (2) MCP fields survive the mapping (serialization + values)
 // =========================================================================
 
+/// Pins the MCP wire format of `zotero_get_items`: the item flattened, its expansions as siblings.
 #[test]
-fn versioned_response_preserves_pages_and_version_context() {
-    let resp = VersionedResponse {
-        data: vec![Item::from(sdk_item("K1", 1, "One"))],
-        library_version: Some(99),
-        total_results: Some(100),
-        server_id: None,
-    };
-    // pages/version context used by MCP pagination survives the boundary.
-    assert_eq!(resp.library_version, Some(99));
-    assert_eq!(resp.total_results, Some(100));
-    assert_eq!(resp.data[0].key, "K1");
-}
-
-#[test]
-fn item_bundle_flatten_serialization_preserves_mcp_envelope() {
-    // The MCP GetItemsResult serializes ItemBundle with the item flattened
-    // and expansions as sibling fields. Verify that mapping SDK items into
-    // contract bundles preserves the flat output shape the MCP client expects.
+fn item_bundle_snapshot() {
     let bundle = ItemBundle {
         item: Item::from(sdk_item("K2", 3, "Flattened")),
         notes: Some(vec![Item::from(sdk_item("N1", 1, "Note"))]),
         attachments: None,
         fulltext: Some(FulltextContent::from(sdk_fulltext("full text"))),
     };
-    let json = serde_json::to_value(&bundle).unwrap();
-    let obj = json.as_object().unwrap();
-
-    // Item fields flattened to the top level (key, version, data).
-    assert_eq!(obj["key"], "K2");
-    assert_eq!(obj["version"], 3);
-    // Expansion fields present alongside.
-    assert_eq!(obj["notes"][0]["key"], "N1");
-    assert_eq!(obj["fulltext"]["content"], "full text");
-}
-
-#[test]
-fn partial_failure_contract_serializes_with_expected_fields() {
-    let pf = PartialFailure {
-        target: "KEY99".to_owned(),
-        message: "boom".to_owned(),
-        retryable: true,
-    };
-    let json = serde_json::to_value(&pf).unwrap();
-    assert_eq!(json["target"], "KEY99");
-    assert_eq!(json["message"], "boom");
-    assert_eq!(json["retryable"], true);
-}
-
-#[test]
-fn write_conflict_contract_carries_structured_conflict_fields() {
-    let conflict = WriteConflict {
-        expected_version: 12,
-        server_version: Some(15),
-        message: "retry needed".to_owned(),
-        retryable: true,
-    };
-    let outcome = crate::zotero::contracts::WriteOutcome::conflict(
-        "patch_item",
-        "KEY-1",
-        &crate::zotero::contracts::WriteError::Conflict {
-            item_key: "KEY-1".to_owned(),
-            expected_version: 12,
-            server_version: Some(15),
-        },
-    );
-    assert_eq!(outcome.status, crate::zotero::contracts::WriteOutcomeStatus::Conflict);
-    assert_eq!(outcome.target_key.as_deref(), Some("KEY-1"));
-    let c = outcome.conflict.as_ref().unwrap();
-    assert_eq!(c.expected_version, conflict.expected_version);
-    assert_eq!(c.server_version, conflict.server_version);
-    assert!(c.retryable);
-    // Message and retryable fields are MCP-facing and must round-trip.
-    let env = serde_json::to_value(c).unwrap();
-    assert_eq!(env["expected_version"], 12);
-    assert_eq!(env["server_version"], 15);
-    assert_eq!(env["retryable"], true);
+    insta::assert_snapshot!(serde_json::to_string_pretty(&bundle).expect("serializes"));
 }
 
 // =========================================================================

@@ -1,9 +1,19 @@
+//! Live write tests (`local-first-writes` D6).
+//!
+//! Every test body runs against a [`Backend`]. The `<test>::local_write_integration` tests write through
+//! the local API of the running Zotero (the test profile) and run in the `default` nextest profile:
+//! no rate limits. They need a stored local key for the running Zotero's server ID and are skipped,
+//! with a message naming `laboro zotero authorize`, without one; they never show Zotero's
+//! authorization prompt and never touch the web API. The `<test>::web_write_integration` subset (create,
+//! patch, conflict, upload, trash) writes through the Zotero web API and runs only in `gate`.
+
 use laboro::test_support::serde_json;
 use laboro::test_support::zotero_web::types;
 use laboro::test_support::{
     AttachmentOperation, ClientPolicies, ItemOperation, TransportEnablement, WriteError, WriteOptions,
     WriteOutcomeStatus, ZoteroDriver,
 };
+use laboro_tests::harness::FixtureClient;
 use laboro_tests::write_guard::WriteFixtureGuard;
 
 use super::common;
@@ -11,13 +21,44 @@ use super::common;
 const WRITE_PREREQ_MISSING_MESSAGE: &str = "\
 Zotero web API not available or API key not configured.
 
-Before running the write integration suite:
+Before running the web write integration suite:
   1. Ensure ZOTERO_API_KEY is set in your environment (.env or shell).
   2. Ensure network access to https://api.zotero.org.
-  3. Re-run the write integration suite.
+  3. Re-run the web write integration suite.
 
-Write integration tests create isolated fixtures via the web API — they do
+Web write integration tests create isolated fixtures via the web API — they do
 not require the local Zotero API or the read-fixture bootstrap.";
+
+/// The API a test writes through.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Backend {
+    /// The local API of the running Zotero (test profile).
+    Local,
+    /// The Zotero web API.
+    Web,
+}
+
+/// The driver a test writes through and the fixture client of the same API (so versions agree).
+struct Setup {
+    driver: ZoteroDriver,
+    client: FixtureClient,
+    backend: Backend,
+}
+
+impl Setup {
+    /// A fixture guard (an isolated collection) on the backend under test.
+    async fn guard(&self) -> WriteFixtureGuard {
+        WriteFixtureGuard::with_client(self.client.clone()).await.expect("Failed to create write fixture guard")
+    }
+
+    /// The `context.source` of the backend under test.
+    fn source(&self) -> &'static str {
+        match self.backend {
+            Backend::Local => "local-api",
+            Backend::Web => "web-api",
+        }
+    }
+}
 
 async fn require_web_api() -> Result<(), String> {
     let config = laboro::test_support::zotero_config_from_default_env().expect("valid ZOTERO_* base URLs");
@@ -33,105 +74,122 @@ async fn require_web_api() -> Result<(), String> {
     }
 }
 
-async fn require_write_guard() -> Result<WriteFixtureGuard, String> {
-    require_web_api().await?;
-    WriteFixtureGuard::new().await.map_err(|e| format!("Failed to create write fixture guard: {e}"))
+/// The driver and fixture client of `backend`. `None` skips a local test (the reason goes to
+/// stderr); a missing web API fails a web test.
+async fn setup(backend: Backend) -> Option<Setup> {
+    match backend {
+        Backend::Local => match laboro::test_support::local_write_access().await {
+            Ok(access) => {
+                let client = FixtureClient::local(&access).expect("local fixture client");
+                Some(Setup {
+                    driver: access.driver,
+                    client,
+                    backend,
+                })
+            }
+            Err(reason) => {
+                eprintln!("SKIPPED: the local write tests need a stored local API key: {reason}");
+                None
+            }
+        },
+        Backend::Web => {
+            require_web_api().await.expect("Web API prerequisite check failed");
+            let config = laboro::test_support::zotero_config_from_default_env().expect("valid ZOTERO_* base URLs");
+            // Remote only: the web subset must not depend on (or write to) the local API.
+            let enablement = TransportEnablement {
+                local: false,
+                remote: true,
+            };
+            let driver = ZoteroDriver::new_with_policies(&config, enablement, &ClientPolicies::default())
+                .await
+                .expect("Failed to construct Zotero driver for write tests");
+            Some(Setup {
+                driver,
+                client: common::fixture_client().expect("failed to create fixture client"),
+                backend,
+            })
+        }
+    }
 }
 
-/// Builds a `ZoteroDriver` with only the remote (web-API) transport enabled and
-/// returns the write service facade for domain-level write tests.
-///
-/// Remote-only enablement avoids the local-API health check, which is not part
-/// of the write test environment (and would be dropped+logged by the driver
-/// per its one-shot verification policy).
-async fn require_write_service() -> Result<ZoteroDriver, String> {
-    require_web_api().await?;
-    let config = laboro::test_support::zotero_config_from_default_env().expect("valid ZOTERO_* base URLs");
-    let enablement = TransportEnablement {
-        local: false,
-        remote: true,
+/// Runs a test body against the local API (`<body>::local_write_integration`, default profile)
+/// and, when listed, the web API (`<body>::web_write_integration`, gate only). The module shares the
+/// body's name (modules and functions live in different namespaces).
+macro_rules! write_test {
+    ($body:ident, $($prefix:ident => $backend:ident),+) => {
+        mod $body {
+            $(
+                #[tokio::test]
+                async fn $prefix() {
+                    if let Some(setup) = super::setup(super::Backend::$backend).await {
+                        super::$body(setup).await;
+                    }
+                }
+            )+
+        }
     };
-    ZoteroDriver::new_with_policies(&config, enablement, &ClientPolicies::default())
-        .await
-        .map_err(|e| format!("Failed to construct Zotero driver for write tests: {e}"))
 }
 
 #[tokio::test]
-async fn write_integration_web_api_is_available() {
+async fn web_write_integration_web_api_is_available() {
     require_web_api().await.expect("Web API prerequisite check failed");
 }
 
-#[tokio::test]
-#[ignore = "requires running Zotero web API with valid credentials"]
-async fn write_integration_batch_write_operations_apply_multiple_in_one_call() {
-    let driver = require_write_service().await.expect("Failed to create write driver");
-    let ws = driver.write_service().expect("write service should be available");
+async fn batch_write_operations_apply_multiple_in_one_call(setup: Setup) {
+    let mut guard = setup.guard().await;
+    let ws = setup.driver.write_service().await.expect("write service should be available");
+    assert_eq!(ws.source_label(), setup.source());
 
-    let create = |title: &str| ItemOperation::CreateItem {
+    let create = |title: String| ItemOperation::CreateItem {
         item: serde_json::json!({
             "itemType": "journalArticle",
             "title": title,
-            "collections": []
+            "collections": [guard.collection_key()]
         }),
     };
-
-    let title1 = format!("{}: Batch Item 1", std::process::id());
-    let title2 = format!("{}: Batch Item 2", std::process::id());
-    let outcomes = ws.execute_item_operations(&[create(&title1), create(&title2)], &WriteOptions::default()).await;
+    let title1 = format!("{}: Batch Item 1", guard.prefix());
+    let title2 = format!("{}: Batch Item 2", guard.prefix());
+    let outcomes =
+        ws.execute_item_operations(&[create(title1.clone()), create(title2.clone())], &WriteOptions::default()).await;
 
     assert_eq!(outcomes.len(), 2, "Batch of two creates should return two per-operation outcomes");
     assert!(
         outcomes.iter().all(|o| o.status == WriteOutcomeStatus::Success),
         "Both batch creates should succeed: {outcomes:?}"
     );
-
-    let key1 = outcomes[0].target_key.as_deref().expect("first create should carry a key");
-    let key2 = outcomes[1].target_key.as_deref().expect("second create should carry a key");
+    let key1 = outcomes[0].target_key.clone().expect("first create should carry a key");
+    let key2 = outcomes[1].target_key.clone().expect("second create should carry a key");
+    guard.track_item(&key1);
+    guard.track_item(&key2);
     assert_ne!(key1, key2, "Two distinct creates should yield distinct item keys");
 
-    // Both items must be readable back from the web API.
-    let client = common::fixture_client().expect("failed to create fixture client");
-    for (key, title) in [(key1, title1.as_str()), (key2, title2.as_str())] {
-        let item = client.get_item(key).await.expect("created item should be readable");
-        assert_eq!(item.data.title.as_deref(), Some(title), "Created item should carry its title");
+    for (key, title) in [(&key1, &title1), (&key2, &title2)] {
+        let item = guard.get_item(key).await.expect("created item should be readable");
+        assert_eq!(item.data.title.as_deref(), Some(title.as_str()), "Created item should carry its title");
     }
-
-    // Cleanup: delete both created items (versioned).
-    for key in [key1, key2] {
-        if let Ok(item) = client.get_item(key).await {
-            let _ = item; // version read handled inside delete_item_versioned
-            let _ = client.delete_item_versioned(key).await;
-        }
-    }
+    guard.cleanup().await.expect("Cleanup should succeed");
 }
+write_test!(batch_write_operations_apply_multiple_in_one_call, local_write_integration => Local);
 
-#[tokio::test]
-#[ignore = "requires running Zotero web API with valid credentials"]
-async fn write_integration_conflict_response_has_expected_structure() {
-    let driver = require_write_service().await.expect("Failed to create write driver");
-    let ws = driver.write_service().expect("write service should be available");
-    let client = common::fixture_client().expect("failed to create fixture client");
+async fn conflict_response_has_expected_structure(setup: Setup) {
+    let mut guard = setup.guard().await;
+    let ws = setup.driver.write_service().await.expect("write service should be available");
+    let key = guard.create_item("Conflict Structure Test").await.expect("Failed to create test item");
+    let version = guard.get_item(&key).await.expect("read").version;
+    // Move the item past the version the stale mutation names.
+    let patch = types::ItemPatch {
+        title: Some(format!("{}: moved on", guard.prefix())),
+        ..Default::default()
+    };
+    guard.patch_item(&key, version, patch).await.expect("first patch");
 
-    // Create an item to establish a real server version.
-    let title = format!("{}: Conflict Structure Test", std::process::id());
-    let create_outcomes = ws
-        .execute_item_operations(
-            &[ItemOperation::CreateItem {
-                item: serde_json::json!({ "itemType": "journalArticle", "title": title }),
-            }],
-            &WriteOptions::default(),
-        )
-        .await;
-    let key = create_outcomes[0].target_key.as_deref().expect("create should succeed").to_owned();
-
-    // Mutating with a deliberately stale version must surface a structured
-    // conflict outcome (status=Conflict, expected_version carried, retryable).
-    let stale_version = 0i64;
+    // Mutating with a stale version must surface a structured conflict outcome
+    // (status=Conflict, expected_version carried, retryable).
     let patch_outcomes = ws
         .execute_item_operations(
             &[ItemOperation::UpdateTags {
                 item_key: key.clone(),
-                expected_version: stale_version,
+                expected_version: version,
                 add: Some(vec!["conflict-test".to_string()]),
                 remove: None,
                 set: None,
@@ -147,19 +205,14 @@ async fn write_integration_conflict_response_has_expected_structure() {
         "Stale-version mutation should yield a Conflict outcome: {outcome:?}"
     );
     let conflict = outcome.conflict.as_ref().expect("conflict outcome should carry conflict detail");
-    assert_eq!(conflict.expected_version, stale_version, "Conflict detail should echo the stale expected_version");
+    assert_eq!(conflict.expected_version, version, "Conflict detail should echo the stale expected_version");
     assert!(conflict.retryable, "Version conflicts are retryable with fresh version info");
-
-    // Cleanup best-effort.
-    if let Ok(item) = client.get_item(&key).await {
-        let _ = item;
-        let _ = client.delete_item_versioned(&key).await;
-    }
+    guard.cleanup().await.expect("Cleanup should succeed");
 }
+write_test!(conflict_response_has_expected_structure, local_write_integration => Local);
 
-#[tokio::test]
-async fn write_integration_partial_update_modifies_only_patched_field() {
-    let mut guard = require_write_guard().await.expect("Failed to create write fixture guard");
+async fn partial_update_modifies_only_patched_field(setup: Setup) {
+    let mut guard = setup.guard().await;
     let item_key = guard.create_item("Partial Update Test").await.expect("Failed to create test item");
 
     let item_before = guard.get_item(&item_key).await.expect("Failed to read item before patch");
@@ -171,8 +224,8 @@ async fn write_integration_partial_update_modifies_only_patched_field() {
         title: Some(new_title.clone()),
         ..Default::default()
     };
-
-    let result = guard
+    let ws = setup.driver.write_service().await.expect("write service");
+    let result = ws
         .patch_item(&item_key, version_before, patch)
         .await
         .expect("Partial update (PATCH) should succeed with correct version");
@@ -196,28 +249,25 @@ async fn write_integration_partial_update_modifies_only_patched_field() {
 
     guard.cleanup().await.expect("Cleanup should succeed");
 }
+write_test!(partial_update_modifies_only_patched_field, local_write_integration => Local, web_write_integration => Web);
 
-#[tokio::test]
-async fn write_integration_optimistic_concurrency_conflict_returns_structured_error() {
-    let mut guard = require_write_guard().await.expect("Failed to create write fixture guard");
+async fn optimistic_concurrency_conflict_returns_structured_error(setup: Setup) {
+    let mut guard = setup.guard().await;
     let item_key = guard.create_item("Conflict Test").await.expect("Failed to create test item");
-    let item = guard.get_item(&item_key).await.expect("Failed to read item");
-    let version = item.version;
+    let version = guard.get_item(&item_key).await.expect("Failed to read item").version;
+    let ws = setup.driver.write_service().await.expect("write service");
 
     let patch1 = types::ItemPatch {
         title: Some(format!("{}: first update", guard.prefix())),
         ..Default::default()
     };
-    guard.patch_item(&item_key, version, patch1).await.expect("First patch should succeed with the correct version");
+    ws.patch_item(&item_key, version, patch1).await.expect("First patch should succeed with the correct version");
 
     let patch2 = types::ItemPatch {
         title: Some(format!("{}: second update", guard.prefix())),
         ..Default::default()
     };
-    let result = guard.patch_item(&item_key, version, patch2).await;
-    assert!(result.is_err(), "Patch with stale version should fail, not succeed");
-
-    let err = result.expect_err("stale patch should fail");
+    let err = ws.patch_item(&item_key, version, patch2).await.expect_err("Patch with stale version should fail");
     match &err {
         WriteError::Conflict {
             item_key: conflict_key,
@@ -235,19 +285,19 @@ async fn write_integration_optimistic_concurrency_conflict_returns_structured_er
 
     guard.cleanup().await.expect("Cleanup should succeed");
 }
+write_test!(optimistic_concurrency_conflict_returns_structured_error, local_write_integration => Local, web_write_integration => Web);
 
-#[tokio::test]
-async fn write_integration_version_forwarding_in_success_response() {
-    let mut guard = require_write_guard().await.expect("Failed to create write fixture guard");
+async fn version_forwarding_in_success_response(setup: Setup) {
+    let mut guard = setup.guard().await;
     let item_key = guard.create_item("Version Forwarding Test").await.expect("Failed to create test item");
-    let item = guard.get_item(&item_key).await.expect("Failed to read item");
-    let version_before = item.version;
+    let version_before = guard.get_item(&item_key).await.expect("Failed to read item").version;
 
     let patch = types::ItemPatch {
         title: Some(format!("{}: version forwarded", guard.prefix())),
         ..Default::default()
     };
-    let result = guard.patch_item(&item_key, version_before, patch).await.expect("Patch should succeed");
+    let ws = setup.driver.write_service().await.expect("write service");
+    let result = ws.patch_item(&item_key, version_before, patch).await.expect("Patch should succeed");
 
     assert!(
         result.new_version > version_before,
@@ -255,90 +305,116 @@ async fn write_integration_version_forwarding_in_success_response() {
         result.new_version,
         version_before
     );
-
     let item_after = guard.get_item(&item_key).await.expect("Failed to read item after patch");
     assert_eq!(item_after.version, result.new_version, "Item version after patch should match WriteResult.new_version");
 
     guard.cleanup().await.expect("Cleanup should succeed");
 }
+write_test!(version_forwarding_in_success_response, local_write_integration => Local);
 
-#[tokio::test]
-async fn write_integration_writes_go_through_web_api_not_local() {
-    let mut guard = require_write_guard().await.expect("Failed to create write fixture guard");
+async fn writes_go_through_the_selected_backend(setup: Setup) {
+    let mut guard = setup.guard().await;
     let item_key = guard.create_item("Routing Boundary Test").await.expect("Failed to create test item");
-    let item = guard.get_item(&item_key).await.expect("Failed to read item");
-    let version = item.version;
+    let version = guard.get_item(&item_key).await.expect("Failed to read item").version;
 
+    let ws = setup.driver.write_service().await.expect("write service");
+    assert_eq!(ws.source_label(), setup.source(), "the write goes to the backend the test selected");
     let patch = types::ItemPatch {
-        title: Some(format!("{}: routed via web API", guard.prefix())),
+        title: Some(format!("{}: routed via {}", guard.prefix(), setup.source())),
         ..Default::default()
     };
-    let result = guard
-        .patch_item(&item_key, version, patch)
-        .await
-        .expect("Patch via web API should succeed (local API would reject writes)");
-
-    assert!(result.new_version > version, "Web API patch should return a newer version");
+    let result = ws.patch_item(&item_key, version, patch).await.expect("Patch should succeed");
+    assert!(result.new_version > version, "The patch should return a newer version");
     guard.cleanup().await.expect("Cleanup should succeed");
 }
+write_test!(writes_go_through_the_selected_backend, local_write_integration => Local);
 
-#[tokio::test]
-async fn write_integration_create_and_delete_item() {
-    let mut guard = require_write_guard().await.expect("Failed to create write fixture guard");
-    let item_key = guard.create_item("Create and Delete Test").await.expect("Failed to create test item");
+async fn create_and_trash_item(setup: Setup) {
+    let mut guard = setup.guard().await;
+    let ws = setup.driver.write_service().await.expect("write service");
+    let created = ws
+        .execute_item_operations(
+            &[ItemOperation::CreateItem {
+                item: serde_json::json!({
+                    "itemType": "journalArticle",
+                    "title": format!("{}: Create and Trash Test", guard.prefix()),
+                    "collections": [guard.collection_key()]
+                }),
+            }],
+            &WriteOptions::default(),
+        )
+        .await;
+    assert_eq!(created[0].status, WriteOutcomeStatus::Success, "create should succeed: {created:?}");
+    let item_key = created[0].target_key.clone().expect("the create carries a key");
+    // The guard deletes the trashed item permanently at cleanup.
+    guard.track_item(&item_key);
 
     let item = guard.get_item(&item_key).await.expect("Failed to read created item");
-    assert_eq!(item.key, item_key, "Read item key should match created key");
+    assert!(!is_trashed(&item.data.deleted), "a new item is not in the trash");
 
-    let collection_key = guard.collection_key().map(str::to_owned);
+    let stale = ws
+        .execute_item_operations(
+            &[ItemOperation::TrashItem {
+                item_key: item_key.clone(),
+                expected_version: item.version - 1,
+            }],
+            &WriteOptions::default(),
+        )
+        .await;
+    assert_eq!(stale[0].status, WriteOutcomeStatus::Conflict, "a stale version must conflict: {stale:?}");
+
+    let outcomes = ws
+        .execute_item_operations(
+            &[ItemOperation::TrashItem {
+                item_key: item_key.clone(),
+                expected_version: item.version,
+            }],
+            &WriteOptions::default(),
+        )
+        .await;
+    assert_eq!(outcomes[0].status, WriteOutcomeStatus::Success, "trash should succeed: {outcomes:?}");
+
+    // Trashed, not deleted: the item is still readable, flagged as deleted, with a newer version.
+    let trashed = guard.get_item(&item_key).await.expect("a trashed item is still readable");
+    assert!(is_trashed(&trashed.data.deleted), "the item is in the trash: {:?}", trashed.data.deleted);
+    assert!(trashed.version > item.version, "trashing bumps the version");
+
     guard.cleanup().await.expect("Cleanup should succeed");
-
-    let client = common::fixture_client().expect("Failed to create client for post-delete check");
-    let result = client.get_item(&item_key).await;
-    assert!(result.is_err(), "Reading deleted item {item_key} should fail after cleanup, but got: {result:?}");
-
-    if let Some(ck) = collection_key {
-        let coll_result = client.get_collection(&ck).await;
-        assert!(
-            coll_result.is_err(),
-            "Reading deleted collection {ck} should fail after cleanup, but got: {coll_result:?}"
-        );
-    }
 }
 
-#[tokio::test]
-async fn write_integration_drop_does_not_panic() {
-    let guard = require_write_guard().await.expect("Failed to create write fixture guard");
+fn is_trashed(flag: &Option<types::ReadTrashFlag>) -> bool {
+    matches!(flag, Some(types::ReadTrashFlag::Boolean(true) | types::ReadTrashFlag::Integer(1)))
+}
+write_test!(create_and_trash_item, local_write_integration => Local, web_write_integration => Web);
+
+async fn drop_does_not_panic(setup: Setup) {
+    let guard = setup.guard().await;
     let collection_key = guard.collection_key().map(str::to_owned);
     std::mem::drop(guard);
 
     if let Some(ck) = collection_key
-        && let Ok(client) = common::fixture_client()
-        && client.get_collection(&ck).await.is_ok()
+        && setup.client.get_collection(&ck).await.is_ok()
     {
-        let _ = client.delete_collection_versioned(&ck).await;
+        let _ = setup.client.delete_collection_versioned(&ck).await;
     }
 }
+write_test!(drop_does_not_panic, local_write_integration => Local);
 
-#[tokio::test]
-async fn write_integration_multiple_patches_increment_version() {
-    let mut guard = require_write_guard().await.expect("Failed to create write fixture guard");
-
+async fn multiple_patches_increment_version(setup: Setup) {
+    let mut guard = setup.guard().await;
     let item_key = guard.create_item("Multi-Patch Test").await.expect("Failed to create test item");
-
-    let item = guard.get_item(&item_key).await.expect("Failed to read item");
-    let mut current_version = item.version;
+    let mut current_version = guard.get_item(&item_key).await.expect("Failed to read item").version;
+    let ws = setup.driver.write_service().await.expect("write service");
 
     for i in 1..=3 {
         let patch = types::ItemPatch {
             title: Some(format!("{}: patch iteration {i}", guard.prefix())),
             ..Default::default()
         };
-        let result = guard
+        let result = ws
             .patch_item(&item_key, current_version, patch)
             .await
             .unwrap_or_else(|e| panic!("Patch iteration {i} should succeed: {e}"));
-
         assert!(
             result.new_version > current_version,
             "Patch iteration {i}: new_version ({}) should be > current_version ({})",
@@ -355,16 +431,13 @@ async fn write_integration_multiple_patches_increment_version() {
         Some(format!("{}: patch iteration 3", guard.prefix()).as_str()),
         "Final title should match the last patch"
     );
-
     guard.cleanup().await.expect("Cleanup should succeed");
 }
+write_test!(multiple_patches_increment_version, local_write_integration => Local);
 
-#[tokio::test]
-async fn write_integration_tags_patch_preserves_other_fields() {
-    let mut guard = require_write_guard().await.expect("Failed to create write fixture guard");
-
+async fn tags_patch_preserves_other_fields(setup: Setup) {
+    let mut guard = setup.guard().await;
     let item_key = guard.create_item("Tags Patch Test").await.expect("Failed to create test item");
-
     let item = guard.get_item(&item_key).await.expect("Failed to read item");
     let version = item.version;
     let original_title = item.data.title.clone().unwrap_or_default();
@@ -375,9 +448,8 @@ async fn write_integration_tags_patch_preserves_other_fields() {
         }],
         ..Default::default()
     };
-
-    let result = guard.patch_item(&item_key, version, patch).await.expect("Tags patch should succeed");
-
+    let ws = setup.driver.write_service().await.expect("write service");
+    let result = ws.patch_item(&item_key, version, patch).await.expect("Tags patch should succeed");
     assert!(result.new_version > version, "Version should increment after tags patch");
 
     let item_after = guard.get_item(&item_key).await.expect("Failed to read item after tags patch");
@@ -387,16 +459,13 @@ async fn write_integration_tags_patch_preserves_other_fields() {
         "Title should be unchanged after patching only tags"
     );
     assert!(!item_after.data.tags.is_empty(), "Tags should be present after patching tags");
-
     guard.cleanup().await.expect("Cleanup should succeed");
 }
+write_test!(tags_patch_preserves_other_fields, local_write_integration => Local);
 
-#[tokio::test]
-#[ignore = "requires running Zotero web API with valid credentials"]
-async fn write_integration_dry_run_mode_makes_no_actual_writes() {
-    let driver = require_write_service().await.expect("Failed to create write driver");
-    let ws = driver.write_service().expect("write service should be available");
-
+async fn dry_run_mode_makes_no_actual_writes(setup: Setup) {
+    let ws = setup.driver.dry_run_write_service().expect("dry-run write service");
+    assert_eq!(ws.source_label(), setup.source());
     let unique_title = format!("{}: Dry Run Should Not Persist", std::process::id());
     let dry_options = WriteOptions {
         dry_run: true,
@@ -411,49 +480,48 @@ async fn write_integration_dry_run_mode_makes_no_actual_writes() {
         )
         .await;
 
-    // A dry-run create reports success but must not produce a real item key or
-    // version — validation happened, nothing was persisted server-side.
+    // A dry-run create reports success but must not produce a real item key or version.
     assert_eq!(outcomes.len(), 1, "Dry-run batch should still return one outcome");
     let outcome = &outcomes[0];
     assert_eq!(outcome.status, WriteOutcomeStatus::Success, "Dry-run validation should report success: {outcome:?}");
     assert!(outcome.target_key.is_none(), "Dry-run create must not assign a real item key: {outcome:?}");
     assert!(outcome.new_version.is_none(), "Dry-run create must not report a real version: {outcome:?}");
 }
+write_test!(dry_run_mode_makes_no_actual_writes, local_write_integration => Local);
 
-#[tokio::test]
-#[ignore = "requires running Zotero web API with valid credentials"]
-async fn write_integration_envelope_includes_per_operation_results() {
-    let driver = require_write_service().await.expect("Failed to create write driver");
-    let ws = driver.write_service().expect("write service should be available");
-    let client = common::fixture_client().expect("failed to create fixture client");
+async fn envelope_includes_per_operation_results(setup: Setup) {
+    let mut guard = setup.guard().await;
+    let ws = setup.driver.write_service().await.expect("write service");
+    let collection = guard.collection_key().map(str::to_owned);
 
-    // A mixed batch: one create, one stale-version mutation (conflict), one
-    // create. The returned envelope must carry one outcome per operation with
-    // the correct per-op status, not a single aggregate result.
-    let ok_title = format!("{}: Envelope Item A", std::process::id());
-    let conflict_key_title = format!("{}: Envelope Item B", std::process::id());
-    let stale_version = 0i64;
+    // A mixed batch: one create and one stale-version mutation (conflict). One outcome per
+    // operation with the correct per-op status, not a single aggregate result.
+    let b_key = guard.create_item("Envelope Item B").await.expect("create B");
+    let b_version = guard.get_item(&b_key).await.expect("read B").version;
+    let patch = types::ItemPatch {
+        title: Some(format!("{}: Envelope Item B moved on", guard.prefix())),
+        ..Default::default()
+    };
+    guard.patch_item(&b_key, b_version, patch).await.expect("move B on");
 
     let create_a = ItemOperation::CreateItem {
-        item: serde_json::json!({ "itemType": "journalArticle", "title": ok_title }),
+        item: serde_json::json!({
+            "itemType": "journalArticle",
+            "title": format!("{}: Envelope Item A", guard.prefix()),
+            "collections": [collection]
+        }),
     };
-    let create_b = ItemOperation::CreateItem {
-        item: serde_json::json!({ "itemType": "journalArticle", "title": conflict_key_title }),
-    };
-
-    // Create B first so we have a real key to mutate with a stale version.
-    let b_outcomes = ws.execute_item_operations(std::slice::from_ref(&create_b), &WriteOptions::default()).await;
-    let b_key = b_outcomes[0].target_key.as_deref().expect("second create should succeed").to_owned();
-
     let conflict_op = ItemOperation::UpdateTags {
         item_key: b_key.clone(),
-        expected_version: stale_version,
+        expected_version: b_version,
         add: Some(vec!["envelope-tag".to_string()]),
         remove: None,
         set: None,
     };
-
-    let outcomes = ws.execute_item_operations(&[create_a, conflict_op.clone()], &WriteOptions::default()).await;
+    let outcomes = ws.execute_item_operations(&[create_a, conflict_op], &WriteOptions::default()).await;
+    if let Some(key) = outcomes[0].target_key.as_deref() {
+        guard.track_item(key);
+    }
 
     assert_eq!(outcomes.len(), 2, "Envelope should carry one result per operation in the batch");
     assert_eq!(outcomes[0].status, WriteOutcomeStatus::Success, "First op (create) should succeed: {outcomes:?}");
@@ -463,43 +531,18 @@ async fn write_integration_envelope_includes_per_operation_results() {
         "Second op (stale mutation) should report a per-operation conflict: {outcomes:?}"
     );
     assert!(outcomes[1].conflict.is_some(), "Per-operation conflict outcome should carry conflict detail");
-
-    // Cleanup both created items.
-    let created_keys: Vec<String> = outcomes
-        .iter()
-        .filter(|o| o.status == WriteOutcomeStatus::Success)
-        .filter_map(|o| o.target_key.clone())
-        .chain(std::iter::once(b_key.clone()))
-        .collect();
-    for key in created_keys {
-        if let Ok(item) = client.get_item(&key).await {
-            let _ = item;
-            let _ = client.delete_item_versioned(&key).await;
-        }
-    }
+    guard.cleanup().await.expect("Cleanup should succeed");
 }
+write_test!(envelope_includes_per_operation_results, local_write_integration => Local);
 
-#[tokio::test]
-#[ignore = "requires running Zotero web API with valid credentials"]
-async fn write_integration_attachment_write_workflow() {
-    let driver = require_write_service().await.expect("Failed to create write driver");
-    let ws = driver.write_service().expect("write service should be available");
-    let client = common::fixture_client().expect("failed to create fixture client");
+async fn attachment_write_workflow(setup: Setup) {
+    let mut guard = setup.guard().await;
+    let ws = setup.driver.write_service().await.expect("write service");
+    let parent_key = guard.create_item("Attachment Parent").await.expect("create the parent");
 
-    // Create a parent item to attach the file to.
-    let parent_title = format!("{}: Attachment Parent", std::process::id());
-    let parent_outcomes = ws
-        .execute_item_operations(
-            &[ItemOperation::CreateItem {
-                item: serde_json::json!({ "itemType": "journalArticle", "title": parent_title }),
-            }],
-            &WriteOptions::default(),
-        )
-        .await;
-    let parent_key = parent_outcomes[0].target_key.as_deref().expect("parent create should succeed").to_owned();
-
-    // Write a small real file for the attachment upload.
-    let file_path = std::env::temp_dir().join(format!("laboro-{}-attachment.txt", std::process::id()));
+    // A small real file for the attachment upload.
+    let file_path =
+        std::env::temp_dir().join(format!("laboro-{}-{}-attachment.txt", std::process::id(), setup.source()));
     std::fs::write(&file_path, b"laboro attachment integration test payload\n").expect("should write temp file");
 
     let outcomes = ws
@@ -507,53 +550,46 @@ async fn write_integration_attachment_write_workflow() {
             &[AttachmentOperation::AttachFile {
                 parent_item_key: parent_key.clone(),
                 file_path: file_path.to_string_lossy().into_owned(),
-                title: Some(format!("{} attached", std::process::id())),
+                title: Some(format!("{} attached", guard.prefix())),
             }],
             &WriteOptions::default(),
         )
         .await;
+    let _ = std::fs::remove_file(&file_path);
 
     let outcome = &outcomes[0];
-    assert_eq!(
-        outcome.status,
-        WriteOutcomeStatus::Success,
-        "AttachFile should succeed against the live web API: {outcome:?}"
-    );
-    let attachment_key = outcome.target_key.as_deref().expect("attachment should carry a key");
+    assert_eq!(outcome.status, WriteOutcomeStatus::Success, "AttachFile should succeed: {outcome:?}");
+    let attachment_key = outcome.target_key.clone().expect("attachment should carry a key");
+    // Children are deleted before their parent.
+    guard.track_item(&attachment_key);
 
-    // The attachment item must be readable and linked to the parent.
-    let attachment = client.get_item(attachment_key).await.expect("attachment item should be readable");
+    let attachment = guard.get_item(&attachment_key).await.expect("attachment item should be readable");
     assert_eq!(
         attachment.data.parent_item.as_deref(),
         Some(parent_key.as_str()),
         "Attachment should be parented to the created item"
     );
-
-    // Cleanup: trash the attachment then the parent (best-effort).
-    let _ = std::fs::remove_file(&file_path);
-    if let Ok(att) = client.get_item(attachment_key).await {
-        let _ = client.delete_item_versioned(attachment_key).await;
-        let _ = att;
-    }
-    if let Ok(parent) = client.get_item(&parent_key).await {
-        let _ = client.delete_item_versioned(&parent_key).await;
-        let _ = parent;
-    }
+    let file_name = file_path.file_name().and_then(|name| name.to_str()).expect("file name");
+    assert_eq!(attachment.data.filename.as_deref(), Some(file_name), "Attachment should carry the file name");
+    guard.cleanup().await.expect("Cleanup should succeed");
 }
+write_test!(attachment_write_workflow, local_write_integration => Local, web_write_integration => Web);
 
-/// Metadata translation end to end against the web API: adds a public DOI (with its open-access
-/// PDF, if Zotero's resolver knows one) into the guard's collection, then thins a copy of it and
-/// enriches the copy back; the guard trashes everything. Needs the translation server
-/// (`TRANSLATOR_URL`, default `http://127.0.0.1:1969`, as `just services-up` runs it).
-#[tokio::test]
-async fn write_integration_translation_adds_and_enriches_by_identifier() {
-    let mut guard = require_write_guard().await.expect("Failed to create write fixture guard");
-    let driver = require_write_service().await.expect("Failed to create write driver");
+/// Metadata translation end to end: adds a public DOI (with its open-access PDF, if Zotero's
+/// resolver knows one) into the guard's collection, then thins a copy of it and enriches the copy
+/// back; the guard trashes everything. Needs the translation server (`TRANSLATOR_URL`, default
+/// `http://127.0.0.1:1969`, as `just services-up` runs it); skipped without it.
+async fn translation_adds_and_enriches_by_identifier(setup: Setup) {
     let translator = std::env::var("TRANSLATOR_URL").unwrap_or_else(|_| "http://127.0.0.1:1969".to_owned());
+    if reqwest::Client::new().get(&translator).send().await.is_err() {
+        eprintln!("SKIPPED: no translation server answers at {translator} (`just services-up` runs one)");
+        return;
+    }
+    let mut guard = setup.guard().await;
     let collection = guard.collection_key().expect("guard collection").to_owned();
 
     let added = laboro::test_support::translation_lookup(
-        &driver,
+        &setup.driver,
         &translator,
         vec!["10.1109/CVPR.2016.90".to_owned()],
         true,
@@ -567,8 +603,8 @@ async fn write_integration_translation_adds_and_enriches_by_identifier() {
     if let Some(pdf) = result["pdf"]["key"].as_str() {
         guard.track_item(pdf);
     }
-    assert_eq!(result["status"], "added", "{added} (is the translation server at {translator} running?)");
-    assert_eq!(added["source"], "web-api");
+    assert_eq!(result["status"], "added", "{added}");
+    assert_eq!(added["source"], setup.source());
     let item = guard.get_item(&key).await.expect("read the added item");
     let data = serde_json::to_value(&item.data).expect("item data");
     assert_eq!(data["DOI"], "10.1109/CVPR.2016.90", "type-specific fields reach the library");
@@ -579,7 +615,7 @@ async fn write_integration_translation_adds_and_enriches_by_identifier() {
     let patch: types::ItemPatch =
         serde_json::from_value(serde_json::json!({"DOI": "10.1109/CVPR.2016.90"})).expect("patch");
     guard.patch_item(&thin, version, patch).await.expect("give the thin item a DOI");
-    let enriched = laboro::test_support::translation_enrich(&driver, &translator, &[&thin], true)
+    let enriched = laboro::test_support::translation_enrich(&setup.driver, &translator, &[&thin], true)
         .await
         .expect("enrich with apply");
     let result = &enriched["results"][0];
@@ -592,3 +628,4 @@ async fn write_integration_translation_adds_and_enriches_by_identifier() {
 
     guard.cleanup().await.expect("Cleanup should succeed");
 }
+write_test!(translation_adds_and_enriches_by_identifier, local_write_integration => Local);

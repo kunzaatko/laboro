@@ -22,9 +22,9 @@
 //!
 //! ## Routing Boundary (ARCHITECTURAL INVARIANT)
 //!
-//! Zotero reads go through the **local API**, writes through the **WEB API
-//! only** — never both. See `ARCHITECTURE.md` invariant #3 for the full routing
-//! boundary.
+//! Zotero reads and writes go through the **local API** first and the **web
+//! API** as fallback; one write operation uses one of them only. See
+//! `ARCHITECTURE.md` invariant 8 for the full routing boundary.
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -210,7 +210,8 @@ pub enum WriteOutcomeStatus {
 pub struct WriteConflict {
     /// The version the caller supplied as the precondition.
     pub expected_version: i64,
-    /// The server's current version, if available.
+    /// The current version in the API written to (`context.source`), if it sent one. Versions are
+    /// per API: local and web versions of the same object are unrelated.
     pub server_version: Option<i64>,
     /// Human-readable retry guidance.
     pub message: String,
@@ -268,8 +269,12 @@ impl WriteOutcome {
                     expected_version: *expected_version,
                     server_version: *server_version,
                     message: format!(
-                        "Version conflict: {item_key} changed since version {expected_version}. \
-                         Retry with fresh version information."
+                        "Version conflict: {item_key} is not at version {expected_version} in the API written to \
+                         (context.source){current}. Versions are per API: retry with a version read from that \
+                         API.",
+                        current = server_version
+                            .map(|version| format!("; its current version there is {version}"))
+                            .unwrap_or_default()
                     ),
                     retryable: true,
                 }),
@@ -428,6 +433,7 @@ pub enum ItemOperation {
         expected_version: i64,
         changes: PatchChanges,
     },
+    /// Moves the item to Zotero's trash (restorable in Zotero), not a permanent delete.
     TrashItem {
         item_key: String,
         expected_version: i64,
@@ -505,6 +511,7 @@ pub enum AttachmentOperation {
         /// Host-local absolute path to the replacement file.
         file_path: String,
     },
+    /// Moves the item to Zotero's trash (restorable in Zotero), not a permanent delete.
     TrashAttachment {
         attachment_key: String,
         expected_version: i64,
@@ -643,6 +650,11 @@ mod tests {
         assert_eq!(conf.expected_version, 10);
         assert_eq!(conf.server_version, Some(15));
         assert!(conf.retryable);
+        assert!(
+            conf.message.contains("current version there is 15") && conf.message.contains("per API"),
+            "{}",
+            conf.message
+        );
     }
 
     #[test]

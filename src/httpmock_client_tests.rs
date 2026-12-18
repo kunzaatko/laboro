@@ -316,11 +316,49 @@ async fn write_patch_item_returns_new_version() {
     });
 
     let driver = driver_at(&server.base_url(), true).await;
-    let service = driver.write_service().expect("write service should be available");
+    let service = driver.write_service().await.expect("write service should be available");
     let result = service.patch_item("ABCD2345", 10, patch).await.expect("patch_item should succeed");
 
     assert_eq!(result.item_key, "ABCD2345");
     assert_eq!(result.new_version, 11);
+}
+
+#[tokio::test]
+async fn trash_item_moves_the_item_to_the_trash_instead_of_deleting_it() {
+    let (server, driver) = write_fixture().await;
+    let trash = types::ItemPatch {
+        deleted: Some(1),
+        ..Default::default()
+    };
+    let patched = server.patch_item(|when, then| {
+        when.library_type(types::LibraryType::Users)
+            .library_id(0)
+            .item_key(&"ABCD2345".parse().expect("valid key"))
+            .if_unmodified_since_version(10)
+            .zotero_api_key("test-key")
+            .zotero_api_version(3)
+            .body(&trash);
+        then.no_content().into_inner().header(LAST_MODIFIED_VERSION_HEADER, "11");
+    });
+    let deleted = server.delete_item(|when, then| {
+        when.library_type(types::LibraryType::Users);
+        then.no_content();
+    });
+
+    let service = driver.write_service().await.expect("write service should be available");
+    let outcomes = service
+        .execute_item_operations(
+            &[crate::zotero::contracts::ItemOperation::TrashItem {
+                item_key: "ABCD2345".into(),
+                expected_version: 10,
+            }],
+            &crate::zotero::contracts::WriteOptions::default(),
+        )
+        .await;
+
+    assert_eq!(outcomes[0].status, crate::zotero::contracts::WriteOutcomeStatus::Success, "{outcomes:?}");
+    patched.assert();
+    deleted.assert_calls(0);
 }
 
 #[tokio::test]
@@ -339,7 +377,7 @@ async fn write_patch_item_412_maps_to_conflict() {
         then.precondition_failed().into_inner().header(LAST_MODIFIED_VERSION_HEADER, "15");
     });
 
-    let service = driver.write_service().expect("write service should be available");
+    let service = driver.write_service().await.expect("write service should be available");
     let err = service.patch_item("ABCD2345", 10, patch).await.unwrap_err();
     assert_conflict(err, "ABCD2345", 10, Some(15));
 }
@@ -361,7 +399,7 @@ async fn write_delete_item_returns_new_version() {
     });
 
     let driver = driver_at(&server.base_url(), true).await;
-    let service = driver.write_service().expect("write service should be available");
+    let service = driver.write_service().await.expect("write service should be available");
     let result = service.delete_item("DEL2345X", 5).await.expect("delete_item should succeed");
 
     assert_eq!(result.item_key, "DEL2345X");
@@ -381,7 +419,7 @@ async fn write_delete_item_412_maps_to_conflict() {
         then.precondition_failed();
     });
 
-    let service = driver.write_service().expect("write service should be available");
+    let service = driver.write_service().await.expect("write service should be available");
     let err = service.delete_item("DEL2345X", 5).await.unwrap_err();
     // No Last-Modified-Version header on this 412 -> no server version.
     assert_conflict(err, "DEL2345X", 5, None);
@@ -404,7 +442,7 @@ async fn write_create_item_returns_key_and_version() {
     });
 
     let driver = driver_at(&server.base_url(), true).await;
-    let service = driver.write_service().expect("write service should be available");
+    let service = driver.write_service().await.expect("write service should be available");
     let result = service.create_item(item, None).await.expect("create_item should succeed");
 
     assert_eq!(result.item_key, "NEWKEY9X");
@@ -438,7 +476,7 @@ async fn write_patch_item_403_maps_to_api_error() {
         then.forbidden();
     });
 
-    let service = driver.write_service().expect("write service should be available");
+    let service = driver.write_service().await.expect("write service should be available");
     assert_api_status(service.patch_item("2345678A", 2, patch).await.unwrap_err(), 403);
 }
 
@@ -456,7 +494,7 @@ async fn write_delete_item_409_maps_to_api_error() {
         then.conflict();
     });
 
-    let service = driver.write_service().expect("write service should be available");
+    let service = driver.write_service().await.expect("write service should be available");
     assert_api_status(service.delete_item("3456789B", 3).await.unwrap_err(), 409);
 }
 
@@ -475,7 +513,7 @@ async fn write_delete_item_428_maps_to_api_error() {
         then.precondition_required();
     });
 
-    let service = driver.write_service().expect("write service should be available");
+    let service = driver.write_service().await.expect("write service should be available");
     assert_api_status(service.delete_item("456789AC", 1).await.unwrap_err(), 428);
 }
 
@@ -515,7 +553,7 @@ async fn write_create_item_412_maps_to_conflict() {
         then.precondition_failed().into_inner().header(LAST_MODIFIED_VERSION_HEADER, "5");
     });
 
-    let service = driver.write_service().expect("write service should be available");
+    let service = driver.write_service().await.expect("write service should be available");
     let err = service.create_item(item_data("book", "Conflicting Create"), Some(3)).await.unwrap_err();
     assert_conflict(err, "new-item", 3, Some(5));
 }
@@ -535,6 +573,6 @@ async fn write_patch_item_400_maps_to_api_error() {
         then.bad_request();
     });
 
-    let service = driver.write_service().expect("write service should be available");
+    let service = driver.write_service().await.expect("write service should be available");
     assert_api_status(service.patch_item("BADRQS9X", 1, patch).await.unwrap_err(), 400);
 }

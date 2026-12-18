@@ -33,9 +33,9 @@ use crate::zotero::generated::zotero_web;
 /// (e.g. Zotero `Backoff` pause handling is remote-only) and source tagging.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Source {
-    /// Local Zotero API (reads only).
+    /// Local Zotero API (reads, and writes from Zotero 10).
     Local,
-    /// Web API (reads fallback + writes).
+    /// Web API (read and write fallback).
     Remote,
 }
 
@@ -52,6 +52,10 @@ pub struct RequestClass {
     dialog: bool,
     /// Whether the request may be retried after a transient failure.
     retryable: bool,
+    /// A create (`POST` of new objects with a write token or a library version precondition):
+    /// retried only after statuses Zotero answers before processing (`429`, `503` with
+    /// `Retry-After`), never after a transport error.
+    create: bool,
 }
 
 impl RequestClass {
@@ -67,10 +71,21 @@ impl RequestClass {
         Self::new(true)
     }
 
-    /// A `POST`. Never retried: item creates and attachment uploads are not
+    /// A `POST`. Never retried: attachment uploads and authorizations are not
     /// safe to resend without an explicit Zotero idempotency contract.
     pub fn post() -> Self {
         Self::new(false)
+    }
+
+    /// A create `POST` carrying a `Zotero-Write-Token` or a library version precondition, either
+    /// of which makes a repeat harmless (`design.md` D8 of `local-first-writes`). Retried after a
+    /// `429`, or a `503` with `Retry-After`, the statuses where Zotero has not processed the
+    /// request; never after a transport error, which may have reached Zotero.
+    pub fn create() -> Self {
+        Self {
+            create: true,
+            ..Self::new(false)
+        }
     }
 
     /// A `PUT`, retryable only when a Zotero version precondition is present.
@@ -104,6 +119,7 @@ impl RequestClass {
         Self {
             dialog: false,
             retryable,
+            create: false,
         }
     }
 }
@@ -292,6 +308,10 @@ struct SharedState {
 /// Connect and request timeout of every Zotero request (except the local authorization prompt).
 pub(crate) const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 
+/// The longest server-directed pause (`Retry-After`, `Backoff`) a request waits out. A longer one
+/// fails the request with the time to wait instead, and so does every request while it lasts.
+pub(crate) const MAX_SERVER_PAUSE: Duration = Duration::from_secs(600);
+
 /// A configurable wrapper around the generated Zotero SDK, owning request
 /// execution, retry behavior, and rate-limit enforcement for one transport.
 #[derive(Clone)]
@@ -377,6 +397,9 @@ impl Client {
         let mut attempt = 0usize;
         loop {
             attempt += 1;
+            if let Some(wait) = self.pause_beyond_cap().await {
+                return Err(rate_limited(wait));
+            }
             self.await_pause_if_needed().await;
             let _permit = self.acquire_permit().await;
             self.await_rate_limit(class).await;
@@ -393,21 +416,25 @@ impl Client {
                     return Ok(rv);
                 }
                 Err(err) => {
-                    // Apply server-directed pauses regardless of whether the
-                    // request will be retried: a valid `Retry-After` on a `429`
-                    // and a `Backoff` header must block the client even when the
-                    // request is non-retryable (e.g. POST) or out of attempts.
-                    if self.source == Source::Remote || retry_after_from(&err).is_some() {
-                        if let Some(dur) = retry_after_from(&err) {
-                            self.set_pause(dur).await;
-                        } else if let Some(dur) = backoff_from_err(&err) {
-                            self.set_pause(dur).await;
-                        }
+                    // Apply server-directed pauses regardless of whether the request will be
+                    // retried, and whatever the status or how the generated SDK classified the
+                    // response (most operations declare no `429`, so it arrives as an unexpected
+                    // response): a `Retry-After` and a remote `Backoff` must block the client even
+                    // when the request is non-retryable (e.g. POST) or out of attempts.
+                    let retry_after = error_headers(&err).and_then(retry_after_header);
+                    let backoff =
+                        error_headers(&err).and_then(backoff_header).filter(|_| self.source == Source::Remote);
+                    if let Some(dur) = retry_after.or(backoff) {
+                        self.set_pause(dur).await;
                     }
-                    if attempt < total && class.retryable && is_transient(&err) {
+                    // A pause longer than the cap is not slept through: the error, whose
+                    // `Retry-After` says how long to wait, goes to the caller.
+                    let beyond_cap = retry_after.or(backoff).is_some_and(|dur| dur > MAX_SERVER_PAUSE);
+                    let retry = (class.retryable && is_transient(&err)) || (class.create && create_may_retry(&err));
+                    if attempt < total && retry && !beyond_cap {
                         let delay = self.backoff_delay(attempt);
                         tokio::time::sleep(delay).await;
-                        // Loop again for the next attempt.
+                        // Loop again for the next attempt; it first waits out the pause gate.
                     } else {
                         return Err(err);
                     }
@@ -459,7 +486,13 @@ impl Client {
                     // caller for status/outcome classification; retryable
                     // non-success statuses (408/429/5xx) are retried here,
                     // honoring a `Retry-After` pause first.
-                    if status.is_success() || !class.retryable || attempt >= total || !status_is_retryable(status) {
+                    let beyond_cap = retry_after_header(response.headers()).is_some_and(|dur| dur > MAX_SERVER_PAUSE);
+                    if status.is_success()
+                        || !class.retryable
+                        || attempt >= total
+                        || !status_is_retryable(status)
+                        || beyond_cap
+                    {
                         // A retryable status that reached its final attempt
                         // still hands the caller the response, but a stated
                         // `Retry-After` must pause the client's next request
@@ -519,6 +552,13 @@ impl Client {
         self.state.sdk.client.post(url).header(reqwest::header::CONTENT_TYPE, content_type).body(body).send().await
     }
 
+    /// The remaining pause when it is longer than [`MAX_SERVER_PAUSE`].
+    async fn pause_beyond_cap(&self) -> Option<Duration> {
+        let guard = self.state.pause_until.lock().await;
+        let remaining = guard.map(|until| until.saturating_duration_since(Instant::now()))?;
+        (remaining > MAX_SERVER_PAUSE).then_some(remaining)
+    }
+
     /// Blocks until any active pause gate has expired.
     ///
     /// Loops so that if the pause gate is extended (a new `Backoff`/`Retry-After`
@@ -531,6 +571,9 @@ impl Client {
             let wait = {
                 let mut guard = self.state.pause_until.lock().await;
                 match *guard {
+                    // Never slept through: `execute` fails such requests before they get here, and
+                    // the raw and upload paths send and get Zotero's own answer.
+                    Some(p) if p > now + MAX_SERVER_PAUSE => None,
                     Some(p) if p > now => Some(p - now),
                     _ => {
                         // No outstanding (or already-expired) pause: clear a
@@ -611,8 +654,42 @@ fn status_is_retryable(status: reqwest::StatusCode) -> bool {
     code == 408 || code == 429 || (500..600).contains(&code)
 }
 
+/// Whether a failed create may be resent: Zotero answered `429`, or `503` with `Retry-After`,
+/// without processing it. Transport errors and other statuses are final.
+fn create_may_retry<T>(err: &zotero_web::Error<T>) -> bool {
+    match err.status().map(|status| status.as_u16()) {
+        Some(429) => true,
+        Some(503) => error_headers(err).and_then(retry_after_header).is_some(),
+        _ => false,
+    }
+}
+
+/// The error a request gets while the client is paused for longer than [`MAX_SERVER_PAUSE`]: a
+/// `429` whose `Retry-After` is the remaining pause, as Zotero would answer it.
+fn rate_limited(wait: Duration) -> zotero_web::Error<()> {
+    let mut headers = reqwest::header::HeaderMap::new();
+    // Round up, so the caller never retries a second early.
+    let seconds = wait.as_secs() + u64::from(wait.subsec_nanos() > 0);
+    headers.insert(reqwest::header::RETRY_AFTER, reqwest::header::HeaderValue::from(seconds));
+    zotero_web::Error::ErrorResponse(zotero_web::ResponseValue::new(
+        (),
+        reqwest::StatusCode::TOO_MANY_REQUESTS,
+        headers,
+    ))
+}
+
+/// The response headers of a failed request, whether the generated SDK declared its status
+/// (`ErrorResponse`) or not (`UnexpectedResponse`).
+pub(crate) fn error_headers<T>(err: &zotero_web::Error<T>) -> Option<&reqwest::header::HeaderMap> {
+    match err {
+        zotero_web::Error::ErrorResponse(response) => Some(response.headers()),
+        zotero_web::Error::UnexpectedResponse(response) => Some(response.headers()),
+        _ => None,
+    }
+}
+
 /// Extracts a valid `Retry-After` header value from a response header map.
-fn retry_after_header(headers: &reqwest::header::HeaderMap) -> Option<Duration> {
+pub(crate) fn retry_after_header(headers: &reqwest::header::HeaderMap) -> Option<Duration> {
     headers
         .get(reqwest::header::RETRY_AFTER)
         .and_then(|v| v.to_str().ok())
@@ -642,24 +719,6 @@ fn backoff_header(headers: &reqwest::header::HeaderMap) -> Option<Duration> {
         .and_then(|v| v.to_str().ok())
         .and_then(|s| s.trim().parse::<u64>().ok())
         .map(Duration::from_secs)
-}
-
-/// Extracts a `Backoff` header from a progenitor error's response, if any.
-fn backoff_from_err<T>(err: &zotero_web::Error<T>) -> Option<Duration> {
-    match err {
-        zotero_web::Error::ErrorResponse(full) => backoff_header(full.headers()),
-        _ => None,
-    }
-}
-
-/// Extracts a valid `Retry-After` header from a progenitor error's response.
-///
-/// Returns `None` when the header is absent or unparseable.
-fn retry_after_from<T>(err: &zotero_web::Error<T>) -> Option<Duration> {
-    match err {
-        zotero_web::Error::ErrorResponse(full) => retry_after_header(full.headers()),
-        _ => None,
-    }
 }
 
 #[cfg(test)]

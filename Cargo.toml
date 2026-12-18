@@ -199,6 +199,10 @@ tempfile = "3.27"
 # Chunker patterns (cross-references, heading numbering, statement labels). Also
 # required by the Progenitor-generated httpmock helpers. Already in Cargo.lock.
 regex = "1"
+# Chunker patterns as `lazy_regex!` statics: the pattern syntax is checked at compile time, so a
+# bad pattern fails the build instead of needing a runtime fallback and a test (built lazily on
+# first use, over the same regex crate).
+lazy-regex = "3.6"
 
 # `CancellationToken` for Ctrl-C handling during extraction.
 tokio-util = { version = "0.7.19", default-features = false }

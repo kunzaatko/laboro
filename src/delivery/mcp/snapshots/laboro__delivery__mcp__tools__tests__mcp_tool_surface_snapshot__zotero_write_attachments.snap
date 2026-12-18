@@ -1,11 +1,10 @@
 ---
 source: src/delivery/mcp/tools.rs
-assertion_line: 968
 expression: definition
 ---
 {
   "name": "zotero_write_attachments",
-  "description": "Batch attachment operations: attach file, replace file, trash.",
+  "description": "Batch attachment operations: attach file, replace file, trash. Writes go to the local Zotero API when Zotero 10 or later runs and Laboro may write there (files are stored by Zotero itself), else to the web API (files go to Zotero storage); `context.source` names the API written to. Versions are per API: an `expected_version` must come from a read whose `context.source` is the API written to. The first local write may wait until the user allows Laboro in a Zotero prompt; if the user denies it, the call fails and nothing is written.",
   "inputSchema": {
     "$defs": {
       "AttachmentOperation": {
@@ -66,6 +65,7 @@ expression: definition
             "type": "object"
           },
           {
+            "description": "Moves the item to Zotero's trash (restorable in Zotero), not a permanent delete.",
             "properties": {
               "attachment_key": {
                 "type": "string"

@@ -172,25 +172,12 @@ zotero.org storage quota; a full quota is reported as `failed`.
 
 ## Where the writes go
 
-With Zotero 10 or later running, the writes go to its local API, so they appear
-at once and do not touch the zotero.org rate limits. The first write asks for
-permission: Zotero shows a dialog naming Laboro.
-
-- **Always Allow** stores a key for this Zotero installation (in
-  `zotero-local-keys.json` in the [cache directory](configuration.md#the-cache-directory),
-  readable only by you; it is never printed or logged).
-- **Allow** permits this one operation.
-- **Deny** ends the operation with an error; nothing is written, not through the
-  web API either.
-
-The MCP tool call, or the CLI command, waits while the dialog is open (up to five
-minutes). When Zotero is not running, or is older than version 10, the writes go
-to the web API instead, which needs a write-enabled API key and your numeric
-library ID (see [MCP clients](mcp-clients.md#write-tools)); the result then says
-why. One operation never switches between the two.
-
-The other write tools (`zotero_write_items` and the rest) keep writing through
-the web API.
+These writes follow the rule of every Laboro write: the local API of a running
+Zotero 10 first, the web API otherwise; see
+[Where writes go](mcp-clients.md#where-writes-go). The result says which API
+wrote (`source`), and why the web API did when a local Zotero runs but cannot
+write. A PDF upload goes to the same API as its item. `--write-backend local|web`
+on `item add` and `item enrich` fixes the API for one command.
 
 ## Caching
 

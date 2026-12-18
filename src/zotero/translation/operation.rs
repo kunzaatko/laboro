@@ -7,8 +7,9 @@
 //! attaches a PDF to items that have none. Without `add`/`apply` nothing is written or downloaded
 //! and the result is the same per-item report the write would give (`design.md` D7, D8, D11).
 //!
-//! Reads go through the driver's selected read service (local-first); writes go to the local API
-//! when Zotero offers local writes, else to the web API (D12, [`Writer`]).
+//! Reads go through the driver's selected read service (local-first); writes go through the
+//! driver's selected write service: the local API when Zotero offers local writes, else the web
+//! API (`local-first-writes` D1, [`Writer`]).
 //! Translations and open-access lookups run `[translator].concurrency` at a time and come from the
 //! translator cache when it has them (D10). A write that succeeded drops the cache entry it used;
 //! `refresh` bypasses the cache.
@@ -109,16 +110,6 @@ pub(crate) enum OperationError {
     Schema(String),
     #[error(transparent)]
     Selection(#[from] IndexingSourceError),
-    /// Neither the local nor the web API can take the writes.
-    #[error("{driver}; the local API cannot take them either: {local}")]
-    NoWriter {
-        driver: DriverError,
-        local: String,
-    },
-    /// The local API was chosen but refused the writes (the user denied access, or the prompt
-    /// failed); nothing was written, and the web API is not used instead.
-    #[error(transparent)]
-    LocalWrites(#[from] crate::zotero::local_write::LocalWriteError),
 }
 
 /// Fetches the Zotero schema (local API first) that decides the valid fields per item type.
@@ -566,7 +557,7 @@ pub(crate) async fn lookup(
     let read = zotero.read_service()?;
     if request.add {
         // Fail before any lookup when nothing could take the writes.
-        zotero.write_service().map(|_| ()).or_else(|error| zotero.has_local_api().then_some(()).ok_or(error))?;
+        zotero.dry_run_write_service()?;
     }
     let mut results = Vec::with_capacity(request.identifiers.len());
     let mut warnings = Vec::new();
@@ -1066,7 +1057,7 @@ pub(crate) async fn enrich(
     let read = zotero.read_service()?;
     if request.apply {
         // Fail before any lookup when nothing could take the writes.
-        zotero.write_service().map(|_| ()).or_else(|error| zotero.has_local_api().then_some(()).ok_or(error))?;
+        zotero.dry_run_write_service()?;
     }
     progress(Phase::ReadingItems);
     let mut entries = select(zotero, request).await?;

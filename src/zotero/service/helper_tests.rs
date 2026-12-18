@@ -11,8 +11,7 @@ use progenitor_client::Error as ProgenitorError;
 fn map_progenitor_error_config_variants() {
     // Non-HTTP progenitor errors normalize to `ZoteroApiError::Config`,
     // carrying the transport-level message through for diagnostics.
-    let cases: &[fn() -> ProgenitorError<()>] =
-        &[|| ProgenitorError::InvalidRequest("bad request".into()), || ProgenitorError::Custom("custom error".into())];
+    let cases: &[fn() -> ProgenitorError<()>] = &[|| ProgenitorError::InvalidRequest("bad request".into())];
     for make in cases {
         let mapped = map_progenitor_error(make());
         match mapped {
@@ -27,8 +26,7 @@ fn map_progenitor_error_config_variants() {
 
 #[test]
 fn map_write_progenitor_error_config_variants() {
-    let cases: &[fn() -> ProgenitorError<()>] =
-        &[|| ProgenitorError::InvalidRequest("bad request".into()), || ProgenitorError::Custom("custom error".into())];
+    let cases: &[fn() -> ProgenitorError<()>] = &[|| ProgenitorError::InvalidRequest("bad request".into())];
     for make in cases {
         let mapped = crate::zotero::contracts::WriteError::from(map_progenitor_error(make()));
         match mapped {
@@ -39,6 +37,17 @@ fn map_write_progenitor_error_config_variants() {
             other => panic!("expected WriteError::Config variant, got {other:?}"),
         }
     }
+}
+
+/// `Custom` is a local write session whose key could not be renewed after a 401: the 401 stands,
+/// with the reason (a denial names the web override).
+#[test]
+fn a_custom_error_is_a_401_carrying_the_refusal() {
+    let mapped = map_progenitor_error(ProgenitorError::Custom("write access was denied".into()));
+    assert!(
+        matches!(&mapped, ZoteroApiError::Api { status: 401, message } if message == "write access was denied"),
+        "{mapped:?}"
+    );
 }
 
 #[test]
