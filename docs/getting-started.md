@@ -16,7 +16,7 @@ client.
 | **Qdrant 1.20 or newer** | indexing, search | BM25 vectors use Qdrant's server-side inference; Laboro is tested against 1.20.3. |
 | **MinerU 4.x API server** | indexing | Parses the PDFs. Laboro is only an HTTP client; it never starts the server. The `justfile` pins 4.4.6. |
 | **An OpenAI-compatible embedding endpoint** | indexing, dense search | For example Ollama: `ollama pull qwen3-embedding:0.6b`. |
-| **A Zotero API key** | write tools only | Reads are local; writes go through the Zotero web API. See [MCP clients](mcp-clients.md#write-tools). |
+| **A Zotero API key** | web writes only | Reads are local, and so are writes to a running Zotero 10; older or closed Zotero writes go through the web API. See [Where writes go](mcp-clients.md#where-writes-go). |
 
 The MCP server alone (the native Zotero tools) needs only Zotero.
 

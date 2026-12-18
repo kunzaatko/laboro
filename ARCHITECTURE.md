@@ -76,8 +76,8 @@ flowchart LR
 | `delivery::status` | `index status`: sections gathered independently (Qdrant, Zotero listing, coverage, index cost and estimate, caches), text and JSON | writes of any kind |
 | `delivery::usage` | spend tables and lines grouped index › vector › endpoint and profile › endpoint, and `laboro usage` over the usage log | model requests |
 | `delivery::mcp` | MCP tool surface (`tools`, `models`, `server`) | semantic internals beyond the `Searcher` |
-| `zotero` | bounded Zotero capability: generated SDK, local-first reads, web writes, `indexing_service` (attachment listing for indexing), `local_write` (local API keys and the local write transport of the translation operations) | semantic internals, MCP presentation |
-| `zotero::translation` | metadata translation: identifiers, conversion and merge (synchronous), the translation-server client and its answer cache, open-access PDFs, the write backend choice, and the `lookup`/`enrich` operations shared by MCP and `laboro item` | MCP presentation, CLI output |
+| `zotero` | bounded Zotero capability: generated SDK, local-first reads and writes, the write-service selection (`driver::ZoteroDriver::write_service`), `indexing_service` (attachment listing for indexing), `local_write` (local API keys, the authorization prompt and the local write transport) | semantic internals, MCP presentation |
+| `zotero::translation` | metadata translation: identifiers, conversion and merge (synchronous), the translation-server client and its answer cache, open-access PDFs, and the `lookup`/`enrich` operations shared by MCP and `laboro item` | MCP presentation, CLI output, the write backend choice |
 | `config` | strict TOML grammar (`[zotero]`, `[storage]`, `[mineru]`, `[chunking]`, `[embeddings.*]`, `[vectors.*]`, `[indexes.*]`, `[enrichment]`, `[qdrant]`, `[rerankers.*]`, `[retrieval]`, `[translator]`, `[usage]`), source precedence, secret resolution; `config::profiles` resolves and cross-checks the named tables | secret values in diagnostics |
 | `semantic::mineru::client` | the MinerU `/v1/tasks` HTTP client, origin-scoped bearer auth, health check | caching, chunking |
 | `semantic::mineru::document` | hand-written, unknown-tolerant serde types for `structured_content.json` | MinerU transport |
@@ -151,10 +151,17 @@ flowchart TD
    root comes from `semantic::index`; the `links` root (Zotero desktop links)
    comes from `semantic::links`. There is no global chunk model. MCP resources
    use the `laboro://` scheme; `zotero://` is only for links that open Zotero.
-8. **Zotero reads are local-first** with authenticated web fallback; writes use
-   the web API, except the metadata-translation operations, which write through
-   Zotero 10's local API when it can write (chosen once per operation; a denied
-   authorisation is an error, not a fallback).
+8. **Zotero reads and writes are local-first**. Reads fall back to the
+   authenticated web API. Every write (the write tools, the translation
+   operations) goes through Zotero 10's local API when it is reachable, can
+   write and is authorised, and through the web API otherwise; the backend is
+   chosen once per operation before its first write (`[zotero].write_backend`,
+   `--write-backend` on `laboro mcp` for the session and on writing commands,
+   never by an MCP tool parameter). An operation never switches backends, a
+   failed write is never retried through the other one, and a denied
+   authorisation is an error naming the web override, not a fallback. Versions
+   are per backend: results and conflicts carry the writing backend's version
+   and `context.source`.
 9. **Semantic search and Zotero-native search stay separate tools**
    (`zotero_semantic_search` versus `zotero_search_items`).
 10. **Dry runs and `index status` are read-only**: Zotero, the cache directory
@@ -217,8 +224,8 @@ declared in that document.
   `cargo clippy --locked --all-features --all-targets -- -D warnings --no-deps`.
 - Test tiers are nextest profiles in `.config/nextest.toml`:
   - `ci` covers unit and snapshot tests, and is what CI runs.
-  - `default` (`just test`) adds the read integration tests, which need a live Zotero.
-  - `gate` (`just test-gate`) adds the write integration tests against the Zotero web API. It is for final gates only, because frequent calls get 403s.
+  - `default` (`just test`) adds the read integration tests, which need a live Zotero, and the write integration tests through its local API (skipped without a key stored by `laboro zotero authorize`).
+  - `gate` (`just test-gate`) adds the web write subset against the Zotero web API. It is for final gates only, because frequent calls get 403s or 429s.
 - `just test-unit` runs the main crate only.
 - The Qdrant store has ignored live tests (`live_store_roundtrip`,
   `live_bm25_vectors`, which pins the server-side BM25 request shape). Both
@@ -287,10 +294,14 @@ Add the key to `ProfileRaw` (`config::grammar`), validate it in
 
 ### Change Zotero routing
 
-Reads prefer the local API and use the web API only after the local path fails;
-the core write tools use the web API and never route through local; the
-metadata-translation operations write local-first (`zotero::translation::writer`). Record the decision in
-the relevant OpenSpec change.
+Reads prefer the local API and use the web API only after the local path fails.
+Writes select their backend once, before the first write, in
+`ZoteroDriver::write_service` (`SelectedWriteService`); write tools and the
+translation operations (`zotero::translation::writer`) only use the selected
+service and never route requests themselves. The local write transport and its
+keys live in `zotero::local_write`; server-directed pauses (`Backoff`,
+`Retry-After`) and create retries live in the gateway (`zotero::client`).
+Record the decision in the relevant OpenSpec change.
 
 ## V1 MCP tool catalog
 
@@ -312,7 +323,7 @@ Eleven tools over the configured Zotero library.
   `references` (equations, figures, tables cited in the chunk), for documents
   the abstract.
 
-### Write tools (web API)
+### Write tools (local API first, web fallback)
 - `zotero_write_items`, `zotero_write_collections`, `zotero_write_attachments`
 
 ### Metadata translation (translation server; writes local-first)

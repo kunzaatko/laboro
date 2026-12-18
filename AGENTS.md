@@ -16,7 +16,7 @@ just setup-dev        # first-time setup: .env + pre-commit hooks
 just format           # cargo fmt
 just build            # cargo build --workspace (debug)
 just build-release    # cargo build --workspace --release
-just test             # unit, snapshot and read integration tests (no web API writes)
+just test             # unit, snapshot, read and local write integration tests (no web API writes)
 just test-gate        # final gate: every test, including live Zotero web API writes
 just clean            # cargo clean
 just changelog        # regenerate CHANGELOG.md (requires GITHUB_TOKEN or gh)
@@ -41,10 +41,10 @@ cargo nextest run --workspace --locked --all-features --profile ci
 Test tiers are nextest profiles (`.config/nextest.toml`):
 
 - `ci`: unit and snapshot tests. This is what GitHub Actions runs.
-- `default` (`just test`): adds the read integration tests, which need Zotero running with the seeded test fixtures.
-- `gate` (`just test-gate`): adds the write integration tests against the live Zotero web API.
+- `default` (`just test`): adds the read integration tests, which need Zotero running with the seeded test fixtures, and the write integration tests through the local API of that Zotero (`<test>::local_write_integration`), which need a local key stored by `laboro zotero authorize` and are skipped without one.
+- `gate` (`just test-gate`): adds the web write subset (`<test>::web_write_integration`) against the live Zotero web API.
 
-The web API answers 403 when it is called often. Run the `gate` profile only as the final gate before merging or releasing, never in an edit-test loop.
+The web API answers 403 or 429 when it is called often. Run the `gate` profile only as the final gate before merging or releasing, never in an edit-test loop.
 
 ## Toolchain
 
@@ -62,7 +62,7 @@ src/                         # root crate: binary + lib (test_support re-exports
 src/main.rs                  # thin binary entry point (tracing + laboro::run)
 src/lib.rs                   # owns the module tree; narrow test_support module
 src/delivery/                # CLI (`cli.rs`) and MCP (`mcp/`) adapters
-src/zotero/                  # bounded Zotero capability (local reads, web writes)
+src/zotero/                  # bounded Zotero capability (local-first reads and writes)
 src/config/                  # strict TOML grammar and resolution
 src/semantic/                # mineru/{client,document,chunker}, cache, payload,
                              # index (fingerprint/point IDs), embedding, qdrant,
@@ -124,7 +124,9 @@ edits:
   and retrieval profiles (`[retrieval.*]`, with optional `[rerankers.*]`);
   search runs one profile per call.
 - Zotero reads are local-first with authenticated web fallback; Zotero writes
-  use the web API (hybrid routing).
+  are local-first too (`[zotero].write_backend`, `--write-backend`), choosing the
+  backend once before the first write and never switching or retrying through
+  the other.
 - Model usage is recorded (`index.usage` per point, the caches, the
   append-only `<cache_dir>/usage.jsonl`) and priced at report time; the log is
   never index state and a failed write only warns.

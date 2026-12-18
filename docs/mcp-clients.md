@@ -53,7 +53,7 @@ Any client that takes the common JSON configuration works the same way:
       "command": "laboro",
       "args": ["mcp"],
       "env": {
-        "ZOTERO_API_KEY": "only needed for the write tools"
+        "ZOTERO_API_KEY": "only needed for web reads and web writes"
       }
     }
   }
@@ -62,6 +62,9 @@ Any client that takes the common JSON configuration works the same way:
 
 - Add `"--config", "/path/to/config.toml"` before `"mcp"` in `args` for a
   non-default configuration.
+- Add `"--write-backend", "web"` (or `"local"`) after `"mcp"` in `args` to fix
+  where this server writes, for the whole session; see
+  [Where writes go](#where-writes-go).
 - The `env` block passes environment variables, such as the API key variables
   named in the configuration or
   [`LABORO_CONFIG_DIR`](configuration.md#environment-variables) to select a
@@ -96,17 +99,11 @@ API when needed.
 | `zotero_write_collections` | Batch collection changes: create, rename, reparent, trash. |
 | `zotero_write_attachments` | Batch attachment operations: attach a file, replace a file, trash. |
 
-These tools write through the
-[Zotero web API](https://www.zotero.org/support/dev/web_api/v3/start) and need:
-
-- an API key with write access, created at
-  [zotero.org/settings/keys](https://www.zotero.org/settings/keys), in the
-  variable named by `[zotero].api_key_env` (default `ZOTERO_API_KEY`);
-- `[zotero].library_id` set to your numeric user ID, shown on the same page (or
-  a group ID with `library_type = "groups"`), instead of the local `"0"`.
-
-Changes reach your Zotero desktop app with its next sync. The instructions the
-server sends tell the model to use the write tools only when asked.
+They write where every Laboro write goes (see [below](#where-writes-go)):
+through the local API of a running Zotero 10, so changes appear at once, and
+through the [Zotero web API](https://www.zotero.org/support/dev/web_api/v3/start)
+otherwise. The instructions the server sends tell the model to use the write
+tools only when asked.
 
 ### Translation tools
 
@@ -116,9 +113,55 @@ server sends tell the model to use the write tools only when asked.
 | `zotero_enrich_items` | Fills empty fields of library items from their identifiers and lists conflicts; with `apply: true` it writes them and attaches open-access PDFs to items without one. |
 
 Both preview unless asked to write and need the
-[translation server](items.md#the-translation-server). Their writes go to the
-local API of a running Zotero 10, which asks you once for permission, and to
-the web API otherwise; see [Adding and enriching items](items.md#where-the-writes-go).
+[translation server](items.md#the-translation-server). Their writes go where
+all writes go (below); see also [Adding and enriching items](items.md#where-the-writes-go).
+
+### Where writes go
+
+Every write (the write tools, the translation tools and `laboro item add|enrich
+--apply`) goes to the **local API** of a running Zotero 10 or later when it can
+write, and to the **web API** otherwise. The choice is made once, before the
+first write of a tool call or command; one operation never switches between the
+two, and a failed write is never retried through the other.
+
+The first local write asks for permission: Zotero shows a dialog naming Laboro,
+and the tool call or command waits while it is open (up to five minutes).
+
+- **Always Allow** stores a key for this Zotero installation (in
+  `zotero-local-keys.json` in the [cache directory](configuration.md#the-cache-directory),
+  readable only by you; it is never printed or logged).
+- **Allow** permits this one tool call or command.
+- **Deny** ends it with an error that names the web override; nothing is
+  written, not through the web API either.
+
+`laboro zotero authorize` asks ahead of time, without writing anything, so the
+first write does not wait for you; `laboro zotero authorize --forget` deletes the
+stored key of the running Zotero. When Zotero revokes a stored key, the next
+write asks again.
+
+The web API needs an API key with write access, created at
+[zotero.org/settings/keys](https://www.zotero.org/settings/keys), in the
+variable named by `[zotero].api_key_env` (default `ZOTERO_API_KEY`), and
+`[zotero].library_id` set to your numeric user ID shown on the same page (or a
+group ID with `library_type = "groups"`). Its changes reach Zotero desktop with
+the next sync. When a local Zotero runs but cannot write (older than version
+10, or a different installation than at startup), the result says why the web
+API wrote instead.
+
+Where writes go is set by, in this order:
+
+1. `--write-backend auto|local|web` on `laboro mcp` (for the whole session) or on
+   `laboro item add|enrich`;
+2. `[zotero].write_backend` in the [configuration](configuration.md);
+3. `auto`: local when it can write, the web API otherwise.
+
+`local` never writes through the web API, `web` never through the local API.
+The model never chooses: the tools have no such parameter.
+
+Item and collection versions are counted separately by the local and the web
+API. Every write result names the API that wrote it (`context.source`:
+`local-api` or `web-api`), and a version conflict carries the current version in
+that API, so a retry reads the version from there.
 
 ## Resources
 
