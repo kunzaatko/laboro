@@ -228,8 +228,8 @@ declared in that document.
   - `gate` (`just test-gate`) adds the web write subset against the Zotero web API. It is for final gates only, because frequent calls get 403s or 429s.
 - `just test-unit` runs the main crate only.
 - The Qdrant store has ignored live tests (`live_store_roundtrip`,
-  `live_bm25_vectors`, which pins the server-side BM25 request shape). Both
-  need `QDRANT_URL` and use a temporary collection. `live_rerank` needs
+  `live_bm25_vectors`, which pins the server-side BM25 request shape and
+  weighted RRF). Both need `QDRANT_URL` and use a temporary collection. `live_rerank` needs
   `RERANK_URL` and `RERANK_MODEL` (for example `llama-server --reranking`).
 - Developer services: `just services-up` runs Qdrant and MinerU in one Podman
   pod; `just mineru-serve` runs MinerU natively (for the Apple GPU).

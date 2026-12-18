@@ -42,9 +42,10 @@ A profile has these keys:
 | `prefetch` | Required. One or more `{ vector = "NAME", candidates = 50 }`: each vector of the index is searched for up to `candidates` points (1–1000, at least the requested limit). A vector's level decides whether chunk or document points are searched. |
 | `fusion` | `rrf` or `dbsf`; required with several prefetches, not allowed with one. |
 | `rrf_k` | The RRF constant; Qdrant's default when unset. |
+| `rrf_weights` | With `fusion = "rrf"`: one positive weight per prefetch, in prefetch order; equal weights when unset. |
 | `group_by_item` | `true` returns at most one hit per Zotero item. |
 | `documents` | `{ vector = "NAME", candidates = 10 }`: a [two-step search](#two-step-search). |
-| `rerank` | `{ reranker = "NAME", candidates = 50, text = [...] }`: [rerank](#rerank) the fused candidates. |
+| `rerank` | `{ reranker = "NAME", candidates = 50, text = [...], min_relevance = 0.3 }`: [rerank](#rerank) the fused candidates, dropping those below the [threshold](#relevance-threshold). |
 
 The dense query is embedded with the endpoint's `query_prefix` (for Qwen3
 embeddings, an instruction describing the task); a BM25 query is the raw text,
@@ -56,7 +57,10 @@ With several prefetches, Qdrant runs each with the same filters and fuses the
 lists:
 
 - `fusion = "rrf"`: reciprocal rank fusion. It uses only the ranks, so cosine
-  and BM25 scores need no calibration. `rrf_k` sets its constant.
+  and BM25 scores need no calibration. `rrf_k` sets its constant, and
+  `rrf_weights = [3, 1]` weights the prefetches in order (here a dense prefetch
+  three times as much as a keyword one); Qdrant's weighted RRF needs 1.17 or
+  newer. Tune the weights with [`index eval`](indexing.md#index-eval).
 - `fusion = "dbsf"`: distribution-based score fusion, which normalises the
   scores of each list before adding them.
 
@@ -98,6 +102,37 @@ proportion to `candidates`: with `bge-reranker-v2-m3` (4-bit) in
 the evaluation set it raised recall@1 from 0.69 to 0.81 (see
 [Benchmarks](benchmarks.md#retrieval-profiles)), so it pays off where a slow,
 precise answer is worth it.
+
+### Relevance threshold
+
+A reranked profile returns `limit` hits however weak they are, unless it has a
+threshold: hits the reranker scores below `min_relevance` are dropped after
+reranking, so a search may return fewer hits, or none when nothing in the
+library is relevant. `[rerankers.NAME].min_relevance` is the default for every
+profile using that reranker, and a profile's
+`rerank = { ..., min_relevance = 0.5 }` overrides it:
+
+```toml
+[rerankers.cohere]
+base_url = "https://api.cohere.com/v2"
+model = "rerank-v3.5"
+api_key_env = "COHERE_API_KEY"
+min_relevance = 0.3
+
+[retrieval.strict]
+# ...
+rerank = { reranker = "cohere", candidates = 50, min_relevance = 0.5 }
+```
+
+Calibrated rerankers (Cohere, Jina, Voyage) score from 0 to 1; self-hosted ones
+(TEI, vLLM, llama.cpp) may return raw logits, so the threshold is only checked
+to be a number, and a good value depends on the model: measure it with
+`answer = false` queries in [`index eval`](indexing.md#index-eval). A threshold
+without `rerank` is a configuration error. When the threshold drops every hit,
+the search still succeeds: the result has no hits and its summary says that no
+passage reached the threshold with that profile, which tells a model that the
+library has nothing relevant rather than that the search failed. Thresholds
+change nothing that is indexed.
 
 ### Keyword search
 
@@ -190,7 +225,9 @@ resources (`laboro://docs/semantic/retrieval-profiles`,
 `index search` runs one query from the command line, through the same path as
 the MCP tool, and prints the hits with their score, level, item, pages, page
 link and the start of the text, then what the search spent, or with `--json`
-`{"hits": [...], "usage": {...}}`, the hits as the MCP tool returns them:
+`{"hits": [...], "usage": {...}}`, the hits as the MCP tool returns them. When a
+[relevance threshold](#relevance-threshold) dropped every hit, it says so (with
+`--json`, in a `summary` member):
 
 ```bash
 laboro index search "How is the illumination phase estimated?"

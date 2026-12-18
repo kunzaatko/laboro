@@ -307,6 +307,10 @@ attachment_key = "ABCD1234"   # or item_key
 pages = [3]                   # 1-based; a hit on any of these pages counts
 contains = "phase"            # optional substring the passage must contain
 kind = "equation"             # optional label; recall@10 is reported per kind
+
+[[query]]
+text = "What is the boiling point of tungsten?"
+answer = false                # the library holds no answer: no item, attachment or pages
 ```
 
 A chunk hit matches a query when it is from the same item or attachment, its
@@ -317,14 +321,20 @@ paper, not the passage. The rank of the first matching hit is the query's rank;
 `--limit` (default 20) is the number of hits retrieved and the largest rank that
 counts.
 
-- **recall@k** is the share of queries whose rank is *k* or better.
-- **MRR** (mean reciprocal rank) averages 1/rank over all queries, counting a
-  miss as 0: 1.0 means every answer was the first hit.
-- **nDCG@10** averages 1/log2(1 + rank) over all queries, counting a rank above
-  10 or a miss as 0. With one relevant answer per query, it rewards rank 1
+- **recall@k** is the share of answerable queries whose rank is *k* or better.
+- **MRR** (mean reciprocal rank) averages 1/rank over the answerable queries,
+  counting a miss as 0: 1.0 means every answer was the first hit.
+- **nDCG@10** averages 1/log2(1 + rank) over the answerable queries, counting a
+  rank above 10 or a miss as 0. With one relevant answer per query, it rewards rank 1
   fully, rank 2 with 0.63 and rank 10 with 0.29.
 - **latency** is the wall time of each query, embedding, fusion and rerank
   included; the 95th percentile is the nearest rank.
+- **empty answerable** counts the answerable queries that returned no hits,
+  because a [relevance threshold](search.md#relevance-threshold) dropped them
+  all; they are misses in recall, MRR and nDCG. The query's rank shows `empty`.
+- **abstained** counts the `answer = false` queries that correctly returned no
+  hits. A threshold is well chosen when it abstains on most unanswerable
+  queries and empties few answerable ones.
 
 To compare setups, define them as indexes or vectors of one configuration file
 and as profiles over them, and run `index eval --all-profiles`. The [Benchmarks](benchmarks.md#retrieval) page shows
@@ -344,11 +354,21 @@ price_per_million_tokens = 0.02
 [enrichment]
 price_per_million_input_tokens = 0.10
 price_per_million_output_tokens = 0.40
+price_per_million_cached_input_tokens = 0.025   # default: the input price
+price_per_million_cache_write_tokens = 0.125    # default: the input price
 
 [rerankers.cohere]
 price_per_thousand_searches = 2.0   # providers bill searches or tokens; set either or both
 price_per_million_tokens = 0.05
 ```
+
+Chat providers report the prompt tokens they read from their prompt cache
+(`usage.prompt_tokens_details.cached_tokens`) and, for explicit caching
+(OpenRouter), those they wrote to it (`cache_write_tokens`). Both are parts of
+the prompt tokens: Laboro records them with the rest and prices them at the
+cached and cache-write prices, which default to the input price, so nothing
+changes until you set them. Reports show them next to the input tokens when
+there are any, e.g. `47.9K in (12K cached), 15.5K out`.
 
 Without a price, reports show the tokens and an `unknown` cost. A cost the
 provider reported is used as is and marked `(reported)`. Prices are applied when

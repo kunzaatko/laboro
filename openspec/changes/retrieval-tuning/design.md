@@ -23,3 +23,11 @@ Chat usage reads `usage.prompt_tokens_details.cached_tokens` and `usage.prompt_t
 ### D6. Not part of the index
 
 None of these settings changes what is indexed, so no fingerprint changes and nothing is re-indexed. The usage payload gains optional fields; older points without them read as zero cached tokens.
+
+## Implementation notes
+
+- D1: the threshold is resolved at load time onto the profile's rerank stage (profile value, else the reranker's). Hits are kept when their reranker score is at least the threshold. The rerank step is a free function in `semantic::search`, so the threshold is tested against an httpmock reranker.
+- D2: the MCP summary reads "Found no hits matching '…': no passage reached relevance 0.4 with profile X"; `index search` prints the same sentence, and with `--json` adds a `summary` member only in that case. The message appears only when the threshold dropped at least one hit and none is left; an empty result for other reasons keeps the usual summary.
+- D3: an `answer = false` query must not name `item_key`, `attachment_key`, `pages` or `contains` (loading fails). The report gains `empty: {answerable, answerable_empty, unanswerable, abstained}` and each query result `hits` (and `answer: false` when unanswerable); per-kind recall also covers answerable queries only. The table shows `empty` as the rank of a query that returned no hits, marks unanswerable queries `[no answer]`, and adds the rows `empty answerable` and (with unanswerable queries) `abstained`. The proposal's "how many relevant hits the threshold removed" is not reported: the search does not return the hits it dropped, and the empty-answerable count carries the same signal at query level.
+- D4: the new counts are `cached_input_tokens` and `cache_write_tokens` in `index.usage.enrichment`, enrichment cache entries, usage log lines and `--json` usage entries, omitted when zero; absent fields read as zero, so `PAYLOAD_VERSION` and the fingerprints are unchanged. `index status` shows the cached part in its enrichment line too.
+- D5: `Fusion::Rrf` carries `k` and `weights` and is sent as Qdrant's `Rrf { k, weights }` message (qdrant-client 1.20.0); the weighted query is checked live against Qdrant 1.20.3 in `live_bm25_vectors`.

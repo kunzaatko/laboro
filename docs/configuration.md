@@ -181,8 +181,9 @@ vector, or changing a dense vector's size, changes the collection's schema:
 `index sync` then fails with a message to run `laboro index rebuild --index
 NAME`, which recreates the collection and fills it, mostly from the caches.
 
-Settings that do **not** re-index: `[retrieval]`, `[rerankers]`, `[usage]`,
-prices, `query_prefix`, `batch_size`, `concurrency`, timeouts, and the parent item's
+Settings that do **not** re-index: `[retrieval]` (including `rrf_weights`),
+`[rerankers]` (including `min_relevance` thresholds), `[usage]`, prices (also
+the enrichment cache prices), `query_prefix`, `batch_size`, `concurrency`, timeouts, and the parent item's
 metadata (title, tags, collections), which sync updates on the points without
 re-embedding.
 
@@ -201,10 +202,10 @@ one index) and compare retrieval profiles over them with
 | `[embeddings.NAME]` | embedding endpoints: URL, model, prefixes, request limit | [above](#embedding-endpoints-vectors-and-indexes) |
 | `[vectors.NAME]` | dense or BM25 vectors of chunks or items, and what text each embeds | [above](#embedding-endpoints-vectors-and-indexes), [Chunking](chunking.md#what-is-embedded) |
 | `[indexes.NAME]` | Qdrant collections, their vectors and chunking overrides | [above](#embedding-endpoints-vectors-and-indexes) |
-| `[enrichment]` | optional LLM annotations; off unless present | [Enrichment](chunking.md#enrichment) |
+| `[enrichment]` | optional LLM annotations; off unless present; prices of uncached, cached and cache-write prompt tokens | [Enrichment](chunking.md#enrichment), [Costs](indexing.md#costs) |
 | `[qdrant]` | the Qdrant gRPC URL and API key variable | |
-| `[rerankers.NAME]` | rerank endpoints (Cohere-style `/rerank`) | [Search](search.md#rerank) |
-| `[retrieval]`, `[retrieval.NAME]` | retrieval profiles and the default one | [Search](search.md#retrieval-profiles) |
+| `[rerankers.NAME]` | rerank endpoints (Cohere-style `/rerank`) and their default relevance threshold | [Search](search.md#relevance-threshold) |
+| `[retrieval]`, `[retrieval.NAME]` | retrieval profiles and the default one; fusion weights and threshold overrides | [Search](search.md#retrieval-profiles) |
 | `[translator]` | the Zotero translation server URL, lookup timeout and concurrency | [Adding and enriching items](items.md#the-translation-server) |
 | `[usage]` | whether the usage log is written (costs are in US dollars) | [Indexing](indexing.md#costs) |
 
