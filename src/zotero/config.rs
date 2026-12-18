@@ -6,10 +6,12 @@
 //! routing between them is architectural and must never be inverted:
 //!
 //! ```text
-//! LOCAL API (reads only):
+//! LOCAL API (reads; writes from Zotero 10):
 //!   - Base URL: http://localhost:23119/api/
-//!   - Auth: none
-//!   - Methods: GET only (write requests return 405/501)
+//!   - Auth: none for reads; writes carry a local key (Zotero-API-Key, granted
+//!     through Zotero's authorization dialog) and Zotero-Server-ID
+//!   - Methods: GET; from Zotero 10 also PATCH, POST, DELETE (older versions
+//!     answer writes with 404/405/501)
 //!   - User ID: pass 0 for the locally logged-in user
 //!   - Must be enabled in Zotero preferences
 //!
@@ -23,11 +25,12 @@
 //!   - Conflict: 412 Precondition Failed on version mismatch
 //!
 //! ROUTING RULE: reads → local API (primary), web API (fallback).
-//!               writes → web API ONLY.
+//!               writes → local API when it can write, else web API; chosen
+//!               once per operation before its first write, never switched.
 //! ```
 //!
-//! See `ARCHITECTURE.md` invariant #3 and the `add-zotero-api-mcp-core`
-//! OpenSpec change for the full rationale.
+//! See `ARCHITECTURE.md` invariant 8 and the `local-first-writes` OpenSpec
+//! change for the full rationale.
 
 use reqwest::Url;
 
@@ -37,24 +40,22 @@ use crate::zotero::transport::ZoteroApiError;
 
 /// Configuration for Zotero API access.
 ///
-/// Captures the local-read / web-write routing boundary as explicit fields so
-/// that the routing decision is visible in configuration, not hidden inside
-/// client constructors.
+/// Captures the two API surfaces as explicit fields so that the routing
+/// decision is visible in configuration, not hidden inside client constructors.
 ///
 /// ## Routing Boundary
 ///
-/// Zotero reads go through the LOCAL API (`local_base_url`).
-/// Zotero writes go through the WEB API (`web_base_url`).
-/// This routing is architectural and must never be inverted — see the module
-/// docs and `ARCHITECTURE.md` invariant #3.
+/// Zotero reads and writes go to the LOCAL API (`local_base_url`) first and to
+/// the WEB API (`web_base_url`) as fallback; see the module docs and
+/// `ARCHITECTURE.md` invariant 8.
 #[derive(Debug, Clone)]
 pub struct ZoteroConfig {
-    /// Local API base URL (for reads). Typically `http://localhost:23119/api/`.
+    /// Local API base URL (reads, and writes from Zotero 10). Typically `http://localhost:23119/api/`.
     pub local_base_url: Url,
-    /// Web API base URL (for reads fallback + writes). Typically
+    /// Web API base URL (read and write fallback). Typically
     /// `https://api.zotero.org`.
     pub web_base_url: Url,
-    /// Zotero API key (required for web API access, especially writes).
+    /// Zotero API key (required for web API access, especially web writes).
     /// Reads via the local API do not require a key.
     pub api_key: Option<String>,
     /// Active library: type plus numeric user or group ID. ID `0` selects the

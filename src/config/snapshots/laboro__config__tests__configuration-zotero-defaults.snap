@@ -38,4 +38,5 @@ ZoteroRaw {
         fragment: None,
     },
     api_key_env: "ZOTERO_API_KEY",
+    write_backend: Auto,
 }

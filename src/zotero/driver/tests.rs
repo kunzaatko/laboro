@@ -496,7 +496,7 @@ fn driver_pdf_attachment() -> types::Item {
 }
 
 #[tokio::test]
-async fn write_service_is_remote_only_and_errors_without_authenticated_remote() {
+async fn without_local_writes_the_write_service_is_remote_and_errors_without_authenticated_remote() {
     let api_key = "test-key";
 
     let ok_server = httpmock::MockServer::start();
@@ -506,7 +506,7 @@ async fn write_service_is_remote_only_and_errors_without_authenticated_remote() 
     let with_remote = ZoteroDriver::new(&config_at(&ok_server.base_url(), Some(api_key)), TransportEnablement::all())
         .await
         .expect("driver should construct");
-    with_remote.write_service().expect("authenticated remote should enable writes");
+    with_remote.write_service().await.expect("authenticated remote should enable writes");
 
     let no_remote = ZoteroDriver::new(
         &config_at(&ok_server.base_url(), Some(api_key)),
@@ -517,7 +517,7 @@ async fn write_service_is_remote_only_and_errors_without_authenticated_remote() 
     )
     .await
     .expect("driver should construct");
-    assert!(matches!(no_remote.write_service(), Err(DriverError::NoWriteBackend)));
+    assert!(matches!(no_remote.write_service().await, Err(DriverError::NoWriteBackend(_))));
 
     let auth_fail_server = httpmock::MockServer::start();
     mock_versions_ok_local(&auth_fail_server);
@@ -529,7 +529,7 @@ async fn write_service_is_remote_only_and_errors_without_authenticated_remote() 
         ZoteroDriver::new(&config_at(&auth_fail_server.base_url(), Some(api_key)), TransportEnablement::all())
             .await
             .expect("driver should construct");
-    assert!(matches!(auth_fail.write_service(), Err(DriverError::NoWriteBackend)));
+    assert!(matches!(auth_fail.write_service().await, Err(DriverError::NoWriteBackend(_))));
 }
 
 #[traced_test]
@@ -616,7 +616,7 @@ async fn verification_failures_do_not_surface_api_key_in_error_strings() {
         Ok(_) => panic!("both verifications failed, no read backend expected"),
         Err(err) => err,
     };
-    let write_err = match driver.write_service() {
+    let write_err = match driver.write_service().await {
         Ok(_) => panic!("no authenticated remote means no write backend"),
         Err(err) => err,
     };
@@ -681,4 +681,228 @@ async fn item_keys_missing_locally_are_read_from_the_web_together() {
         sources,
         [("PARENTAB", Some(ObservationSource::Local)), ("WEBONLY2", Some(ObservationSource::Web)), ("MISSING3", None)]
     );
+}
+
+// ---------------------------------------------------------------------------
+// Write service selection (`local-first-writes` D1, D2, D7): the decision table
+// ---------------------------------------------------------------------------
+
+mod write_selection {
+    use serde_json::json;
+
+    use super::*;
+    use crate::zotero::driver::WriteBackend;
+    use crate::zotero::local_write::{LocalKeyStore, LocalWriteError};
+
+    const KEY: &str = "test-key";
+
+    /// The local health check (and the server-ID read before a write), with `server_id` when the
+    /// Zotero has a local write API.
+    fn local_answers<'a>(local: &'a httpmock::MockServer, server_id: Option<&str>) -> httpmock::Mock<'a> {
+        let server_id = server_id.map(str::to_owned);
+        local.mock(move |when, then| {
+            when.method(httpmock::Method::GET).path("/users/0/items/top");
+            let then = then.status(200).header(LAST_MODIFIED_VERSION_HEADER, "1").json_body(json!([]));
+            if let Some(server_id) = &server_id {
+                then.header("Zotero-Server-ID", server_id);
+            }
+        })
+    }
+
+    fn authorize_answers(local: &httpmock::MockServer, status: u16) -> httpmock::Mock<'_> {
+        local.mock(move |when, then| {
+            when.method(httpmock::Method::POST).path("/local/authorize");
+            then.status(status).json_body(json!({"key": "granted", "remember": true}));
+        })
+    }
+
+    /// A driver over `local` (validated at construction) and, when given, an authenticated `web`.
+    async fn driver(
+        local: &httpmock::MockServer,
+        web: Option<&httpmock::MockServer>,
+        keys: &std::path::Path,
+        backend: WriteBackend,
+    ) -> ZoteroDriver {
+        let web_url = match web {
+            Some(web) => {
+                mock_get_current_key_ok(web, KEY);
+                mock_versions_ok_remote(web, KEY);
+                web.base_url()
+            }
+            None => "http://127.0.0.1:9".to_owned(),
+        };
+        let enablement = TransportEnablement {
+            local: true,
+            remote: web.is_some(),
+        };
+        ZoteroDriver::new_with_policies(
+            &config_at_urls(&local.base_url(), &web_url, Some(KEY)),
+            enablement,
+            &no_throttle_no_backoff_policies(),
+        )
+        .await
+        .expect("driver")
+        .with_local_writes(LocalKeyStore::new(keys))
+        .with_write_backend(backend)
+    }
+
+    fn stored_key(dir: &std::path::Path) {
+        std::fs::write(dir.join(crate::zotero::local_write::KEY_FILE), r#"{"keys":{"srv1":"stored"}}"#)
+            .expect("key file");
+    }
+
+    #[tokio::test]
+    async fn auto_writes_locally_when_the_local_api_can_write() {
+        let (local, web, dir) =
+            (httpmock::MockServer::start(), httpmock::MockServer::start(), tempfile::tempdir().expect("dir"));
+        local_answers(&local, Some("srv1"));
+        stored_key(dir.path());
+        let authorize = authorize_answers(&local, 200);
+        let zotero = driver(&local, Some(&web), dir.path(), WriteBackend::Auto).await;
+        let selected = zotero.write_service().await.expect("selected");
+        assert_eq!(selected.source_label(), "local-api");
+        assert!(selected.note().is_none());
+        authorize.assert_calls(0);
+    }
+
+    #[tokio::test]
+    async fn auto_asks_for_a_key_when_none_is_stored() {
+        let (local, web, dir) =
+            (httpmock::MockServer::start(), httpmock::MockServer::start(), tempfile::tempdir().expect("dir"));
+        local_answers(&local, Some("srv1"));
+        let authorize = authorize_answers(&local, 200);
+        let zotero = driver(&local, Some(&web), dir.path(), WriteBackend::Auto).await;
+        assert_eq!(zotero.write_service().await.expect("selected").source_label(), "local-api");
+        authorize.assert_calls(1);
+    }
+
+    #[tokio::test]
+    async fn auto_falls_back_to_the_web_api_when_zotero_quit_since_startup() {
+        let (local, web, dir) =
+            (httpmock::MockServer::start(), httpmock::MockServer::start(), tempfile::tempdir().expect("dir"));
+        let mut running = local_answers(&local, Some("srv1"));
+        stored_key(dir.path());
+        let zotero = driver(&local, Some(&web), dir.path(), WriteBackend::Auto).await;
+        running.delete();
+        let selected = zotero.write_service().await.expect("selected");
+        assert_eq!(selected.source_label(), "web-api");
+        assert!(selected.note().is_some_and(|note| note.contains("did not answer")), "{:?}", selected.note());
+    }
+
+    #[tokio::test]
+    async fn auto_uses_the_web_api_without_a_local_api_or_write_support() {
+        let (local, web, dir) =
+            (httpmock::MockServer::start(), httpmock::MockServer::start(), tempfile::tempdir().expect("dir"));
+        // Zotero is not running: the local health check fails at startup.
+        let zotero = driver(&local, Some(&web), dir.path(), WriteBackend::Auto).await;
+        let selected = zotero.write_service().await.expect("selected");
+        assert_eq!(selected.source_label(), "web-api");
+        assert!(selected.note().is_none(), "nothing to explain without a local API");
+
+        // A read-only Zotero (no server ID, so no local write API): web API, with a note.
+        let read_only = httpmock::MockServer::start();
+        local_answers(&read_only, None);
+        let zotero = driver(&read_only, Some(&web), dir.path(), WriteBackend::Auto).await;
+        let selected = zotero.write_service().await.expect("selected");
+        assert_eq!(selected.source_label(), "web-api");
+        assert!(selected.note().is_some_and(|note| note.contains("no local write API")));
+
+        // A Zotero whose authorization endpoint does not exist: web API as well.
+        let no_endpoint = httpmock::MockServer::start();
+        local_answers(&no_endpoint, Some("srv1"));
+        authorize_answers(&no_endpoint, 404);
+        let zotero = driver(&no_endpoint, Some(&web), dir.path(), WriteBackend::Auto).await;
+        assert_eq!(zotero.write_service().await.expect("selected").source_label(), "web-api");
+    }
+
+    #[tokio::test]
+    async fn auto_uses_the_web_api_when_another_zotero_answers() {
+        let (local, web, dir) =
+            (httpmock::MockServer::start(), httpmock::MockServer::start(), tempfile::tempdir().expect("dir"));
+        let mut first = local_answers(&local, Some("srv1"));
+        stored_key(dir.path());
+        let zotero = driver(&local, Some(&web), dir.path(), WriteBackend::Auto).await;
+        first.delete();
+        local_answers(&local, Some("srv2"));
+        let selected = zotero.write_service().await.expect("selected");
+        assert_eq!(selected.source_label(), "web-api");
+        assert!(selected.note().is_some_and(|note| note.contains("Zotero-Server-ID changed")));
+    }
+
+    #[tokio::test]
+    async fn a_denied_authorisation_is_an_error_naming_the_override_not_a_fallback() {
+        let (local, web, dir) =
+            (httpmock::MockServer::start(), httpmock::MockServer::start(), tempfile::tempdir().expect("dir"));
+        local_answers(&local, Some("srv1"));
+        authorize_answers(&local, 403);
+        let zotero = driver(&local, Some(&web), dir.path(), WriteBackend::Auto).await;
+        let error = match zotero.write_service().await {
+            Ok(selected) => panic!("selected {}", selected.source_label()),
+            Err(error) => error,
+        };
+        assert!(matches!(error, DriverError::LocalWrites(LocalWriteError::Denied)), "{error:?}");
+        let message = error.to_string();
+        assert!(message.contains("--write-backend web") && message.contains("write_backend = \"web\""), "{message}");
+    }
+
+    #[tokio::test]
+    async fn local_never_uses_the_web_api() {
+        let (local, web, dir) =
+            (httpmock::MockServer::start(), httpmock::MockServer::start(), tempfile::tempdir().expect("dir"));
+        let zotero = driver(&local, Some(&web), dir.path(), WriteBackend::Local).await;
+        assert!(matches!(zotero.write_service().await, Err(DriverError::LocalWrites(LocalWriteError::NoLocalApi))));
+        assert!(matches!(zotero.dry_run_write_service(), Err(DriverError::LocalWrites(LocalWriteError::NoLocalApi))));
+
+        let read_only = httpmock::MockServer::start();
+        local_answers(&read_only, None);
+        let zotero = driver(&read_only, Some(&web), dir.path(), WriteBackend::Local).await;
+        assert!(matches!(zotero.write_service().await, Err(DriverError::LocalWrites(LocalWriteError::NoWriteApi))));
+    }
+
+    #[tokio::test]
+    async fn web_never_uses_the_local_api() {
+        let (local, web, dir) =
+            (httpmock::MockServer::start(), httpmock::MockServer::start(), tempfile::tempdir().expect("dir"));
+        local_answers(&local, Some("srv1"));
+        stored_key(dir.path());
+        let authorize = authorize_answers(&local, 200);
+        let zotero = driver(&local, Some(&web), dir.path(), WriteBackend::Web).await;
+        assert_eq!(zotero.write_service().await.expect("selected").source_label(), "web-api");
+        assert_eq!(zotero.dry_run_write_service().expect("selected").source_label(), "web-api");
+        authorize.assert_calls(0);
+
+        let without_web = driver(&local, None, dir.path(), WriteBackend::Web).await;
+        let error = without_web.write_service().await.err().expect("no web API");
+        assert!(matches!(&error, DriverError::NoWriteBackend(message) if message.contains("--write-backend web")));
+    }
+
+    #[tokio::test]
+    async fn a_dry_run_names_the_backend_without_asking_zotero() {
+        let (local, web, dir) =
+            (httpmock::MockServer::start(), httpmock::MockServer::start(), tempfile::tempdir().expect("dir"));
+        local_answers(&local, Some("srv1"));
+        let authorize = authorize_answers(&local, 200);
+        let zotero = driver(&local, Some(&web), dir.path(), WriteBackend::Auto).await;
+        let selected = zotero.dry_run_write_service().expect("selected");
+        assert_eq!(selected.source_label(), "local-api");
+        let options = crate::zotero::contracts::WriteOptions {
+            dry_run: true,
+            ..Default::default()
+        };
+        let operations = [crate::zotero::contracts::ItemOperation::TrashItem {
+            item_key: "ABCD2345".into(),
+            expected_version: 1,
+        }];
+        let outcomes = selected.execute_item_operations(&operations, &options).await;
+        assert_eq!(outcomes[0].status, crate::zotero::contracts::WriteOutcomeStatus::Success);
+        authorize.assert_calls(0);
+    }
+
+    #[tokio::test]
+    async fn without_any_backend_the_error_says_why() {
+        let (local, dir) = (httpmock::MockServer::start(), tempfile::tempdir().expect("dir"));
+        let zotero = driver(&local, None, dir.path(), WriteBackend::Auto).await;
+        let error = zotero.write_service().await.err().expect("no backend");
+        assert!(matches!(&error, DriverError::NoWriteBackend(message) if message.contains("local API cannot take")));
+    }
 }

@@ -47,6 +47,7 @@ library_id = "0"
 local_base_url = "http://localhost:23119/api/"
 web_base_url = "https://api.zotero.org"
 api_key_env = "ZOTERO_API_KEY"
+write_backend = "auto"
 
 [mineru]
 url = "http://127.0.0.1:8000"
@@ -140,6 +141,11 @@ impl ResolvedConfig {
     #[cfg(test)]
     pub(crate) fn zotero(&self) -> &ZoteroRaw {
         &self.zotero
+    }
+
+    /// Where Zotero writes go (`[zotero].write_backend`); the command line may override it.
+    pub(crate) fn zotero_write_backend(&self) -> crate::zotero::driver::WriteBackend {
+        self.zotero.write_backend
     }
 
     pub(crate) fn storage(&self) -> &ResolvedStorage {
@@ -753,6 +759,21 @@ mod tests {
         assert_eq!(resolved.zotero().library_id, 0);
         assert_eq!(resolved.zotero().local_base_url.as_str(), "http://localhost:23119/api/");
         assert_eq!(resolved.mineru().timeout, std::time::Duration::from_secs(1800));
+    }
+
+    #[test]
+    fn zotero_write_backend_defaults_to_auto_and_takes_local_or_web() {
+        use crate::zotero::driver::WriteBackend;
+        assert_eq!(ok(None, &[]).zotero_write_backend(), WriteBackend::Auto);
+        for (value, backend) in
+            [("auto", WriteBackend::Auto), ("local", WriteBackend::Local), ("web", WriteBackend::Web)]
+        {
+            let resolved = ok(Some(&format!("[zotero]\nwrite_backend = \"{value}\"\n")), &[]);
+            assert_eq!(resolved.zotero_write_backend(), backend);
+        }
+        let error = load_from_sources(Some((Path::new("<test>"), "[zotero]\nwrite_backend = \"remote\"\n")), &[])
+            .expect_err("unknown backend");
+        assert!(error.to_string().contains("unknown variant `remote`"), "{error}");
     }
 
     #[test]

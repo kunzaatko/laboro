@@ -7,6 +7,8 @@ library_id = "0"                       # 0 = the local library; your user or gro
 local_base_url = "http://localhost:23119/api/"
 web_base_url = "https://api.zotero.org"
 api_key_env = "ZOTERO_API_KEY"         # name of the env var; only needed for web access/writes
+write_backend = "auto"                 # auto (local API when it can write, else web) | local | web;
+                                       # `--write-backend` on writing commands and `laboro mcp` overrides it
 
 [storage]
 # cache_dir = "/path/to/cache"         # default: platform cache dir; holds MinerU results and index.lock

@@ -178,13 +178,28 @@ where
     where
         Fut: Future<Output = Result<ResponseValue<T>, ProgenitorError<()>>>,
     {
-        let req = Req {
+        let mut req = Req {
             sdk: self.gateway().sdk().clone(),
             lt: types::LibraryType::from(self.library_type),
             id: self.library_id,
             api_key: self.api_key.clone().unwrap_or_default(),
         };
-        self.gateway().execute(class, move || build(req.clone())).await
+        let Some(auth) = self.client.local_auth() else {
+            return self.gateway().execute(class, move || build(req.clone())).await;
+        };
+        // A local write session: its current key, and after a 401 (revoked or consumed) one new key
+        // and one resend of this request. A refused key ends here; nothing goes to the web API.
+        req.api_key = auth.key().await;
+        let first = self.gateway().execute(class, || build(req.clone())).await;
+        match first {
+            Err(error) if error.status().is_some_and(|status| status.as_u16() == 401) => {
+                // Boxed: renewing sends the authorization request through this method again.
+                let renewed = Box::pin(auth.renew(&req.api_key)).await;
+                req.api_key = renewed.map_err(|refused| ProgenitorError::Custom(refused.to_string()))?;
+                self.gateway().execute(class, move || build(req.clone())).await
+            }
+            other => other,
+        }
     }
 
     /// [`Self::raw_call`] for reads: transport/API failures map to [`ZoteroApiError`].
@@ -278,7 +293,7 @@ where
             app_name: app_name.to_owned(),
         };
         let rv = self
-            .call(RequestClass::post(), |r| {
+            .call(RequestClass::post().with_dialog(), |r| {
                 let body = body.clone();
                 async move {
                     r.sdk
@@ -1332,7 +1347,7 @@ where
                 .collect()
         } else {
             // Need to fetch current tags for incremental update.
-            let current = self.get_item_web(item_key).await?;
+            let current = self.get_item_to_write(item_key).await?;
             let mut current_tags: Vec<String> = current.data.tags.iter().map(|t| t.tag.clone()).collect();
             if let Some(remove_tags) = remove {
                 current_tags.retain(|t| !remove_tags.contains(t));
@@ -1371,7 +1386,7 @@ where
         add: Option<&[crate::zotero::contracts::Relation]>,
         remove: Option<&[crate::zotero::contracts::Relation]>,
     ) -> Result<WriteResult, WriteError> {
-        let current = self.get_item_web(item_key).await?;
+        let current = self.get_item_to_write(item_key).await?;
         let mut relations = std::collections::HashMap::<String, String>::new();
         if let Some(current_relations) = current.data.relations {
             for (predicate, value) in current_relations.0 {
@@ -1427,7 +1442,7 @@ where
         let new_collections: Vec<String> = if let Some(set_cols) = set {
             set_cols.to_vec()
         } else {
-            let current = self.get_item_web(item_key).await?;
+            let current = self.get_item_to_write(item_key).await?;
             let mut cols = current.data.collections;
             if let Some(remove_cols) = remove {
                 cols.retain(|c| !remove_cols.contains(c));
@@ -1619,9 +1634,39 @@ where
             title: Some(attachment_title.to_owned()),
             ..Default::default()
         };
-        let create_result = self.create_item(attachment_item, library_version).await?;
+        let create_result = self.create_attachment(attachment_item, library_version).await?;
         self.upload_new_file(&create_result.item_key, filename, &file_data).await?;
         Ok(create_result)
+    }
+
+    /// Creates an attachment item. Zotero applies the fields of a created item in the order of its
+    /// JSON, and `filename` needs `linkMode` set first (the local API refuses the item otherwise:
+    /// "Link mode must be set before setting attachment path"). Serialised items order their
+    /// fields alphabetically, so the filename follows in a patch of the new attachment; when that
+    /// patch fails the attachment is deleted again.
+    pub(crate) async fn create_attachment(
+        &self,
+        mut attachment: types::ItemData,
+        library_version: Option<i64>,
+    ) -> Result<WriteResult, WriteError> {
+        let filename = attachment.filename.take();
+        let created = self.create_item(attachment, library_version).await?;
+        let Some(filename) = filename else {
+            return Ok(created);
+        };
+        let patch = types::ItemPatch {
+            filename: Some(filename),
+            ..Default::default()
+        };
+        match self.patch_item(&created.item_key, created.new_version, patch).await {
+            Ok(patched) => Ok(patched),
+            Err(error) => {
+                if let Err(cleanup) = self.delete_item(&created.item_key, created.new_version).await {
+                    tracing::warn!(attachment = %created.item_key, error = %cleanup, "a nameless attachment could not be deleted");
+                }
+                Err(error)
+            }
+        }
     }
 
     /// Uploads the file of a new (fileless) stored attachment: upload authorization with
@@ -1737,7 +1782,7 @@ where
     ///
     /// The `expected_version` is used only for conflict reporting metadata.
     async fn get_attachment_md5(&self, item_key: &str, expected_version: i64) -> Result<Option<String>, WriteError> {
-        let rv = self.get_item_web_with(item_key, expected_version).await?;
+        let rv = self.get_item_to_write_with(item_key, expected_version).await?;
         Ok(rv.data.md5.filter(|s| !s.is_empty()))
     }
 
@@ -1745,17 +1790,18 @@ where
     // Internal helpers (file upload protocol)
     // =====================================================================
 
-    /// Fetches an item via the web API (for incremental updates in write flows).
+    /// Fetches an item through this write service's own API (for incremental updates in write
+    /// flows).
     ///
     /// This is used by `update_tags`, `update_relations`, and `update_collections`
-    /// to fetch the current item state before computing incremental changes.
-    /// Reads through the web API (not local) because this is part of a write flow.
-    async fn get_item_web(&self, item_key: &str) -> Result<types::Item, WriteError> {
-        self.get_item_web_with(item_key, 0).await
+    /// to fetch the current item state before computing incremental changes. It reads through the
+    /// API that writes (not the read routing) because versions are per API.
+    async fn get_item_to_write(&self, item_key: &str) -> Result<types::Item, WriteError> {
+        self.get_item_to_write_with(item_key, 0).await
     }
 
-    /// [`Self::get_item_web`] reporting `expected_version` if the read conflicts.
-    async fn get_item_web_with(&self, item_key: &str, expected_version: i64) -> Result<types::Item, WriteError> {
+    /// [`Self::get_item_to_write`] reporting `expected_version` if the read conflicts.
+    async fn get_item_to_write_with(&self, item_key: &str, expected_version: i64) -> Result<types::Item, WriteError> {
         let ik = key::<types::GetItemItemKey>(item_key)?;
         let rv = self
             .write_call(RequestClass::get(), item_key, expected_version, |r| {
@@ -1967,7 +2013,12 @@ pub(crate) fn map_progenitor_error(e: ProgenitorError<()>) -> ZoteroApiError {
         ProgenitorError::InvalidUpgrade(e) => ZoteroApiError::Http(e),
         ProgenitorError::ResponseBodyError(e) => ZoteroApiError::Http(e),
         ProgenitorError::InvalidRequest(msg) => ZoteroApiError::Config(msg),
-        ProgenitorError::Custom(msg) => ZoteroApiError::Config(msg),
+        // Laboro's only `Custom` error: a local write session could not renew its key after a 401
+        // (`ZoteroService::raw_call`); the message says why (a denial names the web override).
+        ProgenitorError::Custom(msg) => ZoteroApiError::Api {
+            status: 401,
+            message: msg,
+        },
         // These variants have status codes and should have been handled above,
         // but we map them defensively.
         ProgenitorError::ErrorResponse(_) => {

@@ -27,7 +27,8 @@ use crate::zotero::{config::ZoteroConfig, transport::extract_version};
 /// Read-capable transport. Implemented for validated local and authenticated
 /// remote clients.
 pub trait ReadCapable: TransportClient {}
-/// Write-capable transport. Implemented for authenticated remote clients only.
+/// Write-capable transport. Implemented for authenticated remote clients and local write
+/// sessions ([`crate::zotero::local_write::LocalWriteClient`]).
 pub trait WriteCapable: TransportClient {}
 
 /// A typed transport client exposing the shared execution-gateway `Client`.
@@ -38,6 +39,53 @@ pub trait TransportClient {
     fn source(&self) -> Source {
         self.inner().source
     }
+    /// The key of a local write session, which the service sends and renews after a 401; `None`
+    /// for every other transport.
+    fn local_auth(&self) -> Option<&crate::zotero::local_write::LocalAuth> {
+        None
+    }
+}
+
+/// Where writes go (`[zotero].write_backend`, overridden by `--write-backend`; `design.md` D2 and
+/// D7 of `local-first-writes`). Only the user chooses it, never an MCP tool call.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum WriteBackend {
+    /// The local API when it is reachable, write-capable and authorised, else the web API.
+    #[default]
+    Auto,
+    /// The local API only; writes fail when it cannot take them.
+    Local,
+    /// The web API only.
+    Web,
+}
+
+impl WriteBackend {
+    /// The accepted values, as the command line lists them.
+    pub(crate) const NAMES: [&'static str; 3] = ["auto", "local", "web"];
+}
+
+impl std::str::FromStr for WriteBackend {
+    type Err = String;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value {
+            "auto" => Ok(Self::Auto),
+            "local" => Ok(Self::Local),
+            "web" => Ok(Self::Web),
+            other => Err(format!("unknown write backend {other:?} (auto, local or web)")),
+        }
+    }
+}
+
+impl fmt::Display for WriteBackend {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(match self {
+            Self::Auto => "auto",
+            Self::Local => "local",
+            Self::Web => "web",
+        })
+    }
 }
 
 /// Local transport wrapper. Its only non-test constructor is [`LocalClient::validate`], so a
@@ -45,6 +93,9 @@ pub trait TransportClient {
 #[derive(Clone)]
 pub struct LocalClient {
     inner: Client,
+    /// The `Zotero-Server-ID` of the health check (Zotero 10 sends one): the instance whose
+    /// versions the reads saw.
+    server_id: Option<String>,
 }
 
 impl LocalClient {
@@ -86,6 +137,7 @@ impl LocalClient {
         }
         Ok(Self {
             inner,
+            server_id: crate::zotero::transport::server_id_from(rv.headers()),
         })
     }
 
@@ -94,6 +146,7 @@ impl LocalClient {
     pub(crate) fn from_shared_client_for_tests(inner: Client) -> Self {
         Self {
             inner,
+            server_id: None,
         }
     }
 }
@@ -272,9 +325,14 @@ pub enum DriverError {
     /// nor an authenticated enabled remote client is available.
     #[error("no usable Zotero read backend is configured or available")]
     NoReadBackend,
-    /// No usable write backend exists: no authenticated enabled remote client.
-    #[error("no usable Zotero write backend is configured or available")]
-    NoWriteBackend,
+    /// No backend can take the writes; the message says why.
+    #[error("no usable Zotero write backend: {0}")]
+    NoWriteBackend(String),
+    /// The local API was selected for the writes and refused them (the user denied access, the
+    /// prompt failed, or `write_backend = "local"` and it cannot write); nothing was written and
+    /// the web API is not used instead.
+    #[error(transparent)]
+    LocalWrites(#[from] crate::zotero::local_write::LocalWriteError),
     /// The active configuration is invalid (e.g. an unparseable library ID).
     #[error("invalid Zotero configuration: {0}")]
     Config(String),
@@ -455,22 +513,51 @@ impl<'a> SelectedReadService<'a> {
     }
 }
 
-/// A selected write-backed service, retaining the remote (web-API) transport.
-///
-/// `write_service()` returns one of these so callers (the MCP layer) can issue
-/// batch write operations through a concrete remote-only facade without seeing
-/// the underlying client or generic service types. Writes are remote-only
-/// (`ARCHITECTURE.md` invariant #3).
-pub struct SelectedWriteService<'a>(&'a ZoteroService<RemoteClient>);
+/// The service an operation writes through, selected once before its first write.
+enum WriteTarget<'a> {
+    /// A local write session (or, for a dry run, its keyless preview).
+    Local(ZoteroService<crate::zotero::local_write::LocalWriteClient>),
+    /// The authenticated web API service.
+    Remote(&'a ZoteroService<RemoteClient>),
+}
+
+/// Runs `$body` with `$service` bound to whichever backend was selected.
+macro_rules! on_target {
+    ($selected:expr, $service:ident => $body:expr) => {
+        match &$selected.target {
+            WriteTarget::Local($service) => $body,
+            WriteTarget::Remote($service) => $body,
+        }
+    };
+}
+
+/// A selected write service: the local API or the web API, chosen once per operation before its
+/// first write (`design.md` D1 and D2 of `local-first-writes`). Every write of the operation goes
+/// through it; it never switches backend and never retries a failed write through the other one.
+pub struct SelectedWriteService<'a> {
+    target: WriteTarget<'a>,
+    /// Why the writes go to the web API although a local API runs, for the result's warnings.
+    note: Option<String>,
+}
 
 impl<'a> SelectedWriteService<'a> {
-    pub(crate) fn new(svc: &'a ZoteroService<RemoteClient>) -> Self {
-        Self(svc)
+    /// The `context.source` label of the backend written to.
+    pub const fn source_label(&self) -> &'static str {
+        match self.target {
+            WriteTarget::Local(_) => "local-api",
+            WriteTarget::Remote(_) => "web-api",
+        }
     }
 
-    /// The web-API service itself, for the raw-JSON writes of metadata translation.
-    pub(crate) fn service(&self) -> &'a ZoteroService<RemoteClient> {
-        self.0
+    /// Why the writes go to the web API although a local API runs (`None` otherwise).
+    pub fn note(&self) -> Option<&str> {
+        self.note.as_deref()
+    }
+
+    /// The library written to, for messages (`web-api library users/12345`).
+    pub(crate) fn library(&self) -> String {
+        let (library_type, library_id) = on_target!(self, service => (service.library_type, service.library_id));
+        format!("{} library {library_type}/{library_id}", self.source_label())
     }
 
     /// Executes a batch of item operations.
@@ -479,7 +566,7 @@ impl<'a> SelectedWriteService<'a> {
         operations: &[crate::zotero::contracts::ItemOperation],
         options: &crate::zotero::contracts::WriteOptions,
     ) -> Vec<WriteOutcome> {
-        self.0.execute_item_operations(operations, options).await
+        on_target!(self, service => service.execute_item_operations(operations, options).await)
     }
 
     /// Executes a batch of collection operations.
@@ -488,7 +575,7 @@ impl<'a> SelectedWriteService<'a> {
         operations: &[crate::zotero::contracts::CollectionOperation],
         options: &crate::zotero::contracts::WriteOptions,
     ) -> Vec<WriteOutcome> {
-        self.0.execute_collection_operations(operations, options).await
+        on_target!(self, service => service.execute_collection_operations(operations, options).await)
     }
 
     /// Executes a batch of attachment operations.
@@ -497,41 +584,76 @@ impl<'a> SelectedWriteService<'a> {
         operations: &[crate::zotero::contracts::AttachmentOperation],
         options: &crate::zotero::contracts::WriteOptions,
     ) -> Vec<WriteOutcome> {
-        self.0.execute_attachment_operations(operations, options).await
+        on_target!(self, service => service.execute_attachment_operations(operations, options).await)
     }
 
-    /// Patches an item (used by lower-level write tests).
+    /// Patches an item.
     pub async fn patch_item(
         &self,
         item_key: &str,
         version: i64,
         patch: zotero_web::types::ItemPatch,
     ) -> Result<WriteResult, WriteError> {
-        self.0.patch_item(item_key, version, patch).await
+        on_target!(self, service => service.patch_item(item_key, version, patch).await)
     }
 
-    /// Creates a new item (used by lower-level write tests).
+    /// Creates a new item.
     pub async fn create_item(
         &self,
         item: zotero_web::types::ItemData,
         library_version: Option<i64>,
     ) -> Result<WriteResult, WriteError> {
-        self.0.create_item(item, library_version).await
+        on_target!(self, service => service.create_item(item, library_version).await)
     }
 
-    /// Deletes an item (used by lower-level write tests).
+    /// Creates an attachment item ([`ZoteroService::create_attachment`]).
+    pub(crate) async fn create_attachment(
+        &self,
+        attachment: zotero_web::types::ItemData,
+    ) -> Result<WriteResult, WriteError> {
+        on_target!(self, service => service.create_attachment(attachment, None).await)
+    }
+
+    /// Creates 1 to 50 items in one request; one result per item, in order.
+    pub(crate) async fn create_items(
+        &self,
+        items: Vec<zotero_web::types::ItemData>,
+        library_version: Option<i64>,
+    ) -> Result<Vec<Result<WriteResult, WriteError>>, WriteError> {
+        on_target!(self, service => service.create_items(items, library_version).await)
+    }
+
+    /// Deletes an item.
     pub async fn delete_item(&self, item_key: &str, version: i64) -> Result<WriteResult, WriteError> {
-        self.0.delete_item(item_key, version).await
+        on_target!(self, service => service.delete_item(item_key, version).await)
     }
 
-    /// Creates a note item (used by lower-level write tests).
+    /// Creates a note item.
     pub async fn create_note(
         &self,
         parent_item_key: &str,
         note_html: &str,
         library_version: Option<i64>,
     ) -> Result<WriteResult, WriteError> {
-        self.0.create_note(parent_item_key, note_html, library_version).await
+        on_target!(self, service => service.create_note(parent_item_key, note_html, library_version).await)
+    }
+
+    /// Reads an item from the backend written to (its versions are the ones that backend checks).
+    pub(crate) async fn get_item(
+        &self,
+        item_key: &str,
+    ) -> Result<VersionedResponse<zotero_web::types::Item>, ReadError> {
+        on_target!(self, service => service.get_item(item_key).await)
+    }
+
+    /// Uploads the file of a new (fileless) stored attachment.
+    pub(crate) async fn upload_new_file(
+        &self,
+        attachment_key: &str,
+        filename: &str,
+        file_data: &[u8],
+    ) -> Result<(), WriteError> {
+        on_target!(self, service => service.upload_new_file(attachment_key, filename, file_data).await)
     }
 }
 
@@ -558,8 +680,12 @@ pub struct ZoteroDriver {
     context: DriverContext,
     /// The transport enablement the driver was constructed with.
     enablement: TransportEnablement,
-    /// Where local write keys live, when the caller allows local writes (metadata translation).
+    /// Where local write keys live, when the caller allows local writes.
     local_keys: Option<crate::zotero::local_write::LocalKeyStore>,
+    /// Where writes go (`[zotero].write_backend` or `--write-backend`).
+    write_backend: WriteBackend,
+    /// Whether a local write may show Zotero's authorization prompt (the live tests never do).
+    local_prompt: bool,
 }
 
 // FIX: Is this not derivable? <12-11-2026>
@@ -571,6 +697,7 @@ impl fmt::Debug for ZoteroDriver {
             .field("local_read_available", &self.local.is_some())
             .field("web_read_available", &self.remote.is_some())
             .field("enablement", &self.enablement)
+            .field("write_backend", &self.write_backend)
             .finish()
     }
 }
@@ -711,7 +838,7 @@ impl ZoteroDriver {
             local = local_state,
             remote = remote_state,
             read = local_state || remote_state,
-            write = remote_state,
+            web_write = remote_state,
             "Zotero backend verification complete"
         );
 
@@ -721,6 +848,8 @@ impl ZoteroDriver {
             context,
             enablement,
             local_keys: None,
+            write_backend: WriteBackend::Auto,
+            local_prompt: true,
         })
     }
 
@@ -761,38 +890,140 @@ impl ZoteroDriver {
         Err(last)
     }
 
-    /// Allows [`Self::local_writer`], keeping persistent local API keys in `keys`.
+    /// Allows writes through the local API, keeping persistent local API keys in `keys`. Without
+    /// it, writes go to the web API (and `write_backend = "local"` fails).
     pub(crate) fn with_local_writes(mut self, keys: crate::zotero::local_write::LocalKeyStore) -> Self {
         self.local_keys = Some(keys);
         self
     }
 
-    /// Whether [`Self::local_writer`] may be tried (local writes allowed, local API validated).
-    pub(crate) fn has_local_api(&self) -> bool {
-        self.local.is_some() && self.local_keys.is_some()
+    /// Sets where writes go (the command-line flag, else `[zotero].write_backend`).
+    pub(crate) fn with_write_backend(mut self, backend: WriteBackend) -> Self {
+        self.write_backend = backend;
+        self
     }
 
-    /// Opens write access through the local API (Zotero 10). Only the metadata-translation
-    /// operations use it; [`Self::write_service`] stays remote-only. Waits while Zotero asks the
-    /// user, when no stored key is valid.
-    pub(crate) async fn local_writer(
+    /// Never shows Zotero's authorization prompt: a local write without a stored, valid key fails.
+    /// The live write tests use it, so a test run never asks the user anything.
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn without_local_prompt(mut self) -> Self {
+        self.local_prompt = false;
+        self
+    }
+
+    /// Why the local API cannot be tried for writes, before any request.
+    fn local_unavailable(&self) -> Option<crate::zotero::local_write::LocalWriteError> {
+        use crate::zotero::local_write::LocalWriteError;
+        if self.local_keys.is_none() {
+            Some(LocalWriteError::NotEnabled)
+        } else if self.local.is_none() {
+            Some(LocalWriteError::NoLocalApi)
+        } else {
+            None
+        }
+    }
+
+    /// The web API write target, or why there is none.
+    fn remote_target(&self, local: Option<&str>) -> Result<SelectedWriteService<'_>, DriverError> {
+        match &self.remote {
+            Some(remote) => Ok(SelectedWriteService {
+                target: WriteTarget::Remote(remote),
+                note: None,
+            }),
+            None => Err(DriverError::NoWriteBackend(match local {
+                Some(local) => format!(
+                    "the local API cannot take the writes ({local}) and the web API has no authenticated client \
+                     (set the API key in the environment variable `[zotero].api_key_env` names)"
+                ),
+                None => "the web API was chosen for writes (`--write-backend web` or `[zotero].write_backend`), \
+                         but it has no authenticated client (set the API key in the environment variable \
+                         `[zotero].api_key_env` names)"
+                    .to_owned(),
+            })),
+        }
+    }
+
+    /// Selects the write service of one operation, before its first write (`design.md` D1, D2):
+    /// with `auto`, the local API when it is reachable, write-capable and authorised (asking Zotero
+    /// for a key when none is stored, which waits for the user), else the authenticated web API;
+    /// `local` and `web` use only that backend. A denied or failed authorisation is an error, never
+    /// a reason to write through the web API.
+    pub async fn write_service(&self) -> Result<SelectedWriteService<'_>, DriverError> {
+        use crate::zotero::local_write::LocalWriteError;
+        if self.write_backend == WriteBackend::Web {
+            return self.remote_target(None);
+        }
+        let opened = match (self.local_unavailable(), &self.local, &self.local_keys) {
+            (None, Some(local), Some(keys)) => {
+                let expected = local.client.server_id.as_deref();
+                crate::zotero::local_write::open(local, keys, expected, self.local_prompt).await
+            }
+            (reason, ..) => Err(reason.unwrap_or(LocalWriteError::NotEnabled)),
+        };
+        match opened {
+            Ok(service) => Ok(SelectedWriteService {
+                target: WriteTarget::Local(service),
+                note: None,
+            }),
+            Err(reason) if self.write_backend == WriteBackend::Auto && reason.allows_web_fallback() => {
+                let mut selected = self.remote_target(Some(&reason.to_string()))?;
+                // Without local writes enabled or a local API there is nothing to explain.
+                if !matches!(reason, LocalWriteError::NotEnabled | LocalWriteError::NoLocalApi) {
+                    selected.note = Some(format!("writing through the web API: {reason}"));
+                }
+                Ok(selected)
+            }
+            Err(reason) => Err(DriverError::LocalWrites(reason)),
+        }
+    }
+
+    /// The write service a dry run reports, chosen like [`Self::write_service`] but without a
+    /// request: it never asks Zotero for a key. Its operations must not be executed (dry runs and
+    /// the "would anything take the writes" check only).
+    pub fn dry_run_write_service(&self) -> Result<SelectedWriteService<'_>, DriverError> {
+        match (self.write_backend, self.local_unavailable(), &self.local) {
+            (WriteBackend::Web, ..) => self.remote_target(None),
+            (_, None, Some(local)) => Ok(SelectedWriteService {
+                target: WriteTarget::Local(crate::zotero::local_write::preview(local)),
+                note: None,
+            }),
+            (WriteBackend::Local, reason, _) => {
+                Err(DriverError::LocalWrites(reason.unwrap_or(crate::zotero::local_write::LocalWriteError::NoLocalApi)))
+            }
+            (WriteBackend::Auto, reason, _) => self.remote_target(reason.map(|reason| reason.to_string()).as_deref()),
+        }
+    }
+
+    /// `laboro zotero authorize`: requests and stores a local key for the running Zotero without
+    /// writing, or with `forget` deletes the stored one.
+    pub(crate) async fn authorize_local_writes(
         &self,
-    ) -> Result<crate::zotero::local_write::LocalWriter, crate::zotero::local_write::LocalWriteError> {
-        use crate::zotero::local_write::{LocalWriteError, LocalWriter};
-        let Some(keys) = &self.local_keys else {
-            return Err(LocalWriteError::NotEnabled);
-        };
-        let Some(local) = &self.local else {
-            return Err(LocalWriteError::NoLocalApi);
-        };
-        LocalWriter::open(local, keys).await
+        forget: bool,
+    ) -> Result<crate::zotero::local_write::Authorization, DriverError> {
+        match (self.local_unavailable(), &self.local, &self.local_keys) {
+            (None, Some(local), Some(keys)) => {
+                Ok(crate::zotero::local_write::authorize_ahead(local, keys, forget).await?)
+            }
+            (reason, ..) => {
+                Err(DriverError::LocalWrites(reason.unwrap_or(crate::zotero::local_write::LocalWriteError::NotEnabled)))
+            }
+        }
     }
 
-    /// Returns the remote write-capable service behind the selected write facade.
-    ///
-    /// Local availability never changes write routing; writes are remote-only.
-    pub fn write_service(&self) -> Result<SelectedWriteService<'_>, DriverError> {
-        self.remote.as_ref().map(SelectedWriteService::new).ok_or(DriverError::NoWriteBackend)
+    /// The local transport (with the server ID) and the stored key of the running Zotero, for the
+    /// live write tests' fixtures; `None` without a stored key.
+    #[cfg(feature = "test-support")]
+    pub(crate) async fn local_fixture_access(&self) -> Option<(Client, String)> {
+        crate::zotero::local_write::fixture_access(self.local.as_ref()?, self.local_keys.as_ref()?).await
+    }
+
+    /// Whether a local key is stored for the running Zotero (`None`: no local write API answers).
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) async fn local_key_stored(&self) -> Option<bool> {
+        match (&self.local, &self.local_keys) {
+            (Some(local), Some(keys)) => crate::zotero::local_write::key_stored(local, keys).await,
+            _ => None,
+        }
     }
 
     /// Resolves one indexing parent item through the selected read transport

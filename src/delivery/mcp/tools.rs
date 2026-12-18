@@ -57,8 +57,11 @@ use crate::zotero::item_schema::ItemTypeCatalog;
 /// The server holds one verified driver. Tool handlers delegate through that
 /// driver and wrap results into structured MCP responses that preserve Zotero
 /// version context. Read handlers use the actual selected backend (`local-api`
-/// when available, otherwise `web-api`); write handlers always route through
-/// `web-api` (ARCHITECTURE.md invariant #3).
+/// when available, otherwise `web-api`); write handlers use the write backend the
+/// driver selects once per call (`local-api` when the local API can write and is
+/// authorised, otherwise `web-api`; ARCHITECTURE.md invariant #8). The backend is
+/// the user's choice (`laboro mcp --write-backend`, `[zotero].write_backend`);
+/// no tool takes a backend parameter.
 ///
 /// ## Active Library Context
 ///
@@ -121,10 +124,14 @@ impl ZoteroLibraryTools {
         self
     }
 
-    /// Lets the metadata translation tools write through the local API (Zotero 10), keeping
-    /// persistent local API keys in `keys`.
-    pub(crate) fn with_local_writes(mut self, keys: crate::zotero::local_write::LocalKeyStore) -> Self {
-        self.driver = self.driver.with_local_writes(keys);
+    /// Lets the write tools write through the local API (Zotero 10), keeping persistent local API
+    /// keys in `keys`, with `backend` deciding where writes go for the whole session.
+    pub(crate) fn with_local_writes(
+        mut self,
+        keys: crate::zotero::local_write::LocalKeyStore,
+        backend: crate::zotero::driver::WriteBackend,
+    ) -> Self {
+        self.driver = self.driver.with_local_writes(keys).with_write_backend(backend);
         self
     }
 
@@ -170,10 +177,19 @@ impl ZoteroLibraryTools {
         self.driver.read_service().map_err(|e| McpError::internal_error(e.to_string(), None))
     }
 
-    /// Returns the remote write facade, or an MCP error when no authenticated
-    /// remote backend is available.
-    fn write_service(&self) -> Result<crate::zotero::driver::SelectedWriteService<'_>, McpError> {
-        self.driver.write_service().map_err(|e| McpError::internal_error(e.to_string(), None))
+    /// Selects the write service of one tool call, before its first write: a dry run only names
+    /// the backend it would use and never asks Zotero for a key. A denied local authorisation is
+    /// an error that names the server flag and the configuration key selecting the web API.
+    async fn write_service(
+        &self,
+        options: &WriteOptions,
+    ) -> Result<crate::zotero::driver::SelectedWriteService<'_>, McpError> {
+        let selected = if options.dry_run {
+            self.driver.dry_run_write_service()
+        } else {
+            self.driver.write_service().await
+        };
+        selected.map_err(|e| McpError::internal_error(e.to_string(), None))
     }
 
     /// The translation-server client, or an MCP error naming why it is unavailable.
@@ -660,62 +676,76 @@ impl ZoteroLibraryTools {
 
     /// Batch item mutations: create, patch, trash, notes, tags, relations, collection membership.
     ///
-    /// Uses the active configured library. Routes through the web API.
-    #[tool(description = "Batch item mutations: create, patch, trash, notes, tags, relations, collection membership.")]
+    /// Uses the active configured library and the session's write backend.
+    #[tool(description = "Batch item mutations: create, patch, trash, notes, tags, relations, collection \
+                          membership. Writes go to the local Zotero API when Zotero 10 or later runs and Laboro \
+                          may write there, else to the web API; `context.source` names the API written to. \
+                          Versions are per API: an `expected_version` must come from a read whose \
+                          `context.source` is the API written to (local and web versions are unrelated; a \
+                          version from the other API gets a conflict, which carries the current version of the \
+                          API written to). The first local write may wait until the user allows Laboro in a \
+                          Zotero prompt; if the user denies it, the call fails and nothing is written.")]
     async fn zotero_write_items(
         &self,
         Parameters(params): Parameters<WriteItemsParams>,
     ) -> Result<CallToolResult, McpError> {
-        let svc = self.write_service()?;
-
         // Validate: set + add/remove mutual exclusion for update_tags and update_collections.
         for op in &params.operations {
             validate_set_vs_incremental(op)?;
         }
 
         let options = params.options.unwrap_or_default();
+        let svc = self.write_service(&options).await?;
         let outcomes = svc.execute_item_operations(&params.operations, &options).await;
 
-        let envelope = build_write_envelope(self, &outcomes, &options, "items");
+        let envelope = build_write_envelope(self, &svc, &outcomes, &options, "items");
         Ok(success(&envelope.envelope.summary, &envelope))
     }
 
     /// Batch collection mutations: create, rename, reparent, trash.
     ///
-    /// Uses the active configured library. Routes through the web API.
-    #[tool(description = "Batch collection mutations: create, rename, reparent, trash.")]
+    /// Uses the active configured library and the session's write backend.
+    #[tool(description = "Batch collection mutations: create, rename, reparent, trash. Writes go to the local \
+                          Zotero API when Zotero 10 or later runs and Laboro may write there, else to the web API; \
+                          `context.source` names the API written to. Versions are per API: an `expected_version` \
+                          must come from a read whose `context.source` is the API written to. The first local \
+                          write may wait until the user allows Laboro in a Zotero prompt; if the user denies it, \
+                          the call fails and nothing is written.")]
     async fn zotero_write_collections(
         &self,
         Parameters(params): Parameters<WriteCollectionsParams>,
     ) -> Result<CallToolResult, McpError> {
-        let svc = self.write_service()?;
-
         let options = params.options.unwrap_or_default();
+        let svc = self.write_service(&options).await?;
         let outcomes = svc.execute_collection_operations(&params.operations, &options).await;
 
-        let envelope = build_write_envelope(self, &outcomes, &options, "collections");
+        let envelope = build_write_envelope(self, &svc, &outcomes, &options, "collections");
         Ok(success(&envelope.envelope.summary, &envelope))
     }
 
     /// Batch attachment operations: attach file, replace file, trash.
     ///
-    /// Uses the active configured library. Routes through the web API.
-    #[tool(description = "Batch attachment operations: attach file, replace file, trash.")]
+    /// Uses the active configured library and the session's write backend.
+    #[tool(description = "Batch attachment operations: attach file, replace file, trash. Writes go to the local \
+                          Zotero API when Zotero 10 or later runs and Laboro may write there (files are stored by \
+                          Zotero itself), else to the web API (files go to Zotero storage); `context.source` names \
+                          the API written to. Versions are per API: an `expected_version` must come from a read \
+                          whose `context.source` is the API written to. The first local write may wait until the \
+                          user allows Laboro in a Zotero prompt; if the user denies it, the call fails and \
+                          nothing is written.")]
     async fn zotero_write_attachments(
         &self,
         Parameters(params): Parameters<WriteAttachmentsParams>,
     ) -> Result<CallToolResult, McpError> {
-        let svc = self.write_service()?;
-
         let options = params.options.unwrap_or_default();
+        let svc = self.write_service(&options).await?;
         let outcomes = svc.execute_attachment_operations(&params.operations, &options).await;
 
-        let envelope = build_write_envelope(self, &outcomes, &options, "attachments");
+        let envelope = build_write_envelope(self, &svc, &outcomes, &options, "attachments");
         Ok(success(&envelope.envelope.summary, &envelope))
     }
 
-    // --- Metadata translation tools (reads local-first; writes to the local API when Zotero offers
-    // local writes, else to the web API) ---
+    // --- Metadata translation tools (reads local-first; writes through the selected write backend) ---
 
     /// Looks up identifiers with the Zotero translators and optionally adds them.
     #[tool(description = "Look up DOIs, ISBNs, PMIDs or arXiv IDs with Zotero's translators (the translation \
@@ -732,8 +762,10 @@ impl ZoteroLibraryTools {
                        for an arXiv ID); `pdf.status` is `would_attach` (preview; `version` and `url` say which \
                        PDF), `attached` (`key` is the attachment), `none_found` or `failed`. A PDF that cannot be \
                        attached never undoes the item. Writes go to the local Zotero API when Zotero 10 or later \
-                       runs (the first write may wait until the user allows Laboro in a Zotero prompt; if the \
-                       user denies it, the call fails and nothing is written), else to the web API. Answers are cached for 7 days, so a preview followed by `add: true` looks each \
+                       runs and Laboro may write there (the first write may wait until the user allows Laboro in \
+                       a Zotero prompt; if the user denies it, the call fails and nothing is written), else to \
+                       the web API; `context.source` names the API written to. Answers are cached for 7 days, so \
+                       a preview followed by `add: true` looks each \
                        identifier up once; `refresh: true` asks the translation server again.")]
     async fn zotero_lookup_identifier(
         &self,
@@ -788,9 +820,10 @@ impl ZoteroLibraryTools {
                        without a PDF attachment also get an open-access PDF when one is known: `pdf.status` is \
                        `present` (the item has one), `would_attach` (preview; `version` and `url` say which), \
                        `attached`, `none_found` or `failed`; the PDF never changes the item's status. Writes go \
-                       to the local Zotero API when Zotero 10 or later runs (the first write may wait until the \
-                       user allows Laboro in a Zotero prompt; if the user denies it, the call fails and nothing \
-                       is written), else to the web API. Answers are cached for 7 \
+                       to the local Zotero API when Zotero 10 or later runs and Laboro may write there (the first \
+                       write may wait until the user allows Laboro in a Zotero prompt; if the user denies it, the \
+                       call fails and nothing is written), else to the web API; each item's version is read from \
+                       the API written to, and `context.source` names it. Answers are cached for 7 \
                        days, so a preview followed by `apply: true` looks each identifier up once; \
                        `refresh: true` asks the translation server again.")]
     async fn zotero_enrich_items(
@@ -1016,6 +1049,7 @@ fn validate_set_vs_incremental(op: &ItemOperation) -> Result<(), McpError> {
 /// context.
 fn build_write_envelope(
     server: &ZoteroLibraryTools,
+    selected: &crate::zotero::driver::SelectedWriteService<'_>,
     outcomes: &[WriteOutcome],
     options: &WriteOptions,
     tool_name: &str,
@@ -1052,11 +1086,12 @@ fn build_write_envelope(
         }
     }
 
-    let warnings = if options.dry_run {
+    let mut warnings = if options.dry_run {
         vec!["dry_run mode — operations were validated but not executed".to_string()]
     } else {
         Vec::new()
     };
+    warnings.extend(selected.note().map(str::to_owned));
 
     let summary = if options.dry_run {
         format!("Dry run: {success_count} of {} {tool_name} operation(s) would succeed", outcomes.len())
@@ -1071,7 +1106,7 @@ fn build_write_envelope(
         envelope: Envelope {
             warnings,
             partial_failures,
-            ..Envelope::new(summary, server.library_context("web-api", latest_version))
+            ..Envelope::new(summary, server.library_context(selected.source_label(), latest_version))
         },
         results: outcomes.to_vec(),
     }
@@ -1194,6 +1229,10 @@ mod tests {
         let tools = LaboroServer::tool_router().list_all();
         assert_eq!(tools.len(), 12, "tool set changed: add/remove snapshots deliberately");
         for tool in &tools {
+            // The user chooses the write backend (`laboro mcp --write-backend`, `[zotero].write_backend`);
+            // no tool lets the model choose it.
+            let schema = serde_json::to_string(&tool.input_schema).expect("schema serializes");
+            assert!(!schema.contains("backend"), "{} takes a backend parameter", tool.name);
             let definition = serde_json::to_string_pretty(tool).expect("tool definition serializes");
             insta::assert_snapshot!(format!("mcp_tool_surface_snapshot__{}", tool.name), definition);
         }
@@ -1201,7 +1240,7 @@ mod tests {
 
     use super::*;
     use crate::zotero::client::no_throttle_no_backoff_policies;
-    use crate::zotero::driver::TransportEnablement;
+    use crate::zotero::driver::{TransportEnablement, WriteBackend};
     use crate::zotero::generated::zotero_web::types;
     use crate::zotero::transport::LAST_MODIFIED_VERSION_HEADER;
 
@@ -1503,21 +1542,41 @@ mod tests {
     }
 
     // ===================================================================
-    // Task 4.1: build_write_envelope always sets web-api source
+    // build_write_envelope reports the selected write backend
     // ===================================================================
     // This exercises the actual envelope builder used by all write handlers.
 
+    /// A server over a mocked web API only (no local transport).
+    async fn web_only_server(web: &httpmock::MockServer) -> LaboroServer {
+        mock_remote_auth_ok(web, "test-key");
+        mock_remote_versions_ok(web, "test-key");
+        LaboroServer::connect_with_policies(
+            &config_at_urls(&web.base_url(), &web.base_url(), Some("test-key")),
+            TransportEnablement {
+                local: false,
+                remote: true,
+            },
+            &no_throttle_no_backoff_policies(),
+        )
+        .await
+        .expect("configure should succeed")
+    }
+
     #[tokio::test]
-    async fn build_write_envelope_sets_web_api_source() {
-        let server = LaboroServer::connect(&test_config()).await.expect("configure should succeed");
-        let envelope = build_write_envelope(&server, &[], &WriteOptions::default(), "items");
-        assert_eq!(envelope.envelope.context.source, "web-api", "write envelope must route through web-api");
+    async fn build_write_envelope_sets_the_selected_source() {
+        let web = httpmock::MockServer::start();
+        let server = web_only_server(&web).await;
+        let selected = server.driver.dry_run_write_service().expect("web writes");
+        let envelope = build_write_envelope(&server, &selected, &[], &WriteOptions::default(), "items");
+        assert_eq!(envelope.envelope.context.source, "web-api", "without a local API writes go to the web API");
     }
 
     #[tokio::test]
     async fn build_write_envelope_with_empty_outcomes_has_zero_results() {
-        let server = LaboroServer::connect(&test_config()).await.expect("configure should succeed");
-        let envelope = build_write_envelope(&server, &[], &WriteOptions::default(), "items");
+        let web = httpmock::MockServer::start();
+        let server = web_only_server(&web).await;
+        let selected = server.driver.dry_run_write_service().expect("web writes");
+        let envelope = build_write_envelope(&server, &selected, &[], &WriteOptions::default(), "items");
         assert!(envelope.results.is_empty());
         assert!(envelope.envelope.partial_failures.is_empty());
         assert!(!envelope.envelope.summary.is_empty(), "summary must be non-empty even with zero operations");
@@ -2645,7 +2704,7 @@ mod tests {
             .await
             .expect("configure")
             .with_translator(Ok(client))
-            .with_local_writes(crate::zotero::local_write::LocalKeyStore::new(cache))
+            .with_local_writes(crate::zotero::local_write::LocalKeyStore::new(cache), WriteBackend::Auto)
         }
 
         fn creates<'a>(zotero: &'a httpmock::MockServer, marker: &str, key: &str) -> httpmock::Mock<'a> {
@@ -2683,6 +2742,10 @@ mod tests {
             });
             let item = creates(&zotero, "\"itemType\":\"journalArticle\"", "NEWITEM1");
             let attachment = creates(&zotero, "\"linkMode\":\"imported_url\"", "ATTACHAB");
+            let named = zotero.mock(|when, then| {
+                when.method(httpmock::Method::PATCH).path("/users/0/items/ATTACHAB").body_includes("\"filename\":");
+                then.status(204).header(LAST_MODIFIED_VERSION_HEADER, "22");
+            });
             let authorize = zotero.mock(|when, then| {
                 when.method(httpmock::Method::POST).path("/users/0/items/ATTACHAB/file").body_includes("md5=");
                 then.status(200).json_body(json!({"url": zotero.url("/upload"), "contentType": "application/pdf",
@@ -2714,7 +2777,7 @@ mod tests {
             assert_eq!(result["pdf"]["key"], "ATTACHAB");
             assert_eq!(result["pdf"]["version"], "accepted", "the HTML challenge was skipped");
             assert_eq!(resolver.calls(), 1, "the add used the cached open-access lookup");
-            for mock in [&item, &attachment, &authorize, &upload, &register, &download] {
+            for mock in [&item, &attachment, &named, &authorize, &upload, &register, &download] {
                 assert_eq!(mock.calls(), 1);
             }
             assert_eq!(cached_entries(cache.path()), 0, "both answers were consumed");
@@ -2752,6 +2815,101 @@ mod tests {
             assert_eq!(added["results"][0]["key"], "LOCAL001");
             assert_eq!(added["context"]["source"], "local-api");
             assert_eq!((authorize.calls(), local_create.calls(), web_create.calls()), (1, 1, 0));
+        }
+
+        fn patch_title(version: i64) -> Parameters<WriteItemsParams> {
+            Parameters(
+                serde_json::from_value(json!({"operations": [{
+                    "op": "patch_item", "item_key": "ABCD2345", "expected_version": version,
+                    "changes": {"fields": {"title": "New"}}
+                }]}))
+                .expect("params"),
+            )
+        }
+
+        fn patches<'a>(zotero: &'a httpmock::MockServer, status: u16, version: &str) -> httpmock::Mock<'a> {
+            let version = version.to_owned();
+            zotero.mock(move |when, then| {
+                when.method(httpmock::Method::PATCH).path("/users/0/items/ABCD2345");
+                then.status(status).header(LAST_MODIFIED_VERSION_HEADER, version);
+            })
+        }
+
+        fn store_key(cache: &Path) {
+            std::fs::write(cache.join(crate::zotero::local_write::KEY_FILE), r#"{"keys":{"srv1":"local-key"}}"#)
+                .expect("key file");
+        }
+
+        #[tokio::test]
+        async fn core_write_tools_write_locally_and_conflicts_carry_the_local_version() {
+            let (local, web, translator) =
+                (httpmock::MockServer::start(), httpmock::MockServer::start(), httpmock::MockServer::start());
+            let cache = tempfile::tempdir().expect("dir");
+            store_key(cache.path());
+            let server = local_and_web_server(&local, &web, &translator, cache.path(), Some("srv1")).await;
+            let web_patch = patches(&web, 204, "2200");
+            let mut local_patch = local.mock(|when, then| {
+                when.method(httpmock::Method::PATCH)
+                    .path("/users/0/items/ABCD2345")
+                    .header("zotero-server-id", "srv1")
+                    .header("zotero-api-key", "local-key")
+                    .header("if-unmodified-since-version", "7");
+                then.status(204).header(LAST_MODIFIED_VERSION_HEADER, "8");
+            });
+            let written = structured_json(&server.zotero_write_items(patch_title(7)).await.expect("written"));
+            assert_eq!(written["context"]["source"], "local-api");
+            assert_eq!(written["results"][0]["new_version"], 8);
+            local_patch.delete();
+
+            // A web version sent to the local API conflicts; the conflict carries the local version.
+            patches(&local, 412, "8");
+            let conflict = structured_json(&server.zotero_write_items(patch_title(2166)).await.expect("conflict"));
+            assert_eq!(conflict["context"]["source"], "local-api");
+            assert_eq!(conflict["results"][0]["status"], "conflict");
+            assert_eq!(conflict["results"][0]["conflict"]["server_version"], 8);
+            assert_eq!(web_patch.calls(), 0, "a conflict is never retried through the web API");
+        }
+
+        #[tokio::test]
+        async fn the_session_backend_web_writes_through_the_web_api_although_local_can_write() {
+            let (local, web, translator) =
+                (httpmock::MockServer::start(), httpmock::MockServer::start(), httpmock::MockServer::start());
+            let cache = tempfile::tempdir().expect("dir");
+            store_key(cache.path());
+            let server = local_and_web_server(&local, &web, &translator, cache.path(), Some("srv1"))
+                .await
+                .with_local_writes(crate::zotero::local_write::LocalKeyStore::new(cache.path()), WriteBackend::Web);
+            let (local_patch, web_patch) = (patches(&local, 204, "8"), patches(&web, 204, "2200"));
+            let written = structured_json(&server.zotero_write_items(patch_title(2199)).await.expect("written"));
+            assert_eq!(written["context"]["source"], "web-api");
+            assert_eq!((local_patch.calls(), web_patch.calls()), (0, 1));
+        }
+
+        #[tokio::test]
+        async fn a_denied_core_write_names_the_server_flag_and_the_config_key() {
+            let (local, web, translator) =
+                (httpmock::MockServer::start(), httpmock::MockServer::start(), httpmock::MockServer::start());
+            let cache = tempfile::tempdir().expect("dir");
+            let server = local_and_web_server(&local, &web, &translator, cache.path(), Some("srv1")).await;
+            local.mock(|when, then| {
+                when.method(httpmock::Method::POST).path("/local/authorize");
+                then.status(403);
+            });
+            let web_patch = patches(&web, 204, "2200");
+            let error = server.zotero_write_items(patch_title(7)).await.expect_err("denied");
+            for named in ["denied", "--write-backend web", "laboro mcp", "write_backend = \"web\""] {
+                assert!(error.message.contains(named), "{named}: {}", error.message);
+            }
+            assert_eq!(web_patch.calls(), 0);
+
+            // A dry run never asks Zotero and names the backend it would use.
+            let dry: Parameters<WriteItemsParams> = Parameters(
+                serde_json::from_value(json!({"operations": [{"op": "trash_item", "item_key": "ABCD2345",
+                    "expected_version": 1}], "options": {"dry_run": true}}))
+                .expect("params"),
+            );
+            let preview = structured_json(&server.zotero_write_items(dry).await.expect("dry run"));
+            assert_eq!(preview["context"]["source"], "local-api");
         }
 
         #[tokio::test]

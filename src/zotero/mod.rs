@@ -16,9 +16,10 @@
 //! ## Routing Boundary (ARCHITECTURAL INVARIANT)
 //!
 //! - Reads: local API (primary), web API (fallback).
-//! - Writes: web API only.
+//! - Writes: local API when it can write and is authorised, else web API; chosen once per
+//!   operation before its first write ([`driver::ZoteroDriver::write_service`]).
 //!
-//! See `ARCHITECTURE.md` invariant #3.
+//! See `ARCHITECTURE.md` invariant 8.
 //!
 //! ## Dependency rule
 //!

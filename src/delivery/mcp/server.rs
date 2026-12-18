@@ -15,6 +15,7 @@ use crate::semantic::profiles::VectorKind;
 use crate::semantic::qdrant::QdrantStore;
 use crate::semantic::rerank::RerankClient;
 use crate::semantic::search::Searcher;
+use crate::zotero::driver::WriteBackend;
 use crate::zotero::local_write::LocalKeyStore;
 use crate::zotero::translation::cache::TranslationCache;
 use crate::zotero::translation::client::TranslatorClient;
@@ -28,8 +29,9 @@ use super::tools::LaboroServer;
 /// Composes the Zotero capability value from the resolved application
 /// configuration and resolves the secret reference for the web API key
 /// command-scoped (MCP always needs it when a key is configured). Returns an
-/// error if the driver cannot be constructed.
-pub(crate) async fn serve(resolved: ResolvedConfig) -> anyhow::Result<()> {
+/// error if the driver cannot be constructed. `write_backend` (`laboro mcp
+/// --write-backend`) overrides `[zotero].write_backend` for the whole session.
+pub(crate) async fn serve(resolved: ResolvedConfig, write_backend: Option<WriteBackend>) -> anyhow::Result<()> {
     let api_key = resolved
         .zotero_api_key()
         .map_err(|error| anyhow::anyhow!(error.to_string()))?
@@ -44,7 +46,10 @@ pub(crate) async fn serve(resolved: ResolvedConfig) -> anyhow::Result<()> {
                 .map(|client| client.with_cache(TranslationCache::new(&resolved.storage().cache_dir)))
                 .map_err(|error| error.to_string()),
         )
-        .with_local_writes(LocalKeyStore::new(&resolved.storage().cache_dir))
+        .with_local_writes(
+            LocalKeyStore::new(&resolved.storage().cache_dir),
+            write_backend.unwrap_or(resolved.zotero_write_backend()),
+        )
         .with_documents(DocumentStore::new(&resolved.storage().cache_dir, &resolved.mineru(), resolved.chunking()));
     let transport = rmcp::transport::stdio();
     let peer = rmcp::ServiceExt::serve(service, transport).await?;

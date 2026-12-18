@@ -294,7 +294,7 @@ async fn write_methods_and_batch_execution_use_gateway() {
     )
     .await
     .expect("driver should construct");
-    let service = driver.write_service().expect("remote write service should be available");
+    let service = driver.write_service().await.expect("remote write service should be available");
 
     let patched = service.patch_item("PATCHAB2", 3, patch.clone()).await.expect("patch_item should succeed");
     assert_eq!(patched.item_key, "PATCHAB2");
@@ -345,7 +345,7 @@ async fn item_operations_keep_type_specific_fields() {
     let fields = serde_json::json!({"DOI": "10.1000/abc", "volume": "7", "extra": "x"});
     let patched = server.mock(|when, then| {
         when.method(PATCH).path("/users/0/items/PATCHAB2").json_body(fields.clone());
-        then.status(204).header(LAST_MODIFIED_VERSION_HEADER, "6");
+        then.status(204).header(LAST_MODIFIED_VERSION_HEADER, "7");
     });
     let driver = ZoteroDriver::new(
         &config_at(&server.base_url(), Some(api_key)),
@@ -356,7 +356,7 @@ async fn item_operations_keep_type_specific_fields() {
     )
     .await
     .expect("driver should construct");
-    let service = driver.write_service().expect("remote write service should be available");
+    let service = driver.write_service().await.expect("remote write service should be available");
     let outcomes = service
         .execute_item_operations(
             &[
@@ -400,10 +400,21 @@ async fn attach_file_accepts_the_204_that_registers_the_upload() {
     let path = dir.path().join("paper.pdf");
     std::fs::write(&path, b"%PDF-1.4 test").expect("file");
     let created = server.mock(|when, then| {
-        when.method(POST).path("/users/0/items").body_includes("\"itemType\":\"attachment\"");
+        // Zotero needs `linkMode` before `filename`: the filename follows in a patch.
+        when.method(POST)
+            .path("/users/0/items")
+            .body_includes("\"itemType\":\"attachment\"")
+            .body_excludes("\"filename\"");
         let mut response = types::MultiWriteResponse::default();
         response.success.insert("0".to_owned(), "ATTACHAB".to_owned());
         then.status(200).header(LAST_MODIFIED_VERSION_HEADER, "5").json_body_obj(&response);
+    });
+    let named = server.mock(|when, then| {
+        when.method(httpmock::Method::PATCH)
+            .path("/users/0/items/ATTACHAB")
+            .header("If-Unmodified-Since-Version", "5")
+            .body_includes("\"filename\":\"paper.pdf\"");
+        then.status(204).header(LAST_MODIFIED_VERSION_HEADER, "6");
     });
     let authorized = server.mock(|when, then| {
         when.method(POST).path("/users/0/items/ATTACHAB/file").body_includes("md5=");
@@ -427,7 +438,7 @@ async fn attach_file_accepts_the_204_that_registers_the_upload() {
     )
     .await
     .expect("driver should construct");
-    let service = driver.write_service().expect("remote write service should be available");
+    let service = driver.write_service().await.expect("remote write service should be available");
     let attached = service
         .execute_attachment_operations(
             &[crate::zotero::contracts::AttachmentOperation::AttachFile {
@@ -439,7 +450,7 @@ async fn attach_file_accepts_the_204_that_registers_the_upload() {
         )
         .await;
     assert_eq!(attached[0].status, WriteOutcomeStatus::Success, "{attached:?}");
-    for mock in [&created, &authorized, &uploaded, &registered] {
+    for mock in [&created, &named, &authorized, &uploaded, &registered] {
         mock.assert();
     }
 }
@@ -907,8 +918,11 @@ fn create_answered_first_with<'a>(
         }));
     });
     let client = Client::new(Source::Remote, &server.base_url(), &fast_remote_policy_for_tests());
-    let service =
-        ZoteroService::new(RemoteClient::from_shared_client_for_tests(client), &config_at(&server.base_url(), Some("k")), 0);
+    let service = ZoteroService::new(
+        RemoteClient::from_shared_client_for_tests(client),
+        &config_at(&server.base_url(), Some("k")),
+        0,
+    );
     (service, tokens, created)
 }
 
@@ -938,7 +952,16 @@ async fn a_503_create_is_resent_only_with_retry_after() {
     let server = httpmock::MockServer::start();
     let (service, tokens, created) = create_answered_first_with(&server, 503, None);
     let error = service.create_item(item_data("book", "unavailable"), None).await.expect_err("not resent");
-    assert!(matches!(error, crate::zotero::contracts::WriteError::Api { status: 503, .. }), "{error:?}");
+    assert!(
+        matches!(
+            error,
+            crate::zotero::contracts::WriteError::Api {
+                status: 503,
+                ..
+            }
+        ),
+        "{error:?}"
+    );
     created.assert_calls(0);
     assert_eq!(tokens.lock().expect("tokens").len(), 1);
 }
@@ -984,5 +1007,14 @@ async fn a_412_for_a_repeated_write_token_says_already_written() {
     );
     // With a library version precondition instead of a token, a 412 stays a conflict.
     let error = service.create_item(item_data("book", "versioned"), Some(3)).await.expect_err("412");
-    assert!(matches!(error, crate::zotero::contracts::WriteError::Conflict { expected_version: 3, .. }), "{error:?}");
+    assert!(
+        matches!(
+            error,
+            crate::zotero::contracts::WriteError::Conflict {
+                expected_version: 3,
+                ..
+            }
+        ),
+        "{error:?}"
+    );
 }

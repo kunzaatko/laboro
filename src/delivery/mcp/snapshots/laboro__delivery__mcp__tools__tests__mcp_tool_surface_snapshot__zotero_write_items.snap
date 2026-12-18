@@ -1,11 +1,10 @@
 ---
 source: src/delivery/mcp/tools.rs
-assertion_line: 968
 expression: definition
 ---
 {
   "name": "zotero_write_items",
-  "description": "Batch item mutations: create, patch, trash, notes, tags, relations, collection membership.",
+  "description": "Batch item mutations: create, patch, trash, notes, tags, relations, collection membership. Writes go to the local Zotero API when Zotero 10 or later runs and Laboro may write there, else to the web API; `context.source` names the API written to. Versions are per API: an `expected_version` must come from a read whose `context.source` is the API written to (local and web versions are unrelated; a version from the other API gets a conflict, which carries the current version of the API written to). The first local write may wait until the user allows Laboro in a Zotero prompt; if the user denies it, the call fails and nothing is written.",
   "inputSchema": {
     "$defs": {
       "ItemOperation": {

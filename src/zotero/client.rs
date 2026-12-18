@@ -33,9 +33,9 @@ use crate::zotero::generated::zotero_web;
 /// (e.g. Zotero `Backoff` pause handling is remote-only) and source tagging.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Source {
-    /// Local Zotero API (reads only).
+    /// Local Zotero API (reads, and writes from Zotero 10).
     Local,
-    /// Web API (reads fallback + writes).
+    /// Web API (read and write fallback).
     Remote,
 }
 
