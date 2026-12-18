@@ -830,6 +830,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "dtoa"
+version = "1.0.11"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4c3cf4824e2d5f025c7b531afcb2325364084a16806f6d47fbc1f5fbd9960590"
+
+[[package]]
 name = "dunce"
 version = "1.0.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1801,6 +1807,7 @@ dependencies = [
  "clap",
  "clap_complete",
  "comfy-table",
+ "console",
  "directories",
  "futures",
  "governor",
@@ -1811,6 +1818,7 @@ dependencies = [
  "lopdf",
  "md-5",
  "mime",
+ "numfmt",
  "openapiv3",
  "prettyplease",
  "progenitor",
@@ -2138,6 +2146,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "071dfc062690e90b734c0b2273ce72ad0ffa95f0c74596bc250dcfd960262841"
 dependencies = [
  "autocfg",
+]
+
+[[package]]
+name = "numfmt"
+version = "1.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8ea1a14c0c3b00c5b3f3ab9625c35601c5cac06a94bb6b17c27327a8f1d520c6"
+dependencies = [
+ "dtoa",
+ "itoa",
 ]
 
 [[package]]

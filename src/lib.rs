@@ -17,6 +17,7 @@
 mod atomic_file;
 mod config;
 mod delivery;
+mod format;
 mod semantic;
 mod text;
 mod zotero;

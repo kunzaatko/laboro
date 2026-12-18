@@ -215,7 +215,7 @@ impl Outcome {
             .iter()
             .map(|outcome| {
                 let detail = match (&outcome.result, outcome.action.needs_embedding()) {
-                    (Ok(points), true) => format!("{points} points"),
+                    (Ok(points), true) => crate::format::counted(*points as u64, "point"),
                     (Ok(_), false) => "ok".to_owned(),
                     (Err(error), _) => format!("FAILED: {}", safe_text(error)),
                 };
@@ -224,14 +224,20 @@ impl Outcome {
             .collect();
         let enrichment = self
             .enrichment
-            .map(|stats| format!(" (enrichment: {} requests, {} cached)", stats.requests, stats.cache_hits))
+            .map(|stats| {
+                format!(
+                    " (enrichment: {}, {} cached)",
+                    crate::format::counted(stats.requests as u64, "request"),
+                    crate::format::count(stats.cache_hits as u64)
+                )
+            })
             .unwrap_or_default();
         format!(
-            "index: {} [{}] {}{enrichment} ({:.1}s)",
+            "index: {} [{}] {}{enrichment} ({})",
             safe_text(&self.title),
             self.attachment_key,
             details.join("; "),
-            self.elapsed.as_secs_f32()
+            crate::format::duration(self.elapsed)
         )
     }
 }

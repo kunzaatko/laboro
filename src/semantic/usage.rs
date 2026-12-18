@@ -201,7 +201,7 @@ impl Tally {
     }
 }
 
-/// Configured prices of one endpoint, in the `[usage].currency` unit. Prices are validated finite
+/// Configured prices of one endpoint, in US dollars. Prices are validated finite
 /// and non-negative, which makes them totally ordered.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub(crate) struct Prices {
@@ -417,7 +417,6 @@ impl Ledger {
         let entries: Vec<UsageEntry> =
             self.entries.iter().map(|(key, tally)| UsageEntry::new(key, tally, prices.cost(key, tally))).collect();
         UsageReport {
-            currency: prices.currency.clone(),
             cost: entries.iter().map(|entry| entry.cost).sum(),
             entries,
         }
@@ -427,8 +426,7 @@ impl Ledger {
 /// What a run spent, as `--json` outputs carry it.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub(crate) struct UsageReport {
-    pub(crate) currency: String,
-    /// The sum of the entries' costs; null when one is unknown.
+    /// In US dollars: the sum of the entries' costs; null when one is unknown.
     pub(crate) cost: Option<f64>,
     pub(crate) entries: Vec<UsageEntry>,
 }
@@ -501,7 +499,6 @@ impl UsageEntry {
 /// applies only to usage of that model.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct PriceBook {
-    pub(crate) currency: String,
     pub(crate) prices: BTreeMap<(Kind, String), (String, Prices)>,
 }
 
@@ -584,46 +581,11 @@ impl Recorded {
     }
 }
 
-/// A cost with two decimals from 1 up, and at most three significant digits below (`0.0048`);
-/// `unknown` when absent.
-pub(crate) fn format_cost(cost: Option<f64>, currency: &str) -> String {
-    let Some(cost) = cost else {
-        return "unknown".to_owned();
-    };
-    if cost >= 1.0 || cost <= 0.0 {
-        return format!("{cost:.2} {currency}");
-    }
-    // At most three significant digits (0.0412 has its first one at the second decimal), trailing
-    // zeros dropped but two decimals kept: 0.50, 0.008, 0.0000123.
-    let digits = (2.0 - cost.log10().floor()).clamp(2.0, 14.0) as usize;
-    let text = format!("{cost:.digits$}");
-    let text = text.trim_end_matches('0');
-    let text = if text.len() < 4 {
-        format!("{text:0<4}")
-    } else {
-        text.to_owned()
-    };
-    format!("{text} {currency}")
-}
-
 #[cfg(test)]
 mod tests {
     use serde_json::json;
 
     use super::*;
-
-    #[test]
-    fn costs_are_formatted_with_significant_digits() {
-        assert_eq!(format_cost(None, "USD"), "unknown");
-        assert_eq!(format_cost(Some(0.0), "USD"), "0.00 USD");
-        assert_eq!(format_cost(Some(12.5), "EUR"), "12.50 EUR");
-        assert_eq!(format_cost(Some(0.0412), "USD"), "0.0412 USD");
-        assert_eq!(format_cost(Some(0.000_004_12), "USD"), "0.00000412 USD");
-        assert_eq!(format_cost(Some(0.5), "USD"), "0.50 USD");
-        assert_eq!(format_cost(Some(0.008), "USD"), "0.008 USD");
-        assert_eq!(format_cost(Some(0.000_01), "USD"), "0.00001 USD");
-        assert_eq!(format_cost(Some(0.000_02), "USD"), "0.00002 USD");
-    }
 
     #[test]
     fn split_follows_the_weights_and_sums_to_the_total() {
@@ -819,7 +781,6 @@ mod tests {
             ..Prices::default()
         };
         let book = PriceBook {
-            currency: "USD".into(),
             prices: BTreeMap::from([((Kind::Embedding, "qwen3".to_owned()), ("m".to_owned(), prices))]),
         };
         let key = |model: &str| Key {

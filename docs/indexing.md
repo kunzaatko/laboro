@@ -195,11 +195,14 @@ laboro index sync
 index: Structured illumination microscopy [ABCD1234] main: reindex 42 points; small: index 57 points (8.1s)
 index: main: 1 document points written
 index: summary: indexed=1 reindexed=1 updated-metadata=0 unchanged=72 skipped=4 documents=1 deleted=0 failed=0 refused-deletions=0
-index: spent main › body › qwen3: 2 requests, 9120 tokens, 0.000182 USD
+index: spent main › body › qwen3: 2 requests, 9.1K tokens, $0.00018
 ```
 
-The exit status is non-zero if any attachment failed. `NO_COLOR` turns colours
-off. Only errors are logged by default; `RUST_LOG` raises the level (for example
+The exit status is non-zero if any attachment failed. Text output rounds
+numbers to readable units (`1.3K tokens`, `19.5 MiB`, `80%`, `$0.0016`); the
+`key=value` summary line and every `--json` output keep exact values. Titles,
+labels and outcomes are styled on a terminal only; `NO_COLOR` turns colours off
+and `CLICOLOR_FORCE=1` keeps them when piped. Only errors are logged by default; `RUST_LOG` raises the level (for example
 `RUST_LOG=laboro=debug`), and log lines print above the bars.
 
 ## Concurrency
@@ -332,7 +335,7 @@ the evaluation that chose Laboro's defaults.
 Embedding, enrichment and rerank endpoints report how many tokens each request
 used (and rerank endpoints how many searches); OpenRouter also reports what it
 charged. Laboro records these quantities and prices them with the prices you
-configure, in the currency `[usage].currency` names (a label, default `USD`):
+configure, in US dollars:
 
 ```toml
 [embeddings.qwen3]
@@ -371,14 +374,14 @@ write). From the test library, with fictional prices:
 
 ```text
 Index cost
-  u › body › qwen3                 31666 tokens in 116 points, 0.000633 EUR; 1055.5 tokens per page
-    estimate                       80221 tokens, 0.0016 EUR for 76 pages
-  u › paper › qwen3                631 tokens in 3 points, 0.0000126 EUR; 210.3 tokens per document
-    estimate                       3365 tokens, 0.0000673 EUR for 16 documents
-  u › enrichment › gemma4:e2b      6555 in, 2116 out tokens in 4 points, 0.0015 EUR; 218.5 in, 70.5 out per page
-    estimate                       16606 in, 5361 out tokens, 0.0038 EUR for 76 pages
-  u cost                           0.00215 EUR for 3 PDFs (30 pages)
-  u to index                       5 PDFs (76 pages), 16 documents: 0.00548 EUR
+  u › body › qwen3             101K tokens in 319 points, $0.002; 1.1K tokens per page
+    estimate                   16.7K tokens, $0.00033 for 15 pages
+  u › paper › qwen3            1.1K tokens in 7 points, $0.000022; 159 tokens per document
+    estimate                   1.9K tokens, $0.000038 for 12 documents
+  u › enrichment › gemma4:e2b  47.9K in, 15.5K out tokens in 28 points, $0.011; 526 in, 171 out per page
+    estimate                   7.9K in, 2.6K out tokens, $0.0018 for 15 pages
+  u cost                       $0.013 for 7 PDFs (91 pages)
+  u to index                   1 PDF (15 pages), 12 documents: $0.0022
 ```
 
 The estimate is a rate, not a forecast: enrichment in particular depends on
@@ -405,17 +408,17 @@ profile › endpoint for searches, and per endpoint, with today's prices:
 ```bash
 laboro usage                          # everything in the log
 laboro usage --since 2026-12-01       # a date (midnight UTC) or an RFC 3339 time
-laboro usage --command mcp --json     # sync, rebuild, search, eval or mcp
+laboro usage --json                   # the same totals as JSON
 ```
 
 ```text
-╭─────────────────┬──────────┬────────┬────────────────╮
-│ searching       ┆ requests ┆ tokens ┆           cost │
-╞═════════════════╪══════════╪════════╪════════════════╡
-│ dense           ┆          ┆        ┆ 0.00000176 EUR │
-│   query › qwen3 ┆        3 ┆     88 ┆ 0.00000176 EUR │
-│ hybrid          ┆          ┆        ┆ 0.00000228 EUR │
-│   query › qwen3 ┆        4 ┆    114 ┆ 0.00000228 EUR │
-│ total           ┆          ┆        ┆ 0.00000404 EUR │
-╰─────────────────┴──────────┴────────┴────────────────╯
+╭─────────────────┬──────────┬────────┬────────────╮
+│ searching       ┆ requests ┆ tokens ┆       cost │
+╞═════════════════╪══════════╪════════╪════════════╡
+│ dense           ┆          ┆        ┆ $0.0000018 │
+│   query › qwen3 ┆        3 ┆     88 ┆ $0.0000018 │
+│ hybrid          ┆          ┆        ┆ $0.0000023 │
+│   query › qwen3 ┆        4 ┆    114 ┆ $0.0000023 │
+│ total           ┆          ┆        ┆  $0.000004 │
+╰─────────────────┴──────────┴────────┴────────────╯
 ```

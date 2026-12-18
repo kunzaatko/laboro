@@ -81,9 +81,6 @@ pub(crate) struct UsageArgs {
     /// Only lines from this date (YYYY-MM-DD, UTC) or RFC 3339 time on.
     #[arg(long, value_name = "DATE")]
     pub(crate) since: Option<String>,
-    /// Only lines of this command: sync, rebuild, search, eval or mcp.
-    #[arg(long, value_name = "NAME")]
-    pub(crate) command: Option<String>,
     /// Print the sums as JSON.
     #[arg(long)]
     pub(crate) json: bool,
@@ -575,7 +572,11 @@ async fn run_index_search(source: ConfigSource, args: SearchArgs) -> anyhow::Res
         println!("{}", serde_json::to_string_pretty(&output)?);
     } else {
         print!("{}", render_hits(&searched.hits));
-        eprintln!("{} hits in {:.0} ms", searched.hits.len(), started.elapsed().as_secs_f64() * 1000.0);
+        eprintln!(
+            "{} in {}",
+            crate::format::counted(searched.hits.len() as u64, "hit"),
+            crate::format::millis(started.elapsed().as_secs_f64() * 1000.0)
+        );
         eprint!("{}", spend::lines("spent ", &spend::search_rows(&searched.spent, &prices)));
     }
     Ok(std::process::ExitCode::SUCCESS)
@@ -776,10 +777,9 @@ async fn run_usage(source: ConfigSource, args: UsageArgs) -> anyhow::Result<std:
     let lines: Vec<_> = lines
         .into_iter()
         .filter(|line| {
-            let recent = since.is_none_or(|since| {
+            since.is_none_or(|since| {
                 chrono::DateTime::parse_from_rfc3339(&line.at).is_ok_and(|at| at.with_timezone(&chrono::Utc) >= since)
-            });
-            recent && args.command.as_deref().is_none_or(|command| line.command == command)
+            })
         })
         .collect();
     let (indexing, searching) = spend::sum_lines(&lines);
@@ -789,7 +789,6 @@ async fn run_usage(source: ConfigSource, args: UsageArgs) -> anyhow::Result<std:
     let summary = spend::UsageSummary {
         log: log.path().display().to_string(),
         since: since.map(|since| since.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)),
-        command: args.command.clone(),
         lines: lines.len(),
         malformed,
         indexing: indexing.report(&prices),
@@ -1244,13 +1243,13 @@ fn render_plan(plan: &ExtractPlan) -> String {
         };
         let _ = writeln!(
             output,
-            "{marker} {status} parent={} ({}) attachment={} ({}) filename={} bytes={}",
+            "{marker} {status} parent={} ({}) attachment={} ({}) filename={} size={}",
             row.parent_key,
             safe_text(row.parent_title.as_deref().unwrap_or("(untitled)")),
             row.attachment_key,
             safe_text(row.attachment_title.as_deref().unwrap_or("(untitled)")),
             row.filename.as_deref().map(safe_filename).unwrap_or_else(|| "unknown".into()),
-            row.byte_length.map(|value| value.to_string()).unwrap_or_else(|| "unknown".into()),
+            row.byte_length.map(crate::format::bytes).unwrap_or_else(|| "unknown".into()),
         );
     }
     let count = |wanted: fn(&TargetStatus) -> bool| plan.rows.iter().filter(|row| wanted(&row.status)).count();

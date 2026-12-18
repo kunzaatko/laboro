@@ -127,7 +127,6 @@ pub(crate) struct ResolvedConfig {
 /// Resolved `[usage]` settings.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct UsageConfig {
-    pub(crate) currency: String,
     /// Whether `<cache_dir>/usage.jsonl` is written.
     pub(crate) log: bool,
 }
@@ -240,7 +239,7 @@ impl ResolvedConfig {
         self.usage.log.then(|| crate::semantic::usage_log::UsageLog::new(&self.storage.cache_dir))
     }
 
-    /// The configured prices of every endpoint, by kind and name, with the currency label.
+    /// The configured prices of every endpoint, by kind and name, in US dollars.
     pub(crate) fn price_book(&self) -> PriceBook {
         let mut prices = BTreeMap::new();
         for (name, endpoint) in &self.profiles.embeddings {
@@ -256,7 +255,6 @@ impl ResolvedConfig {
             );
         }
         PriceBook {
-            currency: self.usage.currency.clone(),
             prices,
         }
     }
@@ -475,7 +473,7 @@ fn load_from_sources(source: Option<(&Path, &str)>, env: &[(String, String)]) ->
     let enrichment = raw.enrichment.map(validate_enrichment).transpose()?;
     let qdrant = validate_qdrant(raw.qdrant.unwrap_or_default())?;
     let translator = validate_translator(raw.translator.unwrap_or_default())?;
-    let usage = validate_usage(raw.usage.unwrap_or_default())?;
+    let usage = validate_usage(raw.usage.unwrap_or_default());
 
     Ok(ResolvedConfig {
         zotero,
@@ -682,17 +680,10 @@ pub(super) fn price(key: &str, value: Option<f64>) -> Result<Option<f64>, Config
     }
 }
 
-fn validate_usage(raw: grammar::UsageRaw) -> Result<UsageConfig, ConfigError> {
-    let currency = raw.currency.trim();
-    if currency.is_empty() || currency.chars().count() > 16 || currency.chars().any(char::is_control) {
-        return Err(ConfigError::InvalidCrossField {
-            message: "usage.currency must be a short non-empty label, such as USD".to_owned(),
-        });
-    }
-    Ok(UsageConfig {
-        currency: currency.to_owned(),
+fn validate_usage(raw: grammar::UsageRaw) -> UsageConfig {
+    UsageConfig {
         log: raw.log,
-    })
+    }
 }
 
 fn validate_qdrant(raw: grammar::QdrantRaw) -> Result<QdrantConfig, ConfigError> {
@@ -832,7 +823,6 @@ mod tests {
         assert_eq!(
             defaults.usage,
             UsageConfig {
-                currency: "USD".into(),
                 log: true
             }
         );
@@ -843,11 +833,10 @@ mod tests {
             "[embeddings.e2]\nmodel = \"m2\"\nprice_per_million_tokens = 0.02\n\
              [rerankers.r]\nbase_url = \"http://x\"\nmodel = \"r\"\nprice_per_thousand_searches = 2\n\
              [enrichment]\nmodel = \"g\"\nprice_per_million_input_tokens = 0.1\nprice_per_million_output_tokens = 0.4\n\
-             [usage]\ncurrency = \" EUR \"\nlog = false\n",
+             [usage]\nlog = false\n",
         )
         .expect("prices");
         let book = priced.price_book();
-        assert_eq!(book.currency, "EUR");
         assert_eq!(book.prices(Kind::Embedding, "e2", "m2").and_then(|p| p.per_million_input_tokens), Some(0.02));
         assert_eq!(book.prices(Kind::Rerank, "r", "r").and_then(|p| p.per_thousand_searches), Some(2.0), "an integer");
         let enrichment = book.prices(Kind::Enrichment, ENRICHMENT_ENDPOINT, "g").expect("enrichment prices");
@@ -871,7 +860,7 @@ mod tests {
                 "[enrichment]\nmodel = \"g\"\nprice_per_million_output_tokens = inf\n",
                 "enrichment.price_per_million_output_tokens",
             ),
-            ("[usage]\ncurrency = \"\"\n", "usage.currency"),
+            ("[usage]\ncurrency = \"USD\"\n", "currency"),
             ("[usage]\nprice = 1\n", "price"),
             ("[embeddings.e2]\nmodel = \"m\"\nprice = 1\n", "price"),
         ] {

@@ -19,7 +19,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use comfy_table::{CellAlignment, Table, presets::UTF8_FULL_CONDENSED};
-use indicatif::{MultiProgress, ProgressBar, ProgressDrawTarget, ProgressStyle};
+use indicatif::{MultiProgress, ProgressBar, ProgressDrawTarget, ProgressState, ProgressStyle};
 use reqwest::Url;
 use serde::Serialize;
 
@@ -37,9 +37,39 @@ pub(crate) fn stderr_is_terminal() -> bool {
     std::io::stderr().is_terminal()
 }
 
-/// Colours are used on terminals unless `NO_COLOR` is set to a non-empty value.
-fn colors_enabled(terminal: bool) -> bool {
-    terminal && std::env::var_os("NO_COLOR").is_none_or(|value| value.is_empty())
+/// Whether stderr gets colours: a terminal without `NO_COLOR` (or `CLICOLOR=0`), as `console`
+/// decides it.
+fn stderr_colors() -> bool {
+    console::colors_enabled_stderr()
+}
+
+/// The stream a text block is printed on; styles apply only when that stream shows colours.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Stream {
+    Stdout,
+    Stderr,
+}
+
+impl Stream {
+    fn style<D>(self, value: D) -> console::StyledObject<D> {
+        match self {
+            Self::Stdout => console::style(value),
+            Self::Stderr => console::style(value).for_stderr(),
+        }
+    }
+}
+
+/// A report or section title: bold on a colour terminal.
+pub(crate) fn title(text: &str, stream: Stream) -> String {
+    stream.style(text).bold().to_string()
+}
+
+/// Marks the outcomes in a progress line: `ok` green, `FAILED` red, `refused` yellow.
+fn highlight(line: &str) -> String {
+    let style = |word: &str, colour: console::Color| Stream::Stderr.style(word).fg(colour).to_string();
+    line.replace(" ok (", &format!(" {} (", style("ok", console::Color::Green)))
+        .replace("FAILED", &style("FAILED", console::Color::Red))
+        .replace("refused", &style("refused", console::Color::Yellow))
 }
 
 /// Installs the global `tracing` subscriber for the binary.
@@ -55,11 +85,8 @@ pub(crate) fn init_tracing() {
     use tracing_subscriber::EnvFilter;
 
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("error"));
-    let _ = tracing_subscriber::fmt()
-        .with_env_filter(filter)
-        .with_ansi(colors_enabled(stderr_is_terminal()))
-        .with_writer(LogWriter)
-        .try_init();
+    let _ =
+        tracing_subscriber::fmt().with_env_filter(filter).with_ansi(stderr_colors()).with_writer(LogWriter).try_init();
 }
 
 /// A `tracing` writer that buffers one event and writes it to stderr around the live bar.
@@ -259,19 +286,22 @@ impl ConfigSummary {
     }
 
     /// The header block: a title line, then the configuration rows.
-    pub(crate) fn header(&self, title: &str) -> String {
-        let mut out = format!("{title}\n");
-        out.push_str(&key_values(&self.rows()));
+    /// It goes to stderr, ahead of the progress display.
+    pub(crate) fn header(&self, heading: &str) -> String {
+        let mut out = format!("{}\n", title(heading, Stream::Stderr));
+        out.push_str(&key_values(&self.rows(), Stream::Stderr));
         out
     }
 }
 
-/// Renders `label  value` rows with the values aligned, each line indented by two spaces.
-pub(crate) fn key_values(rows: &[(&str, String)]) -> String {
-    let width = rows.iter().map(|(label, _)| label.len()).max().unwrap_or(0);
+/// Renders `label  value` rows with the values aligned, each line indented by two spaces; labels
+/// are dimmed on a colour terminal.
+pub(crate) fn key_values(rows: &[(&str, String)], stream: Stream) -> String {
+    let width = rows.iter().map(|(label, _)| label.chars().count()).max().unwrap_or(0);
     let mut out = String::new();
     for (label, value) in rows {
-        let _ = writeln!(out, "  {label:<width$}  {value}");
+        let label = stream.style(format!("{label:<width$}")).dim();
+        let _ = writeln!(out, "  {label}  {value}");
     }
     out
 }
@@ -281,23 +311,13 @@ pub(crate) fn summary_table(rows: &[(&str, usize)], elapsed: Duration) -> String
     let mut table = Table::new();
     table.load_style(UTF8_FULL_CONDENSED.with_rounded_corners());
     for (label, count) in rows {
-        table.add_row(vec![(*label).to_owned(), count.to_string()]);
+        table.add_row(vec![(*label).to_owned(), crate::format::count(*count as u64)]);
     }
-    table.add_row(vec!["total time".to_owned(), duration(elapsed)]);
+    table.add_row(vec!["total time".to_owned(), crate::format::duration(elapsed)]);
     if let Some(column) = table.column_mut(1) {
         column.set_cell_alignment(CellAlignment::Right);
     }
     table.to_string()
-}
-
-/// `12.3s`, `4m 05s` or `2h 03m`.
-fn duration(elapsed: Duration) -> String {
-    let seconds = elapsed.as_secs();
-    match seconds {
-        0..60 => format!("{:.1}s", elapsed.as_secs_f32()),
-        60..3600 => format!("{}m {:02}s", seconds / 60, seconds % 60),
-        _ => format!("{}h {:02}m", seconds / 3600, seconds % 3600 / 60),
-    }
 }
 
 /// Renders [`Progress`] events: a spinner and progress bars on terminals, plain lines otherwise.
@@ -370,7 +390,7 @@ impl Reporter {
         if stderr_is_terminal() {
             Self {
                 lines: Lines::Live,
-                live: Mutex::new(Some(Live::new(colors_enabled(true)))),
+                live: Mutex::new(Some(Live::new(stderr_colors()))),
                 unit,
             }
         } else {
@@ -383,7 +403,7 @@ impl Reporter {
     pub(crate) fn stdout() -> Self {
         Self {
             lines: Lines::Plain(Mutex::new(Box::new(std::io::stdout()))),
-            live: Mutex::new(stderr_is_terminal().then(|| Live::new(colors_enabled(true)))),
+            live: Mutex::new(stderr_is_terminal().then(|| Live::new(stderr_colors()))),
             unit: "pages",
         }
     }
@@ -440,6 +460,11 @@ impl Reporter {
         match &self.lines {
             Lines::Live => match self.live().as_ref() {
                 Some(live) => {
+                    let line = if live.colors {
+                        highlight(line)
+                    } else {
+                        line.to_owned()
+                    };
                     let _ = live.multi.println(line);
                 }
                 None => eprintln!("{line}"),
@@ -486,7 +511,7 @@ fn in_flight<'a>(targets: impl Iterator<Item = &'a Target>) -> String {
             } else {
                 ""
             };
-            format!("{} ({approximate}{} p)", target.label, target.pages)
+            format!("{} ({approximate}{} p)", target.label, crate::format::count(u64::from(target.pages)))
         })
         .collect();
     if targets.len() > LANE_NAMES {
@@ -552,7 +577,14 @@ impl Live {
         } else {
             format!("{{bar:{BAR_WIDTH}}}")
         };
-        style(&format!("{{prefix:>8}} [{bar}] {{pos:>6}}/{{len:<6}} {{wide_msg}}")).progress_chars("=> ")
+        style(&format!("{{prefix:>8}} [{bar}] {{done:>6}}/{{total:<6}} {{wide_msg}}"))
+            .with_key("done", |state: &ProgressState, out: &mut dyn std::fmt::Write| {
+                let _ = out.write_str(&crate::format::count(state.pos()));
+            })
+            .with_key("total", |state: &ProgressState, out: &mut dyn std::fmt::Write| {
+                let _ = out.write_str(&crate::format::count(state.len().unwrap_or(0)));
+            })
+            .progress_chars("=> ")
     }
 
     fn planned(&mut self, targets: &[TargetWeight]) {
@@ -664,7 +696,7 @@ impl Live {
         let elapsed = self.started.map(|started| started.elapsed()).unwrap_or_default();
         let extract = self.lanes.get(&Lane::Extract).map(|lane| (lane.done, lane.total));
         let left = remaining_time(elapsed, extract, (self.overall_done, self.overall_total))
-            .map_or_else(|| "estimating".to_owned(), |left| format!("about {} left", duration(left)));
+            .map_or_else(|| "estimating".to_owned(), |left| format!("about {} left", crate::format::duration(left)));
         // Without lanes (eval), the overall bar names what is in flight.
         let names = if self.lanes.values().any(|lane| lane.bar.is_some()) {
             String::new()
@@ -673,7 +705,7 @@ impl Live {
         };
         overall.set_length(self.overall_total);
         overall.set_position(self.overall_done.min(self.overall_total));
-        overall.set_message(format!("{unit}  {} elapsed, {left}  {names}", duration(elapsed)));
+        overall.set_message(format!("{unit}  {} elapsed, {left}  {names}", crate::format::duration(elapsed)));
     }
 }
 
@@ -916,7 +948,7 @@ mod tests {
         let table = summary_table(&[("indexed", 10), ("failed", 1)], Duration::from_secs(75));
         assert!(table.contains("indexed") && table.contains("10"), "{table}");
         assert!(table.contains("total time") && table.contains("1m 15s"), "{table}");
-        assert_eq!(duration(Duration::from_millis(12_340)), "12.3s");
-        assert_eq!(duration(Duration::from_secs(7380)), "2h 03m");
+        let large = summary_table(&[("indexed", 12_345)], Duration::from_secs(1));
+        assert!(large.contains("12.3K"), "{large}");
     }
 }

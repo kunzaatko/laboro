@@ -90,7 +90,6 @@ expression: "serde_json::to_string_pretty(&report).expect(\"serializes\")"
   },
   "index_cost": {
     "status": "ok",
-    "currency": "USD",
     "indexes": {
       "main": {
         "attachments": 100,

@@ -7,7 +7,8 @@ use std::collections::BTreeMap;
 use comfy_table::{CellAlignment, Table, presets::UTF8_FULL_CONDENSED};
 use serde::Serialize;
 
-use crate::semantic::usage::{Key, Kind, Ledger, PriceBook, Quantities, Tally, UsageReport, format_cost};
+use super::output::{Stream, key_values, title};
+use crate::semantic::usage::{Key, Kind, Ledger, PriceBook, Quantities, Tally, UsageReport};
 use crate::semantic::usage_log::Line;
 use crate::text::safe_text;
 
@@ -33,9 +34,9 @@ pub(crate) fn tokens_text(kind: Kind, total: &Quantities) -> String {
         if all_unknown {
             "unknown".to_owned()
         } else if total.unreported > 0 {
-            format!("{count} + unknown")
+            format!("{} + unknown", crate::format::count(count))
         } else {
-            count.to_string()
+            crate::format::count(count)
         }
     };
     match kind {
@@ -50,13 +51,13 @@ fn searches(count: u64) -> String {
     if count == 1 {
         "1 search".to_owned()
     } else {
-        format!("{count} searches")
+        format!("{} searches", crate::format::count(count))
     }
 }
 
 /// A cost cell, marked when some of it was reported by the provider.
-fn cost_text(cost: Option<f64>, tally: &Tally, currency: &str) -> String {
-    let text = format_cost(cost, currency);
+fn cost_text(cost: Option<f64>, tally: &Tally) -> String {
+    let text = crate::format::usd(cost);
     if tally.has_reported_cost() && cost.is_some() {
         format!("{text} (reported)")
     } else {
@@ -70,9 +71,9 @@ fn entry_row(label: String, key: &Key, tally: &Tally, prices: &PriceBook) -> Row
         depth: 1,
         label,
         kind: Some(key.kind),
-        requests: total.requests.to_string(),
+        requests: crate::format::count(total.requests),
         tokens: tokens_text(key.kind, &total),
-        cost: cost_text(prices.cost(key, tally), tally, &prices.currency),
+        cost: cost_text(prices.cost(key, tally), tally),
     }
 }
 
@@ -84,7 +85,7 @@ fn group_row(label: String, entries: &[(&Key, &Tally)], prices: &PriceBook) -> R
         kind: None,
         requests: String::new(),
         tokens: String::new(),
-        cost: format_cost(cost, &prices.currency),
+        cost: crate::format::usd(cost),
     }
 }
 
@@ -239,8 +240,6 @@ pub(crate) struct UsageSummary {
     pub(crate) log: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) since: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) command: Option<String>,
     /// Lines summed.
     pub(crate) lines: usize,
     /// Lines that could not be read.
@@ -273,24 +272,32 @@ impl UsageSummary {
         if let Some(since) = &self.since {
             scope.push(format!("since {since}"));
         }
-        if let Some(command) = &self.command {
-            scope.push(format!("command {}", safe_text(command)));
-        }
         let mut out = format!(
-            "laboro usage\n{}",
-            super::output::key_values(&[
-                ("log", safe_text(&self.log)),
-                ("lines", format!("{} ({} unreadable)", self.lines, self.malformed)),
-                (
-                    "scope",
-                    if scope.is_empty() {
-                        "everything".to_owned()
-                    } else {
-                        scope.join(", ")
-                    }
-                ),
-                ("prices", format!("configured, in {}", safe_text(&prices.currency))),
-            ])
+            "{}\n{}",
+            title("laboro usage", Stream::Stdout),
+            key_values(
+                &[
+                    ("log", safe_text(&self.log)),
+                    (
+                        "lines",
+                        format!(
+                            "{} ({} unreadable)",
+                            crate::format::count(self.lines as u64),
+                            crate::format::count(self.malformed as u64)
+                        ),
+                    ),
+                    (
+                        "scope",
+                        if scope.is_empty() {
+                            "everything".to_owned()
+                        } else {
+                            scope.join(", ")
+                        }
+                    ),
+                    ("prices", "configured prices, in US dollars".to_owned()),
+                ],
+                Stream::Stdout,
+            )
         );
         if self.lines == 0 {
             out.push_str("\nNothing recorded.\n");
@@ -321,7 +328,6 @@ mod tests {
 
     fn prices() -> PriceBook {
         PriceBook {
-            currency: "USD".into(),
             prices: BTreeMap::from([(
                 (Kind::Embedding, "qwen3".to_owned()),
                 (
@@ -383,10 +389,10 @@ mod tests {
         let labels: Vec<&str> = rows.iter().map(|row| row.label.as_str()).collect();
         assert_eq!(labels, ["main", "body › qwen3", "paper › qwen3", "enrichment › gemma4:e2b"]);
         assert_eq!(rows[0].cost, "unknown", "enrichment has no price");
-        assert_eq!(rows[1].cost, "0.0024 USD");
+        assert_eq!(rows[1].cost, "$0.0024");
         assert_eq!(rows[3].tokens, "900 in, 40 out");
         let text = lines("index: spent ", &rows);
-        assert!(text.contains("index: spent main › body › qwen3: 1 request, 120000 tokens, 0.0024 USD\n"), "{text}");
+        assert!(text.contains("index: spent main › body › qwen3: 1 request, 120K tokens, $0.0024\n"), "{text}");
         let table = table("spent", &rows);
         assert!(table.contains("  body › qwen3"), "{table}");
         let endpoints: Vec<String> = endpoint_rows(&indexing(), &prices()).into_iter().map(|row| row.label).collect();

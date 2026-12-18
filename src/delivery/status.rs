@@ -12,8 +12,9 @@ use std::path::Path;
 
 use serde::Serialize;
 
-use super::output::{ConfigSummary, key_values};
+use super::output::{ConfigSummary, Stream, key_values, title};
 use crate::config::ResolvedConfig;
+use crate::format;
 use crate::semantic::cache::{MineruCache, Usage};
 use crate::semantic::embedding_cache::EmbeddingCache;
 use crate::semantic::enrich;
@@ -22,7 +23,7 @@ use crate::semantic::profiles::{IndexConfig, Level, Profiles, VectorKind};
 use crate::semantic::progress::{Progress, Step};
 use crate::semantic::qdrant::{CollectionStatus, QdrantStore};
 use crate::semantic::sync::{self, Coverage};
-use crate::semantic::usage::{Key, Kind, PriceBook, Recorded, Tally, format_cost};
+use crate::semantic::usage::{Key, Kind, PriceBook, Recorded, Tally};
 use crate::text::safe_text;
 use crate::zotero::driver::ZoteroDriver;
 
@@ -121,7 +122,6 @@ pub(crate) struct StatusReport {
 /// What each index cost to make and what the rest of the scope would cost.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub(crate) struct IndexCosts {
-    pub(crate) currency: String,
     /// By index name.
     pub(crate) indexes: BTreeMap<String, IndexCost>,
 }
@@ -577,7 +577,6 @@ async fn coverage(
         costs.insert(index.name.clone(), cost);
     }
     let costs = IndexCosts {
-        currency: prices.currency,
         indexes: costs,
     };
     Ok((coverage, Section::Ok(costs)))
@@ -621,18 +620,19 @@ impl StatusReport {
         };
         let mut rows = self.configuration.rows();
         rows.push(("scope", scope));
-        let mut out = format!("laboro index status\n{}", key_values(&rows));
+        let mut out =
+            format!("{}\n{}", title("laboro index status", Stream::Stdout), key_values(&rows, Stream::Stdout));
         section(&mut out, "Qdrant", &self.qdrant, |status| {
             let mut rows = vec![("server".to_owned(), status.server_version.clone())];
             for (name, collection) in &status.indexes {
                 let state = if !collection.exists {
                     "does not exist".to_owned()
                 } else if collection.differences.is_empty() {
-                    format!("{} points, vectors match", collection.points.unwrap_or(0))
+                    format!("{}, vectors match", format::counted(collection.points.unwrap_or(0), "point"))
                 } else {
                     format!(
-                        "{} points, vectors differ ({}); run `laboro index rebuild --index {name}`",
-                        collection.points.unwrap_or(0),
+                        "{}, vectors differ ({}); run `laboro index rebuild --index {name}`",
+                        format::counted(collection.points.unwrap_or(0), "point"),
                         collection.differences.join("; ")
                     )
                 };
@@ -642,35 +642,41 @@ impl StatusReport {
         });
         section(&mut out, "Zotero", &self.zotero, |listing| {
             vec![
-                ("PDF attachments".to_owned(), listing.pdf_attachments.to_string()),
-                ("skipped".to_owned(), listing.skipped.to_string()),
-                ("failed lookups".to_owned(), listing.failed.to_string()),
+                ("PDF attachments".to_owned(), format::count(listing.pdf_attachments as u64)),
+                ("skipped".to_owned(), format::count(listing.skipped as u64)),
+                ("failed lookups".to_owned(), format::count(listing.failed as u64)),
             ]
         });
         section(&mut out, "Coverage", &self.coverage, |coverage| {
             let mut rows = Vec::new();
             for (name, coverage) in coverage {
-                let share = coverage.up_to_date_percent.map_or_else(String::new, |percent| format!(" ({percent:.1}%)"));
+                let share = coverage
+                    .up_to_date_percent
+                    .map_or_else(String::new, |percent| format!(" ({})", format::percent(percent / 100.0)));
                 let mut parts = vec![
-                    format!("{} up to date{share}", coverage.up_to_date),
-                    format!("{} to re-index", coverage.reindex),
-                    format!("{} metadata updates", coverage.update_metadata),
-                    format!("{} not indexed", coverage.not_indexed),
+                    format!("{} up to date{share}", format::count(coverage.up_to_date as u64)),
+                    format!("{} to re-index", format::count(coverage.reindex as u64)),
+                    format!("{} metadata updates", format::count(coverage.update_metadata as u64)),
+                    format!("{} not indexed", format::count(coverage.not_indexed as u64)),
                 ];
                 if self.scope.all {
                     parts.push(coverage.no_longer_in_library.map_or_else(
                         || "not in library unknown (incomplete listing)".to_owned(),
-                        |count| format!("{count} not in library"),
+                        |count| format!("{} not in library", format::count(count as u64)),
                     ));
                 }
                 rows.push((format!("{name} chunks"), parts.join(", ")));
                 if let Some(documents) = &coverage.documents {
                     let mut parts = vec![
-                        format!("{} of {} up to date", documents.up_to_date, documents.items),
-                        format!("{} to write", documents.to_write),
+                        format!(
+                            "{} of {} up to date",
+                            format::count(documents.up_to_date as u64),
+                            format::count(documents.items as u64)
+                        ),
+                        format!("{} to write", format::count(documents.to_write as u64)),
                     ];
                     if let Some(count) = documents.no_longer_in_library {
-                        parts.push(format!("{count} not in library"));
+                        parts.push(format!("{} not in library", format::count(count as u64)));
                     }
                     rows.push((format!("{name} documents"), parts.join(", ")));
                 }
@@ -686,27 +692,26 @@ impl StatusReport {
     }
 }
 
-/// `12.5` or `1234`: rates with one decimal.
-fn rate(value: f64) -> String {
-    format!("{value:.1}")
-}
-
 /// Per index: each dense vector and the enrichment with what is recorded and its rate, then the
 /// estimate for the rest of the scope, then the index's totals.
 fn cost_rows(costs: &IndexCosts) -> Vec<(String, String)> {
-    let currency = &costs.currency;
-    let cost = |cost: Option<f64>| format_cost(cost, currency);
+    let cost = crate::format::usd;
     let mut rows = Vec::new();
     for (name, index) in &costs.indexes {
         for (vector, usage) in &index.vectors {
             let label = format!("{name} › {vector} › {}", usage.endpoint);
             let recorded = match usage.tokens {
-                Some(tokens) => format!("{tokens} tokens in {} points, {}", usage.points, cost(usage.cost)),
+                Some(tokens) => format!(
+                    "{} in {}, {}",
+                    format::counted(tokens, "token"),
+                    format::counted(usage.points, "point"),
+                    cost(usage.cost)
+                ),
                 None => "no usage recorded".to_owned(),
             };
             let per = match (usage.tokens_per_page, usage.tokens_per_document) {
-                (Some(rate_), _) => format!("; {} tokens per page", rate(rate_)),
-                (_, Some(rate_)) => format!("; {} tokens per document", rate(rate_)),
+                (Some(rate_), _) => format!("; {} tokens per page", format::rate(rate_)),
+                (_, Some(rate_)) => format!("; {} tokens per document", format::rate(rate_)),
                 _ => String::new(),
             };
             rows.push((label, format!("{recorded}{per}")));
@@ -717,7 +722,14 @@ fn cost_rows(costs: &IndexCosts) -> Vec<(String, String)> {
             if units > 0 {
                 let estimate = usage.estimate.map_or_else(
                     || "unavailable (nothing recorded yet)".to_owned(),
-                    |estimate| format!("{} tokens, {} for {units} {noun}", estimate.tokens, cost(estimate.cost)),
+                    |estimate| {
+                        format!(
+                            "{}, {} for {} {noun}",
+                            format::counted(estimate.tokens, "token"),
+                            cost(estimate.cost),
+                            format::count(units)
+                        )
+                    },
                 );
                 rows.push(("  estimate".to_owned(), estimate));
             }
@@ -726,14 +738,18 @@ fn cost_rows(costs: &IndexCosts) -> Vec<(String, String)> {
             let label = format!("{name} › enrichment › {}", safe_text(&enrichment.model));
             let recorded = match (enrichment.input_tokens, enrichment.output_tokens) {
                 (Some(input), Some(output)) => format!(
-                    "{input} in, {output} out tokens in {} points, {}",
-                    enrichment.points,
+                    "{} in, {} out tokens in {}, {}",
+                    format::count(input),
+                    format::count(output),
+                    format::counted(enrichment.points, "point"),
                     cost(enrichment.cost)
                 ),
                 _ => "no usage recorded".to_owned(),
             };
             let per = match (enrichment.input_tokens_per_page, enrichment.output_tokens_per_page) {
-                (Some(input), Some(output)) => format!("; {} in, {} out per page", rate(input), rate(output)),
+                (Some(input), Some(output)) => {
+                    format!("; {} in, {} out per page", format::rate(input), format::rate(output))
+                }
                 _ => String::new(),
             };
             rows.push((label, format!("{recorded}{per}")));
@@ -742,11 +758,11 @@ fn cost_rows(costs: &IndexCosts) -> Vec<(String, String)> {
                     || "unavailable (nothing recorded yet)".to_owned(),
                     |estimate| {
                         format!(
-                            "{} in, {} out tokens, {} for {} pages",
-                            estimate.input_tokens,
-                            estimate.output_tokens,
+                            "{} in, {} out tokens, {} for {}",
+                            format::count(estimate.input_tokens),
+                            format::count(estimate.output_tokens),
                             cost(estimate.cost),
-                            index.estimate.pages
+                            format::counted(index.estimate.pages, "page")
                         )
                     },
                 );
@@ -783,36 +799,34 @@ fn cost_rows(costs: &IndexCosts) -> Vec<(String, String)> {
     rows
 }
 
-/// `1 PDF`, `2 PDFs`.
-fn counted<T: std::fmt::Display + PartialEq + From<u8>>(count: T, noun: &str) -> String {
-    let plural = if count == T::from(1) {
-        ""
-    } else {
-        "s"
-    };
-    format!("{count} {noun}{plural}")
+/// `1 PDF`, `2 PDFs`, `1.2K pages`.
+fn counted(count: impl TryInto<u64>, noun: &str) -> String {
+    format::counted(count.try_into().unwrap_or(u64::MAX), noun)
 }
 
 fn cache_rows(cache: &CacheSection, noun: &str) -> Vec<(String, String)> {
     vec![
-        ("entries".to_owned(), format!("{} {noun}, {}", cache.usage.entries, indicatif::HumanBytes(cache.usage.bytes))),
+        (
+            "entries".to_owned(),
+            format!("{} {noun}, {}", format::count(cache.usage.entries), format::bytes(cache.usage.bytes)),
+        ),
         ("directory".to_owned(), cache.directory.clone()),
     ]
 }
 
-fn section<T>(out: &mut String, title: &str, section: &Section<T>, rows: impl FnOnce(&T) -> Vec<(String, String)>) {
+fn section<T>(out: &mut String, heading: &str, section: &Section<T>, rows: impl FnOnce(&T) -> Vec<(String, String)>) {
     out.push('\n');
-    out.push_str(title);
+    out.push_str(&title(heading, Stream::Stdout));
     out.push('\n');
     match section {
         Section::Ok(value) => {
             let rows = rows(value);
             let rows: Vec<(&str, String)> = rows.iter().map(|(label, value)| (label.as_str(), value.clone())).collect();
-            out.push_str(&key_values(&rows));
+            out.push_str(&key_values(&rows, Stream::Stdout));
         }
         Section::Error {
             error,
-        } => out.push_str(&key_values(&[("error", error.clone())])),
+        } => out.push_str(&key_values(&[("error", error.clone())], Stream::Stdout)),
     }
 }
 
@@ -827,7 +841,6 @@ mod tests {
 
     fn prices() -> PriceBook {
         PriceBook {
-            currency: "USD".into(),
             prices: BTreeMap::from([(
                 (Kind::Embedding, "qwen3".to_owned()),
                 (
@@ -973,7 +986,6 @@ mod tests {
                 coverage
             })])),
             index_cost: Section::Ok(IndexCosts {
-                currency: "USD".into(),
                 indexes: BTreeMap::from([("main".to_owned(), partly_indexed())]),
             }),
             mineru_cache: Section::Ok(CacheSection {
@@ -1024,7 +1036,7 @@ mod tests {
         assert_eq!(json["mineru_cache"]["entries"], 47);
         let text = report.text();
         assert!(text.contains("Qdrant\n  error  Qdrant at http://localhost:6334: connection refused\n"), "{text}");
-        assert!(text.contains("MinerU cache\n  entries    47 results, 117.74 MiB\n"), "{text}");
+        assert!(text.contains("MinerU cache\n  entries    47 results, 117.7 MiB\n"), "{text}");
     }
 
     #[test]
@@ -1048,26 +1060,21 @@ mod tests {
         assert!(text.contains("  profiles       hybrid, papers\n  scope          --all\n"), "{text}");
         assert!(
             text.contains(
-                "  main chunks     40 up to date (80.0%), 3 to re-index, 0 metadata updates, 7 not indexed, 1 not in \
+                "  main chunks     40 up to date (80%), 3 to re-index, 0 metadata updates, 7 not indexed, 1 not in \
                  library\n"
             ),
             "{text}"
         );
         assert!(text.contains("  main documents  58 of 60 up to date, 2 to write, 0 not in library\n"), "{text}");
-        assert!(text.contains("  index main  laboro_main 5120 points, vectors match\n"), "{text}");
-        assert!(text.contains("Embedding cache\n  entries    94 vector files, 8.58 MiB\n"), "{text}");
+        assert!(text.contains("  index main  laboro_main 5.1K points, vectors match\n"), "{text}");
+        assert!(text.contains("Embedding cache\n  entries    94 vector files, 8.6 MiB\n"), "{text}");
         assert!(
-            text.contains(
-                "  main › body › qwen3                 400000 tokens in 100 points, 0.008 USD; 400.0 tokens per page\n"
-            ),
+            text.contains("  main › body › qwen3             400K tokens in 100 points, $0.008; 400 tokens per page\n"),
             "{text}"
         );
+        assert!(text.contains("    estimate                      240K tokens, $0.0048 for 600 pages\n"), "{text}");
         assert!(
-            text.contains("    estimate                          240000 tokens, 0.0048 USD for 600 pages\n"),
-            "{text}"
-        );
-        assert!(
-            text.contains("  main to index                       50 PDFs (600 pages), 5 documents: unknown\n"),
+            text.contains("  main to index                   50 PDFs (600 pages), 5 documents: unknown\n"),
             "{text}"
         );
     }

@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use crate::semantic::profiles::Level;
 use crate::semantic::progress::{Progress, TargetWeight};
 use crate::semantic::search::{SearchError, SearchHit, Searcher, SemanticFilters};
-use crate::semantic::usage::{Kind, Ledger, PriceBook, format_cost};
+use crate::semantic::usage::{Kind, Ledger, PriceBook};
 use crate::text::safe_text;
 
 /// Hits retrieved per query unless `--limit` says otherwise.
@@ -297,7 +297,7 @@ pub(crate) fn table(reports: &[Report], prices: &PriceBook) -> String {
         return out;
     };
     let spent: Vec<_> = reports.iter().map(|report| spend(report, prices)).collect();
-    let costs: Vec<String> = spent.iter().map(|(.., cost)| format_cost(*cost, "").trim().to_owned()).collect();
+    let costs: Vec<String> = spent.iter().map(|(.., cost)| crate::format::usd(*cost)).collect();
     let width = reports
         .iter()
         .map(|report| report.profile.chars().count())
@@ -347,20 +347,20 @@ pub(crate) fn table(reports: &[Report], prices: &PriceBook) -> String {
     row("recall@20", &|report| format!("{:.3}", report.recall.at_20));
     row("mrr", &|report| format!("{:.3}", report.mrr));
     row("ndcg@10", &|report| format!("{:.3}", report.ndcg_at_10));
-    row("latency mean ms", &|report| format!("{:.0}", report.latency.mean_ms));
-    row("latency p95 ms", &|report| format!("{:.0}", report.latency.p95_ms));
+    row("latency mean", &|report| crate::format::millis(report.latency.mean_ms));
+    row("latency p95", &|report| crate::format::millis(report.latency.p95_ms));
     for (label, kind) in &kind_labels {
         row(label, &|report| {
             report.by_kind.get(*kind).map_or_else(|| "-".to_owned(), |stats| format!("{:.3}", stats.recall_at_10))
         });
     }
     let position = |report: &Report| reports.iter().position(|other| std::ptr::eq(other, report)).unwrap_or(0);
-    row("requests", &|report| spent[position(report)].0.to_string());
-    row("query tokens", &|report| spent[position(report)].1.map_or_else(|| "unknown".to_owned(), |t| t.to_string()));
+    row("requests", &|report| crate::format::count(spent[position(report)].0));
+    row("query tokens", &|report| spent[position(report)].1.map_or_else(|| "unknown".to_owned(), crate::format::count));
     if spent.iter().any(|(_, _, searches, _)| *searches > 0) {
-        row("rerank searches", &|report| spent[position(report)].2.to_string());
+        row("rerank searches", &|report| crate::format::count(spent[position(report)].2));
     }
-    row(&format!("cost {}", safe_text(&prices.currency)), &|report| costs[position(report)].clone());
+    row("cost", &|report| costs[position(report)].clone());
     out
 }
 
@@ -626,10 +626,7 @@ mod tests {
                 .record(key(Kind::Embedding, "qwen3"), &crate::semantic::usage::Tally::of(Kind::Embedding, &tokens));
             hybrid.spent.record(key(Kind::Rerank, "bge"), &crate::semantic::usage::Tally::of(Kind::Rerank, &tokens));
         }
-        let prices = PriceBook {
-            currency: "USD".into(),
-            ..PriceBook::default()
-        };
+        let prices = PriceBook::default();
         let table = table(&[dense.clone(), hybrid], &prices);
         assert!(table.contains("  #  kind             dense    hybrid  query"), "{table}");
         assert!(table.contains("  1  notation             2         1  query 1"), "{table}");
@@ -642,7 +639,7 @@ mod tests {
         assert!(table.contains("\nrequests                        0         4\n"), "{table}");
         assert!(table.contains("\nquery tokens                    0        28\n"), "{table}");
         assert!(table.contains("\nrerank searches                 0         2\n"), "{table}");
-        assert!(table.contains("\ncost USD                     0.00   unknown\n"), "{table}");
+        assert!(table.contains("\ncost                           $0   unknown\n"), "{table}");
         let json = serde_json::to_value(&dense).expect("json");
         assert_eq!(json["profile"], "dense");
         assert_eq!(json["recall"]["@10"], 0.5);

@@ -206,7 +206,7 @@ one index) and compare retrieval profiles over them with
 | `[rerankers.NAME]` | rerank endpoints (Cohere-style `/rerank`) | [Search](search.md#rerank) |
 | `[retrieval]`, `[retrieval.NAME]` | retrieval profiles and the default one | [Search](search.md#retrieval-profiles) |
 | `[translator]` | the Zotero translation server URL, lookup timeout and concurrency | [Adding and enriching items](items.md#the-translation-server) |
-| `[usage]` | the currency label of costs and whether the usage log is written | [Indexing](indexing.md#costs) |
+| `[usage]` | whether the usage log is written (costs are in US dollars) | [Indexing](indexing.md#costs) |
 
 `library_id = "0"` means the local library of the running Zotero. For web
 access and writes, set it to your numeric user ID (or a group ID with
