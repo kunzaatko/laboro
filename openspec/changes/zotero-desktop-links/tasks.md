@@ -3,7 +3,7 @@
 - [x] 1.1 Link builders (library part from the configured identity) with unit tests for user and group libraries.
 - [x] 1.2 `links` payload root; `parent_hash` covers it; payload snapshot updated.
 - [x] 1.3 Hits carry `links`; server instructions and point-schema docs explain them.
-- [ ] 1.4 Verify on the test library that `?page=N` opens physical page N, including a PDF with roman-numbered front matter.
+- [x] 1.4 Verify on the test library that `?page=N` opens physical page N, including a PDF with roman-numbered front matter.
 
 ## 2. Resource scheme
 
