@@ -85,6 +85,7 @@ base_url = "http://127.0.0.1:8080/v1"
 model = "bge-reranker-v2-m3"
 concurrency = 1            # requests in flight
 # api_key_env = "COHERE_API_KEY"
+# price_per_thousand_searches = 2.0   # see Costs in Indexing; a request without reported units is one search
 ```
 
 A profile's `rerank = { reranker = "bge", candidates = 50 }` fetches
@@ -188,11 +189,13 @@ resources (`laboro://docs/semantic/retrieval-profiles`,
 
 `index search` runs one query from the command line, through the same path as
 the MCP tool, and prints the hits with their score, level, item, pages, page
-link and the start of the text, or the hits as JSON with `--json`:
+link and the start of the text, then what the search spent, or with `--json`
+`{"hits": [...], "usage": {...}}`, the hits as the MCP tool returns them:
 
 ```bash
 laboro index search "How is the illumination phase estimated?"
 laboro index search --profile notation "S-system" --limit 5 --json
 ```
 
-It reads only: no lock, no writes.
+It takes no lock and writes nothing but its line of the
+[usage log](indexing.md#the-usage-log).

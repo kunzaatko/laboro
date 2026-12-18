@@ -66,7 +66,7 @@ src/zotero/                  # bounded Zotero capability (local reads, web write
 src/config/                  # strict TOML grammar and resolution
 src/semantic/                # mineru/{client,document,chunker}, cache, payload,
                              # index (fingerprint/point IDs), embedding, qdrant,
-                             # extract, sync, search, lock
+                             # extract, sync, search, lock, usage, usage_log
 src/httpmock_client_tests.rs # unit tests with Progenitor-generated httpmock helpers
 build.rs, build_support/     # Progenitor client + httpmock helper generation
 openapi/                     # Zotero web API OpenAPI spec
@@ -125,6 +125,9 @@ edits:
   search runs one profile per call.
 - Zotero reads are local-first with authenticated web fallback; Zotero writes
   use the web API (hybrid routing).
+- Model usage is recorded (`index.usage` per point, the caches, the
+  append-only `<cache_dir>/usage.jsonl`) and priced at report time; the log is
+  never index state and a failed write only warns.
 - Secrets are referenced by environment variable name in configuration and are
   never logged or printed.
 
