@@ -2,21 +2,26 @@
 #
 # Three tiers, chosen with `--profile`:
 #
-# - `default` (local development, `just test`): unit, snapshot and read
-#   integration tests. The read suite needs Zotero running with the local API
-#   enabled and the seeded fixtures (`just test-integration-read-bootstrap`).
+# - `default` (local development, `just test`): unit, snapshot, read
+#   integration tests and the local write tests. The read suite needs Zotero
+#   running with the local API enabled and the seeded fixtures
+#   (`just test-integration-read-bootstrap`). The local write tests
+#   (`local_write_integration`) write isolated fixtures through the local API of
+#   the running Zotero (Zotero 10, test profile) and clean them up; they need a
+#   stored local key (`laboro zotero authorize`) and skip without one.
 # - `ci` (GitHub Actions): unit and snapshot tests only. CI has no Zotero
 #   desktop and no API key.
 # - `gate` (final gate before merging or releasing, `just test-gate`):
-#   everything, including the write suite against the live Zotero web API. The
-#   web API answers 403 when it is called often, so the write suite runs only
+#   everything, including the web write subset (`web_write_integration`:
+#   create, patch, conflict, upload, trash) against the live Zotero web API. The
+#   web API answers 403 or 429 when it is called often, so that subset runs only
 #   here.
 #
 # A `-E` filterset on the command line is intersected with the profile's
 # `default-filter`; pass `--ignore-default-filter` to bypass it.
 
 [profile.default]
-default-filter = 'not test(/write_integration/)'
+default-filter = 'not test(/web_write_integration/)'
 # Integration tests can be slow due to network calls to the Zotero API.
 slow-timeout = { period = "30s", terminate-after = 2 }
 

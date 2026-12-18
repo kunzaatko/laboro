@@ -137,7 +137,7 @@ test-snapshots:
         echo "{{ ok }} Snapshot tests passed." >&2
     end
 
-[doc("Run unit, snapshot and read integration tests (needs Zotero on the test profile); no web API writes")]
+[doc("Run unit, snapshot, read and local write integration tests (needs Zotero on the test profile); no web API writes")]
 [group("test")]
 [script("fish")]
 test: test-examples test-snapshots
@@ -179,12 +179,19 @@ test-integration-read:
     echo "{{ progress }} Running read integration tests..." >&2
     cargo nextest run --workspace -E 'package(laboro-tests) & test(read_integration)' --no-fail-fast
 
-[doc("Run write integration tests")]
+[doc("Run the write integration tests through the local API (needs a key from `laboro zotero authorize`)")]
 [group("test")]
 [script("fish")]
 test-integration-write:
-    echo "{{ progress }} Running write integration tests..." >&2
-    cargo nextest run --workspace --profile gate -E 'package(laboro-tests) & test(write_integration)' --no-fail-fast -j 4
+    echo "{{ progress }} Running local write integration tests..." >&2
+    cargo nextest run --workspace -E 'package(laboro-tests) & test(local_write_integration)' --no-fail-fast
+
+[doc("Run the web write integration subset against the live Zotero web API (rate limited: final gate only)")]
+[group("test")]
+[script("fish")]
+test-integration-write-web:
+    echo "{{ progress }} Running web write integration tests..." >&2
+    cargo nextest run --workspace --profile gate -E 'package(laboro-tests) & test(web_write_integration)' --no-fail-fast -j 4
 
 [doc("Run all integration tests (read + write)")]
 [group("test")]
