@@ -88,6 +88,63 @@ expression: "serde_json::to_string_pretty(&report).expect(\"serializes\")"
       }
     }
   },
+  "index_cost": {
+    "status": "ok",
+    "currency": "USD",
+    "indexes": {
+      "main": {
+        "attachments": 100,
+        "pages": 1000,
+        "points_without_usage": 1,
+        "vectors": {
+          "body": {
+            "level": "chunk",
+            "endpoint": "qwen3",
+            "model": "qwen3-embedding:0.6b",
+            "points": 100,
+            "tokens": 400000,
+            "cost": 0.008,
+            "tokens_per_page": 400.0,
+            "estimate": {
+              "tokens": 240000,
+              "cost": 0.0048
+            }
+          },
+          "paper": {
+            "level": "document",
+            "endpoint": "qwen3",
+            "model": "qwen3-embedding:0.6b",
+            "points": 10,
+            "tokens": 1000,
+            "cost": 0.00002,
+            "tokens_per_document": 100.0,
+            "estimate": {
+              "tokens": 500,
+              "cost": 0.00001
+            }
+          }
+        },
+        "enrichment": {
+          "model": "gemma4:e2b",
+          "points": 0,
+          "input_tokens": null,
+          "output_tokens": null,
+          "cost": null,
+          "input_tokens_per_page": null,
+          "output_tokens_per_page": null,
+          "estimate": null
+        },
+        "cost": null,
+        "estimate": {
+          "pdf_attachments": 50,
+          "pages": 600,
+          "pages_estimated": false,
+          "documents": 5,
+          "cost": null
+        }
+      }
+    }
+  },
   "mineru_cache": {
     "status": "ok",
     "directory": "/cache/laboro/mineru",

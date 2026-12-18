@@ -152,6 +152,18 @@ impl Tally {
         Self::split_by_cost(quantities, reported.cost)
     }
 
+    /// A point's recorded share, counted as one entry.
+    pub(crate) fn of_share(input_tokens: Option<u64>, output_tokens: Option<u64>, cost: Option<f64>) -> Self {
+        let quantities = Quantities {
+            requests: 1,
+            input_tokens: input_tokens.unwrap_or(0),
+            output_tokens: output_tokens.unwrap_or(0),
+            unreported: u64::from(input_tokens.is_none()),
+            ..Quantities::default()
+        };
+        Self::split_by_cost(quantities, cost)
+    }
+
     fn split_by_cost(quantities: Quantities, cost: Option<f64>) -> Self {
         match cost {
             Some(cost) => Self {
@@ -507,6 +519,71 @@ impl PriceBook {
     }
 }
 
+/// What an index's points record in `index.usage`, summed: what the index cost to make.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct Recorded {
+    /// Shares of chunk-level vectors, by vector name; one entry per point.
+    pub(crate) chunk_vectors: BTreeMap<String, Tally>,
+    /// Shares of document-level vectors, by vector name; one entry per point.
+    pub(crate) document_vectors: BTreeMap<String, Tally>,
+    pub(crate) enrichment: Tally,
+    /// Attachments whose chunk points record usage, with the highest page of their points.
+    pub(crate) pages: BTreeMap<String, u64>,
+    /// Document points that record usage.
+    pub(crate) documents: u64,
+    /// Points written before usage was recorded.
+    pub(crate) unrecorded: u64,
+}
+
+impl Recorded {
+    /// Adds one point's payload (`index.level`, `index.usage`, the attachment key, `chunk.pages`).
+    pub(crate) fn add(&mut self, payload: &Value) {
+        let Some(usage) = payload.pointer("/index/usage").filter(|usage| usage.is_object()) else {
+            self.unrecorded += 1;
+            return;
+        };
+        let vectors = if payload.pointer("/index/level").and_then(Value::as_str) == Some("document") {
+            self.documents += 1;
+            &mut self.document_vectors
+        } else {
+            if let Some(key) = payload.pointer("/zotero/attachment/key").and_then(Value::as_str) {
+                let page = payload
+                    .pointer("/chunk/pages")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_u64)
+                    .max()
+                    .unwrap_or(0);
+                let pages = self.pages.entry(key.to_owned()).or_default();
+                *pages = (*pages).max(page);
+            }
+            &mut self.chunk_vectors
+        };
+        for (name, share) in usage.get("vectors").and_then(Value::as_object).into_iter().flatten() {
+            if let Ok(share) = serde_json::from_value::<VectorUsage>(share.clone())
+                && share.is_known()
+            {
+                vectors.entry(name.clone()).or_default().add(&Tally::of_share(share.tokens, None, share.cost));
+            }
+        }
+        if let Some(Ok(share)) =
+            usage.get("enrichment").map(|value| serde_json::from_value::<EnrichmentUsage>(value.clone()))
+            && share.is_known()
+        {
+            // The tokens are unknown unless both counts are.
+            let input = share.input_tokens.filter(|_| share.output_tokens.is_some());
+            let tally = Tally::of_share(input, share.output_tokens, share.cost);
+            self.enrichment.add(&tally);
+        }
+    }
+
+    /// The pages the recorded attachments span.
+    pub(crate) fn total_pages(&self) -> u64 {
+        self.pages.values().sum()
+    }
+}
+
 /// A cost with two decimals from 1 up, and at most three significant digits below (`0.0048`);
 /// `unknown` when absent.
 pub(crate) fn format_cost(cost: Option<f64>, currency: &str) -> String {
@@ -710,6 +787,29 @@ mod tests {
             cost: None,
         });
         assert_eq!((partial.input_tokens, partial.output_tokens), (None, Some(65)));
+    }
+
+    #[test]
+    fn recorded_usage_sums_points_by_level_and_vector() {
+        let mut recorded = Recorded::default();
+        let chunk = |key: &str, pages: &[u64], tokens: u64| {
+            json!({"zotero": {"attachment": {"key": key}}, "chunk": {"pages": pages},
+                   "index": {"level": "chunk", "usage": {"vectors": {"body": {"tokens": tokens}},
+                             "enrichment": {"input_tokens": 100, "output_tokens": 10}}}})
+        };
+        recorded.add(&chunk("A", &[1, 2], 40));
+        recorded.add(&chunk("A", &[7], 60));
+        recorded.add(&chunk("B", &[3], 50));
+        recorded
+            .add(&json!({"index": {"level": "document", "usage": {"vectors": {"paper": {"tokens": 9, "cost": 0.1}}}}}));
+        recorded.add(&json!({"index": {"level": "chunk"}, "zotero": {"attachment": {"key": "C"}}}));
+        assert_eq!(recorded.pages, BTreeMap::from([("A".to_owned(), 7), ("B".to_owned(), 3)]));
+        assert_eq!(recorded.total_pages(), 10);
+        assert_eq!(recorded.chunk_vectors["body"].total().input_tokens, 150);
+        assert_eq!(recorded.chunk_vectors["body"].total().requests, 3, "one entry per point");
+        assert_eq!(recorded.enrichment.total().output_tokens, 30);
+        assert_eq!(recorded.document_vectors["paper"].charged_cost, 0.1);
+        assert_eq!((recorded.documents, recorded.unrecorded), (1, 1));
     }
 
     #[test]

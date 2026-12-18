@@ -546,6 +546,16 @@ fn plan_documents(
 }
 
 impl<'a> Classification<'a> {
+    /// The listed targets the index at `position` of [`Settings::indexes`] would (re-)embed: not
+    /// indexed yet or due for re-indexing.
+    pub(crate) fn to_embed(&self, position: usize) -> Vec<&'a TargetRow> {
+        self.planned
+            .iter()
+            .filter(|item| item.indexes.iter().any(|index| index.index == position && index.action.needs_embedding()))
+            .map(|item| item.row)
+            .collect()
+    }
+
     /// The counts `index status` reports for the index at `position` of [`Settings::indexes`].
     /// Classify with `force` so that the deletion checks count every attachment and item missing
     /// from the listing instead of refusing.
