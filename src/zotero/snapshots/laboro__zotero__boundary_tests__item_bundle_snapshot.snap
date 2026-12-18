@@ -1,0 +1,31 @@
+---
+source: src/zotero/boundary_tests.rs
+expression: "serde_json::to_string_pretty(&bundle).expect(\"serializes\")"
+---
+{
+  "data": {
+    "itemType": "journalArticle",
+    "key": "K2",
+    "title": "Flattened"
+  },
+  "key": "K2",
+  "version": 3,
+  "notes": [
+    {
+      "data": {
+        "itemType": "journalArticle",
+        "key": "N1",
+        "title": "Note"
+      },
+      "key": "N1",
+      "version": 1
+    }
+  ],
+  "fulltext": {
+    "content": "full text",
+    "indexedChars": 1,
+    "indexedPages": 2,
+    "totalChars": 9,
+    "totalPages": 3
+  }
+}

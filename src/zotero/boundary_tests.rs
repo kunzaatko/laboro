@@ -13,7 +13,7 @@
 //!    function that only depends on contracts + capability methods compiles
 //!    and runs against a driver without referencing any client type.
 
-use crate::zotero::contracts::{FulltextContent, Item, ItemBundle, PartialFailure};
+use crate::zotero::contracts::{FulltextContent, Item, ItemBundle};
 use crate::zotero::generated::zotero_web::types;
 
 /// Progenitor-generated `httpmock` helpers (from `OUT_DIR/httpmock.rs`).
@@ -56,39 +56,16 @@ fn sdk_fulltext(content: &str) -> types::FulltextContent {
 // (2) MCP fields survive the mapping (serialization + values)
 // =========================================================================
 
+/// Pins the MCP wire format of `zotero_get_items`: the item flattened, its expansions as siblings.
 #[test]
-fn item_bundle_flatten_serialization_preserves_mcp_envelope() {
-    // The MCP GetItemsResult serializes ItemBundle with the item flattened
-    // and expansions as sibling fields. Verify that mapping SDK items into
-    // contract bundles preserves the flat output shape the MCP client expects.
+fn item_bundle_snapshot() {
     let bundle = ItemBundle {
         item: Item::from(sdk_item("K2", 3, "Flattened")),
         notes: Some(vec![Item::from(sdk_item("N1", 1, "Note"))]),
         attachments: None,
         fulltext: Some(FulltextContent::from(sdk_fulltext("full text"))),
     };
-    let json = serde_json::to_value(&bundle).unwrap();
-    let obj = json.as_object().unwrap();
-
-    // Item fields flattened to the top level (key, version, data).
-    assert_eq!(obj["key"], "K2");
-    assert_eq!(obj["version"], 3);
-    // Expansion fields present alongside.
-    assert_eq!(obj["notes"][0]["key"], "N1");
-    assert_eq!(obj["fulltext"]["content"], "full text");
-}
-
-#[test]
-fn partial_failure_contract_serializes_with_expected_fields() {
-    let pf = PartialFailure {
-        target: "KEY99".to_owned(),
-        message: "boom".to_owned(),
-        retryable: true,
-    };
-    let json = serde_json::to_value(&pf).unwrap();
-    assert_eq!(json["target"], "KEY99");
-    assert_eq!(json["message"], "boom");
-    assert_eq!(json["retryable"], true);
+    insta::assert_snapshot!(serde_json::to_string_pretty(&bundle).expect("serializes"));
 }
 
 // =========================================================================

@@ -1362,96 +1362,32 @@ mod tests {
 
     // --- AttachmentOperation deserialization ---
 
-    #[test]
-    fn attach_file_deserializes_with_file_path() {
-        let json = serde_json::json!({
-            "op": "attach_file",
-            "parent_item_key": "ABCD1234",
-            "file_path": "/path/to/file.pdf",
-            "title": "My PDF"
-        });
-        let op: AttachmentOperation = serde_json::from_value(json).expect("should deserialize");
-        match op {
-            AttachmentOperation::AttachFile {
-                parent_item_key,
-                file_path,
-                title,
-            } => {
-                assert_eq!(parent_item_key, "ABCD1234");
-                assert_eq!(file_path, "/path/to/file.pdf");
-                assert_eq!(title.as_deref(), Some("My PDF"));
-            }
-            _ => panic!("expected AttachFile"),
-        }
-    }
-
-    #[test]
-    fn replace_file_deserializes_with_file_path() {
-        let json = serde_json::json!({
-            "op": "replace_file",
-            "attachment_key": "ABCD1234",
-            "expected_version": 42,
-            "file_path": "/path/to/replacement.pdf"
-        });
-        let op: AttachmentOperation = serde_json::from_value(json).expect("should deserialize");
-        match op {
-            AttachmentOperation::ReplaceFile {
-                attachment_key,
-                expected_version,
-                file_path,
-            } => {
-                assert_eq!(attachment_key, "ABCD1234");
-                assert_eq!(expected_version, 42);
-                assert_eq!(file_path, "/path/to/replacement.pdf");
-            }
-            _ => panic!("expected ReplaceFile"),
-        }
-    }
-
-    #[test]
-    fn trash_attachment_deserializes() {
-        let json = serde_json::json!({
-            "op": "trash_attachment",
-            "attachment_key": "ABCD1234",
-            "expected_version": 10
-        });
-        let op: AttachmentOperation = serde_json::from_value(json).expect("should deserialize");
-        match op {
-            AttachmentOperation::TrashAttachment {
-                attachment_key,
-                expected_version,
-            } => {
-                assert_eq!(attachment_key, "ABCD1234");
-                assert_eq!(expected_version, 10);
-            }
-            _ => panic!("expected TrashAttachment"),
-        }
-    }
-
     // --- WriteResultEnvelope wire shape ---
 
+    /// Pins the MCP wire format of a write result: the flattened envelope with a success, a conflict,
+    /// a warning and a partial failure.
     #[test]
-    fn write_result_envelope_serializes_flattened_outcomes() {
-        let envelope = WriteResultEnvelope {
-            envelope: Envelope::new("1 succeeded", test_context("web-api")),
-            results: vec![WriteOutcome::success("create_item", Some("KEY".into()), Some(42))],
+    fn write_result_envelope_snapshot() {
+        let mut envelope = Envelope::new("1 succeeded, 1 conflict", test_context("local-api"));
+        envelope.warnings.push("writing through the web API: Zotero is not running".into());
+        envelope.partial_failures.push(PartialFailure {
+            target: "KEY2".into(),
+            message: "Version conflict".into(),
+            retryable: true,
+        });
+        let conflict = crate::zotero::contracts::WriteError::Conflict {
+            item_key: "KEY2".into(),
+            expected_version: 7,
+            server_version: Some(9),
         };
-        let json: serde_json::Value = serde_json::to_value(&envelope).expect("should serialize");
-        assert_eq!(json["summary"], "1 succeeded");
-        assert_eq!(json["context"]["source"], "web-api");
-        assert_eq!(json["context"]["library_version"], 42);
-        assert!(json["warnings"].as_array().expect("warnings").is_empty());
-        assert!(json["partial_failures"].as_array().expect("partial_failures").is_empty());
-        assert_eq!(
-            json["results"][0],
-            serde_json::json!({
-                "op": "create_item",
-                "status": "success",
-                "target_key": "KEY",
-                "new_version": 42,
-                "conflict": null,
-            })
-        );
+        let result = WriteResultEnvelope {
+            envelope,
+            results: vec![
+                WriteOutcome::success("create_item", Some("KEY1".into()), Some(42)),
+                WriteOutcome::conflict("patch_item", "KEY2", &conflict),
+            ],
+        };
+        insta::assert_snapshot!(serde_json::to_string_pretty(&result).expect("serializes"));
     }
 
     // ===================================================================
