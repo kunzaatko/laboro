@@ -5,13 +5,11 @@
 //! captions or a piece of code. The element policy (what is dropped, joined or reattached) lives
 //! here; packing and splitting by size live in [`super::chunker`].
 
-use std::sync::LazyLock;
-
-use regex::Regex;
+use lazy_regex::{Lazy, Regex, lazy_regex};
 
 use super::chunker::{BibliographyPolicy, ChunkBox, ChunkPart, ChunkUnit, ChunkingConfig, sentences, split_text};
 use super::document::{Block, Document, Note};
-use super::references::{Defined, compile, defined_by};
+use super::references::{Defined, defined_by};
 use super::table;
 
 /// Separates units in a chunk and, by default, the parts of a unit.
@@ -716,11 +714,11 @@ fn list_items(content: &str) -> Vec<String> {
     items
 }
 
-static ITEM_START: LazyLock<Option<Regex>> =
-    LazyLock::new(|| compile(r"^(?:[-*+\u{2022}\u{2013}]\s|\d{1,3}[.)]\s|\(?[A-Za-z0-9ivxIVX]{1,4}\)\s)"));
+static ITEM_START: Lazy<Regex> =
+    lazy_regex!(r"^(?:[-*+\u{2022}\u{2013}]\s|\d{1,3}[.)]\s|\(?[A-Za-z0-9ivxIVX]{1,4}\)\s)");
 
 fn starts_item(line: &str) -> bool {
-    ITEM_START.as_ref().is_some_and(|pattern| pattern.is_match(line))
+    ITEM_START.is_match(line)
 }
 
 // --- equation context ---
@@ -738,26 +736,22 @@ fn absorbs_whole(text: &str) -> bool {
     !trimmed.trim_end_matches(CLOSERS).ends_with(['.', '!', '?', '\u{3002}'])
 }
 
-static CONTINUATION: LazyLock<Option<Regex>> =
-    LazyLock::new(|| compile(r"(?i)^(?:where|with|here|in which|for|and|such that)\b"));
+static CONTINUATION: Lazy<Regex> = lazy_regex!(r"(?i)^(?:where|with|here|in which|for|and|such that)\b");
 
 /// Whether text after an equation continues it: it starts lowercase or with a defining word.
 fn is_continuation(text: &str) -> bool {
-    text.chars().next().is_some_and(char::is_lowercase)
-        || CONTINUATION.as_ref().is_some_and(|pattern| pattern.is_match(text))
+    text.chars().next().is_some_and(char::is_lowercase) || CONTINUATION.is_match(text)
 }
 
 // --- statements ---
 
-static STATEMENT: LazyLock<Option<Regex>> = LazyLock::new(|| {
-    compile(
-        r"^[*_\s]*((?:Theorem|Lemma|Proposition|Corollary|Definition|Remark|Example|Conjecture|Claim|Assumption|Axiom)(?:\s+(?:\d+(?:\.\d+)*[a-z]?|[A-Z]\.\d+(?:\.\d+)*|[IVXL]+))?(?:\s*\([^)\n]{0,80}\))?|Proof(?:\s+of\s+[^.:\n]{1,60}|\s*\([^)\n]{0,80}\))?)[*_\s]*[.:]",
-    )
-});
+static STATEMENT: Lazy<Regex> = lazy_regex!(
+    r"^[*_\s]*((?:Theorem|Lemma|Proposition|Corollary|Definition|Remark|Example|Conjecture|Claim|Assumption|Axiom)(?:\s+(?:\d+(?:\.\d+)*[a-z]?|[A-Z]\.\d+(?:\.\d+)*|[IVXL]+))?(?:\s*\([^)\n]{0,80}\))?|Proof(?:\s+of\s+[^.:\n]{1,60}|\s*\([^)\n]{0,80}\))?)[*_\s]*[.:]"
+);
 
 /// The label line (`Theorem 2.1.`) and whether it is a proof, when the text starts a statement.
 fn statement_label(text: &str) -> Option<(String, bool)> {
-    let captures = STATEMENT.as_ref()?.captures(text)?;
+    let captures = STATEMENT.captures(text)?;
     let whole = captures.get(0)?.as_str();
     let label = captures.get(1)?.as_str();
     let line: String = whole.chars().filter(|c| !matches!(c, '*' | '_')).collect::<String>().trim().to_owned();
@@ -781,29 +775,29 @@ pub(super) fn clean_heading(content: &str) -> String {
     unwrapped.trim().to_owned()
 }
 
-static CONTAINER_NUMBERING: LazyLock<Option<Regex>> =
-    LazyLock::new(|| compile(r"(?i)^(?:(?:chapter|part)\s+(?:\d+|[ivxlc]+|[a-z])\b|appendix\b)"));
-static ARABIC_NUMBERING: LazyLock<Option<Regex>> = LazyLock::new(|| compile(r"^(\d+(?:\.\d+)*)\.?(?:\s|$)"));
-static LETTER_NUMBERING: LazyLock<Option<Regex>> = LazyLock::new(|| compile(r"^([A-Z](?:\.\d+)+)\.?(?:\s|$)"));
-static SINGLE_NUMBERING: LazyLock<Option<Regex>> = LazyLock::new(|| compile(r"^[A-Z]{1,4}\.(?:\s|$)"));
+static CONTAINER_NUMBERING: Lazy<Regex> =
+    lazy_regex!(r"(?i)^(?:(?:chapter|part)\s+(?:\d+|[ivxlc]+|[a-z])\b|appendix\b)");
+static ARABIC_NUMBERING: Lazy<Regex> = lazy_regex!(r"^(\d+(?:\.\d+)*)\.?(?:\s|$)");
+static LETTER_NUMBERING: Lazy<Regex> = lazy_regex!(r"^([A-Z](?:\.\d+)+)\.?(?:\s|$)");
+static SINGLE_NUMBERING: Lazy<Regex> = lazy_regex!(r"^[A-Z]{1,4}\.(?:\s|$)");
 
 /// Heading depth, 1 for a top-level section. MinerU reports every `paragraph_title` at level 2,
 /// so the depth comes from the numbering: `2` and `IV.` are 1, `2.1` and `A.1` are 2, `2.1.3` is 3;
 /// `Chapter 6`, `Part II` and `Appendix A` are 0. Unnumbered headings use the reported level
 /// relative to `paragraph_title`.
 pub(super) fn heading_depth(title: &str, level: Option<u8>) -> u8 {
-    let components = |pattern: &LazyLock<Option<Regex>>, separator: char| -> Option<u8> {
-        let captures = pattern.as_ref()?.captures(title)?;
+    let components = |pattern: &Lazy<Regex>, separator: char| -> Option<u8> {
+        let captures = pattern.captures(title)?;
         let count = captures.get(1)?.as_str().split(separator).count();
         Some(u8::try_from(count).unwrap_or(u8::MAX))
     };
-    if CONTAINER_NUMBERING.as_ref().is_some_and(|pattern| pattern.is_match(title)) {
+    if CONTAINER_NUMBERING.is_match(title) {
         return 0;
     }
     if let Some(depth) = components(&ARABIC_NUMBERING, '.').or_else(|| components(&LETTER_NUMBERING, '.')) {
         return depth;
     }
-    if SINGLE_NUMBERING.as_ref().is_some_and(|pattern| pattern.is_match(title)) {
+    if SINGLE_NUMBERING.is_match(title) {
         return 1;
     }
     level.unwrap_or(2).saturating_sub(1).max(1)
@@ -838,21 +832,6 @@ fn normalized_heading(heading: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn patterns_compile() {
-        for pattern in [
-            &ITEM_START,
-            &CONTINUATION,
-            &STATEMENT,
-            &CONTAINER_NUMBERING,
-            &ARABIC_NUMBERING,
-            &LETTER_NUMBERING,
-            &SINGLE_NUMBERING,
-        ] {
-            assert!(pattern.is_some());
-        }
-    }
 
     #[test]
     fn heading_depth_comes_from_numbering() {
