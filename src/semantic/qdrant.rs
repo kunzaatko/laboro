@@ -13,7 +13,7 @@ use qdrant_client::qdrant::{
     CollectionInfo, Condition, CreateCollectionBuilder, CreateFieldIndexCollectionBuilder, DeletePointsBuilder,
     Distance, Document, FieldType, Filter, Fusion as QdrantFusion, Modifier, PayloadIncludeSelector, PointId,
     PointStruct, PointsSelector, PointsUpdateOperation, PrefetchQuery, PrefetchQueryBuilder, Query, QueryPointGroups,
-    QueryPointGroupsBuilder, QueryPoints, QueryPointsBuilder, RrfBuilder, ScoredPoint, ScrollPointsBuilder,
+    QueryPointGroupsBuilder, QueryPoints, QueryPointsBuilder, Rrf, ScoredPoint, ScrollPointsBuilder,
     SparseVectorParamsBuilder, SparseVectorsConfigBuilder, UpdateBatchPointsBuilder, UpsertPointsBuilder, Vector,
     VectorParamsBuilder, VectorsConfigBuilder, points_update_operation,
 };
@@ -44,19 +44,34 @@ const INDEX_ROOT: &str = "index";
 const BIBLIOGRAPHY: &str = "chunk.bibliography";
 
 /// How a profile fuses its prefetch branches.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Fusion {
-    /// Reciprocal rank fusion; Qdrant's default `k` when `None`.
-    Rrf(Option<u32>),
+    /// Reciprocal rank fusion: Qdrant's default `k` when `None`; one weight per branch, in branch
+    /// order, or none for equal weights (weighted RRF needs Qdrant 1.17).
+    Rrf {
+        k: Option<u32>,
+        weights: Vec<f32>,
+    },
     /// Distribution-based score fusion.
     Dbsf,
 }
 
 impl Fusion {
-    fn query(self) -> Query {
+    /// Unweighted RRF with Qdrant's default `k`.
+    pub(crate) const RRF: Self = Self::Rrf {
+        k: None,
+        weights: Vec::new(),
+    };
+
+    fn query(&self) -> Query {
         match self {
-            Self::Rrf(None) => Query::new_rrf(RrfBuilder::new()),
-            Self::Rrf(Some(k)) => Query::new_rrf(RrfBuilder::with_k(k)),
+            Self::Rrf {
+                k,
+                weights,
+            } => Query::new_rrf(Rrf {
+                k: *k,
+                weights: weights.clone(),
+            }),
             Self::Dbsf => Query::new_fusion(QdrantFusion::Dbsf),
         }
     }
@@ -65,8 +80,24 @@ impl Fusion {
 impl std::fmt::Display for Fusion {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Rrf(None) => f.write_str("rrf"),
-            Self::Rrf(Some(k)) => write!(f, "rrf (k = {k})"),
+            Self::Rrf {
+                k,
+                weights,
+            } => {
+                f.write_str("rrf")?;
+                let mut options = Vec::new();
+                if let Some(k) = k {
+                    options.push(format!("k = {k}"));
+                }
+                if !weights.is_empty() {
+                    let weights: Vec<String> = weights.iter().map(f32::to_string).collect();
+                    options.push(format!("weights {}", weights.join(", ")));
+                }
+                if !options.is_empty() {
+                    write!(f, " ({})", options.join("; "))?;
+                }
+                Ok(())
+            }
             Self::Dbsf => f.write_str("dbsf"),
         }
     }
@@ -296,7 +327,7 @@ pub(crate) fn query_points(collection: &str, query: &PointQuery) -> QueryPoints 
             for branch in branches {
                 request = request.add_prefetch(prefetch(branch));
             }
-            request = request.query(query.fusion.unwrap_or(Fusion::Rrf(None)).query());
+            request = request.query(query.fusion.as_ref().unwrap_or(&Fusion::RRF).query());
             if let Some(filter) = &query.filter {
                 request = request.filter(filter.clone());
             }
@@ -319,7 +350,7 @@ pub(crate) fn query_groups(collection: &str, query: &PointQuery, group_by: &str)
         branches => {
             request = request
                 .prefetch(branches.iter().map(prefetch).collect::<Vec<_>>())
-                .query(query.fusion.unwrap_or(Fusion::Rrf(None)).query());
+                .query(query.fusion.as_ref().unwrap_or(&Fusion::RRF).query());
             if let Some(filter) = &query.filter {
                 request = request.filter(filter.clone());
             }
@@ -916,7 +947,10 @@ mod tests {
                 dense_branch("body", 50, Some(Filter::must([level_condition(Level::Chunk)]))),
                 bm25_branch("keywords", 100),
             ],
-            fusion: Some(Fusion::Rrf(Some(10))),
+            fusion: Some(Fusion::Rrf {
+                k: Some(10),
+                weights: vec![3.0, 1.0],
+            }),
             filter: Some(fused_filter.clone()),
             limit: 10,
             group_by: None,
@@ -933,13 +967,36 @@ mod tests {
             Some(query::Variant::Nearest(input))
                 if matches!(&input.variant, Some(vector_input::Variant::Document(document)) if document.model == BM25_MODEL)
         ));
-        assert!(matches!(request.query.and_then(|query| query.variant), Some(query::Variant::Rrf(_))));
+        assert_eq!(
+            request.query.and_then(|query| query.variant),
+            Some(query::Variant::Rrf(Rrf {
+                k: Some(10),
+                weights: vec![3.0, 1.0],
+            })),
+            "weights in branch order"
+        );
         assert_eq!(request.filter, Some(fused_filter));
         assert_eq!(request.using, None);
 
         let grouped = query_groups("c", &query, ITEM_KEY);
         assert_eq!((grouped.group_by.as_str(), grouped.group_size, grouped.limit), (ITEM_KEY, Some(1), Some(10)));
         assert_eq!(grouped.prefetch.len(), 2);
+        assert!(matches!(
+            grouped.query.and_then(|query| query.variant),
+            Some(query::Variant::Rrf(rrf)) if rrf.weights == [3.0, 1.0]
+        ));
+        let unweighted = query_points(
+            "c",
+            &PointQuery {
+                fusion: None,
+                ..query.clone()
+            },
+        );
+        assert_eq!(
+            unweighted.query.and_then(|query| query.variant),
+            Some(query::Variant::Rrf(Rrf::default())),
+            "several branches without a fusion: plain RRF"
+        );
         let dbsf = query_points(
             "c",
             &PointQuery {
@@ -1189,18 +1246,37 @@ mod tests {
             .expect("filtered");
         assert_eq!(items(filtered), ["ITEM2"]);
 
-        for fusion in [Fusion::Rrf(None), Fusion::Rrf(Some(60)), Fusion::Dbsf] {
+        let rrf = |k, weights: &[f32]| Fusion::Rrf {
+            k,
+            weights: weights.to_vec(),
+        };
+        for fusion in [Fusion::RRF, rrf(Some(60), &[]), rrf(None, &[2.0, 1.0]), Fusion::Dbsf] {
             let item2 = Some(Filter::must([Condition::matches(ITEM_KEY, "ITEM2".to_owned())]));
             let mut hybrid = keyword("keywords", "kinetic orders", &english, item2.clone());
             hybrid.branches.push(Branch {
                 input: VectorValue::Dense(vec![0.0, 1.0, 0.0]),
                 ..dense_branch("body", 10, item2.clone())
             });
-            hybrid.fusion = Some(fusion);
+            hybrid.fusion = Some(fusion.clone());
             hybrid.filter = item2;
             let hits = store.query(&hybrid).await.expect("hybrid");
             assert_eq!(items(hits), ["ITEM2", "ITEM2"], "{fusion:?}: both ITEM2 chunks, from the two branches");
         }
+
+        // Weighted RRF (Qdrant 1.17+): the dense branch ranks the gardens chunk first, the keyword
+        // branch the two kinetic chunks; the heavier branch decides the best hit.
+        let mut weighted = keyword("keywords", "kinetic orders", &english, None);
+        weighted.branches.push(Branch {
+            input: VectorValue::Dense(vec![0.1, 0.0, 1.0]),
+            ..dense_branch("body", 10, None)
+        });
+        let best =
+            |hits: Vec<(f32, Value)>| hits.first().and_then(|(_, payload)| payload.pointer("/chunk/text").cloned());
+        let gardens = Some(json!("unrelated prose about gardens"));
+        weighted.fusion = Some(rrf(Some(1), &[1.0, 10.0]));
+        assert_eq!(best(store.query(&weighted).await.expect("dense-weighted")), gardens, "dense weighs more");
+        weighted.fusion = Some(rrf(Some(1), &[10.0, 1.0]));
+        assert_ne!(best(store.query(&weighted).await.expect("keyword-weighted")), gardens, "keywords weigh more");
         store.delete_collection().await.expect("drops");
     }
 }

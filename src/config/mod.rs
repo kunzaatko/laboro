@@ -1029,7 +1029,13 @@ mod tests {
         let retrieval = config.retrieval().expect("profiles");
         assert_eq!(retrieval.default, "hybrid");
         let hybrid = &retrieval.profiles["hybrid"];
-        assert_eq!(hybrid.fusion, Some(Fusion::Rrf(Some(10))));
+        assert_eq!(
+            hybrid.fusion,
+            Some(Fusion::Rrf {
+                k: Some(10),
+                weights: Vec::new()
+            })
+        );
         assert_eq!(hybrid.prefetch[1].candidates, 80);
         assert!(hybrid.prefetch.iter().all(|branch| branch.level == Level::Chunk));
         let rerank = hybrid.rerank.as_ref().expect("rerank");
@@ -1091,6 +1097,80 @@ mod tests {
             &["rerankers.r.concurrency"],
         );
         rejected("[rerankers.r]\nbase_url = \"http://x\"\nmodel = \"m\"\napi = \"jina\"\n", &["cohere"]);
+    }
+
+    #[test]
+    fn rerank_thresholds_default_per_reranker_and_override_per_profile() {
+        let config = with_base(
+            "[rerankers.bge]\nbase_url = \"http://x\"\nmodel = \"bge\"\nmin_relevance = 0.3\n\
+             [rerankers.raw]\nbase_url = \"http://x\"\nmodel = \"logits\"\n\
+             [retrieval]\ndefault = \"base\"\n\
+             [retrieval.base]\ndescription = \"d\"\nindex = \"main\"\nprefetch = [{ vector = \"body\" }]\n\
+             rerank = { reranker = \"bge\" }\n\
+             [retrieval.strict]\ndescription = \"d\"\nindex = \"main\"\nprefetch = [{ vector = \"body\" }]\n\
+             rerank = { reranker = \"bge\", min_relevance = 0.5 }\n\
+             [retrieval.logits]\ndescription = \"d\"\nindex = \"main\"\nprefetch = [{ vector = \"body\" }]\n\
+             rerank = { reranker = \"raw\", min_relevance = -2.5 }\n\
+             [retrieval.unfiltered]\ndescription = \"d\"\nindex = \"main\"\nprefetch = [{ vector = \"body\" }]\n\
+             rerank = { reranker = \"raw\" }\n",
+        )
+        .expect("valid");
+        let threshold = |name: &str| {
+            config.retrieval().expect("profiles").profiles[name].rerank.as_ref().expect("rerank").min_relevance
+        };
+        assert_eq!(threshold("base"), Some(0.3), "the reranker's default");
+        assert_eq!(threshold("strict"), Some(0.5), "the profile's override");
+        assert_eq!(threshold("logits"), Some(-2.5), "logits are not range-checked");
+        assert_eq!(threshold("unfiltered"), None);
+
+        let profile = |body: &str| {
+            format!(
+                "[rerankers.bge]\nbase_url = \"http://x\"\nmodel = \"bge\"\n\
+                 [retrieval]\ndefault = \"p\"\n[retrieval.p]\ndescription = \"d\"\nindex = \"main\"\n{body}\n"
+            )
+        };
+        rejected(
+            &profile("prefetch = [{ vector = \"body\" }]\nmin_relevance = 0.4"),
+            &["retrieval.p", "min_relevance"],
+        );
+        rejected(
+            &profile("prefetch = [{ vector = \"body\" }]\nrerank = { reranker = \"bge\", min_relevance = nan }"),
+            &["retrieval.p.rerank.min_relevance"],
+        );
+        rejected(
+            "[rerankers.r]\nbase_url = \"http://x\"\nmodel = \"m\"\nmin_relevance = inf\n",
+            &["rerankers.r.min_relevance"],
+        );
+        rejected("[embeddings.e2]\nmodel = \"m\"\nmin_relevance = 0.4\n", &["min_relevance"]);
+    }
+
+    #[test]
+    fn rrf_weights_need_rrf_and_one_positive_weight_per_prefetch() {
+        use crate::semantic::qdrant::Fusion;
+        let profile = |body: &str| {
+            format!("[retrieval]\ndefault = \"p\"\n[retrieval.p]\ndescription = \"d\"\nindex = \"main\"\n{body}\n")
+        };
+        let two = "prefetch = [{ vector = \"body\" }, { vector = \"keywords\" }]";
+        let config = with_base(&profile(&format!("{two}\nfusion = \"rrf\"\nrrf_k = 10\nrrf_weights = [3, 1.5]")))
+            .expect("valid");
+        assert_eq!(
+            config.retrieval().expect("profiles").profiles["p"].fusion,
+            Some(Fusion::Rrf {
+                k: Some(10),
+                weights: vec![3.0, 1.5]
+            })
+        );
+        for body in [
+            format!("{two}\nfusion = \"rrf\"\nrrf_weights = [1, 2, 3]"),
+            format!("{two}\nfusion = \"rrf\"\nrrf_weights = [1]"),
+            format!("{two}\nfusion = \"rrf\"\nrrf_weights = [1, 0]"),
+            format!("{two}\nfusion = \"rrf\"\nrrf_weights = [1, -1]"),
+            format!("{two}\nfusion = \"rrf\"\nrrf_weights = [1, inf]"),
+            format!("{two}\nfusion = \"dbsf\"\nrrf_weights = [1, 2]"),
+            "prefetch = [{ vector = \"body\" }]\nrrf_weights = [1]".to_owned(),
+        ] {
+            rejected(&profile(&body), &["retrieval.p.rrf_weights"]);
+        }
     }
 
     #[test]

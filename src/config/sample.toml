@@ -97,6 +97,7 @@ url = "http://localhost:6334"          # gRPC; collections are named by [indexes
 # api_key_env = "RERANK_API_KEY"
 # price_per_thousand_searches = 2.0    # providers bill searches or tokens; set either or both
 # price_per_million_tokens = 0.05
+# min_relevance = 0.3                  # drop reranked hits scoring below it (profiles may override); default: none
 
 # Retrieval profiles, by name: how `zotero_semantic_search` and `laboro index
 # search` query an index. The MCP client chooses one by its description.
@@ -112,8 +113,9 @@ prefetch = [
 ]
 fusion = "rrf"                         # with several prefetches: rrf | dbsf
 # rrf_k = 60                           # rrf only; default: Qdrant's
+# rrf_weights = [2, 1]                 # rrf only: one weight per prefetch, in order; default: equal
 group_by_item = false                  # true: one hit per item
-# rerank = { reranker = "bge", candidates = 50, text = ["title", "headings", "text"] }
+# rerank = { reranker = "bge", candidates = 50, text = ["title", "headings", "text"], min_relevance = 0.3 }
 # documents = { vector = "paper", candidates = 10 }  # papers first: search passages of the best items only
 
 [retrieval.papers]

@@ -351,7 +351,9 @@ impl ZoteroLibraryTools {
                        the configured profiles (see the server instructions and \
                        laboro://docs/semantic/retrieval-profiles); it defaults to the server's default profile. \
                        `score` comes from the profile's last stage (similarity, fused or reranker score) and \
-                       compares only within one response. Optional filters (item keys, item types, tags, \
+                       compares only within one response. A profile with a relevance threshold drops weak hits: \
+                       no hits with a summary saying no passage reached the threshold means the library holds \
+                       nothing relevant, not a failure. Optional filters (item keys, item types, tags, \
                        collection, creator, year range) are ANDed; reference lists are excluded unless \
                        include_bibliography is set. Use the returned item_key with zotero_get_items. Requires \
                        `laboro index sync` to have run.")]
@@ -388,11 +390,12 @@ impl ZoteroLibraryTools {
         }
         let profile =
             searcher.profile(params.profile.as_deref()).map(|profile| profile.name.clone()).unwrap_or_default();
+        let summary = match searched.abstention(&profile) {
+            Some(abstention) => format!("Found no hits matching '{query}': {abstention}"),
+            None => format!("Found {} hit(s) matching '{query}' with profile {profile}", searched.hits.len()),
+        };
         let result = SemanticSearchResult {
-            envelope: Envelope::new(
-                format!("Found {} hit(s) matching '{query}' with profile {profile}", searched.hits.len()),
-                self.library_context("qdrant", None),
-            ),
+            envelope: Envelope::new(summary, self.library_context("qdrant", None)),
             hits: searched.hits,
         };
         Ok(success(&result.envelope.summary, &result))

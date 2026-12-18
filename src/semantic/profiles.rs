@@ -324,12 +324,15 @@ pub(crate) struct Prefetch {
 }
 
 /// A profile's rerank stage.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct RerankStage {
     pub(crate) reranker: String,
     pub(crate) candidates: u64,
     /// Sorted and distinct.
     pub(crate) text: Vec<RerankText>,
+    /// Hits the reranker scores below this are dropped: the profile's `min_relevance`, else the
+    /// reranker's. Finite; not range-checked, since some rerankers return logits.
+    pub(crate) min_relevance: Option<f32>,
 }
 
 /// A profile's "papers first" stage: the best items by a document vector restrict the search.
@@ -340,7 +343,7 @@ pub(crate) struct DocumentsStage {
 }
 
 /// One `[retrieval.NAME]`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct RetrievalProfile {
     pub(crate) name: String,
     pub(crate) description: String,
@@ -354,14 +357,14 @@ pub(crate) struct RetrievalProfile {
 }
 
 /// `[retrieval]`: the profiles and the default one.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct RetrievalConfig {
     pub(crate) default: String,
     pub(crate) profiles: BTreeMap<String, RetrievalProfile>,
 }
 
 /// Every resolved profile setting; validated so that every name refers to a defined entry.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct Profiles {
     pub(crate) embeddings: BTreeMap<String, EmbeddingConfig>,
     pub(crate) vectors: BTreeMap<String, VectorConfig>,

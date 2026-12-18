@@ -15,11 +15,11 @@ use serde_json::Value;
 
 use crate::semantic::embedding::{EmbeddingClient, EmbeddingError};
 use crate::semantic::mineru::references::Reference;
-use crate::semantic::profiles::{Level, Profiles, RerankText, RetrievalProfile, VectorKind};
+use crate::semantic::profiles::{Level, Profiles, RerankStage, RerankText, RetrievalProfile, VectorKind};
 use crate::semantic::qdrant::{Branch, PointQuery, QdrantError, QdrantStore, VectorValue, level_condition};
 use crate::semantic::rerank::{RerankClient, RerankError};
 use crate::semantic::resource_uri;
-use crate::semantic::usage::{Key, Kind, Ledger};
+use crate::semantic::usage::{Key, Kind, Ledger, Tally};
 
 pub(crate) const ITEM_KEY: &str = crate::semantic::qdrant::ITEM_KEY;
 pub(crate) const ITEM_TYPE: &str = "zotero.parent_item.itemType";
@@ -333,7 +333,7 @@ pub(crate) fn compile(
         .collect::<Result<Vec<_>, _>>()?;
     Ok(PointQuery {
         branches,
-        fusion: profile.fusion,
+        fusion: profile.fusion.clone(),
         filter: None,
         limit: wanted,
         group_by: profile.group_by_item.then(|| ITEM_KEY.to_owned()),
@@ -346,6 +346,51 @@ pub(crate) struct Searched {
     pub(crate) hits: Vec<SearchHit>,
     /// Keyed by the profile, its index and the endpoint or reranker.
     pub(crate) spent: Ledger,
+    /// The profile's relevance threshold, when it has one, and how many reranked hits it dropped.
+    pub(crate) threshold: Option<Threshold>,
+}
+
+/// A relevance threshold applied to reranked hits.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Threshold {
+    pub(crate) min_relevance: f32,
+    pub(crate) dropped: usize,
+}
+
+impl Searched {
+    /// When the threshold dropped every hit, says so: `no passage reached relevance 0.4 with
+    /// profile NAME`. An empty result is then an answer (nothing relevant), not a failure.
+    pub(crate) fn abstention(&self, profile: &str) -> Option<String> {
+        let threshold = self.threshold.filter(|threshold| threshold.dropped > 0 && self.hits.is_empty())?;
+        Some(format!("no passage reached relevance {} with profile {profile}", threshold.min_relevance))
+    }
+}
+
+/// The rerank stage: the best `limit` of `points` by the reranker's score, best first and scored
+/// by it, without those below the stage's threshold; what the request spent; the threshold applied.
+async fn rerank(
+    reranker: &RerankClient,
+    stage: &RerankStage,
+    query: &str,
+    points: Vec<(f32, Value)>,
+    limit: u64,
+) -> Result<(Vec<(f32, Value)>, Tally, Option<Threshold>), RerankError> {
+    let documents: Vec<String> = points.iter().map(|(_, payload)| rerank_text(payload, &stage.text)).collect();
+    let (ranked, tally) = reranker.rerank(query, &documents, usize::try_from(limit).unwrap_or(usize::MAX)).await?;
+    let mut slots: Vec<Option<(f32, Value)>> = points.into_iter().map(Some).collect();
+    let mut reranked: Vec<(f32, Value)> = ranked
+        .into_iter()
+        .filter_map(|(at, score)| slots.get_mut(at)?.take().map(|(_, payload)| (score, payload)))
+        .collect();
+    let threshold = stage.min_relevance.map(|min_relevance| {
+        let before = reranked.len();
+        reranked.retain(|(score, _)| *score >= min_relevance);
+        Threshold {
+            min_relevance,
+            dropped: before - reranked.len(),
+        }
+    });
+    Ok((reranked, tally, threshold))
 }
 
 /// Runs retrieval profiles: embeds the query once per endpoint the profile uses, runs the
@@ -500,8 +545,8 @@ impl Searcher {
                     .collect();
                 if keys.is_empty() {
                     return Ok(Searched {
-                        hits: Vec::new(),
                         spent,
+                        ..Searched::default()
                     });
                 }
                 Some(keys)
@@ -510,25 +555,22 @@ impl Searcher {
         };
         inputs.items = items.as_deref();
         let mut points = store.query(&compile(&self.profiles, profile, &inputs, limit)?).await?;
+        let mut threshold = None;
         if let Some(stage) = &profile.rerank {
             let reranker = self.rerankers.get(&stage.reranker).ok_or_else(|| {
                 SearchError::Rerank(RerankError::Transport(format!("reranker {:?} has no client", stage.reranker)))
             })?;
-            let documents: Vec<String> = points.iter().map(|(_, payload)| rerank_text(payload, &stage.text)).collect();
-            let (ranked, tally) =
-                reranker.rerank(query, &documents, usize::try_from(limit).unwrap_or(usize::MAX)).await?;
+            let (reranked, tally, applied) = rerank(reranker, stage, query, points, limit).await?;
             let model = self.profiles.rerankers.get(&stage.reranker).map(|config| config.model.as_str());
             spent.record(search_key(profile, Kind::Rerank, &stage.reranker, model.unwrap_or_default()), &tally);
-            let mut slots: Vec<Option<(f32, Value)>> = points.into_iter().map(Some).collect();
-            points = ranked
-                .into_iter()
-                .filter_map(|(at, score)| slots.get_mut(at)?.take().map(|(_, payload)| (score, payload)))
-                .collect();
+            points = reranked;
+            threshold = applied;
         }
         points.truncate(usize::try_from(limit).unwrap_or(usize::MAX));
         Ok(Searched {
             hits: points.iter().filter_map(|(score, payload)| hit_from_payload(*score, payload)).collect(),
             spent,
+            threshold,
         })
     }
 }
@@ -755,7 +797,7 @@ mod tests {
                         level: *level,
                     })
                     .collect(),
-                fusion: (prefetch.len() > 1).then_some(Fusion::Rrf(None)),
+                fusion: (prefetch.len() > 1).then_some(Fusion::RRF),
                 rerank: None,
                 group_by_item: false,
                 documents: None,
@@ -783,7 +825,7 @@ mod tests {
             let hybrid = profile(&[("body", 50, Level::Chunk), ("keywords", 80, Level::Chunk)]);
             let query = compile(&profiles, &hybrid, &inputs, 10).expect("compiles");
             assert_eq!(query.limit, 10);
-            assert_eq!(query.fusion, Some(Fusion::Rrf(None)));
+            assert_eq!(query.fusion, Some(Fusion::RRF));
             assert_eq!(query.branches.len(), 2);
             assert_eq!(query.branches[0].input, VectorValue::Dense(vec![1.0, 0.0]), "the qwen embedding");
             assert!(matches!(&query.branches[1].input, VectorValue::Bm25 { text, .. } if text == "attention"));
@@ -887,6 +929,7 @@ mod tests {
                     reranker: "bge".into(),
                     candidates: 40,
                     text: vec![RerankText::Title, RerankText::Headings, RerankText::Text],
+                    min_relevance: None,
                 }),
                 ..profile(&[("body", 20, Level::Chunk)])
             };
@@ -899,6 +942,80 @@ mod tests {
                 "A Paper\n\n2 Methods > 2.1 Data\n\nBody."
             );
             assert_eq!(rerank_text(&payload, &[RerankText::Title, RerankText::Abstract]), "A Paper\n\nAbs.");
+        }
+
+        #[tokio::test]
+        async fn rerank_threshold_drops_weak_hits_and_says_when_none_is_left() {
+            use httpmock::prelude::*;
+
+            use crate::semantic::rerank::{RerankApi, RerankerConfig};
+            use crate::semantic::usage::Prices;
+
+            let server = MockServer::start();
+            server.mock(|when, then| {
+                when.method(POST).path("/v1/rerank");
+                then.status(200).json_body(json!({"results": [
+                    {"index": 2, "relevance_score": 0.8}, {"index": 0, "relevance_score": 0.5},
+                    {"index": 1, "relevance_score": 0.2}]}));
+            });
+            let config = RerankerConfig {
+                api: RerankApi::Cohere,
+                base_url: server.url("/v1").parse().expect("url"),
+                model: "bge".into(),
+                api_key_env: None,
+                concurrency: 1,
+                prices: Prices::default(),
+                min_relevance: None,
+            };
+            let client = RerankClient::new(&config, None).expect("client");
+            let points = || -> Vec<(f32, Value)> {
+                (0..3).map(|n| (0.1, json!({"zotero": {"parent_item": {"key": format!("K{n}")}}}))).collect()
+            };
+            let stage = |min_relevance| RerankStage {
+                reranker: "bge".into(),
+                candidates: 3,
+                text: vec![RerankText::Title],
+                min_relevance,
+            };
+            let keys = |points: &[(f32, Value)]| -> Vec<(f32, String)> {
+                points
+                    .iter()
+                    .map(|(score, payload)| {
+                        (*score, payload["zotero"]["parent_item"]["key"].as_str().unwrap_or("").into())
+                    })
+                    .collect()
+            };
+
+            let (kept, spent, threshold) =
+                rerank(&client, &stage(Some(0.4)), "q", points(), 10).await.expect("reranks");
+            assert_eq!(keys(&kept), [(0.8, "K2".to_owned()), (0.5, "K0".to_owned())]);
+            assert_eq!(
+                threshold,
+                Some(Threshold {
+                    min_relevance: 0.4,
+                    dropped: 1
+                })
+            );
+            assert_eq!(spent.total().requests, 1);
+            let partial = Searched {
+                hits: kept.iter().filter_map(|(score, payload)| hit_from_payload(*score, payload)).collect(),
+                threshold,
+                ..Searched::default()
+            };
+            assert_eq!(partial.abstention("strict"), None, "some hits are left");
+
+            let (kept, _, threshold) = rerank(&client, &stage(Some(0.9)), "q", points(), 10).await.expect("reranks");
+            assert!(kept.is_empty());
+            let empty = Searched {
+                threshold,
+                ..Searched::default()
+            };
+            let abstention = empty.abstention("strict").expect("an abstention");
+            assert!(abstention.contains("0.9") && abstention.contains("strict"), "{abstention}");
+
+            let (kept, _, threshold) = rerank(&client, &stage(None), "q", points(), 10).await.expect("reranks");
+            assert_eq!((kept.len(), threshold), (3, None), "no threshold, every reranked hit");
+            assert_eq!(Searched::default().abstention("p"), None, "nothing found is not an abstention");
         }
     }
 }

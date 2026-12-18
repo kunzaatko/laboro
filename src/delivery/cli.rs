@@ -659,11 +659,18 @@ async fn run_index_search(source: ConfigSource, args: SearchArgs) -> anyhow::Res
     let searched = searcher.search(&args.query, args.limit, &SemanticFilters::default(), Some(&profile)).await?;
     record_usage(resolved.usage_log(), &searched.spent, "search").await;
     let prices = resolved.price_book();
+    let abstention = searched.abstention(&profile);
     if args.json {
-        let output = serde_json::json!({"hits": searched.hits, "usage": searched.spent.report(&prices)});
+        let mut output = serde_json::json!({"hits": searched.hits, "usage": searched.spent.report(&prices)});
+        if let (Some(abstention), Some(object)) = (&abstention, output.as_object_mut()) {
+            object.insert("summary".into(), abstention.as_str().into());
+        }
         println!("{}", serde_json::to_string_pretty(&output)?);
     } else {
         print!("{}", render_hits(&searched.hits));
+        if let Some(abstention) = &abstention {
+            println!("{abstention}");
+        }
         eprintln!(
             "{} in {}",
             crate::format::counted(searched.hits.len() as u64, "hit"),
