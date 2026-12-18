@@ -8,12 +8,12 @@ OpenAI-compatible endpoints report `usage.prompt_tokens` (embeddings) and `usage
 
 Calls record quantities (tokens, searches) and, when the provider sends one, its cost. Reports multiply quantities by the configured prices at the time they run, so a price change re-prices history, and a missing price shows tokens with cost "unknown" rather than zero. A provider-reported cost is used as is and marked as reported.
 
-Price keys, all optional, non-negative numbers in the `[usage].currency` unit:
+Price keys, all optional, non-negative numbers in US dollars, the unit every provider bills in (no currency setting):
 - `[embeddings.NAME].price_per_million_tokens`
 - `[enrichment].price_per_million_input_tokens`, `price_per_million_output_tokens`
 - `[rerankers.NAME].price_per_thousand_searches` and `price_per_million_tokens` (providers bill one or the other; both may be set). A rerank request without reported search units counts as one search.
 
-`[usage]`: `currency` (display label, default `USD`), `log` (default `true`).
+`[usage]`: `log` (default `true`).
 
 ### D2. Usage per point, attributed proportionally
 
@@ -54,7 +54,7 @@ One line per command run (or MCP call) per endpoint touched; `kind` is `embeddin
 
 ### D7. Hierarchies in reports
 
-Indexing is grouped index → vector → endpoint (enrichment as its own row per index); searching is grouped profile → endpoint/reranker. `laboro usage [--since DATE] [--command C] [--json]` prints both groupings from the log, plus totals per endpoint across them.
+Indexing is grouped index → vector → endpoint (enrichment as its own row per index); searching is grouped profile → endpoint/reranker. `laboro usage [--since DATE] [--json]` prints both groupings from the log, plus totals per endpoint across them.
 
 ### D8. Settled on contact with the code
 

@@ -14,7 +14,7 @@
 - [x] 3.1 Usage log writer (append, never fails the command, no text or secrets); MCP search, `index search`, `index eval`, `index sync`/`rebuild` write it.
 - [x] 3.2 Spend in sync/rebuild summaries, `index search`, `index eval` (text and JSON), grouped as in D7.
 - [x] 3.3 `index status`: index cost per index/vector/enrichment, tokens per page, estimate for the rest by pages (documents per item); text and JSON.
-- [x] 3.4 `laboro usage` with `--since`, `--command`, `--json`.
+- [x] 3.4 `laboro usage` with `--since`, `--json`.
 
 ## 4. Verification
 

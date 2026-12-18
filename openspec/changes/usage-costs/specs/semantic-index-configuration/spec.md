@@ -18,7 +18,7 @@ The TOML configuration SHALL accept only `[zotero]`, `[storage]`, `[mineru]`, `[
 ## ADDED Requirements
 
 ### Requirement: Model endpoints SHALL accept prices
-`[embeddings.NAME]` SHALL accept `price_per_million_tokens`; `[enrichment]` SHALL accept `price_per_million_input_tokens` and `price_per_million_output_tokens`; `[rerankers.NAME]` SHALL accept `price_per_thousand_searches` and `price_per_million_tokens`. Each SHALL be an optional non-negative number in the `[usage].currency` unit. Prices SHALL NOT be part of any fingerprint.
+`[embeddings.NAME]` SHALL accept `price_per_million_tokens`; `[enrichment]` SHALL accept `price_per_million_input_tokens` and `price_per_million_output_tokens`; `[rerankers.NAME]` SHALL accept `price_per_thousand_searches` and `price_per_million_tokens`. Each SHALL be an optional non-negative number in US dollars. Prices SHALL NOT be part of any fingerprint.
 
 #### Scenario: Negative price
 - **WHEN** `price_per_million_tokens = -1`
@@ -29,7 +29,7 @@ The TOML configuration SHALL accept only `[zotero]`, `[storage]`, `[mineru]`, `[
 - **THEN** nothing is re-indexed and reports use the new price
 
 ### Requirement: The usage namespace SHALL configure reporting
-`[usage]` SHALL accept `currency` (a display label, default `USD`) and `log` (boolean, default `true`, whether `<cache_dir>/usage.jsonl` is written).
+`[usage]` SHALL accept `log` (boolean, default `true`, whether `<cache_dir>/usage.jsonl` is written).
 
 #### Scenario: Log disabled
 - **WHEN** `[usage].log = false`

@@ -8,7 +8,7 @@ The embedding, enrichment and rerank clients SHALL return the usage each respons
 - **THEN** that cost is recorded and reported as provider-reported, instead of a cost computed from prices
 
 ### Requirement: Costs SHALL be computed from configured prices at report time
-A report SHALL price each recorded quantity with the endpoint's current price keys when the endpoint still names the recorded model, use a provider-reported cost as is, and show the cost as unknown when a needed price is not configured. Costs SHALL be shown in the `[usage].currency` label.
+A report SHALL price each recorded quantity with the endpoint's current price keys when the endpoint still names the recorded model, use a provider-reported cost as is, and show the cost as unknown when a needed price is not configured. Costs SHALL be in US dollars, the unit every provider bills in.
 
 #### Scenario: No price configured
 - **WHEN** `[embeddings.qwen3]` has no `price_per_million_tokens`
@@ -56,7 +56,7 @@ Unless `[usage].log` is false, every command run and MCP tool call that sends mo
 - **THEN** status reports 400 tokens per page for `body` and an estimate of 240,000 tokens and their cost for the rest
 
 ### Requirement: The CLI SHALL sum the usage log
-`laboro usage` SHALL sum the usage log, grouped by index and endpoint for indexing commands, by profile and endpoint for searches (CLI and MCP), and by endpoint overall, with `--since DATE`, `--command NAME` and `--json`. It SHALL read only the log.
+`laboro usage` SHALL sum the usage log, grouped by index and endpoint for indexing commands, by profile and endpoint for searches (CLI and MCP), and by endpoint overall, with `--since DATE` and `--json`. It SHALL read only the log.
 
 #### Scenario: Month total
 - **WHEN** `laboro usage --since 2026-12-01` runs
