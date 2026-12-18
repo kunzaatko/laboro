@@ -5,28 +5,37 @@ icon: lucide/database
 # Indexing
 
 `laboro index` turns the PDF attachments of your Zotero library into points in
-one Qdrant collection. Each attachment goes through these stages:
+the Qdrant collections of the configured [indexes](configuration.md#embedding-endpoints-vectors-and-indexes).
+Each attachment goes through these stages:
 
 1. **extract**: MinerU parses the PDF; the result ZIP is cached in
    `<cache_dir>/mineru`, keyed by attachment, file checksum, tier and OCR mode;
 2. **chunk**: the result is cut into chunks (see
-   [Chunking and enrichment](chunking.md));
+   [Chunking and enrichment](chunking.md)), once per distinct chunking of the
+   indexes;
 3. **enrich** (optional): a chat model annotates each chunk;
-4. **embed**: the chunks are embedded by the OpenAI-compatible endpoint;
-5. **write**: the points are written to Qdrant and the attachment's stale
+4. **embed**: each dense vector's text is embedded by its endpoint, or read from
+   the embedding cache; BM25 vectors are computed by Qdrant;
+5. **write**: the points are written to each index and the attachment's stale
    points are removed.
 
-Only PDF attachments (`application/pdf`) are indexed.
+Only PDF attachments (`application/pdf`) give chunk points. Indexes with a
+document-level vector also get one point per regular Zotero item with a title,
+with or without a PDF, written after the attachments.
 
 ## Commands
 
 | Command | Does | Needs | Writes |
 |---|---|---|---|
 | `index extract` | parses PDFs into the cache only | Zotero, MinerU | cache |
-| `index sync` | all five stages for the selected attachments | Zotero, MinerU, embedding endpoint, Qdrant (and the chat endpoint, with enrichment) | cache, Qdrant |
-| `index rebuild` | deletes and recreates the collection, then syncs the whole library | as `sync` | cache, Qdrant |
-| `index status` | reports configuration, Qdrant, coverage and caches | Zotero, Qdrant | nothing |
-| `index eval` | measures retrieval for a query file | Qdrant, embedding endpoint (dense and hybrid) | nothing |
+| `index sync` | all five stages for the selected attachments, in every index | Zotero, MinerU, embedding endpoints, Qdrant (and the chat endpoint, with enrichment) | cache, Qdrant |
+| `index rebuild` | deletes and recreates the collections, then syncs the whole library | as `sync` | cache, Qdrant |
+| `index status` | reports configuration, Qdrant, coverage per index and caches | Zotero, Qdrant | nothing |
+| `index eval` | measures retrieval profiles for a query file | Qdrant, the profiles' embedding endpoints and rerankers | nothing |
+| `index search` | runs one query with a retrieval profile | as `eval` | nothing |
+
+`sync`, `rebuild` and `status` take `--index NAME` (repeatable) to work on some
+indexes only; the default is every configured index.
 
 ```bash
 # How much of the library is indexed, and are Qdrant and the caches in order? Read-only.
@@ -43,16 +52,25 @@ laboro index sync --all
 # Only parse PDFs into the cache (needs MinerU, not the embedding endpoint or Qdrant).
 laboro index extract --all
 
-# Recreate the collection (for example after changing embedding dimensions) and re-sync.
-laboro index rebuild
+# Recreate one index's collection (for example after adding a vector) and re-sync.
+laboro index rebuild --index main
 
-# Measure retrieval: recall@1/5/10/20 and MRR for a query file (read-only).
-laboro index eval --queries my-queries.toml
+# Measure retrieval profiles side by side for a query file (read-only).
+laboro index eval --queries my-queries.toml --all-profiles
+
+# One query, from the command line (read-only).
+laboro index search "How is the illumination phase estimated?"
 ```
 
 `index extract` is useful to parse a library on a machine with a GPU, or
 overnight, before the embedding endpoint and Qdrant are set up: a later `sync`
 finds every PDF in the cache.
+
+`index rebuild` deletes the collections, so search returns nothing until it is
+done. It re-parses nothing and, thanks to the embedding cache
+(`<cache_dir>/embeddings`, keyed by the endpoint and the exact text), sends no
+embedding request for texts embedded before: on the test library, a rebuild of
+two indexes took 6 seconds instead of 2.5 minutes.
 
 ## Selectors
 
@@ -79,12 +97,12 @@ flag: in `item enrich`, put identifiers before `--item` or after `--`.
 ## Dry runs
 
 `--dry-run` on `extract` and `sync` lists the targets and the action each would
-get, and changes nothing. It reads Zotero, the cache directory and the
-collection only: it never contacts MinerU or the embedding endpoint, writes
+get in each index, and changes nothing. It reads Zotero, the cache directory and
+the collections only: it never contacts MinerU or the embedding endpoint, writes
 nothing to Qdrant and takes no lock.
 
-`sync` classifies each attachment by comparing its fingerprint and its parent
-item's metadata hash with what the collection holds:
+`sync` classifies each attachment, per index, by comparing its fingerprint and
+its parent item's metadata hash with what the index's collection holds:
 
 | Action | Meaning |
 |---|---|
@@ -95,10 +113,15 @@ item's metadata hash with what the collection holds:
 | `skip` | not an indexable PDF, or the file is unavailable |
 | `delete` | indexed, but no longer in the library (`--all` only) |
 
+Document points are planned per index as well: how many items need their point
+written (new, or with a changed fingerprint or metadata), how many are
+unchanged, and, with `--all`, how many are no longer in the library.
+
 ## Convergence and failures
 
 Sync is idempotent. Point IDs are derived from the library, the attachment, the
-fingerprint and the chunk's position, so a rerun after any interruption rewrites
+fingerprint and the chunk's position (for document points, from the library
+and the item), so a rerun after any interruption rewrites
 the same points and then deletes leftovers. If a sync is interrupted, or an
 attachment failed, run the same command again: only what is not done yet is
 redone, and parsed PDFs come from the cache.
@@ -111,8 +134,8 @@ with `ocr_mode = "txt"`, and `ocr_mode = "auto"` fixes it.
 ## Deletions and `--force`
 
 Only an unscoped `index sync --all` deletes. It removes the points of
-attachments that are in the collection but no longer in the library, and only
-when the library listing is complete:
+attachments and items that are in a collection but no longer in the library,
+and only when the library listing is complete:
 
 - an empty or failed listing deletes nothing;
 - a deletion of more than half of the indexed attachments (and more than 10) is
@@ -131,9 +154,10 @@ the MCP server take no lock, so you can search while a sync runs.
 
 ## Progress output
 
-`extract`, `sync`, `rebuild` and `eval` start with a header on stderr naming the
-configuration file, the Zotero library, the Qdrant URL and collection, the
-embedding model, the MinerU URL and tier, whether enrichment is on, and how many
+`extract`, `sync`, `rebuild`, `eval` and `search` start with a header on stderr
+naming the configuration file, the Zotero library, the Qdrant URL, the indexes
+with their collections and vectors, the embedding endpoints, the MinerU URL and
+tier, whether enrichment is on, and how many
 requests each service may have in flight.
 
 While the commands plan (and while `index status` collects its report), a
@@ -168,8 +192,9 @@ plain lines without control sequences:
 laboro index sync
   configuration  /Users/me/.config/laboro/config.toml
   ...
-index: reindex Structured illumination microscopy [ABCD1234] 42 chunks (8.1s)
-index: summary: indexed=0 reindexed=1 updated-metadata=0 unchanged=36 skipped=2 deleted=0 failed=0 refused-deletions=0
+index: Structured illumination microscopy [ABCD1234] main: reindex 42 points; small: index 57 points (8.1s)
+index: main: 1 document points written
+index: summary: indexed=1 reindexed=1 updated-metadata=0 unchanged=72 skipped=4 documents=1 deleted=0 failed=0 refused-deletions=0
 ```
 
 The exit status is non-zero if any attachment failed. `NO_COLOR` turns colours
@@ -189,11 +214,13 @@ many attachments at once, in two lanes:
 - **Processing follows.** Every attachment whose result is cached (from before,
   or just extracted) is chunked, enriched, embedded and written, up to 16
   attachments at a time. Their requests share one limit per service:
-  `[embedding].concurrency` and `[enrichment].concurrency` requests in flight in
-  total, however many attachments are in progress.
+  `[embeddings.NAME].concurrency` requests in flight per endpoint and
+  `[enrichment].concurrency` in total, however many attachments and indexes are
+  in progress.
 
-The guarantees of a sequential run hold: an attachment is written to Qdrant
-only after all its chunks are embedded, and its stale points are removed right
+The summary counts are per attachment and index. The guarantees of a
+sequential run hold: an attachment is written to Qdrant only after all its
+chunks are embedded for every index, and its stale points are removed right
 after; one attachment's failure does not stop the others; deletions of removed
 attachments (`sync --all`) happen after every attachment is done; and the
 summary counts are the same. Ctrl-C stops everything except an attachment that
@@ -205,7 +232,7 @@ them does not re-index anything.
 | Setting | Default | Raise it when |
 |---|---|---|
 | `[mineru].concurrency` | 2 | the MinerU server runs tasks in parallel (several GPUs, or a GPU with memory to spare) |
-| `[embedding].concurrency` | 4 | the endpoint is a hosted provider; keep it within the provider's rate limit |
+| `[embeddings.NAME].concurrency` | 4 | the endpoint is a hosted provider; keep it within the provider's rate limit |
 | `[enrichment].concurrency` | 4 | the chat endpoint is a hosted provider; a local Ollama may serve fewer requests per model at a time (see `OLLAMA_NUM_PARALLEL`) |
 
 !!! tip "Renting a GPU for MinerU"
@@ -234,13 +261,15 @@ them does not re-index anything.
 index in order?" without changing anything: it never contacts MinerU or the
 embedding endpoint, writes nothing and takes no lock. It reports:
 
-- the configuration file and the search mode;
-- Qdrant's version, the collection's point count and vector size, and whether
-  its `chunk.text` keyword index matches `[search]`;
-- the PDF attachments in scope that are up to date (with their share), need
-  re-indexing, a metadata update or indexing, or are skipped, and, with
-  `--all`, the indexed attachments no longer in the library;
-- the size of the MinerU and enrichment caches.
+- the configuration file, the indexes and the retrieval profiles;
+- Qdrant's version and, per index, the collection's point count and whether
+  its vectors match the configuration (a mismatch names the vector and says to
+  run `index rebuild --index NAME`);
+- per index, the PDF attachments in scope that are up to date (with their
+  share), need re-indexing, a metadata update or indexing, or are skipped, and,
+  with `--all`, the indexed attachments no longer in the library; and the
+  document points up to date and to write;
+- the size of the MinerU, enrichment, embedding and translator caches.
 
 A service that cannot be reached is reported in its section, the rest of the
 report still prints, and the exit status is non-zero. `--json` prints the
@@ -248,15 +277,16 @@ report as JSON on stdout.
 
 ## `index eval`
 
-`index eval` measures how well search finds the passages you expect. It runs
-each query of a TOML file through the same search path as
-`zotero_semantic_search` and reports recall@1/5/10/20, MRR, recall@10 per kind,
-and each query's rank. It takes no lock and writes nothing.
+`index eval` measures how well retrieval profiles find the passages you
+expect. It runs each query of a TOML file through the same search path as
+`zotero_semantic_search` and reports, per profile, recall@1/5/10/20, MRR,
+nDCG@10, the mean and 95th-percentile query latency, recall@10 per kind, and
+each query's rank, side by side. It takes no lock and writes nothing.
 
 ```bash
-laboro index eval --queries my-queries.toml               # configured [search].mode
-laboro index eval --queries my-queries.toml --mode dense  # dense | keyword | hybrid
-laboro index eval --queries my-queries.toml --limit 50 --json
+laboro index eval --queries my-queries.toml                                   # [retrieval].default
+laboro index eval --queries my-queries.toml --profile hybrid --profile notation
+laboro index eval --queries my-queries.toml --all-profiles --limit 50 --json  # {profile: report}
 ```
 
 A query file lists questions with the item or attachment and the pages that
@@ -271,17 +301,23 @@ contains = "phase"            # optional substring the passage must contain
 kind = "equation"             # optional label; recall@10 is reported per kind
 ```
 
-A hit matches a query when it is from the same item or attachment, its pages
-intersect `pages`, and its text contains `contains` (case and whitespace
-ignored) when given. The rank of the first matching hit is the query's rank;
+A chunk hit matches a query when it is from the same item or attachment, its
+pages intersect `pages`, and its text contains `contains` (case and whitespace
+ignored) when given. A document hit matches when it is the query's item (for a query that names an
+attachment, the parent item the index records for it), so a paper-level profile is scored on finding the right
+paper, not the passage. The rank of the first matching hit is the query's rank;
 `--limit` (default 20) is the number of hits retrieved and the largest rank that
 counts.
 
 - **recall@k** is the share of queries whose rank is *k* or better.
 - **MRR** (mean reciprocal rank) averages 1/rank over all queries, counting a
   miss as 0: 1.0 means every answer was the first hit.
+- **nDCG@10** averages 1/log2(1 + rank) over all queries, counting a rank above
+  10 or a miss as 0. With one relevant answer per query, it rewards rank 1
+  fully, rank 2 with 0.63 and rank 10 with 0.29.
+- **latency** is the wall time of each query, embedding, fusion and rerank
+  included; the 95th percentile is the nearest rank.
 
-To compare setups, index the same library into two collections with two
-configuration files and run `index eval` with each; `--mode` compares search
-modes on one collection. The [Benchmarks](benchmarks.md#retrieval) page shows
+To compare setups, define them as indexes or vectors of one configuration file
+and as profiles over them, and run `index eval --all-profiles`. The [Benchmarks](benchmarks.md#retrieval) page shows
 the evaluation that chose Laboro's defaults.

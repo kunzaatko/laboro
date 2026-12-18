@@ -13,9 +13,9 @@ client.
 | Component | Needed for | Notes |
 |---|---|---|
 | **Zotero 7+**, running | everything | Enable the local API: *Settings > Advanced > "Allow other applications on this computer to communicate with Zotero"*. |
-| **Qdrant 1.20 or newer** | indexing, search | Keyword and hybrid search need 1.20; with an older server set `[search].mode = "dense"`. |
+| **Qdrant 1.20 or newer** | indexing, search | BM25 vectors use Qdrant's server-side inference; Laboro is tested against 1.20.3. |
 | **MinerU 4.x API server** | indexing | Parses the PDFs. Laboro is only an HTTP client; it never starts the server. The `justfile` pins 4.4.6. |
-| **An OpenAI-compatible embedding endpoint** | indexing, dense and hybrid search | For example Ollama: `ollama pull qwen3-embedding:0.6b`. |
+| **An OpenAI-compatible embedding endpoint** | indexing, dense search | For example Ollama: `ollama pull qwen3-embedding:0.6b`. |
 | **A Zotero API key** | write tools only | Reads are local; writes go through the Zotero web API. See [MCP clients](mcp-clients.md#write-tools). |
 
 The MCP server alone (the native Zotero tools) needs only Zotero.
@@ -202,8 +202,11 @@ laboro config path          # which file is loaded, and the cache directory
 ```
 
 The defaults expect Zotero's local API, MinerU on `127.0.0.1:8000`, Qdrant on
-`localhost:6334` and Ollama with `qwen3-embedding:0.6b`. If that is your setup,
-the generated file works as it is. See [Configuration](configuration.md) for
+`localhost:6334` and Ollama with `qwen3-embedding:0.6b`. The generated file
+defines one index, `main` (collection `laboro_main`), with a dense `body`
+vector, a BM25 `keywords` vector and a dense `paper` vector per item, and the
+retrieval profiles `hybrid`, `papers` and `notation`. If that is your setup, it
+works as it is. See [Configuration](configuration.md) for
 every option.
 
 ## Index

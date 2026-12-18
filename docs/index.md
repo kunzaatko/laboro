@@ -9,14 +9,16 @@ jobs:
 
 - **`laboro mcp`** serves Zotero read and write tools over the
   [Model Context Protocol](https://modelcontextprotocol.io), plus
-  `zotero_semantic_search`, which finds passages in your PDFs by meaning, by
-  exact words and symbols, or both.
+  `zotero_semantic_search`, which finds passages in your PDFs, or whole papers,
+  by meaning, by exact words and symbols, or both, with retrieval profiles you
+  define.
 - **`laboro index`** builds that search index. It parses the PDFs of your
   library with a [MinerU](https://github.com/opendatalab/MinerU) server, cuts
   them into chunks along their structure (sections, equations with their
-  context, theorems, tables, figures), embeds the chunks with an
-  OpenAI-compatible endpoint such as [Ollama](https://ollama.com), and writes
-  them to one [Qdrant](https://qdrant.tech) collection.
+  context, theorems, tables, figures), embeds the chunks (and each item's
+  metadata) with OpenAI-compatible endpoints such as
+  [Ollama](https://ollama.com), and writes them to
+  [Qdrant](https://qdrant.tech) collections, one per configured index.
 
 Laboro is built for mathematical and scientific papers and books: equations stay
 LaTeX, together with the sentence that introduces them and the "where …"
@@ -32,10 +34,10 @@ flowchart LR
     cache["result cache"]
     chunk["parse + chunk"]
     enrich["enrich<br/>(optional chat model)"]
-    embed["embed<br/>(OpenAI-compatible)"]
+    embed["embed per vector<br/>(OpenAI-compatible, cached)"]
     qdrant[("Qdrant")]
     client["MCP client"]
-    search["zotero_semantic_search<br/>dense / keyword / hybrid"]
+    search["zotero_semantic_search<br/>retrieval profiles"]
 
     zotero -- "PDF attachments + item data" --> mineru
     mineru --> cache --> chunk --> enrich --> embed --> qdrant
@@ -45,8 +47,8 @@ flowchart LR
 Qdrant is the only index state; there is no local database. Every point carries
 a fingerprint of what produced it, so an interrupted `index sync` is simply run
 again and converges, and a configuration change re-indexes exactly what it
-affects. MinerU results and enrichment outputs are cached on disk, so each PDF
-is parsed once.
+affects. MinerU results, enrichment outputs and embeddings are cached on disk,
+so each PDF is parsed once and each text embedded once.
 
 ## Where to go next
 

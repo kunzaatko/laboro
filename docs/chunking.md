@@ -62,20 +62,29 @@ as images only, so their text is lost to search. See
 
 ## What is embedded
 
-The embedded text of a chunk is composed from `[embedding].embed_parts`, each
-part on its own line, then a blank line, then the chunk text:
+Each chunk-level vector (`[vectors.NAME]` with `level = "chunk"`) composes its
+own text from the chunk: the `context` lines, always in this order and each on
+its own line, then a blank line, then the chunk text:
 
 1. `title`: the item's title;
-2. `headings`: the heading path joined by ` > `;
-3. `enrichment`: the enrichment sentences, when enrichment is configured;
-4. `references`: the resolved references, one per line, for example
+2. `abstract`: the item's abstract;
+3. `headings`: the heading path joined by ` > `;
+4. `enrichment`: the enrichment sentences, when enrichment is configured;
+5. `references`: the resolved references, one per line, for example
    `Equation (3): …`.
 
-The default is `["title", "headings", "enrichment"]`. `references` is off
-because it lowered first-place ranking on the evaluation set; try it if your
-queries ask about what a passage refers to. `document_prefix` is put in front
-of the whole text; the stored `chunk.text`, and what hits return, is the chunk
-text alone.
+The default is no context; the sample's `body` vector uses
+`["title", "headings", "enrichment"]`. `references` lowered first-place
+ranking on the evaluation set; try it if your queries ask about what a passage
+refers to. `blocks` keeps only the chunk's parts of the listed MinerU block
+types (for example `blocks = ["equation"]` for a vector of the equations
+alone); a chunk with nothing left gets no value for that vector. The
+endpoint's `document_prefix` is put in front of a dense vector's whole text.
+The stored `chunk.text`, and what hits return, is always the chunk text alone.
+
+A document-level vector (`level = "document"`) composes one text per Zotero
+item from its `fields`, one `field: value` line each (fields without a value are
+left out), for example the title and abstract.
 
 For Qwen3 embedding models, leave `document_prefix` empty and keep the default
 `query_prefix`, an instruction for the query side only:
@@ -90,7 +99,7 @@ Other models want other prefixes; `nomic-embed-text`, for example, expects
 ## Enrichment
 
 Enrichment asks a chat model for one or two sentences per chunk and target, and
-embeds them with the chunk. They are never shown as the chunk's text and are not
+vectors with `enrichment` in their `context` embed them with the chunk. They are never shown as the chunk's text and are not
 returned on hits.
 
 | Target | The model writes |
@@ -135,6 +144,7 @@ ranked first-place passages lower; keyword search now finds those equations
 without it.
 
 Try enrichment when your library has passages that hybrid search still misses,
-and check the effect with [`index eval`](indexing.md#index-eval) on a second
-collection before paying the indexing time for the whole library. All variants
+and check the effect with [`index eval`](indexing.md#index-eval) on a vector or
+index with and one without enrichment before paying the indexing time for the
+whole library. All variants
 are on the [Benchmarks](benchmarks.md#enrichment) page.

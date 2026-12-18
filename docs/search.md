@@ -4,8 +4,10 @@ icon: lucide/search
 
 # Search
 
-The MCP tool `zotero_semantic_search` searches the chunks that
-[`index sync`](indexing.md) wrote to Qdrant. It answers from the Qdrant payload
+The MCP tool `zotero_semantic_search` and the command `laboro index search`
+search the points that [`index sync`](indexing.md) wrote to Qdrant: passages
+(chunks of PDFs) and, with a document-level vector, papers (one point per
+item). It answers from the Qdrant payload
 alone, without a Zotero request, and every hit carries what is needed to cite
 it.
 
@@ -13,83 +15,108 @@ It is a separate tool from `zotero_search_items`, Zotero's own metadata search:
 use semantic search for what a paper *says*, and the native search for titles,
 authors and exact fields.
 
-## Modes
+## Retrieval profiles
 
-| Mode | How it retrieves | Best for | `score` |
+A retrieval profile is a named way to search one index. The configuration
+defines them under `[retrieval.NAME]` and names the default with
+`[retrieval].default`; a client picks one per call with the tool's `profile`
+argument, whose allowed values are the configured names. The server
+instructions list each profile with its description, and the MCP resource
+`laboro://docs/semantic/retrieval-profiles` describes each in full: its index,
+vectors, fusion, rerank, what a hit is, and its cost.
+
+`laboro config init` ships three:
+
+| Profile | Searches | Returns | Best for |
 |---|---|---|---|
-| `dense` | nearest chunks by embedding similarity | questions and paraphrases | cosine similarity |
-| `keyword` | BM25 over the exact words of the chunk text; never calls the embedding endpoint | symbols, identifiers and exact terms (`g_ij`, a formula's name) | BM25 score |
-| `hybrid` (default) | both, fused | everything; it never did worse than `dense` on any kind of query | fused score |
+| `hybrid` (default) | the `body` dense vector and the `keywords` BM25 vector of chunks, fused | passages | questions about what papers say |
+| `papers` | the `paper` dense vector of items (title, abstract, tags) | papers | which papers are about a topic |
+| `notation` | the `keywords` BM25 vector only; no embedding request | passages | symbols, acronyms, identifiers, equation names |
 
-The default is `[search].mode`; a client can override it per call with the
-tool's `mode` argument, and [`index eval --mode`](indexing.md#index-eval)
-measures one mode against your collection. Scores mean different things in each
-mode, so compare them only within one response.
+A profile has these keys:
 
-The dense query is embedded with `[embedding].query_prefix` (for Qwen3
-embeddings, an instruction describing the task); the keyword query is the raw
-text.
+| Key | Meaning |
+|---|---|
+| `description` | Required. Tells a model when to pick the profile; it goes into the server instructions. |
+| `index` | Required. The `[indexes.NAME]` to search. |
+| `prefetch` | Required. One or more `{ vector = "NAME", candidates = 50 }`: each vector of the index is searched for up to `candidates` points (1–1000, at least the requested limit). A vector's level decides whether chunk or document points are searched. |
+| `fusion` | `rrf` or `dbsf`; required with several prefetches, not allowed with one. |
+| `rrf_k` | The RRF constant; Qdrant's default when unset. |
+| `group_by_item` | `true` returns at most one hit per Zotero item. |
+| `documents` | `{ vector = "NAME", candidates = 10 }`: a [two-step search](#two-step-search). |
+| `rerank` | `{ reranker = "NAME", candidates = 50, text = [...] }`: [rerank](#rerank) the fused candidates. |
 
-On the 48-query evaluation set:
+The dense query is embedded with the endpoint's `query_prefix` (for Qwen3
+embeddings, an instruction describing the task); a BM25 query is the raw text,
+which Qdrant stems with the vector's language.
 
-| Mode | recall@10 | MRR |
-|---|---|---|
-| `dense` | 0.917 | 0.762 |
-| `keyword` | 0.979 | 0.802 |
-| `hybrid` | 1.000 | 0.802 |
+### Fusion
 
-Hybrid recovered the notation, equation and figure queries that dense search
-missed. Details and the remaining variants are on the
-[Benchmarks](benchmarks.md#hybrid-search) page.
+With several prefetches, Qdrant runs each with the same filters and fuses the
+lists:
 
-!!! warning "Qdrant 1.20 or newer"
-
-    Keyword and hybrid search use Qdrant's BM25 scoring on a full-text index,
-    which needs Qdrant 1.20. On an older server they fail with:
-
-    > keyword and hybrid search need Qdrant 1.20 or newer (server is X); set
-    > `[search].mode = "dense"` or upgrade
-
-    Dense search works on any supported Qdrant version.
-
-## Fusion
-
-In `hybrid` mode, Qdrant runs a dense and a keyword search, each returning up
-to `candidates` chunks (at least the requested limit) with the same filters,
-and fuses the two lists:
-
-- `fusion = "rrf"` (default): reciprocal rank fusion. It uses only the ranks, so
-  cosine and BM25 scores need no calibration. `rrf_k` sets its constant; when
-  unset, Qdrant's default applies.
+- `fusion = "rrf"`: reciprocal rank fusion. It uses only the ranks, so cosine
+  and BM25 scores need no calibration. `rrf_k` sets its constant.
 - `fusion = "dbsf"`: distribution-based score fusion, which normalises the
   scores of each list before adding them.
 
-`candidates` (default 50, 1-1000) is the length of each list before fusion. On
-the evaluation set, DBSF and `candidates = 100` differed from the defaults by
-one query's rank, and `rrf_k = 60` was worse.
+On the evaluation set, DBSF and `candidates = 100` differed from RRF with 50 by
+one query's rank, and `rrf_k = 60` was worse (see
+[Benchmarks](benchmarks.md#hybrid-search)).
 
-## The keyword index
+### Two-step search
 
-Keyword search runs on a BM25 full-text index on `chunk.text`, which
-`index sync` creates. It is collection metadata, not part of the points:
+`documents = { vector = "paper", candidates = 10 }` first searches the item
+points with that document-level vector and then searches the chunk prefetches
+only within the best `candidates` items. Use it when the question names a topic
+whose papers are known by their abstracts: it keeps passages of unrelated
+papers out. It costs one more query (and one more embedding request when the
+vector's endpoint differs).
 
-- it is created on collections indexed before it existed, without re-indexing
-  any point;
-- changing `keyword_language` or `keyword_stopwords` re-declares it on the next
-  sync, again without re-indexing;
-- [`index status`](indexing.md#index-status) reports whether it matches
-  `[search]`.
+### Rerank
 
-`keyword_language` (default `english`) selects the Snowball stemmer and the
-language's stopwords; `"none"` disables both. `keyword_stopwords` adds words to
-ignore; the default is a list of LaTeX markup commands that format but name
-nothing (`mathbf`, `mathrm`, `boldsymbol`, `left`, `right`, `begin`, `end`,
-`quad`, `tag`, …). Math operators such as `frac`, `sum`, `partial` and `sqrt`
-are kept. The word tokenizer splits LaTeX into command names and single
-letters, so `g_{ij}` matches `g_{ij}` and `\alpha` matches `\alpha_i`.
+`[rerankers.NAME]` is a rerank endpoint with the Cohere request shape
+(`POST {base_url}/rerank`), which Cohere, Jina, Voyage, vLLM, Infinity and
+llama.cpp's `llama-server --reranking` accept:
 
-Only the chunk text is keyword-indexed; titles, headings and enrichment text
-are not.
+```toml
+[rerankers.bge]
+base_url = "http://127.0.0.1:8080/v1"
+model = "bge-reranker-v2-m3"
+concurrency = 1            # requests in flight
+# api_key_env = "COHERE_API_KEY"
+```
+
+A profile's `rerank = { reranker = "bge", candidates = 50 }` fetches
+`candidates` hits, sends their text to the reranker and returns the best by its
+relevance score. `text` chooses what the reranker reads, in order, from
+`title`, `abstract`, `headings` and `text` (default `title`, `headings`,
+`text`). A reranker reads every candidate in full, so it adds latency in
+proportion to `candidates`: with `bge-reranker-v2-m3` (4-bit) in
+`llama-server` on a laptop, 50 candidates took about 8 seconds per query. On
+the evaluation set it raised recall@1 from 0.69 to 0.81 (see
+[Benchmarks](benchmarks.md#retrieval-profiles)), so it pays off where a slow,
+precise answer is worth it.
+
+### Keyword search
+
+A `bm25` vector is a sparse vector that Qdrant computes from the vector's text
+with its `qdrant/bm25` model: the text is tokenized, stopwords removed, words
+stemmed, and the collection's IDF weights applied at query time. Laboro sends
+only text; no embedding endpoint is involved.
+
+`language` (default `english`) selects the Snowball stemmer and the language's
+stopwords; `"none"` disables both. `stopwords` adds words to ignore; the default
+is a list of LaTeX markup commands that format but name nothing (`mathbf`,
+`mathrm`, `boldsymbol`, `left`, `right`, `begin`, `end`, `quad`, `tag`, …).
+Math operators such as `frac`, `sum`, `partial` and `sqrt` are kept. The text of
+a BM25 vector is composed like a dense one's, so a chunk-level BM25 vector with
+`context = ["title"]` also matches title words.
+
+!!! warning "Qdrant 1.15.2 or newer"
+
+    BM25 vectors use Qdrant's server-side inference, available since 1.15.2;
+    Laboro is tested against 1.20.3.
 
 ## `zotero_semantic_search`
 
@@ -97,9 +124,9 @@ are not.
 
 | Argument | Type | Meaning |
 |---|---|---|
-| `query` | string, required | What to find. For `dense` and `hybrid` a sentence or question works best; for `keyword` use the exact terms or symbols. |
-| `limit` | 1-50, default 10 | Number of passages returned. |
-| `mode` | `dense`, `hybrid` or `keyword` | Defaults to `[search].mode`. |
+| `query` | string, required | What to find. A sentence or question works best for dense profiles; for keyword-only profiles use the exact terms or symbols. |
+| `limit` | 1-50, default 10 | Number of hits returned. |
+| `profile` | one of the configured profile names | Defaults to `[retrieval].default`. |
 | `item_keys` | list of item keys | Only passages of these parent items. |
 | `item_types` | list of Zotero item types | For example `journalArticle` or `book`. |
 | `tags` | list of tag names | Items carrying at least one of these tags. |
@@ -108,18 +135,23 @@ are not.
 | `year_from`, `year_to` | integers | Publication year range, inclusive. |
 | `include_bibliography` | boolean, default false | Also return reference lists, which are excluded otherwise because they rarely answer a question. |
 
-Filters are combined with AND, and they apply to both branches of a hybrid
-search as well as the fused result.
+Filters are combined with AND, and they apply to every prefetch of the profile
+(and to its documents stage) as well as the fused result.
 
 ### Hits
 
 Each hit has:
 
-- `score` (see [Modes](#modes));
+- `score`: from the profile's last stage: cosine similarity (one dense
+  prefetch), BM25 score (one BM25 prefetch), fused score, or the reranker's
+  relevance score. Compare scores only within one response;
+- `level`: `chunk` (a passage) or `document` (a paper);
 - `item_key`, `title`, `creators`, `year`, `item_type`: the parent item, ready
   to cite, and to fetch in full with `zotero_get_items`;
-- `attachment_key`, `heading_path` and `pages`: where the passage is;
-- `text`: the chunk text;
+- `abstract`: the item's abstract, on document hits;
+- `attachment_key`, `heading_path` and `pages`: where the passage is (chunk
+  hits);
+- `text`: the chunk text (chunk hits);
 - `references`: equations, figures and tables elsewhere in the document that the
   text cites ("Eq. (3)", "Figure 2"), with their LaTeX or caption and page;
 - `resources`: `laboro://` URIs of the passage's pages (as Markdown) and
@@ -128,7 +160,8 @@ Each hit has:
 
 ### Zotero desktop links
 
-Every indexed passage stores links that open Zotero desktop on your machine:
+Every indexed passage stores links that open Zotero desktop on your machine
+(document hits carry only `links.item`):
 
 | Link | Opens |
 |---|---|
@@ -146,6 +179,20 @@ with the library on the machine that opens them; they do nothing elsewhere.
 indexed before links existed get them on the next `laboro index sync`, without
 being embedded again.
 
-The server also documents the payload and the filters as MCP resources
-(`laboro://docs/semantic/point-schema`, `laboro://docs/semantic/filtering`); see
+The server also documents the profiles, the payload and the filters as MCP
+resources (`laboro://docs/semantic/retrieval-profiles`,
+`laboro://docs/semantic/point-schema`, `laboro://docs/semantic/filtering`); see
 [MCP clients](mcp-clients.md#resources).
+
+## `laboro index search`
+
+`index search` runs one query from the command line, through the same path as
+the MCP tool, and prints the hits with their score, level, item, pages, page
+link and the start of the text, or the hits as JSON with `--json`:
+
+```bash
+laboro index search "How is the illumination phase estimated?"
+laboro index search --profile notation "S-system" --limit 5 --json
+```
+
+It reads only: no lock, no writes.

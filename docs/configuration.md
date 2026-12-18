@@ -4,9 +4,11 @@ icon: lucide/settings
 
 # Configuration
 
-Laboro reads one TOML file. Every key has a default except `[embedding]`, which
-indexing and semantic search need; without any file, the built-in defaults apply
-and the native Zotero tools work against the local library.
+Laboro reads one TOML file. Without any file, the built-in defaults apply and
+the native Zotero tools work against the local library. Indexing and semantic
+search need named tables that have no default: at least one embedding endpoint,
+the vectors to compute, an index (a Qdrant collection) and a retrieval profile.
+`laboro config init` writes a working set of them.
 
 ## Create the file
 
@@ -16,7 +18,8 @@ laboro config init > ~/.config/laboro/config.toml
 ```
 
 `laboro config init` prints the [annotated sample](#the-annotated-sample) below:
-every key with its default. `laboro config path` prints the file that would be
+every key with its default, and one endpoint, three vectors, one index and three
+retrieval profiles to start from. `laboro config path` prints the file that would be
 loaded (or, when none exists, every path it looked at) and the cache directory:
 
 ```bash
@@ -50,7 +53,7 @@ If no file is found, the built-in defaults apply.
 ## The cache directory
 
 The cache directory holds the MinerU result ZIPs (`mineru/`), the enrichment
-outputs (`enrichment/`), the index lock (`index.lock`), the translation-server
+outputs (`enrichment/`), the embedding vectors (`embeddings/`), the index lock (`index.lock`), the translation-server
 and open-access answers (`translator/`, see [Caching](items.md#caching)) and the
 keys Zotero granted for local writes (`zotero-local-keys.json`, readable only by
 you). It is chosen in this order:
@@ -62,7 +65,9 @@ you). It is chosen in this order:
    `%LOCALAPPDATA%\laboro` on Windows.
 
 Parsing PDFs is by far the slowest step of indexing, so keep this directory
-when you rebuild the index, change the embedding model, or reinstall Laboro.
+when you rebuild an index, change the embedding model, or reinstall Laboro. The
+embedding cache makes `index rebuild` and a second index with the same vectors
+free of embedding requests.
 
 ## Environment variables
 
@@ -87,7 +92,8 @@ it, and sends the MinerU key only to the configured MinerU server.
 |---|---|---|
 | `[zotero].api_key_env` | `ZOTERO_API_KEY` | web reads and all writes |
 | `[mineru].api_key_env` | none | a MinerU server behind a bearer token |
-| `[embedding].api_key_env` | none | hosted embedding endpoints, e.g. `OPENAI_API_KEY` |
+| `[embeddings.NAME].api_key_env` | none | hosted embedding endpoints, e.g. `OPENAI_API_KEY` |
+| `[rerankers.NAME].api_key_env` | none | hosted rerankers, e.g. `COHERE_API_KEY` |
 | `[enrichment].api_key_env` | none | hosted chat endpoints |
 | `[qdrant].api_key_env` | none | Qdrant Cloud or a secured server |
 
@@ -95,10 +101,10 @@ it, and sends the MinerU key only to the configured MinerU server.
 
 `LABORO_CONFIG_DIR` and `LABORO_CACHE_DIR` keep two setups fully apart, for
 example a test Zotero profile and your personal library. Give each its own
-configuration directory, cache and Qdrant collection:
+configuration directory, cache and Qdrant collections:
 
 ```bash
-# ~/.config/laboro-test/config.toml sets [qdrant].collection = "zotero-test"
+# ~/.config/laboro-test/config.toml sets [indexes.main].collection = "zotero_test"
 # and the test profile's [zotero] library.
 export LABORO_CONFIG_DIR=~/.config/laboro-test
 export LABORO_CACHE_DIR=~/.cache/laboro-test
@@ -111,31 +117,77 @@ In a shell without these variables, `laboro` uses your normal configuration
 and cache again. The variables also work in the `env` block of an MCP client's
 server entry (see [MCP clients](mcp-clients.md)).
 
+## Embedding endpoints, vectors and indexes
+
+Three kinds of named tables describe what is indexed. Names use lowercase
+letters, digits, `-` and `_`.
+
+- **`[embeddings.NAME]`** is an embedding endpoint: `api` (`openai`, any
+  OpenAI-compatible `/embeddings`), `base_url` (default Ollama's
+  `http://localhost:11434/v1`), `model`, optional `dimensions`, `batch_size`,
+  `concurrency` (requests in flight to this endpoint), `query_prefix`,
+  `document_prefix` and `api_key_env`. Several vectors can share one endpoint;
+  each endpoint has one request limit, however many vectors and indexes use it.
+- **`[vectors.NAME]`** is one named vector of a point: what text is embedded and
+  how.
+    - `type = "dense"` embeds the text with `embedding = "NAME"` (an
+      `[embeddings.NAME]`); `type = "bm25"` has Qdrant compute a BM25 sparse
+      vector from the text, with `language` (a lowercase Snowball language,
+      default `english`, or `"none"` for no stemming and no stopwords) and
+      `stopwords` (extra words to ignore; the default is a list of LaTeX markup
+      commands such as `mathbf` and `left`).
+    - `level = "chunk"` composes the text from a chunk: `context` lists the
+      lines put before the chunk text (`title`, `abstract`, `headings`,
+      `enrichment`, `references`, always in this order; default none), and
+      `blocks` keeps only these MinerU block types of the chunk (default all
+      kept types).
+    - `level = "document"` gives one point per Zotero item, composed from
+      `fields`: Zotero fields of the item (default `title` and `abstractNote`),
+      plus `creators`, `year` and `tags`.
+- **`[indexes.NAME]`** is one Qdrant collection: `collection` (its name, unique
+  across indexes) and `vectors`, the vectors every point of it carries (those of
+  the point's level). `chunking` overrides `[chunking]` keys for this index, for
+  example `chunking = { target_chars = 1000 }`.
+
+`index sync` writes every index (or those given with `--index`). It parses
+each PDF once, chunks and enriches it once per distinct chunking, and embeds a
+text once per endpoint: indexes that share chunking and vector definitions
+share the work. See [Search](search.md#retrieval-profiles) for `[retrieval]`
+and `[rerankers]`.
+
 ## What re-indexes
 
-Each indexed attachment carries a fingerprint of everything that produced its
-points. Changing any of these changes every fingerprint, so the next
-`index sync` re-indexes the affected attachments:
+Each attachment carries a fingerprint per index of everything that produced its
+points there. Changing any of these changes the fingerprints, so the next
+`index sync` re-indexes the affected attachments in the affected indexes:
 
 - the MinerU `tier` or `ocr_mode`;
-- any `[chunking]` option;
-- the embedding `base_url`, `model`, `dimensions`, `document_prefix` or
-  `embed_parts`;
-- the enrichment endpoint, model, `targets` or `window_chars`;
+- any `[chunking]` option, or the index's `chunking` overrides;
+- the definition of a chunk-level vector of the index: its type, `context`,
+  `blocks`, BM25 `language` and `stopwords`, or its endpoint's `api`,
+  `base_url`, `model`, `dimensions` or `document_prefix`;
+- the enrichment endpoint, model, `targets` or `window_chars`, when enrichment
+  is on;
 - a new Laboro version that changes the chunker or the payload.
 
-MinerU results and enrichment outputs are cached by their own inputs, so only
-what changed is recomputed: a new embedding model re-embeds but does not
-re-parse. Changing the embedding size needs `laboro index rebuild`.
+Document points have their own fingerprint, over the document-level vectors and
+the item's metadata, so changing `fields` rewrites only them.
 
-Settings that do **not** re-index: `[search]` (the keyword index is re-declared
-in place on the next sync), `query_prefix`, `batch_size`, timeouts, and the
-parent item's metadata (title, tags, collections), which sync updates on the
-points without re-embedding.
+MinerU results, enrichment outputs and embeddings are cached by their own
+inputs, so only what changed is recomputed: a new embedding model re-embeds but
+does not re-parse, and adding a BM25 vector embeds nothing. Adding or removing a
+vector, or changing a dense vector's size, changes the collection's schema:
+`index sync` then fails with a message to run `laboro index rebuild --index
+NAME`, which recreates the collection and fills it, mostly from the caches.
 
-To compare two setups, use two configuration files with different
-`[qdrant].collection` values and run [`index eval`](indexing.md#index-eval) on
-both.
+Settings that do **not** re-index: `[retrieval]`, `[rerankers]`,
+`query_prefix`, `batch_size`, `concurrency`, timeouts, and the parent item's
+metadata (title, tags, collections), which sync updates on the points without
+re-embedding.
+
+To compare two setups, put both in one file as two indexes (or two vectors of
+one index) and compare retrieval profiles over them with
+[`index eval --all-profiles`](indexing.md#index-eval).
 
 ## Sections
 
@@ -145,10 +197,13 @@ both.
 | `[storage]` | the cache directory | [above](#the-cache-directory) |
 | `[mineru]` | the MinerU server, tier, OCR mode, timeouts | [Getting started](getting-started.md#the-mineru-tier) |
 | `[chunking]` | dropped block types, bibliography handling, chunk sizes | [Chunking](chunking.md) |
-| `[embedding]` | the embedding endpoint, model, prefixes, what is embedded | [Chunking](chunking.md#what-is-embedded) |
+| `[embeddings.NAME]` | embedding endpoints: URL, model, prefixes, request limit | [above](#embedding-endpoints-vectors-and-indexes) |
+| `[vectors.NAME]` | dense or BM25 vectors of chunks or items, and what text each embeds | [above](#embedding-endpoints-vectors-and-indexes), [Chunking](chunking.md#what-is-embedded) |
+| `[indexes.NAME]` | Qdrant collections, their vectors and chunking overrides | [above](#embedding-endpoints-vectors-and-indexes) |
 | `[enrichment]` | optional LLM annotations; off unless present | [Enrichment](chunking.md#enrichment) |
-| `[qdrant]` | the Qdrant gRPC URL and collection | |
-| `[search]` | default search mode, fusion, BM25 language and stopwords | [Search](search.md) |
+| `[qdrant]` | the Qdrant gRPC URL and API key variable | |
+| `[rerankers.NAME]` | rerank endpoints (Cohere-style `/rerank`) | [Search](search.md#rerank) |
+| `[retrieval]`, `[retrieval.NAME]` | retrieval profiles and the default one | [Search](search.md#retrieval-profiles) |
 | `[translator]` | the Zotero translation server URL, lookup timeout and concurrency | [Adding and enriching items](items.md#the-translation-server) |
 
 `library_id = "0"` means the local library of the running Zotero. For web
@@ -160,7 +215,7 @@ access and writes, set it to your numeric user ID (or a group ID with
 
 This is the output of `laboro config init`, included from
 [`src/config/sample.toml`](https://github.com/kunzaatko/laboro/blob/trunk/src/config/sample.toml),
-which the tests keep equal to the built-in defaults:
+whose keys the tests keep equal to the built-in defaults:
 
 ```toml title="config.toml"
 --8<-- "src/config/sample.toml"
