@@ -538,12 +538,11 @@ pub(crate) struct SemanticSearchParams {
     /// excluded because they rarely answer a conceptual question).
     #[serde(default)]
     pub include_bibliography: bool,
-    /// How to retrieve: `dense` (meaning, by embedding similarity), `keyword` (BM25 over the exact
-    /// words and symbols of the passage, no embedding) or `hybrid` (both, fused). Defaults to the
-    /// server's `[search].mode`. Prefer `keyword` or `hybrid` when the query names a symbol, an
-    /// identifier or an exact term; `score` means a different thing in each mode.
+    /// The retrieval profile to run, by name; defaults to the server's default profile. The
+    /// server instructions list the profiles and `laboro://docs/semantic/retrieval-profiles`
+    /// describes each (passages or papers, vectors, rerank, cost).
     #[serde(default)]
-    pub mode: Option<crate::semantic::search::SearchMode>,
+    pub profile: Option<String>,
 }
 
 impl SemanticSearchParams {

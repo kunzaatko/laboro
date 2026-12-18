@@ -1,20 +1,21 @@
 //! Thin wrapper over `qdrant-client`: the only index state store.
 //!
-//! One collection with one named dense vector. Point payloads are nested JSON
-//! (`zotero.parent_item`, `zotero.attachment`, `chunk`, `index`); dotted names in
-//! this module are payload paths.
+//! One collection per index, with the index's named vectors: cosine dense vectors filled by an
+//! embedding endpoint, and sparse BM25 vectors with the IDF modifier that Qdrant computes from
+//! text on upsert and query (server-side inference, model `qdrant/bm25`). Point payloads are
+//! nested JSON (`zotero.parent_item`, `zotero.attachment`, `chunk`, `index`, `links`); dotted
+//! names in this module are payload paths.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use qdrant_client::qdrant::payload_index_params::IndexParams;
-use qdrant_client::qdrant::stemming_algorithm::StemmingParams;
 use qdrant_client::qdrant::vectors_config::Config as VectorsConfigKind;
 use qdrant_client::qdrant::{
     CollectionInfo, Condition, CreateCollectionBuilder, CreateFieldIndexCollectionBuilder, DeletePointsBuilder,
-    Distance, FieldType, Filter, Fusion as QdrantFusion, PayloadIncludeSelector, PointId, PointStruct, PointsSelector,
-    PointsUpdateOperation, PrefetchQuery, PrefetchQueryBuilder, Query, QueryPointsBuilder, RrfBuilder,
-    ScrollPointsBuilder, StopwordsSet, TextIndexParams, TextIndexParamsBuilder, TokenizerType,
-    UpdateBatchPointsBuilder, UpsertPointsBuilder, VectorParamsBuilder, VectorsConfig, points_update_operation,
+    Distance, Document, FieldType, Filter, Fusion as QdrantFusion, Modifier, PayloadIncludeSelector, PointId,
+    PointStruct, PointsSelector, PointsUpdateOperation, PrefetchQuery, PrefetchQueryBuilder, Query, QueryPointGroups,
+    QueryPointGroupsBuilder, QueryPoints, QueryPointsBuilder, RrfBuilder, ScoredPoint, ScrollPointsBuilder,
+    SparseVectorParamsBuilder, SparseVectorsConfigBuilder, UpdateBatchPointsBuilder, UpsertPointsBuilder, Vector,
+    VectorParamsBuilder, VectorsConfigBuilder, points_update_operation,
 };
 use qdrant_client::{Payload, Qdrant};
 use reqwest::Url;
@@ -22,92 +23,26 @@ use secrecy::{ExposeSecret, SecretString};
 use serde_json::{Value, json};
 
 use crate::semantic::links::AttachmentLinks;
+use crate::semantic::profiles::{Bm25Config, Level, NO_LANGUAGE};
 
-/// Name of the single dense vector.
-pub(crate) const DENSE_VECTOR: &str = "dense";
+/// The server-side inference model of `bm25` vectors.
+pub(crate) const BM25_MODEL: &str = "qdrant/bm25";
 const REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
 const SCROLL_PAGE_SIZE: u32 = 1000;
 const DELETE_BATCH: usize = 100;
+/// Points per upsert request when many small points are written (document points).
+pub(crate) const UPSERT_BATCH: usize = 256;
 
 const ATTACHMENT_KEY: &str = "zotero.attachment.key";
+pub(crate) const ITEM_KEY: &str = "zotero.parent_item.key";
+pub(crate) const LEVEL: &str = "index.level";
 const FINGERPRINT: &str = "index.fingerprint";
 const PARENT_HASH: &str = "index.parent_hash";
 const CHUNK_PAGES: &str = "chunk.pages";
 const INDEX_ROOT: &str = "index";
 const BIBLIOGRAPHY: &str = "chunk.bibliography";
-/// The payload field the BM25 text index covers; keyword and hybrid queries use it as `using`.
-const CHUNK_TEXT: &str = "chunk.text";
 
-/// The first Qdrant version that scores a text index with BM25 and accepts text queries.
-const TEXT_QUERY_MIN_VERSION: (u32, u32) = (1, 20);
-
-/// The `keyword_language` value that turns stemming and language stopwords off.
-pub(crate) const NO_LANGUAGE: &str = "none";
-
-/// Extra BM25 stopwords: LaTeX commands that format but name nothing. Math operators such as
-/// `frac`, `sum`, `partial` and `sqrt` are kept.
-pub(crate) const DEFAULT_KEYWORD_STOPWORDS: &[&str] = &[
-    "mathbf",
-    "mathrm",
-    "mathit",
-    "mathcal",
-    "mathbb",
-    "mathsf",
-    "mathtt",
-    "mathfrak",
-    "boldsymbol",
-    "bm",
-    "operatorname",
-    "text",
-    "textrm",
-    "textbf",
-    "textit",
-    "left",
-    "right",
-    "big",
-    "bigl",
-    "bigr",
-    "bigg",
-    "biggl",
-    "biggr",
-    "begin",
-    "end",
-    "array",
-    "aligned",
-    "cases",
-    "matrix",
-    "pmatrix",
-    "bmatrix",
-    "quad",
-    "qquad",
-    "displaystyle",
-    "tag",
-    "nonumber",
-    "label",
-    "hspace",
-    "vspace",
-    "limits",
-];
-
-/// Resolved BM25 settings of the `chunk.text` index (`[search].keyword_*`).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct KeywordConfig {
-    /// Snowball language for stemming and stopwords; [`NO_LANGUAGE`] disables both.
-    pub(crate) language: String,
-    /// Extra stopwords besides the language's.
-    pub(crate) stopwords: Vec<String>,
-}
-
-impl Default for KeywordConfig {
-    fn default() -> Self {
-        Self {
-            language: "english".to_owned(),
-            stopwords: DEFAULT_KEYWORD_STOPWORDS.iter().map(|word| (*word).to_owned()).collect(),
-        }
-    }
-}
-
-/// How `hybrid` search fuses the dense and keyword candidates.
+/// How a profile fuses its prefetch branches.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Fusion {
     /// Reciprocal rank fusion; Qdrant's default `k` when `None`.
@@ -126,14 +61,22 @@ impl Fusion {
     }
 }
 
+impl std::fmt::Display for Fusion {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Rrf(None) => f.write_str("rrf"),
+            Self::Rrf(Some(k)) => write!(f, "rrf (k = {k})"),
+            Self::Dbsf => f.write_str("dbsf"),
+        }
+    }
+}
+
 /// Kinds of payload index the collection declares.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum IndexKind {
     Keyword,
     Integer,
     FullText,
-    /// A full-text index scored with BM25 and configured by `[search]`.
-    Bm25Text,
     Bool,
 }
 
@@ -142,31 +85,30 @@ impl IndexKind {
         match self {
             Self::Keyword => FieldType::Keyword,
             Self::Integer => FieldType::Integer,
-            Self::FullText | Self::Bm25Text => FieldType::Text,
+            Self::FullText => FieldType::Text,
             Self::Bool => FieldType::Bool,
         }
     }
 }
 
-/// Every payload index the collection has, declared once.
+/// Every payload index a collection has, declared once.
 pub(crate) const PAYLOAD_INDEXES: &[(&str, IndexKind)] = &[
-    ("zotero.parent_item.key", IndexKind::Keyword),
+    (ITEM_KEY, IndexKind::Keyword),
     ("zotero.parent_item.itemType", IndexKind::Keyword),
     ("zotero.parent_item.tags", IndexKind::Keyword),
     ("zotero.parent_item.collections", IndexKind::Keyword),
     (ATTACHMENT_KEY, IndexKind::Keyword),
     (FINGERPRINT, IndexKind::Keyword),
+    (LEVEL, IndexKind::Keyword),
     ("zotero.parent_item.year", IndexKind::Integer),
     ("zotero.parent_item.creators", IndexKind::FullText),
     (BIBLIOGRAPHY, IndexKind::Bool),
-    (CHUNK_TEXT, IndexKind::Bm25Text),
 ];
 
 /// Resolved `[qdrant]` settings.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct QdrantConfig {
     pub(crate) url: Url,
-    pub(crate) collection: String,
     pub(crate) api_key_env: Option<String>,
 }
 
@@ -178,52 +120,64 @@ pub(crate) enum QdrantError {
         message: String,
     },
     #[error(
-        "collection {collection:?} has dense vector size {existing} but the embedding model produces {expected}; \
-         run `laboro index rebuild`"
+        "collection {collection:?} of index {index:?} does not hold the configured vectors ({differences}); Qdrant \
+         cannot change the vectors of a collection, so run `laboro index rebuild --index {index}`"
     )]
-    DimensionMismatch {
+    SchemaMismatch {
         collection: String,
-        existing: u64,
-        expected: usize,
+        index: String,
+        differences: String,
     },
-    #[error("collection {0:?} has no `dense` named vector; run `laboro index rebuild`")]
-    MissingDenseVector(String),
+    #[error("cannot create collection {0:?}: a dense vector's size is unknown")]
+    UnknownSize(String),
     #[error("payload is not a JSON object")]
     Payload,
-    #[error(
-        "keyword and hybrid search need the BM25 text index on `chunk.text`, which the collection lacks or has \
-         without scoring; run `laboro index sync` (qdrant said: {0})"
-    )]
-    TextIndexUnavailable(String),
 }
 
-/// The state of the BM25 text index on `chunk.text`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum KeywordIndexState {
-    /// No text index; the next sync creates it.
-    Missing,
-    /// A text index whose parameters differ from `[search]`; the next sync re-declares it.
-    Outdated,
-    /// A text index with the configured parameters.
-    Current,
+/// The named vectors of a collection: dense vectors (cosine) by size and BM25 sparse vectors (IDF
+/// modifier). A desired dense size of `None` accepts any existing size.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
+pub(crate) struct VectorSchema {
+    pub(crate) dense: BTreeMap<String, Option<u64>>,
+    pub(crate) bm25: BTreeSet<String>,
 }
 
-/// Server and collection facts for `index status`.
+impl VectorSchema {
+    /// How `self` (an existing collection) differs from `desired`, one phrase per difference.
+    pub(crate) fn differences(&self, desired: &Self) -> Vec<String> {
+        let mut out = Vec::new();
+        for (name, size) in &desired.dense {
+            match (self.dense.get(name), size) {
+                (None, _) => out.push(format!("dense vector `{name}` is missing")),
+                (Some(Some(have)), Some(want)) if have != want => {
+                    out.push(format!("dense vector `{name}` has size {have}, the endpoint produces {want}"));
+                }
+                _ => {}
+            }
+        }
+        out.extend(desired.bm25.difference(&self.bm25).map(|name| format!("bm25 vector `{name}` is missing")));
+        let extra = self.dense.keys().filter(|name| !desired.dense.contains_key(*name));
+        out.extend(extra.map(|name| format!("dense vector `{name}` is not configured")));
+        out.extend(self.bm25.difference(&desired.bm25).map(|name| format!("bm25 vector `{name}` is not configured")));
+        out
+    }
+}
+
+/// What `index status` reports about one index's collection.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub(crate) struct CollectionStatus {
-    pub(crate) server_version: String,
     pub(crate) collection: String,
     pub(crate) exists: bool,
     /// Absent while the collection does not exist.
     pub(crate) points: Option<u64>,
-    /// Size of the `dense` vector; absent without a collection or without that vector.
-    pub(crate) dense_size: Option<u64>,
     /// Absent while the collection does not exist.
-    pub(crate) keyword_index: Option<KeywordIndexState>,
+    pub(crate) vectors: Option<VectorSchema>,
+    /// How the collection's vectors differ from the configuration; empty when they match.
+    pub(crate) differences: Vec<String>,
 }
 
-/// What the collection records about one indexed attachment.
+/// What the collection records about one indexed attachment (chunk points) or item (document
+/// points).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct IndexedAttachment {
     /// Usually one; several after an interrupted re-index.
@@ -232,14 +186,163 @@ pub(crate) struct IndexedAttachment {
     pub(crate) parent_hashes: BTreeSet<String>,
 }
 
-/// One point to write.
+/// Everything a collection holds, read back by scrolling it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct IndexedState {
+    /// Chunk points by attachment key.
+    pub(crate) attachments: BTreeMap<String, IndexedAttachment>,
+    /// Document points by item key.
+    pub(crate) documents: BTreeMap<String, IndexedAttachment>,
+}
+
+/// The value of one named vector of a point.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum VectorValue {
+    Dense(Vec<f32>),
+    /// Text that Qdrant turns into a BM25 sparse vector with these settings.
+    Bm25 {
+        text: String,
+        config: Bm25Config,
+    },
+}
+
+impl VectorValue {
+    fn vector(&self) -> Vector {
+        match self {
+            Self::Dense(values) => Vector::from(values.clone()),
+            Self::Bm25 {
+                text,
+                config,
+            } => Vector::from(bm25_document(text, config)),
+        }
+    }
+
+    fn query(&self) -> Query {
+        match self {
+            Self::Dense(values) => Query::new_nearest(values.clone()),
+            Self::Bm25 {
+                text,
+                config,
+            } => Query::new_nearest(bm25_document(text, config)),
+        }
+    }
+}
+
+/// One point to write; a point lacks the vectors whose composition selected nothing.
 #[derive(Debug, Clone)]
 pub(crate) struct Point {
     pub(crate) id: String,
-    pub(crate) vector: Vec<f32>,
+    pub(crate) vectors: BTreeMap<String, VectorValue>,
     pub(crate) payload: Value,
 }
 
+/// One prefetch branch: the nearest points of a named vector among those matching `filter`.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Branch {
+    pub(crate) vector: String,
+    pub(crate) input: VectorValue,
+    pub(crate) filter: Option<Filter>,
+    pub(crate) limit: u64,
+}
+
+/// One Query API request: one branch queried directly, or several fused.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct PointQuery {
+    pub(crate) branches: Vec<Branch>,
+    /// Required with several branches.
+    pub(crate) fusion: Option<Fusion>,
+    /// Applied to the fused result (each branch carries its own).
+    pub(crate) filter: Option<Filter>,
+    pub(crate) limit: u64,
+    /// Best point per value of this payload field.
+    pub(crate) group_by: Option<String>,
+}
+
+/// The `qdrant/bm25` inference document for `text`: the language's stemmer and stopwords plus the
+/// extra stopwords. Qdrant replaces the language's stopwords when `stopwords` is given, so the
+/// language is listed in it too; `none` (or any unknown name) turns stemming and language
+/// stopwords off.
+pub(crate) fn bm25_document(text: &str, config: &Bm25Config) -> Document {
+    let mut stopwords = serde_json::Map::new();
+    if config.language != NO_LANGUAGE {
+        stopwords.insert("languages".into(), json!([config.language]));
+    }
+    if !config.stopwords.is_empty() {
+        stopwords.insert("custom".into(), json!(config.stopwords));
+    }
+    let mut options = HashMap::from([("language".to_owned(), json!(config.language).into())]);
+    if !stopwords.is_empty() {
+        options.insert("stopwords".to_owned(), Value::Object(stopwords).into());
+    }
+    Document {
+        text: text.to_owned(),
+        model: BM25_MODEL.to_owned(),
+        options,
+    }
+}
+
+/// The request for a query without grouping.
+pub(crate) fn query_points(collection: &str, query: &PointQuery) -> QueryPoints {
+    let mut request = QueryPointsBuilder::new(collection).limit(query.limit).with_payload(true);
+    match query.branches.as_slice() {
+        [single] if query.fusion.is_none() => {
+            request = request.query(single.input.query()).using(&single.vector);
+            if let Some(filter) = &single.filter {
+                request = request.filter(filter.clone());
+            }
+        }
+        branches => {
+            for branch in branches {
+                request = request.add_prefetch(prefetch(branch));
+            }
+            request = request.query(query.fusion.unwrap_or(Fusion::Rrf(None)).query());
+            if let Some(filter) = &query.filter {
+                request = request.filter(filter.clone());
+            }
+        }
+    }
+    request.build()
+}
+
+/// The request for a query grouped by `group_by`, one point per group.
+pub(crate) fn query_groups(collection: &str, query: &PointQuery, group_by: &str) -> QueryPointGroups {
+    let mut request =
+        QueryPointGroupsBuilder::new(collection, group_by).limit(query.limit).group_size(1u64).with_payload(true);
+    match query.branches.as_slice() {
+        [single] if query.fusion.is_none() => {
+            request = request.query(single.input.query()).using(&single.vector);
+            if let Some(filter) = &single.filter {
+                request = request.filter(filter.clone());
+            }
+        }
+        branches => {
+            request = request
+                .prefetch(branches.iter().map(prefetch).collect::<Vec<_>>())
+                .query(query.fusion.unwrap_or(Fusion::Rrf(None)).query());
+            if let Some(filter) = &query.filter {
+                request = request.filter(filter.clone());
+            }
+        }
+    }
+    // The builder only fails without a collection name or group field, both always set.
+    request.build()
+}
+
+fn prefetch(branch: &Branch) -> PrefetchQuery {
+    let prefetch =
+        PrefetchQueryBuilder::default().query(branch.input.query()).using(&branch.vector).limit(branch.limit);
+    match &branch.filter {
+        Some(filter) => prefetch.filter(filter.clone()).build(),
+        None => prefetch.build(),
+    }
+}
+
+/// A condition on the point level.
+pub(crate) fn level_condition(level: Level) -> Condition {
+    Condition::matches(LEVEL, level.as_str().to_owned())
+}
+
+#[derive(Clone)]
 pub(crate) struct QdrantStore {
     client: Qdrant,
     collection: String,
@@ -247,7 +350,12 @@ pub(crate) struct QdrantStore {
 }
 
 impl QdrantStore {
-    pub(crate) fn new(config: &QdrantConfig, api_key: Option<SecretString>) -> Result<Self, QdrantError> {
+    /// A store for `collection`; nothing is contacted yet.
+    pub(crate) fn new(
+        config: &QdrantConfig,
+        collection: &str,
+        api_key: Option<SecretString>,
+    ) -> Result<Self, QdrantError> {
         let origin = config.url.origin().ascii_serialization();
         let wrap = |error: qdrant_client::QdrantError| QdrantError::Request {
             origin: origin.clone(),
@@ -261,9 +369,17 @@ impl QdrantStore {
             .map_err(wrap)?;
         Ok(Self {
             client,
-            collection: config.collection.clone(),
+            collection: collection.to_owned(),
             origin,
         })
+    }
+
+    /// The same connection, for another collection.
+    pub(crate) fn for_collection(&self, collection: &str) -> Self {
+        Self {
+            collection: collection.to_owned(),
+            ..self.clone()
+        }
     }
 
     fn request_error(&self, error: qdrant_client::QdrantError) -> QdrantError {
@@ -277,46 +393,40 @@ impl QdrantStore {
         self.client.collection_exists(&self.collection).await.map_err(|error| self.request_error(error))
     }
 
-    /// Creates the collection when absent, checks the `dense` size when present, creates any
-    /// missing payload index and re-declares the BM25 text index when its parameters differ from
-    /// `keyword`.
-    pub(crate) async fn ensure_collection(&self, dimension: usize, keyword: &KeywordConfig) -> Result<(), QdrantError> {
+    /// Creates the collection with `desired` when absent, fails when an existing collection's
+    /// vectors differ, and creates any missing payload index. `index` names the index in errors.
+    pub(crate) async fn ensure_collection(&self, desired: &VectorSchema, index: &str) -> Result<(), QdrantError> {
         if !self.collection_exists().await? {
-            let vectors = qdrant_client::qdrant::VectorsConfigBuilder::default()
-                .add_named_vector_params(DENSE_VECTOR, VectorParamsBuilder::new(dimension as u64, Distance::Cosine))
-                .clone();
-            self.client
-                .create_collection(CreateCollectionBuilder::new(&self.collection).vectors_config(vectors))
-                .await
-                .map_err(|error| self.request_error(error))?;
+            let mut dense = VectorsConfigBuilder::default();
+            for (name, size) in &desired.dense {
+                let size = size.ok_or_else(|| QdrantError::UnknownSize(self.collection.clone()))?;
+                dense.add_named_vector_params(name, VectorParamsBuilder::new(size, Distance::Cosine));
+            }
+            let mut sparse = SparseVectorsConfigBuilder::default();
+            for name in &desired.bm25 {
+                sparse.add_named_vector_params(name, SparseVectorParamsBuilder::default().modifier(Modifier::Idf));
+            }
+            let mut request = CreateCollectionBuilder::new(&self.collection).sparse_vectors_config(sparse);
+            if !desired.dense.is_empty() {
+                request = request.vectors_config(dense);
+            }
+            self.client.create_collection(request).await.map_err(|error| self.request_error(error))?;
         }
         let info = self.info().await?;
-        let existing = dense_size(
-            info.config.as_ref().and_then(|config| config.params.clone()).and_then(|params| params.vectors_config),
-        );
-        match existing {
-            None => return Err(QdrantError::MissingDenseVector(self.collection.clone())),
-            Some(size) if size != dimension as u64 => {
-                return Err(QdrantError::DimensionMismatch {
-                    collection: self.collection.clone(),
-                    existing: size,
-                    expected: dimension,
-                });
-            }
-            Some(_) => {}
+        let differences = schema_of(&info).differences(desired);
+        if !differences.is_empty() {
+            return Err(QdrantError::SchemaMismatch {
+                collection: self.collection.clone(),
+                index: index.to_owned(),
+                differences: differences.join("; "),
+            });
         }
         for (field, kind) in PAYLOAD_INDEXES {
-            let existing = info.payload_schema.get(*field);
-            let mut request =
-                CreateFieldIndexCollectionBuilder::new(&self.collection, *field, kind.field_type()).wait(true);
-            if *kind == IndexKind::Bm25Text {
-                if keyword_index_state(&info, keyword) == KeywordIndexState::Current {
-                    continue;
-                }
-                request = request.field_index_params(bm25_index_params(keyword));
-            } else if existing.is_some() {
+            if info.payload_schema.contains_key(*field) {
                 continue;
             }
+            let request =
+                CreateFieldIndexCollectionBuilder::new(&self.collection, *field, kind.field_type()).wait(true);
             self.client.create_field_index(request).await.map_err(|error| self.request_error(error))?;
         }
         Ok(())
@@ -328,34 +438,23 @@ impl QdrantStore {
         Ok(response.result.unwrap_or_default())
     }
 
-    /// What the server and the collection look like, for `index status`. Reads only.
-    pub(crate) async fn collection_status(&self, keyword: &KeywordConfig) -> Result<CollectionStatus, QdrantError> {
-        let (server_version, _) = self.server_version().await?;
+    /// What the collection looks like compared with `desired`, for `index status`. Reads only.
+    pub(crate) async fn collection_status(&self, desired: &VectorSchema) -> Result<CollectionStatus, QdrantError> {
         let mut status = CollectionStatus {
-            server_version,
             collection: self.collection.clone(),
             exists: self.collection_exists().await?,
             points: None,
-            dense_size: None,
-            keyword_index: None,
+            vectors: None,
+            differences: Vec::new(),
         };
         if status.exists {
             let info = self.info().await?;
+            let schema = schema_of(&info);
             status.points = info.points_count;
-            status.keyword_index = Some(keyword_index_state(&info, keyword));
-            status.dense_size =
-                dense_size(info.config.and_then(|config| config.params).and_then(|params| params.vectors_config));
+            status.differences = schema.differences(desired);
+            status.vectors = Some(schema);
         }
         Ok(status)
-    }
-
-    /// The `dense` vector size of the existing collection; `None` when absent or without one.
-    pub(crate) async fn dense_dimension(&self) -> Result<Option<u64>, QdrantError> {
-        if !self.collection_exists().await? {
-            return Ok(None);
-        }
-        let info = self.info().await?;
-        Ok(dense_size(info.config.and_then(|config| config.params).and_then(|params| params.vectors_config)))
     }
 
     /// Drops the collection when present.
@@ -367,21 +466,21 @@ impl QdrantStore {
     }
 
     /// Deletes and recreates the collection.
-    pub(crate) async fn recreate(&self, dimension: usize, keyword: &KeywordConfig) -> Result<(), QdrantError> {
+    pub(crate) async fn recreate(&self, desired: &VectorSchema, index: &str) -> Result<(), QdrantError> {
         self.delete_collection().await?;
-        self.ensure_collection(dimension, keyword).await
+        self.ensure_collection(desired, index).await
     }
 
-    /// Reads every indexed attachment's fingerprints and parent hashes by scrolling
-    /// the collection with a payload selector and no vectors.
-    pub(crate) async fn indexed_state(&self) -> Result<BTreeMap<String, IndexedAttachment>, QdrantError> {
-        let mut state: BTreeMap<String, IndexedAttachment> = BTreeMap::new();
+    /// Reads every indexed attachment's and item's fingerprints and parent hashes by scrolling the
+    /// collection with a payload selector and no vectors.
+    pub(crate) async fn indexed_state(&self) -> Result<IndexedState, QdrantError> {
+        let mut state = IndexedState::default();
         let mut offset = None;
         loop {
             let mut request = ScrollPointsBuilder::new(&self.collection)
                 .limit(SCROLL_PAGE_SIZE)
                 .with_payload(PayloadIncludeSelector::from(
-                    [ATTACHMENT_KEY, FINGERPRINT, PARENT_HASH].map(str::to_owned).to_vec(),
+                    [ATTACHMENT_KEY, ITEM_KEY, LEVEL, FINGERPRINT, PARENT_HASH].map(str::to_owned).to_vec(),
                 ))
                 .with_vectors(false);
             if let Some(next) = offset.take() {
@@ -390,10 +489,17 @@ impl QdrantStore {
             let page = self.client.scroll(request).await.map_err(|error| self.request_error(error))?;
             for point in page.result {
                 let payload = Value::from(Payload::from(point.payload));
-                let Some(key) = payload.pointer("/zotero/attachment/key").and_then(Value::as_str) else {
+                let document =
+                    payload.pointer("/index/level").and_then(Value::as_str) == Some(Level::Document.as_str());
+                let (map, key) = if document {
+                    (&mut state.documents, payload.pointer("/zotero/parent_item/key"))
+                } else {
+                    (&mut state.attachments, payload.pointer("/zotero/attachment/key"))
+                };
+                let Some(key) = key.and_then(Value::as_str) else {
                     continue;
                 };
-                let entry = state.entry(key.to_owned()).or_default();
+                let entry = map.entry(key.to_owned()).or_default();
                 if let Some(fingerprint) = payload.pointer("/index/fingerprint").and_then(Value::as_str) {
                     entry.fingerprints.insert(fingerprint.to_owned());
                 }
@@ -408,102 +514,91 @@ impl QdrantStore {
         }
     }
 
-    /// The `limit` nearest points of the `dense` vector among those matching `filter`, best first,
-    /// as `(score, payload)`.
-    pub(crate) async fn search(
+    /// The parent item of each of `attachments` that has chunk points in the collection.
+    pub(crate) async fn attachment_parents(
         &self,
-        vector: Vec<f32>,
-        filter: Option<Filter>,
-        limit: u64,
-    ) -> Result<Vec<(f32, Value)>, QdrantError> {
-        let request = QueryPointsBuilder::new(&self.collection)
-            .query(Query::new_nearest(vector))
-            .using(DENSE_VECTOR)
-            .limit(limit);
-        self.run_query(request, filter).await
-    }
-
-    /// The `limit` best BM25 matches of `text` in the `chunk.text` index among those matching
-    /// `filter`, best first, as `(score, payload)`. Needs Qdrant 1.20 and a scored text index.
-    pub(crate) async fn search_keyword(
-        &self,
-        text: &str,
-        filter: Option<Filter>,
-        limit: u64,
-    ) -> Result<Vec<(f32, Value)>, QdrantError> {
-        let request =
-            QueryPointsBuilder::new(&self.collection).query(Query::new_text(text)).using(CHUNK_TEXT).limit(limit);
-        self.run_query(request, filter).await
-    }
-
-    /// Fuses the `candidates` best dense and BM25 matches (each branch filtered) into the `limit`
-    /// best, as `(fused score, payload)`. The filter is repeated on the fused query.
-    pub(crate) async fn search_hybrid(
-        &self,
-        vector: Vec<f32>,
-        text: &str,
-        filter: Option<Filter>,
-        limit: u64,
-        candidates: u64,
-        fusion: Fusion,
-    ) -> Result<Vec<(f32, Value)>, QdrantError> {
-        let branch_limit = candidates.max(limit);
-        let branch = |query: Query, using: &str| -> PrefetchQuery {
-            let prefetch = PrefetchQueryBuilder::default().query(query).using(using).limit(branch_limit);
-            match &filter {
-                Some(filter) => prefetch.filter(filter.clone()).build(),
-                None => prefetch.build(),
-            }
-        };
-        let request = QueryPointsBuilder::new(&self.collection)
-            .add_prefetch(branch(Query::new_text(text), CHUNK_TEXT))
-            .add_prefetch(branch(Query::new_nearest(vector), DENSE_VECTOR))
-            .query(fusion.query())
-            .limit(limit);
-        self.run_query(request, filter).await
-    }
-
-    async fn run_query(
-        &self,
-        request: QueryPointsBuilder,
-        filter: Option<Filter>,
-    ) -> Result<Vec<(f32, Value)>, QdrantError> {
-        let mut request = request.with_payload(true);
-        if let Some(filter) = filter {
-            request = request.filter(filter);
+        attachments: &[String],
+    ) -> Result<BTreeMap<String, String>, QdrantError> {
+        let mut parents = BTreeMap::new();
+        if attachments.is_empty() {
+            return Ok(parents);
         }
-        let response = self.client.query(request).await.map_err(|error| {
-            let message = error.to_string();
-            if is_text_index_message(&message) {
-                QdrantError::TextIndexUnavailable(message)
-            } else {
-                self.request_error(error)
+        let mut offset = None;
+        loop {
+            let mut request = ScrollPointsBuilder::new(&self.collection)
+                .filter(Filter::must([Condition::matches(ATTACHMENT_KEY, attachments.to_vec())]))
+                .limit(SCROLL_PAGE_SIZE)
+                .with_payload(PayloadIncludeSelector::from(vec![ATTACHMENT_KEY.to_owned(), ITEM_KEY.to_owned()]))
+                .with_vectors(false);
+            if let Some(next) = offset.take() {
+                request = request.offset(next);
             }
-        })?;
-        Ok(response.result.into_iter().map(|point| (point.score, Value::from(Payload::from(point.payload)))).collect())
+            let page = self.client.scroll(request).await.map_err(|error| self.request_error(error))?;
+            for point in page.result {
+                let payload = Value::from(Payload::from(point.payload));
+                if let (Some(attachment), Some(item)) = (
+                    payload.pointer("/zotero/attachment/key").and_then(Value::as_str),
+                    payload.pointer("/zotero/parent_item/key").and_then(Value::as_str),
+                ) {
+                    parents.insert(attachment.to_owned(), item.to_owned());
+                }
+            }
+            match page.next_page_offset {
+                Some(next) => offset = Some(next),
+                None => return Ok(parents),
+            }
+        }
     }
 
-    /// The server's `major.minor` version, from the health check; `None` when it does not parse.
-    pub(crate) async fn server_version(&self) -> Result<(String, Option<(u32, u32)>), QdrantError> {
+    /// Runs one query, best first, as `(score, payload)`; a grouped query yields the best point
+    /// of each group.
+    pub(crate) async fn query(&self, query: &PointQuery) -> Result<Vec<(f32, Value)>, QdrantError> {
+        let points: Vec<ScoredPoint> = match &query.group_by {
+            None => {
+                self.client
+                    .query(query_points(&self.collection, query))
+                    .await
+                    .map_err(|error| self.request_error(error))?
+                    .result
+            }
+            Some(field) => self
+                .client
+                .query_groups(query_groups(&self.collection, query, field))
+                .await
+                .map_err(|error| self.request_error(error))?
+                .result
+                .map(|result| result.groups)
+                .unwrap_or_default()
+                .into_iter()
+                .filter_map(|group| group.hits.into_iter().next())
+                .collect(),
+        };
+        Ok(points.into_iter().map(|point| (point.score, Value::from(Payload::from(point.payload)))).collect())
+    }
+
+    /// The server's version string, from the health check.
+    pub(crate) async fn server_version(&self) -> Result<String, QdrantError> {
         let reply = self.client.health_check().await.map_err(|error| self.request_error(error))?;
-        let parsed = parse_major_minor(&reply.version);
-        Ok((reply.version, parsed))
+        Ok(reply.version)
     }
 
-    /// Upserts the points in one request and waits for it to be applied.
+    /// Upserts the points in requests of at most [`UPSERT_BATCH`], waiting for each.
     pub(crate) async fn upsert(&self, points: Vec<Point>) -> Result<(), QdrantError> {
         let points = points
             .into_iter()
             .map(|point| {
                 let payload = Payload::try_from(point.payload).map_err(|_| QdrantError::Payload)?;
-                let vectors = HashMap::from([(DENSE_VECTOR.to_owned(), point.vector)]);
+                let vectors: HashMap<String, Vector> =
+                    point.vectors.iter().map(|(name, value)| (name.clone(), value.vector())).collect();
                 Ok(PointStruct::new(point.id, vectors, payload))
             })
             .collect::<Result<Vec<_>, QdrantError>>()?;
-        self.client
-            .upsert_points(UpsertPointsBuilder::new(&self.collection, points).wait(true))
-            .await
-            .map_err(|error| self.request_error(error))?;
+        for batch in points.chunks(UPSERT_BATCH) {
+            self.client
+                .upsert_points(UpsertPointsBuilder::new(&self.collection, batch.to_vec()).wait(true))
+                .await
+                .map_err(|error| self.request_error(error))?;
+        }
         Ok(())
     }
 
@@ -517,10 +612,35 @@ impl QdrantStore {
         self.delete_by_filter(filter).await
     }
 
+    /// Deletes the document points of the given items whose fingerprint is not their current one;
+    /// `current` pairs item keys with fingerprints.
+    pub(crate) async fn delete_stale_documents(&self, current: &[(String, String)]) -> Result<(), QdrantError> {
+        for batch in current.chunks(DELETE_BATCH) {
+            let keys: Vec<String> = batch.iter().map(|(key, _)| key.clone()).collect();
+            let fingerprints: Vec<String> = batch.iter().map(|(_, fingerprint)| fingerprint.clone()).collect();
+            let filter = Filter {
+                must: vec![level_condition(Level::Document), Condition::matches(ITEM_KEY, keys)],
+                must_not: vec![Condition::matches(FINGERPRINT, fingerprints)],
+                ..Default::default()
+            };
+            self.delete_by_filter(filter).await?;
+        }
+        Ok(())
+    }
+
     /// Deletes every point of the given attachments.
     pub(crate) async fn delete_attachments(&self, attachment_keys: &[String]) -> Result<(), QdrantError> {
         for keys in attachment_keys.chunks(DELETE_BATCH) {
             let filter = Filter::must([Condition::matches(ATTACHMENT_KEY, keys.to_vec())]);
+            self.delete_by_filter(filter).await?;
+        }
+        Ok(())
+    }
+
+    /// Deletes the document points of the given items.
+    pub(crate) async fn delete_documents(&self, item_keys: &[String]) -> Result<(), QdrantError> {
+        for keys in item_keys.chunks(DELETE_BATCH) {
+            let filter = Filter::must([level_condition(Level::Document), Condition::matches(ITEM_KEY, keys.to_vec())]);
             self.delete_by_filter(filter).await?;
         }
         Ok(())
@@ -610,92 +730,38 @@ fn set_payload(
     })
 }
 
-/// The desired parameters of the `chunk.text` index: word tokenizer, lowercasing, the language's
-/// stemmer and stopwords plus the extra stopwords, and BM25 scoring.
-fn bm25_index_params(keyword: &KeywordConfig) -> TextIndexParams {
-    let language = (keyword.language != NO_LANGUAGE).then(|| keyword.language.clone());
-    let mut builder = TextIndexParamsBuilder::new(TokenizerType::Word).lowercase(true).bm25_scoring();
-    if let Some(language) = &language {
-        builder = builder.snowball_stemmer(language.clone());
-    }
-    if language.is_some() || !keyword.stopwords.is_empty() {
-        builder = builder.stopwords(StopwordsSet {
-            languages: language.into_iter().collect(),
-            custom: keyword.stopwords.clone(),
-        });
-    }
-    builder.build()
-}
-
-/// Whether the collection's `chunk.text` index exists and carries the parameters `keyword` asks for.
-fn keyword_index_state(info: &CollectionInfo, keyword: &KeywordConfig) -> KeywordIndexState {
-    let Some(schema) = info.payload_schema.get(CHUNK_TEXT) else {
-        return KeywordIndexState::Missing;
-    };
-    let desired = bm25_index_params(keyword);
-    match schema.params.as_ref().and_then(|params| params.index_params.as_ref()) {
-        Some(IndexParams::TextIndexParams(have)) if text_params_match(have, &desired) => KeywordIndexState::Current,
-        _ => KeywordIndexState::Outdated,
-    }
-}
-
-/// Whether `existing` (as Qdrant reports it) is the index `desired` asks for. Only the settings
-/// `bm25_index_params` makes are compared; stopword order is ignored because Qdrant returns the
-/// lists sorted, and an empty stopword set equals none.
-fn text_params_match(existing: &TextIndexParams, desired: &TextIndexParams) -> bool {
-    fn sorted(words: &[String]) -> Vec<&String> {
-        let mut words: Vec<&String> = words.iter().collect();
-        words.sort();
-        words
-    }
-    fn stopwords(params: &TextIndexParams) -> Option<(Vec<&String>, Vec<&String>)> {
-        let set = params.stopwords.as_ref()?;
-        let (languages, custom) = (sorted(&set.languages), sorted(&set.custom));
-        (!languages.is_empty() || !custom.is_empty()).then_some((languages, custom))
-    }
-    fn stemmer(params: &TextIndexParams) -> Option<&str> {
-        match params.stemmer.as_ref()?.stemming_params.as_ref()? {
-            StemmingParams::Snowball(snowball) => Some(snowball.language.as_str()),
-            StemmingParams::Disabled(_) => None,
+/// The named vectors a collection reports: dense sizes and sparse vectors with the IDF modifier
+/// (a sparse vector without it is not a BM25 vector of ours).
+fn schema_of(info: &CollectionInfo) -> VectorSchema {
+    let params = info.config.as_ref().and_then(|config| config.params.as_ref());
+    let dense = match params.and_then(|params| params.vectors_config.as_ref()).and_then(|config| config.config.as_ref())
+    {
+        Some(VectorsConfigKind::ParamsMap(map)) => {
+            map.map.iter().map(|(name, params)| (name.clone(), Some(params.size))).collect()
         }
-    }
-    existing.tokenizer == desired.tokenizer
-        && existing.lowercase.unwrap_or(true) == desired.lowercase.unwrap_or(true)
-        && stopwords(existing) == stopwords(desired)
-        && stemmer(existing) == stemmer(desired)
-        && existing.scoring == desired.scoring
-}
-
-/// Whether a Qdrant error message says the `chunk.text` index is missing or does not score.
-fn is_text_index_message(message: &str) -> bool {
-    message.contains("does not score") || message.contains("needs a text index")
-}
-
-/// `major.minor` of a version string such as `1.20.3`.
-fn parse_major_minor(version: &str) -> Option<(u32, u32)> {
-    let mut parts = version.trim().trim_start_matches('v').split('.');
-    let major = parts.next()?.parse().ok()?;
-    let minor = parts.next()?.parse().ok()?;
-    Some((major, minor))
-}
-
-/// Whether a server of this `major.minor` version supports keyword and hybrid queries. An
-/// unparseable version is given the benefit of the doubt: Qdrant's own error then surfaces.
-pub(crate) fn supports_text_queries(version: Option<(u32, u32)>) -> bool {
-    version.is_none_or(|version| version >= TEXT_QUERY_MIN_VERSION)
-}
-
-/// The size of the named `dense` vector, when the collection has one.
-fn dense_size(config: Option<VectorsConfig>) -> Option<u64> {
-    match config?.config? {
-        VectorsConfigKind::ParamsMap(map) => map.map.get(DENSE_VECTOR).map(|params| params.size),
-        VectorsConfigKind::Params(_) => None,
+        Some(VectorsConfigKind::Params(params)) => BTreeMap::from([(String::new(), Some(params.size))]),
+        None => BTreeMap::new(),
+    };
+    let bm25 = params
+        .and_then(|params| params.sparse_vectors_config.as_ref())
+        .map(|config| {
+            config
+                .map
+                .iter()
+                .filter(|(_, params)| params.modifier == Some(Modifier::Idf as i32))
+                .map(|(name, _)| name.clone())
+                .collect()
+        })
+        .unwrap_or_default();
+    VectorSchema {
+        dense,
+        bm25,
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use serde_json::json;
+    use qdrant_client::qdrant::{query, vector_input};
 
     use super::*;
 
@@ -705,206 +771,269 @@ mod tests {
         assert_eq!(of(IndexKind::Integer), vec!["zotero.parent_item.year"]);
         assert_eq!(of(IndexKind::FullText), vec!["zotero.parent_item.creators"]);
         assert_eq!(of(IndexKind::Bool), vec!["chunk.bibliography"]);
-        assert_eq!(of(IndexKind::Bm25Text), vec!["chunk.text"]);
-        assert_eq!(of(IndexKind::Keyword).len(), 6);
-        assert!(PAYLOAD_INDEXES.iter().any(|(name, _)| *name == ATTACHMENT_KEY));
-        assert!(PAYLOAD_INDEXES.iter().any(|(name, _)| *name == FINGERPRINT));
+        assert_eq!(of(IndexKind::Keyword).len(), 7);
+        for field in [ATTACHMENT_KEY, FINGERPRINT, LEVEL, ITEM_KEY] {
+            assert!(PAYLOAD_INDEXES.iter().any(|(name, _)| *name == field), "{field}");
+        }
+        assert!(!PAYLOAD_INDEXES.iter().any(|(name, _)| *name == "chunk.text"), "BM25 is a vector, not a text index");
     }
 
-    #[test]
-    fn desired_index_params_follow_the_keyword_settings() {
-        let english = bm25_index_params(&KeywordConfig::default());
-        assert_eq!(english.tokenizer, TokenizerType::Word as i32);
-        assert_eq!(english.lowercase, Some(true));
-        assert!(english.scoring.is_some(), "BM25 scoring is on");
-        let stopwords = english.stopwords.as_ref().expect("stopwords");
-        assert_eq!(stopwords.languages, ["english"]);
-        assert!(stopwords.custom.contains(&"mathbf".to_owned()));
-        assert!(matches!(
-            english.stemmer.as_ref().and_then(|s| s.stemming_params.as_ref()),
-            Some(StemmingParams::Snowball(snowball)) if snowball.language == "english"
-        ));
-
-        let none = bm25_index_params(&KeywordConfig {
-            language: NO_LANGUAGE.to_owned(),
-            stopwords: vec!["foo".to_owned()],
-        });
-        assert!(none.stemmer.is_none(), "no stemmer without a language");
-        let stopwords = none.stopwords.expect("custom stopwords stay");
-        assert!(stopwords.languages.is_empty());
-        assert_eq!(stopwords.custom, ["foo"]);
-
-        let bare = bm25_index_params(&KeywordConfig {
-            language: NO_LANGUAGE.to_owned(),
-            stopwords: Vec::new(),
-        });
-        assert!(bare.stopwords.is_none() && bare.stemmer.is_none());
-    }
-
-    #[test]
-    fn text_params_comparison_ignores_stopword_order_and_unset_defaults() {
-        let desired = bm25_index_params(&KeywordConfig {
-            language: "english".to_owned(),
-            stopwords: vec!["zeta".to_owned(), "alpha".to_owned()],
-        });
-        let mut existing = desired.clone();
-        existing.stopwords.as_mut().expect("stopwords").custom.sort();
-        assert!(text_params_match(&existing, &desired), "Qdrant returns the lists sorted");
-
-        existing.lowercase = None;
-        assert!(text_params_match(&existing, &desired), "lowercase defaults to true");
-        existing.min_token_len = Some(2);
-        assert!(text_params_match(&existing, &desired), "settings we do not make are ignored");
-
-        let mut changed = desired.clone();
-        changed.stopwords.as_mut().expect("stopwords").custom.push("extra".to_owned());
-        assert!(!text_params_match(&changed, &desired), "a new stopword differs");
-
-        let mut unscored = desired.clone();
-        unscored.scoring = None;
-        assert!(!text_params_match(&unscored, &desired), "an index created without scoring differs");
-
-        let mut other_language = desired.clone();
-        other_language.stemmer = bm25_index_params(&KeywordConfig {
-            language: "german".to_owned(),
-            ..KeywordConfig::default()
-        })
-        .stemmer;
-        assert!(!text_params_match(&other_language, &desired));
-
-        let none = bm25_index_params(&KeywordConfig {
-            language: NO_LANGUAGE.to_owned(),
-            stopwords: Vec::new(),
-        });
-        let mut empty_set = none.clone();
-        empty_set.stopwords = Some(StopwordsSet::default());
-        assert!(text_params_match(&empty_set, &none), "an empty stopword set is no stopwords");
-    }
-
-    #[test]
-    fn keyword_index_state_compares_the_chunk_text_parameters() {
-        use qdrant_client::qdrant::{PayloadIndexParams, PayloadSchemaInfo, PayloadSchemaType};
-        let keyword = KeywordConfig::default();
-        let with = |params: Option<TextIndexParams>| CollectionInfo {
-            payload_schema: HashMap::from([(
-                CHUNK_TEXT.to_owned(),
-                PayloadSchemaInfo {
-                    data_type: PayloadSchemaType::Text as i32,
-                    params: params.map(|params| PayloadIndexParams {
-                        index_params: Some(IndexParams::TextIndexParams(params)),
-                    }),
-                    ..Default::default()
-                },
-            )]),
-            ..Default::default()
-        };
-        assert_eq!(keyword_index_state(&CollectionInfo::default(), &keyword), KeywordIndexState::Missing);
-        assert_eq!(keyword_index_state(&with(Some(bm25_index_params(&keyword))), &keyword), KeywordIndexState::Current);
-        let mut unscored = bm25_index_params(&keyword);
-        unscored.scoring = None;
-        assert_eq!(keyword_index_state(&with(Some(unscored)), &keyword), KeywordIndexState::Outdated);
-        assert_eq!(keyword_index_state(&with(None), &keyword), KeywordIndexState::Outdated);
-    }
-
-    #[test]
-    fn server_versions_gate_text_queries() {
-        assert_eq!(parse_major_minor("1.20.3"), Some((1, 20)));
-        assert_eq!(parse_major_minor("v1.19.0"), Some((1, 19)));
-        assert_eq!(parse_major_minor("nightly"), None);
-        assert!(supports_text_queries(Some((1, 20))));
-        assert!(supports_text_queries(Some((2, 0))));
-        assert!(!supports_text_queries(Some((1, 19))));
-        assert!(supports_text_queries(None), "an unparseable version is not blocked");
-    }
-
-    #[test]
-    fn text_index_messages_are_recognised() {
-        assert!(is_text_index_message(
-            "The text index on `chunk.text` does not score: set `scoring` on it to query it"
-        ));
-        assert!(is_text_index_message("A text query needs a text index on `chunk.text`, which has none"));
-        assert!(!is_text_index_message("Wrong input: dimension mismatch"));
-        let error = QdrantError::TextIndexUnavailable("x".to_owned());
-        assert!(error.to_string().contains("laboro index sync"));
-    }
-
-    #[test]
-    fn default_stopwords_are_lowercase_single_tokens() {
-        for word in DEFAULT_KEYWORD_STOPWORDS {
-            assert!(!word.is_empty() && word.chars().all(|c| c.is_ascii_lowercase()), "{word}");
+    fn schema(dense: &[(&str, Option<u64>)], bm25: &[&str]) -> VectorSchema {
+        VectorSchema {
+            dense: dense.iter().map(|(name, size)| ((*name).to_owned(), *size)).collect(),
+            bm25: bm25.iter().map(|name| (*name).to_owned()).collect(),
         }
     }
 
-    /// Exercises the store against `$QDRANT_URL` (gRPC, e.g. `http://localhost:6334`) in a
-    /// temporary collection: `QDRANT_URL=http://localhost:6334 cargo nextest run --run-ignored all qdrant`.
-    #[tokio::test]
-    #[ignore = "needs a running Qdrant; set QDRANT_URL"]
-    async fn live_store_roundtrip() {
+    #[test]
+    fn schema_differences_name_each_vector() {
+        let existing = schema(&[("body", Some(1024))], &["keywords"]);
+        assert!(existing.differences(&existing).is_empty());
+        assert!(existing.differences(&schema(&[("body", None)], &["keywords"])).is_empty(), "unknown size: any");
+        assert_eq!(
+            existing.differences(&schema(&[("body", Some(768)), ("paper", Some(768))], &["keywords", "titles"])),
+            [
+                "dense vector `body` has size 1024, the endpoint produces 768",
+                "dense vector `paper` is missing",
+                "bm25 vector `titles` is missing",
+            ]
+        );
+        assert_eq!(
+            existing.differences(&schema(&[], &[])),
+            ["dense vector `body` is not configured", "bm25 vector `keywords` is not configured"]
+        );
+    }
+
+    #[test]
+    fn bm25_documents_carry_the_language_and_stopwords() {
+        let english = bm25_document(
+            "kinetic orders",
+            &Bm25Config {
+                language: "english".into(),
+                stopwords: vec!["mathbf".into()],
+            },
+        );
+        assert_eq!((english.text.as_str(), english.model.as_str()), ("kinetic orders", "qdrant/bm25"));
+        let value = |config: Bm25Config| {
+            let document = bm25_document("t", &config);
+            document
+                .options
+                .into_iter()
+                .map(|(key, value)| (key, serde_json::to_value(value).expect("json")))
+                .collect::<BTreeMap<_, _>>()
+        };
+        assert_eq!(
+            value(Bm25Config {
+                language: "english".into(),
+                stopwords: vec!["mathbf".into()],
+            }),
+            BTreeMap::from([
+                ("language".to_owned(), json!("english")),
+                ("stopwords".to_owned(), json!({"languages": ["english"], "custom": ["mathbf"]})),
+            ])
+        );
+        assert_eq!(
+            value(Bm25Config {
+                language: NO_LANGUAGE.into(),
+                stopwords: vec!["foo".into()],
+            }),
+            BTreeMap::from([
+                ("language".to_owned(), json!("none")),
+                ("stopwords".to_owned(), json!({"custom": ["foo"]})),
+            ])
+        );
+        assert_eq!(
+            value(Bm25Config {
+                language: NO_LANGUAGE.into(),
+                stopwords: Vec::new(),
+            }),
+            BTreeMap::from([("language".to_owned(), json!("none"))])
+        );
+    }
+
+    fn dense_branch(vector: &str, limit: u64, filter: Option<Filter>) -> Branch {
+        Branch {
+            vector: vector.into(),
+            input: VectorValue::Dense(vec![1.0, 0.0]),
+            filter,
+            limit,
+        }
+    }
+
+    fn bm25_branch(vector: &str, limit: u64) -> Branch {
+        Branch {
+            vector: vector.into(),
+            input: VectorValue::Bm25 {
+                text: "kinetic".into(),
+                config: Bm25Config::default(),
+            },
+            filter: None,
+            limit,
+        }
+    }
+
+    #[test]
+    fn one_branch_is_queried_directly() {
+        let filter = Filter::must([level_condition(Level::Chunk)]);
+        let request = query_points(
+            "c",
+            &PointQuery {
+                branches: vec![dense_branch("body", 50, Some(filter.clone()))],
+                fusion: None,
+                filter: None,
+                limit: 10,
+                group_by: None,
+            },
+        );
+        assert!(request.prefetch.is_empty());
+        assert_eq!(request.using.as_deref(), Some("body"));
+        assert_eq!(request.limit, Some(10));
+        assert_eq!(request.filter, Some(filter), "the branch filter applies to the query");
+        assert!(matches!(
+            request.query.and_then(|query| query.variant),
+            Some(query::Variant::Nearest(input)) if matches!(input.variant, Some(vector_input::Variant::Dense(_)))
+        ));
+    }
+
+    #[test]
+    fn several_branches_are_fused_with_their_own_filters_and_limits() {
+        let fused_filter = Filter::must([Condition::matches(ITEM_KEY, "K".to_owned())]);
+        let query = PointQuery {
+            branches: vec![
+                dense_branch("body", 50, Some(Filter::must([level_condition(Level::Chunk)]))),
+                bm25_branch("keywords", 100),
+            ],
+            fusion: Some(Fusion::Rrf(Some(10))),
+            filter: Some(fused_filter.clone()),
+            limit: 10,
+            group_by: None,
+        };
+        let request = query_points("c", &query);
+        assert_eq!(request.prefetch.len(), 2);
+        assert_eq!(request.prefetch[0].using.as_deref(), Some("body"));
+        assert_eq!(request.prefetch[0].limit, Some(50));
+        assert!(request.prefetch[0].filter.is_some());
+        assert_eq!(request.prefetch[1].using.as_deref(), Some("keywords"));
+        assert_eq!(request.prefetch[1].limit, Some(100));
+        assert!(matches!(
+            request.prefetch[1].query.as_ref().and_then(|query| query.variant.as_ref()),
+            Some(query::Variant::Nearest(input))
+                if matches!(&input.variant, Some(vector_input::Variant::Document(document)) if document.model == BM25_MODEL)
+        ));
+        assert!(matches!(request.query.and_then(|query| query.variant), Some(query::Variant::Rrf(_))));
+        assert_eq!(request.filter, Some(fused_filter));
+        assert_eq!(request.using, None);
+
+        let grouped = query_groups("c", &query, ITEM_KEY);
+        assert_eq!((grouped.group_by.as_str(), grouped.group_size, grouped.limit), (ITEM_KEY, Some(1), Some(10)));
+        assert_eq!(grouped.prefetch.len(), 2);
+        let dbsf = query_points(
+            "c",
+            &PointQuery {
+                fusion: Some(Fusion::Dbsf),
+                ..query
+            },
+        );
+        assert!(matches!(dbsf.query.and_then(|query| query.variant), Some(query::Variant::Fusion(_))));
+    }
+
+    fn live_store() -> Option<QdrantStore> {
         let Ok(url) = std::env::var("QDRANT_URL") else {
             eprintln!("QDRANT_URL is not set; skipping");
-            return;
+            return None;
         };
         let config = QdrantConfig {
             url: Url::parse(&url).expect("QDRANT_URL"),
-            collection: format!("laboro_test_{}", uuid::Uuid::new_v4().simple()),
             api_key_env: None,
         };
-        let store = QdrantStore::new(&config, None).expect("client");
-        let keyword = KeywordConfig::default();
-        assert!(!store.collection_exists().await.expect("exists"));
-        let absent = store.collection_status(&keyword).await.expect("status");
-        assert!(!absent.exists && absent.points.is_none() && absent.keyword_index.is_none());
-        store.ensure_collection(3, &keyword).await.expect("creates");
-        store.ensure_collection(3, &keyword).await.expect("idempotent");
-        let created = store.collection_status(&keyword).await.expect("status");
-        assert_eq!((created.dense_size, created.keyword_index), (Some(3), Some(KeywordIndexState::Current)));
-        let other = KeywordConfig {
-            language: NO_LANGUAGE.to_owned(),
-            ..KeywordConfig::default()
+        let collection = format!("laboro_test_{}", uuid::Uuid::new_v4().simple());
+        Some(QdrantStore::new(&config, &collection, None).expect("client"))
+    }
+
+    /// Exercises the store against `$QDRANT_URL` (gRPC, e.g. `http://localhost:6334`) in a
+    /// temporary collection: `QDRANT_URL=http://localhost:6334 cargo nextest run --run-ignored only qdrant`.
+    #[tokio::test]
+    #[ignore = "needs a running Qdrant; set QDRANT_URL"]
+    async fn live_store_roundtrip() {
+        let Some(store) = live_store() else {
+            return;
         };
-        assert_eq!(
-            store.collection_status(&other).await.expect("status").keyword_index,
-            Some(KeywordIndexState::Outdated)
-        );
-        let mismatch = store.ensure_collection(4, &keyword).await.expect_err("size mismatch");
-        assert!(mismatch.to_string().contains("index rebuild"), "{mismatch}");
+        let desired = schema(&[("body", Some(3))], &["keywords"]);
+        assert!(!store.collection_exists().await.expect("exists"));
+        let absent = store.collection_status(&desired).await.expect("status");
+        assert!(!absent.exists && absent.points.is_none() && absent.vectors.is_none());
+        store.ensure_collection(&desired, "main").await.expect("creates");
+        store.ensure_collection(&desired, "main").await.expect("idempotent");
+        let created = store.collection_status(&desired).await.expect("status");
+        assert_eq!(created.vectors, Some(desired.clone()));
+        assert!(created.differences.is_empty());
+        let mismatch = store.ensure_collection(&schema(&[("body", Some(4))], &["keywords"]), "main").await;
+        let mismatch = mismatch.expect_err("size mismatch").to_string();
+        assert!(mismatch.contains("index rebuild --index main"), "{mismatch}");
+        let added = store.ensure_collection(&schema(&[("body", Some(3))], &["keywords", "more"]), "main").await;
+        assert!(added.expect_err("added vector").to_string().contains("`more` is missing"));
 
         let point = |id: &str, attachment: &str, fingerprint: &str, hash: &str, vector: [f32; 3]| Point {
             id: id.to_owned(),
-            vector: vector.to_vec(),
+            vectors: BTreeMap::from([("body".to_owned(), VectorValue::Dense(vector.to_vec()))]),
             payload: json!({
                 "zotero": {"parent_item": {"key": "P", "title": "Old", "tags": ["a"]},
                            "attachment": {"key": attachment}},
                 "chunk": {"text": "t", "pages": [2, 3]},
-                "index": {"fingerprint": fingerprint, "parent_hash": hash},
+                "index": {"level": "chunk", "fingerprint": fingerprint, "parent_hash": hash},
             }),
         };
         let ids = [
             "00000000-0000-5000-8000-000000000001",
             "00000000-0000-5000-8000-000000000002",
             "00000000-0000-5000-8000-000000000003",
+            "00000000-0000-5000-8000-000000000004",
         ];
+        let document = Point {
+            id: ids[3].to_owned(),
+            vectors: BTreeMap::new(),
+            payload: json!({
+                "zotero": {"parent_item": {"key": "P", "title": "Old"}},
+                "index": {"level": "document", "fingerprint": "d1", "parent_hash": "h1"},
+            }),
+        };
         store
             .upsert(vec![
                 point(ids[0], "ATT00001", "old", "h1", [1.0, 0.0, 0.0]),
                 point(ids[1], "ATT00001", "new", "h1", [0.0, 1.0, 0.0]),
                 point(ids[2], "ATT00002", "x", "h5", [0.0, 0.0, 1.0]),
+                document,
             ])
             .await
             .expect("upserts");
         let state = store.indexed_state().await.expect("state");
-        assert_eq!(state["ATT00001"].fingerprints, BTreeSet::from(["old".to_owned(), "new".to_owned()]));
-        assert_eq!(state["ATT00002"].parent_hashes, BTreeSet::from(["h5".to_owned()]));
+        assert_eq!(state.attachments["ATT00001"].fingerprints, BTreeSet::from(["old".to_owned(), "new".to_owned()]));
+        assert_eq!(state.attachments["ATT00002"].parent_hashes, BTreeSet::from(["h5".to_owned()]));
+        assert_eq!(state.documents["P"].fingerprints, BTreeSet::from(["d1".to_owned()]));
+        let parents = store.attachment_parents(&["ATT00001".to_owned(), "NONE0001".to_owned()]).await.expect("parents");
+        assert_eq!(parents, BTreeMap::from([("ATT00001".to_owned(), "P".to_owned())]));
 
-        let hits = store.search(vec![0.0, 1.0, 0.0], None, 2).await.expect("searches");
+        let dense = |limit, filter| PointQuery {
+            branches: vec![Branch {
+                input: VectorValue::Dense(vec![1.0, 0.0, 0.0]),
+                ..dense_branch("body", limit, filter)
+            }],
+            fusion: None,
+            filter: None,
+            limit,
+            group_by: None,
+        };
+        let hits = store.query(&dense(2, None)).await.expect("searches");
         assert_eq!(hits.len(), 2);
         assert!(hits[0].0 >= hits[1].0, "best first");
-        assert_eq!(hits[0].1["index"]["fingerprint"], "new");
-        let filter = crate::semantic::search::build_filter(&crate::semantic::search::SemanticFilters {
-            tags: vec!["a".into()],
-            ..Default::default()
-        });
-        assert_eq!(store.search(vec![0.0, 1.0, 0.0], filter, 10).await.expect("filtered").len(), 3);
+        let grouped = store
+            .query(&PointQuery {
+                group_by: Some(ITEM_KEY.to_owned()),
+                ..dense(10, None)
+            })
+            .await
+            .expect("groups");
+        assert_eq!(grouped.len(), 1, "one hit per item");
 
         store.delete_stale("ATT00001", "new").await.expect("deletes stale");
         let links = AttachmentLinks::new(
@@ -913,7 +1042,7 @@ mod tests {
             "ATT00001",
         );
         store.set_parent("ATT00001", &json!({"key": "P", "title": "New"}), &links, "h2").await.expect("sets parent");
-        let payloads = store.search(vec![0.0, 1.0, 0.0], None, 10).await.expect("searches");
+        let payloads = store.query(&dense(10, None)).await.expect("searches");
         let updated = payloads
             .iter()
             .map(|(_, payload)| payload)
@@ -922,58 +1051,68 @@ mod tests {
         assert_eq!(updated["links"], links.root(&[2, 3]), "per-point page links");
         assert_eq!(updated["zotero"]["parent_item"], json!({"key": "P", "title": "New"}), "replaced wholesale");
         assert_eq!(updated["index"]["fingerprint"], "new", "the rest of `index` is kept");
-        assert!(
-            payloads
-                .iter()
-                .all(|(_, payload)| payload["zotero"]["attachment"]["key"] == "ATT00001"
-                    || payload.get("links").is_none()),
-            "other attachments get no links"
-        );
         let state = store.indexed_state().await.expect("state");
-        assert_eq!(state["ATT00001"].fingerprints, BTreeSet::from(["new".to_owned()]));
-        assert_eq!(state["ATT00001"].parent_hashes, BTreeSet::from(["h2".to_owned()]));
-        assert_eq!(
-            state["ATT00002"].parent_hashes,
-            BTreeSet::from(["h5".to_owned()]),
-            "other attachments are untouched"
-        );
+        assert_eq!(state.attachments["ATT00001"].fingerprints, BTreeSet::from(["new".to_owned()]));
+        assert_eq!(state.attachments["ATT00001"].parent_hashes, BTreeSet::from(["h2".to_owned()]));
+        assert_eq!(state.documents["P"].parent_hashes, BTreeSet::from(["h1".to_owned()]), "documents untouched");
+
+        store.delete_stale_documents(&[("P".to_owned(), "d1".to_owned())]).await.expect("keeps current");
+        assert!(store.indexed_state().await.expect("state").documents.contains_key("P"));
+        store.delete_stale_documents(&[("P".to_owned(), "d2".to_owned())]).await.expect("deletes stale");
+        assert!(store.indexed_state().await.expect("state").documents.is_empty());
 
         store.delete_attachments(&["ATT00002".to_owned()]).await.expect("deletes attachment");
-        assert_eq!(store.indexed_state().await.expect("state").keys().collect::<Vec<_>>(), vec!["ATT00001"]);
+        assert_eq!(
+            store.indexed_state().await.expect("state").attachments.keys().collect::<Vec<_>>(),
+            vec!["ATT00001"]
+        );
+        store.delete_documents(&["P".to_owned()]).await.expect("deletes nothing more");
 
-        store.recreate(4, &keyword).await.expect("recreates with a new size");
-        assert!(store.indexed_state().await.expect("state").is_empty());
+        store.recreate(&schema(&[("body", Some(4))], &[]), "main").await.expect("recreates with a new size");
+        assert_eq!(store.indexed_state().await.expect("state"), IndexedState::default());
         store.delete_collection().await.expect("drops");
         assert!(!store.collection_exists().await.expect("exists"));
     }
 
-    /// Keyword and hybrid queries with a filter against `$QDRANT_URL`, which must be Qdrant 1.20 or
-    /// newer: `QDRANT_URL=http://localhost:6334 cargo nextest run --run-ignored all live_keyword_and_hybrid`.
+    /// Pins the server-side BM25 request shape against `$QDRANT_URL` (Qdrant 1.15.2+; verified on
+    /// 1.20.3): stemming, language and extra stopwords, `none`, filters, and fusion with a dense
+    /// branch. `QDRANT_URL=http://localhost:6334 cargo nextest run --run-ignored only live_bm25`.
     #[tokio::test]
-    #[ignore = "needs a running Qdrant 1.20+; set QDRANT_URL"]
-    async fn live_keyword_and_hybrid_queries() {
-        let Ok(url) = std::env::var("QDRANT_URL") else {
-            eprintln!("QDRANT_URL is not set; skipping");
+    #[ignore = "needs a running Qdrant; set QDRANT_URL"]
+    async fn live_bm25_vectors() {
+        let Some(store) = live_store() else {
             return;
         };
-        let config = QdrantConfig {
-            url: Url::parse(&url).expect("QDRANT_URL"),
-            collection: format!("laboro_test_{}", uuid::Uuid::new_v4().simple()),
-            api_key_env: None,
+        let desired = schema(&[("body", Some(3))], &["keywords", "raw"]);
+        store.ensure_collection(&desired, "main").await.expect("creates");
+        let english = Bm25Config::default();
+        let raw = Bm25Config {
+            language: NO_LANGUAGE.to_owned(),
+            stopwords: Vec::new(),
         };
-        let store = QdrantStore::new(&config, None).expect("client");
-        let (_, version) = store.server_version().await.expect("version");
-        assert!(supports_text_queries(version), "QDRANT_URL must be Qdrant 1.20 or newer, got {version:?}");
-
-        let keyword = KeywordConfig::default();
-        store.ensure_collection(3, &keyword).await.expect("creates");
         let point = |id: &str, item: &str, text: &str, vector: [f32; 3]| Point {
             id: id.to_owned(),
-            vector: vector.to_vec(),
+            vectors: BTreeMap::from([
+                ("body".to_owned(), VectorValue::Dense(vector.to_vec())),
+                (
+                    "keywords".to_owned(),
+                    VectorValue::Bm25 {
+                        text: text.to_owned(),
+                        config: english.clone(),
+                    },
+                ),
+                (
+                    "raw".to_owned(),
+                    VectorValue::Bm25 {
+                        text: text.to_owned(),
+                        config: raw.clone(),
+                    },
+                ),
+            ]),
             payload: json!({
                 "zotero": {"parent_item": {"key": item}, "attachment": {"key": "ATT"}},
                 "chunk": {"text": text},
-                "index": {"fingerprint": "f", "parent_hash": "h"},
+                "index": {"level": "chunk", "fingerprint": "f", "parent_hash": "h"},
             }),
         };
         store
@@ -981,13 +1120,13 @@ mod tests {
                 point(
                     "00000000-0000-5000-8000-000000000001",
                     "ITEM1",
-                    "kinetic orders of the g_{ij} matrix",
+                    "kinetic orders of the \\mathbf{g} matrix",
                     [1.0, 0.0, 0.0],
                 ),
                 point(
                     "00000000-0000-5000-8000-000000000002",
                     "ITEM2",
-                    "kinetic orders in a second paper",
+                    "running the kinetic order models",
                     [0.0, 1.0, 0.0],
                 ),
                 point(
@@ -999,37 +1138,56 @@ mod tests {
             ])
             .await
             .expect("upserts");
-        store.ensure_collection(3, &keyword).await.expect("idempotent: the index already matches");
-
-        let item = |key: &str| Some(Filter::must([Condition::matches("zotero.parent_item.key", key.to_owned())]));
-        let keyword_hits = store.search_keyword("kinetic orders", None, 10).await.expect("keyword");
-        assert_eq!(keyword_hits.len(), 2, "gardens does not match");
-        let filtered = store.search_keyword("kinetic orders", item("ITEM2"), 10).await.expect("filtered keyword");
-        assert_eq!(filtered.len(), 1);
-        assert_eq!(filtered[0].1["zotero"]["parent_item"]["key"], "ITEM2");
+        let keyword = |vector: &str, text: &str, config: &Bm25Config, filter: Option<Filter>| PointQuery {
+            branches: vec![Branch {
+                vector: vector.to_owned(),
+                input: VectorValue::Bm25 {
+                    text: text.to_owned(),
+                    config: config.clone(),
+                },
+                filter,
+                limit: 10,
+            }],
+            fusion: None,
+            filter: None,
+            limit: 10,
+            group_by: None,
+        };
+        let items = |hits: Vec<(f32, Value)>| -> Vec<String> {
+            hits.iter()
+                .map(|(_, payload)| payload["zotero"]["parent_item"]["key"].as_str().unwrap_or("").to_owned())
+                .collect()
+        };
+        let hits = store.query(&keyword("keywords", "kinetic order", &english, None)).await.expect("keyword");
+        assert_eq!(hits.len(), 2, "gardens does not match");
+        assert!(store.query(&keyword("keywords", "run", &english, None)).await.expect("stem").len() == 1, "stemmed");
+        assert!(store.query(&keyword("keywords", "the", &english, None)).await.expect("stopword").is_empty());
+        assert!(store.query(&keyword("keywords", "mathbf", &english, None)).await.expect("custom").is_empty());
+        assert!(store.query(&keyword("raw", "run", &raw, None)).await.expect("raw").is_empty(), "no stemming");
+        assert_eq!(store.query(&keyword("raw", "the", &raw, None)).await.expect("raw").len(), 2, "no stopwords");
+        let filtered = store
+            .query(&keyword(
+                "keywords",
+                "kinetic",
+                &english,
+                Some(Filter::must([Condition::matches(ITEM_KEY, "ITEM2".to_owned())])),
+            ))
+            .await
+            .expect("filtered");
+        assert_eq!(items(filtered), ["ITEM2"]);
 
         for fusion in [Fusion::Rrf(None), Fusion::Rrf(Some(60)), Fusion::Dbsf] {
-            let hits = store
-                .search_hybrid(vec![0.0, 0.0, 1.0], "kinetic orders", item("ITEM2"), 10, 5, fusion)
-                .await
-                .expect("hybrid");
-            assert_eq!(hits.len(), 2, "{fusion:?}: both ITEM2 chunks, from the two branches");
-            assert!(hits.iter().all(|(_, payload)| payload["zotero"]["parent_item"]["key"] == "ITEM2"), "{fusion:?}");
+            let item2 = Some(Filter::must([Condition::matches(ITEM_KEY, "ITEM2".to_owned())]));
+            let mut hybrid = keyword("keywords", "kinetic orders", &english, item2.clone());
+            hybrid.branches.push(Branch {
+                input: VectorValue::Dense(vec![0.0, 1.0, 0.0]),
+                ..dense_branch("body", 10, item2.clone())
+            });
+            hybrid.fusion = Some(fusion);
+            hybrid.filter = item2;
+            let hits = store.query(&hybrid).await.expect("hybrid");
+            assert_eq!(items(hits), ["ITEM2", "ITEM2"], "{fusion:?}: both ITEM2 chunks, from the two branches");
         }
-
-        // A changed stopword list re-declares the index in place, without touching points.
-        let changed = KeywordConfig {
-            stopwords: vec!["gardens".to_owned()],
-            ..KeywordConfig::default()
-        };
-        store.ensure_collection(3, &changed).await.expect("re-declares");
-        let info = store.info().await.expect("info");
-        let params = info.payload_schema["chunk.text"].params.clone().and_then(|params| params.index_params);
-        assert!(
-            matches!(params, Some(IndexParams::TextIndexParams(have)) if text_params_match(&have, &bm25_index_params(&changed))),
-            "the index carries the new parameters"
-        );
-        assert_eq!(store.indexed_state().await.expect("state").len(), 1, "points are untouched");
         store.delete_collection().await.expect("drops");
     }
 }

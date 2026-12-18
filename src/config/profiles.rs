@@ -1,0 +1,472 @@
+//! Resolution of the named tables: `[embeddings.*]`, `[vectors.*]`, `[indexes.*]`, `[rerankers.*]`
+//! and `[retrieval]` with its profiles. Every reference between them is checked here, so the
+//! resolved [`Profiles`] only holds names that exist.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use super::grammar::{
+    ChunkingOverrideRaw, ChunkingRaw, EmbeddingRaw, FusionRaw, IndexRaw, ProfileRaw, RerankerRaw, RetrievalRaw,
+    VectorRaw, VectorTypeRaw,
+};
+use super::{ConfigError, MAX_CONCURRENCY, validate_chunking};
+use crate::semantic::embedding::EmbeddingConfig;
+use crate::semantic::profiles::{
+    Bm25Config, Composition, DocumentsStage, IndexConfig, Level, NO_LANGUAGE, Prefetch, Profiles, RerankStage,
+    RetrievalConfig, RetrievalProfile, SNOWBALL_LANGUAGES, VectorConfig, VectorKind, is_document_field,
+};
+use crate::semantic::qdrant::Fusion;
+use crate::semantic::rerank::RerankerConfig;
+
+const DEFAULT_EMBEDDING_BASE_URL: &str = "http://localhost:11434/v1";
+/// Upper bound of every `candidates` key.
+const MAX_CANDIDATES: u64 = 1000;
+/// `fields` of a document vector when unset.
+const DEFAULT_DOCUMENT_FIELDS: [&str; 2] = ["title", "abstractNote"];
+
+/// The named tables of one configuration file.
+pub(super) struct ProfilesRaw {
+    pub(super) embeddings: BTreeMap<String, EmbeddingRaw>,
+    pub(super) vectors: BTreeMap<String, VectorRaw>,
+    pub(super) indexes: BTreeMap<String, IndexRaw>,
+    pub(super) rerankers: BTreeMap<String, RerankerRaw>,
+    pub(super) retrieval: Option<RetrievalRaw>,
+}
+
+fn invalid(message: impl Into<String>) -> ConfigError {
+    ConfigError::InvalidCrossField {
+        message: message.into(),
+    }
+}
+
+/// Table names are lowercase letters, digits, `-` and `_`.
+fn check_name(namespace: &str, name: &str) -> Result<(), ConfigError> {
+    let valid =
+        !name.is_empty() && name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_');
+    if valid {
+        Ok(())
+    } else {
+        Err(invalid(format!("[{namespace}.{name}]: names are lowercase letters, digits, `-` and `_`")))
+    }
+}
+
+pub(super) fn resolve(raw: ProfilesRaw, chunking: &ChunkingRaw) -> Result<Profiles, ConfigError> {
+    let embeddings = raw
+        .embeddings
+        .into_iter()
+        .map(|(name, endpoint)| Ok((name.clone(), embedding(&name, endpoint)?)))
+        .collect::<Result<BTreeMap<_, _>, ConfigError>>()?;
+    let vectors = raw
+        .vectors
+        .into_iter()
+        .map(|(name, vector_raw)| Ok((name.clone(), vector(&name, vector_raw, &embeddings)?)))
+        .collect::<Result<BTreeMap<_, _>, ConfigError>>()?;
+    let mut collections: BTreeMap<String, String> = BTreeMap::new();
+    let mut indexes = BTreeMap::new();
+    for (name, index_raw) in raw.indexes {
+        let index = index(&name, index_raw, &vectors, chunking)?;
+        if let Some(other) = collections.insert(index.collection.clone(), name.clone()) {
+            return Err(invalid(format!(
+                "indexes.{other} and indexes.{name} name the same collection {:?}; each index needs its own",
+                index.collection
+            )));
+        }
+        indexes.insert(name, index);
+    }
+    let rerankers = raw
+        .rerankers
+        .into_iter()
+        .map(|(name, reranker_raw)| Ok((name.clone(), reranker(&name, reranker_raw)?)))
+        .collect::<Result<BTreeMap<_, _>, ConfigError>>()?;
+    let mut profiles = Profiles {
+        embeddings,
+        vectors,
+        indexes,
+        rerankers,
+        retrieval: None,
+    };
+    profiles.retrieval = raw.retrieval.map(|retrieval_raw| retrieval(retrieval_raw, &profiles)).transpose()?;
+    Ok(profiles)
+}
+
+fn embedding(name: &str, raw: EmbeddingRaw) -> Result<EmbeddingConfig, ConfigError> {
+    check_name("embeddings", name)?;
+    let key = |key: &str| format!("embeddings.{name}.{key}");
+    let base_url = match raw.base_url {
+        Some(url) => url,
+        None => DEFAULT_EMBEDDING_BASE_URL.parse().map_err(|_| invalid("built-in embedding base_url is invalid"))?,
+    };
+    if !matches!(base_url.scheme(), "http" | "https") {
+        return Err(invalid(format!("{} must be http(s)", key("base_url"))));
+    }
+    if raw.model.is_empty() {
+        return Err(invalid(format!("{} must be non-empty", key("model"))));
+    }
+    if raw.api_key_env.as_deref().is_some_and(str::is_empty) {
+        return Err(invalid(format!("{} must be non-empty when set", key("api_key_env"))));
+    }
+    if raw.dimensions == Some(0) {
+        return Err(invalid(format!("{} must be a positive integer", key("dimensions"))));
+    }
+    if !(1..=2048).contains(&raw.batch_size) {
+        return Err(invalid(format!("{} must be between 1 and 2048", key("batch_size"))));
+    }
+    if !(1..=MAX_CONCURRENCY).contains(&raw.concurrency) {
+        return Err(invalid(format!("{} must be between 1 and {MAX_CONCURRENCY}", key("concurrency"))));
+    }
+    Ok(EmbeddingConfig {
+        api: raw.api,
+        base_url,
+        model: raw.model,
+        api_key_env: raw.api_key_env,
+        dimensions: raw.dimensions,
+        batch_size: raw.batch_size,
+        concurrency: raw.concurrency,
+        query_prefix: raw.query_prefix,
+        document_prefix: raw.document_prefix,
+    })
+}
+
+/// Sorts and checks a list of distinct, non-empty entries.
+fn distinct<T: Ord + Clone>(key: &str, entries: &[T]) -> Result<Vec<T>, ConfigError> {
+    let mut sorted = entries.to_vec();
+    sorted.sort();
+    if sorted.windows(2).any(|pair| pair[0] == pair[1]) {
+        return Err(invalid(format!("{key} must not repeat an entry")));
+    }
+    Ok(sorted)
+}
+
+fn vector(
+    name: &str,
+    raw: VectorRaw,
+    embeddings: &BTreeMap<String, EmbeddingConfig>,
+) -> Result<VectorConfig, ConfigError> {
+    check_name("vectors", name)?;
+    let key = |key: &str| format!("vectors.{name}.{key}");
+    let level = raw.level.as_str();
+    let composition = match raw.level {
+        Level::Chunk => {
+            if raw.fields.is_some() {
+                return Err(invalid(format!(
+                    "{} is a document-level key; this vector has level = \"{level}\"",
+                    key("fields")
+                )));
+            }
+            let blocks = match raw.blocks {
+                Some(blocks) if blocks.is_empty() || blocks.iter().any(String::is_empty) => {
+                    return Err(invalid(format!(
+                        "{} must list one or more MinerU block types (omit it for every kept type)",
+                        key("blocks")
+                    )));
+                }
+                Some(blocks) => Some(distinct(&key("blocks"), &blocks)?),
+                None => None,
+            };
+            let context = distinct(&key("context"), raw.context.as_deref().unwrap_or_default())?;
+            Composition::Chunk {
+                blocks,
+                context,
+            }
+        }
+        Level::Document => {
+            for (present, field) in [(raw.blocks.is_some(), "blocks"), (raw.context.is_some(), "context")] {
+                if present {
+                    return Err(invalid(format!(
+                        "{} is a chunk-level key; this vector has level = \"{level}\"",
+                        key(field)
+                    )));
+                }
+            }
+            let fields = match raw.fields {
+                Some(fields) => fields,
+                None => DEFAULT_DOCUMENT_FIELDS.iter().map(|field| (*field).to_owned()).collect(),
+            };
+            if fields.is_empty() {
+                return Err(invalid(format!("{} must name one or more Zotero fields", key("fields"))));
+            }
+            if let Some(field) = fields.iter().find(|field| !is_document_field(field)) {
+                return Err(invalid(format!(
+                    "{}: {field:?} is not a Zotero field of the point payload (or `year`, `creators`, `tags`)",
+                    key("fields")
+                )));
+            }
+            distinct(&key("fields"), &fields)?;
+            Composition::Document {
+                fields,
+            }
+        }
+    };
+    let kind = match raw.r#type {
+        VectorTypeRaw::Dense => {
+            for (present, field) in [(raw.language.is_some(), "language"), (raw.stopwords.is_some(), "stopwords")] {
+                if present {
+                    return Err(invalid(format!("{} is a bm25 key; this vector has type = \"dense\"", key(field))));
+                }
+            }
+            let embedding = raw.embedding.ok_or_else(|| {
+                invalid(format!("{} must name an [embeddings.NAME] endpoint for a dense vector", key("embedding")))
+            })?;
+            if !embeddings.contains_key(&embedding) {
+                return Err(invalid(format!(
+                    "{} names {embedding:?}, which is not a defined [embeddings.NAME]",
+                    key("embedding")
+                )));
+            }
+            VectorKind::Dense {
+                embedding,
+            }
+        }
+        VectorTypeRaw::Bm25 => {
+            if raw.embedding.is_some() {
+                return Err(invalid(format!(
+                    "{}: a bm25 vector is computed by Qdrant and names no endpoint",
+                    key("embedding")
+                )));
+            }
+            let defaults = Bm25Config::default();
+            let language = raw.language.unwrap_or(defaults.language);
+            if language != NO_LANGUAGE && !SNOWBALL_LANGUAGES.contains(&language.as_str()) {
+                return Err(invalid(format!(
+                    "{} must be \"{NO_LANGUAGE}\" or a lowercase Snowball language ({}), found {language:?}",
+                    key("language"),
+                    SNOWBALL_LANGUAGES.join(", ")
+                )));
+            }
+            let stopwords = match raw.stopwords {
+                Some(words) => {
+                    if let Some(word) = words
+                        .iter()
+                        .find(|word| word.is_empty() || word.chars().any(|c| c.is_whitespace() || c.is_uppercase()))
+                    {
+                        return Err(invalid(format!(
+                            "{} entries must be non-empty lowercase single tokens, found {word:?}",
+                            key("stopwords")
+                        )));
+                    }
+                    let mut words = words;
+                    words.sort();
+                    words.dedup();
+                    words
+                }
+                None => defaults.stopwords,
+            };
+            VectorKind::Bm25(Bm25Config {
+                language,
+                stopwords,
+            })
+        }
+    };
+    Ok(VectorConfig {
+        name: name.to_owned(),
+        kind,
+        composition,
+    })
+}
+
+fn index(
+    name: &str,
+    raw: IndexRaw,
+    vectors: &BTreeMap<String, VectorConfig>,
+    chunking: &ChunkingRaw,
+) -> Result<IndexConfig, ConfigError> {
+    check_name("indexes", name)?;
+    if raw.collection.is_empty() {
+        return Err(invalid(format!("indexes.{name}.collection must be non-empty")));
+    }
+    if raw.vectors.is_empty() {
+        return Err(invalid(format!("indexes.{name}.vectors must name one or more [vectors.NAME]")));
+    }
+    distinct(&format!("indexes.{name}.vectors"), &raw.vectors)?;
+    if let Some(missing) = raw.vectors.iter().find(|vector| !vectors.contains_key(*vector)) {
+        return Err(invalid(format!(
+            "indexes.{name}.vectors names {missing:?}, which is not a defined [vectors.NAME]"
+        )));
+    }
+    let chunking =
+        validate_chunking(merged(chunking, raw.chunking.unwrap_or_default())).map_err(|error| match error {
+            ConfigError::InvalidCrossField {
+                message,
+            } => invalid(format!("indexes.{name}: {message}")),
+            other => other,
+        })?;
+    Ok(IndexConfig {
+        name: name.to_owned(),
+        collection: raw.collection,
+        vectors: raw.vectors,
+        chunking,
+    })
+}
+
+/// `[chunking]` with an index's overrides applied.
+fn merged(base: &ChunkingRaw, overrides: ChunkingOverrideRaw) -> ChunkingRaw {
+    ChunkingRaw {
+        drop: overrides.drop.unwrap_or_else(|| base.drop.clone()),
+        bibliography: overrides.bibliography.unwrap_or(base.bibliography),
+        target_chars: overrides.target_chars.unwrap_or(base.target_chars),
+        max_chars: overrides.max_chars.unwrap_or(base.max_chars),
+        min_chars: overrides.min_chars.unwrap_or(base.min_chars),
+    }
+}
+
+fn reranker(name: &str, raw: RerankerRaw) -> Result<RerankerConfig, ConfigError> {
+    check_name("rerankers", name)?;
+    let key = |key: &str| format!("rerankers.{name}.{key}");
+    if !matches!(raw.base_url.scheme(), "http" | "https") {
+        return Err(invalid(format!("{} must be http(s)", key("base_url"))));
+    }
+    if raw.model.is_empty() {
+        return Err(invalid(format!("{} must be non-empty", key("model"))));
+    }
+    if raw.api_key_env.as_deref().is_some_and(str::is_empty) {
+        return Err(invalid(format!("{} must be non-empty when set", key("api_key_env"))));
+    }
+    if !(1..=MAX_CONCURRENCY).contains(&raw.concurrency) {
+        return Err(invalid(format!("{} must be between 1 and {MAX_CONCURRENCY}", key("concurrency"))));
+    }
+    Ok(RerankerConfig {
+        api: raw.api,
+        base_url: raw.base_url,
+        model: raw.model,
+        api_key_env: raw.api_key_env,
+        concurrency: raw.concurrency,
+    })
+}
+
+fn candidates(key: &str, value: u64) -> Result<u64, ConfigError> {
+    if (1..=MAX_CANDIDATES).contains(&value) {
+        Ok(value)
+    } else {
+        Err(invalid(format!("{key} must be between 1 and {MAX_CANDIDATES}")))
+    }
+}
+
+fn retrieval(raw: RetrievalRaw, profiles: &Profiles) -> Result<RetrievalConfig, ConfigError> {
+    if raw.profiles.is_empty() {
+        return Err(invalid("[retrieval] needs one or more [retrieval.NAME] profiles"));
+    }
+    let resolved = raw
+        .profiles
+        .into_iter()
+        .map(|(name, profile_raw)| Ok((name.clone(), profile(&name, profile_raw, profiles)?)))
+        .collect::<Result<BTreeMap<_, _>, ConfigError>>()?;
+    let default = raw.default.ok_or_else(|| invalid("retrieval.default must name the default profile"))?;
+    if !resolved.contains_key(&default) {
+        return Err(invalid(format!(
+            "retrieval.default names {default:?}, which is not a [retrieval.NAME] profile ({})",
+            resolved.keys().cloned().collect::<Vec<_>>().join(", ")
+        )));
+    }
+    Ok(RetrievalConfig {
+        default,
+        profiles: resolved,
+    })
+}
+
+fn profile(name: &str, raw: ProfileRaw, profiles: &Profiles) -> Result<RetrievalProfile, ConfigError> {
+    check_name("retrieval", name)?;
+    let key = |key: &str| format!("retrieval.{name}.{key}");
+    if raw.description.trim().is_empty() {
+        return Err(invalid(format!("{} must say when to use the profile", key("description"))));
+    }
+    let index = profiles.indexes.get(&raw.index).ok_or_else(|| {
+        invalid(format!("{} names {:?}, which is not a defined [indexes.NAME]", key("index"), raw.index))
+    })?;
+    // A vector of the index, by name.
+    let vector_of = |key: &str, vector: &str| -> Result<&VectorConfig, ConfigError> {
+        if !index.vectors.iter().any(|name| name == vector) {
+            return Err(invalid(format!("{key}: index {:?} has no vector {vector:?}", index.name)));
+        }
+        profiles.vectors.get(vector).ok_or_else(|| invalid(format!("{key}: {vector:?} is not a defined vector")))
+    };
+    if raw.prefetch.is_empty() {
+        return Err(invalid(format!("{} must list one or more {{ vector, candidates }} entries", key("prefetch"))));
+    }
+    let prefetch = raw
+        .prefetch
+        .iter()
+        .map(|entry| {
+            let vector = vector_of(&key("prefetch"), &entry.vector)?;
+            Ok(Prefetch {
+                vector: entry.vector.clone(),
+                candidates: candidates(&key("prefetch.candidates"), entry.candidates)?,
+                level: vector.level(),
+            })
+        })
+        .collect::<Result<Vec<_>, ConfigError>>()?;
+    let fusion = match (raw.fusion, raw.rrf_k, prefetch.len()) {
+        (None, Some(_), _) | (Some(FusionRaw::Dbsf), Some(_), _) => {
+            return Err(invalid(format!("{} is only valid with fusion = \"rrf\"", key("rrf_k"))));
+        }
+        (_, Some(0), _) => return Err(invalid(format!("{} must be at least 1", key("rrf_k")))),
+        (None, None, 1) => None,
+        (None, None, _) => {
+            return Err(invalid(format!(
+                "{} (\"rrf\" or \"dbsf\") is required with several prefetches",
+                key("fusion")
+            )));
+        }
+        (Some(_), _, 1) => {
+            return Err(invalid(format!("{} needs several prefetches; this profile has one", key("fusion"))));
+        }
+        (Some(FusionRaw::Rrf), k, _) => Some(Fusion::Rrf(k)),
+        (Some(FusionRaw::Dbsf), None, _) => Some(Fusion::Dbsf),
+    };
+    let rerank = raw
+        .rerank
+        .map(|stage| {
+            if !profiles.rerankers.contains_key(&stage.reranker) {
+                return Err(invalid(format!(
+                    "{} names {:?}, which is not a defined [rerankers.NAME]",
+                    key("rerank.reranker"),
+                    stage.reranker
+                )));
+            }
+            if stage.text.is_empty() {
+                return Err(invalid(format!(
+                    "{} must list one or more of title, abstract, headings, text",
+                    key("rerank.text")
+                )));
+            }
+            Ok(RerankStage {
+                reranker: stage.reranker,
+                candidates: candidates(&key("rerank.candidates"), stage.candidates)?,
+                text: distinct(&key("rerank.text"), &stage.text)?,
+            })
+        })
+        .transpose()?;
+    let documents = raw
+        .documents
+        .map(|stage| {
+            let vector = vector_of(&key("documents"), &stage.vector)?;
+            if vector.level() != Level::Document {
+                return Err(invalid(format!(
+                    "{}: vector {:?} has level = \"{}\"; the documents stage needs a document-level vector",
+                    key("documents"),
+                    stage.vector,
+                    vector.level().as_str()
+                )));
+            }
+            Ok(DocumentsStage {
+                vector: stage.vector,
+                candidates: candidates(&key("documents.candidates"), stage.candidates)?,
+            })
+        })
+        .transpose()?;
+    let levels: BTreeSet<Level> = prefetch.iter().map(|branch| branch.level).collect();
+    if documents.is_some() && !levels.contains(&Level::Chunk) {
+        return Err(invalid(format!(
+            "{}: the documents stage restricts chunk prefetches, and this profile has none",
+            key("documents")
+        )));
+    }
+    Ok(RetrievalProfile {
+        name: name.to_owned(),
+        description: raw.description.trim().to_owned(),
+        index: raw.index,
+        prefetch,
+        fusion,
+        rerank,
+        group_by_item: raw.group_by_item,
+        documents,
+    })
+}

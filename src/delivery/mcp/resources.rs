@@ -19,6 +19,7 @@ use crate::semantic::cache::{CacheError, CacheKey, MineruCache};
 use crate::semantic::docs;
 use crate::semantic::mineru::chunker::{self, ChunkingConfig};
 use crate::semantic::mineru::{MineruConfig, document};
+use crate::semantic::profiles::Profiles;
 use crate::semantic::resource_uri::{self, ContentUri};
 use crate::zotero::item_schema::ItemTypeCatalog;
 
@@ -26,19 +27,23 @@ use super::tools::ZoteroLibraryTools;
 
 const POINT_SCHEMA_URI: &str = "laboro://docs/semantic/point-schema";
 const FILTERING_URI: &str = "laboro://docs/semantic/filtering";
+const RETRIEVAL_PROFILES_URI: &str = "laboro://docs/semantic/retrieval-profiles";
 const ITEM_TYPES_URI: &str = "laboro://docs/zotero/item-types";
 const FIELDS_PREFIX: &str = "laboro://docs/zotero/item-types/";
 const FIELDS_SUFFIX: &str = "/fields";
 const MARKDOWN: &str = "text/markdown";
 
-const INSTRUCTIONS: &str = "\
+const INSTRUCTIONS_HEAD: &str = "\
 Zotero research assistant over one Zotero library.
 
 - Native Zotero tools (`zotero_search_items`, `zotero_get_items`, `zotero_list_collections`, \
 `zotero_list_tags`, `zotero_get_attachment_content`) search and read library metadata by keyword, key, \
 collection or tag.
-- `zotero_semantic_search` finds passages of indexed PDFs by meaning. Prefer it for conceptual questions; \
-prefer the native search for titles, authors and exact fields. It needs `laboro index sync` to have run.
+- `zotero_semantic_search` finds passages of indexed PDFs (or papers) by meaning or keywords. Prefer it for \
+conceptual questions; prefer the native search for titles, authors and exact fields. It needs `laboro index \
+sync` to have run.";
+
+const INSTRUCTIONS_TAIL: &str = "\
 - Cite a hit by its `item_key` and `pages`. Fetch the full record (title, creators, DOI, ...) with \
 `zotero_get_items` using that key.
 - Each hit carries `links`: `zotero://` links that open Zotero desktop on the user's machine (`item` selects \
@@ -49,7 +54,8 @@ resources/read. \
 Other content resources: `laboro://items/{item_key}/abstract` and \
 `laboro://attachments/{attachment_key}/document`. They only read the extraction cache; a miss tells you \
 to run `laboro index sync --item <key>`.
-- Documentation resources: `laboro://docs/semantic/point-schema` (payload fields and which are indexed), \
+- Documentation resources: `laboro://docs/semantic/retrieval-profiles` (what each profile searches and \
+returns), `laboro://docs/semantic/point-schema` (payload fields and which are indexed), \
 `laboro://docs/semantic/filtering` (how each search filter maps to the payload, and pitfalls), \
 `laboro://docs/zotero/item-types` and `laboro://docs/zotero/item-types/{item_type}/fields` (item types, \
 their fields and creator types).
@@ -76,11 +82,33 @@ impl DocumentStore {
     }
 }
 
+/// The server instructions: the fixed guidance with one line per configured retrieval profile.
+pub(super) fn instructions(profiles: Option<&Profiles>) -> String {
+    let mut out = format!("{INSTRUCTIONS_HEAD}\n");
+    match profiles.and_then(|profiles| profiles.retrieval.as_ref()) {
+        Some(retrieval) => {
+            out.push_str("- Its `profile` input picks a retrieval profile:\n");
+            for profile in retrieval.profiles.values() {
+                let default = if profile.name == retrieval.default {
+                    " (default)"
+                } else {
+                    ""
+                };
+                let description = profile.description.split_whitespace().collect::<Vec<_>>().join(" ");
+                out.push_str(&format!("  - `{}`{default}: {description}\n", profile.name));
+            }
+        }
+        None => out.push_str("- Semantic search is not configured on this server.\n"),
+    }
+    out.push_str(INSTRUCTIONS_TAIL);
+    out
+}
+
 /// The initialize result: server info, instructions and the tools and resources capabilities.
-pub(super) fn server_info() -> ServerConfig {
+pub(super) fn server_info(profiles: Option<&Profiles>) -> ServerConfig {
     ServerConfig::new(ServerCapabilities::builder().enable_tools().enable_resources().build())
         .with_server_info(Implementation::from_build_env())
-        .with_instructions(INSTRUCTIONS)
+        .with_instructions(instructions(profiles))
 }
 
 pub(super) fn list() -> ListResourcesResult {
@@ -88,6 +116,11 @@ pub(super) fn list() -> ListResourcesResult {
         Resource::new(uri, name).with_description(description).with_mime_type(MARKDOWN)
     };
     ListResourcesResult::with_all_items(vec![
+        doc(
+            RETRIEVAL_PROFILES_URI,
+            "semantic-retrieval-profiles",
+            "The configured retrieval profiles of zotero_semantic_search: what each searches, returns and costs",
+        ),
         doc(POINT_SCHEMA_URI, "semantic-point-schema", "Qdrant payload fields of the semantic index"),
         doc(FILTERING_URI, "semantic-filtering", "How zotero_semantic_search filters map to the payload"),
         doc(ITEM_TYPES_URI, "zotero-item-types", "Zotero item types with labels"),
@@ -164,6 +197,7 @@ impl ZoteroLibraryTools {
     /// `resources/read`.
     pub(super) async fn read_resource_uri(&self, uri: &str) -> Result<ReadResourceResult, McpError> {
         let contents = match uri {
+            RETRIEVAL_PROFILES_URI => markdown(uri, docs::retrieval_profiles_markdown(&self.profiles())),
             POINT_SCHEMA_URI => markdown(uri, docs::point_schema_markdown()),
             FILTERING_URI => markdown(uri, docs::filtering_markdown()),
             ITEM_TYPES_URI => markdown(uri, self.item_types().await?.list_markdown()),

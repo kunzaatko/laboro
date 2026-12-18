@@ -47,7 +47,7 @@
 - **THEN** loading fails, listing the accepted adapters
 
 ### Requirement: Vectors SHALL be named compositions
-`[vectors.NAME]` SHALL declare `type` (`dense` or `bm25`) and `level` (`chunk` or `document`). A `dense` vector SHALL name an embedding endpoint in `embedding`. Chunk-level vectors SHALL accept `blocks` (MinerU block types, default all kept) and `context` (from `title`, `headings`, `enrichment`, `references`, `abstract`). Document-level vectors SHALL accept `fields` (Zotero field names, `tags` and `creators`).
+`[vectors.NAME]` SHALL declare `type` (`dense` or `bm25`) and `level` (`chunk` or `document`). A `dense` vector SHALL name an embedding endpoint in `embedding`. Chunk-level vectors SHALL accept `blocks` (MinerU block types, default all kept) and `context` (from `title`, `headings`, `enrichment`, `references`, `abstract`; default none). Document-level vectors SHALL accept `fields` (Zotero field names of the payload, `tags`, `creators` and `year`; default `title` and `abstractNote`).
 
 #### Scenario: Equations only
 - **WHEN** a chunk vector has `blocks = ["equation"]` and `context = ["headings"]`

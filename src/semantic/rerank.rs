@@ -1,0 +1,286 @@
+//! Reranking client for `[rerankers.NAME]`.
+//!
+//! The `cohere` adapter sends `POST {base_url}/rerank` with `{"model","query","documents","top_n"}`
+//! and reads `{"results":[{"index","relevance_score"}]}`: the shape Cohere, Jina, Voyage, vLLM,
+//! llama.cpp (`--reranking`) and Infinity accept. Rate limits (429), server errors (5xx) and
+//! connection failures are retried like embedding requests; at most `concurrency` requests are in
+//! flight per reranker.
+
+use std::time::Duration;
+
+use reqwest::{StatusCode, Url};
+use secrecy::{ExposeSecret, SecretString};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use tokio::sync::Semaphore;
+
+use crate::semantic::embedding::RETRY_DELAYS;
+use crate::text::safe_text;
+
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// The request shape a reranking endpoint speaks.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum RerankApi {
+    /// `POST {base_url}/rerank` with `{model, query, documents, top_n}`.
+    #[default]
+    Cohere,
+}
+
+/// Resolved `[rerankers.NAME]` settings.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RerankerConfig {
+    pub(crate) api: RerankApi,
+    pub(crate) base_url: Url,
+    pub(crate) model: String,
+    pub(crate) api_key_env: Option<String>,
+    /// Requests in flight.
+    pub(crate) concurrency: usize,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum RerankError {
+    #[error("rerank request failed: {0}")]
+    Transport(String),
+    #[error("reranker returned HTTP {status}: {body}")]
+    Status {
+        status: u16,
+        body: String,
+    },
+    #[error("rerank response is invalid: {0}")]
+    Response(String),
+}
+
+#[derive(Deserialize)]
+struct RerankResponse {
+    results: Vec<RerankItem>,
+}
+
+#[derive(Deserialize)]
+struct RerankItem {
+    index: usize,
+    relevance_score: f32,
+}
+
+#[derive(Debug)]
+pub(crate) struct RerankClient {
+    http: reqwest::Client,
+    endpoint: String,
+    model: String,
+    api_key: Option<SecretString>,
+    retry_delays: [Duration; 2],
+    requests: Semaphore,
+}
+
+impl RerankClient {
+    pub(crate) fn new(config: &RerankerConfig, api_key: Option<SecretString>) -> Result<Self, RerankError> {
+        let http = reqwest::Client::builder()
+            .timeout(REQUEST_TIMEOUT)
+            .build()
+            .map_err(|error| RerankError::Transport(error.without_url().to_string()))?;
+        Ok(Self {
+            http,
+            endpoint: format!("{}/rerank", config.base_url.as_str().trim_end_matches('/')),
+            model: config.model.clone(),
+            api_key,
+            retry_delays: RETRY_DELAYS,
+            requests: Semaphore::new(config.concurrency.max(1)),
+        })
+    }
+
+    /// The `top_n` best documents for `query` as `(index into documents, score)`, best first.
+    pub(crate) async fn rerank(
+        &self,
+        query: &str,
+        documents: &[String],
+        top_n: usize,
+    ) -> Result<Vec<(usize, f32)>, RerankError> {
+        if documents.is_empty() {
+            return Ok(Vec::new());
+        }
+        let _slot = self
+            .requests
+            .acquire()
+            .await
+            .map_err(|error| RerankError::Transport(format!("request limit closed: {error}")))?;
+        let body = json!({"model": self.model, "query": query, "documents": documents, "top_n": top_n});
+        let mut attempt = 0;
+        let response = loop {
+            match self.post(&body).await {
+                Err(error) if is_retryable(&error) && attempt < self.retry_delays.len() => {
+                    tokio::time::sleep(self.retry_delays[attempt]).await;
+                    attempt += 1;
+                }
+                result => break result?,
+            }
+        };
+        ranked(response, documents.len(), top_n)
+    }
+
+    async fn post(&self, body: &serde_json::Value) -> Result<RerankResponse, RerankError> {
+        let mut request = self.http.post(&self.endpoint).json(body);
+        if let Some(key) = &self.api_key {
+            request = request.bearer_auth(key.expose_secret());
+        }
+        let response = request.send().await.map_err(|error| RerankError::Transport(error.without_url().to_string()))?;
+        let status = response.status();
+        if !status.is_success() {
+            let text = response.text().await.unwrap_or_default();
+            return Err(RerankError::Status {
+                status: status.as_u16(),
+                body: safe_text(&text.chars().take(200).collect::<String>()),
+            });
+        }
+        response.json().await.map_err(|error| RerankError::Response(error.without_url().to_string()))
+    }
+}
+
+/// The results sorted by score, best first, checked for range and duplicates, at most `top_n`.
+fn ranked(response: RerankResponse, documents: usize, top_n: usize) -> Result<Vec<(usize, f32)>, RerankError> {
+    let mut seen = vec![false; documents];
+    let mut results = Vec::with_capacity(response.results.len());
+    for item in response.results {
+        let slot = seen
+            .get_mut(item.index)
+            .ok_or_else(|| RerankError::Response(format!("index {} out of range", item.index)))?;
+        if std::mem::replace(slot, true) {
+            return Err(RerankError::Response(format!("duplicate index {}", item.index)));
+        }
+        results.push((item.index, item.relevance_score));
+    }
+    results.sort_by(|left, right| right.1.total_cmp(&left.1).then(left.0.cmp(&right.0)));
+    results.truncate(top_n);
+    Ok(results)
+}
+
+fn is_retryable(error: &RerankError) -> bool {
+    match error {
+        RerankError::Transport(_) => true,
+        RerankError::Status {
+            status,
+            ..
+        } => *status == StatusCode::TOO_MANY_REQUESTS.as_u16() || *status >= 500,
+        RerankError::Response(_) => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use httpmock::prelude::*;
+
+    use super::*;
+
+    fn client(server: &MockServer, key: Option<&str>) -> RerankClient {
+        let config = RerankerConfig {
+            api: RerankApi::Cohere,
+            base_url: server.url("/v1/").parse().expect("url"),
+            model: "bge".into(),
+            api_key_env: None,
+            concurrency: 2,
+        };
+        let mut client = RerankClient::new(&config, key.map(|key| SecretString::from(key.to_owned()))).expect("client");
+        client.retry_delays = [Duration::from_millis(1); 2];
+        client
+    }
+
+    fn documents() -> Vec<String> {
+        vec!["a".into(), "b".into(), "c".into()]
+    }
+
+    #[tokio::test]
+    async fn sends_the_cohere_shape_and_orders_by_score() {
+        let server = MockServer::start();
+        let mock = server.mock(|when, then| {
+            when.method(POST)
+                .path("/v1/rerank")
+                .header("authorization", "Bearer secret")
+                .json_body(json!({"model": "bge", "query": "q", "documents": ["a", "b", "c"], "top_n": 2}));
+            then.status(200).json_body(json!({"results": [
+                {"index": 0, "relevance_score": 0.1}, {"index": 2, "relevance_score": 0.9}]}));
+        });
+        let ranked = client(&server, Some("secret")).rerank("q", &documents(), 2).await.expect("reranks");
+        assert_eq!(ranked, vec![(2, 0.9), (0, 0.1)]);
+        mock.assert();
+    }
+
+    #[tokio::test]
+    async fn extra_fields_are_ignored_and_results_are_capped() {
+        let server = MockServer::start();
+        server.mock(|when, then| {
+            when.method(POST).path("/v1/rerank");
+            then.status(200).json_body(json!({"id": "x", "model": "bge", "usage": {"total_tokens": 3}, "results": [
+                {"index": 1, "relevance_score": 0.5, "document": {"text": "b"}},
+                {"index": 0, "relevance_score": 0.7}, {"index": 2, "relevance_score": 0.2}]}));
+        });
+        assert_eq!(client(&server, None).rerank("q", &documents(), 1).await.expect("reranks"), vec![(0, 0.7)]);
+        assert!(
+            client(&server, None).rerank("q", &[], 1).await.expect("empty").is_empty(),
+            "no request without documents"
+        );
+    }
+
+    #[tokio::test]
+    async fn invalid_results_and_client_errors_fail_without_retry() {
+        let server = MockServer::start();
+        let mut bad = server.mock(|when, then| {
+            when.method(POST).path("/v1/rerank");
+            then.status(200).json_body(json!({"results": [{"index": 7, "relevance_score": 0.5}]}));
+        });
+        let error = client(&server, None).rerank("q", &documents(), 3).await.expect_err("out of range");
+        assert!(matches!(error, RerankError::Response(_)), "{error}");
+        bad.delete();
+        let mut duplicate = server.mock(|when, then| {
+            when.method(POST).path("/v1/rerank");
+            then.status(200).json_body(json!({"results": [
+                {"index": 1, "relevance_score": 0.5}, {"index": 1, "relevance_score": 0.4}]}));
+        });
+        assert!(client(&server, None).rerank("q", &documents(), 3).await.is_err(), "duplicate index");
+        duplicate.delete();
+        let rejected = server.mock(|when, then| {
+            when.method(POST).path("/v1/rerank");
+            then.status(400).body("unknown model");
+        });
+        let error = client(&server, None).rerank("q", &documents(), 3).await.expect_err("400");
+        assert!(error.to_string().contains("400") && error.to_string().contains("unknown model"), "{error}");
+        rejected.assert_calls(1);
+    }
+
+    #[tokio::test]
+    async fn server_errors_are_retried_three_times() {
+        let server = MockServer::start();
+        let mock = server.mock(|when, then| {
+            when.method(POST).path("/v1/rerank");
+            then.status(503);
+        });
+        assert!(client(&server, None).rerank("q", &documents(), 3).await.is_err());
+        mock.assert_calls(3);
+    }
+
+    /// Against a live `/rerank` server: `RERANK_URL=http://localhost:8012/v1 RERANK_MODEL=bge
+    /// cargo nextest run --run-ignored only live_rerank`.
+    #[tokio::test]
+    #[ignore = "needs a running reranker; set RERANK_URL and RERANK_MODEL"]
+    async fn live_rerank() {
+        let (Ok(url), Ok(model)) = (std::env::var("RERANK_URL"), std::env::var("RERANK_MODEL")) else {
+            eprintln!("RERANK_URL or RERANK_MODEL is not set; skipping");
+            return;
+        };
+        let config = RerankerConfig {
+            api: RerankApi::Cohere,
+            base_url: url.parse().expect("RERANK_URL"),
+            model,
+            api_key_env: None,
+            concurrency: 1,
+        };
+        let client = RerankClient::new(&config, None).expect("client");
+        let documents = vec![
+            "Gardens need regular watering in summer.".to_owned(),
+            "The sample mean is an unbiased estimator of the population mean.".to_owned(),
+            "Trains leave the station every hour.".to_owned(),
+        ];
+        let ranked = client.rerank("Is the sample mean unbiased?", &documents, 3).await.expect("reranks");
+        assert_eq!(ranked.len(), 3);
+        assert_eq!(ranked[0].0, 1, "the relevant passage ranks first: {ranked:?}");
+    }
+}

@@ -77,7 +77,7 @@ knows when to prefer which tool.
 
 | Tool | Does |
 |---|---|
-| `zotero_semantic_search` | Searches the indexed PDF passages by meaning, exact words, or both. See [Search](search.md#zotero_semantic_search). Needs `laboro index sync` to have run. |
+| `zotero_semantic_search` | Searches the indexed PDF passages (or papers) with a configured retrieval profile: by meaning, exact words, or both. See [Search](search.md#zotero_semantic_search). Needs `laboro index sync` to have run. |
 | `zotero_search_items` | Zotero's own item search, with filters, sorting and pagination. |
 | `zotero_get_items` | One or more items by key, with optional expansions. |
 | `zotero_list_collections` | Collections, with scope and pagination. |
@@ -127,7 +127,8 @@ The server also serves MCP resources, which a client reads with
 
 | URI | Content |
 |---|---|
-| `laboro://docs/semantic/point-schema` | the payload fields of an indexed chunk, and which are indexed |
+| `laboro://docs/semantic/retrieval-profiles` | the configured retrieval profiles: index, vectors, fusion, rerank, what a hit is, cost |
+| `laboro://docs/semantic/point-schema` | the payload fields of chunk and document points, and which are indexed |
 | `laboro://docs/semantic/filtering` | how each search filter maps to the payload, and pitfalls |
 | `laboro://docs/zotero/item-types` | Zotero item types |
 | `laboro://docs/zotero/item-types/{item_type}/fields` | the fields and creator types of one item type |

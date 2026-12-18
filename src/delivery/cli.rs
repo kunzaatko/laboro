@@ -18,13 +18,15 @@ use super::output::{ConfigSummary, Reporter, summary_table};
 use super::status;
 use crate::config::{ConfigSource, ResolvedConfig};
 use crate::semantic::embedding::EmbeddingClient;
+use crate::semantic::embedding_cache::EmbeddingCache;
 use crate::semantic::enrich::Enricher;
 use crate::semantic::eval;
 use crate::semantic::extract::{ExtractPlan, ExtractService, OutcomeKind, SelectorUnion, TargetStatus};
 use crate::semantic::lock::IndexLock;
+use crate::semantic::profiles::VectorKind;
 use crate::semantic::progress::{NoProgress, Progress, Step};
 use crate::semantic::qdrant::QdrantStore;
-use crate::semantic::search::SearchMode;
+use crate::semantic::search::{SearchHit, SemanticFilters};
 use crate::semantic::sync;
 use crate::text::safe_text;
 use crate::zotero::driver::{TransportEnablement, ZoteroDriver};
@@ -157,16 +159,52 @@ pub(crate) enum IndexCommand {
     /// Extract attachments through the MinerU server into cached result ZIPs
     /// (no embedding or vector writes).
     Extract(IndexSelectors),
-    /// Extract, chunk, enrich (when configured), embed and write points for the selected attachments.
-    /// `--all` also removes points of attachments no longer in the library.
+    /// Extract, chunk, enrich (when configured), embed and write points for the selected attachments
+    /// and items in every configured index (or those named by `--index`). `--all` also removes
+    /// points of attachments and items no longer in the library.
     Sync(SyncArgs),
-    /// Recreate the Qdrant collection, then sync the whole library.
-    Rebuild,
-    /// Measure retrieval quality for a TOML query file (reads only: no lock, no writes).
+    /// Recreate the indexes' Qdrant collections (all, or those named by `--index`), then sync the
+    /// whole library into them.
+    Rebuild(RebuildArgs),
+    /// Measure retrieval quality of one or more retrieval profiles for a TOML query file (reads
+    /// only: no lock, no writes).
     Eval(EvalArgs),
-    /// Report the configuration, Qdrant, library coverage and caches (reads only: no lock, never
-    /// contacts MinerU or the embedding endpoint). Defaults to `--all`.
+    /// Run a retrieval profile for one query and print the hits (reads only: no lock, no writes).
+    Search(SearchArgs),
+    /// Report the configuration, Qdrant, library coverage per index and caches (reads only: no
+    /// lock, never contacts MinerU or an embedding endpoint). Defaults to `--all`.
     Status(StatusArgs),
+}
+
+/// The repeatable `--index` flag.
+#[derive(clap::Args, Debug, Default)]
+pub(crate) struct IndexNames {
+    /// Restrict to these configured indexes (repeatable); default every index.
+    #[arg(long = "index", value_name = "NAME")]
+    pub(crate) index: Vec<String>,
+}
+
+/// Arguments of `index rebuild`.
+#[derive(clap::Args, Debug)]
+pub(crate) struct RebuildArgs {
+    #[command(flatten)]
+    pub(crate) indexes: IndexNames,
+}
+
+/// Arguments of `index search`.
+#[derive(clap::Args, Debug)]
+pub(crate) struct SearchArgs {
+    /// The query text.
+    pub(crate) query: String,
+    /// Retrieval profile; default `[retrieval].default`.
+    #[arg(long, value_name = "NAME")]
+    pub(crate) profile: Option<String>,
+    /// Hits to return.
+    #[arg(long, default_value_t = 10, value_parser = clap::value_parser!(u64).range(1..=1000))]
+    pub(crate) limit: u64,
+    /// Print the hits as `zotero_semantic_search` returns them, as JSON.
+    #[arg(long)]
+    pub(crate) json: bool,
 }
 
 /// Arguments of `index status`.
@@ -174,6 +212,8 @@ pub(crate) enum IndexCommand {
 pub(crate) struct StatusArgs {
     #[command(flatten)]
     pub(crate) scope: IndexScope,
+    #[command(flatten)]
+    pub(crate) indexes: IndexNames,
     /// Print the report as JSON on stdout.
     #[arg(long)]
     pub(crate) json: bool,
@@ -189,10 +229,13 @@ pub(crate) struct EvalArgs {
     /// Hits retrieved per query; also the largest rank that counts.
     #[arg(long, default_value_t = eval::DEFAULT_LIMIT, value_parser = clap::value_parser!(u64).range(1..=1000))]
     pub(crate) limit: u64,
-    /// Retrieval mode; overrides `[search].mode`.
-    #[arg(long, value_enum)]
-    pub(crate) mode: Option<SearchMode>,
-    /// Print the report as JSON.
+    /// Retrieval profile to measure (repeatable); default `[retrieval].default`.
+    #[arg(long, value_name = "NAME", conflicts_with = "all_profiles")]
+    pub(crate) profile: Vec<String>,
+    /// Measure every configured profile.
+    #[arg(long)]
+    pub(crate) all_profiles: bool,
+    /// Print the reports as JSON, `{profile: report}`.
     #[arg(long)]
     pub(crate) json: bool,
 }
@@ -202,6 +245,8 @@ pub(crate) struct EvalArgs {
 pub(crate) struct SyncArgs {
     #[command(flatten)]
     pub(crate) selectors: IndexSelectors,
+    #[command(flatten)]
+    pub(crate) indexes: IndexNames,
     /// Allow `--all` to delete a large share of the indexed attachments.
     #[arg(long)]
     pub(crate) force: bool,
@@ -274,8 +319,9 @@ pub(crate) async fn run() -> std::process::ExitCode {
         Command::Mcp => run_mcp(source).await,
         Command::Index(IndexCommand::Extract(selectors)) => run_index_extract(source, selectors).await,
         Command::Index(IndexCommand::Sync(args)) => run_index_sync(source, args).await,
-        Command::Index(IndexCommand::Rebuild) => run_index_rebuild(source).await,
+        Command::Index(IndexCommand::Rebuild(args)) => run_index_rebuild(source, args).await,
         Command::Index(IndexCommand::Eval(args)) => run_index_eval(source, args).await,
+        Command::Index(IndexCommand::Search(args)) => run_index_search(source, args).await,
         Command::Index(IndexCommand::Status(args)) => run_index_status(source, args).await,
         Command::Item(ItemCommand::Add(args)) => run_item_add(source, args).await,
         Command::Item(ItemCommand::Enrich(args)) => run_item_enrich(source, args).await,
@@ -354,8 +400,8 @@ fn config_file(source: &ConfigSource) -> Option<std::path::PathBuf> {
 }
 
 /// Prints the configuration header of an index command on stderr.
-fn print_header(title: &str, file: Option<&std::path::Path>, resolved: &ResolvedConfig, mode: Option<SearchMode>) {
-    eprint!("{}", ConfigSummary::new(file, resolved, mode).header(title));
+fn print_header(title: &str, file: Option<&std::path::Path>, resolved: &ResolvedConfig, profiles: Vec<String>) {
+    eprint!("{}", ConfigSummary::new(file, resolved, profiles).header(title));
 }
 
 /// Run the MCP server until the transport closes.
@@ -373,7 +419,7 @@ async fn run_mcp(source: ConfigSource) -> anyhow::Result<std::process::ExitCode>
 async fn run_index_extract(source: ConfigSource, selectors: IndexSelectors) -> anyhow::Result<std::process::ExitCode> {
     let file = config_file(&source);
     let resolved = load_config(source)?;
-    print_header("laboro index extract", file.as_deref(), &resolved, None);
+    print_header("laboro index extract", file.as_deref(), &resolved, Vec::new());
     let _lock = write_lock(&resolved, selectors.dry_run)?;
     let reporter = Reporter::stderr("pages");
     reporter.step(Step::ConnectingZotero);
@@ -430,10 +476,11 @@ fn write_lock(resolved: &ResolvedConfig, dry_run: bool) -> anyhow::Result<Option
 async fn run_index_sync(source: ConfigSource, args: SyncArgs) -> anyhow::Result<std::process::ExitCode> {
     let selectors = args.selectors.union();
     selectors.require_selection()?;
-    sync_collection(source, &selectors, args.selectors.dry_run, args.force, false).await
+    sync_collection(source, &selectors, &args.indexes.index, args.selectors.dry_run, args.force, false).await
 }
 
-/// `index eval`: run a query file through the `zotero_semantic_search` path and report metrics.
+/// `index eval`: run a query file through the `zotero_semantic_search` path, once per profile, and
+/// report metrics side by side.
 async fn run_index_eval(source: ConfigSource, args: EvalArgs) -> anyhow::Result<std::process::ExitCode> {
     let text = std::fs::read_to_string(&args.queries)
         .with_context(|| format!("failed to read query file {}", args.queries.display()))?;
@@ -441,17 +488,92 @@ async fn run_index_eval(source: ConfigSource, args: EvalArgs) -> anyhow::Result<
     let file = config_file(&source);
     let resolved = load_config(source)?;
     let searcher = mcp::server::semantic_search(&resolved).map_err(anyhow::Error::msg)?;
-    print_header("laboro index eval", file.as_deref(), &resolved, Some(searcher.effective_mode(args.mode)));
-    let reporter = Reporter::stderr("queries");
-    let report = eval::run(&searcher, &queries, args.limit, args.mode, &reporter).await;
-    reporter.finish();
-    let report = report?;
-    if args.json {
-        println!("{}", serde_json::to_string_pretty(&report)?);
+    let profiles: Vec<String> = if args.all_profiles {
+        resolved.retrieval()?.profiles.keys().cloned().collect()
+    } else if args.profile.is_empty() {
+        vec![resolved.retrieval()?.default.clone()]
     } else {
-        print!("{}", report.table());
+        args.profile.clone()
+    };
+    for name in &profiles {
+        searcher.profile(Some(name))?;
+    }
+    print_header("laboro index eval", file.as_deref(), &resolved, profiles.clone());
+    let reporter = Reporter::stderr("queries");
+    let reports = eval::run(&searcher, &queries, args.limit, &profiles, &reporter).await;
+    reporter.finish();
+    let reports = reports?;
+    if args.json {
+        let by_profile: serde_json::Map<String, serde_json::Value> = reports
+            .iter()
+            .map(|report| Ok((report.profile.clone(), serde_json::to_value(report)?)))
+            .collect::<Result<_, serde_json::Error>>()?;
+        println!("{}", serde_json::to_string_pretty(&by_profile)?);
+    } else {
+        print!("{}", eval::table(&reports));
     }
     Ok(std::process::ExitCode::SUCCESS)
+}
+
+/// `index search`: run one query through a profile and print the hits.
+async fn run_index_search(source: ConfigSource, args: SearchArgs) -> anyhow::Result<std::process::ExitCode> {
+    let file = config_file(&source);
+    let resolved = load_config(source)?;
+    let searcher = mcp::server::semantic_search(&resolved).map_err(anyhow::Error::msg)?;
+    let profile = searcher.profile(args.profile.as_deref())?.name.clone();
+    if !args.json {
+        print_header("laboro index search", file.as_deref(), &resolved, vec![profile.clone()]);
+    }
+    let started = std::time::Instant::now();
+    let hits = searcher.search(&args.query, args.limit, &SemanticFilters::default(), Some(&profile)).await?;
+    if args.json {
+        println!("{}", serde_json::to_string_pretty(&hits)?);
+    } else {
+        print!("{}", render_hits(&hits));
+        eprintln!("{} hits in {:.0} ms", hits.len(), started.elapsed().as_secs_f64() * 1000.0);
+    }
+    Ok(std::process::ExitCode::SUCCESS)
+}
+
+/// Hit excerpts shorter than this are printed whole.
+const EXCERPT_CHARS: usize = 240;
+
+/// One block per hit: rank, score, level and item, then pages and links, then a text excerpt.
+fn render_hits(hits: &[SearchHit]) -> String {
+    let mut out = String::new();
+    for (rank, hit) in hits.iter().enumerate() {
+        let title = safe_text(hit.title.as_deref().unwrap_or("(untitled)"));
+        let year = hit.year.map_or_else(String::new, |year| format!(" ({year})"));
+        out.push_str(&format!(
+            "{:>3}. {:.4}  {}  [{}] {title}{year}\n",
+            rank + 1,
+            hit.score,
+            hit.level.as_str(),
+            hit.item_key
+        ));
+        if !hit.pages.is_empty() {
+            let pages: Vec<String> = hit.pages.iter().map(u64::to_string).collect();
+            let section = if hit.heading_path.is_empty() {
+                String::new()
+            } else {
+                format!(", {}", safe_text(&hit.heading_path.join(" > ")))
+            };
+            out.push_str(&format!("     pages {}{section}\n", pages.join(", ")));
+        }
+        if let Some(links) = &hit.links {
+            out.push_str(&format!("     {}\n", links.pages.first().unwrap_or(&links.item)));
+        }
+        let text = hit.text.as_deref().or(hit.abstract_note.as_deref()).unwrap_or_default();
+        let mut excerpt: String = safe_text(text).chars().take(EXCERPT_CHARS).collect();
+        if text.chars().count() > EXCERPT_CHARS {
+            excerpt.push_str("...");
+        }
+        if !excerpt.is_empty() {
+            out.push_str(&format!("     {excerpt}\n"));
+        }
+        out.push('\n');
+    }
+    out
 }
 
 /// `index status`: report the configuration, Qdrant, coverage and caches; exit 1 if a section failed.
@@ -468,7 +590,7 @@ async fn run_index_status(source: ConfigSource, args: StatusArgs) -> anyhow::Res
         Some(reporter) => reporter,
         None => &NoProgress,
     };
-    let report = status::gather(file.as_deref(), &resolved, &selectors, progress).await;
+    let report = status::gather(file.as_deref(), &resolved, &selectors, &args.indexes.index, progress).await;
     if let Some(reporter) = &reporter {
         reporter.finish();
     }
@@ -480,14 +602,15 @@ async fn run_index_status(source: ConfigSource, args: StatusArgs) -> anyhow::Res
     Ok(exit_code(report.is_failure()))
 }
 
-/// `index rebuild`: recreate the collection, then sync the whole library.
-async fn run_index_rebuild(source: ConfigSource) -> anyhow::Result<std::process::ExitCode> {
-    sync_collection(source, &SelectorUnion::new(&[], &[], true), false, false, true).await
+/// `index rebuild`: recreate the collections, then sync the whole library.
+async fn run_index_rebuild(source: ConfigSource, args: RebuildArgs) -> anyhow::Result<std::process::ExitCode> {
+    sync_collection(source, &SelectorUnion::new(&[], &[], true), &args.indexes.index, false, false, true).await
 }
 
 async fn sync_collection(
     source: ConfigSource,
     selectors: &SelectorUnion,
+    index_names: &[String],
     dry_run: bool,
     force: bool,
     rebuild: bool,
@@ -499,16 +622,30 @@ async fn sync_collection(
     } else {
         "laboro index sync"
     };
-    print_header(title, file.as_deref(), &resolved, None);
-    let embedding = resolved.embedding()?;
+    print_header(title, file.as_deref(), &resolved, Vec::new());
+    let indexes = resolved.indexes(index_names)?;
+    let profiles = resolved.profiles();
     let _lock = write_lock(&resolved, dry_run)?;
-    let store = QdrantStore::new(&resolved.qdrant(), resolved.qdrant_api_key()?)?;
-    // Dry runs never contact the embedding endpoint, so they do not need its key.
-    let embedder = if dry_run {
-        None
-    } else {
-        Some(EmbeddingClient::new(&embedding, resolved.embedding_api_key()?)?)
-    };
+    let collection = indexes.first().map(|index| index.collection.as_str()).unwrap_or_default();
+    let store = QdrantStore::new(&resolved.qdrant(), collection, resolved.qdrant_api_key()?)?;
+    // Dry runs never contact an embedding endpoint, so they do not need their keys.
+    let mut embedders = std::collections::BTreeMap::new();
+    if !dry_run {
+        for index in &indexes {
+            for vector in profiles.vectors_of(index) {
+                if let VectorKind::Dense {
+                    embedding,
+                } = &vector.kind
+                    && !embedders.contains_key(embedding)
+                {
+                    let config = profiles.embeddings.get(embedding).context("undefined embedding endpoint")?;
+                    let client = EmbeddingClient::new(config, resolved.embedding_api_key(embedding)?)?;
+                    embedders.insert(embedding.clone(), client);
+                }
+            }
+        }
+    }
+    let cache = EmbeddingCache::new(&resolved.storage().cache_dir);
     // A dry run's plan is its output, so it goes to stdout, with only the planning spinner live.
     let reporter = if dry_run {
         Reporter::stdout()
@@ -518,9 +655,7 @@ async fn sync_collection(
     reporter.step(Step::ConnectingZotero);
     let service = extract_service(&resolved, !dry_run).await?;
     let mineru = resolved.mineru();
-    let chunking = resolved.chunking();
     let enrichment = resolved.enrichment();
-    let search = resolved.search();
     // Dry runs send no chat requests, so they do not need the enrichment key either.
     let enricher = match (&enrichment, dry_run) {
         (Some(config), false) => {
@@ -530,20 +665,21 @@ async fn sync_collection(
     };
     let settings = sync::Settings {
         library: resolved.library_identity(),
-        embedding: &embedding,
         mineru: &mineru,
-        chunking: &chunking,
         enrichment: enrichment.as_ref(),
-        keyword: &search.keyword,
+        profiles,
+        indexes: &indexes,
     };
-    let mode = match &embedder {
-        None => sync::Mode::DryRun,
-        Some(embedder) => sync::Mode::Write {
-            embedder,
+    let mode = if dry_run {
+        sync::Mode::DryRun
+    } else {
+        sync::Mode::Write {
+            embedders: &embedders,
+            cache: &cache,
             enricher: enricher.as_ref(),
             force,
             rebuild,
-        },
+        }
     };
     let started = std::time::Instant::now();
     let summary = sync::run(&service, &store, &settings, selectors, mode, &reporter).await;

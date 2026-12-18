@@ -2,7 +2,9 @@
 
 ## Purpose
 TBD - created by archiving change refactor-zotero-library-tools-driver. Update Purpose after archive.
+
 ## Requirements
+
 ### Requirement: Zotero interaction SHALL be owned by a shared driver
 The system SHALL centralize Zotero interaction policy, configuration-derived client construction, and service selection in a shared `ZoteroDriver` rather than on the MCP root handler or individual tool modules.
 
@@ -151,7 +153,7 @@ When an enabled local transport fails its health check, the driver initializatio
 ### Requirement: Write service selection SHALL remain remote-only
 `ZoteroDriver` SHALL expose a `write_service` method that returns only a write-capable remote-backed service.
 
-The availability of a local Zotero client SHALL NOT change write routing or permit writes through the local API.
+The availability of a local Zotero client SHALL NOT change the routing of `write_service`. Only the metadata-translation operations MAY write through the local API, through a separate local write path chosen once before their first write.
 
 #### Scenario: Local client is available during a write request
 - **WHEN** a caller requests a Zotero write operation and the local API is also available
@@ -161,3 +163,63 @@ The availability of a local Zotero client SHALL NOT change write routing or perm
 - **WHEN** a caller requests a Zotero write operation and no authenticated enabled remote client exists
 - **THEN** `ZoteroDriver::write_service` returns an explicit error rather than downgrading to a local write path
 
+#### Scenario: A translation operation writes while Zotero 10 runs
+- **WHEN** a metadata-translation operation writes and the local API answers with a server ID and grants a key
+- **THEN** its writes go through the local write path and `write_service` is not used for that operation
+
+### Requirement: The local write path SHALL require a server ID and a local key
+The driver SHALL open the local write path only when local writes are enabled and a validated local client exists, and its requests SHALL carry the `Zotero-Server-ID` the local API reports and a local API key.
+
+#### Scenario: Zotero without a server ID
+- **WHEN** the local API answers without a `Zotero-Server-ID` header
+- **THEN** the local write path is not opened and the operation uses `write_service`
+
+### Requirement: The local authorisation endpoint SHALL be part of the SDK
+The OpenAPI input SHALL describe Zotero's local-only `POST /local/authorize` (request `{appName}`, answer `{key, remember}`, `Zotero-Server-ID` header) so that local write keys are requested through the generated SDK and the execution gateway like every other Zotero call. Item data schemas SHALL keep fields they do not declare, so that reads and writes carry every item field.
+
+#### Scenario: A key is requested
+- **WHEN** a local write needs a key
+- **THEN** it is requested with the generated `authorize_local_writes` operation through the local client's gateway
+
+#### Scenario: A type-specific field is written
+- **WHEN** an item with `DOI`, `date` and `publicationTitle` is created or patched through the generated SDK
+- **THEN** the request body carries those fields
+
+### Requirement: Whole-library selection SHALL use one listing walk
+Target selection with `--all` (`index extract|sync|rebuild|status`, `item list`) SHALL take every parent and its child attachments from one walk of the library's item listing, without per-parent children listings.
+
+#### Scenario: Whole library from the local API
+- **WHEN** `index status --all` runs against the local API
+- **THEN** Zotero receives one item-listing request for the library and no per-item item or children requests
+
+### Requirement: Collection selection SHALL use collection listings
+Target selection with `--collection` SHALL derive the subcollection tree from one collection listing and SHALL take members and their child attachments from each reached collection's item listing, without per-member reads.
+
+#### Scenario: Collection with subcollections
+- **WHEN** `--collection` selects a collection with two subcollections
+- **THEN** Zotero receives one collection listing and one item listing per reached collection, and no per-item reads
+
+### Requirement: Item keys SHALL be read in batches
+Item keys, and the parents of attachment keys, SHALL be read with `itemKey` in batches of at most 50. Keys missing locally SHALL be read from the web API when it is configured. Per-parent children listings SHALL be used only for parents whose attachments no listing returned.
+
+#### Scenario: Many item keys on the web API
+- **WHEN** `item list --item` names 120 item keys and the web API serves the reads
+- **THEN** the items are read in three `itemKey` requests
+
+#### Scenario: A key missing locally
+- **WHEN** one of several item keys is absent from the local library and the web API is configured
+- **THEN** only that key is read from the web API, and a key absent from both is reported as not found
+
+### Requirement: Batching SHALL NOT change selection
+Batched reads SHALL select the same targets, apply the same validation (server identity, envelope, parent and pinned-attachment checks) and classify errors the same way as per-item reads.
+
+#### Scenario: Same plan
+- **WHEN** `index sync --all --dry-run` runs before and after batching on an unchanged library
+- **THEN** both plans list the same attachments with the same statuses
+
+### Requirement: Local listings SHALL be unpaged
+Listings from the local API SHALL be requested without a page limit and SHALL continue from the returned count while `Total-Results` reports more objects. Listings from the web API SHALL use pages of 100.
+
+#### Scenario: Large local library
+- **WHEN** the local library holds 5,000 items and `index status --all` runs
+- **THEN** the library is listed in one request

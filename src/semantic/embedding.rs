@@ -4,7 +4,7 @@
 //! (plus `"dimensions"` only when configured). Results are re-ordered by the
 //! response `index`. Rate limits (429), server errors (5xx) and connection
 //! failures are retried with a small fixed backoff; everything else fails fast.
-//! At most `[embedding].concurrency` requests are in flight per client, shared by
+//! At most `[embeddings.NAME].concurrency` requests are in flight per client, shared by
 //! every caller; a retry keeps its slot.
 
 use std::time::Duration;
@@ -24,24 +24,28 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(120);
 /// Waits before the second and third attempt of a retryable request (transport error, 429 or 5xx).
 pub(crate) const RETRY_DELAYS: [Duration; 2] = [Duration::from_secs(1), Duration::from_secs(2)];
 
-/// A part of the text embedded for a chunk, besides the chunk text itself. Variants are in the
-/// fixed order in which the parts are composed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+/// The request shape an embedding endpoint speaks.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
-pub(crate) enum EmbedPart {
-    /// The Zotero item title.
-    Title,
-    /// The heading path joined by ` > `.
-    Headings,
-    /// LLM-written situating text.
-    Enrichment,
-    /// Resolved cross-references, one line each.
-    References,
+pub(crate) enum EmbeddingApi {
+    /// `POST {base_url}/embeddings` with `{model, input, dimensions?}`: OpenAI and every
+    /// OpenAI-compatible server (Ollama, vLLM, llama.cpp, TEI, LM Studio, ...).
+    #[default]
+    Openai,
 }
 
-/// Resolved `[embedding]` settings.
+impl EmbeddingApi {
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::Openai => "openai",
+        }
+    }
+}
+
+/// Resolved `[embeddings.NAME]` settings.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct EmbeddingConfig {
+    pub(crate) api: EmbeddingApi,
     pub(crate) base_url: Url,
     pub(crate) model: String,
     pub(crate) api_key_env: Option<String>,
@@ -51,8 +55,37 @@ pub(crate) struct EmbeddingConfig {
     pub(crate) concurrency: usize,
     pub(crate) query_prefix: String,
     pub(crate) document_prefix: String,
-    /// Sorted and distinct, so the fingerprint does not depend on how the list was written.
-    pub(crate) embed_parts: Vec<EmbedPart>,
+}
+
+impl EmbeddingConfig {
+    /// What determines the vectors the endpoint returns for a text: adapter, base URL, model and
+    /// configured dimensions. The embedding cache is keyed by it.
+    pub(crate) fn identity(&self) -> serde_json::Value {
+        json!({
+            "api": self.api.as_str(),
+            "base_url": self.base_url.as_str(),
+            "model": self.model,
+            "dimensions": self.dimensions,
+        })
+    }
+}
+
+#[cfg(test)]
+impl EmbeddingConfig {
+    /// An endpoint with the configuration defaults.
+    pub(crate) fn for_test(base_url: &str, model: &str) -> Self {
+        Self {
+            api: EmbeddingApi::Openai,
+            base_url: base_url.parse().expect("url"),
+            model: model.to_owned(),
+            api_key_env: None,
+            dimensions: None,
+            batch_size: 32,
+            concurrency: 4,
+            query_prefix: String::new(),
+            document_prefix: String::new(),
+        }
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -246,15 +279,10 @@ mod tests {
         concurrency: usize,
     ) -> EmbeddingClient {
         let config = EmbeddingConfig {
-            base_url: Url::parse(&server.url("/v1/")).expect("url"),
-            model: "m".into(),
-            api_key_env: None,
             dimensions,
             batch_size,
-            query_prefix: String::new(),
-            document_prefix: String::new(),
-            embed_parts: Vec::new(),
             concurrency,
+            ..EmbeddingConfig::for_test(&server.url("/v1/"), "m")
         };
         let mut client =
             EmbeddingClient::new(&config, key.map(|key| SecretString::from(key.to_owned()))).expect("client");

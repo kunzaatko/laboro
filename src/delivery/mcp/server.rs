@@ -7,9 +7,13 @@
 //! future HTTP MCP transport — transport selection belongs here, not in the
 //! tool router.
 
+use std::collections::BTreeMap;
+
 use crate::config::ResolvedConfig;
 use crate::semantic::embedding::EmbeddingClient;
+use crate::semantic::profiles::VectorKind;
 use crate::semantic::qdrant::QdrantStore;
+use crate::semantic::rerank::RerankClient;
 use crate::semantic::search::Searcher;
 use crate::zotero::local_write::LocalKeyStore;
 use crate::zotero::translation::cache::TranslationCache;
@@ -47,19 +51,48 @@ pub(crate) async fn serve(resolved: ResolvedConfig) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Builds the semantic search backend from `[embedding]` and `[qdrant]`. Nothing here touches the
-/// network, so an unreachable Qdrant or endpoint only fails searches, never startup.
+/// Builds the semantic search backend from the retrieval profiles, their indexes, embedding
+/// endpoints and rerankers. Nothing here touches the network, so an unreachable Qdrant or endpoint
+/// only fails searches, never startup.
 pub(crate) fn semantic_search(resolved: &ResolvedConfig) -> Result<Searcher, String> {
-    let embedding = resolved.embedding().map_err(|error| format!("semantic search is not configured: {error}"))?;
-    let qdrant = resolved.qdrant();
+    let retrieval = resolved.retrieval().map_err(|error| error.to_string())?;
+    let profiles = resolved.profiles();
     let unavailable = |error: &dyn std::fmt::Display| format!("semantic search is unavailable: {error}");
-    let embedder = resolved
-        .embedding_api_key()
-        .map_err(|error| unavailable(&error))
-        .and_then(|key| EmbeddingClient::new(&embedding, key).map_err(|error| unavailable(&error)))?;
+    let mut endpoints = std::collections::BTreeSet::new();
+    let mut rerankers = std::collections::BTreeSet::new();
+    for profile in retrieval.profiles.values() {
+        let vectors = profile
+            .prefetch
+            .iter()
+            .map(|prefetch| &prefetch.vector)
+            .chain(profile.documents.as_ref().map(|stage| &stage.vector));
+        for vector in vectors {
+            if let Some(VectorKind::Dense {
+                embedding,
+            }) = profiles.vectors.get(vector).map(|vector| &vector.kind)
+            {
+                endpoints.insert(embedding.clone());
+            }
+        }
+        rerankers.extend(profile.rerank.as_ref().map(|stage| stage.reranker.clone()));
+    }
+    let mut embedders = BTreeMap::new();
+    for name in endpoints {
+        let config = profiles.embeddings.get(&name).ok_or_else(|| unavailable(&format!("no endpoint {name}")))?;
+        let key = resolved.embedding_api_key(&name).map_err(|error| unavailable(&error))?;
+        embedders.insert(name, EmbeddingClient::new(config, key).map_err(|error| unavailable(&error))?);
+    }
+    let mut clients = BTreeMap::new();
+    for name in rerankers {
+        let config = profiles.rerankers.get(&name).ok_or_else(|| unavailable(&format!("no reranker {name}")))?;
+        let key = resolved.reranker_api_key(&name).map_err(|error| unavailable(&error))?;
+        clients.insert(name, RerankClient::new(config, key).map_err(|error| unavailable(&error))?);
+    }
+    let default = profiles.default_profile().and_then(|profile| profiles.indexes.get(&profile.index));
+    let collection = default.map(|index| index.collection.as_str()).unwrap_or_default();
     let store = resolved
         .qdrant_api_key()
         .map_err(|error| unavailable(&error))
-        .and_then(|key| QdrantStore::new(&qdrant, key).map_err(|error| unavailable(&error)))?;
-    Ok(Searcher::new(embedder, store, embedding.query_prefix, qdrant.collection, resolved.search()))
+        .and_then(|key| QdrantStore::new(&resolved.qdrant(), collection, key).map_err(|error| unavailable(&error)))?;
+    Ok(Searcher::new(profiles.clone(), store, embedders, clients))
 }

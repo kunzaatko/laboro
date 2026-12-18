@@ -2,9 +2,10 @@
 
 Laboro is a single Rust binary exposing Zotero research assistant workflows
 via MCP tools and a semantic indexing CLI. `index extract|sync|rebuild` turns
-the library's PDFs (parsed by a separately run MinerU server) into a Qdrant
-collection through an OpenAI-compatible embedding endpoint, and the MCP tool
-`zotero_semantic_search` queries it. Qdrant is the only index state.
+the library's PDFs (parsed by a separately run MinerU server) and items into
+the Qdrant collections of the configured indexes through OpenAI-compatible
+embedding endpoints, and the MCP tool `zotero_semantic_search` queries them
+with retrieval profiles. Qdrant is the only index state.
 Issues are tracked with **bd** (beads); architectural rules live in
 `ARCHITECTURE.md`.
 
@@ -101,10 +102,11 @@ edits:
 - Single binary with `mcp` and `index` commands; both reuse semantic/Zotero
   capability modules. MCP handlers are thin adapters and never call MCP tools
   internally.
-- Qdrant is the only index state: points carry `index.fingerprint` and
-  `index.parent_hash`, and sync reads state back by scrolling the collection.
-  There is no database, ledger or job table.
-- Sync converges idempotently: per-attachment fingerprint plus UUIDv5 point IDs
+- Qdrant is the only index state: points carry `index.level`,
+  `index.fingerprint` and `index.parent_hash`, and sync reads state back by
+  scrolling each index's collection. There is no database, ledger or job table;
+  the embedding cache (`<cache_dir>/embeddings`) is only a cache.
+- Sync converges idempotently: per-(attachment, index) fingerprint plus UUIDv5 point IDs
   (`PAYLOAD_VERSION` and `CHUNKER_VERSION` are part of the fingerprint, so bump them
   when payload or chunk output changes). Only unscoped `sync --all` deletes, and
   never on an incomplete or empty listing; large deletions need `--force`.
@@ -117,8 +119,10 @@ edits:
 - Payload roots are `zotero.parent_item`, `zotero.attachment`, `chunk`, `index`,
   `links`; the Zotero allowlist, chunker, index and links modules each own their part. Payload
   indexes are declared once in `semantic::qdrant::PAYLOAD_INDEXES`.
-  `chunk.text` carries a BM25 text index built from `[search]`; search runs in
-  `dense`, `keyword` or `hybrid` mode, and the last two need Qdrant 1.20.
+  Configuration names endpoints (`[embeddings.*]`), vectors (`[vectors.*]`,
+  dense or Qdrant-computed BM25), indexes (`[indexes.*]`, one collection each)
+  and retrieval profiles (`[retrieval.*]`, with optional `[rerankers.*]`);
+  search runs one profile per call.
 - Zotero reads are local-first with authenticated web fallback; Zotero writes
   use the web API (hybrid routing).
 - Secrets are referenced by environment variable name in configuration and are

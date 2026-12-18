@@ -1,7 +1,7 @@
 ## MODIFIED Requirements
 
 ### Requirement: Each attachment SHALL have a content fingerprint
-Each index SHALL compute a fingerprint per attachment as SHA-256 over canonical JSON of the attachment key, Zotero `md5` and `mtime`, MinerU `tier` and `ocr_mode`, the chunker version and the index's effective chunking, the payload version, the enrichment settings (or null), and the definitions of the index's vectors with their endpoints' `api`, `base_url`, `model`, resolved `dimensions` and `document_prefix`. Parent-item metadata SHALL NOT be part of it.
+Each index SHALL compute a fingerprint per attachment as SHA-256 over canonical JSON of the attachment key, Zotero `md5` and `mtime`, MinerU `tier` and `ocr_mode`, the chunker version and the index's effective chunking, the payload version, the enrichment settings (or null), and the definitions of the index's chunk-level vectors with their endpoints' `api`, `base_url`, `model`, configured `dimensions` and `document_prefix`. Parent-item metadata SHALL NOT be part of it.
 
 #### Scenario: Embedding model changes
 - **WHEN** the model of an endpoint used by index `main` changes
@@ -48,6 +48,17 @@ The `index` command SHALL provide `extract`, `sync`, `rebuild`, `eval` and `stat
 
 ## ADDED Requirements
 
+### Requirement: Document points SHALL have their own fingerprint
+A document point's fingerprint SHALL be SHA-256 over the item key, the item's parent hash, the payload version and the definitions of the index's document-level vectors.
+
+#### Scenario: Fields change
+- **WHEN** a document vector's `fields` change
+- **THEN** the next sync rewrites the document points and leaves every attachment unchanged
+
+#### Scenario: Title edited
+- **WHEN** an item's title changes in Zotero
+- **THEN** its document point is rewritten and its chunk points get a metadata update without re-embedding
+
 ### Requirement: Sync SHALL feed every index from one extraction
 Per attachment, sync SHALL extract once, chunk and enrich once per distinct effective chunking, and write each selected index from those chunks. A failure writing one index SHALL NOT prevent writing the others, and each index keeps the all-or-nothing guarantee per attachment.
 
@@ -56,7 +67,7 @@ Per attachment, sync SHALL extract once, chunk and enrich once per distinct effe
 - **THEN** each chunk is enriched once and both indexes receive it
 
 ### Requirement: Embeddings SHALL be cached by vector and content
-Dense vectors SHALL be cached under `<cache_dir>/embeddings`, keyed by the vector definition with its endpoint identity and by the content they were computed from. Sync SHALL read the cache before calling an endpoint and write it after. Deleting the cache SHALL change only the cost of the next sync.
+Dense vectors SHALL be cached under `<cache_dir>/embeddings`, keyed by their endpoint's identity (`api`, `base_url`, `model`, `dimensions`) and by the composed texts they were computed from. Sync SHALL read the cache before calling an endpoint and write it after. Deleting the cache SHALL change only the cost of the next sync.
 
 #### Scenario: Rebuild
 - **WHEN** `index rebuild --index main` runs after a full sync, with no configuration change

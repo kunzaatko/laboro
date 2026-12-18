@@ -95,8 +95,9 @@ impl ZoteroLibraryTools {
     pub fn new(driver: ZoteroDriver) -> Self {
         Self {
             driver,
-            semantic: Err("semantic search is not configured: add an [embedding] section to the configuration \
-                           (`model` is required) and a [qdrant] section if Qdrant is not at the default URL"
+            semantic: Err("semantic search is not configured: declare an index and a retrieval profile \
+                           ([indexes.NAME], [retrieval.NAME] and [retrieval].default; `laboro config init` prints an \
+                           example)"
                 .to_owned()),
             documents: None,
             schema: Arc::default(),
@@ -121,6 +122,11 @@ impl ZoteroLibraryTools {
     pub(crate) fn with_documents(mut self, documents: DocumentStore) -> Self {
         self.documents = Some(documents);
         self
+    }
+
+    /// The configured profiles; empty while semantic search is unavailable.
+    pub(super) fn profiles(&self) -> crate::semantic::profiles::Profiles {
+        self.semantic.as_ref().map(|searcher| searcher.profiles().clone()).unwrap_or_default()
     }
 
     /// Enables `zotero_semantic_search` with a backend, or records why it is unavailable.
@@ -310,16 +316,19 @@ impl ZoteroLibraryTools {
 
     /// Searches the indexed PDF passages by meaning.
     ///
-    /// Distinct from `zotero_search_items` (native metadata search): this retrieves the chunks
-    /// written by `laboro index sync` by embedding similarity, BM25 or both. Hits carry everything
+    /// Distinct from `zotero_search_items` (native metadata search): this runs a configured
+    /// retrieval profile over the points written by `laboro index sync`. Hits carry everything
     /// needed to cite them from the Qdrant payload; no Zotero request is made.
-    #[tool(description = "Search indexed PDF passages: returns the best matching chunks with score, item key, title, \
-                       creators, year, page numbers and text. `mode` picks dense (meaning), keyword (BM25 on exact \
-                       words and symbols) or hybrid (both fused); it defaults to the server setting. `score` is the \
-                       cosine similarity, BM25 score or fused score by mode, and compares only within one response. \
-                       Optional filters (item keys, item types, tags, collection, creator, year range) are ANDed; \
-                       reference lists are excluded unless include_bibliography is set. Use the returned item_key \
-                       with zotero_get_items. Requires `laboro index sync` to have run.")]
+    #[tool(description = "Search the indexed library by meaning or keywords with a retrieval profile: returns the \
+                       best matching passages (level chunk: item key, title, creators, year, pages, text) or papers \
+                       (level document: item fields and abstract), as the profile defines. `profile` picks one of \
+                       the configured profiles (see the server instructions and \
+                       laboro://docs/semantic/retrieval-profiles); it defaults to the server's default profile. \
+                       `score` comes from the profile's last stage (similarity, fused or reranker score) and \
+                       compares only within one response. Optional filters (item keys, item types, tags, \
+                       collection, creator, year range) are ANDed; reference lists are excluded unless \
+                       include_bibliography is set. Use the returned item_key with zotero_get_items. Requires \
+                       `laboro index sync` to have run.")]
     async fn zotero_semantic_search(
         &self,
         Parameters(params): Parameters<SemanticSearchParams>,
@@ -336,13 +345,23 @@ impl ZoteroLibraryTools {
             year_to: params.year_to,
             include_bibliography: params.include_bibliography,
         };
-        let hits = searcher.search(&query, params.limit, &filters, params.mode).await.map_err(|error| match error {
-            SearchError::CollectionMissing(_) => McpError::resource_not_found(error.to_string(), None),
-            _ => McpError::internal_error(error.to_string(), None),
-        })?;
+        let hits =
+            searcher.search(&query, params.limit, &filters, params.profile.as_deref()).await.map_err(|error| {
+                match error {
+                    SearchError::CollectionMissing {
+                        ..
+                    } => McpError::resource_not_found(error.to_string(), None),
+                    SearchError::UnknownProfile {
+                        ..
+                    } => McpError::invalid_params(error.to_string(), None),
+                    _ => McpError::internal_error(error.to_string(), None),
+                }
+            })?;
+        let profile =
+            searcher.profile(params.profile.as_deref()).map(|profile| profile.name.clone()).unwrap_or_default();
         let result = SemanticSearchResult {
             envelope: Envelope::new(
-                format!("Found {} passage(s) matching '{query}'", hits.len()),
+                format!("Found {} hit(s) matching '{query}' with profile {profile}", hits.len()),
                 self.library_context("qdrant", None),
             ),
             hits,
@@ -822,11 +841,57 @@ impl ZoteroLibraryTools {
     }
 }
 
+/// Lists the configured profile names as the `profile` property's enum, default first marked by
+/// the schema's `default`.
+fn with_profile_enum(tool: &mut Tool, profiles: &crate::semantic::profiles::Profiles) {
+    let Some(retrieval) = &profiles.retrieval else {
+        return;
+    };
+    let mut schema = (*tool.input_schema).clone();
+    if let Some(profile) = schema
+        .get_mut("properties")
+        .and_then(|properties| properties.get_mut("profile"))
+        .and_then(|value| value.as_object_mut())
+    {
+        profile.insert("enum".into(), serde_json::json!(retrieval.profiles.keys().collect::<Vec<_>>()));
+        profile.insert("default".into(), serde_json::json!(retrieval.default));
+    }
+    tool.input_schema = Arc::new(schema);
+}
+
 /// Tools come from the router; resources and instructions from [`resources`].
 #[tool_handler]
 impl ServerHandler for ZoteroLibraryTools {
     fn get_info(&self) -> ServerConfig {
-        resources::server_info()
+        resources::server_info(self.semantic.as_ref().ok().map(|searcher| searcher.profiles()))
+    }
+
+    /// The router's tools, with the configured profile names as the `profile` enum of
+    /// `zotero_semantic_search`.
+    async fn list_tools(
+        &self,
+        request: Option<PaginatedRequestParams>,
+        context: RequestContext<RoleServer>,
+    ) -> Result<ListToolsResult, McpError> {
+        rmcp::handler::server::common::reject_cursor(request.as_ref())?;
+        let supports_cache_hints =
+            context.protocol_version().is_some_and(|version| version >= ProtocolVersion::V_2026_07_28);
+        let mut tools = Self::tool_router().list_all();
+        if let Ok(searcher) = &self.semantic {
+            for tool in &mut tools {
+                if tool.name == "zotero_semantic_search" {
+                    with_profile_enum(tool, searcher.profiles());
+                }
+            }
+        }
+        Ok(ListToolsResult {
+            result_type: Some(ResultType::COMPLETE),
+            tools,
+            meta: None,
+            next_cursor: None,
+            ttl_ms: supports_cache_hints.then_some(0),
+            cache_scope: supports_cache_hints.then_some(CacheScope::Public),
+        })
     }
 
     async fn list_resources(
@@ -2068,11 +2133,40 @@ mod tests {
     }
 
     #[test]
+    fn instructions_list_every_profile_and_the_default() {
+        let profiles = crate::config::sample_profiles();
+        let instructions = resources::instructions(Some(&profiles));
+        assert!(instructions.lines().count() <= 25, "instructions stay short:\n{instructions}");
+        assert!(instructions.contains("laboro://docs/semantic/retrieval-profiles"));
+        let retrieval = profiles.retrieval.as_ref().expect("the sample has profiles");
+        for name in retrieval.profiles.keys() {
+            assert!(instructions.contains(&format!("  - `{name}`")), "{name}: {instructions}");
+        }
+        assert!(instructions.contains(&format!("  - `{}` (default): ", retrieval.default)), "{instructions}");
+        assert!(resources::instructions(None).contains("not configured"));
+    }
+
+    #[test]
+    fn profile_input_enumerates_the_configured_profiles() {
+        let profiles = crate::config::sample_profiles();
+        let mut tool = ZoteroLibraryTools::tool_router()
+            .list_all()
+            .into_iter()
+            .find(|tool| tool.name == "zotero_semantic_search")
+            .expect("the search tool");
+        with_profile_enum(&mut tool, &profiles);
+        let profile = &tool.input_schema["properties"]["profile"];
+        assert_eq!(profile["enum"], serde_json::json!(["hybrid", "notation", "papers"]));
+        assert_eq!(profile["default"], "hybrid");
+    }
+
+    #[test]
     fn resources_and_templates_are_listed() {
         let uris: Vec<_> = resources::list().resources.into_iter().map(|resource| resource.uri).collect();
         assert_eq!(
             uris,
             [
+                "laboro://docs/semantic/retrieval-profiles",
                 "laboro://docs/semantic/point-schema",
                 "laboro://docs/semantic/filtering",
                 "laboro://docs/zotero/item-types"

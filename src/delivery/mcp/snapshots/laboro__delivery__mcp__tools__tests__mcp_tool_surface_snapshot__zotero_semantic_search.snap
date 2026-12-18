@@ -4,30 +4,8 @@ expression: definition
 ---
 {
   "name": "zotero_semantic_search",
-  "description": "Search indexed PDF passages: returns the best matching chunks with score, item key, title, creators, year, page numbers and text. `mode` picks dense (meaning), keyword (BM25 on exact words and symbols) or hybrid (both fused); it defaults to the server setting. `score` is the cosine similarity, BM25 score or fused score by mode, and compares only within one response. Optional filters (item keys, item types, tags, collection, creator, year range) are ANDed; reference lists are excluded unless include_bibliography is set. Use the returned item_key with zotero_get_items. Requires `laboro index sync` to have run.",
+  "description": "Search the indexed library by meaning or keywords with a retrieval profile: returns the best matching passages (level chunk: item key, title, creators, year, pages, text) or papers (level document: item fields and abstract), as the profile defines. `profile` picks one of the configured profiles (see the server instructions and laboro://docs/semantic/retrieval-profiles); it defaults to the server's default profile. `score` comes from the profile's last stage (similarity, fused or reranker score) and compares only within one response. Optional filters (item keys, item types, tags, collection, creator, year range) are ANDed; reference lists are excluded unless include_bibliography is set. Use the returned item_key with zotero_get_items. Requires `laboro index sync` to have run.",
   "inputSchema": {
-    "$defs": {
-      "SearchMode": {
-        "description": "How a query retrieves chunks. The default is the one place that decides the unconfigured mode.",
-        "oneOf": [
-          {
-            "const": "dense",
-            "description": "Nearest neighbours of the query embedding; `score` is the cosine similarity.",
-            "type": "string"
-          },
-          {
-            "const": "hybrid",
-            "description": "Dense and BM25 candidates fused; `score` is the fused score.",
-            "type": "string"
-          },
-          {
-            "const": "keyword",
-            "description": "BM25 over the chunk text only, no embedding; `score` is the BM25 score.",
-            "type": "string"
-          }
-        ]
-      }
-    },
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "additionalProperties": false,
     "properties": {
@@ -74,17 +52,13 @@ expression: definition
         "minimum": 1,
         "type": "integer"
       },
-      "mode": {
-        "anyOf": [
-          {
-            "$ref": "#/$defs/SearchMode"
-          },
-          {
-            "type": "null"
-          }
-        ],
+      "profile": {
         "default": null,
-        "description": "How to retrieve: `dense` (meaning, by embedding similarity), `keyword` (BM25 over the exact\nwords and symbols of the passage, no embedding) or `hybrid` (both, fused). Defaults to the\nserver's `[search].mode`. Prefer `keyword` or `hybrid` when the query names a symbol, an\nidentifier or an exact term; `score` means a different thing in each mode."
+        "description": "The retrieval profile to run, by name; defaults to the server's default profile. The\nserver instructions list the profiles and `laboro://docs/semantic/retrieval-profiles`\ndescribes each (passages or papers, vectors, rerank, cost).",
+        "type": [
+          "string",
+          "null"
+        ]
       },
       "query": {
         "description": "What to find. For `dense` and `hybrid` it is embedded, so a sentence or question works best;\nfor `keyword` it is matched word by word, so use the exact terms or symbols. Must not be empty.",

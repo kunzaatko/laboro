@@ -1,14 +1,17 @@
-//! Markdown documentation of the Qdrant point schema and the search filters.
+//! Markdown documentation of the Qdrant point schema, the search filters and the configured
+//! retrieval profiles.
 //!
-//! Both documents are generated from the constants the code itself uses (the payload index list,
-//! the parent and attachment field lists, the filter payload paths), so they cannot drift from
-//! the implementation. Only the prose meaning of the chunk and index fields lives here.
+//! The documents are generated from the constants the code itself uses (the payload index list,
+//! the parent and attachment field lists, the filter payload paths) and from the loaded
+//! configuration, so they cannot drift from the implementation. Only the prose meaning of the
+//! chunk and index fields lives here.
 
 use std::fmt::Write as _;
 
 use crate::semantic::index::PAYLOAD_VERSION;
 use crate::semantic::payload::{ATTACHMENT_FIELDS, PARENT_FIELDS};
-use crate::semantic::qdrant::{DENSE_VECTOR, IndexKind, PAYLOAD_INDEXES};
+use crate::semantic::profiles::{Composition, Level, Profiles, RetrievalProfile, VectorKind};
+use crate::semantic::qdrant::{IndexKind, PAYLOAD_INDEXES};
 use crate::semantic::search::{BIBLIOGRAPHY, COLLECTIONS, CREATORS, ITEM_KEY, ITEM_TYPE, TAGS, YEAR};
 
 /// Derived `zotero.parent_item` members: `(name, type, meaning)`.
@@ -47,26 +50,31 @@ const CHUNK_FIELDS: &[(&str, &str, &str)] = &[
 
 /// `index` members: `(name, type, meaning)`.
 const INDEX_FIELDS: &[(&str, &str, &str)] = &[
-    ("fingerprint", "string", "Hash of everything that makes the attachment's points stale; groups its points."),
+    ("level", "string", "`chunk` (a passage of a PDF) or `document` (an item, from its metadata)."),
+    (
+        "fingerprint",
+        "string",
+        "Hash of everything that makes the attachment's (or item's) points stale; groups its points.",
+    ),
     (
         "parent_hash",
         "string",
         "Hash of the `zotero.parent_item` root and `links.item`/`links.pdf`; detects metadata edits.",
     ),
-    ("chunker_version", "string", "Chunker version that produced the chunk."),
+    ("chunker_version", "string", "Chunker version that produced the chunk; chunk points only."),
     ("payload_version", "string", "Payload layout version."),
-    ("embedding_model", "string", "Embedding model name."),
     ("indexed_at", "string", "RFC 3339 timestamp of indexing."),
 ];
 
 /// `links` members: `(name, type, meaning)`.
 const LINK_FIELDS: &[(&str, &str, &str)] = &[
     ("item", "string", "`zotero://select/{library}/items/{key}`: selects the parent item."),
-    ("pdf", "string", "`zotero://open-pdf/{library}/items/{attachment}`: opens the PDF."),
+    ("pdf", "string", "`zotero://open-pdf/{library}/items/{attachment}`: opens the PDF; chunk points only."),
     (
         "pages",
         "string[]",
-        "`zotero://open-pdf/...?page=N` for each entry of `chunk.pages`, in order (N is the physical page).",
+        "`zotero://open-pdf/...?page=N` for each entry of `chunk.pages`, in order (N is the physical page); chunk \
+         points only.",
     ),
 ];
 
@@ -75,7 +83,6 @@ fn index_kind_label(kind: IndexKind) -> &'static str {
         IndexKind::Keyword => "keyword",
         IndexKind::Integer => "integer",
         IndexKind::FullText => "full-text",
-        IndexKind::Bm25Text => "full-text, BM25",
         IndexKind::Bool => "bool",
     }
 }
@@ -102,10 +109,13 @@ pub(crate) fn point_schema_markdown() -> String {
     let _ = write!(
         out,
         "# Semantic index point schema\n\n\
-         Each Qdrant point is one chunk of a PDF attachment. The collection has one named dense vector, \
-         `{DENSE_VECTOR}`. The payload is nested JSON with five roots (payload version `{PAYLOAD_VERSION}`). \
-         Dotted names such as `zotero.parent_item.year` are payload paths. Empty values are omitted, so any \
-         field may be absent.\n\n## `zotero.parent_item`\n\n\
+         Each configured index is one Qdrant collection. A point is either one chunk of a PDF attachment \
+         (`index.level = \"chunk\"`, five payload roots) or one Zotero item (`index.level = \"document\"`, \
+         only the `zotero.parent_item`, `index` and `links` roots). Points carry the named vectors of their \
+         index (dense or BM25) that apply to their level; `laboro://docs/semantic/retrieval-profiles` lists \
+         them. The payload is nested JSON (payload version `{PAYLOAD_VERSION}`). Dotted names such as \
+         `zotero.parent_item.year` are payload paths. Empty values are omitted, so any field may be \
+         absent.\n\n## `zotero.parent_item`\n\n\
          Metadata of the parent Zotero item. Native Zotero field names are copied verbatim from the item data \
          (strings unless noted); unknown fields are never copied. See \
          `laboro://docs/zotero/item-types` for which item type has which field.\n\n"
@@ -123,8 +133,8 @@ pub(crate) fn point_schema_markdown() -> String {
         row(&mut out, "zotero.parent_item", name, kind, meaning);
     }
     out.push_str(
-        "\n## `zotero.attachment`\n\nThe PDF attachment the chunk comes from; payload names differ from the \
-         Zotero field they copy.\n\n",
+        "\n## `zotero.attachment`\n\nThe PDF attachment the chunk comes from (chunk points only); payload names \
+         differ from the Zotero field they copy.\n\n",
     );
     table_header(&mut out);
     for (name, field) in ATTACHMENT_FIELDS {
@@ -135,7 +145,7 @@ pub(crate) fn point_schema_markdown() -> String {
         };
         row(&mut out, "zotero.attachment", name, kind, &format!("Zotero field `{field}`."));
     }
-    out.push_str("\n## `chunk`\n\n");
+    out.push_str("\n## `chunk`\n\nChunk points only.\n\n");
     table_header(&mut out);
     for (name, kind, meaning) in CHUNK_FIELDS {
         row(&mut out, "chunk", name, kind, meaning);
@@ -161,8 +171,8 @@ pub(crate) fn point_schema_markdown() -> String {
         let _ = writeln!(out, "- `{path}`: {}", index_kind_label(*kind));
     }
     out.push_str(
-        "\nThe BM25 index on `chunk.text` serves `keyword` and `hybrid` search (Qdrant 1.20 or newer). Its \
-         stemmer and stopwords come from `[search]`; `chunk.text` is not meant for filters.\n",
+        "\nKeyword search uses BM25 vectors that Qdrant computes from each vector's text, not a payload index; \
+         `chunk.text` is not meant for filters.\n",
     );
     out.push_str(
         "\n## Example payload\n\n```json\n{\n  \"zotero\": {\n    \"parent_item\": {\"key\": \"ABCD2345\", \
@@ -171,7 +181,7 @@ pub(crate) fn point_schema_markdown() -> String {
          \"attachment\": {\"key\": \"ATTACH01\", \"filename\": \"paper.pdf\", \"content_type\": \
          \"application/pdf\", \"md5\": \"d41d8cd98f00b204e9800998ecf8427e\"}\n  },\n  \"chunk\": {\"text\": \
          \"Body text.\", \"heading_path\": [\"2 Methods\"], \"pages\": [3, 4], \"ordinal\": 7, \"count\": 42},\n  \
-         \"index\": {\"fingerprint\": \"9f2c...\", \"embedding_model\": \"model\"},\n  \"links\": {\"item\": \
+         \"index\": {\"level\": \"chunk\", \"fingerprint\": \"9f2c...\"},\n  \"links\": {\"item\": \
          \"zotero://select/library/items/ABCD2345\", \"pdf\": \"zotero://open-pdf/library/items/ATTACH01\",\n    \
          \"pages\": [\"zotero://open-pdf/library/items/ATTACH01?page=3\", \
          \"zotero://open-pdf/library/items/ATTACH01?page=4\"]}\n}\n```\n",
@@ -184,8 +194,8 @@ pub(crate) fn filtering_markdown() -> String {
     let mut out = String::from(
         "# Filtering `zotero_semantic_search`\n\n\
          Every filter you pass must match (AND); omitted filters do not constrain. Filters apply to the \
-         chunk's parent item, so they select chunks of matching items. They apply in every search mode (`dense`, \
-         `keyword`, `hybrid`) and only narrow the candidates.\n\n\
+         point's parent item, so they select chunks and document points of matching items. They apply to every \
+         prefetch of every retrieval profile and only narrow the candidates.\n\n\
          | Input | Payload field | Qdrant condition | Indexed |\n|---|---|---|---|\n",
     );
     let rows: [(&str, &str, &str); 8] = [
@@ -214,6 +224,155 @@ pub(crate) fn filtering_markdown() -> String {
          `laboro://docs/zotero/item-types`.\n\
          - **Bibliography** chunks (reference lists) are excluded unless `include_bibliography` is true.\n\
          - Only indexed paths filter efficiently; see `laboro://docs/semantic/point-schema`.\n",
+    );
+    out
+}
+
+/// One line describing what a vector embeds.
+fn composition(profiles: &Profiles, vector: &str) -> String {
+    let Some(config) = profiles.vectors.get(vector) else {
+        return format!("`{vector}`");
+    };
+    let kind = match &config.kind {
+        VectorKind::Dense {
+            ..
+        } => match profiles.endpoint(config) {
+            Some(endpoint) => format!("dense, model `{}`", endpoint.model),
+            None => "dense".to_owned(),
+        },
+        VectorKind::Bm25(bm25) => format!("BM25 keywords, language `{}`", bm25.language),
+    };
+    let what = match &config.composition {
+        Composition::Chunk {
+            blocks,
+            context,
+        } => {
+            let blocks = blocks.as_ref().map_or_else(
+                || "every block type".to_owned(),
+                |blocks| {
+                    format!(
+                        "block types {}",
+                        blocks.iter().map(|block| format!("`{block}`")).collect::<Vec<_>>().join(", ")
+                    )
+                },
+            );
+            if context.is_empty() {
+                format!("chunk text of {blocks}")
+            } else {
+                let lines: Vec<&str> = context.iter().map(|part| part.as_str()).collect();
+                format!("chunk text of {blocks}, after context lines: {}", lines.join(", "))
+            }
+        }
+        Composition::Document {
+            fields,
+        } => format!("item fields {}", fields.iter().map(|field| format!("`{field}`")).collect::<Vec<_>>().join(", ")),
+    };
+    format!("`{vector}` ({}-level, {kind}): {what}", config.level().as_str())
+}
+
+/// The hit fields a profile returns.
+fn hit_fields(profile: &RetrievalProfile) -> &'static str {
+    let chunks = profile.prefetch.iter().any(|prefetch| prefetch.level == Level::Chunk);
+    let documents = profile.prefetch.iter().any(|prefetch| prefetch.level == Level::Document);
+    match (chunks, documents) {
+        (true, false) => {
+            "passages: `level = \"chunk\"` hits with `attachment_key`, `heading_path`, `pages`, `text`, \
+             `references` and page links"
+        }
+        (false, _) => {
+            "papers: `level = \"document\"` hits with the item fields and `abstract`, no pages or text, one per item"
+        }
+        (true, true) => "passages and papers mixed: check each hit's `level`",
+    }
+}
+
+/// Document for `laboro://docs/semantic/retrieval-profiles`, generated from the configuration.
+pub(crate) fn retrieval_profiles_markdown(profiles: &Profiles) -> String {
+    let mut out = String::from(
+        "# Retrieval profiles\n\n\
+         `zotero_semantic_search` runs one retrieval profile per call: pass its name as `profile`. Profiles \
+         differ in what they search (passages or papers), which vectors they combine and what they cost. \
+         Choose by the question; every profile returns hits.\n",
+    );
+    let Some(retrieval) = &profiles.retrieval else {
+        out.push_str("\nNo retrieval profile is configured, so semantic search is unavailable.\n");
+        return out;
+    };
+    for profile in retrieval.profiles.values() {
+        let default = if profile.name == retrieval.default {
+            " (default)"
+        } else {
+            ""
+        };
+        let _ = write!(out, "\n## `{}`{default}\n\n{}\n\n", profile.name, profile.description);
+        let _ = writeln!(out, "- **Returns:** {}.", hit_fields(profile));
+        let _ = writeln!(out, "- **Index:** `{}`.", profile.index);
+        if let Some(stage) = &profile.documents {
+            let _ = writeln!(
+                out,
+                "- **Papers first:** the {} best items by {} restrict the search to their passages.",
+                stage.candidates,
+                composition(profiles, &stage.vector)
+            );
+        }
+        out.push_str("- **Searches:**\n");
+        for prefetch in &profile.prefetch {
+            let _ =
+                writeln!(out, "  - {} ({} candidates)", composition(profiles, &prefetch.vector), prefetch.candidates);
+        }
+        if let Some(fusion) = profile.fusion {
+            let _ = writeln!(out, "- **Fusion:** {fusion}; `score` is the fused score.");
+        } else if let [prefetch] = profile.prefetch.as_slice() {
+            let score = match profiles.vectors.get(&prefetch.vector).map(|vector| &vector.kind) {
+                Some(VectorKind::Bm25(_)) => "the BM25 score",
+                _ => "the cosine similarity",
+            };
+            let _ = writeln!(out, "- **Score:** {score}.");
+        }
+        if let Some(stage) = &profile.rerank {
+            let parts: Vec<&str> = stage.text.iter().map(|part| part.as_str()).collect();
+            let _ = writeln!(
+                out,
+                "- **Rerank:** the top {} candidates are reordered by reranker `{}` from {}; `score` is the reranker's.",
+                stage.candidates,
+                stage.reranker,
+                parts.join(", ")
+            );
+        }
+        if profile.group_by_item {
+            out.push_str("- **Grouping:** one hit per item (its best point).\n");
+        }
+        let embeddings = profile
+            .prefetch
+            .iter()
+            .map(|prefetch| prefetch.vector.as_str())
+            .chain(profile.documents.as_ref().map(|stage| stage.vector.as_str()))
+            .filter_map(|vector| match &profiles.vectors.get(vector)?.kind {
+                VectorKind::Dense {
+                    embedding,
+                } => Some(embedding.as_str()),
+                VectorKind::Bm25(_) => None,
+            })
+            .collect::<std::collections::BTreeSet<_>>()
+            .len();
+        let mut cost = vec![match embeddings {
+            0 => "no query embedding".to_owned(),
+            1 => "one query embedding".to_owned(),
+            count => format!("{count} query embeddings"),
+        }];
+        cost.push(if profile.documents.is_some() {
+            "two Qdrant queries".to_owned()
+        } else {
+            "one Qdrant query".to_owned()
+        });
+        if profile.rerank.is_some() {
+            cost.push("one rerank request".to_owned());
+        }
+        let _ = writeln!(out, "- **Cost:** {}.", cost.join(", "));
+    }
+    out.push_str(
+        "\nFilters (`laboro://docs/semantic/filtering`) apply in every profile. Scores compare only within one \
+         response.\n",
     );
     out
 }

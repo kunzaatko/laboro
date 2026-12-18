@@ -11,7 +11,7 @@ The `index` command SHALL provide `extract` (warm the MinerU cache only), `sync`
 
 #### Scenario: Options
 - **WHEN** `extract` or `sync` is invoked
-- **THEN** it accepts `--collection NAME` (the exact collection name), repeatable `--item TITLE_OR_KEY`, `--all` and `--dry-run`, and requires at least one selector
+- **THEN** it accepts `--collection NAME_OR_KEY...` (exact collection names or keys) and `--item TITLE_OR_KEY...`, each taking one or more values and repeatable, `--all` and `--dry-run`, and requires at least one selector
 - **AND** `sync` also accepts `--force`
 
 #### Scenario: No selector

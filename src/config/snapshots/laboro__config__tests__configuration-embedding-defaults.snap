@@ -1,8 +1,9 @@
 ---
 source: src/config/mod.rs
-expression: "defaults.embedding().expect(\"embedding\")"
+expression: "&defaults.profiles().embeddings[\"e\"]"
 ---
 EmbeddingConfig {
+    api: Openai,
     base_url: Url {
         scheme: "http",
         cannot_be_a_base: false,
@@ -20,16 +21,11 @@ EmbeddingConfig {
         query: None,
         fragment: None,
     },
-    model: "nomic-embed-text",
+    model: "m",
     api_key_env: None,
     dimensions: None,
     batch_size: 32,
     concurrency: 4,
     query_prefix: "",
     document_prefix: "",
-    embed_parts: [
-        Title,
-        Headings,
-        Enrichment,
-    ],
 }

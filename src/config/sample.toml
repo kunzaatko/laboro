@@ -27,19 +27,46 @@ target_chars = 1600                    # pack units up to this size (about 400 t
 max_chars = 3200                       # split units above this size
 min_chars = 300                        # merge a short section tail into the previous chunk
 
-# Required for indexing and semantic search; there is no default model. These
-# values are the recommended local setup with Ollama
-# (`ollama pull qwen3-embedding:0.6b`).
-[embedding]
-base_url = "http://localhost:11434/v1" # any OpenAI-compatible endpoint
+# Embedding endpoints, by name. Vectors reference them. These values are the
+# recommended local setup with Ollama (`ollama pull qwen3-embedding:0.6b`).
+[embeddings.qwen3]
+api = "openai"                         # adapter: any OpenAI-compatible /embeddings endpoint
+base_url = "http://localhost:11434/v1"
 model = "qwen3-embedding:0.6b"
 batch_size = 32
-concurrency = 4                        # requests in flight across all attachments
+concurrency = 4                        # requests in flight to this endpoint
 query_prefix = "Instruct: Given a question about a scientific or mathematical text, retrieve passages that answer it\nQuery: "
 document_prefix = ""                   # Qwen3: leave empty; nomic-embed-text: "search_document: "
-embed_parts = ["title", "headings", "enrichment"]  # also: "references"
 # dimensions = 1024                    # default: the model's native size
 # api_key_env = "OPENAI_API_KEY"
+
+# Vectors, by name: what is embedded, at which level, and how.
+[vectors.body]                         # the chunk text with context lines, embedded densely
+type = "dense"                         # dense | bm25
+level = "chunk"                        # chunk | document
+embedding = "qwen3"                    # dense only: an [embeddings.NAME]
+context = ["title", "headings", "enrichment"]  # also: "abstract", "references"; default: none
+# blocks = ["text", "list", "equation"]  # MinerU block types whose content is embedded; default: all kept
+
+[vectors.keywords]                     # BM25 over the same chunks, computed by Qdrant
+type = "bm25"
+level = "chunk"
+language = "english"                   # Snowball stemmer and stopwords; "none" disables both
+# stopwords = ["mathbf", "boldsymbol"] # extra stopwords; default: LaTeX markup commands
+# context = ["headings"]               # context lines are searchable by keyword too when listed
+
+[vectors.paper]                        # one point per Zotero item, from its metadata
+type = "dense"
+level = "document"
+embedding = "qwen3"
+fields = ["title", "abstractNote", "tags"]  # Zotero fields, plus "creators" and "year"; default: title, abstractNote
+
+# Indexes, by name: one Qdrant collection each, with a fixed set of vectors.
+# Changing an index's vectors needs `laboro index rebuild --index NAME`.
+[indexes.main]
+collection = "laboro_main"
+vectors = ["body", "keywords", "paper"]
+# chunking = { target_chars = 1000, max_chars = 2000 }  # overrides [chunking] for this index
 
 # Optional LLM annotations embedded with each chunk; off unless present.
 # [enrichment]
@@ -52,17 +79,45 @@ embed_parts = ["title", "headings", "enrichment"]  # also: "references"
 # api_key_env = "OPENAI_API_KEY"
 
 [qdrant]
-url = "http://localhost:6334"          # gRPC
-collection = "zotero"                  # one collection per configuration file
+url = "http://localhost:6334"          # gRPC; collections are named by [indexes.NAME]
 # api_key_env = "QDRANT_API_KEY"
 
-[search]
-mode = "hybrid"                        # dense | hybrid | keyword
-fusion = "rrf"                         # hybrid only: rrf | dbsf
+# Optional rerankers, by name: a Cohere-style POST {base_url}/rerank endpoint
+# (Cohere, Jina, Voyage, vLLM, llama.cpp --reranking, Infinity, TEI).
+# [rerankers.bge]
+# api = "cohere"
+# base_url = "http://localhost:8080/v1"
+# model = "bge-reranker-v2-m3"
+# concurrency = 4
+# api_key_env = "RERANK_API_KEY"
+
+# Retrieval profiles, by name: how `zotero_semantic_search` and `laboro index
+# search` query an index. The MCP client chooses one by its description.
+[retrieval]
+default = "hybrid"
+
+[retrieval.hybrid]
+description = "General questions about the content of papers: concepts, methods, results. Returns passages."
+index = "main"
+prefetch = [
+  { vector = "body", candidates = 50 },
+  { vector = "keywords", candidates = 50 },
+]
+fusion = "rrf"                         # with several prefetches: rrf | dbsf
 # rrf_k = 60                           # rrf only; default: Qdrant's
-candidates = 50                        # per branch before fusion, 1-1000
-keyword_language = "english"           # BM25 stemming and stopwords; "none" disables both
-# keyword_stopwords = ["mathbf", "boldsymbol"]  # extra stopwords; default: LaTeX markup commands
+group_by_item = false                  # true: one hit per item
+# rerank = { reranker = "bge", candidates = 50, text = ["title", "headings", "text"] }
+# documents = { vector = "paper", candidates = 10 }  # papers first: search passages of the best items only
+
+[retrieval.papers]
+description = "Which papers are about a topic: one hit per paper, from title, abstract and tags. Returns papers, not passages."
+index = "main"
+prefetch = [{ vector = "paper", candidates = 50 }]
+
+[retrieval.notation]
+description = "Exact symbols, acronyms, identifiers and equation names: keyword search first. Returns passages."
+index = "main"
+prefetch = [{ vector = "keywords", candidates = 100 }]
 
 # The Zotero translation server behind `laboro item add|enrich` and the MCP tools
 # zotero_lookup_identifier and zotero_enrich_items (`just services-up` runs it).

@@ -4,9 +4,10 @@ Laboro is a single Rust binary for one user, one machine and one Zotero
 library. It has two commands:
 
 - `mcp` serves Zotero read/write tools and `zotero_semantic_search` over stdio.
-- `index extract | sync | rebuild` turns the library's PDFs into a Qdrant
-  collection for semantic search; `index eval` measures retrieval and
-  `index status` reports the index's state and coverage, both read-only.
+- `index extract | sync | rebuild` turns the library's PDFs and items into the
+  Qdrant collections of the configured indexes for semantic search;
+  `index eval` measures retrieval profiles, `index search` runs one query and
+  `index status` reports each index's state and coverage, all read-only.
 
 Both commands reuse the same capability modules; MCP handlers are thin adapters
 and never call MCP tools internally.
@@ -20,12 +21,12 @@ flowchart LR
     zipcache["result ZIP cache<br/>(#lt;cache_dir#gt;/mineru)"]
     chunk["parse + chunk<br/>(structured_content.json)"]
     enrich["[enrich]<br/>(optional chat,<br/>#lt;cache_dir#gt;/enrichment)"]
-    embed["embed<br/>(OpenAI-compatible)"]
+    embed["embed per vector<br/>(OpenAI-compatible,<br/>#lt;cache_dir#gt;/embeddings)"]
     qdrant[("Qdrant<br/>(points)")]
     client["MCP client"]
     search["zotero_semantic_search"]
     embedquery["[embed query]"]
-    query["dense / BM25 / fused Qdrant query"]
+    query["profile: prefetches, fusion,<br/>[documents], [rerank]"]
     hits["self-describing hits"]
 
     zotero -- "PDF attachments + parent item data" --> mineru
@@ -47,20 +48,24 @@ flowchart LR
 4. **Enrichment** (optional, `[enrichment]`) asks an OpenAI-compatible chat
    endpoint for situating context and equation/table/figure explanations,
    cached on disk by content hash.
-5. **Embedding** sends composed text (`[embedding].embed_parts`: title,
-   heading path, enrichment, references, then the chunk text, with the
-   configured document prefix) to one OpenAI-compatible `/embeddings`
-   endpoint.
-6. **Qdrant** receives points with deterministic UUIDv5 IDs and a four-root
-   payload. The collection has one named dense vector, `dense` (cosine).
-   `chunk.text` also has a BM25 full-text index, declared with the other payload
-   indexes and re-declared when `[search]` changes its parameters.
-7. **Search** runs in one of three modes. `dense` embeds the query (with the
-   configured query prefix) and queries `dense`; `keyword` queries the BM25 text
-   index with the raw query and never calls the embedding endpoint; `hybrid`
-   fuses both with RRF or DBSF. Curated filters apply to every prefetch and to
-   the fused query. Keyword and hybrid need Qdrant 1.20 and fail with a pointer
-   to `mode = "dense"` otherwise. Hits are built from the payload alone.
+5. **Vectors** (`[vectors.NAME]`) compose their own text per chunk (context
+   lines, then the chunk's parts of the selected block types) or per Zotero
+   item (labelled fields). A dense vector's text goes to its
+   `[embeddings.NAME]` OpenAI-compatible `/embeddings` endpoint, through an
+   on-disk cache keyed by endpoint identity and text; a BM25 vector's text goes
+   to Qdrant, which computes the sparse vector (`qdrant/bm25`, IDF modifier).
+6. **Qdrant** holds one collection per `[indexes.NAME]`, with that index's
+   named dense and sparse vectors. Chunk points (`index.level = "chunk"`) and
+   item-level document points (`index.level = "document"`) have deterministic
+   UUIDv5 IDs. One sync fans out: each PDF is extracted once, chunked and
+   enriched once per distinct chunking, and written to every index.
+7. **Search** runs a retrieval profile (`[retrieval.NAME]`): one Query API
+   request with a prefetch per vector (each restricted to its vector's level),
+   RRF or DBSF fusion, optional grouping by item, an optional first query over
+   document points that restricts the chunk prefetches to the best items, and
+   an optional rerank through a Cohere-style `/rerank` endpoint. Curated filters
+   apply to every prefetch and to the fused query. Hits are built from the
+   payload alone.
 
 ## Module map
 
@@ -72,23 +77,26 @@ flowchart LR
 | `delivery::mcp` | MCP tool surface (`tools`, `models`, `server`) | semantic internals beyond the `Searcher` |
 | `zotero` | bounded Zotero capability: generated SDK, local-first reads, web writes, `indexing_service` (attachment listing for indexing), `local_write` (local API keys and the local write transport of the translation operations) | semantic internals, MCP presentation |
 | `zotero::translation` | metadata translation: identifiers, conversion and merge (synchronous), the translation-server client and its answer cache, open-access PDFs, the write backend choice, and the `lookup`/`enrich` operations shared by MCP and `laboro item` | MCP presentation, CLI output |
-| `config` | strict TOML grammar (`[zotero]`, `[storage]`, `[mineru]`, `[chunking]`, `[embedding]`, `[enrichment]`, `[qdrant]`, `[search]`, `[translator]`), source precedence, secret resolution | secret values in diagnostics |
+| `config` | strict TOML grammar (`[zotero]`, `[storage]`, `[mineru]`, `[chunking]`, `[embeddings.*]`, `[vectors.*]`, `[indexes.*]`, `[enrichment]`, `[qdrant]`, `[rerankers.*]`, `[retrieval]`, `[translator]`), source precedence, secret resolution; `config::profiles` resolves and cross-checks the named tables | secret values in diagnostics |
 | `semantic::mineru::client` | the MinerU `/v1/tasks` HTTP client, origin-scoped bearer auth, health check | caching, chunking |
 | `semantic::mineru::document` | hand-written, unknown-tolerant serde types for `structured_content.json` | MinerU transport |
 | `semantic::mineru::chunker` | `ChunkingConfig`, packing units into chunks, page Markdown, `CHUNKER_VERSION`; `units` (element policy, unit building), `table` (HTML to Markdown), `references` (cross-reference labels) | Zotero metadata, Qdrant, I/O |
 | `semantic::enrich` | optional chat-endpoint enrichment, its disk cache, the shared `[enrichment].concurrency` request limit and `ENRICHMENT_PROMPT_VERSION` | chunking, Qdrant |
-| `semantic::eval` | `index eval`: query file, hit matching, recall@k and MRR | writes of any kind |
+| `semantic::eval` | `index eval`: query file, hit matching, recall@k, MRR, nDCG@10 and latency per profile, the side-by-side table | writes of any kind |
 | `semantic::cache` | result-ZIP cache: key, validation, atomic publication | MinerU transport |
 | `semantic::payload` | Zotero parent/attachment projection through a constant field allowlist | chunking |
-| `semantic::index` | pure functions: fingerprint, `parent_hash`, UUIDv5 point IDs, four-root payload composition, `PAYLOAD_VERSION` | I/O |
-| `semantic::embedding` | OpenAI-compatible embeddings client: batching, dimension probe, bounded retry, the shared `[embedding].concurrency` request limit; embed-text composition | Qdrant |
-| `semantic::qdrant` | the only `qdrant-client` user: `ensure_collection`, the one `PAYLOAD_INDEXES` list, state scroll, upsert, delete/set-payload by filter, dense/keyword/hybrid queries, BM25 index parameters and the server version | embedding, Zotero |
+| `semantic::index` | pure functions: chunk and document fingerprints, `parent_hash`, UUIDv5 point IDs, chunk and document payload composition, `PAYLOAD_VERSION` | I/O |
+| `semantic::profiles` | the resolved profile types (endpoints, vectors and their text composition, indexes, rerankers, retrieval profiles) and vector definitions for fingerprints | I/O |
+| `semantic::embedding` | OpenAI-compatible embeddings client: batching, dimension probe, bounded retry, one request limit per endpoint | Qdrant |
+| `semantic::embedding_cache` | on-disk vectors keyed by endpoint identity and composed texts | endpoints, Qdrant |
+| `semantic::rerank` | Cohere-style `/rerank` client with bounded retry and a per-endpoint request limit | Qdrant |
+| `semantic::qdrant` | the only `qdrant-client` user: collection schema (named dense and BM25 vectors) and mismatch detection, the one `PAYLOAD_INDEXES` list, state scroll, upsert, delete/set-payload by filter, profile queries (prefetch, fusion, groups) and the server version | embedding, Zotero |
 | `semantic::extract` | resolves selectors to targets (concurrent lookups), weighs them and runs extraction into the cache | embedding, Qdrant |
 | `semantic::pipeline` | the two lanes: extraction ahead (`[mineru].concurrency`), processing (`DOCUMENTS_IN_FLIGHT`); `PLANNING_CONCURRENCY` | services, Zotero, Qdrant |
 | `semantic::pages` | page counts of local PDFs (`lopdf` metadata) and MinerU results, size-based estimates | everything else |
-| `semantic::sync` | classification, deletion planning, coverage counts, the per-target sync/dry-run/rebuild work run through the pipeline | transport details |
+| `semantic::sync` | per-index classification, deletion planning, coverage counts, document points, the fan-out sync/dry-run/rebuild work run through the pipeline | transport details |
 | `semantic::progress` | the display-only `Progress` hook (planning steps, target weights, stages, lane units) and `NoProgress` | rendering |
-| `semantic::search` | `SearchMode`, filter mapping, hit mapping, mode selection and the version check | MCP presentation |
+| `semantic::search` | the `Searcher`: profile compilation, the documents stage, rerank, filter mapping and hit mapping | MCP presentation |
 | `semantic::lock` | advisory file lock for writing index commands | everything else |
 
 `src/lib.rs` owns the module tree and a narrow `test_support` facade for the
@@ -108,18 +116,22 @@ flowchart TD
 
 ## Invariants
 
-1. **Qdrant is the only index state.** Every point carries `index.fingerprint`
-   and `index.parent_hash`; what is indexed is read back by scrolling the
-   collection. There is no database, ledger, job table or cursor.
-2. **Sync converges idempotently.** Per attachment, the content fingerprint
-   (SHA-256 over attachment key, `md5`, `mtime`, MinerU tier and OCR mode,
-   chunker version and `[chunking]` options, payload version, embedding base
-   URL, model, dimensions, document prefix and embed parts, and the enrichment
-   endpoint, model, targets, window and prompt version) decides the action. Point IDs are UUIDv5 over
-   `library:attachment:fingerprint:ordinal`, so a rerun after any interruption
+1. **Qdrant is the only index state.** Every point carries `index.level`,
+   `index.fingerprint` and `index.parent_hash`; what is indexed is read back by
+   scrolling each index's collection. There is no database, ledger, job table
+   or cursor; the embedding cache is a cache, never consulted for state.
+2. **Sync converges idempotently.** Per attachment and index, the content
+   fingerprint (SHA-256 over attachment key, `md5`, `mtime`, MinerU tier and
+   OCR mode, chunker version, the index's effective chunking, payload version,
+   the enrichment endpoint, model, targets, window and prompt version, and the
+   definitions of the index's chunk-level vectors with their endpoints'
+   identity and document prefix) decides the action. Point IDs are UUIDv5 over
+   `library:chunk:attachment:fingerprint:ordinal` (document points:
+   `library:document:item:fingerprint`), so a rerun after any interruption
    rewrites the same IDs and then deletes stale points. Parent-item metadata is
-   not in the fingerprint; `index.parent_hash` drives metadata-only updates
-   without re-embedding.
+   not in the chunk fingerprint; `index.parent_hash` drives metadata-only
+   updates without re-embedding. Document fingerprints cover the item's parent
+   hash and the document-level vectors.
 3. **Only unscoped sync deletes**, and only against a complete, non-empty
    listing. Large deletions (over half of the indexed attachments and more than
    10) need `--force`. A failed attachment listing skips deletion.
@@ -199,9 +211,10 @@ declared in that document.
   - `default` (`just test`) adds the read integration tests, which need a live Zotero.
   - `gate` (`just test-gate`) adds the write integration tests against the Zotero web API. It is for final gates only, because frequent calls get 403s.
 - `just test-unit` runs the main crate only.
-- The Qdrant store has ignored live tests (`live_store_roundtrip`;
-  `live_keyword_and_hybrid_queries`, which needs Qdrant 1.20+). Both need
-  `QDRANT_URL` and use a temporary collection.
+- The Qdrant store has ignored live tests (`live_store_roundtrip`,
+  `live_bm25_vectors`, which pins the server-side BM25 request shape). Both
+  need `QDRANT_URL` and use a temporary collection. `live_rerank` needs
+  `RERANK_URL` and `RERANK_MODEL` (for example `llama-server --reranking`).
 - Developer services: `just services-up` runs Qdrant and MinerU in one Podman
   pod; `just mineru-serve` runs MinerU natively (for the Apple GPU).
 - Release `just release <patch|minor|major>` (cargo-release, cargo-dist, signed
@@ -227,8 +240,8 @@ declared in that document.
    bump `CHUNKER_VERSION`.
 2. The fingerprint changes, so the next `index sync` re-embeds from the cached
    MinerU results.
-3. Measure before and after with `laboro index eval --queries FILE`
-   against two collections (two config files).
+3. Measure before and after with `laboro index eval --all-profiles`: two
+   indexes with different `chunking` overrides, and a profile on each.
 
 ### Change the payload layout
 
@@ -251,8 +264,17 @@ Bump `PAYLOAD_VERSION` in `semantic::index`; update the payload snapshot and
 
 ### Change embedding or MinerU settings
 
-Edit `config::grammar`, its validation in `config/mod.rs`, and the
-fingerprint inputs in `semantic::index` if the setting changes what is indexed.
+Edit `config::grammar`, its validation in `config/mod.rs` (or
+`config/profiles.rs` for the named tables), and the fingerprint inputs in
+`semantic::index` or the vector definition in `semantic::profiles` if the
+setting changes what is indexed.
+
+### Add a retrieval feature
+
+Add the key to `ProfileRaw` (`config::grammar`), validate it in
+`config::profiles`, compile it in `semantic::search`, and describe it in
+`semantic::docs::retrieval_profiles_markdown`, which serves
+`laboro://docs/semantic/retrieval-profiles`.
 
 ### Change Zotero routing
 
@@ -272,12 +294,14 @@ Eleven tools over the configured Zotero library.
 - `zotero_get_attachment_content` — metadata, fulltext, file reference, page text
 
 ### Semantic search (Qdrant)
-- `zotero_semantic_search` — indexed PDF chunks retrieved by embedding
-  similarity, BM25 or both (`mode`, default `[search].mode`); optional filters `item_keys`, `item_types`, `tags`, `collection_key`,
-  `creator`, `year_from`, `year_to`, `include_bibliography`. Hits carry score,
-  item key, title, creators, year, item type, attachment key, heading path,
-  pages, text and resolved `references` (equations, figures, tables cited in
-  the chunk).
+- `zotero_semantic_search` — passages or papers retrieved by a configured
+  retrieval profile (`profile`, an enum of the configured names, default
+  `[retrieval].default`); optional filters `item_keys`, `item_types`, `tags`,
+  `collection_key`, `creator`, `year_from`, `year_to`, `include_bibliography`.
+  Hits carry score, level, item key, title, creators, year, item type, and for
+  chunks the attachment key, heading path, pages, text and resolved
+  `references` (equations, figures, tables cited in the chunk), for documents
+  the abstract.
 
 ### Write tools (web API)
 - `zotero_write_items`, `zotero_write_collections`, `zotero_write_attachments`

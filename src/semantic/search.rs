@@ -1,76 +1,31 @@
-//! Semantic search: filter mapping, hit mapping and the embed-then-query flow.
+//! Semantic search: retrieval profiles compiled to Qdrant queries, filter mapping and hit mapping.
 //!
-//! Filters and hits are pure functions over Qdrant payload paths and JSON; only
-//! [`Searcher::search`] performs I/O. Hits come from the point payload alone, so no
-//! Zotero request is needed to cite them.
+//! [`compile`], [`build_filter`] and [`hit_from_payload`] are pure functions over Qdrant payload
+//! paths and JSON; only [`Searcher::search`] performs I/O (query embeddings, the documents stage,
+//! the main query and the rerank). Hits come from the point payload alone, so no Zotero request
+//! is needed to cite them.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::collections::BTreeMap;
 
+use futures::future::try_join_all;
 use qdrant_client::qdrant::{Condition, Filter, Range};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::semantic::embedding::{EmbeddingClient, EmbeddingError};
 use crate::semantic::mineru::references::Reference;
-use crate::semantic::qdrant::{Fusion, KeywordConfig, QdrantError, QdrantStore, supports_text_queries};
+use crate::semantic::profiles::{Level, Profiles, RerankText, RetrievalProfile, VectorKind};
+use crate::semantic::qdrant::{Branch, PointQuery, QdrantError, QdrantStore, VectorValue, level_condition};
+use crate::semantic::rerank::{RerankClient, RerankError};
 use crate::semantic::resource_uri;
 
-pub(crate) const ITEM_KEY: &str = "zotero.parent_item.key";
+pub(crate) const ITEM_KEY: &str = crate::semantic::qdrant::ITEM_KEY;
 pub(crate) const ITEM_TYPE: &str = "zotero.parent_item.itemType";
 pub(crate) const TAGS: &str = "zotero.parent_item.tags";
 pub(crate) const COLLECTIONS: &str = "zotero.parent_item.collections";
 pub(crate) const CREATORS: &str = "zotero.parent_item.creators";
 pub(crate) const YEAR: &str = "zotero.parent_item.year";
 pub(crate) const BIBLIOGRAPHY: &str = "chunk.bibliography";
-
-/// How a query retrieves chunks. The default is the one place that decides the unconfigured mode.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize, schemars::JsonSchema, clap::ValueEnum)]
-#[serde(rename_all = "snake_case")]
-#[value(rename_all = "snake_case")]
-pub(crate) enum SearchMode {
-    /// Nearest neighbours of the query embedding; `score` is the cosine similarity.
-    Dense,
-    /// Dense and BM25 candidates fused; `score` is the fused score.
-    #[default]
-    Hybrid,
-    /// BM25 over the chunk text only, no embedding; `score` is the BM25 score.
-    Keyword,
-}
-
-impl std::fmt::Display for SearchMode {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(match self {
-            Self::Dense => "dense",
-            Self::Hybrid => "hybrid",
-            Self::Keyword => "keyword",
-        })
-    }
-}
-
-/// Default for `[search].candidates`: candidates fetched per branch before fusion.
-pub(crate) const DEFAULT_CANDIDATES: u64 = 50;
-
-/// Resolved `[search]` settings.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct SearchConfig {
-    pub(crate) mode: SearchMode,
-    pub(crate) fusion: Fusion,
-    /// Candidates per branch before fusion (at least the result limit applies).
-    pub(crate) candidates: u64,
-    /// BM25 settings of the `chunk.text` index, used by sync.
-    pub(crate) keyword: KeywordConfig,
-}
-
-impl Default for SearchConfig {
-    fn default() -> Self {
-        Self {
-            mode: SearchMode::default(),
-            fusion: Fusion::Rrf(None),
-            candidates: DEFAULT_CANDIDATES,
-            keyword: KeywordConfig::default(),
-        }
-    }
-}
 
 /// Curated search filters; every present filter must match (AND).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -125,13 +80,16 @@ pub(crate) fn build_filter(filters: &SemanticFilters) -> Option<Filter> {
     })
 }
 
-/// One matching chunk with the facts needed to cite it.
+/// One matching point with the facts needed to cite it: a chunk (a passage of a PDF) or a document
+/// (an item's metadata).
 #[derive(Debug, Clone, PartialEq, Serialize, schemars::JsonSchema)]
 pub(crate) struct SearchHit {
-    /// Relevance of the chunk to the query; higher is better. Its meaning depends on the search
-    /// mode: cosine similarity (`dense`), BM25 score (`keyword`) or fused score (`hybrid`). Scores
-    /// compare only within one response, never across queries or modes.
+    /// Relevance to the query; higher is better. It is the score of the profile's last stage:
+    /// cosine similarity (one dense prefetch), BM25 score (one keyword prefetch), fused score
+    /// (several prefetches) or the reranker's score. Scores compare only within one response.
     pub score: f32,
+    /// `chunk` (a passage, with pages and text) or `document` (an item, with its abstract).
+    pub level: Level,
     /// Zotero key of the parent item; pass it to `zotero_get_items`.
     pub item_key: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -142,15 +100,21 @@ pub(crate) struct SearchHit {
     pub year: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub item_type: Option<String>,
-    /// Zotero key of the PDF attachment the chunk comes from.
+    /// Document hits: the item's abstract, when it has one.
+    #[serde(rename = "abstract", skip_serializing_if = "Option::is_none")]
+    pub abstract_note: Option<String>,
+    /// Chunk hits: the Zotero key of the PDF attachment the chunk comes from.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub attachment_key: Option<String>,
-    /// Headings above the chunk, outermost first.
+    /// Chunk hits: headings above the chunk, outermost first.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub heading_path: Vec<String>,
-    /// PDF page numbers the chunk spans.
+    /// Chunk hits: PDF page numbers the chunk spans.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub pages: Vec<u64>,
-    /// The chunk text.
-    pub text: String,
+    /// Chunk hits: the chunk text.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
     /// MCP resource URIs for the chunk's pages (Markdown text) and images; empty without an
     /// attachment key. Read them with `resources/read`.
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -160,20 +124,21 @@ pub(crate) struct SearchHit {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub references: Vec<Reference>,
     /// Zotero desktop links: open them in Zotero to show the item or a page to the user; cite a
-    /// passage with its page link. Omitted for points indexed before links existed (the next sync
-    /// adds them).
+    /// passage with its page link.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub links: Option<HitLinks>,
 }
 
 /// The `links` payload root of a hit.
-#[derive(Debug, Clone, PartialEq, Serialize, serde::Deserialize, schemars::JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub(crate) struct HitLinks {
     /// `zotero://select/...`: selects the parent item in the library.
     pub item: String,
-    /// `zotero://open-pdf/...`: opens the PDF.
-    pub pdf: String,
-    /// `zotero://open-pdf/...?page=N` for each entry of `pages`, in order.
+    /// Chunk hits: `zotero://open-pdf/...`, opens the PDF.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pdf: Option<String>,
+    /// Chunk hits: `zotero://open-pdf/...?page=N` for each entry of `pages`, in order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pages: Vec<String>,
 }
 
@@ -188,6 +153,10 @@ pub(crate) fn hit_from_payload(score: f32, payload: &Value) -> Option<SearchHit>
             .flatten()
             .filter_map(|value| value.as_str().map(str::to_owned))
             .collect()
+    };
+    let level = match text_at("/index/level").as_deref() {
+        Some("document") => Level::Document,
+        _ => Level::Chunk,
     };
     let attachment_key = text_at("/zotero/attachment/key");
     let pages: Vec<u64> = payload
@@ -205,15 +174,20 @@ pub(crate) fn hit_from_payload(score: f32, payload: &Value) -> Option<SearchHit>
     });
     Some(SearchHit {
         score,
+        level,
         item_key: text_at("/zotero/parent_item/key")?,
         title: text_at("/zotero/parent_item/title"),
         creators: list_at("/zotero/parent_item/creators"),
         year: payload.pointer("/zotero/parent_item/year").and_then(Value::as_u64).and_then(|year| year.try_into().ok()),
         item_type: text_at("/zotero/parent_item/itemType"),
+        abstract_note: (level == Level::Document)
+            .then(|| text_at("/zotero/parent_item/abstractNote"))
+            .flatten()
+            .filter(|text| !text.trim().is_empty()),
         attachment_key,
         heading_path: list_at("/chunk/heading_path"),
         pages,
-        text: text_at("/chunk/text").unwrap_or_default(),
+        text: text_at("/chunk/text"),
         resources,
         references: payload
             .pointer("/chunk/references")
@@ -226,107 +200,301 @@ pub(crate) fn hit_from_payload(score: f32, payload: &Value) -> Option<SearchHit>
     })
 }
 
+/// The text a reranker sees of one candidate: the selected parts that are present, joined by blank
+/// lines in the order of [`RerankText`].
+pub(crate) fn rerank_text(payload: &Value, parts: &[RerankText]) -> String {
+    let text_at = |pointer: &str| payload.pointer(pointer).and_then(Value::as_str).unwrap_or_default().trim();
+    let headings: Vec<&str> = payload
+        .pointer("/chunk/heading_path")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
+    let joined = headings.join(" > ");
+    parts
+        .iter()
+        .map(|part| match part {
+            RerankText::Title => text_at("/zotero/parent_item/title"),
+            RerankText::Abstract => text_at("/zotero/parent_item/abstractNote"),
+            RerankText::Headings => joined.as_str(),
+            RerankText::Text => text_at("/chunk/text"),
+        })
+        .filter(|text| !text.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}
+
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum SearchError {
     #[error(transparent)]
     Embedding(#[from] EmbeddingError),
     #[error(transparent)]
     Qdrant(#[from] QdrantError),
-    #[error("collection {0:?} does not exist; run `laboro index sync --all` first")]
-    CollectionMissing(String),
+    #[error(transparent)]
+    Rerank(#[from] RerankError),
+    #[error(
+        "collection {collection:?} of index {index:?} does not exist; run `laboro index sync --all --index {index}` first"
+    )]
+    CollectionMissing {
+        collection: String,
+        index: String,
+    },
+    #[error("unknown retrieval profile {name:?}; configured profiles: {known}")]
+    UnknownProfile {
+        name: String,
+        known: String,
+    },
     #[error("the embedding endpoint returned no vector for the query")]
     NoVector,
-    #[error(
-        "keyword and hybrid search need Qdrant 1.20 or newer (server is {0}); set `[search].mode = \"dense\"` or \
-         upgrade"
-    )]
-    ServerTooOld(String),
 }
 
-/// Retrieves chunks in the configured or requested [`SearchMode`]: embeds the query when the mode
-/// needs the `dense` vector and queries the collection.
+/// What a profile's query needs besides the profile: the query embedded once per endpoint (with
+/// its `query_prefix`), the raw text for BM25 branches, the filters and the item restriction of
+/// the documents stage.
+pub(crate) struct QueryInputs<'a> {
+    pub(crate) text: &'a str,
+    /// Query embeddings by endpoint name.
+    pub(crate) embedded: &'a BTreeMap<String, Vec<f32>>,
+    pub(crate) filter: Option<&'a Filter>,
+    /// Item keys returned by the documents stage; `None` without one.
+    pub(crate) items: Option<&'a [String]>,
+}
+
+/// A branch over `vector` at `level`, restricted by the filters and the documents stage.
+fn branch(
+    profiles: &Profiles,
+    vector: &str,
+    level: Level,
+    limit: u64,
+    inputs: &QueryInputs<'_>,
+) -> Result<Branch, SearchError> {
+    let config = profiles.vectors.get(vector).ok_or(SearchError::NoVector)?;
+    let input = match &config.kind {
+        VectorKind::Dense {
+            embedding,
+        } => VectorValue::Dense(inputs.embedded.get(embedding).cloned().ok_or(SearchError::NoVector)?),
+        VectorKind::Bm25(bm25) => VectorValue::Bm25 {
+            text: inputs.text.to_owned(),
+            config: bm25.clone(),
+        },
+    };
+    let mut filter = inputs.filter.cloned().unwrap_or_default();
+    filter.must.push(level_condition(level));
+    if let Some(items) = inputs.items {
+        filter.must.push(Condition::matches(ITEM_KEY, items.to_vec()));
+    }
+    Ok(Branch {
+        vector: vector.to_owned(),
+        input,
+        filter: Some(filter),
+        limit,
+    })
+}
+
+/// The documents stage's query: the best `candidates` items by the document vector.
+pub(crate) fn compile_documents(
+    profiles: &Profiles,
+    profile: &RetrievalProfile,
+    inputs: &QueryInputs<'_>,
+) -> Result<Option<PointQuery>, SearchError> {
+    let Some(stage) = &profile.documents else {
+        return Ok(None);
+    };
+    let inputs = QueryInputs {
+        items: None,
+        ..*inputs
+    };
+    Ok(Some(PointQuery {
+        branches: vec![branch(profiles, &stage.vector, Level::Document, stage.candidates, &inputs)?],
+        fusion: None,
+        filter: None,
+        limit: stage.candidates,
+        group_by: None,
+    }))
+}
+
+/// The profile's main query for `limit` hits: one branch per prefetch with `max(candidates,
+/// limit)` results, fused when there are several, grouped by item when configured. With a rerank
+/// stage the query returns the rerank candidates instead.
+pub(crate) fn compile(
+    profiles: &Profiles,
+    profile: &RetrievalProfile,
+    inputs: &QueryInputs<'_>,
+    limit: u64,
+) -> Result<PointQuery, SearchError> {
+    let wanted = profile.rerank.as_ref().map_or(limit, |stage| stage.candidates.max(limit));
+    let branches = profile
+        .prefetch
+        .iter()
+        .map(|prefetch| branch(profiles, &prefetch.vector, prefetch.level, prefetch.candidates.max(wanted), inputs))
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(PointQuery {
+        branches,
+        fusion: profile.fusion,
+        filter: None,
+        limit: wanted,
+        group_by: profile.group_by_item.then(|| ITEM_KEY.to_owned()),
+    })
+}
+
+/// Runs retrieval profiles: embeds the query once per endpoint the profile uses, runs the
+/// documents stage and the main query, and reranks.
 pub(crate) struct Searcher {
-    embedder: EmbeddingClient,
+    profiles: Profiles,
+    /// The Qdrant connection; each profile queries its index's collection on it.
     store: QdrantStore,
-    query_prefix: String,
-    collection: String,
-    config: SearchConfig,
-    /// Set once the server version has been seen to support keyword and hybrid queries.
-    text_queries_verified: AtomicBool,
+    /// Clients of the embedding endpoints the profiles use, by endpoint name.
+    embedders: BTreeMap<String, EmbeddingClient>,
+    /// Clients of the rerankers the profiles use, by reranker name.
+    rerankers: BTreeMap<String, RerankClient>,
 }
 
 impl Searcher {
     pub(crate) fn new(
-        embedder: EmbeddingClient,
+        profiles: Profiles,
         store: QdrantStore,
-        query_prefix: String,
-        collection: String,
-        config: SearchConfig,
+        embedders: BTreeMap<String, EmbeddingClient>,
+        rerankers: BTreeMap<String, RerankClient>,
     ) -> Self {
         Self {
-            embedder,
+            profiles,
             store,
-            query_prefix,
-            collection,
-            config,
-            text_queries_verified: AtomicBool::new(false),
+            embedders,
+            rerankers,
         }
     }
 
-    /// The mode a search runs in: the per-call override, else `[search].mode`.
-    pub(crate) fn effective_mode(&self, mode: Option<SearchMode>) -> SearchMode {
-        mode.unwrap_or(self.config.mode)
+    pub(crate) fn profiles(&self) -> &Profiles {
+        &self.profiles
     }
 
-    /// Fails when the server is older than Qdrant 1.20; the check runs once per searcher.
-    async fn require_text_queries(&self) -> Result<(), SearchError> {
-        if self.text_queries_verified.load(Ordering::Relaxed) {
-            return Ok(());
+    /// The named profile, or the default one.
+    pub(crate) fn profile(&self, name: Option<&str>) -> Result<&RetrievalProfile, SearchError> {
+        let retrieval = self.profiles.retrieval.as_ref();
+        let name = name.or(retrieval.map(|retrieval| retrieval.default.as_str())).unwrap_or_default();
+        self.profiles.profile(name).ok_or_else(|| SearchError::UnknownProfile {
+            name: name.to_owned(),
+            known: retrieval
+                .map(|retrieval| retrieval.profiles.keys().cloned().collect::<Vec<_>>().join(", "))
+                .unwrap_or_default(),
+        })
+    }
+
+    /// The parent item of each of `attachments` that has chunk points in an index that one of
+    /// `profiles` searches.
+    pub(crate) async fn attachment_parents(
+        &self,
+        profiles: &[String],
+        attachments: &[String],
+    ) -> Result<BTreeMap<String, String>, SearchError> {
+        let mut collections = std::collections::BTreeSet::new();
+        for name in profiles {
+            let profile = self.profile(Some(name))?;
+            if let Some(index) = self.profiles.indexes.get(&profile.index) {
+                collections.insert(index.collection.as_str());
+            }
         }
-        let (version, parsed) = self.store.server_version().await?;
-        if !supports_text_queries(parsed) {
-            return Err(SearchError::ServerTooOld(version));
+        let mut parents = BTreeMap::new();
+        for collection in collections {
+            let store = self.store.for_collection(collection);
+            if store.collection_exists().await? {
+                parents.extend(store.attachment_parents(attachments).await?);
+            }
         }
-        self.text_queries_verified.store(true, Ordering::Relaxed);
-        Ok(())
+        Ok(parents)
     }
 
-    /// The query embedded with the query prefix; the prefix belongs to the dense side only.
-    async fn embed_query(&self, query: &str) -> Result<Vec<f32>, SearchError> {
-        let text = format!("{}{query}", self.query_prefix);
-        self.embedder.embed(&[text]).await?.into_iter().next().ok_or(SearchError::NoVector)
+    /// The endpoints whose query embedding `profile` needs.
+    fn endpoints(&self, profile: &RetrievalProfile) -> Vec<String> {
+        let vectors = profile
+            .prefetch
+            .iter()
+            .map(|prefetch| prefetch.vector.as_str())
+            .chain(profile.documents.as_ref().map(|stage| stage.vector.as_str()));
+        let mut endpoints: Vec<String> = vectors
+            .filter_map(|vector| match &self.profiles.vectors.get(vector)?.kind {
+                VectorKind::Dense {
+                    embedding,
+                } => Some(embedding.clone()),
+                VectorKind::Bm25(_) => None,
+            })
+            .collect();
+        endpoints.sort();
+        endpoints.dedup();
+        endpoints
     }
 
-    /// Hits ordered by score, at most `limit`, in `mode` (default `[search].mode`).
+    /// The query embedded by each endpoint, with that endpoint's query prefix.
+    async fn embed_query(&self, query: &str, endpoints: &[String]) -> Result<BTreeMap<String, Vec<f32>>, SearchError> {
+        let requests = endpoints.iter().map(|name| async move {
+            let (Some(config), Some(client)) = (self.profiles.embeddings.get(name), self.embedders.get(name)) else {
+                return Err(SearchError::NoVector);
+            };
+            let text = format!("{}{query}", config.query_prefix);
+            let vector = client.embed(&[text]).await?.into_iter().next().ok_or(SearchError::NoVector)?;
+            Ok((name.clone(), vector))
+        });
+        Ok(try_join_all(requests).await?.into_iter().collect())
+    }
+
+    /// Hits of the profile (default `[retrieval].default`), best first, at most `limit`.
     pub(crate) async fn search(
         &self,
         query: &str,
         limit: u64,
         filters: &SemanticFilters,
-        mode: Option<SearchMode>,
+        profile: Option<&str>,
     ) -> Result<Vec<SearchHit>, SearchError> {
-        let mode = self.effective_mode(mode);
-        if !self.store.collection_exists().await? {
-            return Err(SearchError::CollectionMissing(self.collection.clone()));
+        let profile = self.profile(profile)?;
+        let index = self.profiles.indexes.get(&profile.index).ok_or_else(|| SearchError::UnknownProfile {
+            name: profile.name.clone(),
+            known: String::new(),
+        })?;
+        let store = self.store.for_collection(&index.collection);
+        if !store.collection_exists().await? {
+            return Err(SearchError::CollectionMissing {
+                collection: index.collection.clone(),
+                index: index.name.clone(),
+            });
         }
+        let embedded = self.embed_query(query, &self.endpoints(profile)).await?;
         let filter = build_filter(filters);
-        let points = match mode {
-            SearchMode::Dense => {
-                let vector = self.embed_query(query).await?;
-                self.store.search(vector, filter, limit).await?
-            }
-            SearchMode::Keyword => {
-                self.require_text_queries().await?;
-                self.store.search_keyword(query, filter, limit).await?
-            }
-            SearchMode::Hybrid => {
-                self.require_text_queries().await?;
-                let vector = self.embed_query(query).await?;
-                self.store
-                    .search_hybrid(vector, query, filter, limit, self.config.candidates, self.config.fusion)
-                    .await?
-            }
+        let mut inputs = QueryInputs {
+            text: query,
+            embedded: &embedded,
+            filter: filter.as_ref(),
+            items: None,
         };
+        let items: Option<Vec<String>> = match compile_documents(&self.profiles, profile, &inputs)? {
+            Some(documents) => {
+                let found = store.query(&documents).await?;
+                let keys: Vec<String> = found
+                    .iter()
+                    .filter_map(|(_, payload)| payload.pointer("/zotero/parent_item/key")?.as_str().map(str::to_owned))
+                    .collect();
+                if keys.is_empty() {
+                    return Ok(Vec::new());
+                }
+                Some(keys)
+            }
+            None => None,
+        };
+        inputs.items = items.as_deref();
+        let mut points = store.query(&compile(&self.profiles, profile, &inputs, limit)?).await?;
+        if let Some(stage) = &profile.rerank {
+            let reranker = self.rerankers.get(&stage.reranker).ok_or_else(|| {
+                SearchError::Rerank(RerankError::Transport(format!("reranker {:?} has no client", stage.reranker)))
+            })?;
+            let documents: Vec<String> = points.iter().map(|(_, payload)| rerank_text(payload, &stage.text)).collect();
+            let ranked = reranker.rerank(query, &documents, usize::try_from(limit).unwrap_or(usize::MAX)).await?;
+            let mut slots: Vec<Option<(f32, Value)>> = points.into_iter().map(Some).collect();
+            points = ranked
+                .into_iter()
+                .filter_map(|(at, score)| slots.get_mut(at)?.take().map(|(_, payload)| (score, payload)))
+                .collect();
+        }
+        points.truncate(usize::try_from(limit).unwrap_or(usize::MAX));
         Ok(points.iter().filter_map(|(score, payload)| hit_from_payload(*score, payload)).collect())
     }
 }
@@ -336,28 +504,6 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-
-    #[test]
-    fn search_modes_parse_display_and_default() {
-        assert_eq!(SearchMode::default(), SearchMode::Hybrid);
-        for (text, mode) in
-            [("dense", SearchMode::Dense), ("hybrid", SearchMode::Hybrid), ("keyword", SearchMode::Keyword)]
-        {
-            assert_eq!(serde_json::from_value::<SearchMode>(json!(text)).expect("parses"), mode);
-            assert_eq!(mode.to_string(), text);
-        }
-        assert!(serde_json::from_value::<SearchMode>(json!("sparse")).is_err());
-        assert_eq!(SearchConfig::default().mode, SearchMode::default());
-    }
-
-    #[test]
-    fn old_server_error_names_the_version_and_the_way_out() {
-        let message = SearchError::ServerTooOld("1.19.0".to_owned()).to_string();
-        assert!(
-            message.contains("1.20") && message.contains("1.19.0") && message.contains("mode = \"dense\""),
-            "{message}"
-        );
-    }
 
     #[test]
     fn default_filter_only_excludes_bibliography_chunks() {
@@ -469,7 +615,7 @@ mod tests {
         assert_eq!(
             serde_json::to_value(&hit).expect("serializes"),
             json!({
-                "score": 0.75, "item_key": "ABCD2345", "title": "A Paper", "creators": ["Lovelace, Ada"],
+                "score": 0.75, "level": "chunk", "item_key": "ABCD2345", "title": "A Paper", "creators": ["Lovelace, Ada"],
                 "year": 2019, "item_type": "journalArticle", "attachment_key": "ATTACH01",
                 "heading_path": ["2 Methods"], "pages": [3, 4], "text": "Body text.",
                 "resources": ["laboro://attachments/ATTACH01/pages/3", "laboro://attachments/ATTACH01/pages/4",
@@ -482,10 +628,231 @@ mod tests {
             })
         );
         let sparse = hit_from_payload(0.5, &json!({"zotero": {"parent_item": {"key": "K"}}})).expect("hit");
-        assert_eq!((sparse.title, sparse.year, sparse.text.as_str()), (None, None, ""));
+        assert_eq!((sparse.title, sparse.year, sparse.text), (None, None, None));
         assert!(sparse.resources.is_empty(), "no attachment key, no resource links");
         assert!(sparse.references.is_empty());
         assert!(sparse.links.is_none(), "points indexed before links have none");
         assert!(hit_from_payload(0.5, &json!({"chunk": {"text": "orphan"}})).is_none());
+    }
+
+    mod profiles {
+        use std::collections::BTreeMap;
+
+        use qdrant_client::qdrant::Condition;
+        use serde_json::json;
+
+        use super::super::*;
+        use crate::semantic::embedding::EmbeddingConfig;
+        use crate::semantic::mineru::chunker::ChunkingConfig;
+        use crate::semantic::profiles::{
+            Bm25Config, Composition, DocumentsStage, IndexConfig, Prefetch, RerankStage, VectorConfig,
+        };
+        use crate::semantic::qdrant::{Fusion, query_groups, query_points};
+
+        fn profiles() -> Profiles {
+            let vector = |name: &str, kind: VectorKind, composition: Composition| {
+                (
+                    name.to_owned(),
+                    VectorConfig {
+                        name: name.into(),
+                        kind,
+                        composition,
+                    },
+                )
+            };
+            let chunk = || Composition::Chunk {
+                blocks: None,
+                context: Vec::new(),
+            };
+            let dense = |embedding: &str| VectorKind::Dense {
+                embedding: embedding.into(),
+            };
+            Profiles {
+                embeddings: BTreeMap::from([
+                    ("qwen".to_owned(), EmbeddingConfig::for_test("http://localhost:1/v1", "q")),
+                    ("other".to_owned(), EmbeddingConfig::for_test("http://localhost:2/v1", "o")),
+                ]),
+                vectors: BTreeMap::from([
+                    vector("body", dense("qwen"), chunk()),
+                    vector("keywords", VectorKind::Bm25(Bm25Config::default()), chunk()),
+                    vector(
+                        "paper",
+                        dense("other"),
+                        Composition::Document {
+                            fields: vec!["title".into()],
+                        },
+                    ),
+                ]),
+                indexes: BTreeMap::from([(
+                    "main".to_owned(),
+                    IndexConfig {
+                        name: "main".into(),
+                        collection: "c".into(),
+                        vectors: vec!["body".into(), "keywords".into(), "paper".into()],
+                        chunking: ChunkingConfig::default(),
+                    },
+                )]),
+                ..Profiles::default()
+            }
+        }
+
+        fn profile(prefetch: &[(&str, u64, Level)]) -> RetrievalProfile {
+            RetrievalProfile {
+                name: "p".into(),
+                description: "d".into(),
+                index: "main".into(),
+                prefetch: prefetch
+                    .iter()
+                    .map(|(vector, candidates, level)| Prefetch {
+                        vector: (*vector).into(),
+                        candidates: *candidates,
+                        level: *level,
+                    })
+                    .collect(),
+                fusion: (prefetch.len() > 1).then_some(Fusion::Rrf(None)),
+                rerank: None,
+                group_by_item: false,
+                documents: None,
+            }
+        }
+
+        fn embedded() -> BTreeMap<String, Vec<f32>> {
+            BTreeMap::from([("qwen".to_owned(), vec![1.0, 0.0]), ("other".to_owned(), vec![0.0, 1.0])])
+        }
+
+        #[test]
+        fn hybrid_profile_compiles_to_one_fused_query() {
+            let profiles = profiles();
+            let embedded = embedded();
+            let filter = build_filter(&SemanticFilters {
+                tags: vec!["ml".into()],
+                ..Default::default()
+            });
+            let inputs = QueryInputs {
+                text: "attention",
+                embedded: &embedded,
+                filter: filter.as_ref(),
+                items: None,
+            };
+            let hybrid = profile(&[("body", 50, Level::Chunk), ("keywords", 80, Level::Chunk)]);
+            let query = compile(&profiles, &hybrid, &inputs, 10).expect("compiles");
+            assert_eq!(query.limit, 10);
+            assert_eq!(query.fusion, Some(Fusion::Rrf(None)));
+            assert_eq!(query.branches.len(), 2);
+            assert_eq!(query.branches[0].input, VectorValue::Dense(vec![1.0, 0.0]), "the qwen embedding");
+            assert!(matches!(&query.branches[1].input, VectorValue::Bm25 { text, .. } if text == "attention"));
+            assert_eq!(query.branches.iter().map(|branch| branch.limit).collect::<Vec<_>>(), [50, 80]);
+            for branch in &query.branches {
+                let filter = branch.filter.as_ref().expect("filtered");
+                assert!(filter.must.contains(&Condition::matches("zotero.parent_item.tags", vec!["ml".to_owned()])));
+                assert!(filter.must.contains(&level_condition(Level::Chunk)));
+                assert_eq!(filter.must_not, vec![Condition::matches("chunk.bibliography", true)]);
+            }
+            let request = query_points("c", &query);
+            let using = request.prefetch.iter().map(|prefetch| prefetch.using.as_deref()).collect::<Vec<_>>();
+            assert_eq!(using, [Some("body"), Some("keywords")]);
+            assert!(format!("{:?}", request.prefetch[1].query).contains("qdrant/bm25"), "{request:?}");
+            assert!(format!("{:?}", request.query).contains("Rrf"), "{request:?}");
+            assert_eq!((request.using, request.limit), (None, Some(10)));
+
+            let big = compile(&profiles, &hybrid, &inputs, 100).expect("compiles");
+            assert_eq!(
+                big.branches.iter().map(|branch| branch.limit).collect::<Vec<_>>(),
+                [100, 100],
+                "max(candidates, limit)"
+            );
+        }
+
+        #[test]
+        fn single_prefetch_queries_its_vector_directly_and_groups_by_item() {
+            let profiles = profiles();
+            let embedded = embedded();
+            let inputs = QueryInputs {
+                text: "q",
+                embedded: &embedded,
+                filter: None,
+                items: None,
+            };
+            let papers = RetrievalProfile {
+                group_by_item: true,
+                ..profile(&[("paper", 50, Level::Document)])
+            };
+            let query = compile(&profiles, &papers, &inputs, 5).expect("compiles");
+            assert_eq!(query.fusion, None);
+            assert_eq!(query.group_by.as_deref(), Some("zotero.parent_item.key"));
+            assert_eq!(query.branches[0].input, VectorValue::Dense(vec![0.0, 1.0]), "the other endpoint");
+            assert_eq!(
+                query.branches[0].filter.as_ref().map(|filter| filter.must.clone()),
+                Some(vec![level_condition(Level::Document)])
+            );
+            let request = query_groups("c", &query, "zotero.parent_item.key");
+            assert_eq!(request.using.as_deref(), Some("paper"));
+            assert_eq!(request.group_by, "zotero.parent_item.key");
+            assert_eq!((request.group_size, request.limit), (Some(1), Some(5)));
+            assert!(request.prefetch.is_empty());
+        }
+
+        #[test]
+        fn documents_stage_restricts_the_main_query_to_its_items() {
+            let profiles = profiles();
+            let embedded = embedded();
+            let in_papers = RetrievalProfile {
+                documents: Some(DocumentsStage {
+                    vector: "paper".into(),
+                    candidates: 10,
+                }),
+                ..profile(&[("body", 50, Level::Chunk)])
+            };
+            let mut inputs = QueryInputs {
+                text: "q",
+                embedded: &embedded,
+                filter: None,
+                items: None,
+            };
+            let documents = compile_documents(&profiles, &in_papers, &inputs).expect("compiles").expect("a stage");
+            assert_eq!(documents.limit, 10);
+            assert_eq!(documents.branches[0].vector, "paper");
+            assert_eq!(
+                documents.branches[0].filter.as_ref().map(|filter| filter.must.clone()),
+                Some(vec![level_condition(Level::Document)])
+            );
+            let items = vec!["ITEM0001".to_owned(), "ITEM0002".to_owned()];
+            inputs.items = Some(&items);
+            let main = compile(&profiles, &in_papers, &inputs, 10).expect("compiles");
+            let must = main.branches[0].filter.as_ref().map(|filter| filter.must.clone()).unwrap_or_default();
+            assert!(must.contains(&Condition::matches("zotero.parent_item.key", items.clone())), "{must:?}");
+            assert!(
+                compile_documents(&profiles, &profile(&[("body", 5, Level::Chunk)]), &inputs).expect("ok").is_none()
+            );
+        }
+
+        #[test]
+        fn rerank_fetches_its_candidates_and_sees_the_selected_text() {
+            let profiles = profiles();
+            let embedded = embedded();
+            let inputs = QueryInputs {
+                text: "q",
+                embedded: &embedded,
+                filter: None,
+                items: None,
+            };
+            let reranked = RetrievalProfile {
+                rerank: Some(RerankStage {
+                    reranker: "bge".into(),
+                    candidates: 40,
+                    text: vec![RerankText::Title, RerankText::Headings, RerankText::Text],
+                }),
+                ..profile(&[("body", 20, Level::Chunk)])
+            };
+            let query = compile(&profiles, &reranked, &inputs, 10).expect("compiles");
+            assert_eq!((query.limit, query.branches[0].limit), (40, 40));
+            let payload = json!({"zotero": {"parent_item": {"title": "A Paper", "abstractNote": "Abs."}},
+                                 "chunk": {"heading_path": ["2 Methods", "2.1 Data"], "text": "Body."}});
+            assert_eq!(
+                rerank_text(&payload, &[RerankText::Title, RerankText::Headings, RerankText::Text]),
+                "A Paper\n\n2 Methods > 2.1 Data\n\nBody."
+            );
+            assert_eq!(rerank_text(&payload, &[RerankText::Title, RerankText::Abstract]), "A Paper\n\nAbs.");
+        }
     }
 }

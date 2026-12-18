@@ -4,15 +4,17 @@
 //! case-sensitive namespaced keys. Fallible cross-field checks are validated
 //! during resolution, not here.
 
+use std::collections::BTreeMap;
+
 use reqwest::Url;
 use serde::Deserialize;
 
-use crate::semantic::embedding::EmbedPart;
+use crate::semantic::embedding::EmbeddingApi;
 use crate::semantic::enrich::Target;
 use crate::semantic::mineru::chunker::BibliographyPolicy;
 use crate::semantic::mineru::{MineruOcrMode, MineruTier};
-use crate::semantic::qdrant::DEFAULT_KEYWORD_STOPWORDS;
-use crate::semantic::search::{DEFAULT_CANDIDATES, SearchMode};
+use crate::semantic::profiles::{ContextPart, Level, RerankText};
+use crate::semantic::rerank::RerankApi;
 use crate::zotero::indexing_source::LibraryType;
 
 /// Whole-root TOML view.
@@ -28,17 +30,26 @@ pub(crate) struct RootRaw {
     /// Optional: every key has a default.
     #[serde(default)]
     pub(crate) chunking: Option<ChunkingRaw>,
-    /// Absent until configured: `model` has no default.
+    /// Named embedding endpoints, `[embeddings.NAME]`.
     #[serde(default)]
-    pub(crate) embedding: Option<EmbeddingRaw>,
+    pub(crate) embeddings: BTreeMap<String, EmbeddingRaw>,
+    /// Named vectors, `[vectors.NAME]`.
+    #[serde(default)]
+    pub(crate) vectors: BTreeMap<String, VectorRaw>,
+    /// Named indexes (one Qdrant collection each), `[indexes.NAME]`.
+    #[serde(default)]
+    pub(crate) indexes: BTreeMap<String, IndexRaw>,
     /// Absent means enrichment is disabled: `model` has no default.
     #[serde(default)]
     pub(crate) enrichment: Option<EnrichmentRaw>,
     #[serde(default)]
     pub(crate) qdrant: Option<QdrantRaw>,
-    /// Optional: every key has a default.
+    /// Named reranking endpoints, `[rerankers.NAME]`.
     #[serde(default)]
-    pub(crate) search: Option<SearchRaw>,
+    pub(crate) rerankers: BTreeMap<String, RerankerRaw>,
+    /// `[retrieval]` with its `[retrieval.NAME]` profiles.
+    #[serde(default)]
+    pub(crate) retrieval: Option<RetrievalRaw>,
     /// Optional: every key has a default.
     #[serde(default)]
     pub(crate) translator: Option<TranslatorRaw>,
@@ -88,10 +99,12 @@ pub(crate) struct MineruRaw {
     pub(crate) concurrency: usize,
 }
 
-/// The `[embedding]` namespace: one OpenAI-compatible embeddings endpoint.
+/// One `[embeddings.NAME]`: an embedding endpoint and model.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct EmbeddingRaw {
+    #[serde(default)]
+    pub(crate) api: EmbeddingApi,
     #[serde(default, deserialize_with = "optional_absolute_url")]
     pub(crate) base_url: Option<Url>,
     pub(crate) model: String,
@@ -110,9 +123,181 @@ pub(crate) struct EmbeddingRaw {
     /// Prepended to document texts before embedding (instruction-tuned models).
     #[serde(default)]
     pub(crate) document_prefix: String,
-    /// Parts composed into the embedded text besides the chunk text.
-    #[serde(default = "default_embed_parts")]
-    pub(crate) embed_parts: Vec<EmbedPart>,
+}
+
+/// `[vectors.NAME].type`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum VectorTypeRaw {
+    Dense,
+    Bm25,
+}
+
+/// One `[vectors.NAME]`: what one named vector holds. Level-specific keys are checked during
+/// resolution, so that errors can name the key and the level.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct VectorRaw {
+    pub(crate) r#type: VectorTypeRaw,
+    pub(crate) level: Level,
+    /// Dense only: the `[embeddings.NAME]` that embeds the text.
+    #[serde(default)]
+    pub(crate) embedding: Option<String>,
+    /// Chunk level: MinerU block types whose content is embedded; default all kept.
+    #[serde(default)]
+    pub(crate) blocks: Option<Vec<String>>,
+    /// Chunk level: context lines before the content.
+    #[serde(default)]
+    pub(crate) context: Option<Vec<ContextPart>>,
+    /// Document level: Zotero fields, one labelled line each.
+    #[serde(default)]
+    pub(crate) fields: Option<Vec<String>>,
+    /// BM25 only: Snowball language or `none`.
+    #[serde(default)]
+    pub(crate) language: Option<String>,
+    /// BM25 only: extra stopwords.
+    #[serde(default)]
+    pub(crate) stopwords: Option<Vec<String>>,
+}
+
+/// One `[indexes.NAME]`: a Qdrant collection and its vectors.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct IndexRaw {
+    pub(crate) collection: String,
+    pub(crate) vectors: Vec<String>,
+    /// Overrides of `[chunking]` keys for this index.
+    #[serde(default)]
+    pub(crate) chunking: Option<ChunkingOverrideRaw>,
+}
+
+/// `[indexes.NAME].chunking`: any `[chunking]` key.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ChunkingOverrideRaw {
+    #[serde(default)]
+    pub(crate) drop: Option<Vec<String>>,
+    #[serde(default)]
+    pub(crate) bibliography: Option<BibliographyPolicy>,
+    #[serde(default)]
+    pub(crate) target_chars: Option<usize>,
+    #[serde(default)]
+    pub(crate) max_chars: Option<usize>,
+    #[serde(default)]
+    pub(crate) min_chars: Option<usize>,
+}
+
+/// One `[rerankers.NAME]`: a reranking endpoint.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RerankerRaw {
+    #[serde(default)]
+    pub(crate) api: RerankApi,
+    #[serde(deserialize_with = "absolute_url")]
+    pub(crate) base_url: Url,
+    pub(crate) model: String,
+    #[serde(default)]
+    pub(crate) api_key_env: Option<String>,
+    /// Requests in flight.
+    #[serde(default = "default_request_concurrency")]
+    pub(crate) concurrency: usize,
+}
+
+/// `[retrieval]`: `default` and one table per profile. Profile names are table keys, so the
+/// namespace is read as a map and each profile is parsed strictly.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct RetrievalRaw {
+    pub(crate) default: Option<String>,
+    /// Every key except `default`: `[retrieval.NAME]`.
+    pub(crate) profiles: BTreeMap<String, ProfileRaw>,
+}
+
+impl<'de> Deserialize<'de> for RetrievalRaw {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        use serde::de::Error;
+        let table = BTreeMap::<String, toml::Value>::deserialize(deserializer)?;
+        let mut raw = Self {
+            default: None,
+            profiles: BTreeMap::new(),
+        };
+        for (key, value) in table {
+            match (key.as_str(), value) {
+                ("default", toml::Value::String(name)) => raw.default = Some(name),
+                ("default", _) => return Err(Error::custom("retrieval.default must be a profile name")),
+                (_, value @ toml::Value::Table(_)) => {
+                    let profile = ProfileRaw::deserialize(value)
+                        .map_err(|error| Error::custom(format!("retrieval.{key}: {}", error.message())))?;
+                    raw.profiles.insert(key, profile);
+                }
+                (_, _) => {
+                    return Err(Error::custom(format!(
+                        "unknown field `retrieval.{key}`: [retrieval] takes `default` and [retrieval.NAME] profile tables"
+                    )));
+                }
+            }
+        }
+        Ok(raw)
+    }
+}
+
+/// How a profile fuses several prefetches.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum FusionRaw {
+    Rrf,
+    Dbsf,
+}
+
+/// One `[retrieval.NAME]`.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ProfileRaw {
+    pub(crate) description: String,
+    pub(crate) index: String,
+    pub(crate) prefetch: Vec<PrefetchRaw>,
+    #[serde(default)]
+    pub(crate) fusion: Option<FusionRaw>,
+    /// Only with `fusion = "rrf"`; Qdrant's default applies when unset.
+    #[serde(default)]
+    pub(crate) rrf_k: Option<u32>,
+    #[serde(default)]
+    pub(crate) rerank: Option<RerankStageRaw>,
+    #[serde(default)]
+    pub(crate) group_by_item: bool,
+    #[serde(default)]
+    pub(crate) documents: Option<DocumentsRaw>,
+}
+
+/// One entry of `prefetch`.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct PrefetchRaw {
+    pub(crate) vector: String,
+    #[serde(default = "default_candidates")]
+    pub(crate) candidates: u64,
+}
+
+/// A profile's `rerank`.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RerankStageRaw {
+    pub(crate) reranker: String,
+    #[serde(default = "default_candidates")]
+    pub(crate) candidates: u64,
+    #[serde(default = "default_rerank_text")]
+    pub(crate) text: Vec<RerankText>,
+}
+
+/// A profile's `documents` stage.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct DocumentsRaw {
+    pub(crate) vector: String,
+    #[serde(default = "default_document_candidates")]
+    pub(crate) candidates: u64,
 }
 
 /// The `[enrichment]` namespace: one OpenAI-compatible chat endpoint.
@@ -164,57 +349,14 @@ impl Default for ChunkingRaw {
     }
 }
 
-/// The `[qdrant]` namespace: one collection per configuration file.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+/// The `[qdrant]` namespace: the server; collections are named by `[indexes.NAME]`.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct QdrantRaw {
     #[serde(default, deserialize_with = "optional_absolute_url")]
     pub(crate) url: Option<Url>,
     #[serde(default)]
-    pub(crate) collection: Option<String>,
-    #[serde(default)]
     pub(crate) api_key_env: Option<String>,
-}
-
-/// How `[search].fusion` combines dense and keyword candidates.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum FusionRaw {
-    #[default]
-    Rrf,
-    Dbsf,
-}
-
-/// The `[search]` namespace: retrieval mode, fusion and the BM25 index settings.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct SearchRaw {
-    #[serde(default)]
-    pub(crate) mode: SearchMode,
-    #[serde(default)]
-    pub(crate) fusion: FusionRaw,
-    /// Only with `fusion = "rrf"`; Qdrant's default applies when unset.
-    #[serde(default)]
-    pub(crate) rrf_k: Option<u32>,
-    #[serde(default = "default_candidates")]
-    pub(crate) candidates: u64,
-    #[serde(default = "default_keyword_language")]
-    pub(crate) keyword_language: String,
-    #[serde(default = "default_keyword_stopwords")]
-    pub(crate) keyword_stopwords: Vec<String>,
-}
-
-impl Default for SearchRaw {
-    fn default() -> Self {
-        Self {
-            mode: SearchMode::default(),
-            fusion: FusionRaw::default(),
-            rrf_k: None,
-            candidates: default_candidates(),
-            keyword_language: default_keyword_language(),
-            keyword_stopwords: default_keyword_stopwords(),
-        }
-    }
 }
 
 /// The `[translator]` namespace: a separately operated Zotero translation server.
@@ -251,16 +393,19 @@ pub(crate) fn default_library_id() -> u64 {
     0
 }
 
+/// Candidates per prefetch branch and per rerank stage.
+pub(crate) const DEFAULT_CANDIDATES: u64 = 50;
+
 fn default_candidates() -> u64 {
     DEFAULT_CANDIDATES
 }
 
-fn default_keyword_language() -> String {
-    crate::semantic::qdrant::KeywordConfig::default().language
+fn default_document_candidates() -> u64 {
+    10
 }
 
-fn default_keyword_stopwords() -> Vec<String> {
-    DEFAULT_KEYWORD_STOPWORDS.iter().map(|word| (*word).to_owned()).collect()
+fn default_rerank_text() -> Vec<RerankText> {
+    vec![RerankText::Title, RerankText::Headings, RerankText::Text]
 }
 
 fn default_translator_timeout_seconds() -> u64 {
@@ -281,10 +426,6 @@ fn default_request_concurrency() -> usize {
 
 fn default_embedding_batch_size() -> usize {
     32
-}
-
-fn default_embed_parts() -> Vec<EmbedPart> {
-    vec![EmbedPart::Title, EmbedPart::Headings, EmbedPart::Enrichment]
 }
 
 fn default_enrichment_targets() -> Vec<Target> {

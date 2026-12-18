@@ -1,15 +1,17 @@
-//! `index sync`: converge the Qdrant collection to the Zotero library.
+//! `index sync`: converge each configured index's Qdrant collection to the Zotero library.
 //!
-//! Per target, [`classify`] compares the attachment's fingerprint with what the
-//! collection stores; only changed targets are extracted, chunked, embedded and
-//! upserted, then their stale points are deleted. Every write is idempotent
-//! (deterministic point IDs), so a rerun after any interruption converges.
-//! [`plan_deletions`] decides which indexed attachments an unscoped sync removes.
+//! Per target and index, [`classify`] compares the attachment's fingerprint for that index with
+//! what the index's collection stores; only changed targets are extracted, chunked (once per
+//! distinct chunking), enriched, embedded (once per vector, through the [`EmbeddingCache`]) and
+//! upserted, then their stale points are deleted. Every write is idempotent (deterministic point
+//! IDs), so a rerun after any interruption converges. [`plan_deletions`] decides which indexed
+//! attachments and items an unscoped sync removes.
 //!
 //! Targets run through the concurrent [`pipeline`]: extraction runs ahead while earlier targets
-//! are chunked, enriched, embedded and written. An attachment's points are upserted only once all
-//! of them are embedded, a failure fails only its attachment, and deletions of absent attachments
-//! run after every target has finished.
+//! are chunked, enriched, embedded and written. An attachment's points in one index are upserted
+//! only once all of them are embedded, a failure fails only that attachment in that index, and
+//! deletions of absent attachments run after every target has finished. Document points (one per
+//! item, from its metadata) are written after the targets, in batches.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
@@ -18,21 +20,23 @@ use anyhow::Context as _;
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
-use crate::semantic::embedding::{EmbeddingClient, EmbeddingConfig};
+use crate::semantic::embedding::EmbeddingClient;
+use crate::semantic::embedding_cache::{self, EmbeddingCache};
 use crate::semantic::enrich::{EnrichStats, Enricher, EnrichmentConfig};
 use crate::semantic::extract::{
     ExtractPlan, ExtractService, ITEM_NOT_FOUND, Prepared, SelectorUnion, TargetRow, TargetStatus, no_chunks,
 };
-use crate::semantic::index::{self, FingerprintInputs, IndexStamp};
-use crate::semantic::links::AttachmentLinks;
+use crate::semantic::index::{self, DocumentFingerprintInputs, FingerprintInputs, IndexStamp};
+use crate::semantic::links::{AttachmentLinks, item_links};
 use crate::semantic::mineru::MineruConfig;
-use crate::semantic::mineru::chunker::{CHUNKER_VERSION, ChunkingConfig, chunk_document};
+use crate::semantic::mineru::chunker::{CHUNKER_VERSION, Chunk, ChunkingConfig, chunk_document};
 use crate::semantic::mineru::document;
 use crate::semantic::pages::PageCount;
 use crate::semantic::payload::{attachment_payload, parent_item_payload};
 use crate::semantic::pipeline;
+use crate::semantic::profiles::{IndexConfig, Level, Profiles, VectorConfig, VectorKind};
 use crate::semantic::progress::{Lane, Progress, Stage, Step, TargetId, TargetWeight};
-use crate::semantic::qdrant::{IndexedAttachment, KeywordConfig, Point, QdrantStore};
+use crate::semantic::qdrant::{IndexedAttachment, IndexedState, Point, QdrantStore, VectorSchema, VectorValue};
 use crate::text::safe_text;
 use crate::zotero::indexing::IndexingSource;
 use crate::zotero::indexing_source::LibraryIdentity;
@@ -40,7 +44,10 @@ use crate::zotero::indexing_source::LibraryIdentity;
 /// A deletion set larger than this and larger than half of the indexed attachments needs `--force`.
 const DELETION_GUARD_MIN: usize = 10;
 
-/// What sync does for one target.
+/// Zotero item types that never get a document point.
+const NON_DOCUMENT_TYPES: [&str; 3] = ["attachment", "note", "annotation"];
+
+/// What sync does for one target in one index.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Action {
     /// Nothing is indexed for the attachment yet.
@@ -92,8 +99,8 @@ pub(crate) enum Deletion {
     IncompleteListing,
 }
 
-/// Indexed attachments absent from the library listing. An empty listing deletes nothing and a
-/// large deletion set needs `force`.
+/// Indexed keys absent from the library listing. An empty listing deletes nothing and a large
+/// deletion set needs `force`.
 pub(crate) fn plan_deletions(
     listed: &BTreeSet<String>,
     indexed: &BTreeMap<String, IndexedAttachment>,
@@ -116,37 +123,80 @@ pub(crate) fn plan_deletions(
 /// Fixed inputs of one sync run.
 pub(crate) struct Settings<'a> {
     pub(crate) library: LibraryIdentity,
-    pub(crate) embedding: &'a EmbeddingConfig,
     pub(crate) mineru: &'a MineruConfig,
-    pub(crate) chunking: &'a ChunkingConfig,
     /// `None` while `[enrichment]` is absent.
     pub(crate) enrichment: Option<&'a EnrichmentConfig>,
-    /// BM25 settings of the `chunk.text` index.
-    pub(crate) keyword: &'a KeywordConfig,
+    pub(crate) profiles: &'a Profiles,
+    /// The indexes the run converges: every configured one, or those named by `--index`.
+    pub(crate) indexes: &'a [IndexConfig],
+}
+
+impl Settings<'_> {
+    /// The index's vectors of one level, in configuration order.
+    fn vectors_at<'v>(&'v self, index: &'v IndexConfig, level: Level) -> Vec<&'v VectorConfig> {
+        self.profiles.vectors_of(index).filter(|vector| vector.level() == level).collect()
+    }
+
+    fn definitions(&self, index: &IndexConfig, level: Level) -> Vec<Value> {
+        self.vectors_at(index, level).into_iter().map(|vector| self.profiles.definition(vector)).collect()
+    }
+}
+
+/// The named vectors an index's collection holds; dense sizes come from `size` (by endpoint name),
+/// `None` accepting any existing size.
+pub(crate) fn vector_schema(
+    profiles: &Profiles,
+    index: &IndexConfig,
+    size: &dyn Fn(&str) -> Option<u64>,
+) -> VectorSchema {
+    let mut schema = VectorSchema::default();
+    for vector in profiles.vectors_of(index) {
+        match &vector.kind {
+            VectorKind::Dense {
+                embedding,
+            } => {
+                schema.dense.insert(vector.name.clone(), size(embedding));
+            }
+            VectorKind::Bm25(_) => {
+                schema.bm25.insert(vector.name.clone());
+            }
+        }
+    }
+    schema
 }
 
 pub(crate) enum Mode<'a> {
-    /// Reads Zotero, the cache and the collection only.
+    /// Reads Zotero, the caches and the collections only; never contacts an endpoint.
     DryRun,
     Write {
-        embedder: &'a EmbeddingClient,
+        /// Clients of the embedding endpoints the selected indexes use, by endpoint name.
+        embedders: &'a BTreeMap<String, EmbeddingClient>,
+        cache: &'a EmbeddingCache,
         /// Present when `[enrichment]` is configured.
         enricher: Option<&'a Enricher>,
         force: bool,
-        /// Drop and recreate the collection first.
+        /// Drop and recreate the selected collections first.
         rebuild: bool,
     },
+}
+
+/// What one index did with one target.
+#[derive(Debug)]
+pub(crate) struct IndexOutcome {
+    pub(crate) index: String,
+    pub(crate) action: Action,
+    /// Point count (re-indexed targets) or the error text.
+    pub(crate) result: Result<usize, String>,
 }
 
 /// One processed target, reported as it finishes.
 #[derive(Debug)]
 pub(crate) struct Outcome {
-    pub(crate) action: Action,
     pub(crate) title: String,
     pub(crate) attachment_key: String,
-    /// Chunk count (re-indexed targets) or the error text.
-    pub(crate) result: Result<usize, String>,
-    /// Enrichment requests and cache hits of a re-indexed target, when enrichment ran.
+    /// The indexes whose action was not `unchanged`.
+    pub(crate) indexes: Vec<IndexOutcome>,
+    /// Enrichment requests and cache hits, when enrichment ran.
     pub(crate) enrichment: Option<EnrichStats>,
     pub(crate) elapsed: Duration,
 }
@@ -154,27 +204,34 @@ pub(crate) struct Outcome {
 impl Outcome {
     /// One progress line: no secrets and no local paths.
     pub(crate) fn line(&self) -> String {
-        let detail = match (&self.result, self.action.needs_embedding()) {
-            (Ok(chunks), true) => match self.enrichment {
-                Some(stats) => {
-                    format!("{chunks} chunks (enrichment: {} requests, {} cached)", stats.requests, stats.cache_hits)
-                }
-                None => format!("{chunks} chunks"),
-            },
-            (Ok(_), false) => "ok".to_owned(),
-            (Err(error), _) => format!("FAILED: {}", safe_text(error)),
-        };
+        let details: Vec<String> = self
+            .indexes
+            .iter()
+            .map(|outcome| {
+                let detail = match (&outcome.result, outcome.action.needs_embedding()) {
+                    (Ok(points), true) => format!("{points} points"),
+                    (Ok(_), false) => "ok".to_owned(),
+                    (Err(error), _) => format!("FAILED: {}", safe_text(error)),
+                };
+                format!("{}: {} {detail}", outcome.index, outcome.action.label())
+            })
+            .collect();
+        let enrichment = self
+            .enrichment
+            .map(|stats| format!(" (enrichment: {} requests, {} cached)", stats.requests, stats.cache_hits))
+            .unwrap_or_default();
         format!(
-            "index: {} {} [{}] {detail} ({:.1}s)",
-            self.action.label(),
+            "index: {} [{}] {}{enrichment} ({:.1}s)",
             safe_text(&self.title),
             self.attachment_key,
+            details.join("; "),
             self.elapsed.as_secs_f32()
         )
     }
 }
 
-/// Counts for the final summary line and the exit status.
+/// Counts for the final summary line and the exit status. Attachment counts are per attachment
+/// and index.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct Summary {
     pub(crate) indexed: usize,
@@ -182,6 +239,9 @@ pub(crate) struct Summary {
     pub(crate) metadata_updated: usize,
     pub(crate) unchanged: usize,
     pub(crate) skipped: usize,
+    /// Document points written (or, in a dry run, to write).
+    pub(crate) documents: usize,
+    /// Attachments and items whose points were deleted.
     pub(crate) deleted: usize,
     pub(crate) failed: usize,
     pub(crate) refused_deletions: usize,
@@ -199,13 +259,14 @@ impl Summary {
             "index: summary"
         };
         format!(
-            "{prefix}: indexed={} reindexed={} updated-metadata={} unchanged={} skipped={} deleted={} failed={} \
-             refused-deletions={}",
+            "{prefix}: indexed={} reindexed={} updated-metadata={} unchanged={} skipped={} documents={} \
+             deleted={} failed={} refused-deletions={}",
             self.indexed,
             self.reindexed,
             self.metadata_updated,
             self.unchanged,
             self.skipped,
+            self.documents,
             self.deleted,
             self.failed,
             self.refused_deletions
@@ -213,20 +274,21 @@ impl Summary {
     }
 
     /// Label and count rows for the summary table, in the order of [`Summary::line`].
-    pub(crate) fn rows(&self) -> [(&'static str, usize); 8] {
+    pub(crate) fn rows(&self) -> [(&'static str, usize); 9] {
         [
             ("indexed", self.indexed),
             ("reindexed", self.reindexed),
             ("updated metadata", self.metadata_updated),
             ("unchanged", self.unchanged),
             ("skipped", self.skipped),
+            ("document points", self.documents),
             ("deleted", self.deleted),
             ("failed", self.failed),
             ("refused deletions", self.refused_deletions),
         ]
     }
 
-    /// Counts one finished target: its action when it succeeded, a failure otherwise.
+    /// Counts one finished target in one index: its action when it succeeded, a failure otherwise.
     fn record(&mut self, action: Action, succeeded: bool) {
         if succeeded {
             self.count(action);
@@ -243,39 +305,101 @@ impl Summary {
             Action::Unchanged => self.unchanged += 1,
         }
     }
+
+    fn deletion(&mut self, deletion: &Deletion, what: &str, index: &str, dry_run: bool, progress: &dyn Progress) {
+        match deletion {
+            Deletion::Delete(keys) => self.deleted += keys.len(),
+            Deletion::Refused(count) => {
+                progress.note(&if dry_run {
+                    format!("{index}: deletion of {count} {what} would be refused without --force")
+                } else {
+                    format!("index: {index}: refused to delete {count} {what}; rerun with --force if intended")
+                });
+                self.refused_deletions += count;
+            }
+            Deletion::IncompleteListing => {
+                progress.note(&format!("index: {index}: deletion skipped: the attachment listing is incomplete"));
+            }
+        }
+    }
 }
 
-struct Planned<'a> {
-    row: &'a TargetRow,
+/// One target's fingerprint and action in one index.
+struct IndexAction {
+    /// Position in [`Settings::indexes`].
+    index: usize,
     fingerprint: String,
     action: Action,
 }
 
+struct Planned<'a> {
+    row: &'a TargetRow,
+    /// Only indexes with chunk-level vectors.
+    indexes: Vec<IndexAction>,
+}
+
 impl Planned<'_> {
-    /// The target is (re-)embedded and has no cached MinerU result yet.
+    fn needs_embedding(&self) -> bool {
+        self.indexes.iter().any(|index| index.action.needs_embedding())
+    }
+
+    /// The target is (re-)embedded somewhere and has no cached MinerU result yet.
     fn needs_extraction(&self) -> bool {
-        self.action.needs_embedding() && !self.row.is_cached()
+        self.needs_embedding() && !self.row.is_cached()
+    }
+
+    fn is_unchanged(&self) -> bool {
+        self.indexes.iter().all(|index| index.action == Action::Unchanged)
     }
 }
 
+/// One item's document point in one index.
+struct DocumentTarget {
+    key: String,
+    parent_item: Value,
+    links: Value,
+    fingerprint: String,
+}
+
+/// What sync does with the document points of one index.
+struct DocumentPlan {
+    /// Position in [`Settings::indexes`].
+    index: usize,
+    write: Vec<DocumentTarget>,
+    /// Items whose current point exists next to stale ones: `(key, fingerprint)`.
+    stale: Vec<(String, String)>,
+    unchanged: usize,
+    /// Items in scope that no longer qualify (no title, or not a regular item) but have points.
+    unqualified: Vec<String>,
+    /// The deletion check of an unscoped sync.
+    deletion: Option<Deletion>,
+}
+
 /// What sync would do with a listing: the classified targets, the report lines of the rows that
-/// are no targets, and the deletion check of an unscoped sync. Pure: the dry run, the write run
-/// and `index status` all classify through it.
+/// are no targets, the document plans and the deletion checks of an unscoped sync. Pure: the dry
+/// run, the write run and `index status` all classify through it.
 pub(crate) struct Classification<'a> {
     planned: Vec<Planned<'a>>,
     /// Lines for failed listings or lookups and for skipped attachments, in listing order.
     notes: Vec<String>,
     failed: usize,
     skipped: usize,
-    deletion: Option<Deletion>,
+    /// Per index: the attachment deletion check of an unscoped sync.
+    deletions: Vec<Option<Deletion>>,
+    documents: Vec<DocumentPlan>,
 }
 
-/// Classifies every listed row against the collection `state`. `dimension` is the dense size the
-/// fingerprints use (`None` while no collection exists); `all` enables the deletion check.
+/// Whether an item gets a document point: a regular item with a title.
+fn documentable(data: &Value) -> bool {
+    let regular = data.get("itemType").and_then(Value::as_str).is_some_and(|kind| !NON_DOCUMENT_TYPES.contains(&kind));
+    regular && data.get("title").and_then(Value::as_str).is_some_and(|title| !title.trim().is_empty())
+}
+
+/// Classifies every listed row and item against the indexes' `states` (aligned with
+/// [`Settings::indexes`]); `all` enables the deletion checks.
 pub(crate) fn classify_targets<'a>(
     plan: &'a ExtractPlan,
-    state: &BTreeMap<String, IndexedAttachment>,
-    dimension: Option<usize>,
+    states: &[IndexedState],
     settings: &Settings<'_>,
     all: bool,
     force: bool,
@@ -285,8 +409,11 @@ pub(crate) fn classify_targets<'a>(
         notes: Vec::new(),
         failed: 0,
         skipped: 0,
-        deletion: None,
+        deletions: Vec::new(),
+        documents: Vec::new(),
     };
+    let chunk_definitions: Vec<Vec<Value>> =
+        settings.indexes.iter().map(|index| settings.definitions(index, Level::Chunk)).collect();
     for row in &plan.rows {
         let Some(prepared) = &row.prepared else {
             // Rows without a key come from failed listings or lookups; the rest are skipped.
@@ -309,38 +436,136 @@ pub(crate) fn classify_targets<'a>(
             }
             continue;
         };
-        let fingerprint = fingerprint_for(prepared, settings, dimension.unwrap_or(0));
         let parent_item = parent_item_payload(&prepared.parent.data);
         let links = AttachmentLinks::new(settings.library, &prepared.parent.key, &row.attachment_key);
-        let action = classify(&fingerprint, &index::parent_hash(&parent_item, &links), state.get(&row.attachment_key));
+        let parent_hash = index::parent_hash(&parent_item, &links.shared());
+        let indexes = settings
+            .indexes
+            .iter()
+            .enumerate()
+            .filter(|(position, _)| !chunk_definitions[*position].is_empty())
+            .map(|(position, config)| {
+                let fingerprint = fingerprint_for(prepared, settings, config, chunk_definitions[position].clone());
+                let indexed = states.get(position).and_then(|state| state.attachments.get(&row.attachment_key));
+                IndexAction {
+                    index: position,
+                    action: classify(&fingerprint, &parent_hash, indexed),
+                    fingerprint,
+                }
+            })
+            .collect();
         classification.planned.push(Planned {
             row,
-            fingerprint,
-            action,
+            indexes,
         });
     }
-    classification.deletion = all.then(|| {
-        let listed: BTreeSet<String> = plan
-            .rows
-            .iter()
-            .filter(|row| !row.attachment_key.is_empty() && row.status != TargetStatus::Skipped)
-            .map(|row| row.attachment_key.clone())
-            .collect();
-        let complete = plan.rows.iter().all(|row| !row.attachment_key.is_empty());
-        plan_deletions(&listed, state, complete, force)
-    });
+    let listed: BTreeSet<String> = plan
+        .rows
+        .iter()
+        .filter(|row| !row.attachment_key.is_empty() && row.status != TargetStatus::Skipped)
+        .map(|row| row.attachment_key.clone())
+        .collect();
+    let complete = plan.rows.iter().all(|row| !row.attachment_key.is_empty());
+    let empty = IndexedState::default();
+    for (position, config) in settings.indexes.iter().enumerate() {
+        let state = states.get(position).unwrap_or(&empty);
+        let has_chunks = !chunk_definitions[position].is_empty();
+        classification
+            .deletions
+            .push((all && has_chunks).then(|| plan_deletions(&listed, &state.attachments, complete, force)));
+        let definitions = settings.definitions(config, Level::Document);
+        if !definitions.is_empty() {
+            classification.documents.push(plan_documents(plan, state, settings, position, definitions, all, force));
+        }
+    }
     classification
 }
 
+fn plan_documents(
+    plan: &ExtractPlan,
+    state: &IndexedState,
+    settings: &Settings<'_>,
+    position: usize,
+    definitions: Vec<Value>,
+    all: bool,
+    force: bool,
+) -> DocumentPlan {
+    let mut documents = DocumentPlan {
+        index: position,
+        write: Vec::new(),
+        stale: Vec::new(),
+        unchanged: 0,
+        unqualified: Vec::new(),
+        deletion: None,
+    };
+    let mut listed = BTreeSet::new();
+    for parent in &plan.parents {
+        if !documentable(&parent.data) {
+            if state.documents.contains_key(&parent.key) {
+                documents.unqualified.push(parent.key.clone());
+            }
+            continue;
+        }
+        listed.insert(parent.key.clone());
+        let parent_item = parent_item_payload(&parent.data);
+        let links = item_links(settings.library, &parent.key);
+        let parent_hash = index::parent_hash(&parent_item, &links);
+        let fingerprint = index::document_fingerprint(&DocumentFingerprintInputs {
+            item_key: &parent.key,
+            parent_hash: &parent_hash,
+            payload_version: index::PAYLOAD_VERSION,
+            vectors: definitions.clone(),
+        });
+        match state.documents.get(&parent.key) {
+            Some(indexed) if indexed.fingerprints.contains(&fingerprint) => {
+                if indexed.fingerprints.len() > 1 {
+                    documents.stale.push((parent.key.clone(), fingerprint));
+                } else {
+                    documents.unchanged += 1;
+                }
+            }
+            _ => documents.write.push(DocumentTarget {
+                key: parent.key.clone(),
+                parent_item,
+                links,
+                fingerprint,
+            }),
+        }
+    }
+    // The parent listing either succeeded as a whole or failed the run.
+    documents.deletion = all.then(|| plan_deletions(&listed, &state.documents, true, force));
+    documents
+}
+
 impl Classification<'_> {
-    /// The counts `index status` reports. Classify with `force` so that the deletion check counts
-    /// every attachment missing from the listing instead of refusing.
-    pub(crate) fn coverage(&self) -> Coverage {
-        Coverage::count(self.planned.iter().map(|item| item.action), self.skipped, self.failed, self.deletion.as_ref())
+    /// The counts `index status` reports for the index at `position` of [`Settings::indexes`].
+    /// Classify with `force` so that the deletion checks count every attachment and item missing
+    /// from the listing instead of refusing.
+    pub(crate) fn coverage(&self, position: usize) -> Coverage {
+        let actions = self
+            .planned
+            .iter()
+            .flat_map(|item| item.indexes.iter().filter(|index| index.index == position).map(|index| index.action));
+        let mut coverage =
+            Coverage::count(actions, self.skipped, self.failed, self.deletions.get(position).and_then(Option::as_ref));
+        coverage.documents = self.documents.iter().find(|plan| plan.index == position).map(|plan| {
+            let up_to_date = plan.unchanged + plan.stale.len();
+            DocumentCoverage {
+                items: up_to_date + plan.write.len(),
+                up_to_date,
+                to_write: plan.write.len(),
+                no_longer_in_library: match &plan.deletion {
+                    Some(Deletion::Delete(keys)) => Some(keys.len() + plan.unqualified.len()),
+                    Some(Deletion::Refused(count)) => Some(count + plan.unqualified.len()),
+                    Some(Deletion::IncompleteListing) | None => None,
+                },
+            }
+        });
+        coverage
     }
 }
 
-/// How much of the selected part of the library the collection covers.
+/// How much of the selected part of the library one index covers.
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub(crate) struct Coverage {
     /// Inspected PDF attachments in scope: the sum of the four action counts below.
@@ -358,6 +583,20 @@ pub(crate) struct Coverage {
     pub(crate) no_longer_in_library: Option<usize>,
     /// `up_to_date` as a percentage of `pdf_attachments`; absent when there are none.
     pub(crate) up_to_date_percent: Option<f64>,
+    /// Document points; absent when the index has no document-level vector.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) documents: Option<DocumentCoverage>,
+}
+
+/// How many items in scope have a current document point.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub(crate) struct DocumentCoverage {
+    /// Regular items with a title.
+    pub(crate) items: usize,
+    pub(crate) up_to_date: usize,
+    pub(crate) to_write: usize,
+    /// Document points of items missing from the listing; only with `--all`.
+    pub(crate) no_longer_in_library: Option<usize>,
 }
 
 impl Coverage {
@@ -389,11 +628,21 @@ impl Coverage {
             no_longer_in_library,
             up_to_date_percent: (pdf_attachments > 0)
                 .then(|| summary.unchanged as f64 * 100.0 / pdf_attachments as f64),
+            documents: None,
         }
     }
 }
 
-/// Runs a sync (or its dry run) and reports each target through `progress`.
+/// The indexed state of a collection, empty while it does not exist. Reads only.
+pub(crate) async fn index_state(store: &QdrantStore) -> anyhow::Result<IndexedState> {
+    if !store.collection_exists().await? {
+        return Ok(IndexedState::default());
+    }
+    Ok(store.indexed_state().await?)
+}
+
+/// Runs a sync (or its dry run) and reports each target through `progress`. `store` is the Qdrant
+/// connection; each index uses its own collection on it.
 pub(crate) async fn run<S: IndexingSource>(
     service: &ExtractService<S>,
     store: &QdrantStore,
@@ -403,25 +652,43 @@ pub(crate) async fn run<S: IndexingSource>(
     progress: &dyn Progress,
 ) -> anyhow::Result<Summary> {
     let plan = service.plan(selectors, progress).await.context("listing Zotero targets failed")?;
+    let stores: Vec<QdrantStore> =
+        settings.indexes.iter().map(|index| store.for_collection(&index.collection)).collect();
 
-    let (dimension, state) = match &mode {
-        Mode::DryRun => collection_state(store, settings.embedding, progress).await?,
+    progress.step(Step::ConnectingQdrant);
+    let mut states = Vec::with_capacity(stores.len());
+    match &mode {
+        Mode::DryRun => {
+            progress.step(Step::ReadingCollection);
+            for store in &stores {
+                states.push(index_state(store).await?);
+            }
+        }
         Mode::Write {
-            embedder,
+            embedders,
             rebuild,
             ..
         } => {
-            let dimension = embedder.resolve_dimension().await?;
-            progress.step(Step::ConnectingQdrant);
-            if *rebuild {
-                store.recreate(dimension, settings.keyword).await?;
-            } else {
-                store.ensure_collection(dimension, settings.keyword).await?;
+            // Dense sizes: the configured dimensions, else one probe per endpoint.
+            let mut sizes: BTreeMap<String, u64> = BTreeMap::new();
+            for (name, client) in embedders.iter() {
+                let size = client.resolve_dimension().await.with_context(|| format!("embeddings.{name}"))?;
+                sizes.insert(name.clone(), size as u64);
+            }
+            for (index, store) in settings.indexes.iter().zip(&stores) {
+                let desired = vector_schema(settings.profiles, index, &|endpoint| sizes.get(endpoint).copied());
+                if *rebuild {
+                    store.recreate(&desired, &index.name).await?;
+                } else {
+                    store.ensure_collection(&desired, &index.name).await?;
+                }
             }
             progress.step(Step::ReadingCollection);
-            (Some(dimension), store.indexed_state().await?)
+            for store in &stores {
+                states.push(store.indexed_state().await?);
+            }
         }
-    };
+    }
 
     let force = matches!(
         mode,
@@ -435,8 +702,9 @@ pub(crate) async fn run<S: IndexingSource>(
         notes,
         failed,
         skipped,
-        deletion,
-    } = classify_targets(&plan, &state, dimension, settings, selectors.all, force);
+        deletions,
+        documents,
+    } = classify_targets(&plan, &states, settings, selectors.all, force);
     let mut summary = Summary {
         failed,
         skipped,
@@ -447,41 +715,55 @@ pub(crate) async fn run<S: IndexingSource>(
     }
 
     let Mode::Write {
-        embedder,
+        embedders,
+        cache,
         enricher,
         ..
     } = mode
     else {
         // Dry run: print the plan and the totals only.
         for item in &planned {
-            progress.note(&format!(
-                "{:<15} {} [{}]{}",
-                item.action.label(),
-                safe_text(item.row.parent_title.as_deref().unwrap_or("(untitled)")),
-                item.row.attachment_key,
-                if item.needs_extraction() {
-                    " (needs extraction)"
-                } else {
-                    ""
-                },
-            ));
-            summary.count(item.action);
+            for index in &item.indexes {
+                progress.note(&format!(
+                    "{:<15} {:<12} {} [{}]{}",
+                    index.action.label(),
+                    settings.indexes[index.index].name,
+                    safe_text(item.row.parent_title.as_deref().unwrap_or("(untitled)")),
+                    item.row.attachment_key,
+                    if index.action.needs_embedding() && !item.row.is_cached() {
+                        " (needs extraction)"
+                    } else {
+                        ""
+                    },
+                ));
+                summary.count(index.action);
+            }
         }
-        match deletion {
-            Some(Deletion::Delete(keys)) => {
-                for key in &keys {
-                    progress.note(&format!("{:<15} [{key}]", "delete"));
+        for (position, deletion) in deletions.iter().enumerate() {
+            let Some(deletion) = deletion else {
+                continue;
+            };
+            let name = &settings.indexes[position].name;
+            if let Deletion::Delete(keys) = deletion {
+                for key in keys {
+                    progress.note(&format!("{:<15} {name:<12} [{key}]", "delete"));
                 }
-                summary.deleted = keys.len();
             }
-            Some(Deletion::Refused(count)) => {
-                progress.note(&format!("deletion of {count} attachments would be refused without --force"));
-                summary.refused_deletions = count;
+            summary.deletion(deletion, "attachments", name, true, progress);
+        }
+        for plan in &documents {
+            let name = &settings.indexes[plan.index].name;
+            progress.note(&format!(
+                "{name}: document points: {} to write, {} with stale points, {} unchanged",
+                plan.write.len(),
+                plan.stale.len(),
+                plan.unchanged
+            ));
+            summary.documents += plan.write.len();
+            summary.deleted += plan.unqualified.len();
+            if let Some(deletion) = &plan.deletion {
+                summary.deletion(deletion, "document points", name, true, progress);
             }
-            Some(Deletion::IncompleteListing) => {
-                progress.note("deletion skipped: the attachment listing is incomplete");
-            }
-            None => {}
         }
         return Ok(summary);
     };
@@ -490,9 +772,11 @@ pub(crate) async fn run<S: IndexingSource>(
         progress.step(Step::CheckingMineru);
         service.ensure_server().await?;
     }
-    summary.unchanged = planned.iter().filter(|item| item.action == Action::Unchanged).count();
+    for item in planned.iter().filter(|item| item.is_unchanged()) {
+        summary.unchanged += item.indexes.len();
+    }
     let targets: Vec<(TargetId, &Planned<'_>)> =
-        planned.iter().enumerate().filter(|(_, item)| item.action != Action::Unchanged).collect();
+        planned.iter().enumerate().filter(|(_, item)| !item.is_unchanged()).collect();
     progress.planned(&weigh(service, &targets, progress).await);
 
     let cancel = CancellationToken::new();
@@ -506,9 +790,17 @@ pub(crate) async fn run<S: IndexingSource>(
         targets.iter().map(|(id, _)| *id).partition(|id| planned[*id].needs_extraction());
     let run = Run {
         service,
-        store,
-        embedder,
-        enricher,
+        stores: &stores,
+        composer: Composer {
+            settings,
+            vectors: Vectors {
+                settings,
+                embedders,
+                cache,
+            },
+            enricher,
+            progress,
+        },
         settings,
         planned: &planned,
         cancel: &cancel,
@@ -528,38 +820,79 @@ pub(crate) async fn run<S: IndexingSource>(
         |job| run.process(job),
         |finished: Finished| {
             let item = &planned[finished.id];
-            let (result, enrichment) = match finished.result {
-                Ok(written) => (Ok(written.chunks), written.enrichment),
-                Err(error) => (Err(format!("{error:#}")), None),
+            let (results, enrichment) = match finished.result {
+                Ok(written) => (written.indexes, written.enrichment),
+                // The target failed before any index was written.
+                Err(error) => {
+                    let error = format!("{error:#}");
+                    let results = item
+                        .indexes
+                        .iter()
+                        .filter(|index| index.action != Action::Unchanged)
+                        .map(|index| (index.index, index.action, Err(error.clone())))
+                        .collect();
+                    (results, None)
+                }
             };
+            summary.unchanged += item.indexes.iter().filter(|index| index.action == Action::Unchanged).count();
             let outcome = Outcome {
-                action: item.action,
                 title: item.row.parent_title.clone().unwrap_or_else(|| "(untitled)".to_owned()),
                 attachment_key: item.row.attachment_key.clone(),
-                result,
+                indexes: results
+                    .into_iter()
+                    .map(|(position, action, result)| {
+                        summary.record(action, result.is_ok());
+                        IndexOutcome {
+                            index: settings.indexes[position].name.clone(),
+                            action,
+                            result,
+                        }
+                    })
+                    .collect(),
                 enrichment,
                 elapsed: finished.started.elapsed(),
             };
-            summary.record(item.action, outcome.result.is_ok());
             progress.finished(finished.id, Some(&outcome.line()));
         },
     )
     .await;
     listener.abort();
 
-    match deletion {
-        Some(Deletion::Delete(keys)) if !keys.is_empty() => {
-            store.delete_attachments(&keys).await?;
-            summary.deleted = keys.len();
+    for (position, deletion) in deletions.iter().enumerate() {
+        let Some(deletion) = deletion else {
+            continue;
+        };
+        if let Deletion::Delete(keys) = deletion
+            && !keys.is_empty()
+        {
+            stores[position].delete_attachments(keys).await?;
         }
-        Some(Deletion::Refused(count)) => {
-            progress.note(&format!("index: refused to delete {count} attachments; rerun with --force if intended"));
-            summary.refused_deletions = count;
+        summary.deletion(deletion, "attachments", &settings.indexes[position].name, false, progress);
+    }
+    for plan in &documents {
+        let name = &settings.indexes[plan.index].name;
+        match run.write_documents(plan, &stores[plan.index]).await {
+            Ok(written) => {
+                if written > 0 || !plan.stale.is_empty() || !plan.unqualified.is_empty() {
+                    progress.note(&format!("index: {name}: {written} document points written"));
+                }
+                summary.documents += written;
+                summary.deleted += plan.unqualified.len();
+            }
+            Err(error) => {
+                progress.note(&format!("index: {name}: document points FAILED: {}", safe_text(&format!("{error:#}"))));
+                summary.failed += 1;
+                continue;
+            }
         }
-        Some(Deletion::IncompleteListing) => {
-            progress.note("index: deletion skipped: the attachment listing is incomplete");
+        if let Some(deletion) = &plan.deletion {
+            if let Deletion::Delete(keys) = deletion
+                && !keys.is_empty()
+            {
+                stores[plan.index].delete_documents(keys).await?;
+            }
+            summary.deletion(deletion, "document points", name, false, progress);
         }
-        _ => {}
     }
     Ok(summary)
 }
@@ -571,7 +904,7 @@ async fn weigh<S: IndexingSource>(
     progress: &dyn Progress,
 ) -> Vec<TargetWeight> {
     let embedded: Vec<(TargetId, &TargetRow)> =
-        targets.iter().filter(|(_, item)| item.action.needs_embedding()).map(|(id, item)| (*id, item.row)).collect();
+        targets.iter().filter(|(_, item)| item.needs_embedding()).map(|(id, item)| (*id, item.row)).collect();
     let counts: BTreeMap<TargetId, PageCount> = service.weigh(&embedded, progress).await.into_iter().collect();
     targets
         .iter()
@@ -588,25 +921,7 @@ async fn weigh<S: IndexingSource>(
         .collect()
 }
 
-/// Read-only view of the collection for dry runs and `index status`: the dense size fingerprints
-/// use (`[embedding].dimensions`, else the collection's) and the indexed state, both empty when the
-/// collection is absent. Never contacts the embedding endpoint.
-pub(crate) async fn collection_state(
-    store: &QdrantStore,
-    embedding: &EmbeddingConfig,
-    progress: &dyn Progress,
-) -> anyhow::Result<(Option<usize>, BTreeMap<String, IndexedAttachment>)> {
-    progress.step(Step::ConnectingQdrant);
-    if !store.collection_exists().await? {
-        return Ok((None, BTreeMap::new()));
-    }
-    let existing = store.dense_dimension().await?;
-    let dimension = embedding.dimensions.map(|dimensions| dimensions as usize).or(existing.map(|size| size as usize));
-    progress.step(Step::ReadingCollection);
-    Ok((dimension, store.indexed_state().await?))
-}
-
-fn fingerprint_for(prepared: &Prepared, settings: &Settings<'_>, dimension: usize) -> String {
+fn fingerprint_for(prepared: &Prepared, settings: &Settings<'_>, index: &IndexConfig, vectors: Vec<Value>) -> String {
     let freshness = &prepared.metadata.freshness;
     let md5 = freshness.md5.map(hex::encode);
     index::fingerprint(&FingerprintInputs {
@@ -616,28 +931,17 @@ fn fingerprint_for(prepared: &Prepared, settings: &Settings<'_>, dimension: usiz
         tier: settings.mineru.tier.as_str(),
         ocr_mode: settings.mineru.ocr_mode.as_str(),
         chunker_version: CHUNKER_VERSION,
-        chunking: settings.chunking,
+        chunking: &index.chunking,
         payload_version: index::PAYLOAD_VERSION,
-        embedding_base_url: settings.embedding.base_url.as_str(),
-        embedding_model: &settings.embedding.model,
-        dimensions: dimension,
-        document_prefix: &settings.embedding.document_prefix,
-        embed_parts: &settings.embedding.embed_parts,
         enrichment: settings.enrichment.map(EnrichmentConfig::fingerprint_value),
+        vectors,
     })
 }
 
-/// What one target's writes produced.
+/// What one target's writes produced: per index (position, action, point count or error).
 struct Written {
-    chunks: usize,
+    indexes: Vec<(usize, Action, Result<usize, String>)>,
     enrichment: Option<EnrichStats>,
-}
-
-impl Written {
-    const NONE: Self = Self {
-        chunks: 0,
-        enrichment: None,
-    };
 }
 
 /// A target on its way to the processing lane.
@@ -647,23 +951,277 @@ struct Job {
     extracted: Option<Instant>,
 }
 
-/// A target's end: what it wrote, or why it failed.
+/// A target's end: what it wrote, or why it failed as a whole.
 struct Finished {
     id: TargetId,
     started: Instant,
     result: anyhow::Result<Written>,
 }
 
+/// Computes vector values: dense ones through the embedding cache, then the endpoint; BM25 ones as
+/// text for Qdrant.
+struct Vectors<'a> {
+    settings: &'a Settings<'a>,
+    embedders: &'a BTreeMap<String, EmbeddingClient>,
+    cache: &'a EmbeddingCache,
+}
+
+impl Vectors<'_> {
+    /// The vector's value for each text (`None` stays `None`), grouped as given: one cache entry
+    /// per group. `embedded` counts the texts sent to the endpoint.
+    async fn values(
+        &self,
+        vector: &VectorConfig,
+        groups: Vec<Vec<Option<String>>>,
+        embedded: &(dyn Fn(usize) + Sync),
+    ) -> anyhow::Result<Vec<Vec<Option<VectorValue>>>> {
+        let embedding = match &vector.kind {
+            VectorKind::Bm25(config) => {
+                return Ok(groups
+                    .into_iter()
+                    .map(|group| {
+                        group
+                            .into_iter()
+                            .map(|text| {
+                                text.map(|text| VectorValue::Bm25 {
+                                    text,
+                                    config: config.clone(),
+                                })
+                            })
+                            .collect()
+                    })
+                    .collect());
+            }
+            VectorKind::Dense {
+                embedding,
+            } => embedding,
+        };
+        let endpoint = self.settings.profiles.embeddings.get(embedding).context("undefined embedding endpoint")?;
+        let client = self.embedders.get(embedding).with_context(|| format!("no client for embeddings.{embedding}"))?;
+        let texts: Vec<Vec<String>> = groups
+            .iter()
+            .map(|group| group.iter().flatten().map(|text| format!("{}{text}", endpoint.document_prefix)).collect())
+            .collect();
+        let vector_id = embedding_cache::vector_id(&endpoint.identity());
+        let dense = embed_cached(self.cache, &vector_id, client, texts, embedded).await?;
+        Ok(groups
+            .into_iter()
+            .zip(dense)
+            .map(|(group, vectors)| {
+                let mut vectors = vectors.into_iter();
+                group.into_iter().map(|text| text.and_then(|_| vectors.next()).map(VectorValue::Dense)).collect()
+            })
+            .collect())
+    }
+}
+
+/// Dense vectors for each group of texts: from the cache, else from the endpoint (one batched call
+/// for every missing group), then cached. A cache write failure only costs a later call.
+async fn embed_cached(
+    cache: &EmbeddingCache,
+    vector_id: &str,
+    client: &EmbeddingClient,
+    groups: Vec<Vec<String>>,
+    embedded: &(dyn Fn(usize) + Sync),
+) -> anyhow::Result<Vec<Vec<Vec<f32>>>> {
+    let ids: Vec<String> = groups.iter().map(|group| embedding_cache::content_id(group)).collect();
+    let lookup = {
+        let (cache, vector_id, ids) = (cache.clone(), vector_id.to_owned(), ids.clone());
+        let counts: Vec<usize> = groups.iter().map(Vec::len).collect();
+        tokio::task::spawn_blocking(move || {
+            ids.iter()
+                .zip(counts)
+                .map(|(id, count)| {
+                    if count == 0 {
+                        Some(Vec::new())
+                    } else {
+                        cache.get(&vector_id, id, count)
+                    }
+                })
+                .collect::<Vec<_>>()
+        })
+        .await
+        .context("embedding cache task failed")?
+    };
+    let missing: Vec<usize> = lookup.iter().enumerate().filter(|(_, hit)| hit.is_none()).map(|(at, _)| at).collect();
+    if missing.is_empty() {
+        return Ok(lookup.into_iter().flatten().collect());
+    }
+    let texts: Vec<String> = missing.iter().flat_map(|at| groups[*at].iter().cloned()).collect();
+    let mut fresh = client.embed_with(&texts, embedded).await?.into_iter();
+    let mut results = lookup;
+    let mut written = Vec::new();
+    for at in missing {
+        let vectors: Vec<Vec<f32>> = fresh.by_ref().take(groups[at].len()).collect();
+        written.push((ids[at].clone(), vectors.clone()));
+        results[at] = Some(vectors);
+    }
+    let (cache, vector_id) = (cache.clone(), vector_id.to_owned());
+    let stored = tokio::task::spawn_blocking(move || {
+        written.iter().try_for_each(|(id, vectors)| cache.put(&vector_id, id, vectors))
+    })
+    .await
+    .context("embedding cache task failed")?;
+    if let Err(error) = stored {
+        tracing::warn!(%error, "embedding cache write failed");
+    }
+    results.into_iter().map(|vectors| vectors.context("embedding count mismatch")).collect()
+}
+
+/// Builds point sets: chunks, enrichment and vector values.
+struct Composer<'a> {
+    settings: &'a Settings<'a>,
+    vectors: Vectors<'a>,
+    enricher: Option<&'a Enricher>,
+    progress: &'a dyn Progress,
+}
+
+impl Composer<'_> {
+    /// Chunks the target once per distinct chunking of the `indexes` to (re-)embed, enriches each
+    /// chunk set, and builds each index's complete point set. A failure fails only the indexes
+    /// that depend on it.
+    async fn embed<'i>(
+        &self,
+        id: TargetId,
+        structured: Vec<u8>,
+        target: &TargetContext<'_>,
+        indexes: &[&'i IndexAction],
+    ) -> anyhow::Result<(Vec<(&'i IndexAction, anyhow::Result<Vec<Point>>)>, Option<EnrichStats>)> {
+        let progress = self.progress;
+        let mut chunkings: Vec<(ChunkingConfig, Vec<&'i IndexAction>)> = Vec::new();
+        for index in indexes {
+            let chunking = &self.settings.indexes[index.index].chunking;
+            match chunkings.iter_mut().find(|(config, _)| config == chunking) {
+                Some((_, members)) => members.push(index),
+                None => chunkings.push((chunking.clone(), vec![index])),
+            }
+        }
+        progress.stage(id, Stage::Chunk);
+        let configs: Vec<ChunkingConfig> = chunkings.iter().map(|(config, _)| config.clone()).collect();
+        let (chunk_sets, producer_version) = tokio::task::spawn_blocking(move || {
+            document::parse(&structured).map(|parsed| {
+                let sets: Vec<Vec<Chunk>> = configs.iter().map(|config| chunk_document(&parsed, config)).collect();
+                (sets, parsed.producer_version)
+            })
+        })
+        .await
+        .context("chunking task failed")??;
+        let mut results = Vec::new();
+        let mut enrichment: Option<EnrichStats> = None;
+        for ((_, members), mut chunks) in chunkings.into_iter().zip(chunk_sets) {
+            let prepared: anyhow::Result<()> = async {
+                if chunks.is_empty() {
+                    // Leaves the attachment's existing points untouched.
+                    return Err(no_chunks(self.settings.mineru).into());
+                }
+                // A failed enrichment fails the indexes before anything is written.
+                if let Some(enricher) = self.enricher {
+                    progress.stage(id, Stage::Enrich);
+                    let stats =
+                        enricher.enrich(target.title, &mut chunks, id, progress).await.context("enrichment failed")?;
+                    let total = enrichment.get_or_insert_default();
+                    total.requests += stats.requests;
+                    total.cache_hits += stats.cache_hits;
+                }
+                Ok(())
+            }
+            .await;
+            if let Err(error) = prepared {
+                let error = format!("{error:#}");
+                results.extend(members.into_iter().map(|index| (index, Err(anyhow::anyhow!(error.clone())))));
+                continue;
+            }
+            for index in members {
+                let points = self.points(id, index, &chunks, producer_version.as_deref(), target).await;
+                results.push((index, points));
+            }
+        }
+        Ok((results, enrichment))
+    }
+
+    /// One index's points for a target's chunks. A chunk whose every vector selects nothing gets
+    /// no point.
+    async fn points(
+        &self,
+        id: TargetId,
+        index: &IndexAction,
+        chunks: &[Chunk],
+        producer_version: Option<&str>,
+        target: &TargetContext<'_>,
+    ) -> anyhow::Result<Vec<Point>> {
+        let progress = self.progress;
+        let config = &self.settings.indexes[index.index];
+        let mut values: Vec<BTreeMap<String, VectorValue>> = vec![BTreeMap::new(); chunks.len()];
+        progress.stage(id, Stage::Embed);
+        for vector in self.settings.vectors_at(config, Level::Chunk) {
+            let texts: Vec<Option<String>> =
+                chunks.iter().map(|chunk| vector.chunk_text(target.title, target.abstract_note(), chunk)).collect();
+            if vector.is_dense() {
+                progress.queued(id, Lane::Embed, texts.iter().flatten().count() as u64);
+            }
+            let computed = self
+                .vectors
+                .values(vector, vec![texts], &|count| progress.advance(id, Lane::Embed, count as u64))
+                .await
+                .with_context(|| format!("vector {}", vector.name))?;
+            for (slot, value) in values.iter_mut().zip(computed.into_iter().flatten()) {
+                if let Some(value) = value {
+                    slot.insert(vector.name.clone(), value);
+                }
+            }
+        }
+        let indexed_at = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+        let stamp = IndexStamp {
+            fingerprint: &index.fingerprint,
+            indexed_at: &indexed_at,
+        };
+        Ok(chunks
+            .iter()
+            .zip(values)
+            .filter(|(_, vectors)| !vectors.is_empty())
+            .map(|(chunk, vectors)| Point {
+                id: index::point_id(self.settings.library, target.attachment_key, &index.fingerprint, chunk.ordinal),
+                vectors,
+                payload: index::compose_payload(
+                    target.parent_item,
+                    &target.attachment,
+                    target.links,
+                    chunk,
+                    chunks.len(),
+                    producer_version,
+                    &stamp,
+                ),
+            })
+            .collect())
+    }
+}
+
 /// The services and plan one write run shares between its targets.
 struct Run<'a, S> {
     service: &'a ExtractService<S>,
-    store: &'a QdrantStore,
-    embedder: &'a EmbeddingClient,
-    enricher: Option<&'a Enricher>,
+    /// One per index, aligned with [`Settings::indexes`].
+    stores: &'a [QdrantStore],
+    composer: Composer<'a>,
     settings: &'a Settings<'a>,
     planned: &'a [Planned<'a>],
     cancel: &'a CancellationToken,
     progress: &'a dyn Progress,
+}
+
+/// The payload inputs of one target.
+struct TargetContext<'a> {
+    attachment_key: &'a str,
+    /// The parent item's title, used by enrichment prompts and context lines.
+    title: &'a str,
+    parent_item: &'a Value,
+    attachment: Value,
+    links: &'a AttachmentLinks,
+}
+
+impl TargetContext<'_> {
+    fn abstract_note(&self) -> &str {
+        self.parent_item.get("abstractNote").and_then(Value::as_str).unwrap_or_default()
+    }
 }
 
 impl<S: IndexingSource> Run<'_, S> {
@@ -715,149 +1273,122 @@ impl<S: IndexingSource> Run<'_, S> {
         }
     }
 
-    /// Performs the action's writes for one target. Points are upserted only after all of them
-    /// are embedded; an interruption before that writes nothing.
+    /// Performs the target's writes in every index. Each index's points are upserted only after
+    /// all of them are embedded; an interruption before that writes nothing.
     async fn write(&self, id: TargetId, item: &Planned<'_>) -> anyhow::Result<Written> {
         let attachment_key = item.row.attachment_key.as_str();
         let prepared = item.row.prepared.as_ref().context("target was not inspected")?;
         let parent_item = parent_item_payload(&prepared.parent.data);
         let links = AttachmentLinks::new(self.settings.library, &prepared.parent.key, attachment_key);
+        let target = TargetContext {
+            attachment_key,
+            title: prepared.parent.title().unwrap_or_default(),
+            parent_item: &parent_item,
+            attachment: attachment_payload(&prepared.metadata.data),
+            links: &links,
+        };
         let progress = self.progress;
-        match item.action {
-            Action::Index | Action::Reindex => {
-                let target = TargetContext {
-                    attachment_key,
-                    fingerprint: &item.fingerprint,
-                    title: prepared.parent.title().unwrap_or_default(),
-                    parent_item: &parent_item,
-                    attachment: attachment_payload(&prepared.metadata.data),
-                    links: &links,
-                };
-                let embedded = async {
-                    progress.stage(id, Stage::Read);
-                    let structured = self.service.read_cached(prepared).await?;
-                    embed_target(structured, &target, self.embedder, self.enricher, self.settings, id, progress).await
-                };
-                let embedded = tokio::select! {
-                    embedded = embedded => embedded?,
-                    () = self.cancel.cancelled() => anyhow::bail!("cancelled"),
-                };
-                progress.stage(id, Stage::Write);
-                if !embedded.points.is_empty() {
-                    self.store.upsert(embedded.points).await?;
+        let embedding: Vec<&IndexAction> = item.indexes.iter().filter(|index| index.action.needs_embedding()).collect();
+        let (points, enrichment) = if embedding.is_empty() {
+            (Vec::new(), None)
+        } else {
+            let embedded = async {
+                progress.stage(id, Stage::Read);
+                let structured = self.service.read_cached(prepared).await?;
+                self.composer.embed(id, structured, &target, &embedding).await
+            };
+            tokio::select! {
+                embedded = embedded => embedded?,
+                () = self.cancel.cancelled() => anyhow::bail!("cancelled"),
+            }
+        };
+        progress.stage(id, Stage::Write);
+        let mut results = Vec::new();
+        for (index, result) in points {
+            let store = &self.stores[index.index];
+            let written = async {
+                let points = result?;
+                let count = points.len();
+                if !points.is_empty() {
+                    store.upsert(points).await?;
                 }
-                self.store.delete_stale(attachment_key, &item.fingerprint).await?;
-                progress.advance(id, Lane::Write, 1);
-                Ok(Written {
-                    chunks: embedded.chunks,
-                    enrichment: embedded.enrichment,
-                })
-            }
-            Action::UpdateMetadata => {
-                progress.stage(id, Stage::Write);
-                self.store.delete_stale(attachment_key, &item.fingerprint).await?;
-                let hash = index::parent_hash(&parent_item, &links);
-                self.store.set_parent(attachment_key, &parent_item, &links, &hash).await?;
-                progress.advance(id, Lane::Write, 1);
-                Ok(Written::NONE)
-            }
-            Action::Unchanged => Ok(Written::NONE),
+                store.delete_stale(attachment_key, &index.fingerprint).await?;
+                anyhow::Ok(count)
+            };
+            results.push((index.index, index.action, written.await.map_err(|error| format!("{error:#}"))));
         }
-    }
-}
-
-/// The payload inputs of one target.
-struct TargetContext<'a> {
-    attachment_key: &'a str,
-    fingerprint: &'a str,
-    /// The parent item's title, used by enrichment prompts and embedded text.
-    title: &'a str,
-    parent_item: &'a Value,
-    attachment: Value,
-    links: &'a AttachmentLinks,
-}
-
-/// A target's points, every one with its vector.
-struct Embedded {
-    points: Vec<Point>,
-    chunks: usize,
-    enrichment: Option<EnrichStats>,
-}
-
-/// Chunks, enriches and embeds one target's `structured_content.json` into its complete set of
-/// points. Fails without a partial result: nothing is written for a target whose enrichment or any
-/// embedding request fails.
-async fn embed_target(
-    structured: Vec<u8>,
-    target: &TargetContext<'_>,
-    embedder: &EmbeddingClient,
-    enricher: Option<&Enricher>,
-    settings: &Settings<'_>,
-    id: TargetId,
-    progress: &dyn Progress,
-) -> anyhow::Result<Embedded> {
-    progress.stage(id, Stage::Chunk);
-    let chunking = settings.chunking.clone();
-    let (mut chunks, producer_version) = tokio::task::spawn_blocking(move || {
-        document::parse(&structured).map(|parsed| (chunk_document(&parsed, &chunking), parsed.producer_version))
-    })
-    .await
-    .context("chunking task failed")??;
-    if chunks.is_empty() {
-        // Leaves the attachment's existing points untouched.
-        return Err(no_chunks(settings.mineru).into());
-    }
-    // A failed enrichment fails the attachment before anything is written.
-    let enrichment = match enricher {
-        Some(enricher) => {
-            progress.stage(id, Stage::Enrich);
-            Some(enricher.enrich(target.title, &mut chunks, id, progress).await.context("enrichment failed")?)
+        for index in item.indexes.iter().filter(|index| index.action == Action::UpdateMetadata) {
+            let store = &self.stores[index.index];
+            let updated = async {
+                store.delete_stale(attachment_key, &index.fingerprint).await?;
+                let hash = index::parent_hash(&parent_item, &links.shared());
+                store.set_parent(attachment_key, &parent_item, &links, &hash).await?;
+                anyhow::Ok(0)
+            };
+            results.push((index.index, index.action, updated.await.map_err(|error| format!("{error:#}"))));
         }
-        None => None,
-    };
-    let texts: Vec<String> = chunks
-        .iter()
-        .map(|chunk| {
-            index::document_text(
-                &settings.embedding.document_prefix,
-                target.title,
-                &settings.embedding.embed_parts,
-                chunk,
-            )
+        progress.advance(id, Lane::Write, 1);
+        Ok(Written {
+            indexes: results,
+            enrichment,
         })
-        .collect();
-    progress.stage(id, Stage::Embed);
-    progress.queued(id, Lane::Embed, texts.len() as u64);
-    let vectors = embedder.embed_with(&texts, &|count| progress.advance(id, Lane::Embed, count as u64)).await?;
-    let indexed_at = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
-    let stamp = IndexStamp {
-        fingerprint: target.fingerprint,
-        chunker_version: CHUNKER_VERSION,
-        embedding_model: &settings.embedding.model,
-        indexed_at: &indexed_at,
-    };
-    let points = chunks
-        .iter()
-        .zip(vectors)
-        .map(|(chunk, vector)| Point {
-            id: index::point_id(settings.library, target.attachment_key, target.fingerprint, chunk.ordinal),
-            vector,
-            payload: index::compose_payload(
-                target.parent_item,
-                &target.attachment,
-                target.links,
-                chunk,
-                chunks.len(),
-                producer_version.as_deref(),
-                &stamp,
-            ),
-        })
-        .collect();
-    Ok(Embedded {
-        points,
-        chunks: chunks.len(),
-        enrichment,
-    })
+    }
+
+    /// Writes one index's planned document points and removes stale and unqualified ones; returns
+    /// the number written.
+    async fn write_documents(&self, plan: &DocumentPlan, store: &QdrantStore) -> anyhow::Result<usize> {
+        let config = &self.settings.indexes[plan.index];
+        let mut values: Vec<BTreeMap<String, VectorValue>> = vec![BTreeMap::new(); plan.write.len()];
+        for vector in self.settings.vectors_at(config, Level::Document) {
+            let groups: Vec<Vec<Option<String>>> =
+                plan.write.iter().map(|target| vec![vector.document_text(&target.parent_item)]).collect();
+            let computed = self
+                .composer
+                .vectors
+                .values(vector, groups, &|_| {})
+                .await
+                .with_context(|| format!("vector {}", vector.name))?;
+            for (slot, value) in values.iter_mut().zip(computed.into_iter().flatten()) {
+                if let Some(value) = value {
+                    slot.insert(vector.name.clone(), value);
+                }
+            }
+        }
+        let indexed_at = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+        let points: Vec<Point> = plan
+            .write
+            .iter()
+            .zip(values)
+            .filter(|(_, vectors)| !vectors.is_empty())
+            .map(|(target, vectors)| Point {
+                id: index::document_point_id(self.settings.library, &target.key, &target.fingerprint),
+                vectors,
+                payload: index::compose_document_payload(
+                    &target.parent_item,
+                    &target.links,
+                    &IndexStamp {
+                        fingerprint: &target.fingerprint,
+                        indexed_at: &indexed_at,
+                    },
+                ),
+            })
+            .collect();
+        let written = points.len();
+        if !points.is_empty() {
+            store.upsert(points).await?;
+        }
+        let current: Vec<(String, String)> = plan
+            .write
+            .iter()
+            .map(|target| (target.key.clone(), target.fingerprint.clone()))
+            .chain(plan.stale.iter().cloned())
+            .collect();
+        store.delete_stale_documents(&current).await?;
+        if !plan.unqualified.is_empty() {
+            store.delete_documents(&plan.unqualified).await?;
+        }
+        Ok(written)
+    }
 }
 
 #[cfg(test)]
@@ -950,8 +1481,8 @@ mod tests {
         assert!(!summary.is_failure());
         assert_eq!(
             summary.line(false),
-            "index: summary: indexed=2 reindexed=0 updated-metadata=0 unchanged=1 skipped=0 deleted=0 failed=0 \
-             refused-deletions=0"
+            "index: summary: indexed=2 reindexed=0 updated-metadata=0 unchanged=1 skipped=0 documents=0 deleted=0 \
+             failed=0 refused-deletions=0"
         );
         summary.failed = 1;
         assert!(summary.is_failure());
@@ -984,6 +1515,7 @@ mod tests {
                 failed: 0,
                 no_longer_in_library: None,
                 up_to_date_percent: Some(80.0),
+                documents: None,
             }
         );
     }
@@ -1009,17 +1541,32 @@ mod tests {
     }
 
     #[test]
-    fn outcome_lines_are_single_line_and_labelled() {
+    fn outcome_lines_are_single_line_and_name_each_index() {
         let ok = Outcome {
-            action: Action::Index,
             title: "A\nTitle".into(),
             attachment_key: "ABCD2345".into(),
-            result: Ok(12),
+            indexes: vec![IndexOutcome {
+                index: "main".into(),
+                action: Action::Index,
+                result: Ok(12),
+            }],
             enrichment: None,
             elapsed: Duration::from_millis(1500),
         };
-        assert_eq!(ok.line(), "index: index A Title [ABCD2345] 12 chunks (1.5s)");
-        let enriched = Outcome {
+        assert_eq!(ok.line(), "index: A Title [ABCD2345] main: index 12 points (1.5s)");
+        let mixed = Outcome {
+            indexes: vec![
+                IndexOutcome {
+                    index: "main".into(),
+                    action: Action::Reindex,
+                    result: Ok(12),
+                },
+                IndexOutcome {
+                    index: "small".into(),
+                    action: Action::UpdateMetadata,
+                    result: Err("boom\nbad".into()),
+                },
+            ],
             enrichment: Some(EnrichStats {
                 requests: 3,
                 cache_hits: 9,
@@ -1027,15 +1574,10 @@ mod tests {
             ..ok
         };
         assert_eq!(
-            enriched.line(),
-            "index: index A Title [ABCD2345] 12 chunks (enrichment: 3 requests, 9 cached) (1.5s)"
+            mixed.line(),
+            "index: A Title [ABCD2345] main: reindex 12 points; small: update-metadata FAILED: boom bad \
+             (enrichment: 3 requests, 9 cached) (1.5s)"
         );
-        let failed = Outcome {
-            result: Err("boom\nbad".into()),
-            action: Action::Reindex,
-            ..enriched
-        };
-        assert_eq!(failed.line(), "index: reindex A Title [ABCD2345] FAILED: boom bad (1.5s)");
     }
 
     #[test]
@@ -1056,6 +1598,16 @@ mod tests {
         );
     }
 
+    #[test]
+    fn only_titled_regular_items_get_document_points() {
+        use serde_json::json;
+        assert!(documentable(&json!({"itemType": "journalArticle", "title": "A Paper"})));
+        assert!(!documentable(&json!({"itemType": "journalArticle", "title": "  "})));
+        assert!(!documentable(&json!({"itemType": "journalArticle"})));
+        assert!(!documentable(&json!({"itemType": "note", "title": "A note"})));
+        assert!(!documentable(&json!({"itemType": "attachment", "title": "PDF"})));
+    }
+
     mod embedding {
         use std::sync::Mutex;
 
@@ -1063,7 +1615,9 @@ mod tests {
         use serde_json::json;
 
         use super::*;
+        use crate::semantic::embedding::EmbeddingConfig;
         use crate::semantic::mineru::{MineruOcrMode, MineruTier};
+        use crate::semantic::profiles::{Bm25Config, Composition, ContextPart};
         use crate::semantic::progress::NoProgress;
         use crate::zotero::indexing_source::LibraryType;
 
@@ -1084,26 +1638,55 @@ mod tests {
         }
 
         struct Fixture {
-            embedding: EmbeddingConfig,
+            profiles: Profiles,
+            indexes: Vec<IndexConfig>,
             mineru: MineruConfig,
-            chunking: ChunkingConfig,
-            keyword: KeywordConfig,
+            embedders: BTreeMap<String, EmbeddingClient>,
+            cache: EmbeddingCache,
+            _dir: tempfile::TempDir,
+        }
+
+        fn chunk_vector(name: &str, kind: VectorKind, context: &[ContextPart]) -> VectorConfig {
+            VectorConfig {
+                name: name.into(),
+                kind,
+                composition: Composition::Chunk {
+                    blocks: None,
+                    context: context.to_vec(),
+                },
+            }
         }
 
         impl Fixture {
+            /// Two indexes with the default chunking: `a` (dense `body` and bm25 `keywords`) and
+            /// `b` (`body` only).
             fn new(server: &MockServer) -> Self {
+                let endpoint = EmbeddingConfig {
+                    dimensions: Some(2),
+                    batch_size: 1,
+                    ..EmbeddingConfig::for_test(&server.url("/v1/"), "m")
+                };
+                let dense = VectorKind::Dense {
+                    embedding: "e".into(),
+                };
+                let profiles = Profiles {
+                    embeddings: BTreeMap::from([("e".to_owned(), endpoint.clone())]),
+                    vectors: BTreeMap::from([
+                        ("body".to_owned(), chunk_vector("body", dense, &[ContextPart::Title])),
+                        ("keywords".to_owned(), chunk_vector("keywords", VectorKind::Bm25(Bm25Config::default()), &[])),
+                    ]),
+                    ..Profiles::default()
+                };
+                let index = |name: &str, vectors: &[&str]| IndexConfig {
+                    name: name.into(),
+                    collection: format!("c_{name}"),
+                    vectors: vectors.iter().map(|vector| (*vector).to_owned()).collect(),
+                    chunking: ChunkingConfig::default(),
+                };
+                let dir = tempfile::tempdir().expect("tempdir");
                 Self {
-                    embedding: EmbeddingConfig {
-                        base_url: server.url("/v1/").parse().expect("url"),
-                        model: "m".into(),
-                        api_key_env: None,
-                        dimensions: Some(2),
-                        batch_size: 1,
-                        concurrency: 4,
-                        query_prefix: String::new(),
-                        document_prefix: String::new(),
-                        embed_parts: Vec::new(),
-                    },
+                    indexes: vec![index("a", &["body", "keywords"]), index("b", &["body"])],
+                    profiles,
                     mineru: MineruConfig {
                         url: "http://127.0.0.1:8000".parse().expect("url"),
                         api_key_env: None,
@@ -1113,49 +1696,74 @@ mod tests {
                         poll_interval: Duration::from_millis(1),
                         concurrency: 2,
                     },
-                    chunking: ChunkingConfig::default(),
-                    keyword: KeywordConfig::default(),
+                    embedders: BTreeMap::from([(
+                        "e".to_owned(),
+                        EmbeddingClient::new(&endpoint, None).expect("client"),
+                    )]),
+                    cache: EmbeddingCache::new(dir.path()),
+                    _dir: dir,
                 }
             }
 
             fn settings(&self) -> Settings<'_> {
                 Settings {
                     library: LibraryIdentity::new(LibraryType::Users, 0),
-                    embedding: &self.embedding,
                     mineru: &self.mineru,
-                    chunking: &self.chunking,
                     enrichment: None,
-                    keyword: &self.keyword,
+                    profiles: &self.profiles,
+                    indexes: &self.indexes,
                 }
             }
 
-            /// The texts the fixture's chunks are embedded as, in order.
+            /// The texts the fixture's chunks are embedded as by `body`, in order.
             fn texts(&self) -> Vec<String> {
                 let parsed = document::parse(STRUCTURED).expect("fixture parses");
-                chunk_document(&parsed, &self.chunking)
+                let body = &self.profiles.vectors["body"];
+                chunk_document(&parsed, &ChunkingConfig::default())
                     .iter()
-                    .map(|chunk| index::document_text("", "A Paper", &[], chunk))
+                    .filter_map(|chunk| body.chunk_text("A Paper", "", chunk))
                     .collect()
             }
         }
 
-        async fn embed(fixture: &Fixture, progress: &dyn Progress) -> anyhow::Result<Embedded> {
+        /// Chunks and embeds the fixture for both indexes; returns each index's points.
+        async fn embed(fixture: &Fixture, progress: &dyn Progress) -> Vec<anyhow::Result<Vec<Point>>> {
+            let settings = fixture.settings();
             let parent_item = json!({"key": "PARENT01", "version": 1, "title": "A Paper"});
-            let links = AttachmentLinks::new(fixture.settings().library, "PARENT01", "ABCD2345");
+            let links = AttachmentLinks::new(settings.library, "PARENT01", "ABCD2345");
             let target = TargetContext {
                 attachment_key: "ABCD2345",
-                fingerprint: "fp",
                 title: "A Paper",
                 parent_item: &parent_item,
                 attachment: json!({"key": "ABCD2345"}),
                 links: &links,
             };
-            let embedder = EmbeddingClient::new(&fixture.embedding, None).expect("client");
-            embed_target(STRUCTURED.to_vec(), &target, &embedder, None, &fixture.settings(), 0, progress).await
+            let actions: Vec<IndexAction> = (0..fixture.indexes.len())
+                .map(|index| IndexAction {
+                    index,
+                    fingerprint: format!("fp{index}"),
+                    action: Action::Index,
+                })
+                .collect();
+            let indexes: Vec<&IndexAction> = actions.iter().collect();
+            let composer = Composer {
+                settings: &settings,
+                vectors: Vectors {
+                    settings: &settings,
+                    embedders: &fixture.embedders,
+                    cache: &fixture.cache,
+                },
+                enricher: None,
+                progress,
+            };
+            let (results, enrichment) =
+                composer.embed(0, STRUCTURED.to_vec(), &target, &indexes).await.expect("chunking succeeds");
+            assert!(enrichment.is_none());
+            results.into_iter().map(|(_, points)| points).collect()
         }
 
         #[tokio::test]
-        async fn a_target_yields_all_of_its_points_or_none() {
+        async fn a_failed_batch_fails_the_index_without_points() {
             let server = MockServer::start();
             let fixture = Fixture::new(&server);
             let texts = fixture.texts();
@@ -1166,19 +1774,23 @@ mod tests {
                     .json_body(json!({"model": "m", "input": [texts[0]], "dimensions": 2}));
                 then.status(200).json_body(json!({"data": [{"index": 0, "embedding": [1.0, 0.0]}]}));
             });
-            // Every later batch is rejected: the target must fail as a whole.
+            // Every later batch is rejected: the indexes must fail as a whole.
             let rest = server.mock(|when, then| {
                 when.method(POST).path("/v1/embeddings");
                 then.status(400).body("rejected");
             });
-            let error = embed(&fixture, &NoProgress).await.err().expect("a failed batch fails the target");
-            assert!(format!("{error:#}").contains("rejected"), "{error:#}");
-            first.assert_calls(1);
+            for result in embed(&fixture, &NoProgress).await {
+                let Err(error) = result else {
+                    panic!("a failed batch fails the index");
+                };
+                assert!(format!("{error:#}").contains("rejected"), "{error:#}");
+            }
+            assert!(first.calls() >= 1);
             assert!(rest.calls() >= 1);
         }
 
         #[tokio::test]
-        async fn every_chunk_gets_its_vector_before_the_points_are_returned() {
+        async fn indexes_share_chunks_and_a_rerun_is_answered_by_the_cache() {
             let server = MockServer::start();
             let fixture = Fixture::new(&server);
             let mock = server.mock(|when, then| {
@@ -1186,19 +1798,28 @@ mod tests {
                 then.status(200).json_body(json!({"data": [{"index": 0, "embedding": [0.5, 0.5]}]}));
             });
             let recorder = Recorder::default();
-            let embedded = embed(&fixture, &recorder).await.expect("embeds");
+            let results = embed(&fixture, &recorder).await;
             let chunks = fixture.texts().len();
-            assert_eq!(embedded.chunks, chunks);
-            assert_eq!(embedded.points.len(), chunks);
-            assert!(embedded.points.iter().all(|point| point.vector == [0.5, 0.5]));
-            let ids: BTreeSet<&str> = embedded.points.iter().map(|point| point.id.as_str()).collect();
-            assert_eq!(ids.len(), chunks, "point IDs are distinct");
+            let points: Vec<Vec<Point>> = results.into_iter().map(|result| result.expect("embeds")).collect();
+            assert_eq!(points[0].len(), chunks);
+            assert_eq!(points[1].len(), chunks);
+            for point in &points[0] {
+                assert_eq!(point.vectors.keys().collect::<Vec<_>>(), ["body", "keywords"]);
+                assert_eq!(point.vectors["body"], VectorValue::Dense(vec![0.5, 0.5]));
+                assert!(matches!(&point.vectors["keywords"], VectorValue::Bm25 { text, .. } if !text.is_empty()));
+            }
+            let ids: BTreeSet<&str> = points.iter().flatten().map(|point| point.id.as_str()).collect();
+            assert_eq!(ids.len(), 2 * chunks, "point IDs are distinct across indexes");
             mock.assert_calls(chunks);
             let events = recorder.0.into_inner().expect("lock");
-            assert_eq!(events.first(), Some(&(Lane::Embed, "queued", chunks as u64)));
             let advanced: u64 =
                 events.iter().filter(|(_, kind, _)| *kind == "advance").map(|(_, _, units)| units).sum();
-            assert_eq!(advanced, chunks as u64, "the embed lane counts every chunk once");
+            assert_eq!(advanced, chunks as u64, "index b's identical texts come from the cache");
+
+            // A rebuild (or a new index with the same vector) re-embeds nothing.
+            let again = embed(&fixture, &NoProgress).await;
+            assert!(again.iter().all(Result::is_ok));
+            mock.assert_calls(chunks);
         }
     }
 }

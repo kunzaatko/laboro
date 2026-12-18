@@ -21,10 +21,7 @@ impl AttachmentLinks {
     /// The library part is `library` for a user library (whatever its ID) and `groups/{id}` for a
     /// group library. A standalone attachment is its own parent.
     pub(crate) fn new(library: LibraryIdentity, parent_key: &str, attachment_key: &str) -> Self {
-        let part = match library.library_type {
-            LibraryType::Users => "library".to_owned(),
-            LibraryType::Groups => format!("groups/{}", library.library_id),
-        };
+        let part = library_part(library);
         Self {
             item: format!("zotero://select/{part}/items/{parent_key}"),
             pdf: format!("zotero://open-pdf/{part}/items/{attachment_key}"),
@@ -41,6 +38,19 @@ impl AttachmentLinks {
         let pages: Vec<String> = pages.iter().map(|page| format!("{}?page={page}", self.pdf)).collect();
         json!({"item": self.item, "pdf": self.pdf, "pages": pages})
     }
+}
+
+/// `library` for a user library (whatever its ID), `groups/{id}` for a group library.
+fn library_part(library: LibraryIdentity) -> String {
+    match library.library_type {
+        LibraryType::Users => "library".to_owned(),
+        LibraryType::Groups => format!("groups/{}", library.library_id),
+    }
+}
+
+/// The `links` root of an item's document point: `{item}` selects the item.
+pub(crate) fn item_links(library: LibraryIdentity, item_key: &str) -> Value {
+    json!({"item": format!("zotero://select/{}/items/{item_key}", library_part(library))})
 }
 
 #[cfg(test)]
@@ -70,5 +80,9 @@ mod tests {
         assert_eq!(links.item, "zotero://select/groups/4711/items/PAR12345");
         assert_eq!(links.pdf, "zotero://open-pdf/groups/4711/items/ATT12345");
         assert_eq!(links.root(&[]), json!({"item": links.item, "pdf": links.pdf, "pages": []}));
+        assert_eq!(
+            item_links(LibraryIdentity::new(LibraryType::Groups, 4711), "PAR12345"),
+            json!({"item": "zotero://select/groups/4711/items/PAR12345"})
+        );
     }
 }

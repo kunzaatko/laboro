@@ -11,6 +11,7 @@
 //! Configuration is immutable for the process lifetime once resolved.
 
 pub(crate) mod grammar;
+mod profiles;
 
 use std::path::{Path, PathBuf};
 
@@ -20,12 +21,11 @@ use serde::Deserialize;
 use thiserror::Error;
 
 use self::grammar::{RootRaw, ZoteroRaw};
-use crate::semantic::embedding::EmbeddingConfig;
 use crate::semantic::enrich::EnrichmentConfig;
 use crate::semantic::mineru::MineruConfig;
 use crate::semantic::mineru::chunker::ChunkingConfig;
-use crate::semantic::qdrant::{Fusion, KeywordConfig, QdrantConfig};
-use crate::semantic::search::SearchConfig;
+use crate::semantic::profiles::{IndexConfig, Profiles, RetrievalConfig};
+use crate::semantic::qdrant::QdrantConfig;
 use crate::zotero::indexing_source::LibraryIdentity;
 use crate::zotero::translation::TranslatorConfig;
 
@@ -115,10 +115,9 @@ pub(crate) struct ResolvedConfig {
     storage: ResolvedStorage,
     mineru: MineruConfig,
     chunking: ChunkingConfig,
-    embedding: Option<EmbeddingConfig>,
+    profiles: Profiles,
     enrichment: Option<EnrichmentConfig>,
     qdrant: QdrantConfig,
-    search: SearchConfig,
     translator: TranslatorConfig,
 }
 
@@ -154,16 +153,56 @@ impl ResolvedConfig {
         required_secret("mineru.api_key_env", self.mineru.api_key_env.as_deref())
     }
 
-    /// The `[embedding]` settings; the namespace must be configured.
-    pub(crate) fn embedding(&self) -> Result<EmbeddingConfig, ConfigError> {
-        self.embedding.clone().ok_or_else(|| ConfigError::InvalidCrossField {
-            message: "[embedding] must be configured (`model` is required)".to_owned(),
+    /// The resolved `[embeddings.*]`, `[vectors.*]`, `[indexes.*]`, `[rerankers.*]` and `[retrieval]`.
+    pub(crate) fn profiles(&self) -> &Profiles {
+        &self.profiles
+    }
+
+    /// The configured indexes, selected by name (all when `names` is empty). Indexing needs one.
+    pub(crate) fn indexes(&self, names: &[String]) -> Result<Vec<IndexConfig>, ConfigError> {
+        if self.profiles.indexes.is_empty() {
+            return Err(ConfigError::InvalidCrossField {
+                message: "no index is configured: declare [embeddings.NAME], [vectors.NAME] and [indexes.NAME] \
+                          (`laboro config init` prints an example)"
+                    .to_owned(),
+            });
+        }
+        if let Some(unknown) = names.iter().find(|name| !self.profiles.indexes.contains_key(*name)) {
+            return Err(ConfigError::InvalidCrossField {
+                message: format!(
+                    "--index {unknown:?} is not a configured index ({})",
+                    self.profiles.indexes.keys().cloned().collect::<Vec<_>>().join(", ")
+                ),
+            });
+        }
+        Ok(self
+            .profiles
+            .indexes
+            .values()
+            .filter(|index| names.is_empty() || names.contains(&index.name))
+            .cloned()
+            .collect())
+    }
+
+    /// `[retrieval]`; searching needs an index and a profile.
+    pub(crate) fn retrieval(&self) -> Result<&RetrievalConfig, ConfigError> {
+        self.profiles.retrieval.as_ref().ok_or_else(|| ConfigError::InvalidCrossField {
+            message: "semantic search needs an index and a retrieval profile: declare [indexes.NAME] and \
+                      [retrieval.NAME] with [retrieval].default (`laboro config init` prints an example)"
+                .to_owned(),
         })
     }
 
-    /// Resolves the optional embedding bearer key (see [`Self::mineru_api_key`]).
-    pub(crate) fn embedding_api_key(&self) -> Result<Option<SecretString>, ConfigError> {
-        required_secret("embedding.api_key_env", self.embedding()?.api_key_env.as_deref())
+    /// Resolves the optional bearer key of `[embeddings.NAME]` (see [`Self::mineru_api_key`]).
+    pub(crate) fn embedding_api_key(&self, name: &str) -> Result<Option<SecretString>, ConfigError> {
+        let env = self.profiles.embeddings.get(name).and_then(|endpoint| endpoint.api_key_env.as_deref());
+        required_secret(&format!("embeddings.{name}.api_key_env"), env)
+    }
+
+    /// Resolves the optional bearer key of `[rerankers.NAME]` (see [`Self::mineru_api_key`]).
+    pub(crate) fn reranker_api_key(&self, name: &str) -> Result<Option<SecretString>, ConfigError> {
+        let env = self.profiles.rerankers.get(name).and_then(|reranker| reranker.api_key_env.as_deref());
+        required_secret(&format!("rerankers.{name}.api_key_env"), env)
     }
 
     /// The `[enrichment]` settings; `None` while the namespace is absent (enrichment disabled).
@@ -178,11 +217,6 @@ impl ResolvedConfig {
 
     pub(crate) fn qdrant(&self) -> QdrantConfig {
         self.qdrant.clone()
-    }
-
-    /// Resolved `[search]` settings.
-    pub(crate) fn search(&self) -> SearchConfig {
-        self.search.clone()
     }
 
     /// Resolved `[translator]` settings.
@@ -219,7 +253,7 @@ impl ResolvedConfig {
 /// resolves to no secret (the optional Zotero convention). The lookup is
 /// injectable so tests need not mutate the process environment.
 fn resolve_secret(
-    field: &'static str,
+    field: &str,
     env_var: &str,
     lookup: impl FnOnce(&str) -> Result<String, std::env::VarError>,
 ) -> Result<Option<SecretString>, ConfigError> {
@@ -234,7 +268,7 @@ fn resolve_secret(
 }
 
 /// Resolves an optional credential reference that must be set when named.
-fn required_secret(field: &'static str, env_var: Option<&str>) -> Result<Option<SecretString>, ConfigError> {
+fn required_secret(field: &str, env_var: Option<&str>) -> Result<Option<SecretString>, ConfigError> {
     let Some(name) = env_var else {
         return Ok(None);
     };
@@ -389,15 +423,20 @@ fn load_from_sources(source: Option<(&Path, &str)>, env: &[(String, String)]) ->
     let zotero = validate_zotero(raw.zotero.clone())?;
     let storage = resolve_storage(raw.storage.as_ref(), BaseDirs::new().as_ref().map(BaseDirs::cache_dir))?;
     let mineru = validate_mineru(raw.mineru)?;
-    let chunking = validate_chunking(raw.chunking.unwrap_or_default())?;
-    let embedding = raw.embedding.map(validate_embedding).transpose()?;
+    let chunking_raw = raw.chunking.unwrap_or_default();
+    let chunking = validate_chunking(chunking_raw.clone())?;
+    let profiles = profiles::resolve(
+        profiles::ProfilesRaw {
+            embeddings: raw.embeddings,
+            vectors: raw.vectors,
+            indexes: raw.indexes,
+            rerankers: raw.rerankers,
+            retrieval: raw.retrieval,
+        },
+        &chunking_raw,
+    )?;
     let enrichment = raw.enrichment.map(validate_enrichment).transpose()?;
-    let qdrant = validate_qdrant(raw.qdrant.unwrap_or(grammar::QdrantRaw {
-        url: None,
-        collection: None,
-        api_key_env: None,
-    }))?;
-    let search = validate_search(raw.search.unwrap_or_default())?;
+    let qdrant = validate_qdrant(raw.qdrant.unwrap_or_default())?;
     let translator = validate_translator(raw.translator.unwrap_or_default())?;
 
     Ok(ResolvedConfig {
@@ -405,12 +444,17 @@ fn load_from_sources(source: Option<(&Path, &str)>, env: &[(String, String)]) ->
         storage,
         mineru,
         chunking,
-        embedding,
+        profiles,
         enrichment,
         qdrant,
-        search,
         translator,
     })
+}
+
+/// The profiles the sample configuration resolves to, for tests outside this module.
+#[cfg(test)]
+pub(crate) fn sample_profiles() -> Profiles {
+    load_from_sources(Some((Path::new("sample.toml"), SAMPLE_TOML)), &[]).expect("the sample resolves").profiles
 }
 
 /// Loads and resolves configuration from the given source. Called once per
@@ -527,54 +571,8 @@ fn validate_chunking(raw: grammar::ChunkingRaw) -> Result<ChunkingConfig, Config
     })
 }
 
-const DEFAULT_EMBEDDING_BASE_URL: &str = "http://localhost:11434/v1";
 const DEFAULT_ENRICHMENT_BASE_URL: &str = "http://localhost:11434/v1";
 const DEFAULT_QDRANT_URL: &str = "http://localhost:6334";
-const DEFAULT_QDRANT_COLLECTION: &str = "zotero";
-
-fn validate_embedding(raw: grammar::EmbeddingRaw) -> Result<EmbeddingConfig, ConfigError> {
-    let field = |message: &str| ConfigError::InvalidCrossField {
-        message: message.to_owned(),
-    };
-    let base_url = match raw.base_url {
-        Some(url) => url,
-        None => DEFAULT_EMBEDDING_BASE_URL.parse().map_err(|_| field("built-in embedding.base_url is invalid"))?,
-    };
-    if !matches!(base_url.scheme(), "http" | "https") {
-        return Err(field("embedding.base_url must be http(s)"));
-    }
-    if raw.model.is_empty() {
-        return Err(field("embedding.model must be non-empty"));
-    }
-    if raw.api_key_env.as_deref().is_some_and(str::is_empty) {
-        return Err(field("embedding.api_key_env must be non-empty when set"));
-    }
-    if raw.dimensions == Some(0) {
-        return Err(field("embedding.dimensions must be a positive integer"));
-    }
-    if !(1..=2048).contains(&raw.batch_size) {
-        return Err(field("embedding.batch_size must be between 1 and 2048"));
-    }
-    if !(1..=MAX_CONCURRENCY).contains(&raw.concurrency) {
-        return Err(field("embedding.concurrency must be between 1 and 64"));
-    }
-    let mut embed_parts = raw.embed_parts;
-    embed_parts.sort();
-    if embed_parts.windows(2).any(|pair| pair[0] == pair[1]) {
-        return Err(field("embedding.embed_parts must not repeat a part"));
-    }
-    Ok(EmbeddingConfig {
-        base_url,
-        model: raw.model,
-        api_key_env: raw.api_key_env,
-        dimensions: raw.dimensions,
-        batch_size: raw.batch_size,
-        concurrency: raw.concurrency,
-        query_prefix: raw.query_prefix,
-        document_prefix: raw.document_prefix,
-        embed_parts,
-    })
-}
 
 fn validate_enrichment(raw: grammar::EnrichmentRaw) -> Result<EnrichmentConfig, ConfigError> {
     let field = |message: &str| ConfigError::InvalidCrossField {
@@ -632,16 +630,11 @@ fn validate_qdrant(raw: grammar::QdrantRaw) -> Result<QdrantConfig, ConfigError>
     if !matches!(url.scheme(), "http" | "https") {
         return Err(field("qdrant.url must be http(s)"));
     }
-    let collection = raw.collection.unwrap_or_else(|| DEFAULT_QDRANT_COLLECTION.to_owned());
-    if collection.is_empty() {
-        return Err(field("qdrant.collection must be non-empty"));
-    }
     if raw.api_key_env.as_deref().is_some_and(str::is_empty) {
         return Err(field("qdrant.api_key_env must be non-empty when set"));
     }
     Ok(QdrantConfig {
         url,
-        collection,
         api_key_env: raw.api_key_env,
     })
 }
@@ -669,49 +662,6 @@ fn validate_translator(raw: grammar::TranslatorRaw) -> Result<TranslatorConfig, 
         base_url,
         timeout: std::time::Duration::from_secs(raw.timeout_seconds),
         concurrency: raw.concurrency,
-    })
-}
-
-const MAX_CANDIDATES: u64 = 1000;
-
-fn validate_search(raw: grammar::SearchRaw) -> Result<SearchConfig, ConfigError> {
-    let field = |message: &str| ConfigError::InvalidCrossField {
-        message: message.to_owned(),
-    };
-    if !(1..=MAX_CANDIDATES).contains(&raw.candidates) {
-        return Err(field("search.candidates must be between 1 and 1000"));
-    }
-    let fusion = match (raw.fusion, raw.rrf_k) {
-        (grammar::FusionRaw::Dbsf, Some(_)) => return Err(field("search.rrf_k is only valid with fusion = \"rrf\"")),
-        (_, Some(0)) => return Err(field("search.rrf_k must be at least 1")),
-        (grammar::FusionRaw::Rrf, k) => Fusion::Rrf(k),
-        (grammar::FusionRaw::Dbsf, None) => Fusion::Dbsf,
-    };
-    if raw.keyword_language.trim().is_empty() {
-        return Err(field("search.keyword_language must be a Snowball language name or \"none\""));
-    }
-    if let Some(word) = raw
-        .keyword_stopwords
-        .iter()
-        .find(|word| word.is_empty() || word.chars().any(|c| c.is_whitespace() || c.is_uppercase()))
-    {
-        return Err(ConfigError::InvalidCrossField {
-            message: format!(
-                "search.keyword_stopwords entries must be non-empty lowercase single tokens, found {word:?}"
-            ),
-        });
-    }
-    let mut stopwords = raw.keyword_stopwords;
-    stopwords.sort();
-    stopwords.dedup();
-    Ok(SearchConfig {
-        mode: raw.mode,
-        fusion,
-        candidates: raw.candidates,
-        keyword: KeywordConfig {
-            language: raw.keyword_language,
-            stopwords,
-        },
     })
 }
 
@@ -781,84 +731,263 @@ mod tests {
         assert!(matches!(load("[mineru]\nextra_args = []\n"), Err(ConfigError::InvalidField { .. })));
     }
 
-    #[test]
-    fn embedding_and_qdrant_namespaces_are_strict_and_validated() {
-        let load = |text: &str| load_from_sources(Some((Path::new("<test>"), text)), &[]);
-        let defaults = load("[embedding]\nmodel = \"nomic-embed-text\"\n").expect("minimal embedding");
-        insta::assert_debug_snapshot!("configuration-embedding-defaults", defaults.embedding().expect("embedding"));
-        insta::assert_debug_snapshot!("configuration-qdrant-defaults", defaults.qdrant());
+    /// A minimal valid profile setup: one endpoint, a dense and a bm25 chunk vector, a document
+    /// vector, one index and one profile; `extra` is appended.
+    const BASE: &str = "[embeddings.e]\nmodel = \"m\"\n\
+        [vectors.body]\ntype = \"dense\"\nlevel = \"chunk\"\nembedding = \"e\"\n\
+        [vectors.keywords]\ntype = \"bm25\"\nlevel = \"chunk\"\n\
+        [vectors.paper]\ntype = \"dense\"\nlevel = \"document\"\nembedding = \"e\"\n\
+        [indexes.main]\ncollection = \"c_main\"\nvectors = [\"body\", \"keywords\", \"paper\"]\n";
 
-        let full = load(
-            "[embedding]\nbase_url = \"https://api.example/v1\"\nmodel = \"m\"\napi_key_env = \"EMB_KEY\"\n\
-             dimensions = 768\nbatch_size = 2048\nquery_prefix = \"query: \"\ndocument_prefix = \"passage: \"\n\
-             [qdrant]\nurl = \"https://q.example:6334\"\ncollection = \"exp\"\napi_key_env = \"QD_KEY\"\n",
-        )
-        .expect("full config");
-        let embedding = full.embedding().expect("embedding");
-        assert_eq!((embedding.dimensions, embedding.batch_size), (Some(768), 2048));
-        assert_eq!((embedding.query_prefix.as_str(), embedding.document_prefix.as_str()), ("query: ", "passage: "));
-        assert_eq!(full.qdrant().collection, "exp");
+    fn with_base(extra: &str) -> Result<ResolvedConfig, ConfigError> {
+        load_from_sources(Some((Path::new("<test>"), &format!("{BASE}{extra}"))), &[])
+    }
 
-        for bad in [
-            "[embedding]\nbase_url = \"http://x\"\n",
-            "[embedding]\nmodel = \"m\"\ndimensions = 0\n",
-            "[embedding]\nmodel = \"m\"\nbatch_size = 0\n",
-            "[embedding]\nmodel = \"m\"\nbatch_size = 2049\n",
-            "[embedding]\nmodel = \"m\"\nconcurrency = 0\n",
-            "[embedding]\nmodel = \"m\"\nbackend = \"x\"\n",
-            "[embedding]\nmodel = \"m\"\nbase_url = \"ftp://x\"\n",
-            "[qdrant]\ncollection = \"\"\n",
-            "[qdrant]\nprofile = \"x\"\n",
-            "[qdrant]\nurl = \"nope\"\n",
-        ] {
-            assert!(load(bad).is_err(), "{bad} must be rejected");
+    fn rejected(extra: &str, needles: &[&str]) {
+        let message = with_base(extra).expect_err(extra).to_string();
+        for needle in needles {
+            assert!(message.contains(needle), "{extra}: {message:?} should name {needle:?}");
         }
-        let missing = ok(None, &[]).embedding().expect_err("embedding is not configured by default");
-        assert!(missing.to_string().contains("[embedding]"));
-        assert_eq!(ok(None, &[]).qdrant().collection, "zotero");
     }
 
     #[test]
-    fn search_namespace_has_defaults_and_validates() {
-        use crate::semantic::qdrant::{DEFAULT_KEYWORD_STOPWORDS, Fusion};
-        use crate::semantic::search::SearchMode;
-        let load = |text: &str| load_from_sources(Some((Path::new("<test>"), text)), &[]);
-        let defaults = ok(None, &[]).search();
-        assert_eq!(defaults.mode, SearchMode::default());
-        assert_eq!((defaults.fusion, defaults.candidates), (Fusion::Rrf(None), 50));
-        assert_eq!(defaults.keyword.language, "english");
-        assert_eq!(defaults.keyword.stopwords.len(), DEFAULT_KEYWORD_STOPWORDS.len());
-        assert_eq!(load("[search]\n").expect("empty namespace").search(), defaults);
+    fn embedding_endpoints_and_qdrant_are_strict_and_validated() {
+        use crate::semantic::embedding::EmbeddingApi;
+        let defaults = with_base("").expect("minimal");
+        insta::assert_debug_snapshot!("configuration-embedding-defaults", &defaults.profiles().embeddings["e"]);
+        insta::assert_debug_snapshot!("configuration-qdrant-defaults", defaults.qdrant());
 
-        let full = load(
-            "[search]\nmode = \"keyword\"\nfusion = \"rrf\"\nrrf_k = 10\ncandidates = 1000\n\
-             keyword_language = \"none\"\nkeyword_stopwords = [\"zeta\", \"alpha\", \"zeta\"]\n",
+        let full = load_from_sources(
+            Some((
+                Path::new("<test>"),
+                "[embeddings.remote]\napi = \"openai\"\nbase_url = \"https://api.example/v1\"\nmodel = \"m\"\n\
+                 api_key_env = \"EMB_KEY\"\ndimensions = 768\nbatch_size = 2048\nquery_prefix = \"query: \"\n\
+                 document_prefix = \"passage: \"\n[qdrant]\nurl = \"https://q.example:6334\"\napi_key_env = \"QD_KEY\"\n",
+            )),
+            &[],
         )
-        .expect("full")
-        .search();
-        assert_eq!((full.mode, full.fusion, full.candidates), (SearchMode::Keyword, Fusion::Rrf(Some(10)), 1000));
-        assert_eq!(
-            (full.keyword.language.as_str(), full.keyword.stopwords),
-            ("none", vec!["alpha".to_owned(), "zeta".to_owned()])
-        );
-        assert_eq!(load("[search]\nfusion = \"dbsf\"\n").expect("dbsf").search().fusion, Fusion::Dbsf);
+        .expect("full config");
+        let endpoint = &full.profiles().embeddings["remote"];
+        assert_eq!(endpoint.api, EmbeddingApi::Openai);
+        assert_eq!((endpoint.dimensions, endpoint.batch_size), (Some(768), 2048));
+        assert_eq!((endpoint.query_prefix.as_str(), endpoint.document_prefix.as_str()), ("query: ", "passage: "));
+        let missing_key = full.embedding_api_key("remote").expect_err("EMB_KEY is unset");
+        assert!(missing_key.to_string().contains("embeddings.remote.api_key_env"), "{missing_key}");
 
-        let conflict = load("[search]\nfusion = \"dbsf\"\nrrf_k = 10\n").expect_err("rrf_k with dbsf");
-        assert!(conflict.to_string().contains("search.rrf_k"), "{conflict}");
-        for bad in [
-            "[search]\nmode = \"sparse\"\n",
-            "[search]\nfusion = \"max\"\n",
-            "[search]\nrrf_k = 0\n",
-            "[search]\ncandidates = 0\n",
-            "[search]\ncandidates = 1001\n",
-            "[search]\nkeyword_language = \" \"\n",
-            "[search]\nkeyword_stopwords = [\"\"]\n",
-            "[search]\nkeyword_stopwords = [\"Foo\"]\n",
-            "[search]\nkeyword_stopwords = [\"two words\"]\n",
-            "[search]\nbackend = \"x\"\n",
+        for (bad, needle) in [
+            ("[embeddings.e2]\nbase_url = \"http://x\"\n", "model"),
+            ("[embeddings.e2]\nmodel = \"m\"\ndimensions = 0\n", "embeddings.e2.dimensions"),
+            ("[embeddings.e2]\nmodel = \"m\"\nbatch_size = 2049\n", "embeddings.e2.batch_size"),
+            ("[embeddings.e2]\nmodel = \"m\"\nconcurrency = 0\n", "embeddings.e2.concurrency"),
+            ("[embeddings.e2]\nmodel = \"m\"\napi = \"grpc\"\n", "openai"),
+            ("[embeddings.e2]\nmodel = \"m\"\nbase_url = \"ftp://x\"\n", "embeddings.e2.base_url"),
+            ("[embeddings.E2]\nmodel = \"m\"\n", "[embeddings.E2]"),
+            ("[embeddings.e2]\nmodel = \"m\"\nembed_parts = []\n", "embed_parts"),
+            ("[qdrant]\ncollection = \"zotero\"\n", "collection"),
+            ("[qdrant]\nurl = \"nope\"\n", "url"),
+            ("[embedding]\nmodel = \"m\"\n", "embedding"),
+            ("[search]\nmode = \"hybrid\"\n", "search"),
         ] {
-            assert!(load(bad).is_err(), "{bad} must be rejected");
+            rejected(bad, &[needle]);
         }
+    }
+
+    #[test]
+    fn vectors_are_compositions_validated_by_type_and_level() {
+        use crate::semantic::profiles::{Composition, ContextPart, VectorKind};
+        let config = with_base(
+            "[vectors.eq]\ntype = \"dense\"\nlevel = \"chunk\"\nembedding = \"e\"\nblocks = [\"equation\", \"text\"]\n\
+             context = [\"headings\", \"title\"]\n\
+             [vectors.kw2]\ntype = \"bm25\"\nlevel = \"chunk\"\nlanguage = \"none\"\nstopwords = [\"zeta\", \"alpha\", \"zeta\"]\n",
+        )
+        .expect("valid");
+        let profiles = config.profiles();
+        assert_eq!(
+            profiles.vectors["eq"].composition,
+            Composition::Chunk {
+                blocks: Some(vec!["equation".into(), "text".into()]),
+                context: vec![ContextPart::Title, ContextPart::Headings],
+            },
+            "context lines are kept in composition order"
+        );
+        let VectorKind::Bm25(defaults) = &profiles.vectors["keywords"].kind else {
+            panic!("bm25");
+        };
+        assert_eq!(defaults.language, "english");
+        assert_eq!(defaults.stopwords.len(), crate::semantic::profiles::DEFAULT_KEYWORD_STOPWORDS.len());
+        let VectorKind::Bm25(custom) = &profiles.vectors["kw2"].kind else {
+            panic!("bm25");
+        };
+        assert_eq!((custom.language.as_str(), custom.stopwords.clone()), ("none", vec!["alpha".into(), "zeta".into()]));
+        assert_eq!(
+            profiles.vectors["paper"].composition,
+            Composition::Document {
+                fields: vec!["title".into(), "abstractNote".into()],
+            },
+            "document vectors default to title and abstract"
+        );
+
+        let vector = |body: &str| format!("[vectors.v]\n{body}\n");
+        for (body, needles) in [
+            ("type = \"dense\"\nlevel = \"chunk\"\nembedding = \"missing\"", &["vectors.v.embedding", "missing"][..]),
+            ("type = \"dense\"\nlevel = \"chunk\"", &["vectors.v.embedding"]),
+            (
+                "type = \"dense\"\nlevel = \"document\"\nembedding = \"e\"\nblocks = [\"text\"]",
+                &["vectors.v.blocks", "document"],
+            ),
+            (
+                "type = \"dense\"\nlevel = \"document\"\nembedding = \"e\"\ncontext = [\"title\"]",
+                &["vectors.v.context"],
+            ),
+            (
+                "type = \"dense\"\nlevel = \"chunk\"\nembedding = \"e\"\nfields = [\"title\"]",
+                &["vectors.v.fields", "chunk"],
+            ),
+            (
+                "type = \"dense\"\nlevel = \"document\"\nembedding = \"e\"\nfields = [\"bogus\"]",
+                &["vectors.v.fields", "bogus"],
+            ),
+            ("type = \"dense\"\nlevel = \"document\"\nembedding = \"e\"\nfields = []", &["vectors.v.fields"]),
+            ("type = \"dense\"\nlevel = \"chunk\"\nembedding = \"e\"\nblocks = []", &["vectors.v.blocks"]),
+            (
+                "type = \"dense\"\nlevel = \"chunk\"\nembedding = \"e\"\ncontext = [\"title\", \"title\"]",
+                &["vectors.v.context"],
+            ),
+            ("type = \"dense\"\nlevel = \"chunk\"\nembedding = \"e\"\nlanguage = \"english\"", &["vectors.v.language"]),
+            ("type = \"bm25\"\nlevel = \"chunk\"\nembedding = \"e\"", &["vectors.v.embedding"]),
+            ("type = \"bm25\"\nlevel = \"chunk\"\nlanguage = \"English\"", &["vectors.v.language", "english"]),
+            ("type = \"bm25\"\nlevel = \"chunk\"\nlanguage = \"klingon\"", &["vectors.v.language"]),
+            ("type = \"bm25\"\nlevel = \"chunk\"\nstopwords = [\"Two words\"]", &["vectors.v.stopwords"]),
+            ("type = \"sparse\"\nlevel = \"chunk\"", &["sparse"]),
+            ("type = \"bm25\"\nlevel = \"page\"", &["page"]),
+        ] {
+            rejected(&vector(body), needles);
+        }
+    }
+
+    #[test]
+    fn indexes_name_unique_collections_and_defined_vectors() {
+        let config = with_base(
+            "[chunking]\ntarget_chars = 1200\n\
+             [indexes.small]\ncollection = \"c_small\"\nvectors = [\"body\"]\n\
+             chunking = { target_chars = 1000, max_chars = 2000 }\n",
+        )
+        .expect("valid");
+        let small = &config.profiles().indexes["small"];
+        assert_eq!((small.chunking.target_chars, small.chunking.max_chars), (1000, 2000));
+        assert_eq!(small.chunking.min_chars, 300, "other keys come from [chunking]");
+        let main = &config.profiles().indexes["main"];
+        assert_eq!((main.chunking.target_chars, main.chunking.max_chars), (1200, 3200));
+        assert_eq!(config.indexes(&[]).expect("all").len(), 2);
+        assert_eq!(config.indexes(&["small".to_owned()]).expect("one")[0].name, "small");
+        let unknown = config.indexes(&["nope".to_owned()]).expect_err("unknown index");
+        assert!(unknown.to_string().contains("nope") && unknown.to_string().contains("small"), "{unknown}");
+
+        rejected(
+            "[indexes.other]\ncollection = \"c_main\"\nvectors = [\"body\"]\n",
+            &["indexes.main", "indexes.other"],
+        );
+        rejected(
+            "[indexes.other]\ncollection = \"c2\"\nvectors = [\"missing\"]\n",
+            &["indexes.other.vectors", "missing"],
+        );
+        rejected("[indexes.other]\ncollection = \"c2\"\nvectors = []\n", &["indexes.other.vectors"]);
+        rejected(
+            "[indexes.other]\ncollection = \"c2\"\nvectors = [\"body\"]\nchunking = { target_chars = 5000 }\n",
+            &["indexes.other", "target_chars"],
+        );
+        rejected("[indexes.other]\ncollection = \"c2\"\nvectors = [\"body\"]\nchunking = { size = 5 }\n", &["size"]);
+
+        let none = ok(None, &[]).indexes(&[]).expect_err("no index");
+        assert!(none.to_string().contains("[indexes.NAME]"), "{none}");
+        let unsearchable = ok(None, &[]).retrieval().expect_err("no profile");
+        assert!(unsearchable.to_string().contains("[retrieval.NAME]"), "{unsearchable}");
+    }
+
+    #[test]
+    fn retrieval_profiles_resolve_and_validate() {
+        use crate::semantic::profiles::{Level, RerankText};
+        use crate::semantic::qdrant::Fusion;
+        let config = with_base(
+            "[rerankers.bge]\nbase_url = \"http://localhost:8080/v1\"\nmodel = \"bge\"\n\
+             [retrieval]\ndefault = \"hybrid\"\n\
+             [retrieval.hybrid]\ndescription = \"General.\"\nindex = \"main\"\nfusion = \"rrf\"\nrrf_k = 10\n\
+             prefetch = [{ vector = \"body\" }, { vector = \"keywords\", candidates = 80 }]\n\
+             rerank = { reranker = \"bge\", candidates = 30 }\n\
+             [retrieval.papers]\ndescription = \"Papers.\"\nindex = \"main\"\ngroup_by_item = true\n\
+             prefetch = [{ vector = \"paper\" }]\n\
+             [retrieval.in-papers]\ndescription = \"Passages of the best papers.\"\nindex = \"main\"\n\
+             documents = { vector = \"paper\" }\nprefetch = [{ vector = \"body\" }]\n",
+        )
+        .expect("valid");
+        let retrieval = config.retrieval().expect("profiles");
+        assert_eq!(retrieval.default, "hybrid");
+        let hybrid = &retrieval.profiles["hybrid"];
+        assert_eq!(hybrid.fusion, Some(Fusion::Rrf(Some(10))));
+        assert_eq!(hybrid.prefetch.iter().map(|branch| branch.candidates).collect::<Vec<_>>(), [50, 80]);
+        assert!(hybrid.prefetch.iter().all(|branch| branch.level == Level::Chunk));
+        let rerank = hybrid.rerank.as_ref().expect("rerank");
+        assert_eq!(
+            (rerank.candidates, rerank.text.clone()),
+            (30, vec![RerankText::Title, RerankText::Headings, RerankText::Text])
+        );
+        let papers = &retrieval.profiles["papers"];
+        assert!(papers.group_by_item && papers.fusion.is_none());
+        assert_eq!(papers.prefetch[0].level, Level::Document);
+        assert_eq!(retrieval.profiles["in-papers"].documents.as_ref().map(|stage| stage.candidates), Some(10));
+        assert!(config.reranker_api_key("bge").expect("no key").is_none());
+
+        let profile = |body: &str| {
+            format!("[retrieval]\ndefault = \"p\"\n[retrieval.p]\ndescription = \"d\"\nindex = \"main\"\n{body}\n")
+        };
+        for (body, needles) in [
+            ("prefetch = [{ vector = \"nope\" }]", &["retrieval.p.prefetch", "nope"][..]),
+            ("prefetch = []", &["retrieval.p.prefetch"]),
+            ("prefetch = [{ vector = \"body\", candidates = 0 }]", &["candidates"]),
+            ("prefetch = [{ vector = \"body\", candidates = 1001 }]", &["candidates"]),
+            ("prefetch = [{ vector = \"body\" }, { vector = \"keywords\" }]", &["retrieval.p.fusion"]),
+            ("prefetch = [{ vector = \"body\" }]\nfusion = \"rrf\"", &["retrieval.p.fusion"]),
+            ("prefetch = [{ vector = \"body\" }, { vector = \"keywords\" }]\nfusion = \"dbsf\"\nrrf_k = 3", &["rrf_k"]),
+            ("prefetch = [{ vector = \"body\" }, { vector = \"keywords\" }]\nfusion = \"rrf\"\nrrf_k = 0", &["rrf_k"]),
+            ("prefetch = [{ vector = \"body\" }, { vector = \"keywords\" }]\nfusion = \"max\"", &["max"]),
+            (
+                "prefetch = [{ vector = \"body\" }]\nrerank = { reranker = \"missing\" }",
+                &["retrieval.p.rerank.reranker", "missing"],
+            ),
+            (
+                "prefetch = [{ vector = \"body\" }]\ndocuments = { vector = \"body\" }",
+                &["retrieval.p.documents", "document-level"],
+            ),
+            ("prefetch = [{ vector = \"paper\" }]\ndocuments = { vector = \"paper\" }", &["retrieval.p.documents"]),
+            ("prefetch = [{ vector = \"body\", level = \"document\" }]", &["level"]),
+            ("prefetch = [{ vector = \"body\" }]\nmode = \"hybrid\"", &["mode"]),
+        ] {
+            rejected(&profile(body), needles);
+        }
+        rejected(
+            "[retrieval]\ndefault = \"p\"\n[retrieval.p]\ndescription = \" \"\nindex = \"main\"\nprefetch = [{ vector = \"body\" }]\n",
+            &["retrieval.p.description"],
+        );
+        rejected(
+            "[retrieval]\ndefault = \"p\"\n[retrieval.p]\ndescription = \"d\"\nindex = \"other\"\nprefetch = [{ vector = \"body\" }]\n",
+            &["retrieval.p.index", "other"],
+        );
+        rejected(
+            "[retrieval.p]\ndescription = \"d\"\nindex = \"main\"\nprefetch = [{ vector = \"body\" }]\n",
+            &["retrieval.default"],
+        );
+        rejected(
+            "[retrieval]\ndefault = \"q\"\n[retrieval.p]\ndescription = \"d\"\nindex = \"main\"\nprefetch = [{ vector = \"body\" }]\n",
+            &["retrieval.default", "\"q\""],
+        );
+        rejected("[retrieval]\ndefault = \"p\"\n", &["[retrieval.NAME]"]);
+        rejected("[retrieval]\ndefault = \"p\"\ncandidates = 5\n", &["retrieval.candidates"]);
+        rejected("[rerankers.r]\nmodel = \"m\"\n", &["base_url"]);
+        rejected(
+            "[rerankers.r]\nbase_url = \"http://x\"\nmodel = \"m\"\nconcurrency = 65\n",
+            &["rerankers.r.concurrency"],
+        );
+        rejected("[rerankers.r]\nbase_url = \"http://x\"\nmodel = \"m\"\napi = \"jina\"\n", &["cohere"]);
     }
 
     #[test]
@@ -894,26 +1023,6 @@ mod tests {
         ] {
             assert!(load(bad).is_err(), "{bad} must be rejected");
         }
-    }
-
-    #[test]
-    fn embed_parts_default_validate_and_are_canonical() {
-        use crate::semantic::embedding::EmbedPart;
-        let load = |text: &str| load_from_sources(Some((Path::new("<test>"), text)), &[]);
-        let parts = |text: &str| load(text).expect("valid").embedding().expect("embedding").embed_parts;
-        assert_eq!(
-            parts("[embedding]\nmodel = \"m\"\n"),
-            [EmbedPart::Title, EmbedPart::Headings, EmbedPart::Enrichment]
-        );
-        assert_eq!(
-            parts("[embedding]\nmodel = \"m\"\nembed_parts = [\"references\", \"title\"]\n"),
-            [EmbedPart::Title, EmbedPart::References]
-        );
-        assert!(parts("[embedding]\nmodel = \"m\"\nembed_parts = []\n").is_empty());
-        let unknown = load("[embedding]\nmodel = \"m\"\nembed_parts = [\"abstract\"]\n").expect_err("unknown part");
-        let message = unknown.to_string();
-        assert!(message.contains("title") && message.contains("references"), "message: {message}");
-        assert!(load("[embedding]\nmodel = \"m\"\nembed_parts = [\"title\", \"title\"]\n").is_err());
     }
 
     #[test]
@@ -1091,11 +1200,18 @@ local_base_url = "http://127.0.0.1:23119/api/"
         assert_eq!(format!("{:?}", sample.mineru()), format!("{:?}", defaults.mineru()));
         assert_eq!(format!("{:?}", sample.chunking()), format!("{:?}", defaults.chunking()));
         assert_eq!(format!("{:?}", sample.qdrant()), format!("{:?}", defaults.qdrant()));
-        assert_eq!(format!("{:?}", sample.search()), format!("{:?}", defaults.search()));
         assert_eq!(sample.translator(), defaults.translator());
         assert!(sample.enrichment().is_none());
-        // `[embedding]` has no default; the sample carries the recommended local setup.
-        assert_eq!(sample.embedding().expect("sample configures embedding").model, "qwen3-embedding:0.6b");
+        // Indexes and profiles have no default; the sample carries the recommended local setup.
+        let profiles = sample.profiles();
+        assert_eq!(profiles.embeddings.keys().collect::<Vec<_>>(), ["qwen3"]);
+        assert_eq!(profiles.embeddings["qwen3"].model, "qwen3-embedding:0.6b");
+        assert_eq!(profiles.indexes["main"].vectors, ["body", "keywords", "paper"]);
+        let retrieval = sample.retrieval().expect("sample profiles");
+        assert_eq!(retrieval.default, "hybrid");
+        assert_eq!(retrieval.profiles.keys().collect::<Vec<_>>(), ["hybrid", "notation", "papers"]);
+        assert!(retrieval.profiles.values().all(|profile| !profile.description.is_empty()));
+        assert!(defaults.profiles().indexes.is_empty() && defaults.profiles().retrieval.is_none());
     }
 
     #[test]
@@ -1115,10 +1231,23 @@ local_base_url = "http://127.0.0.1:23119/api/"
                 let Some((field, _)) = rest.split_once(':') else {
                     continue;
                 };
+                let field = field.trim_start_matches("r#");
+                // Profile names are table keys, not a key of their own.
+                if (owner, field) == ("RetrievalRaw", "profiles") {
+                    continue;
+                }
                 let present = if owner == "RootRaw" {
-                    SAMPLE_TOML.lines().any(|l| l.trim_start_matches("# ").starts_with(&format!("[{field}]")))
+                    SAMPLE_TOML.lines().any(|l| {
+                        let l = l.trim_start_matches("# ");
+                        l.starts_with(&format!("[{field}]")) || l.starts_with(&format!("[{field}."))
+                    })
                 } else {
-                    SAMPLE_TOML.lines().any(|l| l.trim_start_matches("# ").starts_with(&format!("{field} = ")))
+                    // A key line, or a key of an inline table.
+                    SAMPLE_TOML.lines().any(|l| {
+                        l.trim_start_matches("# ").starts_with(&format!("{field} = "))
+                            || l.contains(&format!("{{ {field} = "))
+                            || l.contains(&format!(", {field} = "))
+                    })
                 };
                 if !present {
                     missing.push(format!("{owner}.{field}"));

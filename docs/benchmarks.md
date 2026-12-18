@@ -93,6 +93,8 @@ rank is the rank of the first hit from the right item and pages.
 
 - **recall@k**: the share of queries answered within the first *k* hits.
 - **MRR**: the mean of 1/rank, with a miss counting 0.
+- **nDCG@10**: the mean of 1/log2(1 + rank) for ranks up to 10, with a miss
+  counting 0 (since the retrieval profiles).
 
 With 48 queries, **one query moves recall@k by 0.021**, so differences of one
 or two queries are noise.
@@ -106,6 +108,61 @@ or two queries are noise.
 The queries were written by reading the target passages. They are paraphrased,
 but still share domain terms with their passage, which favours lexical matching;
 real questions asked before reading a paper share fewer.
+
+### Retrieval profiles
+
+*Source: `retrieval-profiles` design, D5 "Ablation ladder", 2026-12-18. One
+index (`standard` tier, default chunking) holding every vector, one retrieval
+profile per step, Qdrant 1.20.3, all profiles in one
+`index eval --all-profiles` run. Latency is the mean and 95th percentile of
+the whole search call on a laptop, query embedding included.*
+
+| Step | Profile | recall@1 | recall@5 | recall@10 | recall@20 | MRR | nDCG@10 | Latency mean / p95 |
+|---|---|---|---|---|---|---|---|---|
+| 1 | chunk text, dense | 0.583 | 0.917 | 0.958 | 1.000 | 0.723 | 0.779 | 119 / 161 ms |
+| 2 | chunk text, dense + BM25 (RRF) | 0.688 | 0.958 | 1.000 | 1.000 | 0.805 | 0.853 | 118 / 136 ms |
+| 3 | title and headings context, dense | 0.646 | 0.896 | 0.917 | 0.979 | 0.762 | 0.797 | 111 / 128 ms |
+| 3 | title and headings context, dense + BM25 | 0.688 | **0.979** | **1.000** | 1.000 | 0.816 | 0.862 | 120 / 136 ms |
+| 4 | enrichment context (`context`, `gemma4:e2b`), dense | 0.646 | 0.917 | 0.938 | 0.979 | 0.751 | 0.795 | 119 / 186 ms |
+| 4 | enrichment context, dense + BM25 | 0.667 | 0.979 | 1.000 | 1.000 | 0.800 | 0.850 | 119 / 138 ms |
+| 5 | step 3 hybrid within the 3 best papers (`documents` stage) | 0.583 | 0.854 | 0.875 | 0.875 | 0.701 | 0.744 | 140 / 201 ms |
+| 6 | step 2 hybrid, 50 candidates reranked | **0.812** | 0.938 | 0.979 | 1.000 | **0.876** | **0.901** | 7.7 / 9.3 s |
+| 6 | step 4 hybrid, 50 candidates reranked | **0.812** | 0.938 | 0.979 | 1.000 | **0.876** | **0.901** | 7.7 / 9.3 s |
+
+Step 5 also has a paper-level profile, `papers` (one dense vector of title and
+abstract per item), scored on finding the right paper rather than the passage:
+recall@1 0.583, recall@5 0.979, MRR 0.724, 108 ms. With only seven papers in
+the index, everything but recall@1 is easy there.
+
+The reranker was `bge-reranker-v2-m3` (Q4_K_M GGUF) served by
+`llama-server --reranking` with one request at a time; it read the title,
+headings and chunk text of each candidate.
+
+- **Hybrid is the baseline to beat.** Adding BM25 to the plain chunk vector
+  raised recall@1 from 0.583 to 0.688 and recall@10 to 1.000 at no latency
+  cost, as in the earlier [hybrid search](#hybrid-search) evaluation.
+- **Context lines help dense search** (recall@1 0.583 to 0.646, MRR 0.723 to
+  0.762, the numbers of the earlier chunking evaluation) and are neutral to
+  slightly positive within hybrid search, so the sample's `body` vector keeps
+  title and headings.
+- **Enrichment did not help** within noise, as before; it cost 124 minutes of
+  local LLM time for these seven papers (served from the enrichment cache
+  here).
+- **The two-step `documents` stage hurt** with three papers: when the abstract
+  points to the wrong paper, the right passage cannot be found at all
+  (recall@20 0.875). It is meant for libraries with many papers and questions
+  that name a topic; raise `candidates` before using it on a small library.
+- **Reranking gave the largest gain in ranking:** recall@1 rose from 0.688 to
+  0.812 and MRR from 0.805 to 0.876, at about 8 seconds per query with a local
+  reranker. One equation query fell out of the top 10. Both reranked profiles
+  ranked every query the same: the reranker's top hits were in both candidate
+  sets.
+- **Run-to-run variation:** rerunning step 3's hybrid profile moved one query
+  by one rank (recall@1 0.667, MRR 0.805), which is the size of most
+  differences above.
+
+Step 7 of the ladder (equation and figure points) belongs to the
+`multimodal-vectors` change and is not measured yet.
 
 ### Chunking
 
