@@ -41,6 +41,10 @@ impl Kind {
 pub(crate) struct Reported {
     /// Embedding and prompt tokens; rerank tokens.
     pub(crate) input_tokens: Option<u64>,
+    /// Prompt tokens read from the provider's prompt cache, part of `input_tokens`.
+    pub(crate) cached_input_tokens: Option<u64>,
+    /// Prompt tokens written to the provider's prompt cache, part of `input_tokens`.
+    pub(crate) cache_write_tokens: Option<u64>,
     /// Completion tokens of a chat response.
     pub(crate) output_tokens: Option<u64>,
     /// Rerank search units.
@@ -70,11 +74,14 @@ impl Reported {
         }
     }
 
-    /// A `/chat/completions` response: `usage.prompt_tokens`, `usage.completion_tokens` and
-    /// `usage.cost`.
+    /// A `/chat/completions` response: `usage.prompt_tokens` with its
+    /// `prompt_tokens_details.cached_tokens` and `cache_write_tokens`, `usage.completion_tokens`
+    /// and `usage.cost`.
     pub(crate) fn chat(response: &Value) -> Self {
         Self {
             input_tokens: count_at(response, "/usage/prompt_tokens"),
+            cached_input_tokens: count_at(response, "/usage/prompt_tokens_details/cached_tokens"),
+            cache_write_tokens: count_at(response, "/usage/prompt_tokens_details/cache_write_tokens"),
             output_tokens: count_at(response, "/usage/completion_tokens"),
             cost: cost_at(response, "/usage/cost"),
             ..Self::default()
@@ -98,6 +105,12 @@ impl Reported {
 pub(crate) struct Quantities {
     pub(crate) requests: u64,
     pub(crate) input_tokens: u64,
+    /// Of `input_tokens`: read from the provider's prompt cache.
+    #[serde(default)]
+    pub(crate) cached_input_tokens: u64,
+    /// Of `input_tokens`: written to the provider's prompt cache.
+    #[serde(default)]
+    pub(crate) cache_write_tokens: u64,
     pub(crate) output_tokens: u64,
     pub(crate) searches: u64,
     /// Requests whose response reported no token count: their tokens are unknown.
@@ -108,6 +121,8 @@ impl Quantities {
     fn add(&mut self, other: &Self) {
         self.requests += other.requests;
         self.input_tokens += other.input_tokens;
+        self.cached_input_tokens += other.cached_input_tokens;
+        self.cache_write_tokens += other.cache_write_tokens;
         self.output_tokens += other.output_tokens;
         self.searches += other.searches;
         self.unreported += other.unreported;
@@ -136,6 +151,8 @@ impl Tally {
         let mut quantities = Quantities {
             requests: 1,
             input_tokens: reported.input_tokens.unwrap_or(0),
+            cached_input_tokens: reported.cached_input_tokens.unwrap_or(0),
+            cache_write_tokens: reported.cache_write_tokens.unwrap_or(0),
             output_tokens: reported.output_tokens.unwrap_or(0),
             ..Quantities::default()
         };
@@ -162,6 +179,21 @@ impl Tally {
             ..Quantities::default()
         };
         Self::split_by_cost(quantities, cost)
+    }
+
+    /// A point's recorded enrichment share, counted as one entry. Its tokens are unknown unless
+    /// both counts are.
+    fn of_enrichment(share: &EnrichmentUsage) -> Self {
+        let input = share.input_tokens.filter(|_| share.output_tokens.is_some());
+        let mut tally = Self::of_share(input, share.output_tokens, share.cost);
+        let quantities = if tally.has_reported_cost() {
+            &mut tally.charged
+        } else {
+            &mut tally.priced
+        };
+        quantities.cached_input_tokens = share.cached_input_tokens;
+        quantities.cache_write_tokens = share.cache_write_tokens;
+        tally
     }
 
     fn split_by_cost(quantities: Quantities, cost: Option<f64>) -> Self {
@@ -209,6 +241,10 @@ pub(crate) struct Prices {
     pub(crate) per_million_input_tokens: Option<f64>,
     /// Completion tokens.
     pub(crate) per_million_output_tokens: Option<f64>,
+    /// Prompt tokens read from the provider's cache; the input price when unset.
+    pub(crate) per_million_cached_input_tokens: Option<f64>,
+    /// Prompt tokens written to the provider's cache; the input price when unset.
+    pub(crate) per_million_cache_write_tokens: Option<f64>,
     /// Rerank searches.
     pub(crate) per_thousand_searches: Option<f64>,
 }
@@ -231,10 +267,18 @@ impl Prices {
         };
         match kind {
             Kind::Embedding => tokens(quantities.input_tokens, self.per_million_input_tokens),
-            Kind::Enrichment => Some(
-                tokens(quantities.input_tokens, self.per_million_input_tokens)?
-                    + tokens(quantities.output_tokens, self.per_million_output_tokens)?,
-            ),
+            Kind::Enrichment => {
+                // Cached and written prompt tokens are parts of the prompt tokens.
+                let (cached, written) = (quantities.cached_input_tokens, quantities.cache_write_tokens);
+                let uncached = quantities.input_tokens.saturating_sub(cached.saturating_add(written));
+                let input = self.per_million_input_tokens;
+                Some(
+                    tokens(uncached, input)?
+                        + tokens(cached, self.per_million_cached_input_tokens.or(input))?
+                        + tokens(written, self.per_million_cache_write_tokens.or(input))?
+                        + tokens(quantities.output_tokens, self.per_million_output_tokens)?,
+                )
+            }
             // Providers bill searches or tokens; both may be configured.
             Kind::Rerank => {
                 if self.per_thousand_searches.is_none() && self.per_million_input_tokens.is_none() {
@@ -333,6 +377,13 @@ impl VectorUsage {
 pub(crate) struct EnrichmentUsage {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) input_tokens: Option<u64>,
+    /// Of `input_tokens`: read from the provider's prompt cache; absent (zero) when none were or
+    /// the provider does not say.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub(crate) cached_input_tokens: u64,
+    /// Of `input_tokens`: written to the provider's prompt cache.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub(crate) cache_write_tokens: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) output_tokens: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -340,9 +391,11 @@ pub(crate) struct EnrichmentUsage {
 }
 
 impl EnrichmentUsage {
-    pub(crate) const fn of(reported: &Reported) -> Self {
+    pub(crate) fn of(reported: &Reported) -> Self {
         Self {
             input_tokens: reported.input_tokens,
+            cached_input_tokens: reported.cached_input_tokens.unwrap_or(0),
+            cache_write_tokens: reported.cache_write_tokens.unwrap_or(0),
             output_tokens: reported.output_tokens,
             cost: reported.cost,
         }
@@ -352,6 +405,8 @@ impl EnrichmentUsage {
         let both = |a: Option<u64>, b: Option<u64>| Some(a? + b?);
         Self {
             input_tokens: both(self.input_tokens, other.input_tokens),
+            cached_input_tokens: self.cached_input_tokens + other.cached_input_tokens,
+            cache_write_tokens: self.cache_write_tokens + other.cache_write_tokens,
             output_tokens: both(self.output_tokens, other.output_tokens),
             cost: self.cost.zip(other.cost).map(|(a, b)| a + b),
         }
@@ -449,6 +504,12 @@ pub(crate) struct UsageEntry {
     pub(crate) tokens: Option<Option<u64>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) input_tokens: Option<Option<u64>>,
+    /// Of `input_tokens`: read from the provider's prompt cache; absent when none were.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub(crate) cached_input_tokens: u64,
+    /// Of `input_tokens`: written to the provider's prompt cache; absent when none were.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub(crate) cache_write_tokens: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) output_tokens: Option<Option<u64>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -486,6 +547,8 @@ impl UsageEntry {
             requests: total.requests,
             tokens,
             input_tokens,
+            cached_input_tokens: total.cached_input_tokens,
+            cache_write_tokens: total.cache_write_tokens,
             output_tokens,
             searches: (key.kind == Kind::Rerank).then_some(total.searches),
             unreported: total.unreported,
@@ -568,10 +631,7 @@ impl Recorded {
             usage.get("enrichment").map(|value| serde_json::from_value::<EnrichmentUsage>(value.clone()))
             && share.is_known()
         {
-            // The tokens are unknown unless both counts are.
-            let input = share.input_tokens.filter(|_| share.output_tokens.is_some());
-            let tally = Tally::of_share(input, share.output_tokens, share.cost);
-            self.enrichment.add(&tally);
+            self.enrichment.add(&Tally::of_enrichment(&share));
         }
     }
 
@@ -611,6 +671,15 @@ mod tests {
         assert_eq!(Reported::embedding(&json!({"usage": {"prompt_tokens": "x", "cost": -1}})), Reported::default());
         let chat = Reported::chat(&json!({"usage": {"prompt_tokens": 100, "completion_tokens": 20}}));
         assert_eq!((chat.input_tokens, chat.output_tokens), (Some(100), Some(20)));
+        assert_eq!((chat.cached_input_tokens, chat.cache_write_tokens), (None, None), "no prompt token details");
+        let cached = Reported::chat(&json!({"usage": {"prompt_tokens": 100, "completion_tokens": 20,
+            "prompt_tokens_details": {"cached_tokens": 60, "cache_write_tokens": 30, "audio_tokens": 0}}}));
+        assert_eq!((cached.cached_input_tokens, cached.cache_write_tokens), (Some(60), Some(30)));
+        let tally = Tally::of(Kind::Enrichment, &cached);
+        assert_eq!(
+            (tally.priced.input_tokens, tally.priced.cached_input_tokens, tally.priced.cache_write_tokens),
+            (100, 60, 30)
+        );
         let cohere = Reported::rerank(&json!({"meta": {"billed_units": {"search_units": 1}}}));
         assert_eq!((cohere.searches, cohere.input_tokens), (Some(1), None));
         assert_eq!(Reported::rerank(&json!({"usage": {"total_tokens": 300}})).input_tokens, Some(300));
@@ -705,6 +774,63 @@ mod tests {
     }
 
     #[test]
+    fn cached_and_written_prompt_tokens_have_their_own_prices() {
+        let chat = |cached: Option<u64>, written: Option<u64>| {
+            Tally::of(
+                Kind::Enrichment,
+                &Reported {
+                    input_tokens: Some(2_000),
+                    cached_input_tokens: cached,
+                    cache_write_tokens: written,
+                    output_tokens: Some(0),
+                    ..Reported::default()
+                },
+            )
+        };
+        let input_only = Prices {
+            per_million_input_tokens: Some(0.10),
+            per_million_output_tokens: Some(0.40),
+            ..Prices::default()
+        };
+        let cost =
+            |prices: &Prices, tally: &Tally| Prices::cost(Some(prices), Kind::Enrichment, tally).expect("priced");
+        let close = |a: f64, b: f64| assert!((a - b).abs() < 1e-15, "{a} != {b}");
+        close(cost(&input_only, &chat(None, None)), 2_000.0 * 0.10 / 1e6);
+        close(cost(&input_only, &chat(Some(1_500), None)), 2_000.0 * 0.10 / 1e6);
+        let cached_price = Prices {
+            per_million_cached_input_tokens: Some(0.025),
+            ..input_only
+        };
+        close(cost(&cached_price, &chat(Some(1_500), None)), 500.0 * 0.10 / 1e6 + 1_500.0 * 0.025 / 1e6);
+        let both = Prices {
+            per_million_cache_write_tokens: Some(0.125),
+            ..cached_price
+        };
+        close(
+            cost(&both, &chat(Some(1_000), Some(400))),
+            600.0 * 0.10 / 1e6 + 1_000.0 * 0.025 / 1e6 + 400.0 * 0.125 / 1e6,
+        );
+        let charged = Tally::of(
+            Kind::Enrichment,
+            &Reported {
+                cost: Some(0.5),
+                ..Reported::chat(&json!({"usage": {"prompt_tokens": 10, "completion_tokens": 1,
+                    "prompt_tokens_details": {"cached_tokens": 8}}}))
+            },
+        );
+        assert_eq!(Prices::cost(Some(&both), Kind::Enrichment, &charged), Some(0.5), "a provider cost wins");
+        let no_input_price = Prices {
+            per_million_input_tokens: None,
+            ..both
+        };
+        assert_eq!(
+            Prices::cost(Some(&no_input_price), Kind::Enrichment, &chat(Some(1_000), Some(400))),
+            None,
+            "the uncached part needs the input price"
+        );
+    }
+
+    #[test]
     fn shares_split_tokens_and_cost_by_length() {
         let texts = vec!["a".repeat(100), "b".repeat(100), "c".repeat(200)];
         let shares = VectorUsage::shares(
@@ -736,7 +862,7 @@ mod tests {
         let enrichment = EnrichmentUsage {
             input_tokens: Some(2100),
             output_tokens: Some(64),
-            cost: None,
+            ..EnrichmentUsage::default()
         };
         assert_eq!(
             point_usage(&vectors, Some(&enrichment)),
@@ -745,10 +871,21 @@ mod tests {
         assert_eq!(point_usage(&BTreeMap::new(), Some(&EnrichmentUsage::default())), json!({"vectors": {}}));
         let partial = enrichment.plus(&EnrichmentUsage {
             input_tokens: None,
+            cached_input_tokens: 7,
             output_tokens: Some(1),
-            cost: None,
+            ..EnrichmentUsage::default()
         });
         assert_eq!((partial.input_tokens, partial.output_tokens), (None, Some(65)));
+        assert_eq!(partial.cached_input_tokens, 7, "absent cached tokens are zero, not unknown");
+        let cached = EnrichmentUsage {
+            cached_input_tokens: 1500,
+            cache_write_tokens: 100,
+            ..enrichment
+        };
+        assert_eq!(
+            point_usage(&BTreeMap::new(), Some(&cached))["enrichment"],
+            json!({"input_tokens": 2100, "cached_input_tokens": 1500, "cache_write_tokens": 100, "output_tokens": 64})
+        );
     }
 
     #[test]
@@ -757,7 +894,7 @@ mod tests {
         let chunk = |key: &str, pages: &[u64], tokens: u64| {
             json!({"zotero": {"attachment": {"key": key}}, "chunk": {"pages": pages},
                    "index": {"level": "chunk", "usage": {"vectors": {"body": {"tokens": tokens}},
-                             "enrichment": {"input_tokens": 100, "output_tokens": 10}}}})
+                             "enrichment": {"input_tokens": 100, "cached_input_tokens": tokens, "output_tokens": 10}}}})
         };
         recorded.add(&chunk("A", &[1, 2], 40));
         recorded.add(&chunk("A", &[7], 60));
@@ -770,6 +907,7 @@ mod tests {
         assert_eq!(recorded.chunk_vectors["body"].total().input_tokens, 150);
         assert_eq!(recorded.chunk_vectors["body"].total().requests, 3, "one entry per point");
         assert_eq!(recorded.enrichment.total().output_tokens, 30);
+        assert_eq!(recorded.enrichment.total().cached_input_tokens, 150);
         assert_eq!(recorded.document_vectors["paper"].charged_cost, 0.1);
         assert_eq!((recorded.documents, recorded.unrecorded), (1, 1));
     }

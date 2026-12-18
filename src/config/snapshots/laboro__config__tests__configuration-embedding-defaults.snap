@@ -31,6 +31,8 @@ EmbeddingConfig {
     prices: Prices {
         per_million_input_tokens: None,
         per_million_output_tokens: None,
+        per_million_cached_input_tokens: None,
+        per_million_cache_write_tokens: None,
         per_thousand_searches: None,
     },
 }

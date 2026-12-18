@@ -715,7 +715,8 @@ mod tests {
         let mock = server.mock(|when, then| {
             when.method(POST).path("/v1/chat/completions");
             then.status(200).json_body(json!({"choices": [{"message": {"content": "Note."}}],
-                "usage": {"prompt_tokens": 120, "completion_tokens": 8, "cost": 0.001}}));
+                "usage": {"prompt_tokens": 120, "completion_tokens": 8, "cost": 0.001,
+                          "prompt_tokens_details": {"cached_tokens": 100, "cache_write_tokens": 15}}}));
         });
         let dir = tempfile::tempdir().expect("dir");
         let enricher = enricher(&server, &[Target::Context, Target::Equations], dir.path(), None);
@@ -724,11 +725,17 @@ mod tests {
         let requested = enricher.enrich("Paper", &mut first, 0, &NoProgress).await.expect("requested");
         let expected = EnrichmentUsage {
             input_tokens: Some(240),
+            cached_input_tokens: 200,
+            cache_write_tokens: 30,
             output_tokens: Some(16),
             cost: Some(0.002),
         };
         assert_eq!(requested.usage, [Some(expected)], "both targets of the chunk, summed");
         assert_eq!(requested.spent.charged.input_tokens, 240);
+        assert_eq!(
+            (requested.spent.charged.cached_input_tokens, requested.spent.charged.cache_write_tokens),
+            (200, 30)
+        );
         assert_eq!(requested.spent.charged_cost, 0.002);
         let mut second = make();
         let cached = enricher.enrich("Paper", &mut second, 0, &NoProgress).await.expect("cached");

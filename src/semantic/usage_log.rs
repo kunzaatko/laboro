@@ -60,6 +60,12 @@ pub(crate) struct Line {
     /// Enrichment prompt tokens.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) input_tokens: Option<Option<u64>>,
+    /// Of `input_tokens`: read from the provider's prompt cache; absent (zero) when none were.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub(crate) cached_input_tokens: u64,
+    /// Of `input_tokens`: written to the provider's prompt cache; absent (zero) when none were.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub(crate) cache_write_tokens: u64,
     /// Enrichment completion tokens.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) output_tokens: Option<Option<u64>>,
@@ -108,6 +114,8 @@ impl Line {
             requests: quantities.requests,
             tokens: (!enrichment).then(|| known(quantities.input_tokens)),
             input_tokens: enrichment.then(|| known(quantities.input_tokens)),
+            cached_input_tokens: quantities.cached_input_tokens,
+            cache_write_tokens: quantities.cache_write_tokens,
             output_tokens: enrichment.then(|| known(quantities.output_tokens)),
             searches: (key.kind == Kind::Rerank).then_some(quantities.searches),
             unreported: quantities.unreported,
@@ -128,6 +136,8 @@ impl Line {
         let quantities = Quantities {
             requests: self.requests,
             input_tokens: self.tokens.flatten().or(self.input_tokens.flatten()).unwrap_or(0),
+            cached_input_tokens: self.cached_input_tokens,
+            cache_write_tokens: self.cache_write_tokens,
             output_tokens: self.output_tokens.flatten().unwrap_or(0),
             searches: self.searches.unwrap_or(0),
             unreported: self.unreported,
@@ -290,6 +300,8 @@ mod tests {
             Kind::Enrichment,
             &Reported {
                 input_tokens: Some(100),
+                cached_input_tokens: Some(60),
+                cache_write_tokens: Some(30),
                 output_tokens: Some(10),
                 ..Reported::default()
             },
@@ -308,6 +320,12 @@ mod tests {
         let lines = Line::of(&ledger, &context());
         assert_eq!(lines.len(), 2);
         assert_eq!((lines[0].input_tokens, lines[0].cost), (Some(Some(100)), None));
+        assert_eq!((lines[0].cached_input_tokens, lines[0].cache_write_tokens), (60, 30));
+        assert_eq!(
+            (lines[1].cached_input_tokens, serde_json::to_value(&lines[1]).expect("json").get("cached_input_tokens")),
+            (0, None),
+            "no cached tokens, no field"
+        );
         assert_eq!((lines[1].output_tokens, lines[1].cost), (Some(Some(5)), Some(0.25)));
         let mut summed = Ledger::default();
         for line in &lines {
@@ -315,6 +333,11 @@ mod tests {
             summed.record(key, &tally);
         }
         assert_eq!(summed, ledger);
+        let older: Line = serde_json::from_value(json!({"at": "2026-01-01T00:00:00Z", "command": "sync",
+            "kind": "enrichment", "endpoint": "enrichment", "model": "gemma", "requests": 1,
+            "input_tokens": 100, "output_tokens": 10, "cost": null}))
+        .expect("a line written before cached tokens were recorded");
+        assert_eq!(older.entry().1.priced.cached_input_tokens, 0);
     }
 
     #[test]

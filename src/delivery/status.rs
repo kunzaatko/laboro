@@ -185,6 +185,12 @@ pub(crate) struct EnrichmentCost {
     /// Chunk points that record enrichment usage.
     pub(crate) points: u64,
     pub(crate) input_tokens: Option<u64>,
+    /// Of `input_tokens`: read from the provider's prompt cache; absent when none were.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub(crate) cached_input_tokens: u64,
+    /// Of `input_tokens`: written to the provider's prompt cache; absent when none were.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub(crate) cache_write_tokens: u64,
     pub(crate) output_tokens: Option<u64>,
     pub(crate) cost: Option<f64>,
     pub(crate) input_tokens_per_page: Option<f64>,
@@ -204,6 +210,10 @@ pub(crate) struct EnrichmentEstimate {
     pub(crate) input_tokens: u64,
     pub(crate) output_tokens: u64,
     pub(crate) cost: Option<f64>,
+}
+
+const fn is_zero(value: &u64) -> bool {
+    *value == 0
 }
 
 /// What is left to embed in one index: from the classification and the page counts.
@@ -315,6 +325,8 @@ pub(crate) fn index_cost(
             model: model.to_owned(),
             points,
             input_tokens: known.then_some(total.input_tokens),
+            cached_input_tokens: total.cached_input_tokens,
+            cache_write_tokens: total.cache_write_tokens,
             output_tokens: known.then_some(total.output_tokens),
             cost,
             input_tokens_per_page: input_rate,
@@ -738,8 +750,9 @@ fn cost_rows(costs: &IndexCosts) -> Vec<(String, String)> {
             let label = format!("{name} › enrichment › {}", safe_text(&enrichment.model));
             let recorded = match (enrichment.input_tokens, enrichment.output_tokens) {
                 (Some(input), Some(output)) => format!(
-                    "{} in, {} out tokens in {}, {}",
+                    "{}{}, {} out tokens in {}, {}",
                     format::count(input),
+                    super::usage::input_suffix(enrichment.cached_input_tokens, enrichment.cache_write_tokens),
                     format::count(output),
                     format::counted(enrichment.points, "point"),
                     cost(enrichment.cost)

@@ -668,6 +668,14 @@ fn validate_enrichment(raw: grammar::EnrichmentRaw) -> Result<EnrichmentConfig, 
                 "enrichment.price_per_million_output_tokens",
                 raw.price_per_million_output_tokens,
             )?,
+            per_million_cached_input_tokens: price(
+                "enrichment.price_per_million_cached_input_tokens",
+                raw.price_per_million_cached_input_tokens,
+            )?,
+            per_million_cache_write_tokens: price(
+                "enrichment.price_per_million_cache_write_tokens",
+                raw.price_per_million_cache_write_tokens,
+            )?,
             ..Prices::default()
         },
     })
@@ -841,6 +849,17 @@ mod tests {
         assert_eq!(book.prices(Kind::Rerank, "r", "r").and_then(|p| p.per_thousand_searches), Some(2.0), "an integer");
         let enrichment = book.prices(Kind::Enrichment, ENRICHMENT_ENDPOINT, "g").expect("enrichment prices");
         assert_eq!(enrichment.per_million_output_tokens, Some(0.4));
+        let cached = with_base(
+            "[enrichment]\nmodel = \"g\"\nprice_per_million_input_tokens = 0.1\n\
+             price_per_million_cached_input_tokens = 0.025\nprice_per_million_cache_write_tokens = 0.125\n",
+        )
+        .expect("cache prices");
+        let book = cached.price_book();
+        let prices = book.prices(Kind::Enrichment, ENRICHMENT_ENDPOINT, "g").expect("enrichment prices");
+        assert_eq!(
+            (prices.per_million_cached_input_tokens, prices.per_million_cache_write_tokens),
+            (Some(0.025), Some(0.125))
+        );
         assert!(priced.usage_log().is_none(), "log = false");
 
         for (bad, needle) in [
@@ -859,6 +878,14 @@ mod tests {
             (
                 "[enrichment]\nmodel = \"g\"\nprice_per_million_output_tokens = inf\n",
                 "enrichment.price_per_million_output_tokens",
+            ),
+            (
+                "[enrichment]\nmodel = \"g\"\nprice_per_million_cached_input_tokens = -0.1\n",
+                "enrichment.price_per_million_cached_input_tokens",
+            ),
+            (
+                "[enrichment]\nmodel = \"g\"\nprice_per_million_cache_write_tokens = nan\n",
+                "enrichment.price_per_million_cache_write_tokens",
             ),
             ("[usage]\ncurrency = \"USD\"\n", "currency"),
             ("[usage]\nprice = 1\n", "price"),

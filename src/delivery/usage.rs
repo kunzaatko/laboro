@@ -27,7 +27,7 @@ pub(crate) struct Row {
 }
 
 /// The tokens (and searches) of one endpoint's usage: `1234`, `800 in, 52 out`,
-/// `3 searches, 1200 tokens`; counts some responses did not report are marked `+ unknown`.
+/// `800 in (600 cached), 52 out`, `3 searches, 1200 tokens`; counts some responses did not report are marked `+ unknown`.
 pub(crate) fn tokens_text(kind: Kind, total: &Quantities) -> String {
     let all_unknown = total.requests > 0 && total.unreported >= total.requests;
     let count = |count: u64| {
@@ -41,9 +41,29 @@ pub(crate) fn tokens_text(kind: Kind, total: &Quantities) -> String {
     };
     match kind {
         Kind::Embedding => count(total.input_tokens),
-        Kind::Enrichment => format!("{} in, {} out", count(total.input_tokens), count(total.output_tokens)),
+        Kind::Enrichment => format!(
+            "{}{}, {} out",
+            count(total.input_tokens),
+            input_suffix(total.cached_input_tokens, total.cache_write_tokens),
+            count(total.output_tokens)
+        ),
         Kind::Rerank if all_unknown => searches(total.searches),
         Kind::Rerank => format!("{}, {} tokens", searches(total.searches), count(total.input_tokens)),
+    }
+}
+
+/// What follows a prompt token count: ` in`, with its cached and written parts when there are any
+/// (` in (12K cached)`).
+pub(crate) fn input_suffix(cached: u64, written: u64) -> String {
+    let parts: Vec<String> = [(cached, "cached"), (written, "written")]
+        .into_iter()
+        .filter(|(count, _)| *count > 0)
+        .map(|(count, label)| format!("{} {label}", crate::format::count(count)))
+        .collect();
+    if parts.is_empty() {
+        " in".to_owned()
+    } else {
+        format!(" in ({})", parts.join(", "))
     }
 }
 
@@ -443,5 +463,28 @@ mod tests {
         assert_eq!(tokens_text(Kind::Embedding, &tally.total()), "10 + unknown");
         let unknown = Tally::of(Kind::Embedding, &Reported::default());
         assert_eq!(tokens_text(Kind::Embedding, &unknown.total()), "unknown");
+    }
+
+    #[test]
+    fn cached_prompt_tokens_are_shown_when_there_are_any() {
+        let chat = |cached: Option<u64>, written: Option<u64>| {
+            Tally::of(
+                Kind::Enrichment,
+                &Reported {
+                    input_tokens: Some(47_900),
+                    cached_input_tokens: cached,
+                    cache_write_tokens: written,
+                    output_tokens: Some(15_500),
+                    ..Reported::default()
+                },
+            )
+            .total()
+        };
+        assert_eq!(tokens_text(Kind::Enrichment, &chat(Some(12_000), None)), "47.9K in (12K cached), 15.5K out");
+        assert_eq!(
+            tokens_text(Kind::Enrichment, &chat(Some(12_000), Some(3_000))),
+            "47.9K in (12K cached, 3K written), 15.5K out"
+        );
+        assert_eq!(tokens_text(Kind::Enrichment, &chat(Some(0), None)), "47.9K in, 15.5K out");
     }
 }

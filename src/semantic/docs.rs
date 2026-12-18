@@ -68,7 +68,8 @@ const INDEX_FIELDS: &[(&str, &str, &str)] = &[
         "usage",
         "object",
         "Model usage that produced the point, as `{vectors: {name: {tokens, cost}}, enrichment: {input_tokens, \
-         output_tokens, cost}}`; batch usage is split over its inputs and unreported values are absent.",
+         cached_input_tokens, cache_write_tokens, output_tokens, cost}}`; batch usage is split over its inputs, \
+         unreported values are absent and absent cached or cache-write tokens are zero (parts of `input_tokens`).",
     ),
 ];
 

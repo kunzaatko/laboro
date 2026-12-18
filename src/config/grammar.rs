@@ -348,6 +348,12 @@ pub(crate) struct EnrichmentRaw {
     pub(crate) price_per_million_input_tokens: Option<f64>,
     #[serde(default)]
     pub(crate) price_per_million_output_tokens: Option<f64>,
+    /// Prompt tokens read from the provider's cache; default: the input price.
+    #[serde(default)]
+    pub(crate) price_per_million_cached_input_tokens: Option<f64>,
+    /// Prompt tokens written to the provider's cache; default: the input price.
+    #[serde(default)]
+    pub(crate) price_per_million_cache_write_tokens: Option<f64>,
 }
 
 /// The `[chunking]` namespace: element policy and chunk sizes.

@@ -82,6 +82,8 @@ vectors = ["body", "keywords", "paper"]
 # api_key_env = "OPENAI_API_KEY"
 # price_per_million_input_tokens = 0.1   # in US dollars; default: unpriced
 # price_per_million_output_tokens = 0.4
+# price_per_million_cached_input_tokens = 0.025  # prompt tokens read from the provider's cache; default: the input price
+# price_per_million_cache_write_tokens = 0.125   # prompt tokens written to it; default: the input price
 
 [qdrant]
 url = "http://localhost:6334"          # gRPC; collections are named by [indexes.NAME]
