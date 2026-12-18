@@ -39,6 +39,7 @@ query_prefix = "Instruct: Given a question about a scientific or mathematical te
 document_prefix = ""                   # Qwen3: leave empty; nomic-embed-text: "search_document: "
 # dimensions = 1024                    # default: the model's native size
 # api_key_env = "OPENAI_API_KEY"
+# price_per_million_tokens = 0.02      # in [usage].currency; default: unpriced (cost unknown)
 
 # Vectors, by name: what is embedded, at which level, and how.
 [vectors.body]                         # the chunk text with context lines, embedded densely
@@ -77,6 +78,8 @@ vectors = ["body", "keywords", "paper"]
 # timeout_seconds = 120
 # concurrency = 4                     # requests in flight across all attachments
 # api_key_env = "OPENAI_API_KEY"
+# price_per_million_input_tokens = 0.1   # in [usage].currency; default: unpriced
+# price_per_million_output_tokens = 0.4
 
 [qdrant]
 url = "http://localhost:6334"          # gRPC; collections are named by [indexes.NAME]
@@ -90,6 +93,8 @@ url = "http://localhost:6334"          # gRPC; collections are named by [indexes
 # model = "bge-reranker-v2-m3"
 # concurrency = 4
 # api_key_env = "RERANK_API_KEY"
+# price_per_thousand_searches = 2.0    # providers bill searches or tokens; set either or both
+# price_per_million_tokens = 0.05
 
 # Retrieval profiles, by name: how `zotero_semantic_search` and `laboro index
 # search` query an index. The MCP client chooses one by its description.
@@ -125,3 +130,10 @@ prefetch = [{ vector = "keywords", candidates = 100 }]
 base_url = "http://127.0.0.1:1969"
 timeout_seconds = 60                   # per lookup
 concurrency = 2                        # lookups in flight; the server queries rate-limited public APIs
+
+# Model usage: every run and MCP search records its requests and tokens; prices
+# are set per endpoint above (price_per_*) and applied when reported. A
+# provider-reported cost (OpenRouter's usage.cost) is used as is.
+[usage]
+currency = "USD"                       # the label prices and costs are shown in
+log = true                             # append each run's spend to <cache_dir>/usage.jsonl (`laboro usage`)

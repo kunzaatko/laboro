@@ -8,7 +8,18 @@ expression: "serde_json::to_string_pretty(&payload).expect(\"json\")"
     "indexed_at": "2026-01-02T03:04:05Z",
     "level": "document",
     "parent_hash": "923681675429420113bb340a6095afa277e116112b6e5a76f16e876d45b1b32a",
-    "payload_version": "5"
+    "payload_version": "6",
+    "usage": {
+      "enrichment": {
+        "input_tokens": 2100,
+        "output_tokens": 64
+      },
+      "vectors": {
+        "body": {
+          "tokens": 412
+        }
+      }
+    }
   },
   "links": {
     "item": "zotero://select/library/items/PARENT01"

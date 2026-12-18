@@ -8,7 +8,7 @@ use super::grammar::{
     ChunkingOverrideRaw, ChunkingRaw, EmbeddingRaw, FusionRaw, IndexRaw, ProfileRaw, RerankerRaw, RetrievalRaw,
     VectorRaw, VectorTypeRaw,
 };
-use super::{ConfigError, MAX_CONCURRENCY, validate_chunking};
+use super::{ConfigError, MAX_CONCURRENCY, price, validate_chunking};
 use crate::semantic::embedding::EmbeddingConfig;
 use crate::semantic::profiles::{
     Bm25Config, Composition, DocumentsStage, IndexConfig, Level, NO_LANGUAGE, Prefetch, Profiles, RerankStage,
@@ -16,6 +16,7 @@ use crate::semantic::profiles::{
 };
 use crate::semantic::qdrant::Fusion;
 use crate::semantic::rerank::RerankerConfig;
+use crate::semantic::usage::Prices;
 
 const DEFAULT_EMBEDDING_BASE_URL: &str = "http://localhost:11434/v1";
 /// Upper bound of every `candidates` key.
@@ -123,6 +124,10 @@ fn embedding(name: &str, raw: EmbeddingRaw) -> Result<EmbeddingConfig, ConfigErr
         concurrency: raw.concurrency,
         query_prefix: raw.query_prefix,
         document_prefix: raw.document_prefix,
+        prices: Prices {
+            per_million_input_tokens: price(&key("price_per_million_tokens"), raw.price_per_million_tokens)?,
+            ..Prices::default()
+        },
     })
 }
 
@@ -329,6 +334,11 @@ fn reranker(name: &str, raw: RerankerRaw) -> Result<RerankerConfig, ConfigError>
         model: raw.model,
         api_key_env: raw.api_key_env,
         concurrency: raw.concurrency,
+        prices: Prices {
+            per_million_input_tokens: price(&key("price_per_million_tokens"), raw.price_per_million_tokens)?,
+            per_thousand_searches: price(&key("price_per_thousand_searches"), raw.price_per_thousand_searches)?,
+            ..Prices::default()
+        },
     })
 }
 

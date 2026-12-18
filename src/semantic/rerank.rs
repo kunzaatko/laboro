@@ -4,7 +4,7 @@
 //! and reads `{"results":[{"index","relevance_score"}]}`: the shape Cohere, Jina, Voyage, vLLM,
 //! llama.cpp (`--reranking`) and Infinity accept. Rate limits (429), server errors (5xx) and
 //! connection failures are retried like embedding requests; at most `concurrency` requests are in
-//! flight per reranker.
+//! flight per reranker. The response's usage (search units or tokens) is returned with the ranking.
 
 use std::time::Duration;
 
@@ -15,6 +15,7 @@ use serde_json::json;
 use tokio::sync::Semaphore;
 
 use crate::semantic::embedding::RETRY_DELAYS;
+use crate::semantic::usage::{Kind, Prices, Reported, Tally};
 use crate::text::safe_text;
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(120);
@@ -37,6 +38,8 @@ pub(crate) struct RerankerConfig {
     pub(crate) api_key_env: Option<String>,
     /// Requests in flight.
     pub(crate) concurrency: usize,
+    /// `price_per_thousand_searches` and `price_per_million_tokens` (reporting only).
+    pub(crate) prices: Prices,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -89,15 +92,16 @@ impl RerankClient {
         })
     }
 
-    /// The `top_n` best documents for `query` as `(index into documents, score)`, best first.
+    /// The `top_n` best documents for `query` as `(index into documents, score)`, best first, and
+    /// what the request spent.
     pub(crate) async fn rerank(
         &self,
         query: &str,
         documents: &[String],
         top_n: usize,
-    ) -> Result<Vec<(usize, f32)>, RerankError> {
+    ) -> Result<(Vec<(usize, f32)>, Tally), RerankError> {
         if documents.is_empty() {
-            return Ok(Vec::new());
+            return Ok((Vec::new(), Tally::default()));
         }
         let _slot = self
             .requests
@@ -106,7 +110,7 @@ impl RerankClient {
             .map_err(|error| RerankError::Transport(format!("request limit closed: {error}")))?;
         let body = json!({"model": self.model, "query": query, "documents": documents, "top_n": top_n});
         let mut attempt = 0;
-        let response = loop {
+        let (response, reported) = loop {
             match self.post(&body).await {
                 Err(error) if is_retryable(&error) && attempt < self.retry_delays.len() => {
                     tokio::time::sleep(self.retry_delays[attempt]).await;
@@ -115,10 +119,10 @@ impl RerankClient {
                 result => break result?,
             }
         };
-        ranked(response, documents.len(), top_n)
+        Ok((ranked(response, documents.len(), top_n)?, Tally::of(Kind::Rerank, &reported)))
     }
 
-    async fn post(&self, body: &serde_json::Value) -> Result<RerankResponse, RerankError> {
+    async fn post(&self, body: &serde_json::Value) -> Result<(RerankResponse, Reported), RerankError> {
         let mut request = self.http.post(&self.endpoint).json(body);
         if let Some(key) = &self.api_key {
             request = request.bearer_auth(key.expose_secret());
@@ -132,7 +136,11 @@ impl RerankClient {
                 body: safe_text(&text.chars().take(200).collect::<String>()),
             });
         }
-        response.json().await.map_err(|error| RerankError::Response(error.without_url().to_string()))
+        let value: serde_json::Value =
+            response.json().await.map_err(|error| RerankError::Response(error.without_url().to_string()))?;
+        let reported = Reported::rerank(&value);
+        let parsed = serde_json::from_value(value).map_err(|error| RerankError::Response(error.to_string()))?;
+        Ok((parsed, reported))
     }
 }
 
@@ -178,6 +186,7 @@ mod tests {
             model: "bge".into(),
             api_key_env: None,
             concurrency: 2,
+            prices: Prices::default(),
         };
         let mut client = RerankClient::new(&config, key.map(|key| SecretString::from(key.to_owned()))).expect("client");
         client.retry_delays = [Duration::from_millis(1); 2];
@@ -199,8 +208,10 @@ mod tests {
             then.status(200).json_body(json!({"results": [
                 {"index": 0, "relevance_score": 0.1}, {"index": 2, "relevance_score": 0.9}]}));
         });
-        let ranked = client(&server, Some("secret")).rerank("q", &documents(), 2).await.expect("reranks");
+        let (ranked, spent) = client(&server, Some("secret")).rerank("q", &documents(), 2).await.expect("reranks");
         assert_eq!(ranked, vec![(2, 0.9), (0, 0.1)]);
+        assert_eq!(spent.priced.searches, 1, "one search when no units are reported");
+        assert_eq!(spent.priced.unreported, 1);
         mock.assert();
     }
 
@@ -213,11 +224,23 @@ mod tests {
                 {"index": 1, "relevance_score": 0.5, "document": {"text": "b"}},
                 {"index": 0, "relevance_score": 0.7}, {"index": 2, "relevance_score": 0.2}]}));
         });
-        assert_eq!(client(&server, None).rerank("q", &documents(), 1).await.expect("reranks"), vec![(0, 0.7)]);
-        assert!(
-            client(&server, None).rerank("q", &[], 1).await.expect("empty").is_empty(),
-            "no request without documents"
-        );
+        let (ranked, spent) = client(&server, None).rerank("q", &documents(), 1).await.expect("reranks");
+        assert_eq!(ranked, vec![(0, 0.7)]);
+        assert_eq!((spent.priced.input_tokens, spent.priced.unreported), (3, 0), "usage.total_tokens");
+        let (ranked, spent) = client(&server, None).rerank("q", &[], 1).await.expect("empty");
+        assert!(ranked.is_empty() && spent.is_empty(), "no request without documents");
+    }
+
+    #[tokio::test]
+    async fn cohere_search_units_are_read() {
+        let server = MockServer::start();
+        server.mock(|when, then| {
+            when.method(POST).path("/v1/rerank");
+            then.status(200).json_body(json!({"results": [{"index": 0, "relevance_score": 0.7}],
+                "meta": {"billed_units": {"search_units": 2}}}));
+        });
+        let (_, spent) = client(&server, None).rerank("q", &documents(), 1).await.expect("reranks");
+        assert_eq!(spent.priced.searches, 2);
     }
 
     #[tokio::test]
@@ -272,6 +295,7 @@ mod tests {
             model,
             api_key_env: None,
             concurrency: 1,
+            prices: Prices::default(),
         };
         let client = RerankClient::new(&config, None).expect("client");
         let documents = vec![
@@ -279,7 +303,7 @@ mod tests {
             "The sample mean is an unbiased estimator of the population mean.".to_owned(),
             "Trains leave the station every hour.".to_owned(),
         ];
-        let ranked = client.rerank("Is the sample mean unbiased?", &documents, 3).await.expect("reranks");
+        let (ranked, _) = client.rerank("Is the sample mean unbiased?", &documents, 3).await.expect("reranks");
         assert_eq!(ranked.len(), 3);
         assert_eq!(ranked[0].0, 1, "the relevant passage ranks first: {ranked:?}");
     }

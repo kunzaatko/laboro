@@ -577,10 +577,14 @@ mod tests {
             concurrency: 16,
             batch_size: 7,
             query_prefix: "q: ".into(),
+            prices: crate::semantic::usage::Prices {
+                per_million_input_tokens: Some(0.02),
+                ..Default::default()
+            },
             ..endpoint.clone()
         };
         profiles.embeddings.insert("e".into(), scheduling);
-        assert_eq!(profiles.definition(&vector), base, "scheduling and query keys are not definition inputs");
+        assert_eq!(profiles.definition(&vector), base, "scheduling, query keys and prices are not definition inputs");
         let prefixed = EmbeddingConfig {
             document_prefix: "passage: ".into(),
             ..endpoint

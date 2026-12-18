@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use crate::semantic::profiles::Level;
 use crate::semantic::progress::{Progress, TargetWeight};
 use crate::semantic::search::{SearchError, SearchHit, Searcher, SemanticFilters};
+use crate::semantic::usage::{Kind, Ledger, PriceBook, format_cost};
 use crate::text::safe_text;
 
 /// Hits retrieved per query unless `--limit` says otherwise.
@@ -192,6 +193,10 @@ pub(crate) struct Report {
     /// Only queries with a `kind` are listed.
     pub(crate) by_kind: BTreeMap<String, KindRecall>,
     pub(crate) queries: Vec<QueryResult>,
+    /// What the profile's searches requested from providers; reported by the caller, which knows
+    /// the prices.
+    #[serde(skip)]
+    pub(crate) spent: Ledger,
 }
 
 fn fraction(count: usize, total: usize) -> f64 {
@@ -261,17 +266,45 @@ pub(crate) fn summarize(queries: Vec<QueryResult>, profile: &str, limit: u64) ->
         latency: latency(&queries),
         by_kind,
         queries,
+        spent: Ledger::default(),
     }
 }
 
+/// What a profile's searches spent: requests, query tokens (`None` when unreported), rerank
+/// searches and cost (`None` when a price is missing).
+fn spend(report: &Report, prices: &PriceBook) -> (u64, Option<u64>, u64, Option<f64>) {
+    let (mut requests, mut tokens, mut searches, mut unknown) = (0, 0, 0, false);
+    let mut cost = Some(0.0);
+    for (key, tally) in &report.spent.entries {
+        let total = tally.total();
+        requests += total.requests;
+        searches += total.searches;
+        if key.kind == Kind::Embedding {
+            tokens += total.input_tokens;
+            unknown |= total.unreported > 0;
+        }
+        cost = cost.zip(prices.cost(key, tally)).map(|(sum, cost)| sum + cost);
+    }
+    (requests, (!unknown).then_some(tokens), searches, cost)
+}
+
 /// One table for the reports side by side: a row per query with each profile's rank, then a row
-/// per metric with each profile's value. The reports cover the same queries.
-pub(crate) fn table(reports: &[Report]) -> String {
+/// per metric with each profile's value, ending with what each profile's searches spent. The
+/// reports cover the same queries.
+pub(crate) fn table(reports: &[Report], prices: &PriceBook) -> String {
     let mut out = String::new();
     let Some(first) = reports.first() else {
         return out;
     };
-    let width = reports.iter().map(|report| report.profile.chars().count()).max().unwrap_or(0).max(8);
+    let spent: Vec<_> = reports.iter().map(|report| spend(report, prices)).collect();
+    let costs: Vec<String> = spent.iter().map(|(.., cost)| format_cost(*cost, "").trim().to_owned()).collect();
+    let width = reports
+        .iter()
+        .map(|report| report.profile.chars().count())
+        .chain(costs.iter().map(String::len))
+        .max()
+        .unwrap_or(0)
+        .max(8);
     let header: String = reports.iter().map(|report| format!("  {:>width$}", safe_text(&report.profile))).collect();
     let _ = writeln!(out, "{:>3}  {:<12}{header}  query", "#", "kind");
     for (position, result) in first.queries.iter().enumerate() {
@@ -321,6 +354,13 @@ pub(crate) fn table(reports: &[Report]) -> String {
             report.by_kind.get(*kind).map_or_else(|| "-".to_owned(), |stats| format!("{:.3}", stats.recall_at_10))
         });
     }
+    let position = |report: &Report| reports.iter().position(|other| std::ptr::eq(other, report)).unwrap_or(0);
+    row("requests", &|report| spent[position(report)].0.to_string());
+    row("query tokens", &|report| spent[position(report)].1.map_or_else(|| "unknown".to_owned(), |t| t.to_string()));
+    if spent.iter().any(|(_, _, searches, _)| *searches > 0) {
+        row("rerank searches", &|report| spent[position(report)].2.to_string());
+    }
+    row(&format!("cost {}", safe_text(&prices.currency)), &|report| costs[position(report)].clone());
     out
 }
 
@@ -356,11 +396,12 @@ pub(crate) async fn run(
     let mut reports = Vec::with_capacity(profiles.len());
     for (round, profile) in profiles.iter().enumerate() {
         let mut results = Vec::with_capacity(queries.len());
+        let mut spent = Ledger::default();
         for (position, query) in queries.iter().enumerate() {
             let id = round * queries.len() + position;
             progress.started(id, &format!("{profile}: query {}: {}", position + 1, safe_text(&query.text)));
             let started = Instant::now();
-            let hits = searcher.search(&query.text, limit, &filters, Some(profile)).await.map_err(|source| {
+            let searched = searcher.search(&query.text, limit, &filters, Some(profile)).await.map_err(|source| {
                 EvalError::Search {
                     index: position + 1,
                     profile: profile.clone(),
@@ -371,12 +412,16 @@ pub(crate) async fn run(
                 index: position + 1,
                 text: query.text.clone(),
                 kind: query.kind.clone(),
-                rank: first_rank(query, &hits),
+                rank: first_rank(query, &searched.hits),
                 latency_ms: millis(started.elapsed()),
             });
+            spent.merge(&searched.spent);
             progress.finished(id, None);
         }
-        reports.push(summarize(results, profile, limit));
+        reports.push(Report {
+            spent,
+            ..summarize(results, profile, limit)
+        });
     }
     Ok(reports)
 }
@@ -563,8 +608,29 @@ mod tests {
     #[test]
     fn reports_render_side_by_side_and_as_json() {
         let dense = summarize(vec![result(1, Some("notation"), Some(2)), result(2, None, None)], "dense", 20);
-        let hybrid = summarize(vec![result(1, Some("notation"), Some(1)), result(2, None, Some(7))], "hybrid", 20);
-        let table = table(&[dense.clone(), hybrid]);
+        let mut hybrid = summarize(vec![result(1, Some("notation"), Some(1)), result(2, None, Some(7))], "hybrid", 20);
+        let key = |kind: Kind, endpoint: &str| crate::semantic::usage::Key {
+            profile: Some("hybrid".into()),
+            kind,
+            endpoint: endpoint.into(),
+            model: "m".into(),
+            ..Default::default()
+        };
+        let tokens = crate::semantic::usage::Reported {
+            input_tokens: Some(14),
+            ..Default::default()
+        };
+        for _ in 0..2 {
+            hybrid
+                .spent
+                .record(key(Kind::Embedding, "qwen3"), &crate::semantic::usage::Tally::of(Kind::Embedding, &tokens));
+            hybrid.spent.record(key(Kind::Rerank, "bge"), &crate::semantic::usage::Tally::of(Kind::Rerank, &tokens));
+        }
+        let prices = PriceBook {
+            currency: "USD".into(),
+            ..PriceBook::default()
+        };
+        let table = table(&[dense.clone(), hybrid], &prices);
         assert!(table.contains("  #  kind             dense    hybrid  query"), "{table}");
         assert!(table.contains("  1  notation             2         1  query 1"), "{table}");
         assert!(table.contains("  2                       -         7  query 2"), "{table}");
@@ -573,6 +639,10 @@ mod tests {
         assert!(table.contains("\nrecall@10                   0.500     1.000\n"), "{table}");
         assert!(table.contains("\nmrr                         0.250     0.571\n"), "{table}");
         assert!(table.contains("\nrecall@10 notation (1)      1.000     1.000\n"), "{table}");
+        assert!(table.contains("\nrequests                        0         4\n"), "{table}");
+        assert!(table.contains("\nquery tokens                    0        28\n"), "{table}");
+        assert!(table.contains("\nrerank searches                 0         2\n"), "{table}");
+        assert!(table.contains("\ncost USD                     0.00   unknown\n"), "{table}");
         let json = serde_json::to_value(&dense).expect("json");
         assert_eq!(json["profile"], "dense");
         assert_eq!(json["recall"]["@10"], 0.5);

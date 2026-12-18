@@ -32,6 +32,7 @@ use rmcp::{
 };
 
 use crate::semantic::search::{SearchError, Searcher, SemanticFilters};
+use crate::semantic::usage_log::{Context as UsageContext, UsageLog};
 
 use crate::zotero::TransportEnablement;
 use crate::zotero::ZoteroDriver;
@@ -88,6 +89,8 @@ pub struct ZoteroLibraryTools {
     /// The translation-server client behind the metadata translation tools, or why it is
     /// unavailable.
     translator: Result<Arc<TranslatorClient>, String>,
+    /// Where `zotero_semantic_search` records what it spent; `None` disables the log.
+    usage_log: Option<UsageLog>,
 }
 
 impl ZoteroLibraryTools {
@@ -102,7 +105,14 @@ impl ZoteroLibraryTools {
             documents: None,
             schema: Arc::default(),
             translator: Err("metadata translation is not configured".to_owned()),
+            usage_log: None,
         }
+    }
+
+    /// Records what semantic searches spend in the usage log.
+    pub(crate) fn with_usage_log(mut self, log: Option<UsageLog>) -> Self {
+        self.usage_log = log;
+        self
     }
 
     /// Enables the metadata translation tools with a translation-server client.
@@ -345,7 +355,7 @@ impl ZoteroLibraryTools {
             year_to: params.year_to,
             include_bibliography: params.include_bibliography,
         };
-        let hits =
+        let searched =
             searcher.search(&query, params.limit, &filters, params.profile.as_deref()).await.map_err(|error| {
                 match error {
                     SearchError::CollectionMissing {
@@ -357,14 +367,17 @@ impl ZoteroLibraryTools {
                     _ => McpError::internal_error(error.to_string(), None),
                 }
             })?;
+        if let Some(log) = &self.usage_log {
+            log.record(&searched.spent, &UsageContext::now("mcp", Some("zotero_semantic_search"))).await;
+        }
         let profile =
             searcher.profile(params.profile.as_deref()).map(|profile| profile.name.clone()).unwrap_or_default();
         let result = SemanticSearchResult {
             envelope: Envelope::new(
-                format!("Found {} hit(s) matching '{query}' with profile {profile}", hits.len()),
+                format!("Found {} hit(s) matching '{query}' with profile {profile}", searched.hits.len()),
                 self.library_context("qdrant", None),
             ),
-            hits,
+            hits: searched.hits,
         };
         Ok(success(&result.envelope.summary, &result))
     }

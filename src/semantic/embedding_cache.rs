@@ -1,11 +1,14 @@
-//! Disk cache of dense vectors: `<cache_dir>/embeddings/<vector-id>/<content-id>.vec`.
+//! Disk cache of dense vectors: `<cache_dir>/embeddings/v2/<vector-id>/<content-id>.vec`.
 //!
 //! The vector ID hashes the vector's definition with its endpoint's identity
 //! ([`crate::semantic::profiles::Profiles::definition`]); the content ID hashes the texts sent
 //! for one attachment or item, in order. The texts already carry everything they were composed
 //! from (MinerU result, chunking, enrichment, metadata context, document prefix), so a hit can
-//! never be stale. One file holds the vectors of one attachment (or item), in text order. The
-//! cache only saves endpoint calls: deleting it changes nothing but the cost of the next sync.
+//! never be stale. One file holds the vectors of one attachment (or item), in text order, each with
+//! the usage share of the request that produced it ([`VectorUsage`]), so a hit still tells what
+//! the vector cost to make. Version 1 entries (`<cache_dir>/embeddings/<vector-id>/`, without
+//! usage) are not read. The cache only saves endpoint calls: deleting it changes nothing but the
+//! cost of the next sync.
 
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -14,9 +17,14 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use crate::semantic::cache::Usage;
+use crate::semantic::usage::VectorUsage;
 
-const MAGIC: &[u8; 4] = b"LBV1";
+const MAGIC: &[u8; 4] = b"LBV2";
+/// The entry format's directory below `<cache_dir>/embeddings`.
+const VERSION_DIR: &str = "v2";
 const EXTENSION: &str = "vec";
+/// Unknown tokens in an entry.
+const UNKNOWN_TOKENS: u64 = u64::MAX;
 
 /// The embeddings directory below the cache directory.
 #[derive(Debug, Clone)]
@@ -43,7 +51,7 @@ pub(crate) fn content_id(texts: &[String]) -> String {
 impl EmbeddingCache {
     pub(crate) fn new(cache_dir: &Path) -> Self {
         Self {
-            dir: cache_dir.join("embeddings"),
+            dir: cache_dir.join("embeddings").join(VERSION_DIR),
         }
     }
 
@@ -55,19 +63,20 @@ impl EmbeddingCache {
         self.dir.join(vector_id).join(format!("{content_id}.{EXTENSION}"))
     }
 
-    /// The cached vectors; a missing, unreadable or malformed entry is a miss. Blocking.
-    pub(crate) fn get(&self, vector_id: &str, content_id: &str, count: usize) -> Option<Vec<Vec<f32>>> {
+    /// The cached vectors with their usage shares; a missing, unreadable or malformed entry is a
+    /// miss. Blocking.
+    pub(crate) fn get(&self, vector_id: &str, content_id: &str, count: usize) -> Option<Entry> {
         let bytes = std::fs::read(self.path(vector_id, content_id)).ok()?;
-        decode(&bytes).filter(|vectors| vectors.len() == count)
+        decode(&bytes).filter(|entry| entry.vectors.len() == count)
     }
 
-    /// Publishes the vectors atomically (temporary file, then rename). Blocking.
-    pub(crate) fn put(&self, vector_id: &str, content_id: &str, vectors: &[Vec<f32>]) -> std::io::Result<()> {
+    /// Publishes the entry atomically (temporary file, then rename). Blocking.
+    pub(crate) fn put(&self, vector_id: &str, content_id: &str, entry: &Entry) -> std::io::Result<()> {
         let path = self.path(vector_id, content_id);
         let dir = path.parent().unwrap_or(&self.dir);
         std::fs::create_dir_all(dir)?;
         let mut file = tempfile::NamedTempFile::new_in(dir)?;
-        file.write_all(&encode(vectors))?;
+        file.write_all(&encode(entry))?;
         file.persist(&path).map_err(|error| error.error)?;
         Ok(())
     }
@@ -92,14 +101,32 @@ impl EmbeddingCache {
     }
 }
 
-/// `MAGIC`, the vector count and width as little-endian `u32`, then the values as little-endian
-/// `f32`, vector after vector.
-fn encode(vectors: &[Vec<f32>]) -> Vec<u8> {
+/// The vectors of one attachment (or item) and what each cost to make.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct Entry {
+    pub(crate) vectors: Vec<Vec<f32>>,
+    /// Aligned with `vectors`.
+    pub(crate) usage: Vec<VectorUsage>,
+}
+
+/// Bytes of one vector's usage: tokens (`u64`) and cost (`f64`).
+const USAGE_BYTES: usize = 16;
+
+/// `MAGIC`, the vector count and width as little-endian `u32`, each vector's usage (tokens as
+/// little-endian `u64`, [`UNKNOWN_TOKENS`] when unknown; cost as little-endian `f64`, NaN when not
+/// reported), then the values as little-endian `f32`, vector after vector.
+fn encode(entry: &Entry) -> Vec<u8> {
+    let vectors = &entry.vectors;
     let width = vectors.first().map_or(0, Vec::len);
-    let mut bytes = Vec::with_capacity(12 + vectors.len() * width * 4);
+    let mut bytes = Vec::with_capacity(12 + vectors.len() * (USAGE_BYTES + width * 4));
     bytes.extend_from_slice(MAGIC);
     bytes.extend_from_slice(&(vectors.len() as u32).to_le_bytes());
     bytes.extend_from_slice(&(width as u32).to_le_bytes());
+    for position in 0..vectors.len() {
+        let usage = entry.usage.get(position).copied().unwrap_or_default();
+        bytes.extend_from_slice(&usage.tokens.unwrap_or(UNKNOWN_TOKENS).to_le_bytes());
+        bytes.extend_from_slice(&usage.cost.unwrap_or(f64::NAN).to_le_bytes());
+    }
     for vector in vectors {
         for value in vector {
             bytes.extend_from_slice(&value.to_le_bytes());
@@ -108,19 +135,38 @@ fn encode(vectors: &[Vec<f32>]) -> Vec<u8> {
     bytes
 }
 
-fn decode(bytes: &[u8]) -> Option<Vec<Vec<f32>>> {
+fn decode(bytes: &[u8]) -> Option<Entry> {
     let rest = bytes.strip_prefix(MAGIC)?;
     let word = |at: usize| -> Option<usize> {
         let slice: [u8; 4] = rest.get(at..at + 4)?.try_into().ok()?;
         Some(u32::from_le_bytes(slice) as usize)
     };
     let (count, width) = (word(0)?, word(4)?);
-    let values = rest.get(8..)?;
+    let usage_end = 8 + count.checked_mul(USAGE_BYTES)?;
+    let usage_bytes = rest.get(8..usage_end)?;
+    let values = rest.get(usage_end..)?;
     if values.len() != count.checked_mul(width)?.checked_mul(4)? || (count > 0 && width == 0) {
         return None;
     }
+    let usage = usage_bytes
+        .as_chunks::<USAGE_BYTES>()
+        .0
+        .iter()
+        .map(|record| {
+            let (tokens, cost) = record.split_at(8);
+            let tokens = u64::from_le_bytes(tokens.try_into().ok()?);
+            let cost = f64::from_le_bytes(cost.try_into().ok()?);
+            Some(VectorUsage {
+                tokens: (tokens != UNKNOWN_TOKENS).then_some(tokens),
+                cost: (!cost.is_nan()).then_some(cost),
+            })
+        })
+        .collect::<Option<Vec<_>>>()?;
     let floats: Vec<f32> = values.as_chunks::<4>().0.iter().copied().map(f32::from_le_bytes).collect();
-    Some(floats.chunks(width.max(1)).take(count).map(<[f32]>::to_vec).collect())
+    Some(Entry {
+        vectors: floats.chunks(width.max(1)).take(count).map(<[f32]>::to_vec).collect(),
+        usage,
+    })
 }
 
 #[cfg(test)]
@@ -130,22 +176,50 @@ mod tests {
     use super::*;
 
     #[test]
-    fn vectors_round_trip_and_bad_entries_are_misses() {
+    fn vectors_round_trip_with_their_usage_and_bad_entries_are_misses() {
         let dir = tempfile::tempdir().expect("tempdir");
         let cache = EmbeddingCache::new(dir.path());
-        let vectors = vec![vec![0.5, -1.0, 2.25], vec![0.0, 1.0, 3.0]];
+        let entry = Entry {
+            vectors: vec![vec![0.5, -1.0, 2.25], vec![0.0, 1.0, 3.0]],
+            usage: vec![
+                VectorUsage {
+                    tokens: Some(12),
+                    cost: Some(0.25),
+                },
+                VectorUsage::default(),
+            ],
+        };
         assert_eq!(cache.get("v", "c", 2), None, "empty cache");
-        cache.put("v", "c", &vectors).expect("writes");
-        assert_eq!(cache.get("v", "c", 2), Some(vectors.clone()));
+        cache.put("v", "c", &entry).expect("writes");
+        assert_eq!(cache.get("v", "c", 2), Some(entry.clone()));
         assert_eq!(cache.get("v", "c", 3), None, "a different count is a miss");
         assert_eq!(cache.get("w", "c", 2), None, "another vector definition");
         let usage = cache.usage().expect("usage");
         assert_eq!(usage.entries, 1);
-        assert_eq!(usage.bytes, 12 + 6 * 4);
+        assert_eq!(usage.bytes, 12 + 2 * 16 + 6 * 4);
+        assert!(cache.path("v", "c").starts_with(dir.path().join("embeddings").join("v2")));
 
-        std::fs::write(cache.path("v", "c"), b"LBV1garbage").expect("corrupts");
+        std::fs::write(cache.path("v", "c"), b"LBV2garbage").expect("corrupts");
         assert_eq!(cache.get("v", "c", 2), None, "a malformed entry is a miss");
-        assert_eq!(decode(&encode(&[])), Some(Vec::new()));
+        assert_eq!(decode(&encode(&Entry::default())), Some(Entry::default()));
+    }
+
+    #[test]
+    fn version_one_entries_are_not_read() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let cache = EmbeddingCache::new(dir.path());
+        let mut old = b"LBV1".to_vec();
+        old.extend_from_slice(&1u32.to_le_bytes());
+        old.extend_from_slice(&1u32.to_le_bytes());
+        old.extend_from_slice(&1.0f32.to_le_bytes());
+        let path = cache.path("v", "c");
+        std::fs::create_dir_all(path.parent().expect("parent")).expect("dir");
+        std::fs::write(&path, &old).expect("writes");
+        assert_eq!(cache.get("v", "c", 1), None);
+        let legacy = dir.path().join("embeddings").join("v").join("c.vec");
+        std::fs::create_dir_all(legacy.parent().expect("parent")).expect("dir");
+        std::fs::write(&legacy, &old).expect("writes");
+        assert_eq!(cache.usage().expect("usage").entries, 1, "only the current directory counts");
     }
 
     #[test]

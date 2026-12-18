@@ -39,7 +39,18 @@ expression: "serde_json::to_string_pretty(&compose(&chunk())).expect(\"json\")"
     "indexed_at": "2026-01-02T03:04:05Z",
     "level": "chunk",
     "parent_hash": "1e3c05b4330ef5faa7847ab56c5e659e744adb55054e6afc110707ccdc7044e9",
-    "payload_version": "5"
+    "payload_version": "6",
+    "usage": {
+      "enrichment": {
+        "input_tokens": 2100,
+        "output_tokens": 64
+      },
+      "vectors": {
+        "body": {
+          "tokens": 412
+        }
+      }
+    }
   },
   "links": {
     "item": "zotero://select/library/items/PARENT01",

@@ -28,4 +28,9 @@ EmbeddingConfig {
     concurrency: 4,
     query_prefix: "",
     document_prefix: "",
+    prices: Prices {
+        per_million_input_tokens: None,
+        per_million_output_tokens: None,
+        per_thousand_searches: None,
+    },
 }

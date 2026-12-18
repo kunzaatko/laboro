@@ -53,6 +53,9 @@ pub(crate) struct RootRaw {
     /// Optional: every key has a default.
     #[serde(default)]
     pub(crate) translator: Option<TranslatorRaw>,
+    /// Optional: every key has a default.
+    #[serde(default)]
+    pub(crate) usage: Option<UsageRaw>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -123,6 +126,9 @@ pub(crate) struct EmbeddingRaw {
     /// Prepended to document texts before embedding (instruction-tuned models).
     #[serde(default)]
     pub(crate) document_prefix: String,
+    /// In the `[usage].currency` unit; reporting only.
+    #[serde(default)]
+    pub(crate) price_per_million_tokens: Option<f64>,
 }
 
 /// `[vectors.NAME].type`.
@@ -201,6 +207,11 @@ pub(crate) struct RerankerRaw {
     /// Requests in flight.
     #[serde(default = "default_request_concurrency")]
     pub(crate) concurrency: usize,
+    /// In the `[usage].currency` unit; providers bill searches or tokens.
+    #[serde(default)]
+    pub(crate) price_per_thousand_searches: Option<f64>,
+    #[serde(default)]
+    pub(crate) price_per_million_tokens: Option<f64>,
 }
 
 /// `[retrieval]`: `default` and one table per profile. Profile names are table keys, so the
@@ -318,6 +329,11 @@ pub(crate) struct EnrichmentRaw {
     /// Chat requests in flight across all attachments.
     #[serde(default = "default_request_concurrency")]
     pub(crate) concurrency: usize,
+    /// In the `[usage].currency` unit; reporting only.
+    #[serde(default)]
+    pub(crate) price_per_million_input_tokens: Option<f64>,
+    #[serde(default)]
+    pub(crate) price_per_million_output_tokens: Option<f64>,
 }
 
 /// The `[chunking]` namespace: element policy and chunk sizes.
@@ -381,6 +397,35 @@ impl Default for TranslatorRaw {
             concurrency: default_translator_concurrency(),
         }
     }
+}
+
+/// The `[usage]` namespace: how model usage is reported.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct UsageRaw {
+    /// The label prices and costs are shown in.
+    #[serde(default = "default_currency")]
+    pub(crate) currency: String,
+    /// Whether `<cache_dir>/usage.jsonl` is written.
+    #[serde(default = "default_usage_log")]
+    pub(crate) log: bool,
+}
+
+impl Default for UsageRaw {
+    fn default() -> Self {
+        Self {
+            currency: default_currency(),
+            log: default_usage_log(),
+        }
+    }
+}
+
+fn default_currency() -> String {
+    "USD".to_owned()
+}
+
+const fn default_usage_log() -> bool {
+    true
 }
 
 // --- built-in Zotero defaults (lowest precedence) ---

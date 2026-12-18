@@ -38,6 +38,7 @@ pub(crate) async fn serve(resolved: ResolvedConfig) -> anyhow::Result<()> {
     let service = LaboroServer::connect(&config)
         .await?
         .with_semantic(semantic_search(&resolved))
+        .with_usage_log(resolved.usage_log())
         .with_translator(
             TranslatorClient::new(&resolved.translator())
                 .map(|client| client.with_cache(TranslationCache::new(&resolved.storage().cache_dir)))
