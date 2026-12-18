@@ -1,0 +1,69 @@
+# semantic-usage Specification
+
+## Purpose
+
+Record the model usage (tokens, rerank searches, provider-reported cost) that indexing and searching spend, price it in US dollars at report time, and report what runs spent, what indexes cost and what the rest of the library would cost to index. Usage is kept on points, in the caches and in an append-only log; none of it is index state.
+
+## Requirements
+
+### Requirement: Model calls SHALL report their usage
+The embedding, enrichment and rerank clients SHALL return the usage each response reports: `usage.prompt_tokens` for embeddings; `usage.prompt_tokens` and `usage.completion_tokens` for chat; `meta.billed_units.search_units` or `usage.total_tokens` for rerank (one search per request when no units are reported); and `usage.cost` when present. A response without usage SHALL leave its quantities unknown.
+
+#### Scenario: Provider cost
+- **WHEN** an embedding response carries `usage.cost = 0.0004`
+- **THEN** that cost is recorded and reported as provider-reported, instead of a cost computed from prices
+
+### Requirement: Costs SHALL be computed from configured prices at report time
+A report SHALL price each recorded quantity with the endpoint's current price keys when the endpoint still names the recorded model, use a provider-reported cost as is, and show the cost as unknown when a needed price is not configured. Costs SHALL be in US dollars, the unit every provider bills in.
+
+#### Scenario: No price configured
+- **WHEN** `[embeddings.qwen3]` has no `price_per_million_tokens`
+- **THEN** reports show its tokens and an unknown cost
+
+### Requirement: Caches SHALL keep the usage of their entries
+Embedding cache entries SHALL store the tokens (and reported cost) of the request share that produced them, and enrichment cache entries their input and output tokens. Entries written before this change SHALL NOT be read.
+
+#### Scenario: Rebuild from cache
+- **WHEN** an index is rebuilt and every vector comes from the cache
+- **THEN** no request is sent, the run's spend is zero, and every point records its usage
+
+### Requirement: A usage log SHALL record spend
+Unless `[usage].log` is false, every command run and MCP tool call that sends model requests SHALL append to `<cache_dir>/usage.jsonl` one JSON line per endpoint it used. A failed write SHALL warn and SHALL NOT fail the command or tool call.
+
+#### Scenario: Line contents
+- **WHEN** a line is written
+- **THEN** it holds the time, command (and MCP tool), profile, index and vector where applicable, kind (`embedding`, `rerank`, `enrichment`), endpoint name, model, request count, tokens (input and output for enrichment), searches for rerank, and provider-reported cost
+- **AND** it holds no query text, document text, keys or credentials
+
+#### Scenario: MCP search
+- **WHEN** the MCP server answers `zotero_semantic_search` with profile `hybrid`
+- **THEN** one line records the query-embedding request with `command = "mcp"`, `tool = "zotero_semantic_search"`, `profile = "hybrid"` and its tokens
+
+#### Scenario: Unwritable log
+- **WHEN** the log cannot be written
+- **THEN** the search still returns its hits and a warning is logged
+
+### Requirement: Commands SHALL report their spend
+`index sync`, `index rebuild`, `index search` and `index eval` SHALL print what they requested from providers, grouped for indexing by index, vector and endpoint (enrichment per index), and for searching by profile and endpoint or reranker: requests, tokens and cost. `--json` outputs SHALL carry the same as a `usage` object. Cache hits SHALL count as no spend.
+
+#### Scenario: Sync summary
+- **WHEN** a sync embeds 120 new chunks for `main` through `qwen3`, priced at 0.02 per million tokens
+- **THEN** its summary shows the requests, tokens and cost for `main` › `body` › `qwen3`
+
+#### Scenario: Eval
+- **WHEN** `index eval --profile hybrid --profile reranked` runs
+- **THEN** the report shows each profile's spend, including the reranker's searches
+
+### Requirement: Status SHALL report index cost and estimate the rest
+`index status` SHALL report per index and dense vector (and enrichment) the tokens and cost recorded in `index.usage` over its points, the tokens per page over indexed attachments, and an estimate of tokens and cost for the PDF attachments in scope that are not indexed or due for re-indexing, from their page counts; document vectors SHALL be estimated per document to write. With nothing indexed yet, the estimate SHALL be reported as unavailable. Status SHALL send no model request.
+
+#### Scenario: Partly indexed library
+- **WHEN** `main` holds 100 indexed PDFs of 1,000 pages whose `body` usage totals 400,000 tokens, and 50 PDFs of 600 pages are not indexed
+- **THEN** status reports 400 tokens per page for `body` and an estimate of 240,000 tokens and their cost for the rest
+
+### Requirement: The CLI SHALL sum the usage log
+`laboro usage` SHALL sum the usage log, grouped by index and endpoint for indexing commands, by profile and endpoint for searches (CLI and MCP), and by endpoint overall, with `--since DATE` and `--json`. It SHALL read only the log.
+
+#### Scenario: Month total
+- **WHEN** `laboro usage --since 2026-12-01` runs
+- **THEN** it prints the requests, tokens and costs since that date by profile, index and endpoint
