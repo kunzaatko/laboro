@@ -408,7 +408,11 @@ fn normalise(values: [f64; 4]) -> [f64; 4] {
 /// remaining work at the overall rate, each given as (done, total). `None` until something was
 /// measured.
 fn remaining_time(elapsed: Duration, extract: Option<(f64, f64)>, overall: (f64, f64)) -> Option<Duration> {
-    let at_rate = |(done, total): (f64, f64)| (done > 0.0).then(|| elapsed.mul_f64((total - done).max(0.0) / done));
+    let at_rate = |(done, total): (f64, f64)| {
+        (done > 0.0)
+            .then(|| Duration::try_from_secs_f64(elapsed.as_secs_f64() * (total - done).max(0.0) / done).ok())
+            .flatten()
+    };
     [extract.and_then(at_rate), at_rate(overall)].into_iter().flatten().max()
 }
 
