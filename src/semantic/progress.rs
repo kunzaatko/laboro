@@ -61,6 +61,10 @@ pub(crate) struct TargetWeight {
     pub(crate) estimated: bool,
     /// The target goes through the extraction lane.
     pub(crate) extract: bool,
+    /// The target's chunks are enriched.
+    pub(crate) enrich: bool,
+    /// The target's chunks are embedded.
+    pub(crate) embed: bool,
     /// The target is written to Qdrant (one unit of the write lane).
     pub(crate) write: bool,
 }
@@ -169,6 +173,9 @@ pub(crate) trait Progress: Sync {
     fn started(&self, _id: TargetId, _label: &str) {}
     /// The target entered `stage`.
     fn stage(&self, _id: TargetId, _stage: Stage) {}
+    /// MinerU is parsing the target: its file is running at the server, past any queue. Sent on
+    /// every status poll while it runs, so a display can advance its estimate of the extraction.
+    fn parsing(&self, _id: TargetId) {}
     /// The target's real page count, replacing an estimate.
     fn pages(&self, _id: TargetId, _pages: u32) {}
     /// The target adds `units` of work to `lane` (known once it is chunked).

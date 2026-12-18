@@ -463,6 +463,8 @@ pub(crate) async fn run(
             pages: 1,
             estimated: false,
             extract: false,
+            enrich: false,
+            embed: false,
             write: false,
         })
         .collect();

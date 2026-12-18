@@ -614,6 +614,8 @@ impl<S: IndexingSource> ExtractService<S> {
                 pages: count.pages,
                 estimated: count.estimated,
                 extract: true,
+                enrich: false,
+                embed: false,
                 write: false,
             })
             .collect();
@@ -684,7 +686,7 @@ impl<S: IndexingSource> ExtractService<S> {
         progress: &dyn Progress,
     ) -> Result<Vec<u8>, ExtractError> {
         progress.stage(id, Stage::Extract);
-        let (structured, pages) = self.extract_to_cache(prepared, cancel).await?;
+        let (structured, pages) = self.extract_to_cache(prepared, cancel, &|| progress.parsing(id)).await?;
         if let Some(pages) = pages {
             progress.pages(id, pages);
             progress.advance(id, Lane::Extract, u64::from(pages));
@@ -703,11 +705,13 @@ impl<S: IndexingSource> ExtractService<S> {
     }
 
     /// Downloads the PDF, runs it through MinerU, validates the result, publishes it and
-    /// returns its `structured_content.json` and page count.
+    /// returns its `structured_content.json` and page count. `running` is called while MinerU
+    /// parses it.
     async fn extract_to_cache(
         &self,
         prepared: &Prepared,
         cancel: &CancellationToken,
+        running: &(dyn Fn() + Sync),
     ) -> Result<(Vec<u8>, Option<u32>), ExtractError> {
         let resolved = self.source.resolve_attachment_bytes(&prepared.metadata).await?;
         if resolved.freshness != prepared.metadata.freshness {
@@ -736,7 +740,7 @@ impl<S: IndexingSource> ExtractService<S> {
             _ => "document.pdf".to_owned(),
         };
         let zip = tokio::select! {
-            result = self.client.extract(&file_name, pdf) => result?,
+            result = self.client.extract(&file_name, pdf, running) => result?,
             () = cancel.cancelled() => return Err(ExtractError::Cancelled),
         };
         let cache = Arc::clone(&self.cache);

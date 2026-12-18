@@ -811,7 +811,7 @@ pub(crate) async fn run<S: IndexingSource>(
     }
     let targets: Vec<(TargetId, &Planned<'_>)> =
         planned.iter().enumerate().filter(|(_, item)| !item.is_unchanged()).collect();
-    progress.planned(&weigh(service, &targets, progress).await);
+    progress.planned(&weigh(service, &targets, enricher.is_some(), progress).await);
 
     let cancel = CancellationToken::new();
     let signal = cancel.clone();
@@ -945,10 +945,12 @@ fn endpoint_key(endpoint: &str, model: &str, index: Option<&str>, vector: Option
     }
 }
 
-/// The targets' weights: pages for the ones to embed, one unit for metadata updates.
+/// The targets' weights: pages for the ones to embed, one unit for metadata updates. `enrich`
+/// tells whether embedded targets are enriched first.
 async fn weigh<S: IndexingSource>(
     service: &ExtractService<S>,
     targets: &[(TargetId, &Planned<'_>)],
+    enrich: bool,
     progress: &dyn Progress,
 ) -> Vec<TargetWeight> {
     let embedded: Vec<(TargetId, &TargetRow)> =
@@ -963,6 +965,8 @@ async fn weigh<S: IndexingSource>(
                 pages: count.pages,
                 estimated: count.estimated,
                 extract: item.needs_extraction(),
+                enrich: enrich && item.needs_embedding(),
+                embed: item.needs_embedding(),
                 write: true,
             }
         })

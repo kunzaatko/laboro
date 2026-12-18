@@ -140,13 +140,20 @@ impl MineruClient {
         }
     }
 
-    /// Parses one PDF and returns the server's result ZIP unchanged.
-    pub(crate) async fn extract(&self, file_name: &str, pdf: Bytes) -> Result<Vec<u8>, MineruError> {
+    /// Parses one PDF and returns the server's result ZIP unchanged. `running` is called on every
+    /// status poll that finds the file parsing (status `running`, past the server's queue); the
+    /// status reports no finer progress than that.
+    pub(crate) async fn extract(
+        &self,
+        file_name: &str,
+        pdf: Bytes,
+        running: &(dyn Fn() + Sync),
+    ) -> Result<Vec<u8>, MineruError> {
         let deadline = Instant::now() + self.timeout;
         let task = self.create_task(file_name, &pdf).await?;
         let work = async {
             self.upload(&task, pdf).await?;
-            let result_url = self.wait(&task.task_id).await?;
+            let result_url = self.wait(&task.task_id, running).await?;
             self.download(&result_url).await
         };
         match tokio::time::timeout_at(deadline, work).await {
@@ -227,8 +234,8 @@ impl MineruClient {
         ensure_success(response).await.map(drop)
     }
 
-    /// Polls until the file is final; returns its result URL.
-    async fn wait(&self, task_id: &str) -> Result<String, MineruError> {
+    /// Polls until the file is final, calling `running` while it parses; returns its result URL.
+    async fn wait(&self, task_id: &str, running: &(dyn Fn() + Sync)) -> Result<String, MineruError> {
         let url = self.endpoint(&format!("v1/tasks/{task_id}"))?;
         loop {
             // The server can reset idle keep-alive connections while its models run; transport
@@ -271,6 +278,10 @@ impl MineruClient {
                         code: status.to_owned(),
                         message: format!("file ended with status {status}"),
                     });
+                }
+                "running" => {
+                    running();
+                    tokio::time::sleep(self.poll_interval).await;
                 }
                 _ => tokio::time::sleep(self.poll_interval).await,
             }
@@ -392,7 +403,7 @@ mod tests {
             })
             .await;
         let client = client_for(&server, Some("secret"), Duration::from_secs(5));
-        let zip = client.extract("a.pdf", Bytes::from_static(PDF)).await.expect("extract");
+        let zip = client.extract("a.pdf", Bytes::from_static(PDF), &|| {}).await.expect("extract");
         assert_eq!(zip, b"ZIPBYTES");
         for mock in [&create, &upload, &poll, &download] {
             mock.assert_async().await;
@@ -428,7 +439,7 @@ mod tests {
             })
             .await;
         let client = client_for(&server, None, Duration::from_secs(5));
-        assert_eq!(client.extract("a.pdf", Bytes::from_static(PDF)).await.expect("extract"), b"Z");
+        assert_eq!(client.extract("a.pdf", Bytes::from_static(PDF), &|| {}).await.expect("extract"), b"Z");
         assert_eq!(upload.calls_async().await, 0);
     }
 
@@ -455,7 +466,14 @@ mod tests {
             })
             .await;
         let client = client_for(&server, None, Duration::from_secs(5));
-        let handle = tokio::spawn(async move { client.extract("a.pdf", Bytes::from_static(PDF)).await });
+        let polls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let seen = std::sync::Arc::clone(&polls);
+        let handle = tokio::spawn(async move {
+            let running = || {
+                seen.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            };
+            client.extract("a.pdf", Bytes::from_static(PDF), &running).await
+        });
         tokio::time::sleep(Duration::from_millis(100)).await;
         running.delete_async().await;
         server
@@ -471,6 +489,7 @@ mod tests {
             })
             .await;
         assert_eq!(handle.await.expect("join").expect("extract"), b"Z");
+        assert!(polls.load(std::sync::atomic::Ordering::Relaxed) > 0, "the running file was reported");
     }
 
     #[tokio::test]
@@ -497,7 +516,7 @@ mod tests {
             })
             .await;
         let client = client_for(&server, None, Duration::from_secs(5));
-        let error = client.extract("a.pdf", Bytes::from_static(PDF)).await.expect_err("fails");
+        let error = client.extract("a.pdf", Bytes::from_static(PDF), &|| {}).await.expect_err("fails");
         assert!(matches!(&error, MineruError::FileFailed { code, .. } if code == "parse_failed"), "{error}");
         assert!(error.to_string().contains("bad pdf"));
     }
@@ -525,7 +544,7 @@ mod tests {
             })
             .await;
         let client = client_for(&server, None, Duration::from_secs(5));
-        let error = client.extract("a.pdf", Bytes::from_static(PDF)).await.expect_err("fails");
+        let error = client.extract("a.pdf", Bytes::from_static(PDF), &|| {}).await.expect_err("fails");
         assert!(error.to_string().contains("canceled"), "{error}");
     }
 
@@ -546,7 +565,7 @@ mod tests {
             })
             .await;
         let client = client_for(&server, None, Duration::from_secs(5));
-        let error = client.extract("a.pdf", Bytes::from_static(PDF)).await.expect_err("fails");
+        let error = client.extract("a.pdf", Bytes::from_static(PDF), &|| {}).await.expect_err("fails");
         let message = error.to_string();
         assert!(message.contains("upload_expired") && message.contains("link expired"), "{message}");
     }
@@ -561,7 +580,7 @@ mod tests {
             })
             .await;
         let client = client_for(&server, None, Duration::from_secs(5));
-        let error = client.extract("a.pdf", Bytes::from_static(PDF)).await.expect_err("fails");
+        let error = client.extract("a.pdf", Bytes::from_static(PDF), &|| {}).await.expect_err("fails");
         assert!(
             matches!(
                 error,
@@ -603,7 +622,7 @@ mod tests {
             })
             .await;
         let client = client_for(&server, None, Duration::from_millis(300));
-        let error = client.extract("a.pdf", Bytes::from_static(PDF)).await.expect_err("times out");
+        let error = client.extract("a.pdf", Bytes::from_static(PDF), &|| {}).await.expect_err("times out");
         assert!(matches!(error, MineruError::Timeout(_)), "{error}");
         cancel.assert_async().await;
     }
@@ -639,7 +658,7 @@ mod tests {
             })
             .await;
         let client = client_for(&server, Some("secret"), Duration::from_secs(5));
-        assert_eq!(client.extract("a.pdf", Bytes::from_static(PDF)).await.expect("extract"), b"ZIP");
+        assert_eq!(client.extract("a.pdf", Bytes::from_static(PDF), &|| {}).await.expect("extract"), b"ZIP");
         upload.assert_async().await;
         download.assert_async().await;
     }
@@ -662,7 +681,7 @@ mod tests {
             })
             .await;
         let client = client_for(&server, Some("secret"), Duration::from_secs(5));
-        assert!(client.extract("a.pdf", Bytes::from_static(PDF)).await.is_err());
+        assert!(client.extract("a.pdf", Bytes::from_static(PDF), &|| {}).await.is_err());
         sink.assert_calls_async(0).await;
     }
 
