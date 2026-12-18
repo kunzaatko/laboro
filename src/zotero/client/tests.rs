@@ -768,3 +768,94 @@ async fn remote_pause_is_isolated_to_remote_client_instance() {
 
     assert!(local_start.elapsed() < Duration::from_millis(500));
 }
+
+// ---------------------------------------------------------------------------
+// Server-directed pauses on every response (`local-first-writes` D8, bead ZoteroMCP-yxf)
+// ---------------------------------------------------------------------------
+
+/// `getItem` declares no 429 or 5xx: such answers arrive as unexpected responses.
+async fn get_item(client: &Client, key: &'static str) -> Result<(), crate::zotero::generated::zotero_web::Error<()>> {
+    let sdk = client.sdk().clone();
+    client
+        .execute(RequestClass::get(), move || {
+            let sdk = sdk.clone();
+            async move {
+                sdk.get_item()
+                    .library_type(types::LibraryType::Users)
+                    .library_id(0)
+                    .item_key(key)
+                    .zotero_api_version(3)
+                    .send()
+                    .await
+            }
+        })
+        .await
+        .map(|_| ())
+}
+
+#[tokio::test]
+async fn an_undeclared_429_pauses_the_client_and_its_retry_for_retry_after() {
+    let server = httpmock::MockServer::start();
+    let calls = Arc::new(Mutex::new(Vec::<Instant>::new()));
+    let seen = Arc::clone(&calls);
+    server.mock(move |when, then| {
+        when.method(httpmock::Method::GET).path("/users/0/items/ABCD2345").is_true(move |_| {
+            let mut seen = seen.lock().expect("calls");
+            seen.push(Instant::now());
+            seen.len() == 1
+        });
+        then.status(429).header("Retry-After", "1");
+    });
+    server.mock(|when, then| {
+        when.method(httpmock::Method::GET).path("/users/0/items/ABCD2345");
+        then.status(200).header(LAST_MODIFIED_VERSION_HEADER, "1").json_body_obj(&item("ABCD2345", 1, "book", "x"));
+    });
+    let client = Client::new(Source::Remote, &server.base_url(), &fast_remote_policy());
+    get_item(&client, "ABCD2345").await.expect("retried after the pause");
+    let calls = calls.lock().expect("calls").clone();
+    assert_eq!(calls.len(), 2, "one 429 and one retry");
+    assert!(
+        calls[1].duration_since(calls[0]) >= SERVER_DIRECTED_PAUSE.saturating_sub(SCHEDULER_TOLERANCE),
+        "the retry waited for Retry-After"
+    );
+}
+
+#[tokio::test]
+async fn a_backoff_on_an_undeclared_error_pauses_following_requests() {
+    let server = httpmock::MockServer::start();
+    server.mock(|when, then| {
+        when.method(httpmock::Method::GET).path("/users/0/items/ABCD2345");
+        then.status(500).header("Backoff", "1");
+    });
+    server.mock(|when, then| {
+        when.method(httpmock::Method::GET).path("/users/0/items/EFGH6789");
+        then.status(200).header(LAST_MODIFIED_VERSION_HEADER, "1").json_body_obj(&item("EFGH6789", 1, "book", "x"));
+    });
+    let client = Client::new(Source::Remote, &server.base_url(), &one_attempt_policy());
+    assert!(get_item(&client, "ABCD2345").await.is_err());
+    let started = Instant::now();
+    get_item(&client, "EFGH6789").await.expect("after the pause");
+    assert!(started.elapsed() >= SERVER_DIRECTED_PAUSE.saturating_sub(SCHEDULER_TOLERANCE), "Backoff paused");
+}
+
+#[tokio::test]
+async fn a_retry_after_beyond_ten_minutes_fails_with_the_time_to_wait() {
+    let server = httpmock::MockServer::start();
+    let limited = server.mock(|when, then| {
+        when.method(httpmock::Method::GET).path("/users/0/items/ABCD2345");
+        then.status(429).header("Retry-After", "3600");
+    });
+    let client = Client::new(Source::Remote, &server.base_url(), &fast_remote_policy());
+    let started = Instant::now();
+    let error = get_item(&client, "ABCD2345").await.expect_err("not slept through");
+    let message = crate::zotero::service::map_progenitor_error(error).to_string();
+    assert!(message.contains("429") && message.contains("3600 s"), "{message}");
+    limited.assert_calls(1);
+
+    // While the pause lasts, requests fail at once with the remaining time, without reaching Zotero.
+    let error = get_item(&client, "ABCD2345").await.expect_err("still paused");
+    let message = crate::zotero::service::map_progenitor_error(error).to_string();
+    assert!(message.contains("429") && (message.contains("3600 s") || message.contains("3599 s")), "{message}");
+    assert!(started.elapsed() < Duration::from_secs(5), "nothing slept through the pause");
+    limited.assert_calls(1);
+}

@@ -199,6 +199,32 @@ where
         self.raw_call(class, build).await.map_err(map_progenitor_error)
     }
 
+    /// [`Self::raw_call`] for a create (`POST` of new objects), retried after `429`, or `503` with
+    /// `Retry-After` (`RequestClass::create`). With a write token (`tokened`) a `412` means Zotero
+    /// already processed a request with that token; with a library version it is a conflict.
+    async fn create_call<T, Fut>(
+        &self,
+        placeholder: &str,
+        library_version: Option<i64>,
+        tokened: bool,
+        build: impl Fn(Req) -> Fut,
+    ) -> Result<ResponseValue<T>, WriteError>
+    where
+        Fut: Future<Output = Result<ResponseValue<T>, ProgenitorError<()>>>,
+    {
+        self.raw_call(RequestClass::create(), build).await.map_err(|e| {
+            if tokened && e.status().is_some_and(|status| status.as_u16() == 412) {
+                return WriteError::Api {
+                    status: 412,
+                    message: "already written: Zotero has processed a create with this write token; re-read the \
+                              library before retrying"
+                        .into(),
+                };
+            }
+            map_write_error(e, placeholder, library_version.unwrap_or(0))
+        })
+    }
+
     /// [`Self::raw_call`] for writes: a 412 maps to [`WriteError::Conflict`] for `item_key`.
     async fn write_call<T, Fut>(
         &self,
@@ -955,7 +981,7 @@ where
         let write_token = library_version.is_none().then(generate_write_token);
         // For creates, the "expected version" is the library version if supplied.
         let rv = self
-            .write_call(RequestClass::post(), "new-item", library_version.unwrap_or(0), |r| {
+            .create_call("new-item", library_version, write_token.is_some(), |r| {
                 let (items, write_token) = (items.clone(), write_token.clone());
                 async move {
                     let mut builder = r
@@ -1445,7 +1471,7 @@ where
         };
         let write_token = library_version.is_none().then(generate_write_token);
         let rv = self
-            .write_call(RequestClass::post(), "new-item", library_version.unwrap_or(0), |r| {
+            .create_call("new-collection", library_version, write_token.is_some(), |r| {
                 let (collection, write_token) = (collection.clone(), write_token.clone());
                 async move {
                     let mut builder = r
@@ -1927,9 +1953,13 @@ pub(crate) fn build_item_type_query(item_types: &[String]) -> String {
 /// map to [`ZoteroApiError::Http`] or [`ZoteroApiError::Config`].
 pub(crate) fn map_progenitor_error(e: ProgenitorError<()>) -> ZoteroApiError {
     if let Some(status) = e.status() {
+        let wait = crate::zotero::client::error_headers(&e)
+            .and_then(crate::zotero::client::retry_after_header)
+            .map(|wait| format!("; Zotero asks to wait {} s before retrying (Retry-After)", wait.as_secs()))
+            .unwrap_or_default();
         return ZoteroApiError::Api {
             status: status.as_u16(),
-            message: format!("Zotero API returned {status}"),
+            message: format!("Zotero API returned {status}{wait}"),
         };
     }
     match e {
@@ -2069,11 +2099,7 @@ pub(crate) fn map_write_error(e: ProgenitorError<()>, item_key: &str, expected_v
 /// `Last-Modified-Version` header, allowing the caller to retry with the
 /// correct version.
 pub(crate) fn extract_error_version<T>(e: &ProgenitorError<T>) -> Option<i64> {
-    match e {
-        ProgenitorError::ErrorResponse(rv) => extract_version(rv.headers()),
-        ProgenitorError::UnexpectedResponse(response) => extract_version(response.headers()),
-        _ => None,
-    }
+    crate::zotero::client::error_headers(e).and_then(extract_version)
 }
 
 /// Generates a 32-character lowercase-hex `Zotero-Write-Token` for unversioned writes, unique per
