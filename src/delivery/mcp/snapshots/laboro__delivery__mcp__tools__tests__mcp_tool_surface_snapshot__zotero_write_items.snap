@@ -50,6 +50,7 @@ expression: definition
             "type": "object"
           },
           {
+            "description": "Moves the item to Zotero's trash (restorable in Zotero), not a permanent delete.",
             "properties": {
               "expected_version": {
                 "format": "int64",

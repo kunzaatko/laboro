@@ -324,6 +324,44 @@ async fn write_patch_item_returns_new_version() {
 }
 
 #[tokio::test]
+async fn trash_item_moves_the_item_to_the_trash_instead_of_deleting_it() {
+    let (server, driver) = write_fixture().await;
+    let trash = types::ItemPatch {
+        deleted: Some(1),
+        ..Default::default()
+    };
+    let patched = server.patch_item(|when, then| {
+        when.library_type(types::LibraryType::Users)
+            .library_id(0)
+            .item_key(&"ABCD2345".parse().expect("valid key"))
+            .if_unmodified_since_version(10)
+            .zotero_api_key("test-key")
+            .zotero_api_version(3)
+            .body(&trash);
+        then.no_content().into_inner().header(LAST_MODIFIED_VERSION_HEADER, "11");
+    });
+    let deleted = server.delete_item(|when, then| {
+        when.library_type(types::LibraryType::Users);
+        then.no_content();
+    });
+
+    let service = driver.write_service().await.expect("write service should be available");
+    let outcomes = service
+        .execute_item_operations(
+            &[crate::zotero::contracts::ItemOperation::TrashItem {
+                item_key: "ABCD2345".into(),
+                expected_version: 10,
+            }],
+            &crate::zotero::contracts::WriteOptions::default(),
+        )
+        .await;
+
+    assert_eq!(outcomes[0].status, crate::zotero::contracts::WriteOutcomeStatus::Success, "{outcomes:?}");
+    patched.assert();
+    deleted.assert_hits(0);
+}
+
+#[tokio::test]
 async fn write_patch_item_412_maps_to_conflict() {
     let (server, driver) = write_fixture().await;
     let patch = title_patch("Conflicting Update");

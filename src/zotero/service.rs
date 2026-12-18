@@ -1100,7 +1100,7 @@ where
                 item_key,
                 expected_version,
             } => {
-                outcome("trash_item", dry, Some(item_key), item_key, || self.delete_item(item_key, *expected_version))
+                outcome("trash_item", dry, Some(item_key), item_key, || self.trash_item(item_key, *expected_version))
                     .await
             }
             ItemOperation::CreateNote {
@@ -1258,7 +1258,7 @@ where
                 expected_version,
             } => {
                 outcome("trash_attachment", dry, Some(attachment_key), attachment_key, || {
-                    self.delete_item(attachment_key, *expected_version)
+                    self.trash_item(attachment_key, *expected_version)
                 })
                 .await
             }
@@ -1290,6 +1290,16 @@ where
         let typed = serde_json::from_value::<types::ItemPatch>(patch.clone())
             .map_err(|e| WriteError::Config(format!("invalid item patch payload: {e}")))?;
         self.patch_item(item_key, expected_version, typed).await
+    }
+
+    /// Moves an item (or attachment) to Zotero's trash: a versioned PATCH setting `deleted` to 1,
+    /// which the user can undo in Zotero, unlike [`Self::delete_item`].
+    pub async fn trash_item(&self, item_key: &str, expected_version: i64) -> Result<WriteResult, WriteError> {
+        let patch = types::ItemPatch {
+            deleted: Some(1),
+            ..Default::default()
+        };
+        self.patch_item(item_key, expected_version, patch).await
     }
 
     /// Creates a note item as a child of the specified parent.

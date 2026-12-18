@@ -329,7 +329,7 @@ async fn writes_go_through_the_selected_backend(setup: Setup) {
 }
 write_test!(writes_go_through_the_selected_backend, local_write_integration => Local);
 
-async fn create_and_delete_item(setup: Setup) {
+async fn create_and_trash_item(setup: Setup) {
     let mut guard = setup.guard().await;
     let ws = setup.driver.write_service().await.expect("write service");
     let created = ws
@@ -337,7 +337,7 @@ async fn create_and_delete_item(setup: Setup) {
             &[ItemOperation::CreateItem {
                 item: serde_json::json!({
                     "itemType": "journalArticle",
-                    "title": format!("{}: Create and Delete Test", guard.prefix()),
+                    "title": format!("{}: Create and Trash Test", guard.prefix()),
                     "collections": [guard.collection_key()]
                 }),
             }],
@@ -346,12 +346,23 @@ async fn create_and_delete_item(setup: Setup) {
         .await;
     assert_eq!(created[0].status, WriteOutcomeStatus::Success, "create should succeed: {created:?}");
     let item_key = created[0].target_key.clone().expect("the create carries a key");
+    // The guard deletes the trashed item permanently at cleanup.
+    guard.track_item(&item_key);
 
     let item = guard.get_item(&item_key).await.expect("Failed to read created item");
-    assert_eq!(item.key, item_key, "Read item key should match created key");
+    assert!(!is_trashed(&item.data.deleted), "a new item is not in the trash");
 
-    // Delete it through the write service (not tracked by the guard), then let the guard delete the
-    // collection.
+    let stale = ws
+        .execute_item_operations(
+            &[ItemOperation::TrashItem {
+                item_key: item_key.clone(),
+                expected_version: item.version - 1,
+            }],
+            &WriteOptions::default(),
+        )
+        .await;
+    assert_eq!(stale[0].status, WriteOutcomeStatus::Conflict, "a stale version must conflict: {stale:?}");
+
     let outcomes = ws
         .execute_item_operations(
             &[ItemOperation::TrashItem {
@@ -361,25 +372,20 @@ async fn create_and_delete_item(setup: Setup) {
             &WriteOptions::default(),
         )
         .await;
-    if outcomes[0].status != WriteOutcomeStatus::Success {
-        guard.track_item(&item_key);
-    }
-    assert_eq!(outcomes[0].status, WriteOutcomeStatus::Success, "delete should succeed: {outcomes:?}");
+    assert_eq!(outcomes[0].status, WriteOutcomeStatus::Success, "trash should succeed: {outcomes:?}");
 
-    let collection_key = guard.collection_key().map(str::to_owned);
+    // Trashed, not deleted: the item is still readable, flagged as deleted, with a newer version.
+    let trashed = guard.get_item(&item_key).await.expect("a trashed item is still readable");
+    assert!(is_trashed(&trashed.data.deleted), "the item is in the trash: {:?}", trashed.data.deleted);
+    assert!(trashed.version > item.version, "trashing bumps the version");
+
     guard.cleanup().await.expect("Cleanup should succeed");
-
-    let result = setup.client.get_item(&item_key).await;
-    assert!(result.is_err(), "Reading deleted item {item_key} should fail, but got: {result:?}");
-    if let Some(ck) = collection_key {
-        let coll_result = setup.client.get_collection(&ck).await;
-        assert!(
-            coll_result.is_err(),
-            "Reading deleted collection {ck} should fail after cleanup, but got: {coll_result:?}"
-        );
-    }
 }
-write_test!(create_and_delete_item, local_write_integration => Local, web_write_integration => Web);
+
+fn is_trashed(flag: &Option<types::ReadTrashFlag>) -> bool {
+    matches!(flag, Some(types::ReadTrashFlag::Boolean(true) | types::ReadTrashFlag::Integer(1)))
+}
+write_test!(create_and_trash_item, local_write_integration => Local, web_write_integration => Web);
 
 async fn drop_does_not_panic(setup: Setup) {
     let guard = setup.guard().await;

@@ -65,6 +65,7 @@ expression: definition
             "type": "object"
           },
           {
+            "description": "Moves the item to Zotero's trash (restorable in Zotero), not a permanent delete.",
             "properties": {
               "attachment_key": {
                 "type": "string"

@@ -433,6 +433,7 @@ pub enum ItemOperation {
         expected_version: i64,
         changes: PatchChanges,
     },
+    /// Moves the item to Zotero's trash (restorable in Zotero), not a permanent delete.
     TrashItem {
         item_key: String,
         expected_version: i64,
@@ -510,6 +511,7 @@ pub enum AttachmentOperation {
         /// Host-local absolute path to the replacement file.
         file_path: String,
     },
+    /// Moves the item to Zotero's trash (restorable in Zotero), not a permanent delete.
     TrashAttachment {
         attachment_key: String,
         expected_version: i64,

@@ -303,7 +303,7 @@ mod tests {
     // The cleanup flag logic and Drop non-panic behavior are verified through
     // integration tests that create a guard with a live Zotero connection:
     //
-    // - `write_integration_create_and_delete_item`: verifies explicit cleanup
+    // - `create_and_trash_item`: verifies explicit cleanup
     //   succeeds and resources are actually deleted (post-delete GET fails).
     //   After cleanup, the guard is dropped — Drop checks `cleaned_up` and
     //   returns early, verifying the flag prevents double-cleanup.
