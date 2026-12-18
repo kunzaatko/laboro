@@ -1,5 +1,5 @@
 [changelog]
-header = "## Changelog\n"
+header = "# Changelog\n\n"
 body = """
 {% macro remote_url() -%}
   https://github.com/kunzaatko/laboro
@@ -20,7 +20,7 @@ body = """
 {%- for commit in commits %}
 - {% if commit.scope %}*({{ commit.scope }})* {% endif %}{% if commit.breaking %}[**breaking**] {% endif %}{% if commit.remote.pr_title %}{{ commit.remote.pr_title }}{% else %}{{ commit.message | upper_first }}{% endif %}{% if commit.remote.username %} by [@{{ commit.remote.username }}](https://github.com/{{ commit.remote.username }}){% endif %}{% if commit.remote.pr_number %} in [#{{ commit.remote.pr_number }}]({{ self::remote_url() }}/pull/{{ commit.remote.pr_number }}){% endif %}
 {%- endfor %}
-{%- endfor %}
+{% endfor %}\n
 """
 footer = ""
 trim = true
@@ -30,6 +30,10 @@ conventional_commits = true
 filter_unconventional = true
 split_commits = false
 commit_preprocessors = [
+  # GitHub merge commits are not conventional; mark them so a parser below skips them quietly.
+  { pattern = '(?s)^Merge .*', replace = "chore(merge): merge commit" },
+  # A few old commits wrap their summary onto the second line; join it back so they parse.
+  { pattern = '^([a-z]+(?:\([^)\n]*\))?!?: [^\n]*)\n([^\n]+)', replace = "${1} ${2}" },
   { pattern = '\\((\\w+\\s)?#([0-9]+)\\)', replace = "([#${2}](https://github.com/kunzaatko/laboro/issues/${2}))" },
 ]
 commit_parsers = [
@@ -40,7 +44,8 @@ commit_parsers = [
   { message = "^docs", group = "<!-- 4 -->Documentation" },
   { message = "^test", group = "<!-- 5 -->Tests" },
   { message = "^build|^ci", group = "<!-- 6 -->Build and CI" },
-  { message = "^chore\\(release\\): prepare for", skip = true },
+  { message = "^chore\\(merge\\)", skip = true },
+  { message = "^chore\\(release\\)", skip = true },
   { message = "^chore", group = "<!-- 7 -->Maintenance" },
   { message = "^revert", skip = true },
 ]
