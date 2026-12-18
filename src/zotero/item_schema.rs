@@ -79,12 +79,12 @@ impl ItemTypeCatalog {
         labels.get(name).map_or(name, String::as_str)
     }
 
-    /// `zotero://docs/zotero/item-types`: every item type with its label.
+    /// `laboro://docs/zotero/item-types`: every item type with its label.
     pub(crate) fn list_markdown(&self) -> String {
         let mut out = String::from(
             "# Zotero item types\n\nUse the internal name (first column) as `itemType`, e.g. in \
              `item_types` filters. Fields and creator types of one type: \
-             `zotero://docs/zotero/item-types/{item_type}/fields`.\n\n| Item type | Label |\n|---|---|\n",
+             `laboro://docs/zotero/item-types/{item_type}/fields`.\n\n| Item type | Label |\n|---|---|\n",
         );
         for item_type in &self.raw {
             let label = Self::label(&self.labels.item_types, &item_type.item_type);
@@ -93,7 +93,7 @@ impl ItemTypeCatalog {
         out
     }
 
-    /// `zotero://docs/zotero/item-types/{item_type}/fields`; `None` for an unknown type.
+    /// `laboro://docs/zotero/item-types/{item_type}/fields`; `None` for an unknown type.
     pub(crate) fn fields_markdown(&self, name: &str) -> Option<String> {
         let item_type = self.raw.iter().find(|item_type| item_type.item_type == name)?;
         let label = Self::label(&self.labels.item_types, name);

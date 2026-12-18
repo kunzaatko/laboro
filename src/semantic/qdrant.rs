@@ -11,15 +11,17 @@ use qdrant_client::qdrant::stemming_algorithm::StemmingParams;
 use qdrant_client::qdrant::vectors_config::Config as VectorsConfigKind;
 use qdrant_client::qdrant::{
     CollectionInfo, Condition, CreateCollectionBuilder, CreateFieldIndexCollectionBuilder, DeletePointsBuilder,
-    Distance, FieldType, Filter, Fusion as QdrantFusion, PayloadIncludeSelector, PointStruct, PrefetchQuery,
-    PrefetchQueryBuilder, Query, QueryPointsBuilder, RrfBuilder, ScrollPointsBuilder, SetPayloadPointsBuilder,
-    StopwordsSet, TextIndexParams, TextIndexParamsBuilder, TokenizerType, UpsertPointsBuilder, VectorParamsBuilder,
-    VectorsConfig,
+    Distance, FieldType, Filter, Fusion as QdrantFusion, PayloadIncludeSelector, PointId, PointStruct, PointsSelector,
+    PointsUpdateOperation, PrefetchQuery, PrefetchQueryBuilder, Query, QueryPointsBuilder, RrfBuilder,
+    ScrollPointsBuilder, StopwordsSet, TextIndexParams, TextIndexParamsBuilder, TokenizerType,
+    UpdateBatchPointsBuilder, UpsertPointsBuilder, VectorParamsBuilder, VectorsConfig, points_update_operation,
 };
 use qdrant_client::{Payload, Qdrant};
 use reqwest::Url;
 use secrecy::{ExposeSecret, SecretString};
 use serde_json::{Value, json};
+
+use crate::semantic::links::AttachmentLinks;
 
 /// Name of the single dense vector.
 pub(crate) const DENSE_VECTOR: &str = "dense";
@@ -30,6 +32,7 @@ const DELETE_BATCH: usize = 100;
 const ATTACHMENT_KEY: &str = "zotero.attachment.key";
 const FINGERPRINT: &str = "index.fingerprint";
 const PARENT_HASH: &str = "index.parent_hash";
+const CHUNK_PAGES: &str = "chunk.pages";
 const INDEX_ROOT: &str = "index";
 const BIBLIOGRAPHY: &str = "chunk.bibliography";
 /// The payload field the BM25 text index covers; keyword and hybrid queries use it as `using`.
@@ -531,35 +534,80 @@ impl QdrantStore {
         Ok(())
     }
 
-    /// Overwrites `zotero.parent_item` and `index.parent_hash` on the attachment's points
-    /// without touching anything else.
+    /// Overwrites `zotero.parent_item`, `links` and `index.parent_hash` on the attachment's points
+    /// without touching anything else, in one ordered batch. Page links differ per point, so the
+    /// points' `chunk.pages` are read first.
     pub(crate) async fn set_parent(
         &self,
         attachment_key: &str,
         parent_item: &Value,
+        links: &AttachmentLinks,
         parent_hash: &str,
     ) -> Result<(), QdrantError> {
         let filter = Filter::must([Condition::matches(ATTACHMENT_KEY, attachment_key.to_owned())]);
+        let mut by_pages: BTreeMap<Vec<u32>, Vec<PointId>> = BTreeMap::new();
+        let mut offset = None;
+        loop {
+            let mut request = ScrollPointsBuilder::new(&self.collection)
+                .filter(filter.clone())
+                .limit(SCROLL_PAGE_SIZE)
+                .with_payload(PayloadIncludeSelector::from(vec![CHUNK_PAGES.to_owned()]))
+                .with_vectors(false);
+            if let Some(next) = offset.take() {
+                request = request.offset(next);
+            }
+            let page = self.client.scroll(request).await.map_err(|error| self.request_error(error))?;
+            for point in page.result {
+                let Some(id) = point.id else {
+                    continue;
+                };
+                let payload = Value::from(Payload::from(point.payload));
+                let pages = payload
+                    .pointer("/chunk/pages")
+                    .and_then(Value::as_array)
+                    .map(|pages| pages.iter().filter_map(|page| page.as_u64()?.try_into().ok()).collect())
+                    .unwrap_or_default();
+                by_pages.entry(pages).or_default().push(id);
+            }
+            match page.next_page_offset {
+                Some(next) => offset = Some(next),
+                None => break,
+            }
+        }
         // Qdrant merges the given object into the value at `key`, replacing each child it names.
         // Writing `{"parent_item": …}` at `zotero` therefore replaces the parent item wholesale (so
-        // fields deleted in Zotero disappear) and keeps `zotero.attachment`. The hash goes last: a
-        // crash in between leaves a mismatch that the next sync repairs.
-        for (key, value) in
-            [("zotero", json!({"parent_item": parent_item})), (INDEX_ROOT, json!({"parent_hash": parent_hash}))]
-        {
-            let payload = Payload::try_from(value).map_err(|_| QdrantError::Payload)?;
-            self.client
-                .set_payload(
-                    SetPayloadPointsBuilder::new(&self.collection, payload)
-                        .points_selector(filter.clone())
-                        .key(key)
-                        .wait(true),
-                )
-                .await
-                .map_err(|error| self.request_error(error))?;
+        // fields deleted in Zotero disappear) and keeps `zotero.attachment`; `links` is replaced
+        // whole. The hash goes last: a failure in between leaves a mismatch that the next sync
+        // repairs.
+        let mut operations = vec![set_payload(json!({"parent_item": parent_item}), Some("zotero"), filter.clone())?];
+        for (pages, ids) in by_pages {
+            operations.push(set_payload(json!({"links": links.root(&pages)}), None, ids)?);
         }
+        operations.push(set_payload(json!({"parent_hash": parent_hash}), Some(INDEX_ROOT), filter)?);
+        self.client
+            .update_points_batch(UpdateBatchPointsBuilder::new(&self.collection, operations).wait(true))
+            .await
+            .map_err(|error| self.request_error(error))?;
         Ok(())
     }
+}
+
+/// One set-payload operation of a batch: `value` merged at `key` (the payload root when `None`)
+/// on the selected points.
+fn set_payload(
+    value: Value,
+    key: Option<&str>,
+    selector: impl Into<PointsSelector>,
+) -> Result<PointsUpdateOperation, QdrantError> {
+    let payload = Payload::try_from(value).map_err(|_| QdrantError::Payload)?;
+    Ok(PointsUpdateOperation {
+        operation: Some(points_update_operation::Operation::SetPayload(points_update_operation::SetPayload {
+            payload: payload.into(),
+            points_selector: Some(selector.into()),
+            shard_key_selector: None,
+            key: key.map(str::to_owned),
+        })),
+    })
 }
 
 /// The desired parameters of the `chunk.text` index: word tokenizer, lowercasing, the language's
@@ -827,7 +875,7 @@ mod tests {
             payload: json!({
                 "zotero": {"parent_item": {"key": "P", "title": "Old", "tags": ["a"]},
                            "attachment": {"key": attachment}},
-                "chunk": {"text": "t"},
+                "chunk": {"text": "t", "pages": [2, 3]},
                 "index": {"fingerprint": fingerprint, "parent_hash": hash},
             }),
         };
@@ -859,7 +907,28 @@ mod tests {
         assert_eq!(store.search(vec![0.0, 1.0, 0.0], filter, 10).await.expect("filtered").len(), 3);
 
         store.delete_stale("ATT00001", "new").await.expect("deletes stale");
-        store.set_parent("ATT00001", &json!({"key": "P", "title": "New"}), "h2").await.expect("sets parent");
+        let links = AttachmentLinks::new(
+            crate::zotero::indexing_source::LibraryIdentity::new(crate::zotero::indexing_source::LibraryType::Users, 1),
+            "P",
+            "ATT00001",
+        );
+        store.set_parent("ATT00001", &json!({"key": "P", "title": "New"}), &links, "h2").await.expect("sets parent");
+        let payloads = store.search(vec![0.0, 1.0, 0.0], None, 10).await.expect("searches");
+        let updated = payloads
+            .iter()
+            .map(|(_, payload)| payload)
+            .find(|payload| payload["zotero"]["attachment"]["key"] == "ATT00001")
+            .expect("updated point");
+        assert_eq!(updated["links"], links.root(&[2, 3]), "per-point page links");
+        assert_eq!(updated["zotero"]["parent_item"], json!({"key": "P", "title": "New"}), "replaced wholesale");
+        assert_eq!(updated["index"]["fingerprint"], "new", "the rest of `index` is kept");
+        assert!(
+            payloads
+                .iter()
+                .all(|(_, payload)| payload["zotero"]["attachment"]["key"] == "ATT00001"
+                    || payload.get("links").is_none()),
+            "other attachments get no links"
+        );
         let state = store.indexed_state().await.expect("state");
         assert_eq!(state["ATT00001"].fingerprints, BTreeSet::from(["new".to_owned()]));
         assert_eq!(state["ATT00001"].parent_hashes, BTreeSet::from(["h2".to_owned()]));

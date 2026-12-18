@@ -114,8 +114,8 @@ edits:
   unchanged under `<cache_dir>/mineru`.
 - One advisory file lock (`<cache_dir>/index.lock`) serialises writing index
   commands; dry runs and the MCP server take none.
-- Payload roots are `zotero.parent_item`, `zotero.attachment`, `chunk`, `index`;
-  the Zotero allowlist, chunker and index modules each own their part. Payload
+- Payload roots are `zotero.parent_item`, `zotero.attachment`, `chunk`, `index`,
+  `links`; the Zotero allowlist, chunker, index and links modules each own their part. Payload
   indexes are declared once in `semantic::qdrant::PAYLOAD_INDEXES`.
   `chunk.text` carries a BM25 text index built from `[search]`; search runs in
   `dense`, `keyword` or `hybrid` mode, and the last two need Qdrant 1.20.

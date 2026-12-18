@@ -296,6 +296,7 @@ mod tests {
 
     fn hit(item: &str, attachment: Option<&str>, pages: &[u64], text: &str) -> SearchHit {
         SearchHit {
+            links: None,
             score: 0.5,
             item_key: item.to_owned(),
             title: None,

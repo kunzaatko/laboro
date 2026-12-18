@@ -4,11 +4,11 @@ expression: point_schema_markdown()
 ---
 # Semantic index point schema
 
-Each Qdrant point is one chunk of a PDF attachment. The collection has one named dense vector, `dense`. The payload is nested JSON with four roots (payload version `4`). Dotted names such as `zotero.parent_item.year` are payload paths. Empty values are omitted, so any field may be absent.
+Each Qdrant point is one chunk of a PDF attachment. The collection has one named dense vector, `dense`. The payload is nested JSON with five roots (payload version `4`). Dotted names such as `zotero.parent_item.year` are payload paths. Empty values are omitted, so any field may be absent.
 
 ## `zotero.parent_item`
 
-Metadata of the parent Zotero item. Native Zotero field names are copied verbatim from the item data (strings unless noted); unknown fields are never copied. See `zotero://docs/zotero/item-types` for which item type has which field.
+Metadata of the parent Zotero item. Native Zotero field names are copied verbatim from the item data (strings unless noted); unknown fields are never copied. See `laboro://docs/zotero/item-types` for which item type has which field.
 
 | Field | Type | Indexed | Meaning |
 |---|---|---|---|
@@ -89,11 +89,21 @@ Bookkeeping for sync; not useful for search.
 | Field | Type | Indexed | Meaning |
 |---|---|---|---|
 | `fingerprint` | string | yes (keyword) | Hash of everything that makes the attachment's points stale; groups its points. |
-| `parent_hash` | string | no | Hash of the `zotero.parent_item` root; detects metadata edits. |
+| `parent_hash` | string | no | Hash of the `zotero.parent_item` root and `links.item`/`links.pdf`; detects metadata edits. |
 | `chunker_version` | string | no | Chunker version that produced the chunk. |
 | `payload_version` | string | no | Payload layout version. |
 | `embedding_model` | string | no | Embedding model name. |
 | `indexed_at` | string | no | RFC 3339 timestamp of indexing. |
+
+## `links`
+
+Zotero desktop links. They open Zotero on the user's machine (they are not MCP resources); give the user the page link when citing a passage. The library part is `library` for a user library and `groups/{id}` for a group library.
+
+| Field | Type | Indexed | Meaning |
+|---|---|---|---|
+| `item` | string | no | `zotero://select/{library}/items/{key}`: selects the parent item. |
+| `pdf` | string | no | `zotero://open-pdf/{library}/items/{attachment}`: opens the PDF. |
+| `pages` | string[] | no | `zotero://open-pdf/...?page=N` for each entry of `chunk.pages`, in order (N is the physical page). |
 
 ## Payload indexes
 
@@ -122,6 +132,8 @@ The BM25 index on `chunk.text` serves `keyword` and `hybrid` search (Qdrant 1.20
     "attachment": {"key": "ATTACH01", "filename": "paper.pdf", "content_type": "application/pdf", "md5": "d41d8cd98f00b204e9800998ecf8427e"}
   },
   "chunk": {"text": "Body text.", "heading_path": ["2 Methods"], "pages": [3, 4], "ordinal": 7, "count": 42},
-  "index": {"fingerprint": "9f2c...", "embedding_model": "model"}
+  "index": {"fingerprint": "9f2c...", "embedding_model": "model"},
+  "links": {"item": "zotero://select/library/items/ABCD2345", "pdf": "zotero://open-pdf/library/items/ATTACH01",
+    "pages": ["zotero://open-pdf/library/items/ATTACH01?page=3", "zotero://open-pdf/library/items/ATTACH01?page=4"]}
 }
 ```

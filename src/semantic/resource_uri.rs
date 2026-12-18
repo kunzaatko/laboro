@@ -1,19 +1,20 @@
-//! `zotero://` URIs of the document-content MCP resources: builders (used by search hits)
-//! and the parser (used by `resources/read`). Pure string logic.
+//! `laboro://` URIs of the document-content MCP resources: builders (used by search hits)
+//! and the parser (used by `resources/read`). Pure string logic. The scheme differs from
+//! `zotero://`, which opens Zotero desktop and is not readable through MCP.
 
-const ITEMS: &str = "zotero://items/";
-const ATTACHMENTS: &str = "zotero://attachments/";
+const ITEMS: &str = "laboro://items/";
+const ATTACHMENTS: &str = "laboro://attachments/";
 
 /// A parsed document-content resource URI.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ContentUri {
-    /// `zotero://items/{item_key}/abstract`
+    /// `laboro://items/{item_key}/abstract`
     Abstract(String),
-    /// `zotero://attachments/{attachment_key}/document`
+    /// `laboro://attachments/{attachment_key}/document`
     Document(String),
-    /// `zotero://attachments/{attachment_key}/pages/{page}`; the page is the raw segment.
+    /// `laboro://attachments/{attachment_key}/pages/{page}`; the page is the raw segment.
     Page(String, String),
-    /// `zotero://attachments/{attachment_key}/images/{image_name}`; the name is unvalidated.
+    /// `laboro://attachments/{attachment_key}/images/{image_name}`; the name is unvalidated.
     Image(String, String),
 }
 
@@ -61,16 +62,18 @@ mod tests {
 
     #[test]
     fn parser_recognises_every_content_uri_and_nothing_else() {
-        assert_eq!(parse("zotero://items/K1/abstract"), Some(ContentUri::Abstract("K1".into())));
-        assert_eq!(parse("zotero://attachments/A1/document"), Some(ContentUri::Document("A1".into())));
+        assert_eq!(parse("laboro://items/K1/abstract"), Some(ContentUri::Abstract("K1".into())));
+        assert_eq!(parse("laboro://attachments/A1/document"), Some(ContentUri::Document("A1".into())));
         for other in [
-            "zotero://items//abstract",
-            "zotero://items/K1/other",
-            "zotero://items/K1/x/abstract",
-            "zotero://attachments/A1",
-            "zotero://attachments/A1/pages/",
-            "zotero://attachments/A1/document/x",
-            "zotero://docs/semantic/point-schema",
+            "laboro://items//abstract",
+            "laboro://items/K1/other",
+            "laboro://items/K1/x/abstract",
+            "laboro://attachments/A1",
+            "laboro://attachments/A1/pages/",
+            "laboro://attachments/A1/document/x",
+            "laboro://docs/semantic/point-schema",
+            "zotero://items/K1/abstract",
+            "zotero://attachments/A1/document",
             "https://example.org",
         ] {
             assert_eq!(parse(other), None, "{other}");

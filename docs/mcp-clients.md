@@ -127,15 +127,17 @@ The server also serves MCP resources, which a client reads with
 
 | URI | Content |
 |---|---|
-| `zotero://docs/semantic/point-schema` | the payload fields of an indexed chunk, and which are indexed |
-| `zotero://docs/semantic/filtering` | how each search filter maps to the payload, and pitfalls |
-| `zotero://docs/zotero/item-types` | Zotero item types |
-| `zotero://docs/zotero/item-types/{item_type}/fields` | the fields and creator types of one item type |
-| `zotero://items/{item_key}/abstract` | an item's abstract (`abstractNote`), from Zotero |
-| `zotero://attachments/{attachment_key}/document` | an attachment's extracted text as Markdown |
-| `zotero://attachments/{attachment_key}/pages/{page}` | one page as Markdown |
-| `zotero://attachments/{attachment_key}/images/{name}` | an image extracted from the document |
+| `laboro://docs/semantic/point-schema` | the payload fields of an indexed chunk, and which are indexed |
+| `laboro://docs/semantic/filtering` | how each search filter maps to the payload, and pitfalls |
+| `laboro://docs/zotero/item-types` | Zotero item types |
+| `laboro://docs/zotero/item-types/{item_type}/fields` | the fields and creator types of one item type |
+| `laboro://items/{item_key}/abstract` | an item's abstract (`abstractNote`), from Zotero |
+| `laboro://attachments/{attachment_key}/document` | an attachment's extracted text as Markdown |
+| `laboro://attachments/{attachment_key}/pages/{page}` | one page as Markdown |
+| `laboro://attachments/{attachment_key}/images/{name}` | an image extracted from the document |
 
-Search hits list the page and image URIs of their passage in `resources`. The
+Search hits list the page and image URIs of their passage in `resources`, and
+`zotero://` links that open the item and its pages in Zotero desktop in `links`
+(see [Zotero desktop links](search.md#zotero-desktop-links)). The
 attachment resources read only the MinerU cache and never start an extraction:
 for a document that is not there, run `laboro index sync --item <key>` first.

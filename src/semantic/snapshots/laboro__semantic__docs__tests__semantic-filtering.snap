@@ -23,6 +23,6 @@ Every filter you pass must match (AND); omitted filters do not constrain. Filter
 - **Creator** is a full-text match on display names (`Last, First`): `Lovelace` matches. All words of the value must occur in one creator name, in any order; it is not an exact match.
 - **Tags** are exact strings (case-sensitive); several tags match any, not all.
 - **Collection** takes a collection key, not a name, and matches only items directly in that collection (not sub-collections). Find keys with `zotero_list_collections`.
-- **Item types** use Zotero's internal names such as `journalArticle`; see `zotero://docs/zotero/item-types`.
+- **Item types** use Zotero's internal names such as `journalArticle`; see `laboro://docs/zotero/item-types`.
 - **Bibliography** chunks (reference lists) are excluded unless `include_bibliography` is true.
-- Only indexed paths filter efficiently; see `zotero://docs/semantic/point-schema`.
+- Only indexed paths filter efficiently; see `laboro://docs/semantic/point-schema`.
