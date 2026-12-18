@@ -2,7 +2,8 @@
 //!
 //! When stderr is a terminal, [`Reporter`] shows a spinner naming the planning step, then
 //! `indicatif` bars: one per pipeline lane with the attachments in flight, and an overall bar by
-//! pages with the elapsed and estimated remaining time; result lines are printed above them.
+//! pages with the elapsed and estimated remaining time; result lines are printed above them. The
+//! [`super::meter`] does the counting: pages advance within a document as it moves through the stages.
 //! Otherwise it writes the same result lines as plain text with no control sequences. Log lines
 //! from `tracing` go through [`init_tracing`]'s writer, which suspends the live display while it
 //! writes, so logs never tear it. Colours follow the terminal and `NO_COLOR`.
@@ -23,6 +24,7 @@ use indicatif::{MultiProgress, ProgressBar, ProgressDrawTarget, ProgressState, P
 use reqwest::Url;
 use serde::Serialize;
 
+use super::meter::{Meter, Target};
 use crate::config::ResolvedConfig;
 use crate::semantic::progress::{Lane, Progress, Stage, Step, TargetId, TargetWeight};
 use crate::text::safe_text;
@@ -325,8 +327,9 @@ pub(crate) fn summary_table(rows: &[(&str, usize)], elapsed: Duration) -> String
 /// On a terminal, a spinner names the planning step until the run is planned; then one bar per
 /// [`Lane`] with work (extract pages, enrichment requests, embedded chunks, written attachments),
 /// each listing up to three targets in flight, and an overall bar weighted by pages with the
-/// elapsed time and an estimate of the time left. Result lines are printed above the bars. Off a
-/// terminal only the result lines and notes are written.
+/// elapsed time and an estimate of the time left. A document's pages advance on the overall bar
+/// as it moves through the stages, and on the extraction bar while MinerU parses it. Result lines
+/// are printed above the bars. Off a terminal only the result lines and notes are written.
 pub(crate) struct Reporter {
     /// Where result lines and notes go.
     lines: Lines,
@@ -350,37 +353,15 @@ const LANE_NAMES: usize = 3;
 /// Characters of a target's label shown in a lane.
 const LABEL_CHARS: usize = 28;
 
-/// The terminal display: the planning spinner, then the bars and the counts behind them.
+/// The terminal display: the planning spinner, then the bars and the [`Meter`] behind them.
 struct Live {
     multi: MultiProgress,
     colors: bool,
     spinner: Option<ProgressBar>,
     overall: Option<ProgressBar>,
-    lanes: BTreeMap<Lane, LaneBar>,
-    targets: BTreeMap<TargetId, Target>,
-    started: Option<Instant>,
-    overall_done: u64,
-    overall_total: u64,
-}
-
-/// One lane's bar and counts; the bar appears once the lane has work.
-#[derive(Default)]
-struct LaneBar {
-    bar: Option<ProgressBar>,
-    done: u64,
-    total: u64,
-}
-
-/// A planned target as the display tracks it.
-#[derive(Default)]
-struct Target {
-    label: String,
-    pages: u32,
-    estimated: bool,
-    stage: Option<Stage>,
-    /// Units queued and completed per lane, so a finished target's leftovers leave the totals.
-    queued: BTreeMap<Lane, u64>,
-    advanced: BTreeMap<Lane, u64>,
+    /// One bar per lane, added once the lane has work.
+    lanes: BTreeMap<Lane, ProgressBar>,
+    meter: Meter,
 }
 
 impl Reporter {
@@ -499,34 +480,40 @@ fn short_label(label: &str) -> String {
     short
 }
 
+/// A target's page count, `~` marking a size-based estimate: `~300`.
+fn page_count(target: &Target) -> String {
+    let approximate = if target.estimated {
+        "~"
+    } else {
+        ""
+    };
+    format!("{approximate}{}", crate::format::count(u64::from(target.pages)))
+}
+
 /// `Optics notes (12 p), Thesis (~300 p), +2 more`.
 fn in_flight<'a>(targets: impl Iterator<Item = &'a Target>) -> String {
+    names(targets, |target| format!("{} ({} p)", target.label, page_count(target)))
+}
+
+/// Up to [`LANE_NAMES`] targets as `describe` names them, then `+N more`.
+fn names<'a>(targets: impl Iterator<Item = &'a Target>, describe: impl Fn(&Target) -> String) -> String {
     let targets: Vec<&Target> = targets.collect();
-    let mut names: Vec<String> = targets
-        .iter()
-        .take(LANE_NAMES)
-        .map(|target| {
-            let approximate = if target.estimated {
-                "~"
-            } else {
-                ""
-            };
-            format!("{} ({approximate}{} p)", target.label, crate::format::count(u64::from(target.pages)))
-        })
-        .collect();
+    let mut names: Vec<String> = targets.iter().take(LANE_NAMES).map(|target| describe(target)).collect();
     if targets.len() > LANE_NAMES {
         names.push(format!("+{} more", targets.len() - LANE_NAMES));
     }
     names.join(", ")
 }
 
-/// The time left: the larger of the extraction lane's remaining pages at its page rate and the
-/// remaining pages at the overall page rate. `None` until something was measured.
-fn remaining_time(elapsed: Duration, extract: Option<(u64, u64)>, overall: (u64, u64)) -> Option<Duration> {
-    let at_rate = |(done, total): (u64, u64)| {
-        (done > 0).then(|| elapsed.mul_f64(total.saturating_sub(done) as f64 / done as f64))
+/// An extraction lane entry: `Thesis 120/~300 pages (est.)`, the done pages estimated from the
+/// time MinerU has been parsing.
+fn extracting(target: &Target, (done, estimated): (u64, bool)) -> String {
+    let estimate = if estimated {
+        " (est.)"
+    } else {
+        ""
     };
-    [extract.and_then(at_rate), at_rate(overall)].into_iter().flatten().max()
+    format!("{} {}/{} pages{estimate}", target.label, crate::format::count(done), page_count(target))
 }
 
 impl Live {
@@ -554,16 +541,12 @@ impl Live {
             spinner: Some(spinner),
             overall: None,
             lanes: BTreeMap::new(),
-            targets: BTreeMap::new(),
-            started: None,
-            overall_done: 0,
-            overall_total: 0,
+            meter: Meter::default(),
         }
     }
 
     fn clear(self) {
-        let bars =
-            self.spinner.iter().chain(&self.overall).chain(self.lanes.values().filter_map(|lane| lane.bar.as_ref()));
+        let bars = self.spinner.iter().chain(&self.overall).chain(self.lanes.values());
         for bar in bars {
             bar.finish_and_clear();
         }
@@ -592,26 +575,9 @@ impl Live {
             spinner.finish_and_clear();
             self.multi.remove(&spinner);
         }
-        self.started.get_or_insert_with(Instant::now);
-        for weight in targets {
-            let mut target = Target {
-                pages: weight.pages,
-                estimated: weight.estimated,
-                ..Target::default()
-            };
-            if weight.extract {
-                self.lane(Lane::Extract).total += u64::from(weight.pages);
-                target.queued.insert(Lane::Extract, u64::from(weight.pages));
-            }
-            if weight.write {
-                self.lane(Lane::Write).total += 1;
-                target.queued.insert(Lane::Write, 1);
-            }
-            self.overall_total += u64::from(weight.pages);
-            self.targets.insert(weight.id, target);
-        }
+        self.meter.planned(targets, Instant::now());
         if self.overall.is_none() {
-            let overall = hidden_bar(self.overall_total);
+            let overall = hidden_bar(0);
             overall.set_style(self.bar_style("green"));
             overall.set_prefix("overall");
             let overall = self.multi.add(overall);
@@ -620,92 +586,45 @@ impl Live {
         }
     }
 
-    fn lane(&mut self, lane: Lane) -> &mut LaneBar {
-        self.lanes.entry(lane).or_default()
-    }
-
-    /// Replaces a target's page estimate with its real count.
-    fn pages(&mut self, id: TargetId, pages: u32) {
-        let Some(target) = self.targets.get_mut(&id) else {
-            return;
-        };
-        let (old, new) = (u64::from(target.pages), u64::from(pages));
-        target.pages = pages;
-        target.estimated = false;
-        self.overall_total = self.overall_total + new - old.min(self.overall_total);
-        let extract_pending = target.advanced.get(&Lane::Extract).is_none_or(|done| *done == 0);
-        if let (true, Some(queued)) = (extract_pending, target.queued.get_mut(&Lane::Extract)) {
-            *queued = new;
-            let lane = self.lane(Lane::Extract);
-            lane.total = lane.total + new - old.min(lane.total);
-        }
-    }
-
-    fn queued(&mut self, id: TargetId, lane: Lane, units: u64) {
-        if let Some(target) = self.targets.get_mut(&id) {
-            *target.queued.entry(lane).or_default() += units;
-        }
-        self.lane(lane).total += units;
-    }
-
-    fn advance(&mut self, id: TargetId, lane: Lane, units: u64) {
-        if let Some(target) = self.targets.get_mut(&id) {
-            *target.advanced.entry(lane).or_default() += units;
-        }
-        self.lane(lane).done += units;
-    }
-
-    /// Counts a finished target's pages as done and drops its unfinished lane work from the totals.
-    fn finished(&mut self, id: TargetId) {
-        let Some(target) = self.targets.remove(&id) else {
-            return;
-        };
-        self.overall_done += u64::from(target.pages);
-        for (lane, queued) in &target.queued {
-            let leftover = queued.saturating_sub(target.advanced.get(lane).copied().unwrap_or(0));
-            let bar = self.lane(*lane);
-            bar.total = bar.total.saturating_sub(leftover);
-        }
-    }
-
     fn refresh(&mut self, unit: &str) {
         let Some(overall) = self.overall.clone() else {
             return;
         };
-        for lane in Lane::ALL {
-            let names =
-                in_flight(self.targets.values().filter(|target| target.stage.and_then(Stage::lane) == Some(lane)));
-            let style = self.bar_style("cyan/blue");
-            let next =
-                self.lanes.range((Bound::Excluded(lane), Bound::Unbounded)).find_map(|(_, later)| later.bar.clone());
-            let Some(state) = self.lanes.get_mut(&lane) else {
-                continue;
+        let now = Instant::now();
+        let view = self.meter.view(now);
+        for (lane, count) in Lane::ALL.into_iter().zip(view.lanes) {
+            let targets = self.meter.targets().filter(|target| target.in_lane(lane));
+            let names = if lane == Lane::Extract {
+                names(targets, |target| extracting(target, self.meter.extracted_pages(target, now)))
+            } else {
+                in_flight(targets)
             };
-            if state.bar.is_none() && state.total > 0 {
-                let bar = hidden_bar(state.total);
-                bar.set_style(style);
+            if !self.lanes.contains_key(&lane) && count.total > 0 {
+                let next = self.lanes.range((Bound::Excluded(lane), Bound::Unbounded)).next().map(|(_, bar)| bar);
+                let bar = hidden_bar(count.total);
+                bar.set_style(self.bar_style("cyan/blue"));
                 bar.set_prefix(lane.label());
-                state.bar = Some(self.multi.insert_before(next.as_ref().unwrap_or(&overall), bar));
+                let bar = self.multi.insert_before(next.unwrap_or(&overall), bar);
+                self.lanes.insert(lane, bar);
             }
-            if let Some(bar) = &state.bar {
-                bar.set_length(state.total);
-                bar.set_position(state.done.min(state.total));
+            if let Some(bar) = self.lanes.get(&lane) {
+                bar.set_length(count.total);
+                bar.set_position(count.done.min(count.total));
                 bar.set_message(format!("{}  {names}", lane.unit()));
             }
         }
-        let elapsed = self.started.map(|started| started.elapsed()).unwrap_or_default();
-        let extract = self.lanes.get(&Lane::Extract).map(|lane| (lane.done, lane.total));
-        let left = remaining_time(elapsed, extract, (self.overall_done, self.overall_total))
+        let left = view
+            .left
             .map_or_else(|| "estimating".to_owned(), |left| format!("about {} left", crate::format::duration(left)));
         // Without lanes (eval), the overall bar names what is in flight.
-        let names = if self.lanes.values().any(|lane| lane.bar.is_some()) {
-            String::new()
+        let names = if self.lanes.is_empty() {
+            in_flight_labels(self.meter.targets())
         } else {
-            in_flight_labels(self.targets.values())
+            String::new()
         };
-        overall.set_length(self.overall_total);
-        overall.set_position(self.overall_done.min(self.overall_total));
-        overall.set_message(format!("{unit}  {} elapsed, {left}  {names}", crate::format::duration(elapsed)));
+        overall.set_length(view.overall.total);
+        overall.set_position(view.overall.done.min(view.overall.total));
+        overall.set_message(format!("{unit}  {} elapsed, {left}  {names}", crate::format::duration(view.elapsed)));
     }
 }
 
@@ -727,37 +646,37 @@ impl Progress for Reporter {
 
     fn started(&self, id: TargetId, label: &str) {
         self.update(|live| {
-            if let Some(target) = live.targets.get_mut(&id) {
+            if let Some(target) = live.meter.target_mut(id) {
                 target.label = short_label(&safe_text(label));
             }
         });
     }
 
     fn stage(&self, id: TargetId, stage: Stage) {
-        self.update(|live| {
-            if let Some(target) = live.targets.get_mut(&id) {
-                target.stage = Some(stage);
-            }
-        });
+        self.update(|live| live.meter.stage(id, stage, Instant::now()));
+    }
+
+    fn parsing(&self, id: TargetId) {
+        self.update(|live| live.meter.parsing(id, Instant::now()));
     }
 
     fn pages(&self, id: TargetId, pages: u32) {
-        self.update(|live| live.pages(id, pages));
+        self.update(|live| live.meter.pages(id, pages));
     }
 
     fn queued(&self, id: TargetId, lane: Lane, units: u64) {
-        self.update(|live| live.queued(id, lane, units));
+        self.update(|live| live.meter.queued(id, lane, units));
     }
 
     fn advance(&self, id: TargetId, lane: Lane, units: u64) {
-        self.update(|live| live.advance(id, lane, units));
+        self.update(|live| live.meter.advance(id, lane, units, Instant::now()));
     }
 
     fn finished(&self, id: TargetId, line: Option<&str>) {
         if let Some(line) = line {
             self.write_line(line);
         }
-        self.update(|live| live.finished(id));
+        self.update(|live| live.meter.finished(id, Instant::now()));
     }
 
     fn note(&self, line: &str) {
@@ -824,72 +743,38 @@ mod tests {
             pages,
             estimated: false,
             extract,
+            enrich: false,
+            embed: true,
             write: true,
         }
     }
 
-    fn lane(live: &Live, lane: Lane) -> (u64, u64) {
-        live.lanes.get(&lane).map_or((0, 0), |state| (state.done, state.total))
-    }
-
     #[test]
-    fn the_display_weights_targets_by_pages_and_drops_unfinished_work_of_failed_ones() {
+    fn the_display_adds_a_bar_per_lane_with_work() {
         let mut live = Live::with_target(ProgressDrawTarget::hidden(), false);
-        let mut thesis = weight(0, 3, true);
-        thesis.estimated = true;
-        live.planned(&[thesis, weight(1, 10, false), weight(2, 10, true)]);
-        assert_eq!((live.overall_done, live.overall_total), (0, 23));
-        assert_eq!(lane(&live, Lane::Extract), (0, 13));
-        assert_eq!(lane(&live, Lane::Write), (0, 3));
-
-        // MinerU reports the thesis's real size.
-        live.pages(0, 300);
-        live.advance(0, Lane::Extract, 300);
-        assert_eq!(live.overall_total, 320);
-        assert_eq!(lane(&live, Lane::Extract), (300, 310));
-
-        // The cached paper is written.
-        live.queued(1, Lane::Embed, 40);
-        live.advance(1, Lane::Embed, 40);
-        live.advance(1, Lane::Write, 1);
-        live.finished(1);
-        assert_eq!((live.overall_done, live.overall_total), (10, 320));
-
-        // The other paper fails in extraction: its pages count as done, its lane work is dropped.
-        live.finished(2);
-        assert_eq!((live.overall_done, live.overall_total), (20, 320));
-        assert_eq!(lane(&live, Lane::Extract), (300, 300));
-        assert_eq!(lane(&live, Lane::Write), (1, 2));
-        assert_eq!(lane(&live, Lane::Embed), (40, 40));
+        live.planned(&[weight(0, 3, true), weight(1, 10, false)]);
+        live.meter.stage(0, Stage::Extract, Instant::now());
+        live.meter.parsing(0, Instant::now());
+        live.meter.queued(1, Lane::Embed, 40);
         live.refresh("pages");
-        assert!(live.lanes.values().all(|state| state.bar.is_some()), "every lane with work has a bar");
+        assert_eq!(live.lanes.keys().copied().collect::<Vec<_>>(), [Lane::Extract, Lane::Embed, Lane::Write]);
         live.clear();
     }
 
     #[test]
     fn lanes_name_up_to_three_targets_in_flight() {
-        let target = |label: &str, pages, estimated| Target {
-            label: label.to_owned(),
-            pages,
-            estimated,
-            ..Target::default()
+        let target = |label: &str, pages, estimated| {
+            let mut target = Target::default();
+            target.label = label.to_owned();
+            target.pages = pages;
+            target.estimated = estimated;
+            target
         };
         let targets = [target("Optics notes", 12, false), target("Thesis", 300, true), target("A", 1, false)];
         assert_eq!(in_flight(targets.iter()), "Optics notes (12 p), Thesis (~300 p), A (1 p)");
         let more = [target("B", 2, false), target("C", 3, false)];
         assert_eq!(in_flight(targets.iter().chain(&more)), "Optics notes (12 p), Thesis (~300 p), A (1 p), +2 more");
         assert_eq!(short_label(&"x".repeat(40)).chars().count(), LABEL_CHARS);
-    }
-
-    #[test]
-    fn the_estimate_follows_the_slower_of_extraction_and_the_whole_run() {
-        let minute = Duration::from_secs(60);
-        assert_eq!(remaining_time(minute, None, (0, 100)), None, "nothing measured yet");
-        assert_eq!(remaining_time(minute, None, (25, 100)), Some(minute * 3));
-        // Extraction is the bottleneck: 10 of 100 pages extracted in a minute.
-        assert_eq!(remaining_time(minute, Some((10, 100)), (25, 100)), Some(minute * 9));
-        // Extraction is done; the rest of the run decides.
-        assert_eq!(remaining_time(minute, Some((100, 100)), (50, 100)), Some(minute));
     }
 
     #[test]

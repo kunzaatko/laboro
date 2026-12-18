@@ -73,6 +73,7 @@ flowchart LR
 |---|---|---|
 | `delivery::cli` | `index`, `item` and `mcp` argument parsing, exit codes | Zotero/MinerU/Qdrant internals |
 | `delivery::output` | configuration header, planning spinner, per-lane and overall progress bars or plain lines, summary table, the `tracing` writer that suspends the display | the domain's control flow |
+| `delivery::meter` | the live bars' arithmetic, synchronous with the clock injected: lane counts, stage-weighted page progress, stage weights measured in the run, the extraction estimate, the time left | rendering, the domain's control flow |
 | `delivery::status` | `index status`: sections gathered independently (Qdrant, Zotero listing, coverage, index cost and estimate, caches), text and JSON | writes of any kind |
 | `delivery::usage` | spend tables and lines grouped index › vector › endpoint and profile › endpoint, and `laboro usage` over the usage log | model requests |
 | `delivery::mcp` | MCP tool surface (`tools`, `models`, `server`) | semantic internals beyond the `Searcher` |
@@ -96,7 +97,7 @@ flowchart LR
 | `semantic::pipeline` | the two lanes: extraction ahead (`[mineru].concurrency`), processing (`DOCUMENTS_IN_FLIGHT`); `PLANNING_CONCURRENCY` | services, Zotero, Qdrant |
 | `semantic::pages` | page counts of local PDFs (`lopdf` metadata) and MinerU results, size-based estimates | everything else |
 | `semantic::sync` | per-index classification, deletion planning, coverage counts, document points, the fan-out sync/dry-run/rebuild work run through the pipeline | transport details |
-| `semantic::progress` | the display-only `Progress` hook (planning steps, target weights, stages, lane units) and `NoProgress` | rendering |
+| `semantic::progress` | the display-only `Progress` hook (planning steps, target weights and the stages each target runs, stages, MinerU parsing, lane units) and `NoProgress` | rendering |
 | `semantic::search` | the `Searcher`: profile compilation, the documents stage, rerank, filter mapping and hit mapping | MCP presentation |
 | `semantic::lock` | advisory file lock for writing index commands | everything else |
 | `semantic::usage` | reported usage parsing, tallies and ledgers, batch attribution (largest remainder), `index.usage`, prices and report-time costs, recorded usage for status | I/O |
