@@ -19,3 +19,7 @@ trait solely to hide implementation details.
 - **WHEN** a consumer uses the write capability
 - **THEN** the driver selects the authorised local write path when available,
   otherwise authenticated remote, without exposing either client type
+
+#### Scenario: A translation operation writes
+- **WHEN** a metadata-translation operation writes and the local API supports writes
+- **THEN** it writes through the local API without exposing either client type
