@@ -697,6 +697,12 @@ pub(crate) async fn run<S: IndexingSource>(
                     probes.record(endpoint_key(name, &endpoint.model, None, None), &spent);
                 }
             }
+            // A rebuild re-indexes every target, so a target without a cached extraction needs
+            // MinerU: check it before the collections are emptied, not after.
+            if *rebuild && plan.rows.iter().any(|row| row.prepared.is_some() && !row.is_cached()) {
+                progress.step(Step::CheckingMineru);
+                service.ensure_server().await?;
+            }
             for (index, store) in settings.indexes.iter().zip(&stores) {
                 let desired = vector_schema(settings.profiles, index, &|endpoint| sizes.get(endpoint).copied());
                 if *rebuild {
