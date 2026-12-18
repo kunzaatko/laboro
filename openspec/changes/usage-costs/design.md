@@ -56,6 +56,18 @@ One line per command run (or MCP call) per endpoint touched; `kind` is `embeddin
 
 Indexing is grouped index → vector → endpoint (enrichment as its own row per index); searching is grouped profile → endpoint/reranker. `laboro usage [--since DATE] [--command C] [--json]` prints both groupings from the log, plus totals per endpoint across them.
 
+### D8. Settled on contact with the code
+
+- **Priced and charged quantities stay apart.** A tally keeps the quantities of responses without a provider cost (priced at report time) apart from those with one (their reported cost summed), so one report can mix both without double counting. The log writes them as separate lines, so a line's `cost` covers all of its requests or is `null`.
+- **Prices follow the model.** A price applies to a logged line only when the configured endpoint still names the logged model; history from an earlier model of the same endpoint name shows its tokens with an unknown cost rather than the new model's price.
+- **Log lines name the vector.** Indexing lines carry `vector` next to `index`, so `laboro usage` groups index › vector › endpoint like the run summaries. The enrichment endpoint is named `enrichment`.
+- **Shared work is attributed once.** Indexes with the same chunking share enrichment; its spend is recorded under the first index of the group (the points of every index still record the usage). Dimension probes are spend without an index and are reported as their own group.
+- **Cache formats.** Embedding cache entries move to `<cache_dir>/embeddings/v2/` (per vector: tokens, cost; unknown is stored as such). Enrichment entries become `{"output", "usage"}`; entries without `usage` are misses, so one re-enrichment refills them.
+- **Status totals.** An index's recorded cost is unknown when it holds points but a part (a vector, enrichment) has no recorded usage, and points written before this change are counted and named. The estimate scales the recorded cost (tokens and provider cost alike) by pages, or documents for document vectors; enrichment points are counted per enriched chunk but estimated per page of all indexed attachments.
+- **Search JSON.** `index search --json` changes from an array of hits to `{"hits": [...], "usage": {...}}`; `index eval --json` adds `usage` to each profile's report. A failed search (an error after the embedding request) writes no log line, since the error path carries no spend.
+- **`laboro usage`** is a top-level command (it reads only the log, not any index), `--since` takes a date (midnight UTC) or an RFC 3339 time, and malformed lines are skipped and counted.
+- **MinerU GPU time is not costed** (as proposed); the estimate covers model requests only.
+
 ## Risks
 
 - Proportional attribution is an approximation per point; sums per attachment and per run are exact.

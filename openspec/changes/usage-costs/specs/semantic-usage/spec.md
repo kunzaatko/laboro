@@ -8,7 +8,7 @@ The embedding, enrichment and rerank clients SHALL return the usage each respons
 - **THEN** that cost is recorded and reported as provider-reported, instead of a cost computed from prices
 
 ### Requirement: Costs SHALL be computed from configured prices at report time
-A report SHALL price each recorded quantity with the endpoint's current price keys, use a provider-reported cost as is, and show the cost as unknown when a needed price is not configured. Costs SHALL be shown in the `[usage].currency` label.
+A report SHALL price each recorded quantity with the endpoint's current price keys when the endpoint still names the recorded model, use a provider-reported cost as is, and show the cost as unknown when a needed price is not configured. Costs SHALL be shown in the `[usage].currency` label.
 
 #### Scenario: No price configured
 - **WHEN** `[embeddings.qwen3]` has no `price_per_million_tokens`
@@ -26,7 +26,7 @@ Unless `[usage].log` is false, every command run and MCP tool call that sends mo
 
 #### Scenario: Line contents
 - **WHEN** a line is written
-- **THEN** it holds the time, command (and MCP tool), profile and index where applicable, kind (`embedding`, `rerank`, `enrichment`), endpoint name, model, request count, tokens (input and output for enrichment), searches for rerank, and provider-reported cost
+- **THEN** it holds the time, command (and MCP tool), profile, index and vector where applicable, kind (`embedding`, `rerank`, `enrichment`), endpoint name, model, request count, tokens (input and output for enrichment), searches for rerank, and provider-reported cost
 - **AND** it holds no query text, document text, keys or credentials
 
 #### Scenario: MCP search
