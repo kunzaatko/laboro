@@ -755,7 +755,11 @@ async fn sync_collection(
         }
     } else {
         eprintln!("{}", summary.line(false));
-        eprint!("{}", spend::lines("index: spent ", &rows));
+        if rows.is_empty() {
+            eprintln!("index: spent nothing (no requests)");
+        } else {
+            eprint!("{}", spend::lines("index: spent ", &rows));
+        }
     }
     Ok(exit_code(summary.is_failure()))
 }

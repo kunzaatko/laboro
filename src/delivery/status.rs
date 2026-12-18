@@ -753,14 +753,15 @@ fn cost_rows(costs: &IndexCosts) -> Vec<(String, String)> {
                 rows.push(("  estimate".to_owned(), estimate));
             }
         }
-        let mut total = format!("{} for {} PDFs ({} pages)", cost(index.cost), index.attachments, index.pages);
+        let mut total = format!(
+            "{} for {} ({})",
+            cost(index.cost),
+            counted(index.attachments, "PDF"),
+            counted(index.pages, "page")
+        );
         if index.points_without_usage > 0 {
-            let points = if index.points_without_usage == 1 {
-                "point"
-            } else {
-                "points"
-            };
-            total.push_str(&format!("; {} {points} indexed before usage was recorded", index.points_without_usage));
+            let points = counted(index.points_without_usage, "point");
+            total.push_str(&format!("; {points} indexed before usage was recorded"));
         }
         rows.push((format!("{name} cost"), total));
         let estimated = if index.estimate.pages_estimated {
@@ -771,15 +772,25 @@ fn cost_rows(costs: &IndexCosts) -> Vec<(String, String)> {
         rows.push((
             format!("{name} to index"),
             format!(
-                "{} PDFs ({} pages{estimated}), {} documents: {}",
-                index.estimate.pdf_attachments,
-                index.estimate.pages,
-                index.estimate.documents,
+                "{} ({}{estimated}), {}: {}",
+                counted(index.estimate.pdf_attachments, "PDF"),
+                counted(index.estimate.pages, "page"),
+                counted(index.estimate.documents, "document"),
                 cost(index.estimate.cost)
             ),
         ));
     }
     rows
+}
+
+/// `1 PDF`, `2 PDFs`.
+fn counted<T: std::fmt::Display + PartialEq + From<u8>>(count: T, noun: &str) -> String {
+    let plural = if count == T::from(1) {
+        ""
+    } else {
+        "s"
+    };
+    format!("{count} {noun}{plural}")
 }
 
 fn cache_rows(cache: &CacheSection, noun: &str) -> Vec<(String, String)> {

@@ -157,6 +157,16 @@ pub(crate) fn by_endpoint(ledger: &Ledger) -> Ledger {
     endpoints
 }
 
+/// `embedding › qwen3 (qwen3-embedding:0.6b)`; the enrichment endpoint has no name of its own.
+fn endpoint_label(key: &Key) -> String {
+    match key.kind {
+        Kind::Enrichment => format!("enrichment ({})", safe_text(&key.model)),
+        Kind::Embedding | Kind::Rerank => {
+            format!("{} › {} ({})", key.kind.as_str(), key.endpoint, safe_text(&key.model))
+        }
+    }
+}
+
 /// Endpoint totals: one row per endpoint and model.
 pub(crate) fn endpoint_rows(ledger: &Ledger, prices: &PriceBook) -> Vec<Row> {
     let endpoints = by_endpoint(ledger);
@@ -165,12 +175,7 @@ pub(crate) fn endpoint_rows(ledger: &Ledger, prices: &PriceBook) -> Vec<Row> {
         .iter()
         .map(|(key, tally)| Row {
             depth: 0,
-            ..entry_row(
-                format!("{} › {} ({})", key.kind.as_str(), key.endpoint, safe_text(&key.model)),
-                key,
-                tally,
-                prices,
-            )
+            ..entry_row(endpoint_label(key), key, tally, prices)
         })
         .collect();
     if rows.len() > 1 {
@@ -384,6 +389,8 @@ mod tests {
         assert!(text.contains("index: spent main › body › qwen3: 1 request, 120000 tokens, 0.0024 USD\n"), "{text}");
         let table = table("spent", &rows);
         assert!(table.contains("  body › qwen3"), "{table}");
+        let endpoints: Vec<String> = endpoint_rows(&indexing(), &prices()).into_iter().map(|row| row.label).collect();
+        assert!(endpoints.contains(&"enrichment (gemma4:e2b)".to_owned()), "{endpoints:?}");
     }
 
     #[test]
