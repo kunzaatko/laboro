@@ -1,8 +1,15 @@
 ## Changelog
-## [0.6.0](https://github.com/kunzaatko/laboro/compare/v0.5.0...v0.6.0) - 2026-12-17
+## [0.6.1](https://github.com/kunzaatko/laboro/compare/v0.6.0...v0.6.1) - 2026-12-18
+
+### Bug Fixes
+- *(just)* fix(just): build the translation server from source on non-arm64 hosts by [@kunzaatko](https://github.com/kunzaatko) in [#7](https://github.com/kunzaatko/laboro/pull/7)
+### Performance
+- *(zotero)* perf(zotero): batched zotero reads by [@kunzaatko](https://github.com/kunzaatko) in [#8](https://github.com/kunzaatko/laboro/pull/8)## [0.6.0](https://github.com/kunzaatko/laboro/compare/v0.5.0...v0.6.0) - 2026-12-17
 
 ### Features
-- *(cli)* Item list, list values for --item and --collection, collections by key by [@kunzaatko](https://github.com/kunzaatko)## [0.5.0](https://github.com/kunzaatko/laboro/compare/v0.4.0...v0.5.0) - 2026-12-17
+- *(cli)* Item list, list values for --item and --collection, collections by key by [@kunzaatko](https://github.com/kunzaatko)
+### Maintenance
+- *(release)* Version `v0.6.0` by [@kunzaatko](https://github.com/kunzaatko)## [0.5.0](https://github.com/kunzaatko/laboro/compare/v0.4.0...v0.5.0) - 2026-12-17
 
 ### Features
 - *(translation)* Open-access PDFs and local-first writes by [@kunzaatko](https://github.com/kunzaatko)
