@@ -159,6 +159,22 @@ pub(crate) struct SearchHit {
     /// `label`, `page` and `text` (the LaTeX or the caption). Omitted when the chunk has none.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub references: Vec<Reference>,
+    /// Zotero desktop links: open them in Zotero to show the item or a page to the user; cite a
+    /// passage with its page link. Omitted for points indexed before links existed (the next sync
+    /// adds them).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub links: Option<HitLinks>,
+}
+
+/// The `links` payload root of a hit.
+#[derive(Debug, Clone, PartialEq, Serialize, serde::Deserialize, schemars::JsonSchema)]
+pub(crate) struct HitLinks {
+    /// `zotero://select/...`: selects the parent item in the library.
+    pub item: String,
+    /// `zotero://open-pdf/...`: opens the PDF.
+    pub pdf: String,
+    /// `zotero://open-pdf/...?page=N` for each entry of `pages`, in order.
+    pub pages: Vec<String>,
 }
 
 /// Builds a hit from a point's score and payload; `None` when the payload lacks an item key.
@@ -206,6 +222,7 @@ pub(crate) fn hit_from_payload(score: f32, payload: &Value) -> Option<SearchHit>
             .flatten()
             .filter_map(|reference| serde_json::from_value(reference.clone()).ok())
             .collect(),
+        links: payload.get("links").and_then(|links| serde_json::from_value(links.clone()).ok()),
     })
 }
 
@@ -442,7 +459,11 @@ mod tests {
                       "images": ["images/a.png", "data/odd.png"],
                       "references": [{"kind": "equation", "label": "3", "page": 2, "text": "x = y"},
                                      {"kind": "unknown", "label": "9", "page": 1, "text": "skipped"}]},
-            "index": {"fingerprint": "x"}
+            "index": {"fingerprint": "x"},
+            "links": {"item": "zotero://select/library/items/ABCD2345",
+                      "pdf": "zotero://open-pdf/library/items/ATTACH01",
+                      "pages": ["zotero://open-pdf/library/items/ATTACH01?page=3",
+                                "zotero://open-pdf/library/items/ATTACH01?page=4"]}
         });
         let hit = hit_from_payload(0.75, &payload).expect("hit");
         assert_eq!(
@@ -451,15 +472,20 @@ mod tests {
                 "score": 0.75, "item_key": "ABCD2345", "title": "A Paper", "creators": ["Lovelace, Ada"],
                 "year": 2019, "item_type": "journalArticle", "attachment_key": "ATTACH01",
                 "heading_path": ["2 Methods"], "pages": [3, 4], "text": "Body text.",
-                "resources": ["zotero://attachments/ATTACH01/pages/3", "zotero://attachments/ATTACH01/pages/4",
-                              "zotero://attachments/ATTACH01/images/a.png"],
-                "references": [{"kind": "equation", "label": "3", "page": 2, "text": "x = y"}]
+                "resources": ["laboro://attachments/ATTACH01/pages/3", "laboro://attachments/ATTACH01/pages/4",
+                              "laboro://attachments/ATTACH01/images/a.png"],
+                "references": [{"kind": "equation", "label": "3", "page": 2, "text": "x = y"}],
+                "links": {"item": "zotero://select/library/items/ABCD2345",
+                          "pdf": "zotero://open-pdf/library/items/ATTACH01",
+                          "pages": ["zotero://open-pdf/library/items/ATTACH01?page=3",
+                                    "zotero://open-pdf/library/items/ATTACH01?page=4"]}
             })
         );
         let sparse = hit_from_payload(0.5, &json!({"zotero": {"parent_item": {"key": "K"}}})).expect("hit");
         assert_eq!((sparse.title, sparse.year, sparse.text.as_str()), (None, None, ""));
         assert!(sparse.resources.is_empty(), "no attachment key, no resource links");
         assert!(sparse.references.is_empty());
+        assert!(sparse.links.is_none(), "points indexed before links have none");
         assert!(hit_from_payload(0.5, &json!({"chunk": {"text": "orphan"}})).is_none());
     }
 }

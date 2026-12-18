@@ -11,6 +11,7 @@ use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use crate::semantic::embedding::EmbedPart;
+use crate::semantic::links::AttachmentLinks;
 use crate::semantic::mineru::chunker::{Chunk, ChunkingConfig};
 use crate::zotero::indexing_source::LibraryIdentity;
 
@@ -61,11 +62,14 @@ fn sorted(value: &Value) -> Value {
     }
 }
 
-/// Lowercase-hex SHA-256 over the canonical JSON (sorted keys) of the projected parent payload.
-/// It detects parent edits even where Zotero reports `version: 0` (local, unsynced libraries).
-pub(crate) fn parent_hash(parent_item: &Value) -> String {
+/// Lowercase-hex SHA-256 over the canonical JSON (sorted keys) of the projected parent payload
+/// together with the attachment's shared links (`links.item`, `links.pdf`). It detects parent
+/// edits even where Zotero reports `version: 0` (local, unsynced libraries), and points written
+/// before links existed or under another library identity.
+pub(crate) fn parent_hash(parent_item: &Value, links: &AttachmentLinks) -> String {
+    let hashed = json!({"parent_item": parent_item, "links": links.shared()});
     // Serializing a JSON value cannot fail.
-    let canonical = serde_json::to_vec(&sorted(parent_item)).unwrap_or_default();
+    let canonical = serde_json::to_vec(&sorted(&hashed)).unwrap_or_default();
     hex::encode(Sha256::digest(canonical))
 }
 
@@ -111,11 +115,12 @@ pub(crate) struct IndexStamp<'a> {
     pub(crate) indexed_at: &'a str,
 }
 
-/// Composes the four-root payload (`zotero.parent_item`, `zotero.attachment`,
-/// `chunk`, `index`) of one chunk.
+/// Composes the five-root payload (`zotero.parent_item`, `zotero.attachment`,
+/// `chunk`, `index`, `links`) of one chunk.
 pub(crate) fn compose_payload(
     parent_item: &Value,
     attachment: &Value,
+    links: &AttachmentLinks,
     chunk: &Chunk,
     count: usize,
     producer_version: Option<&str>,
@@ -153,12 +158,13 @@ pub(crate) fn compose_payload(
         "chunk": chunk_root,
         "index": {
             "fingerprint": stamp.fingerprint,
-            "parent_hash": parent_hash(parent_item),
+            "parent_hash": parent_hash(parent_item, links),
             "chunker_version": stamp.chunker_version,
             "payload_version": PAYLOAD_VERSION,
             "embedding_model": stamp.embedding_model,
             "indexed_at": stamp.indexed_at,
         },
+        "links": links.root(&chunk.pages),
     })
 }
 
@@ -287,13 +293,24 @@ mod tests {
         }
     }
 
+    fn links() -> AttachmentLinks {
+        AttachmentLinks::new(LibraryIdentity::new(LibraryType::Users, 42), "PARENT01", "ABCD2345")
+    }
+
     #[test]
     fn parent_hash_ignores_key_order_and_detects_edits() {
-        let base = parent_hash(&json!({"title": "A", "nested": {"b": 1, "a": [1, 2]}, "version": 0}));
+        let hash = |parent: Value| parent_hash(&parent, &links());
+        let base = hash(json!({"title": "A", "nested": {"b": 1, "a": [1, 2]}, "version": 0}));
         assert_eq!(base.len(), 64);
-        assert_eq!(base, parent_hash(&json!({"version": 0, "nested": {"a": [1, 2], "b": 1}, "title": "A"})));
-        assert_ne!(base, parent_hash(&json!({"title": "B", "nested": {"b": 1, "a": [1, 2]}, "version": 0})));
-        assert_ne!(base, parent_hash(&json!({"title": "A", "nested": {"b": 1, "a": [2, 1]}, "version": 0})));
+        assert_eq!(base, hash(json!({"version": 0, "nested": {"a": [1, 2], "b": 1}, "title": "A"})));
+        assert_ne!(base, hash(json!({"title": "B", "nested": {"b": 1, "a": [1, 2]}, "version": 0})));
+        assert_ne!(base, hash(json!({"title": "A", "nested": {"b": 1, "a": [2, 1]}, "version": 0})));
+        let group = AttachmentLinks::new(LibraryIdentity::new(LibraryType::Groups, 42), "PARENT01", "ABCD2345");
+        assert_ne!(
+            base,
+            parent_hash(&json!({"title": "A", "nested": {"b": 1, "a": [1, 2]}, "version": 0}), &group),
+            "another library identity rewrites the links"
+        );
     }
 
     #[test]
@@ -329,6 +346,7 @@ mod tests {
         compose_payload(
             &json!({"key": "PARENT01", "version": 7, "title": "A Paper", "year": 2019}),
             &json!({"key": "ABCD2345", "content_type": "application/pdf"}),
+            &links(),
             chunk,
             4,
             Some("4.4.6"),

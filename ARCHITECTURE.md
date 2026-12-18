@@ -133,7 +133,9 @@ flowchart TD
    printed, and the MinerU key is sent only to the configured server's origin.
 7. **Providers own payload roots.** The `zotero` roots come from
    `semantic::payload`; the `chunk` root comes from the chunker; the `index`
-   root comes from `semantic::index`. There is no global chunk model.
+   root comes from `semantic::index`; the `links` root (Zotero desktop links)
+   comes from `semantic::links`. There is no global chunk model. MCP resources
+   use the `laboro://` scheme; `zotero://` is only for links that open Zotero.
 8. **Zotero reads are local-first** with authenticated web fallback; writes use
    the web API, except the metadata-translation operations, which write through
    Zotero 10's local API when it can write (chosen once per operation; a denied

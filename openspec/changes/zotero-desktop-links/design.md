@@ -18,7 +18,7 @@ Zotero's protocol handler (`chrome/content/zotero/ZoteroProtocolHandler.mjs`) se
 
 ### D3. Covered by the metadata hash, so no re-embedding
 
-`index.parent_hash` currently hashes the projected `zotero.parent_item`. It becomes the hash over `zotero.parent_item` and `links`, so on the first sync after the upgrade every point's hash differs and sync takes its existing payload-only update path. Nothing is re-embedded, and `PAYLOAD_VERSION` stays unchanged.
+`index.parent_hash` currently hashes the projected `zotero.parent_item`. It becomes the hash over `zotero.parent_item` and the attachment's shared links (`links.item`, `links.pdf`), so on the first sync after the upgrade every point's hash differs and sync takes its existing payload-only update path. Nothing is re-embedded, and `PAYLOAD_VERSION` stays unchanged. Page links differ per point, so they are not hashed: the update reads each point's `chunk.pages` and writes `zotero.parent_item`, `links` and the hash in one ordered Qdrant batch per attachment (points grouped by identical pages), the hash last.
 
 ### D4. `laboro://` for MCP resources
 

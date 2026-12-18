@@ -122,9 +122,30 @@ Each hit has:
 - `text`: the chunk text;
 - `references`: equations, figures and tables elsewhere in the document that the
   text cites ("Eq. (3)", "Figure 2"), with their LaTeX or caption and page;
-- `resources`: URIs of the passage's pages (as Markdown) and images, readable
-  through MCP `resources/read`.
+- `resources`: `laboro://` URIs of the passage's pages (as Markdown) and
+  images, readable through MCP `resources/read`;
+- `links`: Zotero desktop links, described below.
+
+### Zotero desktop links
+
+Every indexed passage stores links that open Zotero desktop on your machine:
+
+| Link | Opens |
+|---|---|
+| `links.item` | `zotero://select/library/items/{item_key}`: selects the item in the library |
+| `links.pdf` | `zotero://open-pdf/library/items/{attachment_key}`: the PDF |
+| `links.pages` | `zotero://open-pdf/library/items/{attachment_key}?page=N`: the PDF at each page of the passage |
+
+The server's instructions tell the model to cite a passage with its page link,
+so an answer can point you straight to the page. `N` is the physical page of
+the PDF, counted from 1, not the printed page number. In a group library the
+links use `groups/{library_id}` in place of `library`. They need Zotero desktop
+with the library on the machine that opens them; they do nothing elsewhere.
+
+`zotero://` links open Zotero; `laboro://` URIs are read through MCP. Points
+indexed before links existed get them on the next `laboro index sync`, without
+being embedded again.
 
 The server also documents the payload and the filters as MCP resources
-(`zotero://docs/semantic/point-schema`, `zotero://docs/semantic/filtering`); see
+(`laboro://docs/semantic/point-schema`, `laboro://docs/semantic/filtering`); see
 [MCP clients](mcp-clients.md#resources).

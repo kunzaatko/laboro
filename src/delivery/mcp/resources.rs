@@ -24,10 +24,10 @@ use crate::zotero::item_schema::ItemTypeCatalog;
 
 use super::tools::ZoteroLibraryTools;
 
-const POINT_SCHEMA_URI: &str = "zotero://docs/semantic/point-schema";
-const FILTERING_URI: &str = "zotero://docs/semantic/filtering";
-const ITEM_TYPES_URI: &str = "zotero://docs/zotero/item-types";
-const FIELDS_PREFIX: &str = "zotero://docs/zotero/item-types/";
+const POINT_SCHEMA_URI: &str = "laboro://docs/semantic/point-schema";
+const FILTERING_URI: &str = "laboro://docs/semantic/filtering";
+const ITEM_TYPES_URI: &str = "laboro://docs/zotero/item-types";
+const FIELDS_PREFIX: &str = "laboro://docs/zotero/item-types/";
 const FIELDS_SUFFIX: &str = "/fields";
 const MARKDOWN: &str = "text/markdown";
 
@@ -41,13 +41,17 @@ collection or tag.
 prefer the native search for titles, authors and exact fields. It needs `laboro index sync` to have run.
 - Cite a hit by its `item_key` and `pages`. Fetch the full record (title, creators, DOI, ...) with \
 `zotero_get_items` using that key.
-- Each hit lists `resources`: URIs of its pages (Markdown text) and images. Read them with resources/read. \
-Other content resources: `zotero://items/{item_key}/abstract` and \
-`zotero://attachments/{attachment_key}/document`. They only read the extraction cache; a miss tells you \
+- Each hit carries `links`: `zotero://` links that open Zotero desktop on the user's machine (`item` selects \
+the item, `pdf` opens the PDF, `pages` opens each page of the passage). Give the user the page link when \
+you cite a passage, as a Markdown link. They are not MCP resources: you cannot read them.
+- Each hit lists `resources`: `laboro://` URIs of its pages (Markdown text) and images. Read them with \
+resources/read. \
+Other content resources: `laboro://items/{item_key}/abstract` and \
+`laboro://attachments/{attachment_key}/document`. They only read the extraction cache; a miss tells you \
 to run `laboro index sync --item <key>`.
-- Documentation resources: `zotero://docs/semantic/point-schema` (payload fields and which are indexed), \
-`zotero://docs/semantic/filtering` (how each search filter maps to the payload, and pitfalls), \
-`zotero://docs/zotero/item-types` and `zotero://docs/zotero/item-types/{item_type}/fields` (item types, \
+- Documentation resources: `laboro://docs/semantic/point-schema` (payload fields and which are indexed), \
+`laboro://docs/semantic/filtering` (how each search filter maps to the payload, and pitfalls), \
+`laboro://docs/zotero/item-types` and `laboro://docs/zotero/item-types/{item_type}/fields` (item types, \
 their fields and creator types).
 - Collection filters take collection keys, not names: find them with `zotero_list_collections`.
 - The write tools (`zotero_write_*`) change the library; use them only when asked.";
@@ -100,31 +104,31 @@ pub(super) fn templates() -> ListResourceTemplatesResult {
     };
     ListResourceTemplatesResult::with_all_items(vec![
         template(
-            "zotero://docs/zotero/item-types/{item_type}/fields",
+            "laboro://docs/zotero/item-types/{item_type}/fields",
             "zotero-item-type-fields",
             "Fields (with base fields) and creator types of one Zotero item type",
             Some(MARKDOWN),
         ),
         template(
-            "zotero://items/{item_key}/abstract",
+            "laboro://items/{item_key}/abstract",
             "item-abstract",
             "The abstract (abstractNote) of a Zotero item",
             Some("text/plain"),
         ),
         template(
-            "zotero://attachments/{attachment_key}/document",
+            "laboro://attachments/{attachment_key}/document",
             "attachment-document",
             "Full extracted Markdown of a PDF attachment (from the extraction cache)",
             Some(MARKDOWN),
         ),
         template(
-            "zotero://attachments/{attachment_key}/pages/{page}",
+            "laboro://attachments/{attachment_key}/pages/{page}",
             "attachment-page",
             "Markdown text of one page (1-based) of an extracted PDF attachment",
             Some(MARKDOWN),
         ),
         template(
-            "zotero://attachments/{attachment_key}/images/{image_name}",
+            "laboro://attachments/{attachment_key}/images/{image_name}",
             "attachment-image",
             "An image extracted from a PDF attachment (png, jpg, gif or webp)",
             None,

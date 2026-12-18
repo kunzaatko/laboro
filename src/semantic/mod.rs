@@ -17,6 +17,7 @@ pub(crate) mod enrich;
 pub(crate) mod eval;
 pub(crate) mod extract;
 pub(crate) mod index;
+pub(crate) mod links;
 pub(crate) mod lock;
 pub(crate) mod mineru;
 pub(crate) mod pages;

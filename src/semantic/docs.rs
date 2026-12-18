@@ -48,11 +48,26 @@ const CHUNK_FIELDS: &[(&str, &str, &str)] = &[
 /// `index` members: `(name, type, meaning)`.
 const INDEX_FIELDS: &[(&str, &str, &str)] = &[
     ("fingerprint", "string", "Hash of everything that makes the attachment's points stale; groups its points."),
-    ("parent_hash", "string", "Hash of the `zotero.parent_item` root; detects metadata edits."),
+    (
+        "parent_hash",
+        "string",
+        "Hash of the `zotero.parent_item` root and `links.item`/`links.pdf`; detects metadata edits.",
+    ),
     ("chunker_version", "string", "Chunker version that produced the chunk."),
     ("payload_version", "string", "Payload layout version."),
     ("embedding_model", "string", "Embedding model name."),
     ("indexed_at", "string", "RFC 3339 timestamp of indexing."),
+];
+
+/// `links` members: `(name, type, meaning)`.
+const LINK_FIELDS: &[(&str, &str, &str)] = &[
+    ("item", "string", "`zotero://select/{library}/items/{key}`: selects the parent item."),
+    ("pdf", "string", "`zotero://open-pdf/{library}/items/{attachment}`: opens the PDF."),
+    (
+        "pages",
+        "string[]",
+        "`zotero://open-pdf/...?page=N` for each entry of `chunk.pages`, in order (N is the physical page).",
+    ),
 ];
 
 fn index_kind_label(kind: IndexKind) -> &'static str {
@@ -81,19 +96,19 @@ fn row(out: &mut String, root: &str, name: &str, kind: &str, meaning: &str) {
     let _ = writeln!(out, "| `{name}` | {kind} | {indexed} | {meaning} |");
 }
 
-/// Document for `zotero://docs/semantic/point-schema`.
+/// Document for `laboro://docs/semantic/point-schema`.
 pub(crate) fn point_schema_markdown() -> String {
     let mut out = String::new();
     let _ = write!(
         out,
         "# Semantic index point schema\n\n\
          Each Qdrant point is one chunk of a PDF attachment. The collection has one named dense vector, \
-         `{DENSE_VECTOR}`. The payload is nested JSON with four roots (payload version `{PAYLOAD_VERSION}`). \
+         `{DENSE_VECTOR}`. The payload is nested JSON with five roots (payload version `{PAYLOAD_VERSION}`). \
          Dotted names such as `zotero.parent_item.year` are payload paths. Empty values are omitted, so any \
          field may be absent.\n\n## `zotero.parent_item`\n\n\
          Metadata of the parent Zotero item. Native Zotero field names are copied verbatim from the item data \
          (strings unless noted); unknown fields are never copied. See \
-         `zotero://docs/zotero/item-types` for which item type has which field.\n\n"
+         `laboro://docs/zotero/item-types` for which item type has which field.\n\n"
     );
     table_header(&mut out);
     for field in PARENT_FIELDS {
@@ -131,6 +146,15 @@ pub(crate) fn point_schema_markdown() -> String {
         row(&mut out, "index", name, kind, meaning);
     }
     out.push_str(
+        "\n## `links`\n\nZotero desktop links. They open Zotero on the user's machine (they are not MCP \
+         resources); give the user the page link when citing a passage. The library part is `library` for a \
+         user library and `groups/{id}` for a group library.\n\n",
+    );
+    table_header(&mut out);
+    for (name, kind, meaning) in LINK_FIELDS {
+        row(&mut out, "links", name, kind, meaning);
+    }
+    out.push_str(
         "\n## Payload indexes\n\nOnly these paths are indexed, so only these can be filtered efficiently:\n\n",
     );
     for (path, kind) in PAYLOAD_INDEXES {
@@ -147,12 +171,15 @@ pub(crate) fn point_schema_markdown() -> String {
          \"attachment\": {\"key\": \"ATTACH01\", \"filename\": \"paper.pdf\", \"content_type\": \
          \"application/pdf\", \"md5\": \"d41d8cd98f00b204e9800998ecf8427e\"}\n  },\n  \"chunk\": {\"text\": \
          \"Body text.\", \"heading_path\": [\"2 Methods\"], \"pages\": [3, 4], \"ordinal\": 7, \"count\": 42},\n  \
-         \"index\": {\"fingerprint\": \"9f2c...\", \"embedding_model\": \"model\"}\n}\n```\n",
+         \"index\": {\"fingerprint\": \"9f2c...\", \"embedding_model\": \"model\"},\n  \"links\": {\"item\": \
+         \"zotero://select/library/items/ABCD2345\", \"pdf\": \"zotero://open-pdf/library/items/ATTACH01\",\n    \
+         \"pages\": [\"zotero://open-pdf/library/items/ATTACH01?page=3\", \
+         \"zotero://open-pdf/library/items/ATTACH01?page=4\"]}\n}\n```\n",
     );
     out
 }
 
-/// Document for `zotero://docs/semantic/filtering`.
+/// Document for `laboro://docs/semantic/filtering`.
 pub(crate) fn filtering_markdown() -> String {
     let mut out = String::from(
         "# Filtering `zotero_semantic_search`\n\n\
@@ -184,9 +211,9 @@ pub(crate) fn filtering_markdown() -> String {
          - **Collection** takes a collection key, not a name, and matches only items directly in that \
          collection (not sub-collections). Find keys with `zotero_list_collections`.\n\
          - **Item types** use Zotero's internal names such as `journalArticle`; see \
-         `zotero://docs/zotero/item-types`.\n\
+         `laboro://docs/zotero/item-types`.\n\
          - **Bibliography** chunks (reference lists) are excluded unless `include_bibliography` is true.\n\
-         - Only indexed paths filter efficiently; see `zotero://docs/semantic/point-schema`.\n",
+         - Only indexed paths filter efficiently; see `laboro://docs/semantic/point-schema`.\n",
     );
     out
 }

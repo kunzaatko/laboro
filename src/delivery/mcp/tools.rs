@@ -2058,9 +2058,9 @@ mod tests {
             "zotero_semantic_search",
             "zotero_get_items",
             "item_key",
-            "zotero://docs/semantic/point-schema",
-            "zotero://docs/semantic/filtering",
-            "zotero://docs/zotero/item-types",
+            "laboro://docs/semantic/point-schema",
+            "laboro://docs/semantic/filtering",
+            "laboro://docs/zotero/item-types",
         ] {
             assert!(instructions.contains(needle), "{needle}");
         }
@@ -2073,9 +2073,9 @@ mod tests {
         assert_eq!(
             uris,
             [
-                "zotero://docs/semantic/point-schema",
-                "zotero://docs/semantic/filtering",
-                "zotero://docs/zotero/item-types"
+                "laboro://docs/semantic/point-schema",
+                "laboro://docs/semantic/filtering",
+                "laboro://docs/zotero/item-types"
             ]
         );
         let templates: Vec<_> =
@@ -2083,11 +2083,11 @@ mod tests {
         assert_eq!(
             templates,
             [
-                "zotero://docs/zotero/item-types/{item_type}/fields",
-                "zotero://items/{item_key}/abstract",
-                "zotero://attachments/{attachment_key}/document",
-                "zotero://attachments/{attachment_key}/pages/{page}",
-                "zotero://attachments/{attachment_key}/images/{image_name}",
+                "laboro://docs/zotero/item-types/{item_type}/fields",
+                "laboro://items/{item_key}/abstract",
+                "laboro://attachments/{attachment_key}/document",
+                "laboro://attachments/{attachment_key}/pages/{page}",
+                "laboro://attachments/{attachment_key}/images/{image_name}",
             ]
         );
     }
@@ -2098,15 +2098,15 @@ mod tests {
         let cache = tempfile::tempdir().expect("dir");
         let server = resource_server(&mock, cache.path()).await;
         for (uri, needle) in [
-            ("zotero://docs/semantic/point-schema", "## `zotero.parent_item`"),
-            ("zotero://docs/semantic/filtering", "## Pitfalls"),
+            ("laboro://docs/semantic/point-schema", "## `zotero.parent_item`"),
+            ("laboro://docs/semantic/filtering", "## Pitfalls"),
         ] {
             let result = server.read_resource_uri(uri).await.expect("reads");
             let (text, mime) = text_of(&result);
             assert_eq!(mime, Some("text/markdown"));
             assert!(text.contains(needle), "{uri}");
         }
-        for uri in ["zotero://nope", "zotero://docs/semantic/other", "zotero://attachments/A/unknown"] {
+        for uri in ["laboro://nope", "laboro://docs/semantic/other", "laboro://attachments/A/unknown"] {
             let error = server.read_resource_uri(uri).await.expect_err(uri);
             assert_eq!(error.code, ErrorCode::RESOURCE_NOT_FOUND, "{uri}");
         }
@@ -2121,19 +2121,19 @@ mod tests {
             when.method(httpmock::Method::GET).path("/schema");
             then.status(200).header("content-type", "application/json").body(FIXTURE_SCHEMA);
         });
-        let list = server.read_resource_uri("zotero://docs/zotero/item-types").await.expect("list");
+        let list = server.read_resource_uri("laboro://docs/zotero/item-types").await.expect("list");
         assert!(text_of(&list).0.contains("| `journalArticle` | Journal Article |"));
         let fields =
-            server.read_resource_uri("zotero://docs/zotero/item-types/conferencePaper/fields").await.expect("fields");
+            server.read_resource_uri("laboro://docs/zotero/item-types/conferencePaper/fields").await.expect("fields");
         let (text, mime) = text_of(&fields);
         assert_eq!(mime, Some("text/markdown"));
         assert!(text.contains("| `proceedingsTitle` | Proceedings Title | `publicationTitle` |"));
         assert_eq!(schema.calls(), 1, "the schema is fetched once per process");
 
         let error =
-            server.read_resource_uri("zotero://docs/zotero/item-types/bogus/fields").await.expect_err("unknown type");
+            server.read_resource_uri("laboro://docs/zotero/item-types/bogus/fields").await.expect_err("unknown type");
         assert_eq!(error.code, ErrorCode::RESOURCE_NOT_FOUND);
-        assert!(error.message.contains("zotero://docs/zotero/item-types"));
+        assert!(error.message.contains("laboro://docs/zotero/item-types"));
     }
 
     #[tokio::test]
@@ -2145,7 +2145,7 @@ mod tests {
             when.method(httpmock::Method::GET).path("/schema");
             then.status(500);
         });
-        let error = server.read_resource_uri("zotero://docs/zotero/item-types").await.expect_err("fails");
+        let error = server.read_resource_uri("laboro://docs/zotero/item-types").await.expect_err("fails");
         assert_eq!(error.code, ErrorCode::INTERNAL_ERROR);
     }
 
@@ -2159,9 +2159,9 @@ mod tests {
         mock_item(&mock, with);
         mock_item(&mock, item("EFGH6789", 1, "book", "No abstract"));
 
-        let result = server.read_resource_uri("zotero://items/ABCD2345/abstract").await.expect("reads");
+        let result = server.read_resource_uri("laboro://items/ABCD2345/abstract").await.expect("reads");
         assert_eq!(text_of(&result), ("We study things.", Some("text/plain")));
-        let error = server.read_resource_uri("zotero://items/EFGH6789/abstract").await.expect_err("empty");
+        let error = server.read_resource_uri("laboro://items/EFGH6789/abstract").await.expect_err("empty");
         assert_eq!(error.code, ErrorCode::RESOURCE_NOT_FOUND);
     }
 
@@ -2173,10 +2173,10 @@ mod tests {
         mock_item(&mock, attachment("ATTACHAB"));
         publish_cached(cache.path(), "ATTACHAB");
 
-        let document = server.read_resource_uri("zotero://attachments/ATTACHAB/document").await.expect("document");
+        let document = server.read_resource_uri("laboro://attachments/ATTACHAB/document").await.expect("document");
         assert_eq!(text_of(&document), ("# A Study of Things\n\nFull text.", Some("text/markdown")));
 
-        let page = server.read_resource_uri("zotero://attachments/ATTACHAB/pages/1").await.expect("page");
+        let page = server.read_resource_uri("laboro://attachments/ATTACHAB/pages/1").await.expect("page");
         let (text, mime) = text_of(&page);
         assert_eq!(mime, Some("text/markdown"));
         assert!(text.starts_with("# A Study of Things\n\n"), "{text}");
@@ -2184,7 +2184,7 @@ mod tests {
         assert!(!text.contains("Journal of Examples"), "page furniture is skipped");
 
         let image =
-            server.read_resource_uri("zotero://attachments/ATTACHAB/images/page_2_image_0.jpg").await.expect("image");
+            server.read_resource_uri("laboro://attachments/ATTACHAB/images/page_2_image_0.jpg").await.expect("image");
         match &image.contents[0] {
             ResourceContents::BlobResourceContents {
                 blob,
@@ -2194,7 +2194,7 @@ mod tests {
             } => {
                 assert_eq!(blob, "anBn", "base64 of the entry bytes");
                 assert_eq!(mime_type.as_deref(), Some("image/jpeg"));
-                assert_eq!(uri, "zotero://attachments/ATTACHAB/images/page_2_image_0.jpg");
+                assert_eq!(uri, "laboro://attachments/ATTACHAB/images/page_2_image_0.jpg");
             }
             other => panic!("expected blob contents, got {other:?}"),
         }
@@ -2211,15 +2211,15 @@ mod tests {
             let server = &server;
             async move { server.read_resource_uri(uri).await.expect_err(uri).code }
         };
-        assert_eq!(code("zotero://attachments/ATTACHAB/pages/0").await, ErrorCode::INVALID_PARAMS);
-        assert_eq!(code("zotero://attachments/ATTACHAB/pages/x").await, ErrorCode::INVALID_PARAMS);
-        assert_eq!(code("zotero://attachments/ATTACHAB/pages/99").await, ErrorCode::RESOURCE_NOT_FOUND);
+        assert_eq!(code("laboro://attachments/ATTACHAB/pages/0").await, ErrorCode::INVALID_PARAMS);
+        assert_eq!(code("laboro://attachments/ATTACHAB/pages/x").await, ErrorCode::INVALID_PARAMS);
+        assert_eq!(code("laboro://attachments/ATTACHAB/pages/99").await, ErrorCode::RESOURCE_NOT_FOUND);
         for traversal in [
-            "zotero://attachments/ATTACHAB/images/../structured_content.json",
-            "zotero://attachments/ATTACHAB/images/..%2Fx.png",
-            "zotero://attachments/ATTACHAB/images/a/b.png",
-            "zotero://attachments/ATTACHAB/images/a\\b.png",
-            "zotero://attachments/ATTACHAB/images/x..png",
+            "laboro://attachments/ATTACHAB/images/../structured_content.json",
+            "laboro://attachments/ATTACHAB/images/..%2Fx.png",
+            "laboro://attachments/ATTACHAB/images/a/b.png",
+            "laboro://attachments/ATTACHAB/images/a\\b.png",
+            "laboro://attachments/ATTACHAB/images/x..png",
         ] {
             let error = server.read_resource_uri(traversal).await;
             // `..%2Fx.png` has no separator and passes the syntax check; the entry does not exist.
@@ -2229,10 +2229,10 @@ mod tests {
                 "{traversal}: {error:?}"
             );
         }
-        assert_eq!(code("zotero://attachments/ATTACHAB/images/../x.png").await, ErrorCode::INVALID_PARAMS);
-        assert_eq!(code("zotero://attachments/ATTACHAB/images/x..png").await, ErrorCode::INVALID_PARAMS);
-        assert_eq!(code("zotero://attachments/ATTACHAB/images/a.svg").await, ErrorCode::INVALID_PARAMS);
-        assert_eq!(code("zotero://attachments/ATTACHAB/images/none.png").await, ErrorCode::RESOURCE_NOT_FOUND);
+        assert_eq!(code("laboro://attachments/ATTACHAB/images/../x.png").await, ErrorCode::INVALID_PARAMS);
+        assert_eq!(code("laboro://attachments/ATTACHAB/images/x..png").await, ErrorCode::INVALID_PARAMS);
+        assert_eq!(code("laboro://attachments/ATTACHAB/images/a.svg").await, ErrorCode::INVALID_PARAMS);
+        assert_eq!(code("laboro://attachments/ATTACHAB/images/none.png").await, ErrorCode::RESOURCE_NOT_FOUND);
     }
 
     #[tokio::test]
@@ -2242,13 +2242,13 @@ mod tests {
         let server = resource_server(&mock, cache.path()).await;
         mock_item(&mock, attachment("ATTACHCD"));
         mock_item(&mock, item("PARENTAB", 1, "book", "Not an attachment"));
-        let error = server.read_resource_uri("zotero://attachments/ATTACHCD/pages/1").await.expect_err("miss");
+        let error = server.read_resource_uri("laboro://attachments/ATTACHCD/pages/1").await.expect_err("miss");
         assert_eq!(error.code, ErrorCode::RESOURCE_NOT_FOUND);
         assert!(error.message.contains("laboro index sync --item ATTACHCD"), "{}", error.message);
         assert!(!cache.path().join("mineru").exists(), "reading never writes the cache");
 
         let error =
-            server.read_resource_uri("zotero://attachments/PARENTAB/document").await.expect_err("not attachment");
+            server.read_resource_uri("laboro://attachments/PARENTAB/document").await.expect_err("not attachment");
         assert_eq!(error.code, ErrorCode::INVALID_PARAMS);
     }
 
@@ -2267,7 +2267,7 @@ mod tests {
         )
         .await
         .expect("configure");
-        let error = server.read_resource_uri("zotero://attachments/ATTACHAB/document").await.expect_err("unconfigured");
+        let error = server.read_resource_uri("laboro://attachments/ATTACHAB/document").await.expect_err("unconfigured");
         assert_eq!(error.code, ErrorCode::INTERNAL_ERROR);
     }
 

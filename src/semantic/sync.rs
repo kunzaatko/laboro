@@ -24,6 +24,7 @@ use crate::semantic::extract::{
     ExtractPlan, ExtractService, ITEM_NOT_FOUND, Prepared, SelectorUnion, TargetRow, TargetStatus, no_chunks,
 };
 use crate::semantic::index::{self, FingerprintInputs, IndexStamp};
+use crate::semantic::links::AttachmentLinks;
 use crate::semantic::mineru::MineruConfig;
 use crate::semantic::mineru::chunker::{CHUNKER_VERSION, ChunkingConfig, chunk_document};
 use crate::semantic::mineru::document;
@@ -310,7 +311,8 @@ pub(crate) fn classify_targets<'a>(
         };
         let fingerprint = fingerprint_for(prepared, settings, dimension.unwrap_or(0));
         let parent_item = parent_item_payload(&prepared.parent.data);
-        let action = classify(&fingerprint, &index::parent_hash(&parent_item), state.get(&row.attachment_key));
+        let links = AttachmentLinks::new(settings.library, &prepared.parent.key, &row.attachment_key);
+        let action = classify(&fingerprint, &index::parent_hash(&parent_item, &links), state.get(&row.attachment_key));
         classification.planned.push(Planned {
             row,
             fingerprint,
@@ -719,6 +721,7 @@ impl<S: IndexingSource> Run<'_, S> {
         let attachment_key = item.row.attachment_key.as_str();
         let prepared = item.row.prepared.as_ref().context("target was not inspected")?;
         let parent_item = parent_item_payload(&prepared.parent.data);
+        let links = AttachmentLinks::new(self.settings.library, &prepared.parent.key, attachment_key);
         let progress = self.progress;
         match item.action {
             Action::Index | Action::Reindex => {
@@ -728,6 +731,7 @@ impl<S: IndexingSource> Run<'_, S> {
                     title: prepared.parent.title().unwrap_or_default(),
                     parent_item: &parent_item,
                     attachment: attachment_payload(&prepared.metadata.data),
+                    links: &links,
                 };
                 let embedded = async {
                     progress.stage(id, Stage::Read);
@@ -752,7 +756,8 @@ impl<S: IndexingSource> Run<'_, S> {
             Action::UpdateMetadata => {
                 progress.stage(id, Stage::Write);
                 self.store.delete_stale(attachment_key, &item.fingerprint).await?;
-                self.store.set_parent(attachment_key, &parent_item, &index::parent_hash(&parent_item)).await?;
+                let hash = index::parent_hash(&parent_item, &links);
+                self.store.set_parent(attachment_key, &parent_item, &links, &hash).await?;
                 progress.advance(id, Lane::Write, 1);
                 Ok(Written::NONE)
             }
@@ -769,6 +774,7 @@ struct TargetContext<'a> {
     title: &'a str,
     parent_item: &'a Value,
     attachment: Value,
+    links: &'a AttachmentLinks,
 }
 
 /// A target's points, every one with its vector.
@@ -839,6 +845,7 @@ async fn embed_target(
             payload: index::compose_payload(
                 target.parent_item,
                 &target.attachment,
+                target.links,
                 chunk,
                 chunks.len(),
                 producer_version.as_deref(),
@@ -1134,12 +1141,14 @@ mod tests {
 
         async fn embed(fixture: &Fixture, progress: &dyn Progress) -> anyhow::Result<Embedded> {
             let parent_item = json!({"key": "PARENT01", "version": 1, "title": "A Paper"});
+            let links = AttachmentLinks::new(fixture.settings().library, "PARENT01", "ABCD2345");
             let target = TargetContext {
                 attachment_key: "ABCD2345",
                 fingerprint: "fp",
                 title: "A Paper",
                 parent_item: &parent_item,
                 attachment: json!({"key": "ABCD2345"}),
+                links: &links,
             };
             let embedder = EmbeddingClient::new(&fixture.embedding, None).expect("client");
             embed_target(STRUCTURED.to_vec(), &target, &embedder, None, &fixture.settings(), 0, progress).await
