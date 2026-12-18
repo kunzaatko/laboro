@@ -27,6 +27,8 @@ const TABLE_TEXT_CHARS: usize = 60;
 pub(crate) enum EvalError {
     #[error("invalid query file: {0}")]
     Invalid(String),
+    #[error("looking up the parent items of the queries' attachments failed: {0}")]
+    Parents(#[source] SearchError),
     #[error("search failed for query {index} with profile {profile:?}: {source}")]
     Search {
         index: usize,
@@ -66,6 +68,9 @@ pub(crate) struct Query {
     pub(crate) text: String,
     pub(crate) item_key: Option<String>,
     pub(crate) attachment_key: Option<String>,
+    /// The parent item of `attachment_key`, looked up in the index before the queries run, so
+    /// that document hits can match a query that names only an attachment.
+    pub(crate) parent_item: Option<String>,
     pub(crate) pages: Vec<u64>,
     /// Whitespace-normalised and lowercased.
     pub(crate) contains: Option<String>,
@@ -103,6 +108,7 @@ pub(crate) fn parse_queries(text: &str) -> Result<Vec<Query>, EvalError> {
                 text: raw.text,
                 item_key,
                 attachment_key,
+                parent_item: None,
                 pages: raw.pages,
                 contains: non_empty(raw.contains).map(|text| normalise(&text)),
                 kind: non_empty(raw.kind),
@@ -113,10 +119,10 @@ pub(crate) fn parse_queries(text: &str) -> Result<Vec<Query>, EvalError> {
 
 /// Whether `hit` is a correct answer. A chunk hit needs the expected item or attachment (every key
 /// the query names), a page in `pages`, and `contains` in its text when given; a document hit needs
-/// the expected item.
+/// the expected item, or the parent item of the expected attachment.
 pub(crate) fn is_match(query: &Query, hit: &SearchHit) -> bool {
     if hit.level == Level::Document {
-        return query.item_key.as_deref() == Some(hit.item_key.as_str());
+        return query.item_key.as_deref().or(query.parent_item.as_deref()) == Some(hit.item_key.as_str());
     }
     query.item_key.as_deref().is_none_or(|key| key == hit.item_key)
         && query.attachment_key.as_deref().is_none_or(|key| hit.attachment_key.as_deref() == Some(key))
@@ -216,12 +222,12 @@ fn latency(queries: &[QueryResult]) -> Latency {
 pub(crate) fn summarize(queries: Vec<QueryResult>, profile: &str, limit: u64) -> Report {
     let all: Vec<&QueryResult> = queries.iter().collect();
     let total = all.len().max(1) as f64;
-    let mrr = all.iter().filter_map(|result| result.rank).map(|rank| 1.0 / rank as f64).sum::<f64>() / total;
+    // A float sum of nothing is -0.0; starting from 0.0 keeps an all-miss score at 0.0.
+    let mrr = all.iter().filter_map(|result| result.rank).fold(0.0, |sum, rank| sum + 1.0 / rank as f64) / total;
     let ndcg_at_10 = all
         .iter()
         .filter_map(|result| result.rank.filter(|rank| *rank <= 10))
-        .map(|rank| 1.0 / (rank as f64 + 1.0).log2())
-        .sum::<f64>()
+        .fold(0.0, |sum, rank| sum + 1.0 / (rank as f64 + 1.0).log2())
         / total;
     let mut grouped: BTreeMap<&str, Vec<&QueryResult>> = BTreeMap::new();
     for result in &queries {
@@ -338,6 +344,15 @@ pub(crate) async fn run(
         })
         .collect();
     progress.planned(&weights);
+    let attachments: Vec<String> = queries.iter().filter_map(|query| query.attachment_key.clone()).collect();
+    let parents = searcher.attachment_parents(profiles, &attachments).await.map_err(EvalError::Parents)?;
+    let queries: Vec<Query> = queries
+        .iter()
+        .map(|query| Query {
+            parent_item: query.attachment_key.as_ref().and_then(|key| parents.get(key).cloned()),
+            ..query.clone()
+        })
+        .collect();
     let mut reports = Vec::with_capacity(profiles.len());
     for (round, profile) in profiles.iter().enumerate() {
         let mut results = Vec::with_capacity(queries.len());
@@ -454,7 +469,13 @@ mod tests {
         };
         assert!(is_match(&contains, &document("K1")), "a document hit matches on the item alone");
         assert!(!is_match(&contains, &document("K2")));
-        assert!(!is_match(&by_attachment, &document("K9")), "a document hit names no attachment");
+        assert!(!is_match(&by_attachment, &document("K9")), "the attachment's parent is unknown");
+        let resolved = Query {
+            parent_item: Some("K9".into()),
+            ..by_attachment.clone()
+        };
+        assert!(is_match(&resolved, &document("K9")), "the attachment's parent item");
+        assert!(!is_match(&resolved, &document("K1")));
     }
 
     #[test]
@@ -535,6 +556,7 @@ mod tests {
     fn all_misses_score_zero() {
         let report = summarize(vec![result(1, None, None)], "dense", 20);
         assert_eq!((report.recall.at_20, report.mrr), (0.0, 0.0));
+        assert!(report.mrr.is_sign_positive() && report.ndcg_at_10.is_sign_positive(), "no -0.0 in reports");
         assert!(report.by_kind.is_empty());
     }
 

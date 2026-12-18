@@ -454,9 +454,7 @@ fn load_from_sources(source: Option<(&Path, &str)>, env: &[(String, String)]) ->
 /// The profiles the sample configuration resolves to, for tests outside this module.
 #[cfg(test)]
 pub(crate) fn sample_profiles() -> Profiles {
-    load_from_sources(Some((Path::new("sample.toml"), SAMPLE_TOML)), &[])
-        .expect("the sample resolves")
-        .profiles
+    load_from_sources(Some((Path::new("sample.toml"), SAMPLE_TOML)), &[]).expect("the sample resolves").profiles
 }
 
 /// Loads and resolves configuration from the given source. Called once per

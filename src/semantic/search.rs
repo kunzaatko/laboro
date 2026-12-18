@@ -381,6 +381,30 @@ impl Searcher {
         })
     }
 
+    /// The parent item of each of `attachments` that has chunk points in an index that one of
+    /// `profiles` searches.
+    pub(crate) async fn attachment_parents(
+        &self,
+        profiles: &[String],
+        attachments: &[String],
+    ) -> Result<BTreeMap<String, String>, SearchError> {
+        let mut collections = std::collections::BTreeSet::new();
+        for name in profiles {
+            let profile = self.profile(Some(name))?;
+            if let Some(index) = self.profiles.indexes.get(&profile.index) {
+                collections.insert(index.collection.as_str());
+            }
+        }
+        let mut parents = BTreeMap::new();
+        for collection in collections {
+            let store = self.store.for_collection(collection);
+            if store.collection_exists().await? {
+                parents.extend(store.attachment_parents(attachments).await?);
+            }
+        }
+        Ok(parents)
+    }
+
     /// The endpoints whose query embedding `profile` needs.
     fn endpoints(&self, profile: &RetrievalProfile) -> Vec<String> {
         let vectors = profile

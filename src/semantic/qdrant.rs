@@ -514,6 +514,42 @@ impl QdrantStore {
         }
     }
 
+    /// The parent item of each of `attachments` that has chunk points in the collection.
+    pub(crate) async fn attachment_parents(
+        &self,
+        attachments: &[String],
+    ) -> Result<BTreeMap<String, String>, QdrantError> {
+        let mut parents = BTreeMap::new();
+        if attachments.is_empty() {
+            return Ok(parents);
+        }
+        let mut offset = None;
+        loop {
+            let mut request = ScrollPointsBuilder::new(&self.collection)
+                .filter(Filter::must([Condition::matches(ATTACHMENT_KEY, attachments.to_vec())]))
+                .limit(SCROLL_PAGE_SIZE)
+                .with_payload(PayloadIncludeSelector::from(vec![ATTACHMENT_KEY.to_owned(), ITEM_KEY.to_owned()]))
+                .with_vectors(false);
+            if let Some(next) = offset.take() {
+                request = request.offset(next);
+            }
+            let page = self.client.scroll(request).await.map_err(|error| self.request_error(error))?;
+            for point in page.result {
+                let payload = Value::from(Payload::from(point.payload));
+                if let (Some(attachment), Some(item)) = (
+                    payload.pointer("/zotero/attachment/key").and_then(Value::as_str),
+                    payload.pointer("/zotero/parent_item/key").and_then(Value::as_str),
+                ) {
+                    parents.insert(attachment.to_owned(), item.to_owned());
+                }
+            }
+            match page.next_page_offset {
+                Some(next) => offset = Some(next),
+                None => return Ok(parents),
+            }
+        }
+    }
+
     /// Runs one query, best first, as `(score, payload)`; a grouped query yields the best point
     /// of each group.
     pub(crate) async fn query(&self, query: &PointQuery) -> Result<Vec<(f32, Value)>, QdrantError> {
@@ -974,6 +1010,8 @@ mod tests {
         assert_eq!(state.attachments["ATT00001"].fingerprints, BTreeSet::from(["old".to_owned(), "new".to_owned()]));
         assert_eq!(state.attachments["ATT00002"].parent_hashes, BTreeSet::from(["h5".to_owned()]));
         assert_eq!(state.documents["P"].fingerprints, BTreeSet::from(["d1".to_owned()]));
+        let parents = store.attachment_parents(&["ATT00001".to_owned(), "NONE0001".to_owned()]).await.expect("parents");
+        assert_eq!(parents, BTreeMap::from([("ATT00001".to_owned(), "P".to_owned())]));
 
         let dense = |limit, filter| PointQuery {
             branches: vec![Branch {
