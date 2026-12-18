@@ -1,48 +1,87 @@
-## Changelog
+# Changelog
+
+## [0.9.0](https://github.com/kunzaatko/laboro/compare/v0.8.0...v0.9.0) - 2026-12-18
+
+### Features
+- *(zotero)* Write through the local API first by [@kunzaatko](https://github.com/kunzaatko)
+
+### Bug Fixes
+- *(zotero)* Trash_item and trash_attachment move items to Zotero's trash by [@kunzaatko](https://github.com/kunzaatko)
+- *(zotero)* Honour Backoff and Retry-After on every response by [@kunzaatko](https://github.com/kunzaatko)
+
+### Refactoring
+- *(chunker)* Check regex patterns at compile time with lazy-regex by [@kunzaatko](https://github.com/kunzaatko)
+
+### Specifications
+- Archive local-first-writes by [@kunzaatko](https://github.com/kunzaatko)
+
+### Documentation
+- Document local-first writes by [@kunzaatko](https://github.com/kunzaatko)
+
+### Tests
+- *(mcp)* Pin the write-result and item-bundle wire format with snapshots by [@kunzaatko](https://github.com/kunzaatko)
+- Drop tests that restate constants and policies by [@kunzaatko](https://github.com/kunzaatko)
+- *(integration)* Run the write tests through the local API by [@kunzaatko](https://github.com/kunzaatko)
+
+### Build and CI
+- *(changelog)* Group OpenSpec commits under Specifications by [@kunzaatko](https://github.com/kunzaatko)
+- *(changelog)* End each release with a blank line; skip merge and release commits by [@kunzaatko](https://github.com/kunzaatko)
+
 ## [0.8.0](https://github.com/kunzaatko/laboro/compare/v0.7.0...v0.8.0) - 2026-12-18
 
 ### Features
 - *(cli)* Readable numbers and styled output; drop the currency setting by [@kunzaatko](https://github.com/kunzaatko)
 - *(status)* Report index cost and estimate the rest by pages by [@kunzaatko](https://github.com/kunzaatko)
 - *(semantic)* Record model usage per point, log spend and report it by [@kunzaatko](https://github.com/kunzaatko)
+
 ### Bug Fixes
 - *(sync)* Check MinerU before a rebuild empties the collections by [@kunzaatko](https://github.com/kunzaatko)
 - *(cli)* Pluralise spend and cost lines and report a sync that spent nothing by [@kunzaatko](https://github.com/kunzaatko)
+
+### Specifications
+- Local-first-writes prerequisite met (metadata-translation archived) by [@kunzaatko](https://github.com/kunzaatko)
+- Write the purposes left as placeholders by archives by [@kunzaatko](https://github.com/kunzaatko)
+- Archive usage-costs and readable-output by [@kunzaatko](https://github.com/kunzaatko)
+- Usage-costs in US dollars without --command; propose readable-output by [@kunzaatko](https://github.com/kunzaatko)
+- Record usage-costs implementation decisions and tick tasks by [@kunzaatko](https://github.com/kunzaatko)
+- Propose usage-costs (model usage, prices, usage log, index cost estimate) by [@kunzaatko](https://github.com/kunzaatko)
+- Archive zotero-desktop-links, embedding-profiles and retrieval-profiles by [@kunzaatko](https://github.com/kunzaatko)
+
 ### Documentation
-- *(openspec)* Local-first-writes prerequisite met (metadata-translation archived) by [@kunzaatko](https://github.com/kunzaatko)
-- *(openspec)* Write the purposes left as placeholders by archives by [@kunzaatko](https://github.com/kunzaatko)
-- *(openspec)* Archive usage-costs and readable-output by [@kunzaatko](https://github.com/kunzaatko)
-- *(openspec)* Usage-costs in US dollars without --command; propose readable-output by [@kunzaatko](https://github.com/kunzaatko)
-- *(openspec)* Record usage-costs implementation decisions and tick tasks by [@kunzaatko](https://github.com/kunzaatko)
 - Document prices, spend, index cost estimates and the usage log by [@kunzaatko](https://github.com/kunzaatko)
-- *(openspec)* Propose usage-costs (model usage, prices, usage log, index cost estimate) by [@kunzaatko](https://github.com/kunzaatko)
-- *(openspec)* Archive zotero-desktop-links, embedding-profiles and retrieval-profiles by [@kunzaatko](https://github.com/kunzaatko)## [0.7.0](https://github.com/kunzaatko/laboro/compare/v0.6.1...v0.7.0) - 2026-12-18
+
+## [0.7.0](https://github.com/kunzaatko/laboro/compare/v0.6.1...v0.7.0) - 2026-12-18
 
 ### Features
 - *(semantic)* [**breaking**] Embedding and retrieval profiles by [@kunzaatko](https://github.com/kunzaatko)
 - *(semantic)* Zotero desktop links in points and hits; laboro:// resources by [@kunzaatko](https://github.com/kunzaatko)
+
 ### Bug Fixes
 - *(semantic)* Score document hits of attachment-keyed eval queries by [@kunzaatko](https://github.com/kunzaatko)
+
+### Specifications
+- Zotero-desktop-links: page links verified in Zotero 10 by [@kunzaatko](https://github.com/kunzaatko)
+- Record profile implementation decisions and results by [@kunzaatko](https://github.com/kunzaatko)
+- Archive metadata-translation, item-list and batched-zotero-reads by [@kunzaatko](https://github.com/kunzaatko)
+- Plan desktop links, embedding and retrieval profiles, multimodal vectors by [@kunzaatko](https://github.com/kunzaatko)
+
 ### Documentation
-- *(openspec)* Zotero-desktop-links: page links verified in Zotero 10 by [@kunzaatko](https://github.com/kunzaatko)
-- *(openspec)* Record profile implementation decisions and results by [@kunzaatko](https://github.com/kunzaatko)
 - Embedding and retrieval profiles by [@kunzaatko](https://github.com/kunzaatko)
-- *(openspec)* Archive metadata-translation, item-list and batched-zotero-reads by [@kunzaatko](https://github.com/kunzaatko)
-- *(openspec)* Plan desktop links, embedding and retrieval profiles, multimodal vectors by [@kunzaatko](https://github.com/kunzaatko)
-### Maintenance
-- *(release)* Version `v0.7.0` by [@kunzaatko](https://github.com/kunzaatko)## [0.6.1](https://github.com/kunzaatko/laboro/compare/v0.6.0...v0.6.1) - 2026-12-18
+
+## [0.6.1](https://github.com/kunzaatko/laboro/compare/v0.6.0...v0.6.1) - 2026-12-18
 
 ### Bug Fixes
 - *(just)* fix(just): build the translation server from source on non-arm64 hosts by [@kunzaatko](https://github.com/kunzaatko) in [#7](https://github.com/kunzaatko/laboro/pull/7)
+
 ### Performance
 - *(zotero)* perf(zotero): batched zotero reads by [@kunzaatko](https://github.com/kunzaatko) in [#8](https://github.com/kunzaatko/laboro/pull/8)
-### Maintenance
-- *(release)* Version `v0.6.1` by [@kunzaatko](https://github.com/kunzaatko)## [0.6.0](https://github.com/kunzaatko/laboro/compare/v0.5.0...v0.6.0) - 2026-12-17
+
+## [0.6.0](https://github.com/kunzaatko/laboro/compare/v0.5.0...v0.6.0) - 2026-12-17
 
 ### Features
 - *(cli)* Item list, list values for --item and --collection, collections by key by [@kunzaatko](https://github.com/kunzaatko)
-### Maintenance
-- *(release)* Version `v0.6.0` by [@kunzaatko](https://github.com/kunzaatko)## [0.5.0](https://github.com/kunzaatko/laboro/compare/v0.4.0...v0.5.0) - 2026-12-17
+
+## [0.5.0](https://github.com/kunzaatko/laboro/compare/v0.4.0...v0.5.0) - 2026-12-17
 
 ### Features
 - *(translation)* Open-access PDFs and local-first writes by [@kunzaatko](https://github.com/kunzaatko)
@@ -50,90 +89,114 @@
 - Zotero_lookup_identifier, zotero_enrich_items and laboro item add|enrich by [@kunzaatko](https://github.com/kunzaatko)
 - *(config)* [translator] namespace by [@kunzaatko](https://github.com/kunzaatko)
 - *(zotero)* Metadata translation domain, translator client and cache by [@kunzaatko](https://github.com/kunzaatko)
+
 ### Bug Fixes
 - *(zotero)* Drop the trailing slash of SDK base URLs by [@kunzaatko](https://github.com/kunzaatko)
 - *(translation)* Expire cached not-found answers after an hour by [@kunzaatko](https://github.com/kunzaatko)
 - *(zotero)* Accept the 204 that registers an upload by [@kunzaatko](https://github.com/kunzaatko)
 - *(zotero)* Keep type-specific item fields by [@kunzaatko](https://github.com/kunzaatko)
+
 ### Refactoring
 - *(cache)* Share the atomic cache-file writer by [@kunzaatko](https://github.com/kunzaatko)
+
+### Specifications
+- Record PDFs, local writes and the deviations of metadata-translation by [@kunzaatko](https://github.com/kunzaatko)
+- Local-first-writes: backend override on the command line only by [@kunzaatko](https://github.com/kunzaatko)
+- Local-first-writes: per-call backend override and web API backoff by [@kunzaatko](https://github.com/kunzaatko)
+- Propose local-first-writes (Zotero 10 local API writes, web fallback) by [@kunzaatko](https://github.com/kunzaatko)
+- Propose metadata-translation (add by identifier, enrich from the translation server) by [@kunzaatko](https://github.com/kunzaatko)
+
 ### Documentation
 - Adding and enriching items by [@kunzaatko](https://github.com/kunzaatko)
-- *(openspec)* Record PDFs, local writes and the deviations of metadata-translation by [@kunzaatko](https://github.com/kunzaatko)
-- *(openspec)* Local-first-writes: backend override on the command line only by [@kunzaatko](https://github.com/kunzaatko)
-- *(openspec)* Local-first-writes: per-call backend override and web API backoff by [@kunzaatko](https://github.com/kunzaatko)
-- *(openspec)* Propose local-first-writes (Zotero 10 local API writes, web fallback) by [@kunzaatko](https://github.com/kunzaatko)
-- *(openspec)* Propose metadata-translation (add by identifier, enrich from the translation server) by [@kunzaatko](https://github.com/kunzaatko)
 - *(readme)* Add badges by [@kunzaatko](https://github.com/kunzaatko)
+
 ### Build and CI
 - *(translator)* Build the translation server from source by [@kunzaatko](https://github.com/kunzaatko)
 - *(just)* Translation server in the services pod by [@kunzaatko](https://github.com/kunzaatko)
-### Maintenance
-- *(release)* Version `v0.5.0` by [@kunzaatko](https://github.com/kunzaatko)## [0.4.0](https://github.com/kunzaatko/laboro/compare/v0.3.0...v0.4.0) - 2026-12-17
+
+## [0.4.0](https://github.com/kunzaatko/laboro/compare/v0.3.0...v0.4.0) - 2026-12-17
 
 ### Features
 - *(index)* Concurrent pipeline with page-weighted progress by [@kunzaatko](https://github.com/kunzaatko)
 - *(config)* LABORO_CONFIG_DIR, LABORO_CACHE_DIR and concurrency keys by [@kunzaatko](https://github.com/kunzaatko)
+
+### Specifications
+- Archive remote-indexing by [@kunzaatko](https://github.com/kunzaatko)
+- Remote-indexing: tidy task list by [@kunzaatko](https://github.com/kunzaatko)
+- Remote-indexing: show planning steps and plan concurrently by [@kunzaatko](https://github.com/kunzaatko)
+- Propose remote-indexing (env directory overrides, concurrent pipeline, page-weighted progress) by [@kunzaatko](https://github.com/kunzaatko)
+
 ### Documentation
-- *(openspec)* Archive remote-indexing by [@kunzaatko](https://github.com/kunzaatko)
 - *(indexing)* Concurrency and the multi-stage progress display by [@kunzaatko](https://github.com/kunzaatko)
 - *(benchmarks)* Retrieval by MinerU tier by [@kunzaatko](https://github.com/kunzaatko)
 - *(readme)* Move usage documentation to the site by [@kunzaatko](https://github.com/kunzaatko)
 - Point AGENTS.md and CONTRIBUTING.md at the documentation site by [@kunzaatko](https://github.com/kunzaatko)
 - Add the Zensical documentation site by [@kunzaatko](https://github.com/kunzaatko)
-- *(openspec)* Remote-indexing: tidy task list by [@kunzaatko](https://github.com/kunzaatko)
-- *(openspec)* Remote-indexing: show planning steps and plan concurrently by [@kunzaatko](https://github.com/kunzaatko)
-- *(openspec)* Propose remote-indexing (env directory overrides, concurrent pipeline, page-weighted progress) by [@kunzaatko](https://github.com/kunzaatko)
+
 ### Build and CI
 - *(docs)* Build the site and deploy it to GitHub Pages by [@kunzaatko](https://github.com/kunzaatko)
 - *(just)* Add docs and docs-build recipes by [@kunzaatko](https://github.com/kunzaatko)
-### Maintenance
-- *(release)* Version `v0.4.0` by [@kunzaatko](https://github.com/kunzaatko)## [0.3.0](https://github.com/kunzaatko/laboro/compare/v0.2.0...v0.3.0) - 2026-12-16
+
+## [0.3.0](https://github.com/kunzaatko/laboro/compare/v0.2.0...v0.3.0) - 2026-12-16
 
 ### Features
 - *(cli)* Add index status and terminal progress output by [@kunzaatko](https://github.com/kunzaatko)
 - *(qdrant)* Report the server version and collection state by [@kunzaatko](https://github.com/kunzaatko)
 - *(cli)* Add config init and config path by [@kunzaatko](https://github.com/kunzaatko)
+
 ### Bug Fixes
 - *(zotero)* Cloak API keys to a three-character prefix by [@kunzaatko](https://github.com/kunzaatko)
+
 ### Refactoring
 - [**breaking**] Rename the application to laboro and discover config in ~/.config by [@kunzaatko](https://github.com/kunzaatko)
+
+### Specifications
+- Archive laboro-cli by [@kunzaatko](https://github.com/kunzaatko)
+- Propose laboro-cli (rename, config discovery, status, progress output) by [@kunzaatko](https://github.com/kunzaatko)
+
 ### Documentation
 - *(readme)* Add the About the name section by [@kunzaatko](https://github.com/kunzaatko)
 - Describe index status and the progress output by [@kunzaatko](https://github.com/kunzaatko)
 - *(architecture)* Draw the data flow and layering diagrams in Mermaid by [@kunzaatko](https://github.com/kunzaatko)
-- *(openspec)* Propose laboro-cli (rename, config discovery, status, progress output) by [@kunzaatko](https://github.com/kunzaatko)
+
 ### Build and CI
 - *(release)* Grant the crates.io job only contents: read by [@kunzaatko](https://github.com/kunzaatko)
 - *(dev)* Run Qdrant and MinerU in one Podman pod by [@kunzaatko](https://github.com/kunzaatko)
 - *(release)* Publish the crate to crates.io from a dist publish job by [@kunzaatko](https://github.com/kunzaatko)
+
 ### Maintenance
-- *(release)* Version `v0.3.0` by [@kunzaatko](https://github.com/kunzaatko)
-- *(openspec)* Archive laboro-cli by [@kunzaatko](https://github.com/kunzaatko)
-- *(just)* Remove the unused gen-schema recipe by [@kunzaatko](https://github.com/kunzaatko)## [0.2.0](https://github.com/kunzaatko/laboro/compare/v0.1.0...v0.2.0) - 2026-12-16
+- *(just)* Remove the unused gen-schema recipe by [@kunzaatko](https://github.com/kunzaatko)
+
+## [0.2.0](https://github.com/kunzaatko/laboro/compare/v0.1.0...v0.2.0) - 2026-12-16
 
 ### Features
 - *(cli)* Add shell completion support for Homebrew by [@kunzaatko](https://github.com/kunzaatko)
 - *(mcp)* Per-call search mode for zotero_semantic_search by [@kunzaatko](https://github.com/kunzaatko)
 - *(semantic)* BM25 keyword index and keyword and hybrid search by [@kunzaatko](https://github.com/kunzaatko)
+
 ### Bug Fixes
 - *(semantic)* Retry transient enrichment failures and name timeouts by [@kunzaatko](https://github.com/kunzaatko)
+
+### Specifications
+- Archive hybrid-search by [@kunzaatko](https://github.com/kunzaatko)
+- Record hybrid search eval and keep hybrid RRF as the default by [@kunzaatko](https://github.com/kunzaatko)
+- Propose hybrid-search (BM25 text index fused with dense retrieval) by [@kunzaatko](https://github.com/kunzaatko)
+
 ### Documentation
 - *(readme)* Record enrichment variants under hybrid search by [@kunzaatko](https://github.com/kunzaatko)
-- *(openspec)* Record hybrid search eval and keep hybrid RRF as the default by [@kunzaatko](https://github.com/kunzaatko)
 - Describe search modes and the BM25 index by [@kunzaatko](https://github.com/kunzaatko)
-- *(openspec)* Propose hybrid-search (BM25 text index fused with dense retrieval) by [@kunzaatko](https://github.com/kunzaatko)
+
 ### Tests
 - Split tests into ci, default and gate nextest profiles by [@kunzaatko](https://github.com/kunzaatko)
+
 ### Build and CI
 - *(deps)* Update qdrant pin to 1.20.3 and record dependency MSRV by [@kunzaatko](https://github.com/kunzaatko)
 - *(deps)* Migrate to progenitor 0.17 by [@kunzaatko](https://github.com/kunzaatko)
 - *(deps)* Migrate to rmcp 3 by [@kunzaatko](https://github.com/kunzaatko)
 - *(deps)* Migrate to zip 9, sha2 0.11, base64 0.23, httpmock 0.9 and comfy-table 8 by [@kunzaatko](https://github.com/kunzaatko)
 - *(deps)* Update semver-compatible dependencies by [@kunzaatko](https://github.com/kunzaatko)
-### Maintenance
-- *(release)* Version `v0.2.0` by [@kunzaatko](https://github.com/kunzaatko)
-- *(openspec)* Archive hybrid-search by [@kunzaatko](https://github.com/kunzaatko)## [0.1.0] - 2026-12-15
+
+## [0.1.0] - 2026-12-15
 
 ### Features
 - *(cli)* Add index eval to measure retrieval for a query file by [@kunzaatko](https://github.com/kunzaatko)
@@ -171,6 +234,7 @@
 - *(write-tools)* Implement web-API write path with conflict handling (tasks 3.1, 3.2) by [@kunzaatko](https://github.com/kunzaatko)
 - *(integrations)* Generate Zotero web API client and document routing boundary by [@kunzaatko](https://github.com/kunzaatko)
 - *(skeleton)* Bootstrap Rust crate by [@kunzaatko](https://github.com/kunzaatko)
+
 ### Bug Fixes
 - *(semantic)* Recognise spaced equation tags from the advanced and basic tiers by [@kunzaatko](https://github.com/kunzaatko)
 - *(ci)* Prepare Homebrew tap before patching formula by [@kunzaatko](https://github.com/kunzaatko)
@@ -196,8 +260,10 @@
 - *(justfile)* Correct string interpolation in release dry-run branch by [@kunzaatko](https://github.com/kunzaatko)
 - *(read-tools)* Address adversarial review findings by [@kunzaatko](https://github.com/kunzaatko)
 - *(write-tools)* Address adversarial review findings by [@kunzaatko](https://github.com/kunzaatko)
+
 ### Performance
 - *(zotero)* Increase remote rate limit to 10 req/s by [@kunzaatko](https://github.com/kunzaatko)
+
 ### Refactoring
 - *(zotero)* Constant field allowlist instead of catalog pipeline by [@kunzaatko](https://github.com/kunzaatko)
 - *(semantic)* Shear unreachable ledger, orchestration and reconciliation by [@kunzaatko](https://github.com/kunzaatko)
@@ -223,74 +289,82 @@
 - *(progenitor)* Switch to builder interface pattern by [@kunzaatko](https://github.com/kunzaatko)
 - *(reads)* Replace ZoteroLocalClient with generated client methods by [@kunzaatko](https://github.com/kunzaatko)
 - *(progenitor)* Move client generation to build.rs by [@kunzaatko](https://github.com/kunzaatko)
+
+### Specifications
+- Archive science-aware-chunking by [@kunzaatko](https://github.com/kunzaatko)
+- Record science-aware chunking eval results and enrichment guidance by [@kunzaatko](https://github.com/kunzaatko)
+- Propose science-aware-chunking by [@kunzaatko](https://github.com/kunzaatko)
+- Archive add-mcp-resources by [@kunzaatko](https://github.com/kunzaatko)
+- Archive simplify-semantic-index-mvp by [@kunzaatko](https://github.com/kunzaatko)
+- Supersede semantic changes with simplify-semantic-index-mvp by [@kunzaatko](https://github.com/kunzaatko)
+- Clarify Phase-5 execution and ledger contracts by [@kunzaatko](https://github.com/kunzaatko)
+- Mark artifact cache tasks complete by [@kunzaatko](https://github.com/kunzaatko)
+- Specify local attachment staging by [@kunzaatko](https://github.com/kunzaatko)
+- Tighten identity and vector lifecycle rules by [@kunzaatko](https://github.com/kunzaatko)
+- Tighten collection and embedding execution rules by [@kunzaatko](https://github.com/kunzaatko)
+- Formalise V1 runtime and payload contracts by [@kunzaatko](https://github.com/kunzaatko)
+- Formalise configuration and failure semantics by [@kunzaatko](https://github.com/kunzaatko)
+- Refine replay and lifecycle contracts by [@kunzaatko](https://github.com/kunzaatko)
+- Specify sync cursors and protocol error handling by [@kunzaatko](https://github.com/kunzaatko)
+- Refine Zotero source and configuration boundaries by [@kunzaatko](https://github.com/kunzaatko)
+- Define Zotero indexing source contracts by [@kunzaatko](https://github.com/kunzaatko)
+- Formalise semantic capability boundaries by [@kunzaatko](https://github.com/kunzaatko)
+- Define centralised application configuration by [@kunzaatko](https://github.com/kunzaatko)
+- Refine scoped index workflows and Qdrant operations by [@kunzaatko](https://github.com/kunzaatko)
+- Specify scoped semantic indexing contracts by [@kunzaatko](https://github.com/kunzaatko)
+- Refine semantic indexing and Qdrant point contracts by [@kunzaatko](https://github.com/kunzaatko)
+- Remove compose topology and formalize semantic orchestration’s ledger role by [@kunzaatko](https://github.com/kunzaatko)
+- Simplify FastEmbed model constraints and remove BYO-ONNX deferral by [@kunzaatko](https://github.com/kunzaatko)
+- Specify async-openai integration for remote embedding transport by [@kunzaatko](https://github.com/kunzaatko)
+- Define embedding backends and refine Qdrant retrieval contract by [@kunzaatko](https://github.com/kunzaatko)
+- Refine embedding-profile vector naming and explicit source modes by [@kunzaatko](https://github.com/kunzaatko)
+- Refine semantic indexing orchestration and launder SQLx state by [@kunzaatko](https://github.com/kunzaatko)
+- Mark MinerU CLI extraction tasks as complete by [@kunzaatko](https://github.com/kunzaatko)
+- Refine MinerU extractor configuration and backend seam by [@kunzaatko](https://github.com/kunzaatko)
+- Pivot MinerU integration from HTTP service to uvx CLI extraction by [@kunzaatko](https://github.com/kunzaatko)
+- Mark semantic storage, text-only provider, and cache tasks as complete by [@kunzaatko](https://github.com/kunzaatko)
+- Mark core semantic foundation and verification tasks as complete by [@kunzaatko](https://github.com/kunzaatko)
+- Refine MinerU schema generation to exclude source examples from VCS by [@kunzaatko](https://github.com/kunzaatko)
+- Specify discriminated union generation for MinerU schemas by [@kunzaatko](https://github.com/kunzaatko)
+- Refine semantic indexing to use provider-owned document and chunking models by [@kunzaatko](https://github.com/kunzaatko)
+- Archive restructure-delivery-module change by [@kunzaatko](https://github.com/kunzaatko)
+- Refine semantic indexing and retrieval specifications by [@kunzaatko](https://github.com/kunzaatko)
+- Propose restructuring the delivery module by [@kunzaatko](https://github.com/kunzaatko)
+- Archive Zotero schema and response cleanup changes by [@kunzaatko](https://github.com/kunzaatko)
+- Mark tasks complete for reuse-zotero-standard-responses by [@kunzaatko](https://github.com/kunzaatko)
+- Propose reuse of standard Zotero response components by [@kunzaatko](https://github.com/kunzaatko)
+- Propose deduplication of Zotero generated schema types by [@kunzaatko](https://github.com/kunzaatko)
+- Archive bounded-context change and promote to baseline spec by [@kunzaatko](https://github.com/kunzaatko)
+- Mark tasks complete for add-zotero-bounded-context by [@kunzaatko](https://github.com/kunzaatko)
+- Archive library-driver change and promote to baseline specs by [@kunzaatko](https://github.com/kunzaatko)
+- Formalise purpose and structure of Zotero read/write tool specs by [@kunzaatko](https://github.com/kunzaatko)
+- Refine indexing, retrieval, and topology specs to align with bounded Zotero context by [@kunzaatko](https://github.com/kunzaatko)
+- Introduce bounded Zotero context change by [@kunzaatko](https://github.com/kunzaatko)
+- Propose refactor of Zotero library tools driver by [@kunzaatko](https://github.com/kunzaatko)
+- Archive add-zotero-api-mcp-core-tool-schemas by [@kunzaatko](https://github.com/kunzaatko)
+- Add v1 Zotero MCP tool schema specification by [@kunzaatko](https://github.com/kunzaatko)
+- Archive completed zotero-api-mcp-core change and sync specs by [@kunzaatko](https://github.com/kunzaatko)
+- Expand verification architecture for zotero-api-mcp-core by [@kunzaatko](https://github.com/kunzaatko)
+- Mark Rust MCP foundation task 1.1 as complete by [@kunzaatko](https://github.com/kunzaatko)
+- Add architectural proposals for four major workstreams by [@kunzaatko](https://github.com/kunzaatko)
+- Initialise openspec configuration by [@kunzaatko](https://github.com/kunzaatko)
+
 ### Documentation
-- *(openspec)* Record science-aware chunking eval results and enrichment guidance by [@kunzaatko](https://github.com/kunzaatko)
 - Describe science-aware chunking, enrichment, tiers and index eval by [@kunzaatko](https://github.com/kunzaatko)
-- *(openspec)* Propose science-aware-chunking by [@kunzaatko](https://github.com/kunzaatko)
-- *(openspec)* Archive add-mcp-resources by [@kunzaatko](https://github.com/kunzaatko)
-- *(openspec)* Archive simplify-semantic-index-mvp by [@kunzaatko](https://github.com/kunzaatko)
 - Describe the simplified semantic index; skip bibliography hits by [@kunzaatko](https://github.com/kunzaatko)
-- *(openspec)* Supersede semantic changes with simplify-semantic-index-mvp by [@kunzaatko](https://github.com/kunzaatko)
-- *(openspec)* Clarify Phase-5 execution and ledger contracts by [@kunzaatko](https://github.com/kunzaatko)
 - *(architecture)* Document Phase-5 indexing capabilities by [@kunzaatko](https://github.com/kunzaatko)
-- *(openspec)* Mark artifact cache tasks complete by [@kunzaatko](https://github.com/kunzaatko)
-- *(openspec)* Specify local attachment staging by [@kunzaatko](https://github.com/kunzaatko)
-- *(openspec)* Tighten identity and vector lifecycle rules by [@kunzaatko](https://github.com/kunzaatko)
-- *(openspec)* Tighten collection and embedding execution rules by [@kunzaatko](https://github.com/kunzaatko)
-- *(openspec)* Formalise V1 runtime and payload contracts by [@kunzaatko](https://github.com/kunzaatko)
-- *(openspec)* Formalise configuration and failure semantics by [@kunzaatko](https://github.com/kunzaatko)
-- *(openspec)* Refine replay and lifecycle contracts by [@kunzaatko](https://github.com/kunzaatko)
-- *(openspec)* Specify sync cursors and protocol error handling by [@kunzaatko](https://github.com/kunzaatko)
-- *(openspec)* Refine Zotero source and configuration boundaries by [@kunzaatko](https://github.com/kunzaatko)
-- *(openspec)* Define Zotero indexing source contracts by [@kunzaatko](https://github.com/kunzaatko)
-- *(openspec)* Formalise semantic capability boundaries by [@kunzaatko](https://github.com/kunzaatko)
-- *(openspec)* Define centralised application configuration by [@kunzaatko](https://github.com/kunzaatko)
-- *(openspec)* Refine scoped index workflows and Qdrant operations by [@kunzaatko](https://github.com/kunzaatko)
-- *(openspec)* Specify scoped semantic indexing contracts by [@kunzaatko](https://github.com/kunzaatko)
 - Refine semantic and Qdrant architectural invariants by [@kunzaatko](https://github.com/kunzaatko)
-- *(openspec)* Refine semantic indexing and Qdrant point contracts by [@kunzaatko](https://github.com/kunzaatko)
 - Overhaul ARCHITECTURE.md and AGENTS.md to reflect bounded context shift by [@kunzaatko](https://github.com/kunzaatko)
 - Update MCP tool catalog and bump qdrant-client stub by [@kunzaatko](https://github.com/kunzaatko)
-- *(openspec)* Remove compose topology and formalize semantic orchestration’s ledger role by [@kunzaatko](https://github.com/kunzaatko)
-- *(openspec)* Simplify FastEmbed model constraints and remove BYO-ONNX deferral by [@kunzaatko](https://github.com/kunzaatko)
-- *(openspec)* Specify async-openai integration for remote embedding transport by [@kunzaatko](https://github.com/kunzaatko)
-- *(openspec)* Define embedding backends and refine Qdrant retrieval contract by [@kunzaatko](https://github.com/kunzaatko)
-- *(openspec)* Refine embedding-profile vector naming and explicit source modes by [@kunzaatko](https://github.com/kunzaatko)
-- *(openspec)* Refine semantic indexing orchestration and launder SQLx state by [@kunzaatko](https://github.com/kunzaatko)
-- *(openspec)* Mark MinerU CLI extraction tasks as complete by [@kunzaatko](https://github.com/kunzaatko)
-- *(openspec)* Refine MinerU extractor configuration and backend seam by [@kunzaatko](https://github.com/kunzaatko)
-- *(openspec)* Pivot MinerU integration from HTTP service to uvx CLI extraction by [@kunzaatko](https://github.com/kunzaatko)
-- *(openspec)* Mark semantic storage, text-only provider, and cache tasks as complete by [@kunzaatko](https://github.com/kunzaatko)
-- *(openspec)* Mark core semantic foundation and verification tasks as complete by [@kunzaatko](https://github.com/kunzaatko)
-- *(openspec)* Refine MinerU schema generation to exclude source examples from VCS by [@kunzaatko](https://github.com/kunzaatko)
-- *(openspec)* Specify discriminated union generation for MinerU schemas by [@kunzaatko](https://github.com/kunzaatko)
-- *(openspec)* Refine semantic indexing to use provider-owned document and chunking models by [@kunzaatko](https://github.com/kunzaatko)
-- *(openspec)* Archive restructure-delivery-module change by [@kunzaatko](https://github.com/kunzaatko)
-- *(openspec)* Refine semantic indexing and retrieval specifications by [@kunzaatko](https://github.com/kunzaatko)
-- *(openspec)* Propose restructuring the delivery module by [@kunzaatko](https://github.com/kunzaatko)
-- *(openspec)* Archive Zotero schema and response cleanup changes by [@kunzaatko](https://github.com/kunzaatko)
-- *(openspec)* Mark tasks complete for reuse-zotero-standard-responses by [@kunzaatko](https://github.com/kunzaatko)
-- *(openspec)* Propose reuse of standard Zotero response components by [@kunzaatko](https://github.com/kunzaatko)
-- *(openspec)* Propose deduplication of Zotero generated schema types by [@kunzaatko](https://github.com/kunzaatko)
-- *(openspec)* Archive bounded-context change and promote to baseline spec by [@kunzaatko](https://github.com/kunzaatko)
-- *(openspec)* Mark tasks complete for add-zotero-bounded-context by [@kunzaatko](https://github.com/kunzaatko)
-- *(openspec)* Archive library-driver change and promote to baseline specs by [@kunzaatko](https://github.com/kunzaatko)
-- *(openspec)* Formalise purpose and structure of Zotero read/write tool specs by [@kunzaatko](https://github.com/kunzaatko)
-- *(openspec)* Refine indexing, retrieval, and topology specs to align with bounded Zotero context by [@kunzaatko](https://github.com/kunzaatko)
-- *(openspec)* Introduce bounded Zotero context change by [@kunzaatko](https://github.com/kunzaatko)
-- *(openspec)* Propose refactor of Zotero library tools driver by [@kunzaatko](https://github.com/kunzaatko)
 - *(orchestrator)* Refine agent workflows and evidence rules by [@kunzaatko](https://github.com/kunzaatko)
 - *(mcp)* Add v1 tool catalog documentation and integration test stubs by [@kunzaatko](https://github.com/kunzaatko)
-- *(openspec)* Add v1 Zotero MCP tool schema specification by [@kunzaatko](https://github.com/kunzaatko)
 - Update workspace docs and bugfix workflow by [@kunzaatko](https://github.com/kunzaatko)
-- *(openspec)* Expand verification architecture for zotero-api-mcp-core by [@kunzaatko](https://github.com/kunzaatko)
 - *(env)* Add example Zotero configuration values to .env.example by [@kunzaatko](https://github.com/kunzaatko)
-- *(openspec)* Mark Rust MCP foundation task 1.1 as complete by [@kunzaatko](https://github.com/kunzaatko)
 - Add architecture, contributing, and agent guidelines by [@kunzaatko](https://github.com/kunzaatko)
 - *(architecture)* Add Rust application architecture guidance by [@kunzaatko](https://github.com/kunzaatko)
-- *(openspec)* Add architectural proposals for four major workstreams by [@kunzaatko](https://github.com/kunzaatko)
 - *(openapi)* Add OpenAPI 3.1.0 spec for MinerU async PDF parsing API by [@kunzaatko](https://github.com/kunzaatko)
 - *(openapi)* Add complete Zotero Web API v3 OpenAPI 3.0.3 specification by [@kunzaatko](https://github.com/kunzaatko)
+
 ### Tests
 - *(zotero)* Use slice::from_ref for single item write operation by [@kunzaatko](https://github.com/kunzaatko)
 - Remove semantic boundary source-scan tests by [@kunzaatko](https://github.com/kunzaatko)
@@ -312,6 +386,7 @@
 - *(fixtures)* Add workspace fixture helper harness by [@kunzaatko](https://github.com/kunzaatko)
 - *(workspace)* Add minimal test harness stubs by [@kunzaatko](https://github.com/kunzaatko)
 - *(verification)* Add routing boundary and write semantics tests (tasks 4.1, 4.2) by [@kunzaatko](https://github.com/kunzaatko)
+
 ### Build and CI
 - *(release)* Release v0.1.0 by [@kunzaatko](https://github.com/kunzaatko)
 - *(release)* Update cargo-dist to 0.34.0 by [@kunzaatko](https://github.com/kunzaatko)
@@ -328,10 +403,11 @@
 - *(tasks)* Rename is-dry-run to dry-run in release recipe by [@kunzaatko](https://github.com/kunzaatko)
 - *(tasks)* Simplify GitHub authentication in justfile by [@kunzaatko](https://github.com/kunzaatko)
 - Align workspace test commands and docs by [@kunzaatko](https://github.com/kunzaatko)
+- *(deps)* Enable schemars derive on generated Zotero types and tidy deps by [@kunzaatko](https://github.com/kunzaatko)
+
 ### Maintenance
 - feature/initial version by [@kunzaatko](https://github.com/kunzaatko) in [#1](https://github.com/kunzaatko/laboro/pull/1)
 - *(manifest)* Defer homepage until documentation is ready by [@kunzaatko](https://github.com/kunzaatko)
-- *(openspec)* Archive science-aware-chunking by [@kunzaatko](https://github.com/kunzaatko)
 - *(lint)* Activate a curated workspace clippy lint set by [@kunzaatko](https://github.com/kunzaatko)
 - *(config)* Note follow-up configuration questions by [@kunzaatko](https://github.com/kunzaatko)
 - *(git)* Ignore a test item fetch by [@kunzaatko](https://github.com/kunzaatko)
@@ -362,7 +438,6 @@
 - *(beads)* Add quality-pass-runner formula and orchestrator quality workflow by [@kunzaatko](https://github.com/kunzaatko)
 - *(justfile)* Remove silent recipe prefixes and refine integration test commands by [@kunzaatko](https://github.com/kunzaatko)
 - *(beads)* Add interactions and issues by [@kunzaatko](https://github.com/kunzaatko)
-- *(openspec)* Archive add-zotero-api-mcp-core-tool-schemas by [@kunzaatko](https://github.com/kunzaatko)
 - *(beads)* Add research-first-epic-runner formula + pour tool-schemas molecule by [@kunzaatko](https://github.com/kunzaatko)
 - *(opencode)* Expose beads-graph-builder agent by removing hidden by [@kunzaatko](https://github.com/kunzaatko)
 - *(beads)* Add interactions and issues by [@kunzaatko](https://github.com/kunzaatko)
@@ -372,16 +447,18 @@
 - *(dev)* Remove redundant doc test invocation from test recipe by [@kunzaatko](https://github.com/kunzaatko)
 - *(opencode)* Allow read-only access to cargo registry sources by [@kunzaatko](https://github.com/kunzaatko)
 - *(git)* Ignore beads-viewer files by [@kunzaatko](https://github.com/kunzaatko)
+- *(opencode)* Assign models to orchestration agents and normalise read permissions by [@kunzaatko](https://github.com/kunzaatko)
 - *(opencode)* Add beads orchestration scaffolding by [@kunzaatko](https://github.com/kunzaatko)
 - *(gitignore)* Ignore generated opencode command artefacts by [@kunzaatko](https://github.com/kunzaatko)
 - *(project)* Bootstrap Rust project with CI, release pipeline, and dev tooling by [@kunzaatko](https://github.com/kunzaatko)
 - *(gitignore)* Add Cargo /target directory to ignore list by [@kunzaatko](https://github.com/kunzaatko)
 - *(gitignore)* Ignore output and qdrant_storage directories by [@kunzaatko](https://github.com/kunzaatko)
-- *(openspec)* Initialise openspec configuration by [@kunzaatko](https://github.com/kunzaatko)
 - *(beads)* Initialize beads issue tracking by [@kunzaatko](https://github.com/kunzaatko)
 - *(config)* Add opencode repository references by [@kunzaatko](https://github.com/kunzaatko)
+
 ### Bd
 - Update sync.remote by [@kunzaatko](https://github.com/kunzaatko)
+
 ### Style
 - *(zotero)* Suppress clippy::result_large_err on Client::execute by [@kunzaatko](https://github.com/kunzaatko)
 - *(semantic)* Rename generated MineruElement to Element in provider module by [@kunzaatko](https://github.com/kunzaatko)
@@ -389,3 +466,5 @@
 - Fix whitespace and trailing newlines in beads config and orchestrator agent by [@kunzaatko](https://github.com/kunzaatko)
 - Migrate dead_code allows to expects with reason by [@kunzaatko](https://github.com/kunzaatko)
 - *(agents)* Format descriptions as folded blocks by [@kunzaatko](https://github.com/kunzaatko)
+
+
