@@ -362,6 +362,8 @@ struct Live {
     /// One bar per lane, added once the lane has work.
     lanes: BTreeMap<Lane, ProgressBar>,
     meter: Meter,
+    /// The run has one target: a spinner names its step instead of the page bars.
+    single: bool,
 }
 
 impl Reporter {
@@ -505,15 +507,43 @@ fn names<'a>(targets: impl Iterator<Item = &'a Target>, describe: impl Fn(&Targe
     names.join(", ")
 }
 
-/// An extraction lane entry: `Thesis 120/~300 pages (est.)`, the done pages estimated from the
-/// time MinerU has been parsing.
-fn extracting(target: &Target, (done, estimated): (u64, bool)) -> String {
-    let estimate = if estimated {
-        " (est.)"
-    } else {
-        ""
+/// An extraction lane entry: `Thesis (~300 p) parsing 1m 12s`, or `queued` until MinerU starts
+/// parsing it.
+fn extracting(target: &Target, now: Instant) -> String {
+    let state = target
+        .parsing_for(now)
+        .map_or_else(|| "queued".to_owned(), |parsing| format!("parsing {}", crate::format::duration(parsing)));
+    format!("{} ({} p) {state}", target.label, page_count(target))
+}
+
+/// What a single target is doing, for the one-document display: `Thesis (~300 p): embedding
+/// 20/80`.
+fn activity(target: &Target, now: Instant) -> String {
+    let step = |verb: &str, lane: Lane| {
+        let units = target.units(lane);
+        if units.total > 0 {
+            format!("{verb} {}/{}", crate::format::count(units.done), crate::format::count(units.total))
+        } else {
+            verb.to_owned()
+        }
     };
-    format!("{} {}/{} pages{estimate}", target.label, crate::format::count(done), page_count(target))
+    let doing = match target.stage {
+        None => "waiting".to_owned(),
+        Some(Stage::Extract) => target.parsing_for(now).map_or_else(
+            || "waiting for MinerU".to_owned(),
+            |parsing| format!("parsing in MinerU for {}", crate::format::duration(parsing)),
+        ),
+        Some(Stage::Read) => "reading the MinerU result".to_owned(),
+        Some(Stage::Chunk) => "chunking".to_owned(),
+        Some(Stage::Enrich) => step("enriching", Lane::Enrich),
+        Some(Stage::Embed) => step("embedding", Lane::Embed),
+        Some(Stage::Write) => "writing".to_owned(),
+    };
+    if target.label.is_empty() {
+        doing
+    } else {
+        format!("{} ({} p): {doing}", target.label, page_count(target))
+    }
 }
 
 impl Live {
@@ -542,6 +572,7 @@ impl Live {
             overall: None,
             lanes: BTreeMap::new(),
             meter: Meter::default(),
+            single: false,
         }
     }
 
@@ -578,7 +609,17 @@ impl Live {
         self.meter.planned(targets, Instant::now());
         if self.overall.is_none() {
             let overall = hidden_bar(0);
-            overall.set_style(self.bar_style("green"));
+            // One document: its pages advance only at its end, so a spinner shows what it is doing.
+            self.single = self.meter.planned_count() == 1;
+            overall.set_style(if self.single {
+                style(if self.colors {
+                    "{spinner:.green} {elapsed_precise} {wide_msg}"
+                } else {
+                    "{spinner} {elapsed_precise} {wide_msg}"
+                })
+            } else {
+                self.bar_style("green")
+            });
             overall.set_prefix("overall");
             let overall = self.multi.add(overall);
             overall.enable_steady_tick(TICK);
@@ -591,11 +632,17 @@ impl Live {
             return;
         };
         let now = Instant::now();
+        if self.single {
+            if let Some(target) = self.meter.targets().next() {
+                overall.set_message(activity(target, now));
+            }
+            return;
+        }
         let view = self.meter.view(now);
         for (lane, count) in Lane::ALL.into_iter().zip(view.lanes) {
             let targets = self.meter.targets().filter(|target| target.in_lane(lane));
             let names = if lane == Lane::Extract {
-                names(targets, |target| extracting(target, self.meter.extracted_pages(target, now)))
+                names(targets, |target| extracting(target, now))
             } else {
                 in_flight(targets)
             };
@@ -613,9 +660,10 @@ impl Live {
                 bar.set_message(format!("{}  {names}", lane.unit()));
             }
         }
-        let left = view
-            .left
-            .map_or_else(|| "estimating".to_owned(), |left| format!("about {} left", crate::format::duration(left)));
+        let left = view.left.map_or_else(
+            || "no estimate until a document completes".to_owned(),
+            |left| format!("about {} left", crate::format::duration(left)),
+        );
         // Without lanes (eval), the overall bar names what is in flight.
         let names = if self.lanes.is_empty() {
             in_flight_labels(self.meter.targets())
@@ -758,6 +806,30 @@ mod tests {
         live.meter.queued(1, Lane::Embed, 40);
         live.refresh("pages");
         assert_eq!(live.lanes.keys().copied().collect::<Vec<_>>(), [Lane::Extract, Lane::Embed, Lane::Write]);
+        live.clear();
+    }
+
+    #[test]
+    fn one_document_shows_its_step_instead_of_page_bars() {
+        let mut live = Live::with_target(ProgressDrawTarget::hidden(), false);
+        live.planned(&[weight(0, 30, true)]);
+        let now = Instant::now();
+        live.meter.stage(0, Stage::Extract, now);
+        live.refresh("pages");
+        assert!(live.lanes.is_empty());
+        let target = live.meter.targets().next().map(|target| activity(target, now));
+        assert_eq!(target.as_deref(), Some("waiting for MinerU"));
+
+        live.meter.parsing(0, now);
+        live.meter.pages(0, 30);
+        live.meter.advance(0, Lane::Extract, 30, now);
+        live.meter.stage(0, Stage::Embed, now);
+        live.meter.queued(0, Lane::Embed, 80);
+        live.meter.advance(0, Lane::Embed, 20, now);
+        live.refresh("pages");
+        assert!(live.lanes.is_empty());
+        let target = live.meter.targets().next().map(|target| activity(target, now));
+        assert_eq!(target.as_deref(), Some("embedding 20/80"));
         live.clear();
     }
 

@@ -4,10 +4,9 @@ While a document is indexed its pages stay at zero on the overall bar and jump t
 
 ## What Changes
 
-- The overall bar counts each document as its pages times its weighted progress through the stages, instead of all at once at the end.
-- Stage weights come from the time per page each stage has taken so far in the run, starting from benchmark-based defaults.
-- Within extraction, progress is estimated from the elapsed time and the measured seconds per page, held below 90% until the result arrives; MinerU's task status is used instead if it reports progress.
-- Document lines in the extraction lane mark estimated pages (`12/30 pages (est.)`).
+- With several documents, the overall bar counts each document as its pages times its progress through the stages, weighted by the time per page each stage has taken in the run. Nothing is assumed before it is measured: a document in flight counts once each of its stages has been measured on some document, extraction counts when MinerU returns, and until something has completed the display says there is no time estimate yet.
+- With one document, the page bars are replaced by a spinner naming its step and elapsed time (waiting for MinerU, parsing in MinerU, embedding 20/80, …).
+- Extraction lane entries show how long MinerU has been parsing each document (`Thesis (~300 p) parsing 1m 12s`).
 
 ## Capabilities
 

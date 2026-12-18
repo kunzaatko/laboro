@@ -11,3 +11,9 @@
 ## 3. Documentation
 
 - [x] 3.1 Indexing page: how progress and time left are estimated.
+
+## 4. Revision after review
+
+- [x] 4.1 Drop benchmark defaults and the time-based extraction estimate; documents in flight count once their stages are measured (D2, D3).
+- [x] 4.2 One-document spinner with the current step; `no estimate until a document completes`; lane entries with parsing time (D4).
+- [x] 4.3 Docs and spec updated.

@@ -73,7 +73,7 @@ flowchart LR
 |---|---|---|
 | `delivery::cli` | `index`, `item` and `mcp` argument parsing, exit codes | Zotero/MinerU/Qdrant internals |
 | `delivery::output` | configuration header, planning spinner, per-lane and overall progress bars or plain lines, summary table, the `tracing` writer that suspends the display | the domain's control flow |
-| `delivery::meter` | the live bars' arithmetic, synchronous with the clock injected: lane counts, stage-weighted page progress, stage weights measured in the run, the extraction estimate, the time left | rendering, the domain's control flow |
+| `delivery::meter` | the live bars' arithmetic, synchronous with the clock injected: lane counts, stage-weighted page progress, stage weights measured in the run, the time left | rendering, the domain's control flow |
 | `delivery::status` | `index status`: sections gathered independently (Qdrant, Zotero listing, coverage, index cost and estimate, caches), text and JSON | writes of any kind |
 | `delivery::usage` | spend tables and lines grouped index › vector › endpoint and profile › endpoint, and `laboro usage` over the usage log | model requests |
 | `delivery::mcp` | MCP tool surface (`tools`, `models`, `server`) | semantic internals beyond the `Searcher` |
