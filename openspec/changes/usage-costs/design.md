@@ -1,0 +1,63 @@
+## Context
+
+OpenAI-compatible endpoints report `usage.prompt_tokens` (embeddings) and `usage.prompt_tokens`/`completion_tokens` (chat), checked against Ollama, which reports both. They do not report prices; OpenRouter adds `usage.cost`. Cohere-style rerank endpoints report `meta.billed_units.search_units` (Cohere) or `usage.total_tokens` (Jina, Voyage, llama.cpp). Index state lives only in Qdrant (no database), and the embedding and enrichment caches make re-indexing free, which hides what indexing actually cost.
+
+## Decisions
+
+### D1. Record quantities, price at report time
+
+Calls record quantities (tokens, searches) and, when the provider sends one, its cost. Reports multiply quantities by the configured prices at the time they run, so a price change re-prices history, and a missing price shows tokens with cost "unknown" rather than zero. A provider-reported cost is used as is and marked as reported.
+
+Price keys, all optional, non-negative numbers in the `[usage].currency` unit:
+- `[embeddings.NAME].price_per_million_tokens`
+- `[enrichment].price_per_million_input_tokens`, `price_per_million_output_tokens`
+- `[rerankers.NAME].price_per_thousand_searches` and `price_per_million_tokens` (providers bill one or the other; both may be set). A rerank request without reported search units counts as one search.
+
+`[usage]`: `currency` (display label, default `USD`), `log` (default `true`).
+
+### D2. Usage per point, attributed proportionally
+
+Providers report tokens per request, not per input. A batch's tokens are split over its inputs in proportion to their character length (largest-remainder rounding, so they sum to the reported total). Each point stores `index.usage`:
+
+```json
+{"vectors": {"body": {"tokens": 412}, "paper": {"tokens": 96}},
+ "enrichment": {"input_tokens": 2100, "output_tokens": 64}}
+```
+
+Dense vectors only (BM25 is computed by Qdrant). Enrichment usage sits on the chunk it annotated. When a provider reports a cost, `cost` is stored next to `tokens` (proportional share). The endpoint is not stored: the vector names it through the configuration, and the fingerprint already changes when the endpoint does.
+
+### D3. Caches keep usage
+
+Embedding cache entries store the tokens (and cost, if reported) of the request share that produced them; enrichment cache entries store their input and output tokens. A cache hit writes the cached usage to the point, so `index.usage` always means "what this point cost to make", independent of what this run paid. The embedding cache format moves to a new directory version; entries without usage are not read. Usage that is unknown (a provider without `usage`) is stored as absent and reported as unknown.
+
+### D4. Spend per run versus cost of the index
+
+Two different numbers are reported and never mixed:
+- **Spent**: what this run (or MCP call) actually requested from providers; cache hits spend nothing.
+- **Index cost**: the sum of `index.usage` over an index's points; what the index cost to build, whoever paid.
+
+### D5. Estimate by pages
+
+`index status` scrolls `index.usage` with `chunk.pages` and the attachment key, and per index and dense vector computes tokens per page over indexed attachments (pages from the points' maximum page). The estimate for attachments not indexed or due for re-indexing is that rate times their page count (from the local PDF, as progress weighting already reads it; size-based fallback when unreadable). Document vectors are estimated per item (mean tokens per document point times documents to write). Enrichment is estimated per page the same way when enabled. With no indexed attachment yet, the estimate is absent rather than invented. Re-indexing that the caches will serve (same texts) still counts in the estimate: the estimate is of cost to make, and status cannot know which cache entries the new chunking will hit.
+
+### D6. Usage log
+
+`<cache_dir>/usage.jsonl`, one JSON object per line, appended with an exclusive open per write:
+
+```json
+{"at": "2026-12-18T10:00:00Z", "command": "mcp", "tool": "zotero_semantic_search", "profile": "hybrid",
+ "index": "main", "kind": "embedding", "endpoint": "qwen3", "model": "qwen3-embedding:0.6b",
+ "requests": 1, "tokens": 14, "cost": null}
+```
+
+One line per command run (or MCP call) per endpoint touched; `kind` is `embedding`, `rerank` or `enrichment` (`input_tokens`, `output_tokens`); rerank lines add `searches`. Never query text, document text, URLs with credentials, or keys. A failed write warns and never fails the command. `[usage].log = false` disables it. Eval logs one line per profile per endpoint with `command = "eval"`.
+
+### D7. Hierarchies in reports
+
+Indexing is grouped index → vector → endpoint (enrichment as its own row per index); searching is grouped profile → endpoint/reranker. `laboro usage [--since DATE] [--command C] [--json]` prints both groupings from the log, plus totals per endpoint across them.
+
+## Risks
+
+- Proportional attribution is an approximation per point; sums per attachment and per run are exact.
+- Providers that report no usage (some self-hosted servers) leave tokens unknown; the reports say so.
+- Prices change; the log keeps quantities, so totals follow the configured prices, and a provider-reported cost stays what was charged.
