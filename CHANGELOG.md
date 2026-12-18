@@ -1,5 +1,22 @@
 ## Changelog
-## [0.7.0](https://github.com/kunzaatko/laboro/compare/v0.6.1...v0.7.0) - 2026-12-18
+## [0.8.0](https://github.com/kunzaatko/laboro/compare/v0.7.0...v0.8.0) - 2026-12-18
+
+### Features
+- *(cli)* Readable numbers and styled output; drop the currency setting by [@kunzaatko](https://github.com/kunzaatko)
+- *(status)* Report index cost and estimate the rest by pages by [@kunzaatko](https://github.com/kunzaatko)
+- *(semantic)* Record model usage per point, log spend and report it by [@kunzaatko](https://github.com/kunzaatko)
+### Bug Fixes
+- *(sync)* Check MinerU before a rebuild empties the collections by [@kunzaatko](https://github.com/kunzaatko)
+- *(cli)* Pluralise spend and cost lines and report a sync that spent nothing by [@kunzaatko](https://github.com/kunzaatko)
+### Documentation
+- *(openspec)* Local-first-writes prerequisite met (metadata-translation archived) by [@kunzaatko](https://github.com/kunzaatko)
+- *(openspec)* Write the purposes left as placeholders by archives by [@kunzaatko](https://github.com/kunzaatko)
+- *(openspec)* Archive usage-costs and readable-output by [@kunzaatko](https://github.com/kunzaatko)
+- *(openspec)* Usage-costs in US dollars without --command; propose readable-output by [@kunzaatko](https://github.com/kunzaatko)
+- *(openspec)* Record usage-costs implementation decisions and tick tasks by [@kunzaatko](https://github.com/kunzaatko)
+- Document prices, spend, index cost estimates and the usage log by [@kunzaatko](https://github.com/kunzaatko)
+- *(openspec)* Propose usage-costs (model usage, prices, usage log, index cost estimate) by [@kunzaatko](https://github.com/kunzaatko)
+- *(openspec)* Archive zotero-desktop-links, embedding-profiles and retrieval-profiles by [@kunzaatko](https://github.com/kunzaatko)## [0.7.0](https://github.com/kunzaatko/laboro/compare/v0.6.1...v0.7.0) - 2026-12-18
 
 ### Features
 - *(semantic)* [**breaking**] Embedding and retrieval profiles by [@kunzaatko](https://github.com/kunzaatko)
@@ -11,7 +28,9 @@
 - *(openspec)* Record profile implementation decisions and results by [@kunzaatko](https://github.com/kunzaatko)
 - Embedding and retrieval profiles by [@kunzaatko](https://github.com/kunzaatko)
 - *(openspec)* Archive metadata-translation, item-list and batched-zotero-reads by [@kunzaatko](https://github.com/kunzaatko)
-- *(openspec)* Plan desktop links, embedding and retrieval profiles, multimodal vectors by [@kunzaatko](https://github.com/kunzaatko)## [0.6.1](https://github.com/kunzaatko/laboro/compare/v0.6.0...v0.6.1) - 2026-12-18
+- *(openspec)* Plan desktop links, embedding and retrieval profiles, multimodal vectors by [@kunzaatko](https://github.com/kunzaatko)
+### Maintenance
+- *(release)* Version `v0.7.0` by [@kunzaatko](https://github.com/kunzaatko)## [0.6.1](https://github.com/kunzaatko/laboro/compare/v0.6.0...v0.6.1) - 2026-12-18
 
 ### Bug Fixes
 - *(just)* fix(just): build the translation server from source on non-arm64 hosts by [@kunzaatko](https://github.com/kunzaatko) in [#7](https://github.com/kunzaatko/laboro/pull/7)
