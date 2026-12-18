@@ -460,14 +460,6 @@ mod tests {
         chunk_document(&parsed, &ChunkingConfig::default())
     }
 
-    #[test]
-    fn default_config_matches_the_specification() {
-        let config = ChunkingConfig::default();
-        assert_eq!(config.drop, ["header", "footer", "page_number", "aside_text", "index"]);
-        assert_eq!((config.target_chars, config.max_chars, config.min_chars), (1600, 3200, 300));
-        assert_eq!(config.bibliography, BibliographyPolicy::Flag);
-    }
-
     // --- structure ---
 
     #[test]

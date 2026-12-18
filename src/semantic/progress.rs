@@ -192,18 +192,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn stages_render_as_the_documented_labels() {
-        let labels: Vec<String> =
-            [Stage::Read, Stage::Extract, Stage::Chunk, Stage::Enrich, Stage::Embed, Stage::Write]
-                .iter()
-                .map(ToString::to_string)
-                .collect();
-        assert_eq!(labels, ["read", "extract", "chunk", "enrich", "embed", "write"]);
-        assert_eq!(Stage::Chunk.lane(), None);
-        assert_eq!(Stage::Embed.lane(), Some(Lane::Embed));
-    }
-
-    #[test]
     fn steps_name_what_is_collected() {
         assert_eq!(
             Step::InspectingAttachments {
@@ -213,6 +201,5 @@ mod tests {
             .to_string(),
             "inspecting attachments 3/40"
         );
-        assert_eq!(Step::ReadingCollection.to_string(), "reading the collection state");
     }
 }

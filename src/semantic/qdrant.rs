@@ -791,19 +791,6 @@ mod tests {
 
     use super::*;
 
-    #[test]
-    fn payload_index_declarations_match_the_spec() {
-        let of = |kind| PAYLOAD_INDEXES.iter().filter(|(_, k)| *k == kind).map(|(name, _)| *name).collect::<Vec<_>>();
-        assert_eq!(of(IndexKind::Integer), vec!["zotero.parent_item.year"]);
-        assert_eq!(of(IndexKind::FullText), vec!["zotero.parent_item.creators"]);
-        assert_eq!(of(IndexKind::Bool), vec!["chunk.bibliography"]);
-        assert_eq!(of(IndexKind::Keyword).len(), 7);
-        for field in [ATTACHMENT_KEY, FINGERPRINT, LEVEL, ITEM_KEY] {
-            assert!(PAYLOAD_INDEXES.iter().any(|(name, _)| *name == field), "{field}");
-        }
-        assert!(!PAYLOAD_INDEXES.iter().any(|(name, _)| *name == "chunk.text"), "BM25 is a vector, not a text index");
-    }
-
     fn schema(dense: &[(&str, Option<u64>)], bm25: &[&str]) -> VectorSchema {
         VectorSchema {
             dense: dense.iter().map(|(name, size)| ((*name).to_owned(), *size)).collect(),

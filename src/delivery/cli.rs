@@ -1363,18 +1363,6 @@ fn render_plan(plan: &ExtractPlan) -> String {
 mod delivery_contract_tests {
     use super::*;
 
-    #[test]
-    fn current_help_uses_collection_names_and_item_titles_not_only_keys() {
-        use clap::CommandFactory;
-        let mut command = Cli::command();
-        let extract =
-            command.find_subcommand_mut("index").expect("index").find_subcommand_mut("extract").expect("extract");
-        let help = extract.render_long_help().to_string();
-        assert!(help.contains("NAME_OR_KEY"));
-        assert!(help.contains("TITLE_OR_KEY"));
-        assert!(help.contains("--dry-run"));
-    }
-
     fn parse(args: &[&str]) -> Command {
         use clap::Parser as _;
         Cli::try_parse_from(std::iter::once("laboro").chain(args.iter().copied())).expect("parses").command
@@ -1445,10 +1433,6 @@ mod delivery_contract_tests {
         assert_eq!(args.write_backend.write_backend, None, "without the flag the configuration decides");
         use clap::Parser as _;
         assert!(Cli::try_parse_from(["laboro", "mcp", "--write-backend", "remote"]).is_err());
-        assert!(
-            Cli::try_parse_from(["laboro", "item", "list", "--write-backend", "web"]).is_err(),
-            "reading commands take no write backend"
-        );
         let Command::Zotero(ZoteroCommand::Authorize(args)) = parse(&["zotero", "authorize", "--forget"]) else {
             panic!("zotero authorize");
         };

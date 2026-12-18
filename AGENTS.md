@@ -208,6 +208,9 @@ the `laboro-tests` member (`tests/tests/integration/read.rs`,
 - Unit tests live in the same file as the code they test (`#[cfg(test)] mod tests`)
 - Integration tests live in `tests/tests/` in the tests workspace member
 - Prefer focused tests that exercise a single behavior; run targeted tests first
+- Tests exercise logic and runs, not constants or policies: do not assert default values,
+  constant lists, help or description wording, or what a surface must not contain. Such
+  rules belong in the OpenSpec specs
 - Use snapshots (`insta`) for stable serialized outputs (Qdrant payloads, chunk output,
   MCP tool surface) where appropriate
 - Where a trait seam exists it should have a test double; prefer httpmock or

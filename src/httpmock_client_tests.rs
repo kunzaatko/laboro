@@ -358,7 +358,7 @@ async fn trash_item_moves_the_item_to_the_trash_instead_of_deleting_it() {
 
     assert_eq!(outcomes[0].status, crate::zotero::contracts::WriteOutcomeStatus::Success, "{outcomes:?}");
     patched.assert();
-    deleted.assert_hits(0);
+    deleted.assert_calls(0);
 }
 
 #[tokio::test]

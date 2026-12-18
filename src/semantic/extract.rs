@@ -794,6 +794,5 @@ mod tests {
         };
         let message = no_chunks(&config).to_string();
         assert!(message.contains("`standard`") && message.contains("`txt`"), "message: {message}");
-        assert!(message.contains("ocr_mode = \"auto\""), "message: {message}");
     }
 }

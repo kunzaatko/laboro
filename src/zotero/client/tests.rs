@@ -54,34 +54,6 @@ fn item(key: &str, version: i64, item_type: &str, title: &str) -> types::Item {
     crate::zotero::test_fixtures::item(key, version, item_type, title)
 }
 
-#[test]
-fn local_and_remote_policy_defaults_match_spec() {
-    let local = local_policy();
-    assert_eq!(local.retry.total_attempts.get(), 2);
-    assert_eq!(local.retry.base_delay, Duration::from_millis(100));
-    assert_eq!(local.retry.multiplier, 2);
-    assert_eq!(local.retry.cap, Duration::from_millis(500));
-    assert_eq!(local.concurrency, None);
-    assert!(local.general_quota.is_none());
-    assert!(local.dialog_quota.is_some());
-
-    let remote = remote_policy();
-    assert_eq!(remote.retry.total_attempts.get(), 5);
-    assert_eq!(remote.retry.base_delay, Duration::from_millis(250));
-    assert_eq!(remote.retry.multiplier, 2);
-    assert_eq!(remote.retry.cap, Duration::from_secs(2));
-    assert_eq!(remote.concurrency, Some(4));
-    // Remote general quota: ten-requests-per-second pacing with burst capacity `10`.
-    let quota = remote.general_quota.expect("remote default carries a general governor quota");
-    assert_eq!(
-        quota.replenish_interval(),
-        Duration::from_millis(100),
-        "remote general quota replenishes ten times per second (10 req/s)"
-    );
-    assert_eq!(quota.burst_size().get(), 10, "remote general quota has burst capacity 10");
-    assert!(remote.dialog_quota.is_none());
-}
-
 #[tokio::test]
 async fn shared_single_client_bounds_concurrency_for_many_callers() {
     let server = httpmock::MockServer::start();

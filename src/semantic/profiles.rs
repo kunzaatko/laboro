@@ -599,14 +599,6 @@ mod tests {
     }
 
     #[test]
-    fn document_fields_are_the_payload_fields() {
-        for field in ["title", "abstractNote", "tags", "creators", "year", "DOI"] {
-            assert!(is_document_field(field), "{field}");
-        }
-        assert!(!is_document_field("collections") && !is_document_field("bogus"));
-    }
-
-    #[test]
     fn default_stopwords_are_lowercase_single_tokens() {
         for word in DEFAULT_KEYWORD_STOPWORDS {
             assert!(!word.is_empty() && word.chars().all(|c| c.is_ascii_lowercase()), "{word}");

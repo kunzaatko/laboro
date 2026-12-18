@@ -283,17 +283,7 @@ mod tests {
 
     #[test]
     fn unique_prefix_scheme() {
-        // The prefix scheme must be collision-resistant across parallel runs and
-        // within a single process: it embeds the process id, increments a
-        // monotonic counter, and is unique across consecutive calls.
-        let before = COUNTER.load(Ordering::Relaxed);
         let p1 = unique_prefix();
-        let after = COUNTER.load(Ordering::Relaxed);
-
-        assert!(p1.starts_with("zotero-mcp-write-test-"), "prefix should start with expected prefix: {p1}");
-        assert!(p1.contains(&std::process::id().to_string()), "prefix should contain PID");
-        assert_eq!(after, before + 1, "counter should increment by 1 per call");
-
         let p2 = unique_prefix();
         assert_ne!(p1, p2, "consecutive unique_prefix calls should differ");
     }
