@@ -168,7 +168,7 @@ checking the MinerU server, counting pages, scanning the caches.
 Then, in a terminal, there is one bar per stage and an overall bar:
 
 ```text
- extract [=====>                  ]     41/183   pages        Diffusion models fo… (22 p), Neural radiance… (~31 p)
+ extract [=====>                  ]     41/183   pages        Diffusion models fo… 9/22 pages (est.), Neural radiance… 0/~31 pages
   enrich [===========>            ]     88/190   chunks       Structured illumin… (13 p)
    embed [===========>            ]    159/319   chunks       08 - Structured il… (13 p), 05 - An LED-Based… (22 p), +2 more
    write [==========>             ]      3/7     attachments  11 - Inferring the… (8 p)
@@ -180,10 +180,35 @@ counts (`~` marks an estimate), and `+N more`. The overall bar counts pages,
 not attachments, because a 40-page paper is far more work than a 4-page one. A
 page count is read from the local PDF, from the cached MinerU result, or
 estimated from the file size (about 100 KB per page) until MinerU reports the
-real one. The time left is the larger of what the extraction stage still needs
-at its current rate and what the whole run needs at its overall rate. One
-result line per attachment scrolls above the bars, in the order attachments
-finish, and a table of the counts and the total time ends the run.
+real one. One result line per attachment scrolls above the bars, in the order
+attachments finish, and a table of the counts and the total time ends the run.
+
+### How progress and time left are estimated
+
+An attachment's pages advance on the overall bar as it moves through the
+stages, rather than all at once when it is written. It counts its pages times
+its weighted progress through extraction, enrichment, embedding and writing:
+
+- Each stage weighs its share of the time per page. The shares start from
+  benchmark-based defaults (extraction about 70%, embedding 15%, enrichment
+  10% when it is on, writing 5%) and follow the times measured in the run once
+  a stage has finished on an attachment.
+- A stage an attachment skips counts as done: a cached MinerU result skips
+  extraction, and enrichment is skipped when it is off.
+- Within enrichment, embedding and writing, the progress is the share of the
+  attachment's requests, chunks and writes done.
+- MinerU reports no progress within a document, so while it parses one the
+  extracted pages are estimated from the time it has been running and the
+  seconds per page measured so far in the run (1 second per page until the
+  first result). The estimate stops at 90% until the result arrives, and the
+  extraction stage lists it as `9/22 pages (est.)`. Time spent uploading or
+  waiting in MinerU's queue counts nothing.
+
+When the measured shares change, the bar holds its position rather than move
+back. The time left is the larger of what the extraction stage still needs at
+its current rate and what the whole run needs at its overall rate; the pages
+credited for skipped stages took no time, so they do not count towards the
+rate.
 
 Piped or redirected, stderr gets the same header, result lines and summary as
 plain lines without control sequences:
