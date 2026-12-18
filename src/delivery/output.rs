@@ -25,7 +25,6 @@ use serde::Serialize;
 
 use crate::config::ResolvedConfig;
 use crate::semantic::progress::{Lane, Progress, Stage, Step, TargetId, TargetWeight};
-use crate::semantic::search::SearchMode;
 use crate::text::safe_text;
 
 /// The live display log lines must suspend, while one is shown.
@@ -114,23 +113,37 @@ pub(crate) struct ConfigSummary {
     pub(crate) zotero_library: String,
     pub(crate) zotero_local_api: String,
     pub(crate) qdrant_url: String,
-    pub(crate) collection: String,
-    /// Absent while `[embedding]` is not configured.
-    pub(crate) embedding_model: Option<String>,
-    pub(crate) embedding_url: Option<String>,
-    /// `[embedding].dimensions`; absent when the model's native size is used.
-    pub(crate) embedding_dimensions: Option<u32>,
-    /// `[embedding].concurrency`; absent while `[embedding]` is not configured.
-    pub(crate) embedding_concurrency: Option<usize>,
+    /// `[embeddings.NAME]` by name.
+    pub(crate) embeddings: BTreeMap<String, EndpointSummary>,
+    /// `[indexes.NAME]` by name.
+    pub(crate) indexes: BTreeMap<String, IndexSummary>,
     pub(crate) mineru_url: String,
     pub(crate) mineru_tier: String,
     pub(crate) mineru_concurrency: usize,
     /// The enrichment chat model; absent while enrichment is off.
     pub(crate) enrichment_model: Option<String>,
     pub(crate) enrichment_concurrency: Option<usize>,
-    /// Shown by `eval` and `status` only.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) search_mode: Option<SearchMode>,
+    /// The profiles `eval` runs, or every configured one for `status`; empty for the other
+    /// commands.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) profiles: Vec<String>,
+}
+
+/// One embedding endpoint of the header.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(crate) struct EndpointSummary {
+    pub(crate) model: String,
+    pub(crate) url: String,
+    /// Absent when the model's native size is used.
+    pub(crate) dimensions: Option<u32>,
+    pub(crate) concurrency: usize,
+}
+
+/// One index of the header.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(crate) struct IndexSummary {
+    pub(crate) collection: String,
+    pub(crate) vectors: Vec<String>,
 }
 
 /// A URL without user name or password.
@@ -142,9 +155,8 @@ fn public_url(url: &Url) -> String {
 }
 
 impl ConfigSummary {
-    pub(crate) fn new(file: Option<&Path>, config: &ResolvedConfig, search_mode: Option<SearchMode>) -> Self {
+    pub(crate) fn new(file: Option<&Path>, config: &ResolvedConfig, profiles: Vec<String>) -> Self {
         let library = config.library_identity();
-        let embedding = config.embedding().ok();
         let mineru = config.mineru();
         let qdrant = config.qdrant();
         let enrichment = config.enrichment();
@@ -153,32 +165,75 @@ impl ConfigSummary {
             zotero_library: format!("{}/{}", library.library_type.as_str(), library.library_id),
             zotero_local_api: public_url(&config.zotero_capability_value(None).local_base_url),
             qdrant_url: public_url(&qdrant.url),
-            collection: qdrant.collection,
-            embedding_model: embedding.as_ref().map(|embedding| embedding.model.clone()),
-            embedding_url: embedding.as_ref().map(|embedding| public_url(&embedding.base_url)),
-            embedding_dimensions: embedding.as_ref().and_then(|embedding| embedding.dimensions),
-            embedding_concurrency: embedding.as_ref().map(|embedding| embedding.concurrency),
+            embeddings: config
+                .profiles()
+                .embeddings
+                .iter()
+                .map(|(name, endpoint)| {
+                    (
+                        name.clone(),
+                        EndpointSummary {
+                            model: endpoint.model.clone(),
+                            url: public_url(&endpoint.base_url),
+                            dimensions: endpoint.dimensions,
+                            concurrency: endpoint.concurrency,
+                        },
+                    )
+                })
+                .collect(),
+            indexes: config
+                .profiles()
+                .indexes
+                .iter()
+                .map(|(name, index)| {
+                    (
+                        name.clone(),
+                        IndexSummary {
+                            collection: index.collection.clone(),
+                            vectors: index.vectors.clone(),
+                        },
+                    )
+                })
+                .collect(),
             mineru_url: public_url(&mineru.url),
             mineru_tier: mineru.tier.as_str().to_owned(),
             mineru_concurrency: mineru.concurrency,
             enrichment_model: enrichment.as_ref().map(|enrichment| enrichment.model.clone()),
             enrichment_concurrency: enrichment.as_ref().map(|enrichment| enrichment.concurrency),
-            search_mode,
+            profiles,
         }
     }
 
     /// Label and value rows, in display order.
     pub(crate) fn rows(&self) -> Vec<(&'static str, String)> {
-        let embedding = match (&self.embedding_model, &self.embedding_url) {
-            (Some(model), Some(url)) => {
-                let dimensions = self
-                    .embedding_dimensions
+        let embeddings: Vec<String> = self
+            .embeddings
+            .iter()
+            .map(|(name, endpoint)| {
+                let dimensions = endpoint
+                    .dimensions
                     .map_or_else(|| "native dimensions".to_owned(), |dimensions| format!("{dimensions} dimensions"));
-                let in_flight =
-                    self.embedding_concurrency.map_or_else(String::new, |count| format!(", {count} in flight"));
-                format!("{} at {url} ({dimensions}){in_flight}", safe_text(model))
+                format!(
+                    "{name}: {} at {} ({dimensions}), {} in flight",
+                    safe_text(&endpoint.model),
+                    endpoint.url,
+                    endpoint.concurrency
+                )
+            })
+            .collect();
+        let indexes: Vec<String> = self
+            .indexes
+            .iter()
+            .map(|(name, index)| {
+                format!("{name}: collection {} ({})", safe_text(&index.collection), index.vectors.join(", "))
+            })
+            .collect();
+        let none = |values: Vec<String>| {
+            if values.is_empty() {
+                "not configured".to_owned()
+            } else {
+                values.join("; ")
             }
-            _ => "not configured".to_owned(),
         };
         let enrichment = match (&self.enrichment_model, self.enrichment_concurrency) {
             (Some(model), Some(count)) => format!("{}, {count} in flight", safe_text(model)),
@@ -188,16 +243,17 @@ impl ConfigSummary {
         let mut rows = vec![
             ("configuration", self.file.as_deref().map_or_else(|| "built-in defaults (no file)".to_owned(), safe_text)),
             ("zotero", format!("library {}, local API {}", self.zotero_library, self.zotero_local_api)),
-            ("qdrant", format!("{}, collection {}", self.qdrant_url, safe_text(&self.collection))),
-            ("embedding", embedding),
+            ("qdrant", self.qdrant_url.clone()),
+            ("indexes", none(indexes)),
+            ("embeddings", none(embeddings)),
             (
                 "mineru",
                 format!("{}, tier {}, {} in flight", self.mineru_url, self.mineru_tier, self.mineru_concurrency),
             ),
             ("enrichment", enrichment),
         ];
-        if let Some(mode) = self.search_mode {
-            rows.push(("search", mode.to_string()));
+        if !self.profiles.is_empty() {
+            rows.push(("profiles", self.profiles.join(", ")));
         }
         rows
     }
@@ -811,28 +867,41 @@ mod tests {
             zotero_library: "users/0".into(),
             zotero_local_api: "http://localhost:23119/api/".into(),
             qdrant_url: public_url(&Url::parse("http://user:secret@localhost:6334").expect("url")),
-            collection: "zotero".into(),
-            embedding_model: Some("qwen3-embedding:0.6b".into()),
-            embedding_url: Some("http://localhost:11434/v1".into()),
-            embedding_dimensions: None,
-            embedding_concurrency: Some(4),
+            embeddings: BTreeMap::from([(
+                "qwen3".to_owned(),
+                EndpointSummary {
+                    model: "qwen3-embedding:0.6b".into(),
+                    url: "http://localhost:11434/v1".into(),
+                    dimensions: None,
+                    concurrency: 4,
+                },
+            )]),
+            indexes: BTreeMap::from([(
+                "main".to_owned(),
+                IndexSummary {
+                    collection: "laboro_main".into(),
+                    vectors: vec!["body".into(), "keywords".into()],
+                },
+            )]),
             mineru_url: "http://127.0.0.1:8000/".into(),
             mineru_tier: "standard".into(),
             mineru_concurrency: 2,
             enrichment_model: None,
             enrichment_concurrency: None,
-            search_mode: Some(SearchMode::Hybrid),
+            profiles: vec!["hybrid".into(), "notation".into()],
         };
         assert_eq!(
             summary.header("laboro index eval"),
             "laboro index eval\n\
              \x20 configuration  /home/u/.config/laboro/config.toml\n\
              \x20 zotero         library users/0, local API http://localhost:23119/api/\n\
-             \x20 qdrant         http://localhost:6334/, collection zotero\n\
-             \x20 embedding      qwen3-embedding:0.6b at http://localhost:11434/v1 (native dimensions), 4 in flight\n\
+             \x20 qdrant         http://localhost:6334/\n\
+             \x20 indexes        main: collection laboro_main (body, keywords)\n\
+             \x20 embeddings     qwen3: qwen3-embedding:0.6b at http://localhost:11434/v1 (native dimensions), 4 in \
+             flight\n\
              \x20 mineru         http://127.0.0.1:8000/, tier standard, 2 in flight\n\
              \x20 enrichment     off\n\
-             \x20 search         hybrid\n"
+             \x20 profiles       hybrid, notation\n"
         );
         let enriched = ConfigSummary {
             enrichment_model: Some("gemma4:e2b".into()),

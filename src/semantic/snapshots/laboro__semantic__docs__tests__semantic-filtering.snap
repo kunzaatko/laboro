@@ -4,7 +4,7 @@ expression: filtering_markdown()
 ---
 # Filtering `zotero_semantic_search`
 
-Every filter you pass must match (AND); omitted filters do not constrain. Filters apply to the chunk's parent item, so they select chunks of matching items. They apply in every search mode (`dense`, `keyword`, `hybrid`) and only narrow the candidates.
+Every filter you pass must match (AND); omitted filters do not constrain. Filters apply to the point's parent item, so they select chunks and document points of matching items. They apply to every prefetch of every retrieval profile and only narrow the candidates.
 
 | Input | Payload field | Qdrant condition | Indexed |
 |---|---|---|---|

@@ -9,7 +9,7 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-use super::chunker::{BibliographyPolicy, ChunkBox, ChunkingConfig, sentences, split_text};
+use super::chunker::{BibliographyPolicy, ChunkBox, ChunkPart, ChunkUnit, ChunkingConfig, sentences, split_text};
 use super::document::{Block, Document, Note};
 use super::references::{Defined, compile, defined_by};
 use super::table;
@@ -43,20 +43,31 @@ struct Part {
     text: String,
     /// An equation: never cut inside.
     math: bool,
+    /// The MinerU block type the text comes from.
+    block_type: String,
 }
 
 impl Part {
-    fn text(text: impl Into<String>) -> Self {
+    fn text(text: impl Into<String>, block_type: &str) -> Self {
         Self {
             text: text.into(),
             math: false,
+            block_type: block_type.to_owned(),
         }
     }
 
-    fn math(text: impl Into<String>) -> Self {
+    fn math(text: impl Into<String>, block_type: &str) -> Self {
         Self {
             text: text.into(),
             math: true,
+            block_type: block_type.to_owned(),
+        }
+    }
+
+    fn chunk_part(&self) -> ChunkPart {
+        ChunkPart {
+            block_type: self.block_type.clone(),
+            text: self.text.clone(),
         }
     }
 }
@@ -133,6 +144,8 @@ impl Meta {
 #[derive(Debug, Clone)]
 pub(super) struct Unit {
     pub(super) kind: Kind,
+    /// The block type of the block that started the unit; also the type of `head` and `repeat`.
+    block_type: String,
     /// Prepended to every piece when the unit is split (a table's caption and header row).
     head: String,
     /// Prepended to every piece after the first (a statement's label line).
@@ -140,16 +153,17 @@ pub(super) struct Unit {
     parts: Vec<Part>,
     sep: &'static str,
     /// Footnotes; become the last part when the unit is finished.
-    notes: Vec<String>,
+    notes: Vec<Part>,
     pub(super) meta: Meta,
     pub(super) bibliography: bool,
     is_proof: bool,
 }
 
 impl Unit {
-    fn new(kind: Kind, sep: &'static str, meta: Meta) -> Self {
+    fn new(kind: Kind, block_type: &str, sep: &'static str, meta: Meta) -> Self {
         Self {
             kind,
+            block_type: block_type.to_owned(),
             head: String::new(),
             repeat: String::new(),
             parts: Vec::new(),
@@ -161,14 +175,31 @@ impl Unit {
         }
     }
 
-    fn paragraph(kind: Kind, text: String, meta: Meta) -> Self {
-        let mut unit = Self::new(kind, UNIT_SEPARATOR, meta);
-        unit.parts.push(Part::text(text));
+    fn paragraph(kind: Kind, block_type: &str, text: String, meta: Meta) -> Self {
+        let mut unit = Self::new(kind, block_type, UNIT_SEPARATOR, meta);
+        unit.parts.push(Part::text(text, block_type));
         unit
     }
 
     pub(super) fn text(&self) -> String {
         assemble(&self.head, self.sep, self.parts.iter().map(|part| part.text.as_str()))
+    }
+
+    /// The whole unit as typed parts: `text()` is their texts joined by the unit's separator.
+    pub(super) fn whole(&self) -> ChunkUnit {
+        self.assembled(&self.head, self.parts.iter())
+    }
+
+    /// `prefix` (typed as the unit) and `parts`, the way [`assemble`] joins them.
+    fn assembled<'a>(&self, prefix: &str, parts: impl Iterator<Item = &'a Part>) -> ChunkUnit {
+        let head = (!prefix.is_empty()).then(|| ChunkPart {
+            block_type: self.block_type.clone(),
+            text: prefix.to_owned(),
+        });
+        ChunkUnit {
+            sep: self.sep,
+            parts: head.into_iter().chain(parts.map(Part::chunk_part)).collect(),
+        }
     }
 
     /// Whether the unit ends in a prose paragraph that a continuation may extend.
@@ -178,28 +209,33 @@ impl Unit {
     }
 
     fn finish(&mut self) {
-        if !self.notes.is_empty() {
-            let notes = std::mem::take(&mut self.notes).join(LINE_SEPARATOR);
-            self.parts.push(Part::text(notes));
+        let notes = std::mem::take(&mut self.notes);
+        if let Some(first) = notes.first() {
+            let text = notes.iter().map(|note| note.text.as_str()).collect::<Vec<_>>().join(LINE_SEPARATOR);
+            self.parts.push(Part::text(text, &first.block_type));
         }
     }
 
     /// The unit cut into pieces of about `target_chars`: at part boundaries (paragraphs, list
     /// items, table rows, the text parts around an equation), and inside a part longer than
     /// `max_chars` at sentence, then whitespace, boundaries. Equations are never cut.
-    pub(super) fn pieces(&self, config: &ChunkingConfig) -> Vec<String> {
+    pub(super) fn pieces(&self, config: &ChunkingConfig) -> Vec<ChunkUnit> {
         let budget = config.target_chars;
         let mut parts: Vec<Part> = Vec::new();
         for part in &self.parts {
             if !part.math && part.text.chars().count() > config.max_chars {
-                parts.extend(split_text(&part.text, budget, config.max_chars).into_iter().map(Part::text));
+                parts.extend(
+                    split_text(&part.text, budget, config.max_chars)
+                        .into_iter()
+                        .map(|piece| Part::text(piece, &part.block_type)),
+                );
             } else {
                 parts.push(part.clone());
             }
         }
         let later_prefix = join_nonempty(self.sep, [self.head.as_str(), self.repeat.as_str()]);
         let mut pieces = Vec::new();
-        let mut current: Vec<&str> = Vec::new();
+        let mut current: Vec<&Part> = Vec::new();
         let mut current_chars = 0;
         let separator = self.sep.chars().count();
         for part in &parts {
@@ -215,7 +251,7 @@ impl Unit {
                 prefix.chars().count() + separator
             };
             if !current.is_empty() && prefix_chars + current_chars + separator + length > budget {
-                pieces.push(assemble(prefix, self.sep, current.iter().copied()));
+                pieces.push(self.assembled(prefix, current.iter().copied()));
                 current.clear();
                 current_chars = 0;
             }
@@ -225,7 +261,7 @@ impl Unit {
                 } else {
                     separator
                 };
-            current.push(&part.text);
+            current.push(part);
         }
         if !current.is_empty() {
             let prefix = if pieces.is_empty() {
@@ -233,7 +269,7 @@ impl Unit {
             } else {
                 &later_prefix
             };
-            pieces.push(assemble(prefix, self.sep, current.iter().copied()));
+            pieces.push(self.assembled(prefix, current.iter().copied()));
         }
         pieces
     }
@@ -362,8 +398,9 @@ impl Builder<'_> {
         if block.continues_prev && self.join_previous(&text, &meta) {
             return;
         }
+        let block_type = block.block_type.as_str();
         if let Some((label, is_proof)) = statement_label(&text) {
-            let mut unit = Unit::paragraph(Kind::Statement, text.clone(), meta);
+            let mut unit = Unit::paragraph(Kind::Statement, block_type, text.clone(), meta);
             unit.repeat = label;
             unit.is_proof = is_proof;
             unit.bibliography = bibliography;
@@ -372,12 +409,12 @@ impl Builder<'_> {
             return;
         }
         if self.open_statement {
-            self.append(Part::text(text), &meta);
+            self.append(Part::text(text, block_type), &meta);
             self.update_open();
         } else if self.continues_equation(&text) {
-            self.append(Part::text(text), &meta);
+            self.append(Part::text(text, block_type), &meta);
         } else {
-            let mut unit = Unit::paragraph(Kind::Text, text, meta);
+            let mut unit = Unit::paragraph(Kind::Text, block_type, text, meta);
             unit.bibliography = bibliography;
             self.units.push(unit);
         }
@@ -452,7 +489,7 @@ impl Builder<'_> {
         } else {
             format!("$${latex}$$")
         };
-        let part = Part::math(text);
+        let part = Part::math(text, &block.block_type);
         if self.open_statement
             || self
                 .last_flow()
@@ -461,10 +498,10 @@ impl Builder<'_> {
             self.append(part, &meta);
             return;
         }
-        let mut unit = Unit::new(Kind::Equation, UNIT_SEPARATOR, Meta::default());
+        let mut unit = Unit::new(Kind::Equation, &block.block_type, UNIT_SEPARATOR, Meta::default());
         let mut position = self.units.len();
-        if let Some((intro, intro_meta, at)) = self.take_intro() {
-            unit.parts.push(Part::text(intro));
+        if let Some((intro, intro_type, intro_meta, at)) = self.take_intro() {
+            unit.parts.push(Part::text(intro, &intro_type));
             unit.meta = intro_meta;
             position = at;
         }
@@ -477,13 +514,14 @@ impl Builder<'_> {
     /// The text that introduces a following equation: the preceding paragraph when it ends with a
     /// colon or without terminal punctuation, otherwise its last sentence (the rest stays a unit).
     /// Also returns the position where the equation group belongs.
-    fn take_intro(&mut self) -> Option<(String, Meta, usize)> {
+    fn take_intro(&mut self) -> Option<(String, String, Meta, usize)> {
         let index = self.flow_index()?;
         let last = self.units.get(index)?;
         if last.kind != Kind::Text || last.bibliography || !last.notes.is_empty() || last.parts.len() != 1 {
             return None;
         }
         let text = last.parts.first()?.text.clone();
+        let block_type = last.parts.first()?.block_type.clone();
         let split = if absorbs_whole(&text) {
             None
         } else {
@@ -492,11 +530,11 @@ impl Builder<'_> {
         };
         let Some(cut) = split else {
             let unit = self.units.remove(index);
-            return Some((text, unit.meta, index));
+            return Some((text, block_type, unit.meta, index));
         };
         let unit = self.units.get_mut(index)?;
         unit.parts.first_mut()?.text = text[..cut].trim_end().to_owned();
-        Some((text[cut..].trim().to_owned(), unit.meta.clone(), index + 1))
+        Some((text[cut..].trim().to_owned(), block_type, unit.meta.clone(), index + 1))
     }
 
     fn list(&mut self, page: u32, block: &Block) {
@@ -506,13 +544,13 @@ impl Builder<'_> {
             return;
         }
         if self.open_statement {
-            self.append(Part::text(items.join(LINE_SEPARATOR)), &meta);
+            self.append(Part::text(items.join(LINE_SEPARATOR), &block.block_type), &meta);
             return;
         }
-        let mut unit = Unit::new(Kind::List, LINE_SEPARATOR, meta);
+        let mut unit = Unit::new(Kind::List, &block.block_type, LINE_SEPARATOR, meta);
         unit.head = note_lines(&block.captions).join(LINE_SEPARATOR);
-        unit.parts = items.into_iter().map(Part::text).collect();
-        unit.notes = note_lines(&block.footnotes);
+        unit.parts = items.into_iter().map(|item| Part::text(item, &block.block_type)).collect();
+        unit.notes = note_parts(block);
         self.units.push(unit);
     }
 
@@ -526,11 +564,11 @@ impl Builder<'_> {
         };
         let (header, rows) = lines.split_at(header_rows.min(lines.len()));
         let captions = note_lines(&block.captions);
-        let mut unit = Unit::new(Kind::Table, LINE_SEPARATOR, Meta::of(page, block));
+        let mut unit = Unit::new(Kind::Table, &block.block_type, LINE_SEPARATOR, Meta::of(page, block));
         unit.head =
             captions.iter().map(String::as_str).chain(header.iter().copied()).collect::<Vec<_>>().join(LINE_SEPARATOR);
-        unit.parts = rows.iter().map(|row| Part::text(*row)).collect();
-        unit.notes = note_lines(&block.footnotes);
+        unit.parts = rows.iter().map(|row| Part::text(*row, &block.block_type)).collect();
+        unit.notes = note_parts(block);
         if unit.head.is_empty() && unit.parts.is_empty() && unit.notes.is_empty() {
             self.attach_to_last(&unit.meta);
             return;
@@ -546,7 +584,7 @@ impl Builder<'_> {
             self.attach_to_last(&meta);
             return;
         }
-        let parts = lines.into_iter().map(Part::text);
+        let parts = lines.into_iter().map(|line| Part::text(line, &block.block_type));
         if let Some(unit) =
             self.units.last_mut().filter(|unit| unit.kind == Kind::Figure && unit.meta.pages.last() == Some(&page))
         {
@@ -554,7 +592,7 @@ impl Builder<'_> {
             unit.meta.absorb(&meta);
             return;
         }
-        let mut unit = Unit::new(Kind::Figure, LINE_SEPARATOR, meta);
+        let mut unit = Unit::new(Kind::Figure, &block.block_type, LINE_SEPARATOR, meta);
         unit.parts = parts.collect();
         self.units.push(unit);
     }
@@ -566,10 +604,10 @@ impl Builder<'_> {
         if content.is_empty() && block.captions.is_empty() {
             return;
         }
-        let mut unit = Unit::new(Kind::Code, LINE_SEPARATOR, meta);
+        let mut unit = Unit::new(Kind::Code, &block.block_type, LINE_SEPARATOR, meta);
         unit.head = note_lines(&block.captions).join(LINE_SEPARATOR);
-        unit.parts = content.lines().map(|line| Part::text(line.trim_end())).collect();
-        unit.notes = note_lines(&block.footnotes);
+        unit.parts = content.lines().map(|line| Part::text(line.trim_end(), &block.block_type)).collect();
+        unit.notes = note_parts(block);
         self.units.push(unit);
     }
 
@@ -587,11 +625,11 @@ impl Builder<'_> {
             .find(|unit| matches!(unit.kind, Kind::Text | Kind::Statement))
             .filter(|unit| unit.meta.pages.contains(&page));
         if let Some(unit) = target {
-            unit.notes.push(text.to_owned());
+            unit.notes.push(Part::text(text, &block.block_type));
             unit.meta.absorb(&meta);
         } else {
             self.open_statement = false;
-            self.units.push(Unit::paragraph(Kind::Text, text.to_owned(), meta));
+            self.units.push(Unit::paragraph(Kind::Text, &block.block_type, text.to_owned(), meta));
         }
     }
 }
@@ -627,6 +665,11 @@ fn full_text(block: &Block) -> String {
 
 fn note_lines(notes: &[Note]) -> Vec<String> {
     notes.iter().map(|note| note.content.trim().to_owned()).filter(|line| !line.is_empty()).collect()
+}
+
+/// A block's footnotes as parts typed with the block's type.
+fn note_parts(block: &Block) -> Vec<Part> {
+    note_lines(&block.footnotes).into_iter().map(|line| Part::text(line, &block.block_type)).collect()
 }
 
 /// A block as Markdown: what a page resource shows for it. Tables and equations are rendered as

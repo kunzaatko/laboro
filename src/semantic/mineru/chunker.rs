@@ -64,6 +64,30 @@ pub(crate) struct ChunkBox {
     pub(crate) bbox: [f64; 4],
 }
 
+/// One piece of a chunk's text and the MinerU block type it comes from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ChunkPart {
+    pub(crate) block_type: String,
+    pub(crate) text: String,
+}
+
+/// One unit of a chunk (a paragraph, an equation group, a list, a table, ...) as typed parts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ChunkUnit {
+    /// Joins the parts.
+    pub(crate) sep: &'static str,
+    pub(crate) parts: Vec<ChunkPart>,
+}
+
+impl ChunkUnit {
+    /// The parts whose block type `keep` accepts, joined by the separator; `None` when none is.
+    fn text_where(&self, keep: &impl Fn(&str) -> bool) -> Option<String> {
+        let parts: Vec<&str> =
+            self.parts.iter().filter(|part| keep(&part.block_type)).map(|part| part.text.as_str()).collect();
+        (!parts.is_empty()).then(|| parts.join(self.sep))
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Chunk {
     pub(crate) text: String,
@@ -82,6 +106,22 @@ pub(crate) struct Chunk {
     pub(crate) references: Vec<Reference>,
     /// LLM-written situating text; set by enrichment, never by the chunker.
     pub(crate) enrichment: Option<String>,
+    /// The units `text` is made of, with the block type of every part: `text` is their texts
+    /// joined by [`UNIT_SEPARATOR`].
+    pub(crate) units: Vec<ChunkUnit>,
+}
+
+impl Chunk {
+    /// The content of the parts whose block type is in `blocks`, in chunk order; the whole `text`
+    /// when `blocks` is `None`. `None` when nothing is selected.
+    pub(crate) fn selected_text(&self, blocks: Option<&[String]>) -> Option<String> {
+        let Some(blocks) = blocks else {
+            return (!self.text.is_empty()).then(|| self.text.clone());
+        };
+        let keep = |block_type: &str| blocks.iter().any(|block| block == block_type);
+        let units: Vec<String> = self.units.iter().filter_map(|unit| unit.text_where(&keep)).collect();
+        (!units.is_empty()).then(|| units.join(UNIT_SEPARATOR))
+    }
 }
 
 /// One page as Markdown: its blocks in reading order separated by blank lines, headings as
@@ -110,7 +150,12 @@ pub(crate) fn chunk_document(document: &Document, config: &ChunkingConfig) -> Ve
     let mut chunks: Vec<Chunk> = Vec::new();
     for section in units::build_sections(document, config) {
         for packed in pack(&section, config) {
-            let text = packed.texts.join(UNIT_SEPARATOR);
+            let text = packed
+                .units
+                .iter()
+                .map(|unit| unit.text_where(&|_| true).unwrap_or_default())
+                .collect::<Vec<_>>()
+                .join(UNIT_SEPARATOR);
             let references = labels.resolve(&text, &packed.meta.defines);
             chunks.push(Chunk {
                 text,
@@ -123,6 +168,7 @@ pub(crate) fn chunk_document(document: &Document, config: &ChunkingConfig) -> Ve
                 bibliography: packed.bibliography || section.bibliography,
                 references,
                 enrichment: None,
+                units: packed.units,
             });
         }
     }
@@ -131,7 +177,7 @@ pub(crate) fn chunk_document(document: &Document, config: &ChunkingConfig) -> Ve
 
 /// A chunk under construction.
 struct Packed {
-    texts: Vec<String>,
+    units: Vec<ChunkUnit>,
     chars: usize,
     meta: Meta,
     bibliography: bool,
@@ -142,10 +188,10 @@ struct Packed {
 }
 
 impl Packed {
-    fn new(text: String, kind: Kind, meta: &Meta, bibliography: bool) -> Self {
+    fn new(unit: ChunkUnit, kind: Kind, meta: &Meta, bibliography: bool) -> Self {
         Self {
-            chars: text.chars().count(),
-            texts: vec![text],
+            chars: unit_chars(&unit),
+            units: vec![unit],
             meta: meta.clone(),
             bibliography,
             solo: kind.is_solo(),
@@ -153,11 +199,17 @@ impl Packed {
         }
     }
 
-    fn push(&mut self, text: String, meta: &Meta) {
-        self.chars += UNIT_SEPARATOR.chars().count() + text.chars().count();
-        self.texts.push(text);
+    fn push(&mut self, unit: ChunkUnit, meta: &Meta) {
+        self.chars += UNIT_SEPARATOR.chars().count() + unit_chars(&unit);
+        self.units.push(unit);
         self.meta.absorb(meta);
     }
+}
+
+/// The characters of a unit's text.
+fn unit_chars(unit: &ChunkUnit) -> usize {
+    unit.parts.iter().map(|part| part.text.chars().count()).sum::<usize>()
+        + unit.sep.chars().count() * unit.parts.len().saturating_sub(1)
 }
 
 /// Packs the units of one section: units grow a chunk up to `target_chars`; tables, figures and
@@ -170,9 +222,9 @@ fn pack(section: &Section, config: &ChunkingConfig) -> Vec<Packed> {
     // chunk they interrupt, which stays open across them.
     let mut floats: Vec<Packed> = Vec::new();
     for unit in &section.units {
-        let text = unit.text();
-        let chars = text.chars().count();
-        let whole = |text: String| Packed::new(text, unit.kind, &unit.meta, unit.bibliography);
+        let text = unit.whole();
+        let chars = unit_chars(&text);
+        let whole = |text: ChunkUnit| Packed::new(text, unit.kind, &unit.meta, unit.bibliography);
         let pieces = || {
             unit.pieces(config).into_iter().map(|piece| {
                 let mut packed = Packed::new(piece, unit.kind, &unit.meta, unit.bibliography);
@@ -229,8 +281,8 @@ fn merge_short_tail(chunks: &mut Vec<Packed>, config: &ChunkingConfig) {
         && let Some(last) = chunks.pop()
         && let Some(previous) = chunks.last_mut()
     {
-        for text in last.texts {
-            previous.push(text, &last.meta);
+        for unit in last.units {
+            previous.push(unit, &last.meta);
         }
     }
 }
@@ -1021,5 +1073,57 @@ mod tests {
             "synthetic-math-document",
             summary(&chunk_document(&synthetic, &ChunkingConfig::default()), 400)
         );
+    }
+
+    /// Every block type a chunk's parts carry.
+    fn part_types(chunks: &[Chunk]) -> Vec<String> {
+        let mut types: Vec<String> = chunks
+            .iter()
+            .flat_map(|chunk| chunk.units.iter().flat_map(|unit| unit.parts.iter().map(|part| part.block_type.clone())))
+            .collect();
+        types.sort();
+        types.dedup();
+        types
+    }
+
+    #[test]
+    fn typed_units_rebuild_the_chunk_text() {
+        let small_chunks = chunk_document(
+            &document::parse(include_bytes!("fixtures/structured_content.json")).expect("fixture"),
+            &small(400, 600),
+        );
+        for chunks in [fixture_chunks(), small_chunks] {
+            let all = part_types(&chunks);
+            for chunk in &chunks {
+                assert_eq!(chunk.selected_text(Some(&all)).as_deref(), Some(chunk.text.as_str()), "{chunk:?}");
+                assert_eq!(chunk.selected_text(None).as_deref(), Some(chunk.text.as_str()));
+            }
+        }
+    }
+
+    #[test]
+    fn selected_text_keeps_only_the_chosen_block_types() {
+        let chunks = chunks(vec![
+            text("We study the sample mean. It is defined as"),
+            block("equation", "\\bar{x} = \\frac{1}{n} \\sum x_i"),
+            text("where n is the sample size."),
+            captioned(
+                "table",
+                "<table><tr><td>n</td><td>err</td></tr><tr><td>10</td><td>0.1</td></tr></table>",
+                &["Table 1. Error."],
+                None,
+            ),
+        ]);
+        let equations = ["equation".to_owned()];
+        let tables = ["table".to_owned()];
+        let texts = ["text".to_owned()];
+        let selected: Vec<Option<String>> = chunks.iter().map(|chunk| chunk.selected_text(Some(&equations))).collect();
+        assert_eq!(selected[0].as_deref(), Some("$$\\bar{x} = \\frac{1}{n} \\sum x_i$$"), "{chunks:?}");
+        assert!(selected[1..].iter().all(Option::is_none), "the table chunk has no equation: {selected:?}");
+        let table = chunks[1].selected_text(Some(&tables)).expect("table");
+        assert!(table.starts_with("Table 1. Error.") && table.contains("| 10 |"), "{table}");
+        let prose = chunks[0].selected_text(Some(&texts)).expect("text");
+        assert_eq!(prose, "We study the sample mean. It is defined as\n\nwhere n is the sample size.");
+        assert!(chunks[1].selected_text(Some(&texts)).is_none());
     }
 }

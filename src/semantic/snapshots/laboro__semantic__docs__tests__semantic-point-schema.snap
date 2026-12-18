@@ -4,7 +4,7 @@ expression: point_schema_markdown()
 ---
 # Semantic index point schema
 
-Each Qdrant point is one chunk of a PDF attachment. The collection has one named dense vector, `dense`. The payload is nested JSON with five roots (payload version `4`). Dotted names such as `zotero.parent_item.year` are payload paths. Empty values are omitted, so any field may be absent.
+Each configured index is one Qdrant collection. A point is either one chunk of a PDF attachment (`index.level = "chunk"`, five payload roots) or one Zotero item (`index.level = "document"`, only the `zotero.parent_item`, `index` and `links` roots). Points carry the named vectors of their index (dense or BM25) that apply to their level; `laboro://docs/semantic/retrieval-profiles` lists them. The payload is nested JSON (payload version `5`). Dotted names such as `zotero.parent_item.year` are payload paths. Empty values are omitted, so any field may be absent.
 
 ## `zotero.parent_item`
 
@@ -52,7 +52,7 @@ Metadata of the parent Zotero item. Native Zotero field names are copied verbati
 
 ## `zotero.attachment`
 
-The PDF attachment the chunk comes from; payload names differ from the Zotero field they copy.
+The PDF attachment the chunk comes from (chunk points only); payload names differ from the Zotero field they copy.
 
 | Field | Type | Indexed | Meaning |
 |---|---|---|---|
@@ -67,9 +67,11 @@ The PDF attachment the chunk comes from; payload names differ from the Zotero fi
 
 ## `chunk`
 
+Chunk points only.
+
 | Field | Type | Indexed | Meaning |
 |---|---|---|---|
-| `text` | string | yes (full-text, BM25) | The chunk text (Markdown; equations as `$$...$$`, tables as Markdown pipe tables with their caption). |
+| `text` | string | no | The chunk text (Markdown; equations as `$$...$$`, tables as Markdown pipe tables with their caption). |
 | `heading_path` | string[] | no | Enclosing section headings, outermost first. |
 | `pages` | integer[] | no | 1-based PDF page numbers the chunk spans. |
 | `block_types` | string[] | no | MinerU block types in the chunk (`text`, `table`, `equation`, ...). |
@@ -88,11 +90,11 @@ Bookkeeping for sync; not useful for search.
 
 | Field | Type | Indexed | Meaning |
 |---|---|---|---|
-| `fingerprint` | string | yes (keyword) | Hash of everything that makes the attachment's points stale; groups its points. |
+| `level` | string | yes (keyword) | `chunk` (a passage of a PDF) or `document` (an item, from its metadata). |
+| `fingerprint` | string | yes (keyword) | Hash of everything that makes the attachment's (or item's) points stale; groups its points. |
 | `parent_hash` | string | no | Hash of the `zotero.parent_item` root and `links.item`/`links.pdf`; detects metadata edits. |
-| `chunker_version` | string | no | Chunker version that produced the chunk. |
+| `chunker_version` | string | no | Chunker version that produced the chunk; chunk points only. |
 | `payload_version` | string | no | Payload layout version. |
-| `embedding_model` | string | no | Embedding model name. |
 | `indexed_at` | string | no | RFC 3339 timestamp of indexing. |
 
 ## `links`
@@ -102,8 +104,8 @@ Zotero desktop links. They open Zotero on the user's machine (they are not MCP r
 | Field | Type | Indexed | Meaning |
 |---|---|---|---|
 | `item` | string | no | `zotero://select/{library}/items/{key}`: selects the parent item. |
-| `pdf` | string | no | `zotero://open-pdf/{library}/items/{attachment}`: opens the PDF. |
-| `pages` | string[] | no | `zotero://open-pdf/...?page=N` for each entry of `chunk.pages`, in order (N is the physical page). |
+| `pdf` | string | no | `zotero://open-pdf/{library}/items/{attachment}`: opens the PDF; chunk points only. |
+| `pages` | string[] | no | `zotero://open-pdf/...?page=N` for each entry of `chunk.pages`, in order (N is the physical page); chunk points only. |
 
 ## Payload indexes
 
@@ -115,12 +117,12 @@ Only these paths are indexed, so only these can be filtered efficiently:
 - `zotero.parent_item.collections`: keyword
 - `zotero.attachment.key`: keyword
 - `index.fingerprint`: keyword
+- `index.level`: keyword
 - `zotero.parent_item.year`: integer
 - `zotero.parent_item.creators`: full-text
 - `chunk.bibliography`: bool
-- `chunk.text`: full-text, BM25
 
-The BM25 index on `chunk.text` serves `keyword` and `hybrid` search (Qdrant 1.20 or newer). Its stemmer and stopwords come from `[search]`; `chunk.text` is not meant for filters.
+Keyword search uses BM25 vectors that Qdrant computes from each vector's text, not a payload index; `chunk.text` is not meant for filters.
 
 ## Example payload
 
@@ -132,7 +134,7 @@ The BM25 index on `chunk.text` serves `keyword` and `hybrid` search (Qdrant 1.20
     "attachment": {"key": "ATTACH01", "filename": "paper.pdf", "content_type": "application/pdf", "md5": "d41d8cd98f00b204e9800998ecf8427e"}
   },
   "chunk": {"text": "Body text.", "heading_path": ["2 Methods"], "pages": [3, 4], "ordinal": 7, "count": 42},
-  "index": {"fingerprint": "9f2c...", "embedding_model": "model"},
+  "index": {"level": "chunk", "fingerprint": "9f2c..."},
   "links": {"item": "zotero://select/library/items/ABCD2345", "pdf": "zotero://open-pdf/library/items/ATTACH01",
     "pages": ["zotero://open-pdf/library/items/ATTACH01?page=3", "zotero://open-pdf/library/items/ATTACH01?page=4"]}
 }

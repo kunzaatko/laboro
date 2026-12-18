@@ -8,17 +8,33 @@ expression: "serde_json::to_string_pretty(&report).expect(\"serializes\")"
     "zotero_library": "users/0",
     "zotero_local_api": "http://localhost:23119/api/",
     "qdrant_url": "http://localhost:6334/",
-    "collection": "zotero",
-    "embedding_model": "qwen3-embedding:0.6b",
-    "embedding_url": "http://localhost:11434/v1",
-    "embedding_dimensions": 1024,
-    "embedding_concurrency": 4,
+    "embeddings": {
+      "qwen3": {
+        "model": "qwen3-embedding:0.6b",
+        "url": "http://localhost:11434/v1",
+        "dimensions": 1024,
+        "concurrency": 4
+      }
+    },
+    "indexes": {
+      "main": {
+        "collection": "laboro_main",
+        "vectors": [
+          "body",
+          "keywords",
+          "paper"
+        ]
+      }
+    },
     "mineru_url": "http://127.0.0.1:8000/",
     "mineru_tier": "standard",
     "mineru_concurrency": 2,
     "enrichment_model": "gemma4:e2b",
     "enrichment_concurrency": 4,
-    "search_mode": "hybrid"
+    "profiles": [
+      "hybrid",
+      "papers"
+    ]
   },
   "scope": {
     "all": true,
@@ -28,11 +44,23 @@ expression: "serde_json::to_string_pretty(&report).expect(\"serializes\")"
   "qdrant": {
     "status": "ok",
     "server_version": "1.20.3",
-    "collection": "zotero",
-    "exists": true,
-    "points": 5120,
-    "dense_size": 1024,
-    "keyword_index": "current"
+    "indexes": {
+      "main": {
+        "collection": "laboro_main",
+        "exists": true,
+        "points": 5120,
+        "vectors": {
+          "dense": {
+            "body": 1024,
+            "paper": 1024
+          },
+          "bm25": [
+            "keywords"
+          ]
+        },
+        "differences": []
+      }
+    }
   },
   "zotero": {
     "status": "ok",
@@ -42,15 +70,23 @@ expression: "serde_json::to_string_pretty(&report).expect(\"serializes\")"
   },
   "coverage": {
     "status": "ok",
-    "pdf_attachments": 50,
-    "up_to_date": 40,
-    "reindex": 3,
-    "update_metadata": 0,
-    "not_indexed": 7,
-    "skipped": 2,
-    "failed": 0,
-    "no_longer_in_library": 1,
-    "up_to_date_percent": 80.0
+    "main": {
+      "pdf_attachments": 50,
+      "up_to_date": 40,
+      "reindex": 3,
+      "update_metadata": 0,
+      "not_indexed": 7,
+      "skipped": 2,
+      "failed": 0,
+      "no_longer_in_library": 1,
+      "up_to_date_percent": 80.0,
+      "documents": {
+        "items": 60,
+        "up_to_date": 58,
+        "to_write": 2,
+        "no_longer_in_library": 0
+      }
+    }
   },
   "mineru_cache": {
     "status": "ok",
@@ -63,6 +99,12 @@ expression: "serde_json::to_string_pretty(&report).expect(\"serializes\")"
     "directory": "/cache/laboro/enrichment",
     "entries": 0,
     "bytes": 0
+  },
+  "embedding_cache": {
+    "status": "ok",
+    "directory": "/cache/laboro/embeddings",
+    "entries": 94,
+    "bytes": 9000000
   },
   "translator_cache": {
     "status": "ok",

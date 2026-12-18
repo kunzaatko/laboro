@@ -1,0 +1,23 @@
+---
+source: src/semantic/index.rs
+expression: "serde_json::to_string_pretty(&payload).expect(\"json\")"
+---
+{
+  "index": {
+    "fingerprint": "deadbeef",
+    "indexed_at": "2026-01-02T03:04:05Z",
+    "level": "document",
+    "parent_hash": "923681675429420113bb340a6095afa277e116112b6e5a76f16e876d45b1b32a",
+    "payload_version": "5"
+  },
+  "links": {
+    "item": "zotero://select/library/items/PARENT01"
+  },
+  "zotero": {
+    "parent_item": {
+      "abstractNote": "Means.",
+      "key": "PARENT01",
+      "title": "A Paper"
+    }
+  }
+}

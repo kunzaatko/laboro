@@ -479,6 +479,7 @@ mod tests {
             bibliography: false,
             references: Vec::new(),
             enrichment: None,
+            units: Vec::new(),
         }
     }
 

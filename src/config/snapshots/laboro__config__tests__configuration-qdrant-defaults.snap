@@ -20,6 +20,5 @@ QdrantConfig {
         query: None,
         fragment: None,
     },
-    collection: "zotero",
     api_key_env: None,
 }

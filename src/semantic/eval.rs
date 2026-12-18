@@ -1,16 +1,20 @@
-//! `index eval`: measures retrieval quality for a hand-written query file.
+//! `index eval`: measures retrieval quality of one or more retrieval profiles for a hand-written
+//! query file.
 //!
 //! Each query runs through [`Searcher::search`], the path `zotero_semantic_search` uses, with the
-//! default filters (so bibliography chunks are excluded). Parsing, matching and the metrics are
-//! pure functions; only [`run`] performs I/O. Nothing is written and no lock is taken.
+//! default filters (so bibliography chunks are excluded), once per profile. Parsing, matching and
+//! the metrics are pure functions; only [`run`] performs I/O. Nothing is written and no lock is
+//! taken.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
+use crate::semantic::profiles::Level;
 use crate::semantic::progress::{Progress, TargetWeight};
-use crate::semantic::search::{SearchError, SearchHit, SearchMode, Searcher, SemanticFilters};
+use crate::semantic::search::{SearchError, SearchHit, Searcher, SemanticFilters};
 use crate::text::safe_text;
 
 /// Hits retrieved per query unless `--limit` says otherwise.
@@ -23,9 +27,10 @@ const TABLE_TEXT_CHARS: usize = 60;
 pub(crate) enum EvalError {
     #[error("invalid query file: {0}")]
     Invalid(String),
-    #[error("search failed for query {index}: {source}")]
+    #[error("search failed for query {index} with profile {profile:?}: {source}")]
     Search {
         index: usize,
+        profile: String,
         #[source]
         source: SearchError,
     },
@@ -106,13 +111,20 @@ pub(crate) fn parse_queries(text: &str) -> Result<Vec<Query>, EvalError> {
         .collect()
 }
 
-/// Whether `hit` is a correct answer: the expected item or attachment (every key the query
-/// names), a page in `pages`, and `contains` in its text when given.
+/// Whether `hit` is a correct answer. A chunk hit needs the expected item or attachment (every key
+/// the query names), a page in `pages`, and `contains` in its text when given; a document hit needs
+/// the expected item.
 pub(crate) fn is_match(query: &Query, hit: &SearchHit) -> bool {
+    if hit.level == Level::Document {
+        return query.item_key.as_deref() == Some(hit.item_key.as_str());
+    }
     query.item_key.as_deref().is_none_or(|key| key == hit.item_key)
         && query.attachment_key.as_deref().is_none_or(|key| hit.attachment_key.as_deref() == Some(key))
         && hit.pages.iter().any(|page| query.pages.contains(page))
-        && query.contains.as_deref().is_none_or(|needle| normalise(&hit.text).contains(needle))
+        && query
+            .contains
+            .as_deref()
+            .is_none_or(|needle| hit.text.as_deref().is_some_and(|text| normalise(text).contains(needle)))
 }
 
 /// The 1-based position of the first matching hit.
@@ -121,7 +133,7 @@ pub(crate) fn first_rank(query: &Query, hits: &[SearchHit]) -> Option<usize> {
 }
 
 /// The outcome of one query.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub(crate) struct QueryResult {
     /// 1-based position in the file.
     pub(crate) index: usize,
@@ -130,6 +142,8 @@ pub(crate) struct QueryResult {
     pub(crate) kind: Option<String>,
     /// Rank of the first matching hit; absent when nothing within the limit matched.
     pub(crate) rank: Option<usize>,
+    /// Wall time of the search, in milliseconds.
+    pub(crate) latency_ms: f64,
 }
 
 /// Fraction of queries found at or above each cutoff.
@@ -152,12 +166,23 @@ pub(crate) struct KindRecall {
     pub(crate) recall_at_10: f64,
 }
 
+/// Search wall time over the queries, in milliseconds.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub(crate) struct Latency {
+    pub(crate) mean_ms: f64,
+    pub(crate) p95_ms: f64,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub(crate) struct Report {
-    pub(crate) mode: SearchMode,
+    pub(crate) profile: String,
     pub(crate) limit: u64,
     pub(crate) recall: Recall,
     pub(crate) mrr: f64,
+    /// nDCG@10 with one relevant answer per query: `1 / log2(1 + rank)` within the top 10.
+    #[serde(rename = "ndcg@10")]
+    pub(crate) ndcg_at_10: f64,
+    pub(crate) latency: Latency,
     /// Only queries with a `kind` are listed.
     pub(crate) by_kind: BTreeMap<String, KindRecall>,
     pub(crate) queries: Vec<QueryResult>,
@@ -175,12 +200,29 @@ fn found_within(results: &[&QueryResult], cutoff: usize) -> f64 {
     fraction(results.iter().filter(|result| result.rank.is_some_and(|rank| rank <= cutoff)).count(), results.len())
 }
 
-/// Computes recall@1/5/10/20, MRR and recall@10 per kind. A query without a rank is a miss at every
-/// cutoff and adds 0 to MRR.
-pub(crate) fn summarize(queries: Vec<QueryResult>, mode: SearchMode, limit: u64) -> Report {
+/// Mean and 95th percentile (nearest rank) of the latencies.
+fn latency(queries: &[QueryResult]) -> Latency {
+    let mut values: Vec<f64> = queries.iter().map(|result| result.latency_ms).collect();
+    values.sort_by(f64::total_cmp);
+    let p95 = values.len().saturating_mul(95).div_ceil(100).saturating_sub(1);
+    Latency {
+        mean_ms: values.iter().sum::<f64>() / values.len().max(1) as f64,
+        p95_ms: values.get(p95).copied().unwrap_or_default(),
+    }
+}
+
+/// Computes recall@1/5/10/20, MRR, nDCG@10, recall@10 per kind and the latency. A query without a
+/// rank is a miss at every cutoff and adds 0 to MRR and nDCG.
+pub(crate) fn summarize(queries: Vec<QueryResult>, profile: &str, limit: u64) -> Report {
     let all: Vec<&QueryResult> = queries.iter().collect();
-    let mrr = all.iter().filter_map(|result| result.rank).map(|rank| 1.0 / rank as f64).sum::<f64>()
-        / all.len().max(1) as f64;
+    let total = all.len().max(1) as f64;
+    let mrr = all.iter().filter_map(|result| result.rank).map(|rank| 1.0 / rank as f64).sum::<f64>() / total;
+    let ndcg_at_10 = all
+        .iter()
+        .filter_map(|result| result.rank.filter(|rank| *rank <= 10))
+        .map(|rank| 1.0 / (rank as f64 + 1.0).log2())
+        .sum::<f64>()
+        / total;
     let mut grouped: BTreeMap<&str, Vec<&QueryResult>> = BTreeMap::new();
     for result in &queries {
         if let Some(kind) = &result.kind {
@@ -200,7 +242,7 @@ pub(crate) fn summarize(queries: Vec<QueryResult>, mode: SearchMode, limit: u64)
         })
         .collect();
     Report {
-        mode,
+        profile: profile.to_owned(),
         limit,
         recall: Recall {
             at_1: found_within(&all, 1),
@@ -209,60 +251,84 @@ pub(crate) fn summarize(queries: Vec<QueryResult>, mode: SearchMode, limit: u64)
             at_20: found_within(&all, 20),
         },
         mrr,
+        ndcg_at_10,
+        latency: latency(&queries),
         by_kind,
         queries,
     }
 }
 
-impl Report {
-    /// A human-readable table: one row per query, then the metrics.
-    pub(crate) fn table(&self) -> String {
-        let mut out = String::new();
-        let _ = writeln!(out, "{:>3}  {:>4}  {:<12}  query", "#", "rank", "kind");
-        for result in &self.queries {
-            let rank = result.rank.map_or_else(|| "-".to_owned(), |rank| rank.to_string());
-            let mut text: String = safe_text(&result.text).chars().take(TABLE_TEXT_CHARS).collect();
-            if result.text.chars().count() > TABLE_TEXT_CHARS {
-                text.push_str("...");
-            }
-            let _ = writeln!(
-                out,
-                "{:>3}  {:>4}  {:<12}  {text}",
-                result.index,
-                rank,
-                safe_text(result.kind.as_deref().unwrap_or("")),
-            );
+/// One table for the reports side by side: a row per query with each profile's rank, then a row
+/// per metric with each profile's value. The reports cover the same queries.
+pub(crate) fn table(reports: &[Report]) -> String {
+    let mut out = String::new();
+    let Some(first) = reports.first() else {
+        return out;
+    };
+    let width = reports.iter().map(|report| report.profile.chars().count()).max().unwrap_or(0).max(8);
+    let header: String = reports.iter().map(|report| format!("  {:>width$}", safe_text(&report.profile))).collect();
+    let _ = writeln!(out, "{:>3}  {:<12}{header}  query", "#", "kind");
+    for (position, result) in first.queries.iter().enumerate() {
+        let ranks: String = reports
+            .iter()
+            .map(|report| {
+                let rank = report.queries.get(position).and_then(|result| result.rank);
+                format!("  {:>width$}", rank.map_or_else(|| "-".to_owned(), |rank| rank.to_string()))
+            })
+            .collect();
+        let mut text: String = safe_text(&result.text).chars().take(TABLE_TEXT_CHARS).collect();
+        if result.text.chars().count() > TABLE_TEXT_CHARS {
+            text.push_str("...");
         }
-        let _ = writeln!(out, "\nmode={} queries={} limit={}", self.mode, self.queries.len(), self.limit);
         let _ = writeln!(
             out,
-            "recall@1={:.3} recall@5={:.3} recall@10={:.3} recall@20={:.3} mrr={:.3}",
-            self.recall.at_1, self.recall.at_5, self.recall.at_10, self.recall.at_20, self.mrr
+            "{:>3}  {:<12}{ranks}  {text}",
+            result.index,
+            safe_text(result.kind.as_deref().unwrap_or(""))
         );
-        if !self.by_kind.is_empty() {
-            let _ = writeln!(out, "\nrecall@10 by kind:");
-            for (kind, stats) in &self.by_kind {
-                let _ =
-                    writeln!(out, "  {:<12} {:.3} ({} queries)", safe_text(kind), stats.recall_at_10, stats.queries);
-            }
-        }
-        out
     }
+    let _ = writeln!(out, "\nqueries={} limit={}\n", first.queries.len(), first.limit);
+    let kinds: std::collections::BTreeSet<&String> = reports.iter().flat_map(|report| report.by_kind.keys()).collect();
+    let kind_labels: Vec<(String, &String)> = kinds
+        .into_iter()
+        .map(|kind| {
+            let count = reports.iter().find_map(|report| report.by_kind.get(kind)).map_or(0, |stats| stats.queries);
+            (format!("recall@10 {} ({count})", safe_text(kind)), kind)
+        })
+        .collect();
+    let label_width = kind_labels.iter().map(|(label, _)| label.chars().count() + 1).max().unwrap_or(0).max(17);
+    let _ = writeln!(out, "{:<label_width$}{header}", "metric");
+    let mut row = |label: &str, value: &dyn Fn(&Report) -> String| {
+        let values: String = reports.iter().map(|report| format!("  {:>width$}", value(report))).collect();
+        let _ = writeln!(out, "{label:<label_width$}{values}");
+    };
+    row("recall@1", &|report| format!("{:.3}", report.recall.at_1));
+    row("recall@5", &|report| format!("{:.3}", report.recall.at_5));
+    row("recall@10", &|report| format!("{:.3}", report.recall.at_10));
+    row("recall@20", &|report| format!("{:.3}", report.recall.at_20));
+    row("mrr", &|report| format!("{:.3}", report.mrr));
+    row("ndcg@10", &|report| format!("{:.3}", report.ndcg_at_10));
+    row("latency mean ms", &|report| format!("{:.0}", report.latency.mean_ms));
+    row("latency p95 ms", &|report| format!("{:.0}", report.latency.p95_ms));
+    for (label, kind) in &kind_labels {
+        row(label, &|report| {
+            report.by_kind.get(*kind).map_or_else(|| "-".to_owned(), |stats| format!("{:.3}", stats.recall_at_10))
+        });
+    }
+    out
 }
 
-/// Runs every query through the search with the default filters and summarizes the ranks. `mode`
-/// overrides `[search].mode`; the report names the mode that ran. Each query is one `progress` target.
+/// Runs every query through each profile with the default filters and summarizes the ranks, one
+/// report per profile in the given order. Each (profile, query) pair is one `progress` target.
 pub(crate) async fn run(
     searcher: &Searcher,
     queries: &[Query],
     limit: u64,
-    mode: Option<SearchMode>,
+    profiles: &[String],
     progress: &dyn Progress,
-) -> Result<Report, EvalError> {
+) -> Result<Vec<Report>, EvalError> {
     let filters = SemanticFilters::default();
-    let mode = searcher.effective_mode(mode);
-    let mut results = Vec::with_capacity(queries.len());
-    let weights: Vec<TargetWeight> = (0..queries.len())
+    let weights: Vec<TargetWeight> = (0..queries.len() * profiles.len())
         .map(|id| TargetWeight {
             id,
             pages: 1,
@@ -272,22 +338,36 @@ pub(crate) async fn run(
         })
         .collect();
     progress.planned(&weights);
-    for (position, query) in queries.iter().enumerate() {
-        progress.started(position, &format!("query {}: {}", position + 1, safe_text(&query.text)));
-        let hits =
-            searcher.search(&query.text, limit, &filters, Some(mode)).await.map_err(|source| EvalError::Search {
-                index: position + 1,
-                source,
+    let mut reports = Vec::with_capacity(profiles.len());
+    for (round, profile) in profiles.iter().enumerate() {
+        let mut results = Vec::with_capacity(queries.len());
+        for (position, query) in queries.iter().enumerate() {
+            let id = round * queries.len() + position;
+            progress.started(id, &format!("{profile}: query {}: {}", position + 1, safe_text(&query.text)));
+            let started = Instant::now();
+            let hits = searcher.search(&query.text, limit, &filters, Some(profile)).await.map_err(|source| {
+                EvalError::Search {
+                    index: position + 1,
+                    profile: profile.clone(),
+                    source,
+                }
             })?;
-        results.push(QueryResult {
-            index: position + 1,
-            text: query.text.clone(),
-            kind: query.kind.clone(),
-            rank: first_rank(query, &hits),
-        });
-        progress.finished(position, None);
+            results.push(QueryResult {
+                index: position + 1,
+                text: query.text.clone(),
+                kind: query.kind.clone(),
+                rank: first_rank(query, &hits),
+                latency_ms: millis(started.elapsed()),
+            });
+            progress.finished(id, None);
+        }
+        reports.push(summarize(results, profile, limit));
     }
-    Ok(summarize(results, mode, limit))
+    Ok(reports)
+}
+
+fn millis(duration: Duration) -> f64 {
+    duration.as_secs_f64() * 1000.0
 }
 
 #[cfg(test)]
@@ -298,15 +378,17 @@ mod tests {
         SearchHit {
             links: None,
             score: 0.5,
+            level: Level::Chunk,
             item_key: item.to_owned(),
             title: None,
             creators: Vec::new(),
             year: None,
             item_type: None,
+            abstract_note: None,
             attachment_key: attachment.map(str::to_owned),
             heading_path: Vec::new(),
             pages: pages.to_vec(),
-            text: text.to_owned(),
+            text: Some(text.to_owned()),
             resources: Vec::new(),
             references: Vec::new(),
         }
@@ -363,6 +445,16 @@ mod tests {
             query("[[query]]\ntext = \"q\"\nitem_key = \"K1\"\npages = [2]\ncontains = \"Bernoulli  numbers\"\n");
         assert!(is_match(&contains, &hit("K1", None, &[2], "The BERNOULLI\nnumbers are")));
         assert!(!is_match(&contains, &hit("K1", None, &[2], "unrelated")));
+
+        let document = |item: &str| SearchHit {
+            level: Level::Document,
+            pages: Vec::new(),
+            text: None,
+            ..hit(item, None, &[], "")
+        };
+        assert!(is_match(&contains, &document("K1")), "a document hit matches on the item alone");
+        assert!(!is_match(&contains, &document("K2")));
+        assert!(!is_match(&by_attachment, &document("K9")), "a document hit names no attachment");
     }
 
     #[test]
@@ -385,6 +477,7 @@ mod tests {
             text: format!("query {index}"),
             kind: kind.map(str::to_owned),
             rank,
+            latency_ms: index as f64 * 10.0,
         }
     }
 
@@ -397,7 +490,7 @@ mod tests {
                 result(3, Some("concept"), Some(5)),
                 result(4, None, None),
             ],
-            SearchMode::Dense,
+            "dense",
             20,
         );
         assert_eq!(
@@ -411,6 +504,11 @@ mod tests {
         );
         let expected_mrr = (1.0 + 1.0 / 12.0 + 0.2) / 4.0;
         assert!((report.mrr - expected_mrr).abs() < 1e-12, "{}", report.mrr);
+        // Ranks 1 and 5 count within the top 10; 12 and the miss add nothing.
+        let expected_ndcg = (1.0 + 1.0 / 6f64.log2()) / 4.0;
+        assert!((report.ndcg_at_10 - expected_ndcg).abs() < 1e-12, "{}", report.ndcg_at_10);
+        assert_eq!(report.latency.mean_ms, 25.0);
+        assert_eq!(report.latency.p95_ms, 40.0);
         assert_eq!(
             report.by_kind,
             BTreeMap::from([
@@ -435,24 +533,29 @@ mod tests {
 
     #[test]
     fn all_misses_score_zero() {
-        let report = summarize(vec![result(1, None, None)], SearchMode::Dense, 20);
+        let report = summarize(vec![result(1, None, None)], "dense", 20);
         assert_eq!((report.recall.at_20, report.mrr), (0.0, 0.0));
         assert!(report.by_kind.is_empty());
     }
 
     #[test]
-    fn report_renders_as_table_and_json() {
-        let report =
-            summarize(vec![result(1, Some("notation"), Some(2)), result(2, None, None)], SearchMode::Keyword, 20);
-        let table = report.table();
-        assert!(table.contains("  1     2  notation      query 1"), "{table}");
-        assert!(table.contains("  2     -                query 2"), "{table}");
-        assert!(table.contains("mode=keyword queries=2 limit=20"), "{table}");
-        assert!(table.contains("recall@1=0.000 recall@5=0.500 recall@10=0.500 recall@20=0.500 mrr=0.250"), "{table}");
-        assert!(table.contains("notation     1.000 (1 queries)"), "{table}");
-        let json = serde_json::to_value(&report).expect("json");
-        assert_eq!(json["mode"], "keyword");
+    fn reports_render_side_by_side_and_as_json() {
+        let dense = summarize(vec![result(1, Some("notation"), Some(2)), result(2, None, None)], "dense", 20);
+        let hybrid = summarize(vec![result(1, Some("notation"), Some(1)), result(2, None, Some(7))], "hybrid", 20);
+        let table = table(&[dense.clone(), hybrid]);
+        assert!(table.contains("  #  kind             dense    hybrid  query"), "{table}");
+        assert!(table.contains("  1  notation             2         1  query 1"), "{table}");
+        assert!(table.contains("  2                       -         7  query 2"), "{table}");
+        assert!(table.contains("queries=2 limit=20"), "{table}");
+        assert!(table.contains("\nmetric                      dense    hybrid\n"), "{table}");
+        assert!(table.contains("\nrecall@10                   0.500     1.000\n"), "{table}");
+        assert!(table.contains("\nmrr                         0.250     0.571\n"), "{table}");
+        assert!(table.contains("\nrecall@10 notation (1)      1.000     1.000\n"), "{table}");
+        let json = serde_json::to_value(&dense).expect("json");
+        assert_eq!(json["profile"], "dense");
         assert_eq!(json["recall"]["@10"], 0.5);
+        assert!(json["ndcg@10"].as_f64().is_some_and(|value| value > 0.3));
+        assert_eq!(json["latency"]["mean_ms"], 15.0);
         assert_eq!(json["queries"][0]["rank"], 2);
         assert!(json["queries"][1]["rank"].is_null());
         assert_eq!(json["by_kind"]["notation"]["recall@10"], 1.0);

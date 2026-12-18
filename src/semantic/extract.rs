@@ -181,6 +181,9 @@ impl TargetRow {
 #[derive(Debug)]
 pub(crate) struct ExtractPlan {
     pub(crate) rows: Vec<TargetRow>,
+    /// The resolved parent items in scope, once each and sorted by key, with or without
+    /// attachments (document points cover them all).
+    pub(crate) parents: Vec<ResolvedParentItem>,
 }
 
 impl ExtractPlan {
@@ -292,6 +295,14 @@ impl<S: IndexingSource> ExtractService<S> {
         let mut rows = Vec::new();
         progress.step(Step::ListingLibrary);
         let parents = self.resolve_parents(selectors, &mut rows).await?;
+        let mut items: BTreeMap<String, ResolvedParentItem> = BTreeMap::new();
+        for parent in &parents {
+            items.entry(parent.key.clone()).or_insert_with(|| ResolvedParentItem {
+                selected_attachment_key: None,
+                prefetched: None,
+                ..parent.clone()
+            });
+        }
         let total = parents.len();
         let mut done = 0;
         progress.step(Step::ListingAttachments {
@@ -351,6 +362,7 @@ impl<S: IndexingSource> ExtractService<S> {
         });
         Ok(ExtractPlan {
             rows,
+            parents: items.into_values().collect(),
         })
     }
 

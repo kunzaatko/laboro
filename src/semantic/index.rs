@@ -1,4 +1,4 @@
-//! Pure indexing functions: attachment fingerprints, point IDs and point payloads.
+//! Pure indexing functions: fingerprints, point IDs and point payloads.
 //!
 //! No I/O lives here; sync passes in everything (including the timestamp) so
 //! outputs are deterministic and snapshot-testable.
@@ -10,20 +10,20 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
-use crate::semantic::embedding::EmbedPart;
 use crate::semantic::links::AttachmentLinks;
 use crate::semantic::mineru::chunker::{Chunk, ChunkingConfig};
+use crate::semantic::profiles::Level;
 use crate::zotero::indexing_source::LibraryIdentity;
 
 /// Bumped whenever the payload layout changes in a way that needs a re-index.
-pub(crate) const PAYLOAD_VERSION: &str = "4";
+pub(crate) const PAYLOAD_VERSION: &str = "5";
 
 /// Fixed application namespace for UUIDv5 point IDs. Never change it.
 const POINT_NAMESPACE: Uuid = Uuid::from_u128(0x6f1b_5c2e_8a4d_4f3b_9c71_2d5e_0a7b_4c19);
 
-/// Everything that makes an attachment's indexed points stale when it changes.
-/// Parent-item metadata is deliberately absent. Field order is the canonical
-/// JSON order and must not change.
+/// Everything that makes an attachment's chunk points in one index stale when it changes.
+/// Parent-item metadata is deliberately absent. Field order is the canonical JSON order and must
+/// not change.
 #[derive(Debug, Clone, Serialize)]
 pub(crate) struct FingerprintInputs<'a> {
     pub(crate) attachment_key: &'a str,
@@ -32,22 +32,39 @@ pub(crate) struct FingerprintInputs<'a> {
     pub(crate) tier: &'a str,
     pub(crate) ocr_mode: &'a str,
     pub(crate) chunker_version: &'a str,
+    /// The index's effective chunking.
     pub(crate) chunking: &'a ChunkingConfig,
     pub(crate) payload_version: &'a str,
-    pub(crate) embedding_base_url: &'a str,
-    pub(crate) embedding_model: &'a str,
-    pub(crate) dimensions: usize,
-    pub(crate) document_prefix: &'a str,
-    pub(crate) embed_parts: &'a [EmbedPart],
     /// The enrichment settings, or null while enrichment is disabled.
     pub(crate) enrichment: Option<Value>,
+    /// The definitions of the index's chunk-level vectors with their endpoints
+    /// ([`crate::semantic::profiles::Profiles::definition`]).
+    pub(crate) vectors: Vec<Value>,
+}
+
+/// Everything that makes an item's document point in one index stale: the item's metadata (its
+/// parent hash) and the index's document-level vectors.
+#[derive(Debug, Clone, Serialize)]
+pub(crate) struct DocumentFingerprintInputs<'a> {
+    pub(crate) item_key: &'a str,
+    pub(crate) parent_hash: &'a str,
+    pub(crate) payload_version: &'a str,
+    pub(crate) vectors: Vec<Value>,
+}
+
+fn sha256_json(value: &impl Serialize) -> String {
+    // Serializing strings, numbers, options and JSON values cannot fail.
+    hex::encode(Sha256::digest(serde_json::to_vec(value).unwrap_or_default()))
 }
 
 /// Lowercase-hex SHA-256 over the canonical JSON of the inputs.
 pub(crate) fn fingerprint(inputs: &FingerprintInputs<'_>) -> String {
-    // Serializing strings, numbers and options into JSON cannot fail.
-    let canonical = serde_json::to_vec(inputs).unwrap_or_default();
-    hex::encode(Sha256::digest(canonical))
+    sha256_json(inputs)
+}
+
+/// Lowercase-hex SHA-256 over the canonical JSON of the inputs.
+pub(crate) fn document_fingerprint(inputs: &DocumentFingerprintInputs<'_>) -> String {
+    sha256_json(inputs)
 }
 
 /// `value` with every object's keys in sorted order, so its serialization is canonical.
@@ -63,54 +80,33 @@ fn sorted(value: &Value) -> Value {
 }
 
 /// Lowercase-hex SHA-256 over the canonical JSON (sorted keys) of the projected parent payload
-/// together with the attachment's shared links (`links.item`, `links.pdf`). It detects parent
-/// edits even where Zotero reports `version: 0` (local, unsynced libraries), and points written
-/// before links existed or under another library identity.
-pub(crate) fn parent_hash(parent_item: &Value, links: &AttachmentLinks) -> String {
-    let hashed = json!({"parent_item": parent_item, "links": links.shared()});
-    // Serializing a JSON value cannot fail.
-    let canonical = serde_json::to_vec(&sorted(&hashed)).unwrap_or_default();
-    hex::encode(Sha256::digest(canonical))
+/// together with the point's shared links (`links.item`, and `links.pdf` for chunk points). It
+/// detects parent edits even where Zotero reports `version: 0` (local, unsynced libraries), and
+/// points written before links existed or under another library identity.
+pub(crate) fn parent_hash(parent_item: &Value, links: &Value) -> String {
+    let hashed = json!({"parent_item": parent_item, "links": links});
+    sha256_json(&sorted(&hashed))
 }
 
 /// Deterministic point ID for chunk `ordinal` of an attachment at a fingerprint.
 pub(crate) fn point_id(library: LibraryIdentity, attachment_key: &str, fingerprint: &str, ordinal: usize) -> String {
-    let name =
-        format!("{}:{}:{attachment_key}:{fingerprint}:{ordinal}", library.library_type.as_str(), library.library_id);
+    let name = format!(
+        "{}:{}:chunk:{attachment_key}:{fingerprint}:{ordinal}",
+        library.library_type.as_str(),
+        library.library_id
+    );
     Uuid::new_v5(&POINT_NAMESPACE, name.as_bytes()).to_string()
 }
 
-/// The text sent to the embedding endpoint for one chunk: the configured parts in fixed order
-/// (title, headings, enrichment, references), each on its own line when non-empty, then a blank
-/// line and the chunk text, behind the document prefix.
-pub(crate) fn document_text(document_prefix: &str, title: &str, parts: &[EmbedPart], chunk: &Chunk) -> String {
-    let mut lines: Vec<String> = Vec::new();
-    if parts.contains(&EmbedPart::Title) && !title.trim().is_empty() {
-        lines.push(title.trim().to_owned());
-    }
-    if parts.contains(&EmbedPart::Headings) && !chunk.heading_path.is_empty() {
-        lines.push(chunk.heading_path.join(" > "));
-    }
-    if parts.contains(&EmbedPart::Enrichment)
-        && let Some(enrichment) = chunk.enrichment.as_deref().map(str::trim).filter(|text| !text.is_empty())
-    {
-        lines.push(enrichment.to_owned());
-    }
-    if parts.contains(&EmbedPart::References) {
-        lines.extend(chunk.references.iter().map(|reference| reference.line()));
-    }
-    if lines.is_empty() {
-        format!("{document_prefix}{}", chunk.text)
-    } else {
-        format!("{document_prefix}{}\n\n{}", lines.join("\n"), chunk.text)
-    }
+/// Deterministic point ID for an item's document point at a fingerprint.
+pub(crate) fn document_point_id(library: LibraryIdentity, item_key: &str, fingerprint: &str) -> String {
+    let name = format!("{}:{}:document:{item_key}:{fingerprint}", library.library_type.as_str(), library.library_id);
+    Uuid::new_v5(&POINT_NAMESPACE, name.as_bytes()).to_string()
 }
 
 /// What the `index` payload root records.
 pub(crate) struct IndexStamp<'a> {
     pub(crate) fingerprint: &'a str,
-    pub(crate) chunker_version: &'a str,
-    pub(crate) embedding_model: &'a str,
     /// RFC 3339.
     pub(crate) indexed_at: &'a str,
 }
@@ -157,14 +153,30 @@ pub(crate) fn compose_payload(
         "zotero": {"parent_item": parent_item, "attachment": attachment},
         "chunk": chunk_root,
         "index": {
+            "level": Level::Chunk.as_str(),
             "fingerprint": stamp.fingerprint,
-            "parent_hash": parent_hash(parent_item, links),
-            "chunker_version": stamp.chunker_version,
+            "parent_hash": parent_hash(parent_item, &links.shared()),
+            "chunker_version": crate::semantic::mineru::chunker::CHUNKER_VERSION,
             "payload_version": PAYLOAD_VERSION,
-            "embedding_model": stamp.embedding_model,
             "indexed_at": stamp.indexed_at,
         },
         "links": links.root(&chunk.pages),
+    })
+}
+
+/// Composes the three-root payload (`zotero.parent_item`, `index`, `links`) of an item's document
+/// point. `links` is the item's `links` root (`{item}`).
+pub(crate) fn compose_document_payload(parent_item: &Value, links: &Value, stamp: &IndexStamp<'_>) -> Value {
+    json!({
+        "zotero": {"parent_item": parent_item},
+        "index": {
+            "level": Level::Document.as_str(),
+            "fingerprint": stamp.fingerprint,
+            "parent_hash": parent_hash(parent_item, links),
+            "payload_version": PAYLOAD_VERSION,
+            "indexed_at": stamp.indexed_at,
+        },
+        "links": links,
     })
 }
 
@@ -178,7 +190,6 @@ mod tests {
     use crate::zotero::indexing_source::LibraryType;
 
     static CHUNKING: LazyLock<ChunkingConfig> = LazyLock::new(ChunkingConfig::default);
-    const PARTS: [EmbedPart; 3] = [EmbedPart::Title, EmbedPart::Headings, EmbedPart::Enrichment];
 
     fn inputs() -> FingerprintInputs<'static> {
         FingerprintInputs {
@@ -190,12 +201,8 @@ mod tests {
             chunker_version: "1",
             chunking: &CHUNKING,
             payload_version: "1",
-            embedding_base_url: "http://localhost:11434/v1",
-            embedding_model: "nomic-embed-text",
-            dimensions: 768,
-            document_prefix: "",
-            embed_parts: &PARTS,
             enrichment: None,
+            vectors: vec![json!({"name": "body", "type": "dense", "embedding": {"model": "m"}})],
         }
     }
 
@@ -205,7 +212,7 @@ mod tests {
         assert_eq!(base, fingerprint(&inputs()));
         assert_eq!(base.len(), 64);
         // Golden value: changing it re-indexes every user's library.
-        assert_eq!(base, "f3826a103d48a59f1af578f34fdf96ae8993c486af22b49981ddd9ddd2157cb0");
+        assert_eq!(base, "57f19c7f10d9c59b3831dce4a21803b35b5dd3817e6f3984876766ba25e33333");
         let larger = ChunkingConfig {
             target_chars: 2400,
             ..ChunkingConfig::default()
@@ -248,14 +255,6 @@ mod tests {
                 ..inputs()
             },
             FingerprintInputs {
-                embed_parts: &[EmbedPart::Title],
-                ..inputs()
-            },
-            FingerprintInputs {
-                embed_parts: &[EmbedPart::Title, EmbedPart::Headings, EmbedPart::Enrichment, EmbedPart::References],
-                ..inputs()
-            },
-            FingerprintInputs {
                 enrichment: Some(json!({"model": "gemma"})),
                 ..inputs()
             },
@@ -272,19 +271,11 @@ mod tests {
                 ..inputs()
             },
             FingerprintInputs {
-                embedding_base_url: "http://other/v1",
+                vectors: vec![json!({"name": "body", "type": "dense", "embedding": {"model": "other"}})],
                 ..inputs()
             },
             FingerprintInputs {
-                embedding_model: "other",
-                ..inputs()
-            },
-            FingerprintInputs {
-                dimensions: 1024,
-                ..inputs()
-            },
-            FingerprintInputs {
-                document_prefix: "passage: ",
+                vectors: Vec::new(),
                 ..inputs()
             },
         ];
@@ -293,13 +284,29 @@ mod tests {
         }
     }
 
+    #[test]
+    fn document_fingerprints_follow_the_metadata_and_the_vectors() {
+        let inputs = |item_key, parent_hash, vectors: Vec<Value>| DocumentFingerprintInputs {
+            item_key,
+            parent_hash,
+            payload_version: PAYLOAD_VERSION,
+            vectors,
+        };
+        let paper = || vec![json!({"name": "paper", "fields": ["title"]})];
+        let base = document_fingerprint(&inputs("ITEM0001", "h1", paper()));
+        assert_eq!(base, document_fingerprint(&inputs("ITEM0001", "h1", paper())));
+        assert_ne!(base, document_fingerprint(&inputs("ITEM0002", "h1", paper())));
+        assert_ne!(base, document_fingerprint(&inputs("ITEM0001", "h2", paper())), "a metadata edit");
+        assert_ne!(base, document_fingerprint(&inputs("ITEM0001", "h1", Vec::new())));
+    }
+
     fn links() -> AttachmentLinks {
         AttachmentLinks::new(LibraryIdentity::new(LibraryType::Users, 42), "PARENT01", "ABCD2345")
     }
 
     #[test]
     fn parent_hash_ignores_key_order_and_detects_edits() {
-        let hash = |parent: Value| parent_hash(&parent, &links());
+        let hash = |parent: Value| parent_hash(&parent, &links().shared());
         let base = hash(json!({"title": "A", "nested": {"b": 1, "a": [1, 2]}, "version": 0}));
         assert_eq!(base.len(), 64);
         assert_eq!(base, hash(json!({"version": 0, "nested": {"a": [1, 2], "b": 1}, "title": "A"})));
@@ -308,20 +315,24 @@ mod tests {
         let group = AttachmentLinks::new(LibraryIdentity::new(LibraryType::Groups, 42), "PARENT01", "ABCD2345");
         assert_ne!(
             base,
-            parent_hash(&json!({"title": "A", "nested": {"b": 1, "a": [1, 2]}, "version": 0}), &group),
+            parent_hash(&json!({"title": "A", "nested": {"b": 1, "a": [1, 2]}, "version": 0}), &group.shared()),
             "another library identity rewrites the links"
         );
     }
 
     #[test]
-    fn point_ids_are_deterministic_uuidv5() {
+    fn point_ids_are_deterministic_uuidv5_and_name_the_level() {
         let library = LibraryIdentity::new(LibraryType::Users, 42);
         let id = point_id(library, "ABCD2345", "deadbeef", 0);
-        assert_eq!(id, "42c43da3-cfbb-5829-b6e9-a57763e6c142", "golden value, never change");
+        let expected = Uuid::new_v5(&POINT_NAMESPACE, b"users:42:chunk:ABCD2345:deadbeef:0").to_string();
+        assert_eq!(id, expected);
         assert_eq!(id, point_id(library, "ABCD2345", "deadbeef", 0));
         assert_ne!(id, point_id(library, "ABCD2345", "deadbeef", 1));
         assert_ne!(id, point_id(library, "ABCD2345", "other", 0));
         assert_ne!(id, point_id(LibraryIdentity::new(LibraryType::Groups, 42), "ABCD2345", "deadbeef", 0));
+        let document = document_point_id(library, "ITEM0001", "deadbeef");
+        assert_eq!(document, Uuid::new_v5(&POINT_NAMESPACE, b"users:42:document:ITEM0001:deadbeef").to_string());
+        assert_ne!(document, document_point_id(library, "ITEM0001", "other"));
     }
 
     fn chunk() -> Chunk {
@@ -339,8 +350,14 @@ mod tests {
             bibliography: false,
             references: Vec::new(),
             enrichment: None,
+            units: Vec::new(),
         }
     }
+
+    const STAMP: IndexStamp<'static> = IndexStamp {
+        fingerprint: "deadbeef",
+        indexed_at: "2026-01-02T03:04:05Z",
+    };
 
     fn compose(chunk: &Chunk) -> Value {
         compose_payload(
@@ -350,18 +367,25 @@ mod tests {
             chunk,
             4,
             Some("4.4.6"),
-            &IndexStamp {
-                fingerprint: "deadbeef",
-                chunker_version: "1",
-                embedding_model: "nomic-embed-text",
-                indexed_at: "2026-01-02T03:04:05Z",
-            },
+            &STAMP,
         )
     }
 
     #[test]
     fn composed_payload_matches_snapshot() {
         insta::assert_snapshot!("point-payload", serde_json::to_string_pretty(&compose(&chunk())).expect("json"));
+    }
+
+    #[test]
+    fn document_payload_matches_snapshot() {
+        let links = json!({"item": "zotero://select/library/items/PARENT01"});
+        let payload = compose_document_payload(
+            &json!({"key": "PARENT01", "title": "A Paper", "abstractNote": "Means."}),
+            &links,
+            &STAMP,
+        );
+        assert!(payload["zotero"].get("attachment").is_none() && payload.get("chunk").is_none());
+        insta::assert_snapshot!("document-point-payload", serde_json::to_string_pretty(&payload).expect("json"));
     }
 
     #[test]
@@ -402,37 +426,5 @@ mod tests {
             json!([{"kind": "equation", "label": "3", "page": 2, "text": "x = y"}])
         );
         assert_eq!(rich["chunk"]["enrichment"], json!("Defines the mean."));
-    }
-
-    #[test]
-    fn document_text_composes_the_configured_parts_in_fixed_order() {
-        let rich = Chunk {
-            heading_path: vec!["2 Methods".into(), "2.1 Data".into()],
-            references: vec![Reference {
-                kind: RefKind::Equation,
-                label: "3".into(),
-                page: 2,
-                text: "x = y".into(),
-            }],
-            enrichment: Some("Defines the mean.".into()),
-            ..chunk()
-        };
-        let all = [EmbedPart::References, EmbedPart::Enrichment, EmbedPart::Headings, EmbedPart::Title];
-        assert_eq!(
-            document_text("passage: ", "A Paper", &all, &rich),
-            "passage: A Paper\n2 Methods > 2.1 Data\nDefines the mean.\nEquation (3): x = y\n\nBody text."
-        );
-        assert_eq!(
-            document_text("", "A Paper", &[EmbedPart::Title, EmbedPart::Headings], &rich),
-            "A Paper\n2 Methods > 2.1 Data\n\nBody text."
-        );
-        assert_eq!(document_text("", "A Paper", &PARTS, &chunk()), "A Paper\n2 Methods\n\nBody text.");
-        assert_eq!(document_text("", "A Paper", &[], &rich), "Body text.", "no parts: the chunk text alone");
-        let bare = Chunk {
-            heading_path: Vec::new(),
-            ..chunk()
-        };
-        assert_eq!(document_text("", "A Paper", &PARTS, &bare), "A Paper\n\nBody text.");
-        assert_eq!(document_text("", " ", &PARTS, &bare), "Body text.");
     }
 }

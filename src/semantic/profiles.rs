@@ -1,0 +1,612 @@
+//! Embedding and retrieval profiles: the resolved `[embeddings.*]`, `[vectors.*]`, `[indexes.*]`,
+//! `[rerankers.*]` and `[retrieval.*]` settings, and what each vector embeds.
+//!
+//! A vector is a composition: chunk-level vectors embed context lines and the chunk parts of
+//! selected MinerU block types; document-level vectors embed labelled Zotero fields. Everything
+//! here is pure; sync and search do the I/O.
+
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use crate::semantic::embedding::EmbeddingConfig;
+use crate::semantic::mineru::chunker::{Chunk, ChunkingConfig};
+use crate::semantic::payload::PARENT_FIELDS;
+use crate::semantic::qdrant::Fusion;
+use crate::semantic::rerank::RerankerConfig;
+
+/// The point level a vector describes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum Level {
+    /// One point per chunk of an attachment.
+    Chunk,
+    /// One point per Zotero item, built from its metadata.
+    Document,
+}
+
+impl Level {
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::Chunk => "chunk",
+            Self::Document => "document",
+        }
+    }
+}
+
+/// A context line of a chunk vector. Variants are in the fixed order lines are composed in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum ContextPart {
+    /// The Zotero item title.
+    Title,
+    /// The item's abstract (`abstractNote`).
+    Abstract,
+    /// The heading path joined by ` > `.
+    Headings,
+    /// LLM-written situating text.
+    Enrichment,
+    /// Resolved cross-references, one line each.
+    References,
+}
+
+impl ContextPart {
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::Title => "title",
+            Self::Abstract => "abstract",
+            Self::Headings => "headings",
+            Self::Enrichment => "enrichment",
+            Self::References => "references",
+        }
+    }
+}
+
+/// The `language` value that turns stemming and language stopwords off.
+pub(crate) const NO_LANGUAGE: &str = "none";
+
+/// Snowball stemmer languages Qdrant's BM25 accepts (lowercase; an unknown name silently means no
+/// stemming, so the configuration rejects it).
+pub(crate) const SNOWBALL_LANGUAGES: &[&str] = &[
+    "arabic",
+    "danish",
+    "dutch",
+    "english",
+    "finnish",
+    "french",
+    "german",
+    "greek",
+    "hungarian",
+    "italian",
+    "norwegian",
+    "portuguese",
+    "romanian",
+    "russian",
+    "spanish",
+    "swedish",
+    "tamil",
+    "turkish",
+];
+
+/// Default BM25 stopwords besides the language's: LaTeX commands that format but name nothing.
+/// Math operators such as `frac`, `sum`, `partial` and `sqrt` are kept.
+pub(crate) const DEFAULT_KEYWORD_STOPWORDS: &[&str] = &[
+    "mathbf",
+    "mathrm",
+    "mathit",
+    "mathcal",
+    "mathbb",
+    "mathsf",
+    "mathtt",
+    "mathfrak",
+    "boldsymbol",
+    "bm",
+    "operatorname",
+    "text",
+    "textrm",
+    "textbf",
+    "textit",
+    "left",
+    "right",
+    "big",
+    "bigl",
+    "bigr",
+    "bigg",
+    "biggl",
+    "biggr",
+    "begin",
+    "end",
+    "array",
+    "aligned",
+    "cases",
+    "matrix",
+    "pmatrix",
+    "bmatrix",
+    "quad",
+    "qquad",
+    "displaystyle",
+    "tag",
+    "nonumber",
+    "label",
+    "hspace",
+    "vspace",
+    "limits",
+];
+
+/// Derived `zotero.parent_item` members a document vector may embed besides [`PARENT_FIELDS`].
+pub(crate) const DERIVED_DOCUMENT_FIELDS: &[&str] = &["year", "creators", "tags"];
+
+/// The settings of a `bm25` vector: Qdrant computes its sparse vector from the text.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(crate) struct Bm25Config {
+    /// A Snowball language for stemming and stopwords, or [`NO_LANGUAGE`].
+    pub(crate) language: String,
+    /// Extra stopwords besides the language's; sorted and distinct.
+    pub(crate) stopwords: Vec<String>,
+}
+
+impl Default for Bm25Config {
+    fn default() -> Self {
+        let mut stopwords: Vec<String> = DEFAULT_KEYWORD_STOPWORDS.iter().map(|word| (*word).to_owned()).collect();
+        stopwords.sort();
+        Self {
+            language: "english".to_owned(),
+            stopwords,
+        }
+    }
+}
+
+/// How a vector's values are computed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum VectorKind {
+    /// An embedding endpoint (`[embeddings.NAME]`) embeds the composed text.
+    Dense {
+        embedding: String,
+    },
+    /// Qdrant's server-side BM25 turns the composed text into a sparse vector.
+    Bm25(Bm25Config),
+}
+
+/// What a vector's text is composed of, by level.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Composition {
+    Chunk {
+        /// MinerU block types whose content is embedded (sorted); `None` means every kept type.
+        blocks: Option<Vec<String>>,
+        /// Context lines, sorted in composition order and distinct.
+        context: Vec<ContextPart>,
+    },
+    Document {
+        /// Zotero fields, one labelled line each, in the configured order.
+        fields: Vec<String>,
+    },
+}
+
+/// One `[vectors.NAME]`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct VectorConfig {
+    pub(crate) name: String,
+    pub(crate) kind: VectorKind,
+    pub(crate) composition: Composition,
+}
+
+impl VectorConfig {
+    pub(crate) const fn level(&self) -> Level {
+        match self.composition {
+            Composition::Chunk {
+                ..
+            } => Level::Chunk,
+            Composition::Document {
+                ..
+            } => Level::Document,
+        }
+    }
+
+    pub(crate) const fn is_dense(&self) -> bool {
+        matches!(self.kind, VectorKind::Dense { .. })
+    }
+
+    /// The text of a chunk vector for `chunk`: its context lines in fixed order (title, abstract,
+    /// headings, enrichment, references), each on its own line when non-empty, then a blank line
+    /// and the selected content. `None` when the vector is not a chunk vector or selects nothing.
+    pub(crate) fn chunk_text(&self, title: &str, abstract_note: &str, chunk: &Chunk) -> Option<String> {
+        let Composition::Chunk {
+            blocks,
+            context,
+        } = &self.composition
+        else {
+            return None;
+        };
+        let content = chunk.selected_text(blocks.as_deref())?;
+        let mut lines: Vec<String> = Vec::new();
+        for part in context {
+            match part {
+                ContextPart::Title => lines.extend(non_empty(title)),
+                ContextPart::Abstract => lines.extend(non_empty(abstract_note)),
+                ContextPart::Headings if !chunk.heading_path.is_empty() => {
+                    lines.push(chunk.heading_path.join(" > "));
+                }
+                ContextPart::Headings => {}
+                ContextPart::Enrichment => lines.extend(chunk.enrichment.as_deref().and_then(non_empty)),
+                ContextPart::References => lines.extend(chunk.references.iter().map(|reference| reference.line())),
+            }
+        }
+        Some(if lines.is_empty() {
+            content
+        } else {
+            format!("{}\n\n{content}", lines.join("\n"))
+        })
+    }
+
+    /// The text of a document vector for an item's `zotero.parent_item` payload: one line per
+    /// configured field that has a value, `field: value` (lists joined by `, `, creators by `; `).
+    /// `None` when the vector is not a document vector or no field has a value.
+    pub(crate) fn document_text(&self, parent_item: &Value) -> Option<String> {
+        let Composition::Document {
+            fields,
+        } = &self.composition
+        else {
+            return None;
+        };
+        let lines: Vec<String> = fields
+            .iter()
+            .filter_map(|field| {
+                let value = match parent_item.get(field)? {
+                    Value::String(text) => text.split_whitespace().collect::<Vec<_>>().join(" "),
+                    Value::Number(number) => number.to_string(),
+                    Value::Array(items) => {
+                        let separator = if field == "creators" {
+                            "; "
+                        } else {
+                            ", "
+                        };
+                        items.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(separator)
+                    }
+                    _ => return None,
+                };
+                (!value.is_empty()).then(|| format!("{field}: {value}"))
+            })
+            .collect();
+        (!lines.is_empty()).then(|| lines.join("\n"))
+    }
+}
+
+fn non_empty(text: &str) -> Option<String> {
+    let text = text.trim();
+    (!text.is_empty()).then(|| text.to_owned())
+}
+
+/// Whether `field` may be embedded by a document vector.
+pub(crate) fn is_document_field(field: &str) -> bool {
+    PARENT_FIELDS.contains(&field) || DERIVED_DOCUMENT_FIELDS.contains(&field)
+}
+
+/// One `[indexes.NAME]`: a Qdrant collection with fixed named vectors.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct IndexConfig {
+    pub(crate) name: String,
+    pub(crate) collection: String,
+    /// Vector names, in configuration order.
+    pub(crate) vectors: Vec<String>,
+    /// `[chunking]` with the index's overrides.
+    pub(crate) chunking: ChunkingConfig,
+}
+
+/// What a reranker sees of each candidate, joined by blank lines in this order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum RerankText {
+    Title,
+    Abstract,
+    Headings,
+    Text,
+}
+
+impl RerankText {
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::Title => "title",
+            Self::Abstract => "abstract",
+            Self::Headings => "headings",
+            Self::Text => "text",
+        }
+    }
+}
+
+/// One prefetch branch of a profile.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Prefetch {
+    pub(crate) vector: String,
+    pub(crate) candidates: u64,
+    /// The points the branch searches: the vector's level unless configured.
+    pub(crate) level: Level,
+}
+
+/// A profile's rerank stage.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RerankStage {
+    pub(crate) reranker: String,
+    pub(crate) candidates: u64,
+    /// Sorted and distinct.
+    pub(crate) text: Vec<RerankText>,
+}
+
+/// A profile's "papers first" stage: the best items by a document vector restrict the search.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct DocumentsStage {
+    pub(crate) vector: String,
+    pub(crate) candidates: u64,
+}
+
+/// One `[retrieval.NAME]`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RetrievalProfile {
+    pub(crate) name: String,
+    pub(crate) description: String,
+    pub(crate) index: String,
+    pub(crate) prefetch: Vec<Prefetch>,
+    /// Present exactly when there are several prefetches.
+    pub(crate) fusion: Option<Fusion>,
+    pub(crate) rerank: Option<RerankStage>,
+    pub(crate) group_by_item: bool,
+    pub(crate) documents: Option<DocumentsStage>,
+}
+
+/// `[retrieval]`: the profiles and the default one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RetrievalConfig {
+    pub(crate) default: String,
+    pub(crate) profiles: BTreeMap<String, RetrievalProfile>,
+}
+
+/// Every resolved profile setting; validated so that every name refers to a defined entry.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Profiles {
+    pub(crate) embeddings: BTreeMap<String, EmbeddingConfig>,
+    pub(crate) vectors: BTreeMap<String, VectorConfig>,
+    pub(crate) indexes: BTreeMap<String, IndexConfig>,
+    pub(crate) rerankers: BTreeMap<String, RerankerConfig>,
+    /// Absent while no profile is configured.
+    pub(crate) retrieval: Option<RetrievalConfig>,
+}
+
+impl Profiles {
+    /// The vectors of `index`, in configuration order.
+    pub(crate) fn vectors_of<'a>(&'a self, index: &'a IndexConfig) -> impl Iterator<Item = &'a VectorConfig> + 'a {
+        index.vectors.iter().filter_map(|name| self.vectors.get(name))
+    }
+
+    /// The embedding endpoint of a dense vector.
+    pub(crate) fn endpoint(&self, vector: &VectorConfig) -> Option<&EmbeddingConfig> {
+        match &vector.kind {
+            VectorKind::Dense {
+                embedding,
+            } => self.embeddings.get(embedding),
+            VectorKind::Bm25(_) => None,
+        }
+    }
+
+    /// The canonical definition of a vector with its endpoint's identity (adapter, base URL, model,
+    /// configured dimensions and document prefix), without scheduling-only keys. Fingerprints and
+    /// the embedding cache hash it.
+    pub(crate) fn definition(&self, vector: &VectorConfig) -> Value {
+        let mut definition = match &vector.composition {
+            Composition::Chunk {
+                blocks,
+                context,
+            } => json!({
+                "name": vector.name,
+                "level": "chunk",
+                "blocks": blocks,
+                "context": context.iter().map(|part| part.as_str()).collect::<Vec<_>>(),
+            }),
+            Composition::Document {
+                fields,
+            } => json!({"name": vector.name, "level": "document", "fields": fields}),
+        };
+        let kind = match &vector.kind {
+            VectorKind::Dense {
+                ..
+            } => json!({
+                "type": "dense",
+                "embedding": self.endpoint(vector).map(|endpoint| {
+                    let mut identity = endpoint.identity();
+                    if let Some(object) = identity.as_object_mut() {
+                        object.insert("document_prefix".into(), json!(endpoint.document_prefix));
+                    }
+                    identity
+                }),
+            }),
+            VectorKind::Bm25(bm25) => json!({"type": "bm25", "language": bm25.language, "stopwords": bm25.stopwords}),
+        };
+        if let (Some(definition), Value::Object(kind)) = (definition.as_object_mut(), kind) {
+            definition.extend(kind);
+        }
+        definition
+    }
+
+    /// The default retrieval profile, when profiles are configured.
+    pub(crate) fn default_profile(&self) -> Option<&RetrievalProfile> {
+        let retrieval = self.retrieval.as_ref()?;
+        retrieval.profiles.get(&retrieval.default)
+    }
+
+    /// A profile by name.
+    pub(crate) fn profile(&self, name: &str) -> Option<&RetrievalProfile> {
+        self.retrieval.as_ref()?.profiles.get(name)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::semantic::mineru::references::{RefKind, Reference};
+
+    fn chunk_vector(blocks: Option<&[&str]>, context: &[ContextPart]) -> VectorConfig {
+        VectorConfig {
+            name: "body".into(),
+            kind: VectorKind::Bm25(Bm25Config::default()),
+            composition: Composition::Chunk {
+                blocks: blocks.map(|blocks| blocks.iter().map(|block| (*block).to_owned()).collect()),
+                context: context.to_vec(),
+            },
+        }
+    }
+
+    fn chunk() -> Chunk {
+        use crate::semantic::mineru::chunker::{ChunkPart, ChunkUnit};
+        let part = |block_type: &str, text: &str| ChunkPart {
+            block_type: block_type.into(),
+            text: text.into(),
+        };
+        Chunk {
+            text: "Body text.\n\n$$x = y$$".into(),
+            heading_path: vec!["2 Methods".into(), "2.1 Data".into()],
+            pages: vec![3],
+            block_types: vec!["text".into(), "equation".into()],
+            boxes: Vec::new(),
+            images: Vec::new(),
+            ordinal: 1,
+            bibliography: false,
+            references: Vec::new(),
+            enrichment: None,
+            units: vec![ChunkUnit {
+                sep: "\n\n",
+                parts: vec![part("text", "Body text."), part("equation", "$$x = y$$")],
+            }],
+        }
+    }
+
+    #[test]
+    fn chunk_text_composes_context_lines_in_fixed_order() {
+        use ContextPart::*;
+        let rich = Chunk {
+            references: vec![Reference {
+                kind: RefKind::Equation,
+                label: "3".into(),
+                page: 2,
+                text: "a = b".into(),
+            }],
+            enrichment: Some("Defines the mean.".into()),
+            ..chunk()
+        };
+        let all = chunk_vector(None, &[Title, Abstract, Headings, Enrichment, References]);
+        assert_eq!(
+            all.chunk_text("A Paper", "We study means.", &rich).as_deref(),
+            Some(
+                "A Paper\nWe study means.\n2 Methods > 2.1 Data\nDefines the mean.\nEquation (3): a = b\n\n\
+                 Body text.\n\n$$x = y$$"
+            )
+        );
+        let defaults = chunk_vector(None, &[Title, Headings, Enrichment]);
+        assert_eq!(
+            defaults.chunk_text("A Paper", "", &chunk()).as_deref(),
+            Some("A Paper\n2 Methods > 2.1 Data\n\nBody text.\n\n$$x = y$$"),
+            "no enrichment: no line"
+        );
+        let body = chunk_vector(None, &[]);
+        assert_eq!(body.chunk_text("A Paper", "", &chunk()).as_deref(), Some(chunk().text.as_str()), "body only");
+        let bare = Chunk {
+            heading_path: Vec::new(),
+            ..chunk()
+        };
+        assert_eq!(
+            chunk_vector(None, &[Title, Headings]).chunk_text("A Paper", "", &bare).as_deref(),
+            Some("A Paper\n\nBody text.\n\n$$x = y$$")
+        );
+        assert_eq!(
+            chunk_vector(None, &[Title]).chunk_text(" ", "", &bare).as_deref(),
+            Some(bare.text.as_str()),
+            "a blank title adds no line"
+        );
+    }
+
+    #[test]
+    fn chunk_text_selects_block_types_and_is_absent_without_content() {
+        let equations = chunk_vector(Some(&["equation"]), &[ContextPart::Headings]);
+        assert_eq!(equations.chunk_text("T", "", &chunk()).as_deref(), Some("2 Methods > 2.1 Data\n\n$$x = y$$"));
+        let tables = chunk_vector(Some(&["table"]), &[ContextPart::Title]);
+        assert_eq!(tables.chunk_text("T", "", &chunk()), None, "an empty selection has no value");
+    }
+
+    fn document_vector(fields: &[&str]) -> VectorConfig {
+        VectorConfig {
+            name: "paper".into(),
+            kind: VectorKind::Dense {
+                embedding: "e".into(),
+            },
+            composition: Composition::Document {
+                fields: fields.iter().map(|field| (*field).to_owned()).collect(),
+            },
+        }
+    }
+
+    #[test]
+    fn document_text_labels_each_field_with_a_value() {
+        let parent = json!({
+            "title": "A  Paper", "abstractNote": "We study\nmeans.", "tags": ["ml", "stats"],
+            "creators": ["Lovelace, Ada", "Turing"], "year": 2019
+        });
+        let vector = document_vector(&["title", "tags", "creators", "year", "abstractNote", "DOI"]);
+        assert_eq!(
+            vector.document_text(&parent).as_deref(),
+            Some(
+                "title: A Paper\ntags: ml, stats\ncreators: Lovelace, Ada; Turing\nyear: 2019\nabstractNote: We study \
+                 means."
+            )
+        );
+        assert_eq!(document_vector(&["DOI"]).document_text(&parent), None, "no value, no point vector");
+        assert_eq!(document_vector(&["title"]).chunk_text("t", "", &chunk()), None, "levels do not mix");
+        assert_eq!(chunk_vector(None, &[]).document_text(&parent), None);
+    }
+
+    #[test]
+    fn definitions_cover_the_endpoint_identity_but_not_scheduling() {
+        let endpoint = EmbeddingConfig::for_test("http://localhost:11434/v1", "m");
+        let mut profiles = Profiles {
+            embeddings: BTreeMap::from([("e".to_owned(), endpoint.clone())]),
+            ..Profiles::default()
+        };
+        let vector = document_vector(&["title"]);
+        let base = profiles.definition(&vector);
+        assert_eq!(base["embedding"]["model"], "m");
+        assert_eq!(base["type"], "dense");
+        assert_eq!(base["level"], "document");
+        let scheduling = EmbeddingConfig {
+            concurrency: 16,
+            batch_size: 7,
+            query_prefix: "q: ".into(),
+            ..endpoint.clone()
+        };
+        profiles.embeddings.insert("e".into(), scheduling);
+        assert_eq!(profiles.definition(&vector), base, "scheduling and query keys are not definition inputs");
+        let prefixed = EmbeddingConfig {
+            document_prefix: "passage: ".into(),
+            ..endpoint
+        };
+        profiles.embeddings.insert("e".into(), prefixed);
+        assert_ne!(profiles.definition(&vector), base);
+        let bm25 = profiles.definition(&chunk_vector(Some(&["text"]), &[ContextPart::Headings]));
+        assert_eq!(bm25["type"], "bm25");
+        assert_eq!(bm25["language"], "english");
+        assert_eq!(bm25["blocks"], json!(["text"]));
+        assert_eq!(bm25["context"], json!(["headings"]));
+    }
+
+    #[test]
+    fn document_fields_are_the_payload_fields() {
+        for field in ["title", "abstractNote", "tags", "creators", "year", "DOI"] {
+            assert!(is_document_field(field), "{field}");
+        }
+        assert!(!is_document_field("collections") && !is_document_field("bogus"));
+    }
+
+    #[test]
+    fn default_stopwords_are_lowercase_single_tokens() {
+        for word in DEFAULT_KEYWORD_STOPWORDS {
+            assert!(!word.is_empty() && word.chars().all(|c| c.is_ascii_lowercase()), "{word}");
+        }
+        assert!(SNOWBALL_LANGUAGES.contains(&Bm25Config::default().language.as_str()));
+    }
+}
