@@ -2,7 +2,7 @@
 
 ## Purpose
 
-TBD - created by archiving change simplify-semantic-index-mvp. Update Purpose after archive.
+Define semantic search over the indexes: the `zotero_semantic_search` MCP tool and its CLI counterpart, retrieval profiles compiled to Qdrant queries with optional reranking, and hits that describe and link their source.
 
 ## Requirements
 

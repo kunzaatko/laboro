@@ -2,7 +2,7 @@
 
 ## Purpose
 
-TBD - created by archiving change simplify-semantic-index-mvp. Update Purpose after archive.
+Define what an indexed point is: how MinerU documents are chunked, what text is embedded, how point IDs are derived, and the payload each point carries, so that points are deterministic and self-describing.
 
 ## Requirements
 

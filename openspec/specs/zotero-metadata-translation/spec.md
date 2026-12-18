@@ -2,7 +2,7 @@
 
 ## Purpose
 
-TBD - created by archiving change metadata-translation. Update Purpose after archive.
+Define adding items by identifier and enriching existing items from the Zotero translation server: identifier recognition, previews by default, filling only empty fields, caching of translator answers, and attaching an open-access PDF.
 
 ## Requirements
 

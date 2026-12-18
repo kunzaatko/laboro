@@ -2,7 +2,7 @@
 
 ## Purpose
 
-TBD - created by archiving change simplify-semantic-index-mvp. Update Purpose after archive.
+Define the `laboro index` commands that turn the PDFs of a Zotero library into Qdrant points and keep them converged: targets and fingerprints, idempotent writes and guarded deletions, locking, dry runs, progress and status reports, and retrieval evaluation.
 
 ## Requirements
 

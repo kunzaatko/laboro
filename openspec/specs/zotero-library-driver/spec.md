@@ -1,7 +1,7 @@
 # zotero-library-driver Specification
 
 ## Purpose
-TBD - created by archiving change refactor-zotero-library-tools-driver. Update Purpose after archive.
+Define the shared driver through which every Zotero read and write goes: client construction from configuration, explicit selection between the local and web APIs, the local write path, and batched reads for indexing selections.
 
 ## Requirements
 

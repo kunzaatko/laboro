@@ -2,7 +2,7 @@
 
 ## Purpose
 
-TBD - created by archiving change add-mcp-resources. Update Purpose after archive.
+Expose read-only MCP resources that let a model learn how to use Laboro and read what it retrieved: server instructions, documentation generated from code constants, the Zotero schema and the configured retrieval profiles, and cached MinerU pages and images linked from search hits.
 
 ## Requirements
 

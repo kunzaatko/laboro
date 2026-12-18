@@ -2,7 +2,7 @@
 
 ## Purpose
 
-TBD - created by archiving change simplify-semantic-index-mvp. Update Purpose after archive.
+Define the strict TOML configuration of Laboro: where the file and cache live, the Zotero, MinerU, Qdrant, translator and model endpoints, the vectors, indexes and retrieval profiles built from them, and the commands that print and locate it.
 
 ## Requirements
 

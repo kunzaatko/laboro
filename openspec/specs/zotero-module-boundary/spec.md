@@ -1,7 +1,7 @@
 # zotero-module-boundary Specification
 
 ## Purpose
-TBD - created by archiving change add-zotero-bounded-context. Update Purpose after archive.
+Keep all Zotero implementation inside the bounded `zotero` module, so that MCP tools and indexing depend only on its capabilities and domain types, never on generated clients or routing.
 
 ## Requirements
 
