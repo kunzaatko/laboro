@@ -1,19 +1,29 @@
 ## Why
 
-While a document is indexed its pages stay at zero on the overall bar and jump to the full count only when every stage has finished, and the extraction bar counts a document's pages only when MinerU returns the result. On a long thesis the bar sits still for minutes and the time estimate is coarse, which matters most when a rented GPU is paid by the minute.
+The live indexing display is hard to read and its numbers are not all genuine:
+
+- The overall bar counts pages a second time next to the extraction bar, and its pages stayed at zero until a document finished every stage.
+- Early versions estimated progress from benchmark defaults rather than from the run; the user rejected anything not measured.
+- Times tick once a second while showing tenths, and their format differs from `index status`.
+- The configuration header wraps on narrow terminals once several indexes or endpoints are configured.
+- Document titles blend into the rest of the line, and the write stage gets a bar although Qdrant writes take milliseconds.
 
 ## What Changes
 
-- With several documents, the overall bar counts each document as its pages times its progress through the stages, weighted by the time per page each stage has taken in the run. Nothing is assumed before it is measured: a document in flight counts once each of its stages has been measured on some document, extraction counts when MinerU returns, and until something has completed the display says there is no time estimate yet.
-- With one document, the page bars are replaced by a spinner naming its step and elapsed time (waiting for MinerU, parsing in MinerU, embedding 20/80, …).
-- Extraction lane entries show how long MinerU has been parsing each document (`Thesis (~300 p) parsing 1m 12s`).
+- **Stage bars:** extraction (pages), enrichment and embedding (queued requests and chunks), each with its own time left once a first unit has completed. No write bar.
+- **Overall row:** a percentage of the estimated total time (elapsed ÷ (elapsed + time left)), with elapsed and time left; the time left is composed stage by stage. A moving wave replaces any bar whose time is not known yet.
+- **Item list:** below the bars, one line per document in flight: spinner, its clock since it was queued, italic title, pages and its stages (`extracted ✓, enriching 10/30, embedding 5/100`). A finished line shows ✓, stops its clock, fades and disappears.
+- **One document:** only its item line and the elapsed time.
+- **Times:** one duration format everywhere, ticking every 100 ms while tenths of a second show.
+- **Header:** indexes and embeddings as a tree, one setting per line.
+- **Other commands:** `extract`, `rebuild`, `eval`, `item enrich` and `item add` use the same layout with their own stages. Piped output is unchanged.
 
 ## Capabilities
 
 ### Modified Capabilities
 
-- `semantic-index-sync`: page-weighted progress advances within documents.
+- `semantic-index-sync`: the live display, its estimates and the header.
 
 ## Impact
 
-`src/delivery/output.rs` (the live progress state), `src/semantic/progress.rs` (events), possibly `src/semantic/mineru/client.rs` (a progress event while polling). Plain (non-terminal) output and JSON are unchanged.
+`src/delivery/{meter,output}.rs`, `src/format.rs`, the event calls in `src/semantic/{sync,extract,eval}.rs` and the translation operation, docs (indexing, items). Piped output, JSON and the summary lines are unchanged.

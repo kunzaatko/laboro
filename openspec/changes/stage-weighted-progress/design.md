@@ -1,39 +1,67 @@
 ## Decisions
 
-### D1. A document's progress is its pages times its weighted stage completion
+### D1. Measure, never assume
 
-For each document in flight: progress = pages × Σ over stages (weight × fraction done), where the stages are extraction, enrichment, embedding and writing, and a stage the document skips (cached extraction, no enrichment) is complete. Fractions: enrichment requests, embedded texts and written points done over queued, already tracked per target; extraction as in D3. A finished document counts its full pages, as today. The overall bar shows the sum over documents.
+Every estimate comes from the run: no default weights, rates or seconds per page. A bar whose time cannot be estimated yet shows a moving wave instead of a bar (indeterminate), and its time left is blank. MinerU reports no progress within a document (checked in its source, see the implementation notes), so a document's extraction counts when its result arrives.
 
-### D2. Stage weights from the run, nothing assumed
+### D2. Stage bars
 
-Each stage's weight is its share of the measured time per page in this run: time spent in the stage divided by pages processed there, over the documents that completed it. There are no default weights: a document in flight counts only once every stage it goes through has been measured on some document; until then only finished documents count. Weights are recomputed on every refresh, so the raw sum may move backwards when they change; the bar is clamped to never decrease.
+| Bar | Counts | Time left, once one unit has completed |
+|---|---|---|
+| extract | pages extracted of pages to extract | mean seconds per page of finished tasks (from MinerU starting to parse to the result) × pages left ÷ tasks running at once (`[mineru].concurrency`, at most the documents left) |
+| enrich | requests done of requests queued so far | mean working time per request (from its start to its answer, not time spent waiting in the queue) × requests left ÷ `[enrichment].concurrency` |
+| embed | chunks embedded of chunks queued so far | mean working time per chunk (a batch's time divided over its chunks) × chunks left ÷ `[embedding].concurrency` |
 
-*Revised after review:* the first implementation started from benchmark-based default weights (extraction 0.7, enrichment 0.1, embedding 0.15, writing 0.05); the user rejected estimates that are not measured in the run.
+A queue that has received nothing yet shows the wave. Writing has no bar: the Qdrant upsert of an attachment's points and the deletion of its stale points take milliseconds.
 
-### D3. Extraction counts when MinerU returns
+### D3. Overall row: share of the estimated total time
 
-MinerU's task status reports no page progress (see the implementation notes), so a document's extraction counts when its result arrives; there is no time-based interpolation. The client still reports when MinerU starts parsing a file, so the display can show how long it has been parsing and the run can measure extraction time without the queue.
+The stages form a pipeline, so the time left is composed from the end of the previous stage:
 
-*Revised after review:* the first implementation interpolated a running extraction from elapsed time and seconds per page (1 s per page until measured), capped at 90%; dropped for the same reason as D2.
+- `extract_end` = the extraction time left.
+- For enrichment: the requests still to come = queued and not done + pages not yet extracted × the mean requests per extracted page; `enrich_end` = max(`extract_end` + the enrichment of the last extracted document, all enrichment still to come at its rate).
+- Embedding the same after enrichment (chunks per page), giving `embed_end`.
+- Time left = the end of the last stage that runs. Stages a run does not have are skipped; a stage whose rate is not measured yet makes the time left unknown.
 
-### D4. Display
+The row shows elapsed ÷ (elapsed + time left) as a percentage bar, with elapsed and time left on the right; while the time left is unknown, a wave and `elapsed, no estimate yet`. The percentage never decreases.
 
-- **One document in the run:** no page bars, since its pages could only jump from 0 to all at its end. A spinner names its step and how long it has run, e.g. `Thesis (~300 p): parsing in MinerU for 1m 12s`, `waiting for MinerU`, `embedding 20/80`.
-- **Several documents:** the overall bar and the stage bars. Extraction lane entries show `Thesis (~300 p) parsing 1m 12s`, or `queued` before MinerU starts. Until some work has completed (the first extraction, or the first finished document) the time left reads `no estimate until a document completes`.
-- Non-terminal output (plain lines) and JSON are unchanged.
+### D4. Item list
 
-## Implementation notes
+Below the bars, one line per document in flight, in the order they were queued: a spinner; a clock since the document was queued for extraction (or for its first stage when it needs none); the title, truncated to the terminal width and italic; its pages; its stages: `extracting` (or `queued` before MinerU parses it), then `extracted ✓, enriching 10/30`, then `…, embedding 5/100`, each stage reaching ✓. A finished document's spinner becomes ✓ and its clock stops; its line fades through darker greys over about a second and is removed, and the lines below move up. A failed document shows ✗ and its error stays in the result lines above. The list is capped at the terminal height minus the bars, ending with `+N more`.
 
-### MinerU task status has no page progress (D3)
+Terminals do not reliably report their background colour, so the fade dims towards dark grey instead of the exact background; without 256 colours the line turns dim and is removed after the same time.
 
-MinerU was not running during implementation, so the check was made against the upstream source (`opendatalab/MinerU`, `master`, December 2026): `mineru/tasks/contracts.py` and `docs/en/usage/tasks.md`. `GET /v1/tasks/{task_id}` returns a `TaskDetailResponse` whose `progress` is `{completed, failed, total}` counted in **files**, not pages; a file's states are `waiting-file`, `pending` (input ready, waiting for parsing resources), `running` (parsing, exporting or saving), `completed`, `failed` and `canceled`. A completed file carries `parse.duration_ms`, measured by the server without upload or queue waits, but nothing reports pages while a file runs. Extraction therefore counts when the result arrives (D3).
+### D5. One document
 
-The MinerU client calls back on every status poll that finds the file `running`, and the extraction lane forwards that as a `Progress::parsing` event. Parsing time starts at the first such poll, so download, upload, `waiting-file` and `pending` time are not counted; the repeated events also redraw the display once per poll interval while a long document runs, since it refreshes on events. A document never seen `running` (finished between two polls) is not part of the extraction measurement.
+A run with one document shows only its item line and the elapsed time: a page bar could only jump from nothing to everything.
 
-### Details the design left open
+### D6. Times
 
-- The progress arithmetic lives in `delivery::meter`, a synchronous struct that takes the `Instant` of every event; `delivery::output` only feeds it events and draws its view. `TargetWeight` gains `enrich` and `embed`, so the meter knows which stages a target skips.
-- A stage "runs" when some target of the run goes through it; weights are normalised over those stages, so `extract` weighs extraction alone and `eval` (no stages) counts a query only when it finishes.
-- Stage times per document: extraction from the first `running` poll to the result; enrichment and embedding from entering the stage until the document moves to a later one (repeated chunkings add their time, their pages count once); writing until the attachment is written.
-- Within enrichment, embedding and writing, the fraction is done over queued units; a stage the document has moved past with nothing queued (for example BM25-only vectors) is complete.
-- The time left still takes the larger of the extraction lane's estimate and the overall one, now from the weighted counts. The overall rate counts only work done: the pages credited for skipped stages took no time, so they are left out of both the rate and the remaining work. Otherwise a run with cached documents would start with a large share done at zero elapsed time and an estimate near zero.
+One duration format for every displayed time, the one `index status` uses: `12.3s`, `4m 05s`, `2h 03m`. The display redraws every 100 ms while some shown time is under a minute (tenths visible), otherwise every second. indicatif's own `{elapsed}` keys are not used.
+
+### D7. Header tree
+
+Indexes and embedding endpoints are printed as trees, one setting per line, so that no line wraps:
+
+```
+indexes
+└─ main → laboro_main
+   ├─ body      qwen3, context: title, headings
+   └─ keywords  bm25 (english)
+embeddings
+└─ qwen3  qwen3-embedding:0.6b at localhost:11434, batch 32, 4 at a time
+```
+
+Long values are truncated to the terminal width on a terminal; piped output keeps them whole.
+
+### D8. Other commands
+
+- `index extract`: the extract bar, the overall row and the item list (stages: extraction only).
+- `index rebuild`: as `sync`.
+- `index eval`: a bar over queries with time left, the overall row, the item list of queries in flight with their profiles.
+- `item enrich` and `item add`: a bar over identifiers looked up, the overall row, the identifiers in flight.
+- Planning steps keep their spinner. Piped or redirected stderr keeps today's plain lines.
+
+### D9. Styling
+
+Titles italic (dim where italics are not supported); stage names in the stage colour; ✓ green, ✗ red; counts and times in the default colour. `NO_COLOR` disables colours and italics, as before.
