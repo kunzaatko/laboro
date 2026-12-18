@@ -18,7 +18,7 @@ body = """
 {% for group, commits in commits | group_by(attribute="group") %}
 ### {{ group | striptags | trim | upper_first }}
 {%- for commit in commits %}
-- {% if commit.scope %}*({{ commit.scope }})* {% endif %}{% if commit.breaking %}[**breaking**] {% endif %}{% if commit.remote.pr_title %}{{ commit.remote.pr_title }}{% else %}{{ commit.message | upper_first }}{% endif %}{% if commit.remote.username %} by [@{{ commit.remote.username }}](https://github.com/{{ commit.remote.username }}){% endif %}{% if commit.remote.pr_number %} in [#{{ commit.remote.pr_number }}]({{ self::remote_url() }}/pull/{{ commit.remote.pr_number }}){% endif %}
+- {% if commit.scope and commit.scope != "openspec" %}*({{ commit.scope }})* {% endif %}{% if commit.breaking %}[**breaking**] {% endif %}{% if commit.remote.pr_title %}{{ commit.remote.pr_title }}{% else %}{{ commit.message | upper_first }}{% endif %}{% if commit.remote.username %} by [@{{ commit.remote.username }}](https://github.com/{{ commit.remote.username }}){% endif %}{% if commit.remote.pr_number %} in [#{{ commit.remote.pr_number }}]({{ self::remote_url() }}/pull/{{ commit.remote.pr_number }}){% endif %}
 {%- endfor %}
 {% endfor %}\n
 """
@@ -41,12 +41,13 @@ commit_parsers = [
   { message = "^fix", group = "<!-- 1 -->Bug Fixes" },
   { message = "^perf", group = "<!-- 2 -->Performance" },
   { message = "^refactor", group = "<!-- 3 -->Refactoring" },
-  { message = "^docs", group = "<!-- 4 -->Documentation" },
-  { message = "^test", group = "<!-- 5 -->Tests" },
-  { message = "^build|^ci", group = "<!-- 6 -->Build and CI" },
+  { message = "^(docs|chore)\\(openspec\\)", group = "<!-- 4 -->Specifications" },
+  { message = "^docs", group = "<!-- 5 -->Documentation" },
+  { message = "^test", group = "<!-- 6 -->Tests" },
+  { message = "^build|^ci", group = "<!-- 7 -->Build and CI" },
   { message = "^chore\\(merge\\)", skip = true },
   { message = "^chore\\(release\\)", skip = true },
-  { message = "^chore", group = "<!-- 7 -->Maintenance" },
+  { message = "^chore", group = "<!-- 8 -->Maintenance" },
   { message = "^revert", skip = true },
 ]
 protect_breaking_commits = true
