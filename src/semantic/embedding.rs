@@ -5,7 +5,8 @@
 //! response `index`. Rate limits (429), server errors (5xx) and connection
 //! failures are retried with a small fixed backoff; everything else fails fast.
 //! At most `[embeddings.NAME].concurrency` requests are in flight per client, shared by
-//! every caller; a retry keeps its slot.
+//! every caller; a retry keeps its slot. Each response's `usage` is returned with the vectors: in
+//! total ([`Tally`]) and split over the batch's texts by length ([`VectorUsage`]).
 
 use std::time::Duration;
 
@@ -16,6 +17,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio::sync::Semaphore;
 
+use crate::semantic::usage::{Kind, Prices, Reported, Tally, VectorUsage};
 use crate::text::safe_text;
 
 /// Text embedded once to learn the model's vector size when `dimensions` is unset.
@@ -55,6 +57,8 @@ pub(crate) struct EmbeddingConfig {
     pub(crate) concurrency: usize,
     pub(crate) query_prefix: String,
     pub(crate) document_prefix: String,
+    /// `price_per_million_tokens` (reporting only; not a fingerprint or cache input).
+    pub(crate) prices: Prices,
 }
 
 impl EmbeddingConfig {
@@ -84,6 +88,7 @@ impl EmbeddingConfig {
             concurrency: 4,
             query_prefix: String::new(),
             document_prefix: String::new(),
+            prices: Prices::default(),
         }
     }
 }
@@ -120,6 +125,16 @@ struct EmbeddingsResponse {
     data: Vec<EmbeddingItem>,
 }
 
+/// What [`EmbeddingClient::embed`] returns: the vectors, each text's share of its request's usage,
+/// and the usage of every request sent.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct Embedded {
+    pub(crate) vectors: Vec<Vec<f32>>,
+    /// Aligned with the texts.
+    pub(crate) shares: Vec<VectorUsage>,
+    pub(crate) spent: Tally,
+}
+
 #[derive(Deserialize)]
 struct EmbeddingItem {
     index: usize,
@@ -145,17 +160,23 @@ impl EmbeddingClient {
         })
     }
 
-    /// The vector size: the configured `dimensions`, else one probe request.
-    pub(crate) async fn resolve_dimension(&self) -> Result<usize, EmbeddingError> {
+    /// The vector size: the configured `dimensions`, else one probe request; with what the probe
+    /// spent.
+    pub(crate) async fn resolve_dimension(&self) -> Result<(usize, Tally), EmbeddingError> {
         if let Some(dimensions) = self.dimensions {
-            return Ok(dimensions as usize);
+            return Ok((dimensions as usize, Tally::default()));
         }
-        let vectors = self.embed(&[PROBE_TEXT.to_owned()]).await?;
-        vectors.first().map(Vec::len).ok_or_else(|| EmbeddingError::Response("empty probe response".into()))
+        let embedded = self.embed(&[PROBE_TEXT.to_owned()]).await?;
+        let size = embedded
+            .vectors
+            .first()
+            .map(Vec::len)
+            .ok_or_else(|| EmbeddingError::Response("empty probe response".into()))?;
+        Ok((size, embedded.spent))
     }
 
     /// Embeds `texts` in batches of `batch_size`, preserving input order.
-    pub(crate) async fn embed(&self, texts: &[String]) -> Result<Vec<Vec<f32>>, EmbeddingError> {
+    pub(crate) async fn embed(&self, texts: &[String]) -> Result<Embedded, EmbeddingError> {
         self.embed_with(texts, &|_| {}).await
     }
 
@@ -165,27 +186,38 @@ impl EmbeddingClient {
         &self,
         texts: &[String],
         embedded: &(dyn Fn(usize) + Sync),
-    ) -> Result<Vec<Vec<f32>>, EmbeddingError> {
+    ) -> Result<Embedded, EmbeddingError> {
         // The futures are built before the stream so that the stream holds no closure over
         // borrowed batches (which would keep callers' futures from being `Send`).
         let requests: Vec<_> =
             texts.chunks(self.batch_size.max(1)).map(|batch| self.embed_reported(batch, embedded)).collect();
-        let batches: Vec<Vec<Vec<f32>>> = stream::iter(requests).buffered(self.concurrency).try_collect().await?;
-        Ok(batches.into_iter().flatten().collect())
+        let batches: Vec<Embedded> = stream::iter(requests).buffered(self.concurrency).try_collect().await?;
+        let mut result = Embedded::default();
+        for batch in batches {
+            result.vectors.extend(batch.vectors);
+            result.shares.extend(batch.shares);
+            result.spent.add(&batch.spent);
+        }
+        Ok(result)
     }
 
+    /// One batch, with its usage split over its texts.
     async fn embed_reported(
         &self,
         batch: &[String],
         embedded: &(dyn Fn(usize) + Sync),
-    ) -> Result<Vec<Vec<f32>>, EmbeddingError> {
-        let vectors = self.embed_batch(batch).await?;
+    ) -> Result<Embedded, EmbeddingError> {
+        let (vectors, reported) = self.embed_batch(batch).await?;
         embedded(batch.len());
-        Ok(vectors)
+        Ok(Embedded {
+            vectors,
+            shares: VectorUsage::shares(&reported, batch),
+            spent: Tally::of(Kind::Embedding, &reported),
+        })
     }
 
     /// One batch request, retried inside its slot of the shared limit.
-    async fn embed_batch(&self, batch: &[String]) -> Result<Vec<Vec<f32>>, EmbeddingError> {
+    async fn embed_batch(&self, batch: &[String]) -> Result<(Vec<Vec<f32>>, Reported), EmbeddingError> {
         let _slot = self
             .requests
             .acquire()
@@ -203,12 +235,12 @@ impl EmbeddingClient {
                     attempt += 1;
                 }
                 Err(error) => return Err(error),
-                Ok(response) => return self.ordered(response, batch.len()),
+                Ok((response, reported)) => return Ok((self.ordered(response, batch.len())?, reported)),
             }
         }
     }
 
-    async fn post(&self, body: &serde_json::Value) -> Result<EmbeddingsResponse, EmbeddingError> {
+    async fn post(&self, body: &serde_json::Value) -> Result<(EmbeddingsResponse, Reported), EmbeddingError> {
         let mut request = self.http.post(&self.endpoint).json(body);
         if let Some(key) = &self.api_key {
             request = request.bearer_auth(key.expose_secret());
@@ -223,7 +255,11 @@ impl EmbeddingClient {
                 body: safe_text(&text.chars().take(200).collect::<String>()),
             });
         }
-        response.json().await.map_err(|error| EmbeddingError::Response(error.without_url().to_string()))
+        let value: serde_json::Value =
+            response.json().await.map_err(|error| EmbeddingError::Response(error.without_url().to_string()))?;
+        let reported = Reported::embedding(&value);
+        let parsed = serde_json::from_value(value).map_err(|error| EmbeddingError::Response(error.to_string()))?;
+        Ok((parsed, reported))
     }
 
     /// Orders the items by `index` and checks count and vector sizes.
@@ -309,8 +345,11 @@ mod tests {
             when.method(POST).path("/v1/embeddings").json_body(json!({"model": "m", "input": ["t2"], "dimensions": 2}));
             then.status(200).json_body(json!({"data": [{"index": 0, "embedding": [2.0, 2.0]}]}));
         });
-        let vectors = client(&server, Some(2), 2, Some("secret")).embed(&texts(3)).await.expect("embeds");
-        assert_eq!(vectors, vec![vec![0.0, 0.0], vec![1.0, 1.0], vec![2.0, 2.0]]);
+        let embedded = client(&server, Some(2), 2, Some("secret")).embed(&texts(3)).await.expect("embeds");
+        assert_eq!(embedded.vectors, vec![vec![0.0, 0.0], vec![1.0, 1.0], vec![2.0, 2.0]]);
+        assert!(embedded.shares.iter().all(|share| !share.is_known()), "no usage reported");
+        assert_eq!(embedded.spent.priced.requests, 2);
+        assert_eq!(embedded.spent.priced.unreported, 2);
         first.assert();
         second.assert();
     }
@@ -322,9 +361,11 @@ mod tests {
             when.method(POST).path("/v1/embeddings").json_body(json!({"model": "m", "input": ["dimension probe"]}));
             then.status(200).json_body(json!({"data": [{"index": 0, "embedding": [0.1, 0.2, 0.3]}]}));
         });
-        assert_eq!(client(&server, None, 32, None).resolve_dimension().await.expect("probe"), 3);
+        let (size, spent) = client(&server, None, 32, None).resolve_dimension().await.expect("probe");
+        assert_eq!((size, spent.total().requests), (3, 1), "the probe is a request");
         mock.assert_calls(1);
-        assert_eq!(client(&server, Some(7), 32, None).resolve_dimension().await.expect("configured"), 7);
+        let (size, spent) = client(&server, Some(7), 32, None).resolve_dimension().await.expect("configured");
+        assert_eq!((size, spent.is_empty()), (7, true));
         mock.assert_calls(1);
     }
 
@@ -398,8 +439,8 @@ mod tests {
         let (one, two) = (texts(4), texts(4));
         let (first, second) = tokio::join!(client.embed_with(&one, &count), client.embed(&two));
         let elapsed = started.elapsed();
-        assert_eq!(first.expect("first").len(), 4);
-        assert_eq!(second.expect("second").len(), 4);
+        assert_eq!(first.expect("first").vectors.len(), 4);
+        assert_eq!(second.expect("second").vectors.len(), 4);
         mock.assert_calls(8);
         assert_eq!(*finished.lock().expect("lock"), 4, "every finished batch is reported");
         assert!(elapsed >= DELAY * 4, "at most two requests in flight: {elapsed:?}");
@@ -420,7 +461,35 @@ mod tests {
                     .json_body(json!({"data": [{"index": 0, "embedding": [index as f32]}]}));
             });
         }
-        let vectors = limited_client(&server, None, 1, None, 4).embed(&texts(4)).await.expect("embeds");
+        let vectors = limited_client(&server, None, 1, None, 4).embed(&texts(4)).await.expect("embeds").vectors;
         assert_eq!(vectors, vec![vec![0.0], vec![1.0], vec![2.0], vec![3.0]]);
+    }
+
+    #[tokio::test]
+    async fn reported_usage_is_split_over_the_batch_and_summed() {
+        let server = MockServer::start();
+        server.mock(|when, then| {
+            when.method(POST).path("/v1/embeddings").json_body(json!({"model": "m", "input": ["aa", "bbbbbb"]}));
+            then.status(200).json_body(json!({
+                "data": [{"index": 0, "embedding": [1.0]}, {"index": 1, "embedding": [2.0]}],
+                "usage": {"prompt_tokens": 8, "total_tokens": 8}}));
+        });
+        // OpenRouter adds the cost it charged.
+        server.mock(|when, then| {
+            when.method(POST).path("/v1/embeddings").json_body(json!({"model": "m", "input": ["c"]}));
+            then.status(200).json_body(json!({
+                "data": [{"index": 0, "embedding": [3.0]}],
+                "usage": {"prompt_tokens": 3, "cost": 0.0004}}));
+        });
+        let texts = vec!["aa".to_owned(), "bbbbbb".to_owned(), "c".to_owned()];
+        let embedded = client(&server, None, 2, None).embed(&texts).await.expect("embeds");
+        let tokens: Vec<Option<u64>> = embedded.shares.iter().map(|share| share.tokens).collect();
+        assert_eq!(tokens, [Some(2), Some(6), Some(3)]);
+        assert_eq!(embedded.shares[2].cost, Some(0.0004));
+        assert_eq!(embedded.shares[0].cost, None, "no cost was reported for the first batch");
+        assert_eq!(embedded.spent.priced.input_tokens, 8);
+        assert_eq!(embedded.spent.charged.input_tokens, 3);
+        assert_eq!(embedded.spent.charged_cost, 0.0004);
+        assert_eq!(embedded.spent.total().requests, 2);
     }
 }

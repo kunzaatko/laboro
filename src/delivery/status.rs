@@ -4,24 +4,28 @@
 //! terminal, a spinner names the step it is on while it collects. Each
 //! section is gathered on its own: a failing service fills its section with the error (naming the
 //! configured URL) and the report goes on. Coverage classifies the listing with the same planner
-//! as `index sync --dry-run`, per index.
+//! as `index sync --dry-run`, per index. Index cost sums what each index's points record in
+//! `index.usage` and estimates what indexing the rest of the scope would cost, by pages.
 
 use std::collections::BTreeMap;
 use std::path::Path;
 
 use serde::Serialize;
 
-use super::output::{ConfigSummary, key_values};
+use super::output::{ConfigSummary, Stream, key_values, title};
 use crate::config::ResolvedConfig;
+use crate::format;
 use crate::semantic::cache::{MineruCache, Usage};
 use crate::semantic::embedding_cache::EmbeddingCache;
 use crate::semantic::enrich;
-use crate::semantic::extract::{ExtractPlan, SelectorUnion};
-use crate::semantic::profiles::IndexConfig;
+use crate::semantic::extract::{ExtractPlan, ExtractService, SelectorUnion, TargetRow};
+use crate::semantic::profiles::{IndexConfig, Level, Profiles, VectorKind};
 use crate::semantic::progress::{Progress, Step};
 use crate::semantic::qdrant::{CollectionStatus, QdrantStore};
 use crate::semantic::sync::{self, Coverage};
+use crate::semantic::usage::{Key, Kind, PriceBook, Recorded, Tally};
 use crate::text::safe_text;
+use crate::zotero::driver::ZoteroDriver;
 
 /// One section: its facts, or the error that prevented gathering them.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -108,10 +112,256 @@ pub(crate) struct StatusReport {
     pub(crate) zotero: Section<Listing>,
     /// By index name.
     pub(crate) coverage: Section<BTreeMap<String, Coverage>>,
+    pub(crate) index_cost: Section<IndexCosts>,
     pub(crate) mineru_cache: Section<CacheSection>,
     pub(crate) enrichment_cache: Section<CacheSection>,
     pub(crate) embedding_cache: Section<CacheSection>,
     pub(crate) translator_cache: Section<CacheSection>,
+}
+
+/// What each index cost to make and what the rest of the scope would cost.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub(crate) struct IndexCosts {
+    /// By index name.
+    pub(crate) indexes: BTreeMap<String, IndexCost>,
+}
+
+/// One index's recorded usage and the estimate for the PDFs in scope it does not cover.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub(crate) struct IndexCost {
+    /// PDF attachments whose points record usage, and the pages they span.
+    pub(crate) attachments: usize,
+    pub(crate) pages: u64,
+    /// Points written before usage was recorded; not counted.
+    pub(crate) points_without_usage: u64,
+    /// Dense vectors, by name.
+    pub(crate) vectors: BTreeMap<String, VectorCost>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) enrichment: Option<EnrichmentCost>,
+    /// What the recorded usage cost; null when a price or a count is missing.
+    pub(crate) cost: Option<f64>,
+    pub(crate) estimate: ScopeEstimate,
+}
+
+/// What is left to index in scope.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub(crate) struct ScopeEstimate {
+    /// PDF attachments not indexed or due for re-indexing, and their pages.
+    pub(crate) pdf_attachments: usize,
+    pub(crate) pages: u64,
+    /// Some page counts are estimated from file sizes.
+    pub(crate) pages_estimated: bool,
+    /// Document points to write.
+    pub(crate) documents: usize,
+    /// The sum of the estimates' costs; null when one is unavailable.
+    pub(crate) cost: Option<f64>,
+}
+
+/// One dense vector's recorded usage and estimate.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub(crate) struct VectorCost {
+    pub(crate) level: Level,
+    pub(crate) endpoint: String,
+    pub(crate) model: String,
+    /// Points that record the vector's usage.
+    pub(crate) points: u64,
+    /// Null when no point records it.
+    pub(crate) tokens: Option<u64>,
+    pub(crate) cost: Option<f64>,
+    /// Chunk vectors: tokens per page of the recorded attachments.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) tokens_per_page: Option<f64>,
+    /// Document vectors: tokens per document point.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) tokens_per_document: Option<f64>,
+    /// Null without a rate (nothing recorded yet).
+    pub(crate) estimate: Option<Estimate>,
+}
+
+/// The recorded enrichment usage and estimate.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub(crate) struct EnrichmentCost {
+    pub(crate) model: String,
+    /// Chunk points that record enrichment usage.
+    pub(crate) points: u64,
+    pub(crate) input_tokens: Option<u64>,
+    pub(crate) output_tokens: Option<u64>,
+    pub(crate) cost: Option<f64>,
+    pub(crate) input_tokens_per_page: Option<f64>,
+    pub(crate) output_tokens_per_page: Option<f64>,
+    pub(crate) estimate: Option<EnrichmentEstimate>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub(crate) struct Estimate {
+    pub(crate) tokens: u64,
+    /// Null when the recorded usage has no cost.
+    pub(crate) cost: Option<f64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub(crate) struct EnrichmentEstimate {
+    pub(crate) input_tokens: u64,
+    pub(crate) output_tokens: u64,
+    pub(crate) cost: Option<f64>,
+}
+
+/// What is left to embed in one index: from the classification and the page counts.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Remaining {
+    pub(crate) pdf_attachments: usize,
+    pub(crate) pages: u64,
+    pub(crate) pages_estimated: bool,
+    pub(crate) documents: usize,
+}
+
+/// Scales `amount` (spent on `basis` units) to `units`.
+fn scale(amount: f64, basis: u64, units: u64) -> Option<f64> {
+    (basis > 0).then(|| amount * units as f64 / basis as f64)
+}
+
+/// Known token counts of recorded shares: absent when no share records them.
+fn known_tokens(tally: &Tally) -> Option<u64> {
+    let total = tally.total();
+    (total.requests > total.unreported).then_some(total.input_tokens)
+}
+
+/// An index's cost from its recorded usage, the configured prices and what is left to embed.
+/// Pure: status reads the collection and counts the pages.
+pub(crate) fn index_cost(
+    profiles: &Profiles,
+    index: &IndexConfig,
+    enrichment_model: Option<&str>,
+    recorded: &Recorded,
+    remaining: &Remaining,
+    prices: &PriceBook,
+) -> IndexCost {
+    let pages = recorded.total_pages();
+    // A part without recorded usage costs nothing in an empty index, and an unknown amount in one
+    // whose points record other usage.
+    let empty = recorded.pages.is_empty() && recorded.documents == 0;
+    let part_cost = |points: u64, key: &Key, tally: &Tally| {
+        if points > 0 {
+            prices.cost(key, tally)
+        } else {
+            empty.then_some(0.0)
+        }
+    };
+    let mut vectors = BTreeMap::new();
+    for vector in profiles.vectors_of(index) {
+        let (
+            VectorKind::Dense {
+                embedding,
+            },
+            Some(endpoint),
+        ) = (&vector.kind, profiles.endpoint(vector))
+        else {
+            continue;
+        };
+        let level = vector.level();
+        let source = match level {
+            Level::Chunk => &recorded.chunk_vectors,
+            Level::Document => &recorded.document_vectors,
+        };
+        let tally = source.get(&vector.name).copied().unwrap_or_default();
+        let key = Key {
+            kind: Kind::Embedding,
+            endpoint: embedding.clone(),
+            model: endpoint.model.clone(),
+            ..Key::default()
+        };
+        let points = tally.total().requests;
+        let tokens = known_tokens(&tally);
+        let cost = part_cost(points, &key, &tally);
+        let (basis, units) = match level {
+            Level::Chunk => (pages, remaining.pages),
+            Level::Document => (recorded.documents, remaining.documents as u64),
+        };
+        let rate = tokens.and_then(|tokens| scale(tokens as f64, basis, 1));
+        let estimate = rate.map(|rate| Estimate {
+            tokens: (rate * units as f64).round() as u64,
+            cost: cost.and_then(|cost| scale(cost, basis, units)),
+        });
+        vectors.insert(
+            vector.name.clone(),
+            VectorCost {
+                level,
+                endpoint: embedding.clone(),
+                model: endpoint.model.clone(),
+                points,
+                tokens,
+                cost,
+                tokens_per_page: rate.filter(|_| level == Level::Chunk),
+                tokens_per_document: rate.filter(|_| level == Level::Document),
+                estimate,
+            },
+        );
+    }
+    let enrichment = enrichment_model.map(|model| {
+        let tally = recorded.enrichment;
+        let key = Key {
+            kind: Kind::Enrichment,
+            endpoint: crate::config::ENRICHMENT_ENDPOINT.to_owned(),
+            model: model.to_owned(),
+            ..Key::default()
+        };
+        let total = tally.total();
+        let points = total.requests;
+        let known = points > total.unreported;
+        let cost = part_cost(points, &key, &tally);
+        let input_rate = known.then(|| scale(total.input_tokens as f64, pages, 1)).flatten();
+        let output_rate = known.then(|| scale(total.output_tokens as f64, pages, 1)).flatten();
+        EnrichmentCost {
+            model: model.to_owned(),
+            points,
+            input_tokens: known.then_some(total.input_tokens),
+            output_tokens: known.then_some(total.output_tokens),
+            cost,
+            input_tokens_per_page: input_rate,
+            output_tokens_per_page: output_rate,
+            estimate: input_rate.zip(output_rate).map(|(input, output)| EnrichmentEstimate {
+                input_tokens: (input * remaining.pages as f64).round() as u64,
+                output_tokens: (output * remaining.pages as f64).round() as u64,
+                cost: cost.and_then(|cost| scale(cost, pages, remaining.pages)),
+            }),
+        }
+    });
+    let costs = vectors.values().map(|vector| vector.cost).chain(enrichment.iter().map(|enrichment| enrichment.cost));
+    let estimates = vectors
+        .values()
+        .map(|vector| {
+            let needed = match vector.level {
+                Level::Chunk => remaining.pages > 0,
+                Level::Document => remaining.documents > 0,
+            };
+            if needed {
+                vector.estimate.and_then(|estimate| estimate.cost)
+            } else {
+                Some(0.0)
+            }
+        })
+        .chain(enrichment.iter().map(|enrichment| {
+            if remaining.pages > 0 {
+                enrichment.estimate.and_then(|estimate| estimate.cost)
+            } else {
+                Some(0.0)
+            }
+        }));
+    IndexCost {
+        attachments: recorded.pages.len(),
+        pages,
+        points_without_usage: recorded.unrecorded,
+        cost: costs.sum(),
+        estimate: ScopeEstimate {
+            pdf_attachments: remaining.pdf_attachments,
+            pages: remaining.pages,
+            pages_estimated: remaining.pages_estimated,
+            documents: remaining.documents,
+            cost: estimates.sum(),
+        },
+        vectors,
+        enrichment,
+    }
 }
 
 /// Gathers every section for the indexes named in `index_names` (all when empty), naming each step
@@ -152,22 +402,32 @@ pub(crate) async fn gather(
 
     let zotero_url = resolved.zotero_capability_value(None).local_base_url;
     progress.step(Step::ConnectingZotero);
-    let plan = match super::cli::extract_service(resolved, false).await {
+    let service = super::cli::extract_service(resolved, false).await;
+    let plan = match &service {
         Ok(service) => service.plan(selectors, progress).await.map_err(anyhow::Error::from),
-        Err(error) => Err(error),
+        Err(error) => Err(anyhow::anyhow!("{error:#}")),
     }
     .map_err(|error| format!("Zotero at {zotero_url}: {error:#}"));
     let zotero = match &plan {
         Ok(plan) => Section::Ok(Listing::of(plan)),
         Err(error) => Section::error(error),
     };
-    let coverage = match (&plan, &store, qdrant.ok(), &indexes) {
-        (Err(_), ..) => Section::error("needs the Zotero listing (see the zotero section)"),
-        (_, Err(_), ..) | (_, _, None, _) | (.., Err(_)) => Section::error("needs Qdrant (see the qdrant section)"),
-        (Ok(plan), Ok(store), Some(_), Ok(indexes)) => {
-            match coverage(resolved, plan, store, indexes, selectors, progress).await {
-                Ok(coverage) => Section::Ok(coverage),
-                Err(error) => Section::error(format!("{error:#}")),
+    let (coverage, index_cost) = match (&plan, &store, qdrant.ok(), &indexes, &service) {
+        (Err(_), ..) | (.., Err(_)) => {
+            let error = "needs the Zotero listing (see the zotero section)";
+            (Section::error(error), Section::error(error))
+        }
+        (_, Err(_), ..) | (_, _, None, ..) | (_, _, _, Err(_), _) => {
+            let error = "needs Qdrant (see the qdrant section)";
+            (Section::error(error), Section::error(error))
+        }
+        (Ok(plan), Ok(store), Some(_), Ok(indexes), Ok(service)) => {
+            match coverage(resolved, service, plan, store, indexes, selectors, progress).await {
+                Ok((coverage, costs)) => (Section::Ok(coverage), costs),
+                Err(error) => {
+                    let error = format!("{error:#}");
+                    (Section::error(&error), Section::error(error))
+                }
             }
         }
     };
@@ -205,6 +465,7 @@ pub(crate) async fn gather(
         qdrant,
         zotero,
         coverage,
+        index_cost,
         mineru_cache,
         enrichment_cache,
         embedding_cache,
@@ -235,15 +496,17 @@ async fn qdrant_status(
 }
 
 /// Classifies the listing against each index's collection like a dry run, with the deletion guard
-/// lifted so that every indexed attachment and item missing from the library is counted.
+/// lifted so that every indexed attachment and item missing from the library is counted; then
+/// reads what each index's points record in `index.usage` and counts the pages left to embed.
 async fn coverage(
     resolved: &ResolvedConfig,
+    service: &ExtractService<ZoteroDriver>,
     plan: &ExtractPlan,
     store: &QdrantStore,
     indexes: &[IndexConfig],
     selectors: &SelectorUnion,
     progress: &dyn Progress,
-) -> anyhow::Result<BTreeMap<String, Coverage>> {
+) -> anyhow::Result<(BTreeMap<String, Coverage>, Section<IndexCosts>)> {
     progress.step(Step::ReadingCollection);
     let mut states = Vec::with_capacity(indexes.len());
     for index in indexes {
@@ -258,11 +521,65 @@ async fn coverage(
         indexes,
     };
     let classification = sync::classify_targets(plan, &states, &settings, selectors.all, true);
-    Ok(indexes
+    let coverage: BTreeMap<String, Coverage> = indexes
         .iter()
         .enumerate()
         .map(|(position, index)| (index.name.clone(), classification.coverage(position)))
-        .collect())
+        .collect();
+
+    // Page counts of every target some index would embed, counted once.
+    let to_embed: Vec<Vec<&TargetRow>> = (0..indexes.len()).map(|position| classification.to_embed(position)).collect();
+    let mut unique: Vec<&TargetRow> = Vec::new();
+    for row in to_embed.iter().flatten() {
+        if !unique.iter().any(|seen| seen.attachment_key == row.attachment_key) {
+            unique.push(row);
+        }
+    }
+    let targets: Vec<(usize, &TargetRow)> = unique.iter().copied().enumerate().collect();
+    let counts: BTreeMap<&str, crate::semantic::pages::PageCount> = service
+        .weigh(&targets, progress)
+        .await
+        .into_iter()
+        .filter_map(|(id, count)| Some((unique.get(id)?.attachment_key.as_str(), count)))
+        .collect();
+
+    progress.step(Step::ReadingCollection);
+    let prices = resolved.price_book();
+    let mut costs = BTreeMap::new();
+    for (index, rows) in indexes.iter().zip(&to_embed) {
+        let collection = store.for_collection(&index.collection);
+        let mut recorded = Recorded::default();
+        if collection.collection_exists().await? {
+            collection.scroll_usage(&mut |payload| recorded.add(payload)).await?;
+        }
+        let mut remaining = Remaining {
+            pdf_attachments: rows.len(),
+            documents: coverage
+                .get(&index.name)
+                .and_then(|coverage| coverage.documents.as_ref())
+                .map_or(0, |documents| documents.to_write),
+            ..Remaining::default()
+        };
+        for row in rows {
+            if let Some(count) = counts.get(row.attachment_key.as_str()) {
+                remaining.pages += u64::from(count.pages);
+                remaining.pages_estimated |= count.estimated;
+            }
+        }
+        let cost = index_cost(
+            resolved.profiles(),
+            index,
+            enrichment.as_ref().map(|config| config.model.as_str()),
+            &recorded,
+            &remaining,
+            &prices,
+        );
+        costs.insert(index.name.clone(), cost);
+    }
+    let costs = IndexCosts {
+        indexes: costs,
+    };
+    Ok((coverage, Section::Ok(costs)))
 }
 
 async fn cache_section(
@@ -285,6 +602,7 @@ impl StatusReport {
         self.qdrant.ok().is_none()
             || self.zotero.ok().is_none_or(|listing| listing.failed > 0)
             || self.coverage.ok().is_none()
+            || self.index_cost.ok().is_none()
             || self.mineru_cache.ok().is_none()
             || self.enrichment_cache.ok().is_none()
             || self.embedding_cache.ok().is_none()
@@ -302,18 +620,19 @@ impl StatusReport {
         };
         let mut rows = self.configuration.rows();
         rows.push(("scope", scope));
-        let mut out = format!("laboro index status\n{}", key_values(&rows));
+        let mut out =
+            format!("{}\n{}", title("laboro index status", Stream::Stdout), key_values(&rows, Stream::Stdout));
         section(&mut out, "Qdrant", &self.qdrant, |status| {
             let mut rows = vec![("server".to_owned(), status.server_version.clone())];
             for (name, collection) in &status.indexes {
                 let state = if !collection.exists {
                     "does not exist".to_owned()
                 } else if collection.differences.is_empty() {
-                    format!("{} points, vectors match", collection.points.unwrap_or(0))
+                    format!("{}, vectors match", format::counted(collection.points.unwrap_or(0), "point"))
                 } else {
                     format!(
-                        "{} points, vectors differ ({}); run `laboro index rebuild --index {name}`",
-                        collection.points.unwrap_or(0),
+                        "{}, vectors differ ({}); run `laboro index rebuild --index {name}`",
+                        format::counted(collection.points.unwrap_or(0), "point"),
                         collection.differences.join("; ")
                     )
                 };
@@ -323,41 +642,48 @@ impl StatusReport {
         });
         section(&mut out, "Zotero", &self.zotero, |listing| {
             vec![
-                ("PDF attachments".to_owned(), listing.pdf_attachments.to_string()),
-                ("skipped".to_owned(), listing.skipped.to_string()),
-                ("failed lookups".to_owned(), listing.failed.to_string()),
+                ("PDF attachments".to_owned(), format::count(listing.pdf_attachments as u64)),
+                ("skipped".to_owned(), format::count(listing.skipped as u64)),
+                ("failed lookups".to_owned(), format::count(listing.failed as u64)),
             ]
         });
         section(&mut out, "Coverage", &self.coverage, |coverage| {
             let mut rows = Vec::new();
             for (name, coverage) in coverage {
-                let share = coverage.up_to_date_percent.map_or_else(String::new, |percent| format!(" ({percent:.1}%)"));
+                let share = coverage
+                    .up_to_date_percent
+                    .map_or_else(String::new, |percent| format!(" ({})", format::percent(percent / 100.0)));
                 let mut parts = vec![
-                    format!("{} up to date{share}", coverage.up_to_date),
-                    format!("{} to re-index", coverage.reindex),
-                    format!("{} metadata updates", coverage.update_metadata),
-                    format!("{} not indexed", coverage.not_indexed),
+                    format!("{} up to date{share}", format::count(coverage.up_to_date as u64)),
+                    format!("{} to re-index", format::count(coverage.reindex as u64)),
+                    format!("{} metadata updates", format::count(coverage.update_metadata as u64)),
+                    format!("{} not indexed", format::count(coverage.not_indexed as u64)),
                 ];
                 if self.scope.all {
                     parts.push(coverage.no_longer_in_library.map_or_else(
                         || "not in library unknown (incomplete listing)".to_owned(),
-                        |count| format!("{count} not in library"),
+                        |count| format!("{} not in library", format::count(count as u64)),
                     ));
                 }
                 rows.push((format!("{name} chunks"), parts.join(", ")));
                 if let Some(documents) = &coverage.documents {
                     let mut parts = vec![
-                        format!("{} of {} up to date", documents.up_to_date, documents.items),
-                        format!("{} to write", documents.to_write),
+                        format!(
+                            "{} of {} up to date",
+                            format::count(documents.up_to_date as u64),
+                            format::count(documents.items as u64)
+                        ),
+                        format!("{} to write", format::count(documents.to_write as u64)),
                     ];
                     if let Some(count) = documents.no_longer_in_library {
-                        parts.push(format!("{count} not in library"));
+                        parts.push(format!("{} not in library", format::count(count as u64)));
                     }
                     rows.push((format!("{name} documents"), parts.join(", ")));
                 }
             }
             rows
         });
+        section(&mut out, "Index cost", &self.index_cost, cost_rows);
         section(&mut out, "MinerU cache", &self.mineru_cache, |cache| cache_rows(cache, "results"));
         section(&mut out, "Enrichment cache", &self.enrichment_cache, |cache| cache_rows(cache, "outputs"));
         section(&mut out, "Embedding cache", &self.embedding_cache, |cache| cache_rows(cache, "vector files"));
@@ -366,34 +692,225 @@ impl StatusReport {
     }
 }
 
+/// Per index: each dense vector and the enrichment with what is recorded and its rate, then the
+/// estimate for the rest of the scope, then the index's totals.
+fn cost_rows(costs: &IndexCosts) -> Vec<(String, String)> {
+    let cost = crate::format::usd;
+    let mut rows = Vec::new();
+    for (name, index) in &costs.indexes {
+        for (vector, usage) in &index.vectors {
+            let label = format!("{name} › {vector} › {}", usage.endpoint);
+            let recorded = match usage.tokens {
+                Some(tokens) => format!(
+                    "{} in {}, {}",
+                    format::counted(tokens, "token"),
+                    format::counted(usage.points, "point"),
+                    cost(usage.cost)
+                ),
+                None => "no usage recorded".to_owned(),
+            };
+            let per = match (usage.tokens_per_page, usage.tokens_per_document) {
+                (Some(rate_), _) => format!("; {} tokens per page", format::rate(rate_)),
+                (_, Some(rate_)) => format!("; {} tokens per document", format::rate(rate_)),
+                _ => String::new(),
+            };
+            rows.push((label, format!("{recorded}{per}")));
+            let (units, noun) = match usage.level {
+                Level::Chunk => (index.estimate.pages, "pages"),
+                Level::Document => (index.estimate.documents as u64, "documents"),
+            };
+            if units > 0 {
+                let estimate = usage.estimate.map_or_else(
+                    || "unavailable (nothing recorded yet)".to_owned(),
+                    |estimate| {
+                        format!(
+                            "{}, {} for {} {noun}",
+                            format::counted(estimate.tokens, "token"),
+                            cost(estimate.cost),
+                            format::count(units)
+                        )
+                    },
+                );
+                rows.push(("  estimate".to_owned(), estimate));
+            }
+        }
+        if let Some(enrichment) = &index.enrichment {
+            let label = format!("{name} › enrichment › {}", safe_text(&enrichment.model));
+            let recorded = match (enrichment.input_tokens, enrichment.output_tokens) {
+                (Some(input), Some(output)) => format!(
+                    "{} in, {} out tokens in {}, {}",
+                    format::count(input),
+                    format::count(output),
+                    format::counted(enrichment.points, "point"),
+                    cost(enrichment.cost)
+                ),
+                _ => "no usage recorded".to_owned(),
+            };
+            let per = match (enrichment.input_tokens_per_page, enrichment.output_tokens_per_page) {
+                (Some(input), Some(output)) => {
+                    format!("; {} in, {} out per page", format::rate(input), format::rate(output))
+                }
+                _ => String::new(),
+            };
+            rows.push((label, format!("{recorded}{per}")));
+            if index.estimate.pages > 0 {
+                let estimate = enrichment.estimate.map_or_else(
+                    || "unavailable (nothing recorded yet)".to_owned(),
+                    |estimate| {
+                        format!(
+                            "{} in, {} out tokens, {} for {}",
+                            format::count(estimate.input_tokens),
+                            format::count(estimate.output_tokens),
+                            cost(estimate.cost),
+                            format::counted(index.estimate.pages, "page")
+                        )
+                    },
+                );
+                rows.push(("  estimate".to_owned(), estimate));
+            }
+        }
+        let mut total = format!(
+            "{} for {} ({})",
+            cost(index.cost),
+            counted(index.attachments, "PDF"),
+            counted(index.pages, "page")
+        );
+        if index.points_without_usage > 0 {
+            let points = counted(index.points_without_usage, "point");
+            total.push_str(&format!("; {points} indexed before usage was recorded"));
+        }
+        rows.push((format!("{name} cost"), total));
+        let estimated = if index.estimate.pages_estimated {
+            " (some page counts estimated)"
+        } else {
+            ""
+        };
+        rows.push((
+            format!("{name} to index"),
+            format!(
+                "{} ({}{estimated}), {}: {}",
+                counted(index.estimate.pdf_attachments, "PDF"),
+                counted(index.estimate.pages, "page"),
+                counted(index.estimate.documents, "document"),
+                cost(index.estimate.cost)
+            ),
+        ));
+    }
+    rows
+}
+
+/// `1 PDF`, `2 PDFs`, `1.2K pages`.
+fn counted(count: impl TryInto<u64>, noun: &str) -> String {
+    format::counted(count.try_into().unwrap_or(u64::MAX), noun)
+}
+
 fn cache_rows(cache: &CacheSection, noun: &str) -> Vec<(String, String)> {
     vec![
-        ("entries".to_owned(), format!("{} {noun}, {}", cache.usage.entries, indicatif::HumanBytes(cache.usage.bytes))),
+        (
+            "entries".to_owned(),
+            format!("{} {noun}, {}", format::count(cache.usage.entries), format::bytes(cache.usage.bytes)),
+        ),
         ("directory".to_owned(), cache.directory.clone()),
     ]
 }
 
-fn section<T>(out: &mut String, title: &str, section: &Section<T>, rows: impl FnOnce(&T) -> Vec<(String, String)>) {
+fn section<T>(out: &mut String, heading: &str, section: &Section<T>, rows: impl FnOnce(&T) -> Vec<(String, String)>) {
     out.push('\n');
-    out.push_str(title);
+    out.push_str(&title(heading, Stream::Stdout));
     out.push('\n');
     match section {
         Section::Ok(value) => {
             let rows = rows(value);
             let rows: Vec<(&str, String)> = rows.iter().map(|(label, value)| (label.as_str(), value.clone())).collect();
-            out.push_str(&key_values(&rows));
+            out.push_str(&key_values(&rows, Stream::Stdout));
         }
         Section::Error {
             error,
-        } => out.push_str(&key_values(&[("error", error.clone())])),
+        } => out.push_str(&key_values(&[("error", error.clone())], Stream::Stdout)),
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
     use crate::delivery::output::{EndpointSummary, IndexSummary};
     use crate::semantic::qdrant::VectorSchema;
+    use crate::semantic::usage::Prices;
+
+    fn prices() -> PriceBook {
+        PriceBook {
+            prices: BTreeMap::from([(
+                (Kind::Embedding, "qwen3".to_owned()),
+                (
+                    "qwen3-embedding:0.6b".to_owned(),
+                    Prices {
+                        per_million_input_tokens: Some(0.02),
+                        ..Prices::default()
+                    },
+                ),
+            )]),
+        }
+    }
+
+    /// The spec's partly indexed library: 100 PDFs of 1000 pages with 400,000 `body` tokens, and
+    /// 50 PDFs of 600 pages not indexed.
+    fn partly_indexed() -> IndexCost {
+        let profiles = crate::config::sample_profiles();
+        let mut recorded = Recorded::default();
+        for n in 0..100 {
+            recorded.add(&json!({"zotero": {"attachment": {"key": format!("A{n:03}")}}, "chunk": {"pages": [10]},
+                "index": {"level": "chunk", "usage": {"vectors": {"body": {"tokens": 4000}}}}}));
+        }
+        for _ in 0..10 {
+            recorded.add(&json!({"index": {"level": "document", "usage": {"vectors": {"paper": {"tokens": 100}}}}}));
+        }
+        recorded.add(&json!({"index": {"level": "chunk"}}));
+        let remaining = Remaining {
+            pdf_attachments: 50,
+            pages: 600,
+            pages_estimated: false,
+            documents: 5,
+        };
+        index_cost(&profiles, &profiles.indexes["main"], Some("gemma4:e2b"), &recorded, &remaining, &prices())
+    }
+
+    #[test]
+    fn index_cost_reports_rates_and_estimates_the_rest_by_pages() {
+        let cost = partly_indexed();
+        assert_eq!((cost.attachments, cost.pages, cost.points_without_usage), (100, 1000, 1));
+        let body = &cost.vectors["body"];
+        assert_eq!((body.points, body.tokens, body.tokens_per_page), (100, Some(400_000), Some(400.0)));
+        let estimate = body.estimate.expect("estimate");
+        assert_eq!(estimate.tokens, 240_000);
+        assert!((estimate.cost.expect("priced") - 0.0048).abs() < 1e-12);
+        let paper = &cost.vectors["paper"];
+        assert_eq!((paper.tokens_per_document, paper.estimate.map(|e| e.tokens)), (Some(100.0), Some(500)));
+        assert!(!cost.vectors.contains_key("keywords"), "BM25 is computed by Qdrant");
+        let enrichment = cost.enrichment.as_ref().expect("enrichment is configured");
+        assert_eq!((enrichment.points, enrichment.estimate), (0, None), "nothing recorded: no estimate");
+        assert!((body.cost.expect("priced") - 0.008).abs() < 1e-12);
+        assert_eq!(enrichment.cost, None, "enrichment is configured but not recorded");
+        assert_eq!(cost.cost, None);
+        assert_eq!(cost.estimate.cost, None, "the enrichment estimate is unavailable");
+    }
+
+    #[test]
+    fn nothing_indexed_has_no_estimate() {
+        let profiles = crate::config::sample_profiles();
+        let remaining = Remaining {
+            pdf_attachments: 3,
+            pages: 30,
+            pages_estimated: true,
+            documents: 3,
+        };
+        let cost = index_cost(&profiles, &profiles.indexes["main"], None, &Recorded::default(), &remaining, &prices());
+        assert_eq!(cost.vectors["body"].estimate, None);
+        assert_eq!(cost.vectors["body"].tokens, None);
+        assert_eq!(cost.estimate.cost, None);
+        assert_eq!(cost.cost, Some(0.0), "an empty index cost nothing");
+    }
 
     fn report() -> StatusReport {
         StatusReport {
@@ -468,6 +985,9 @@ mod tests {
                 });
                 coverage
             })])),
+            index_cost: Section::Ok(IndexCosts {
+                indexes: BTreeMap::from([("main".to_owned(), partly_indexed())]),
+            }),
             mineru_cache: Section::Ok(CacheSection {
                 directory: "/cache/laboro/mineru".into(),
                 usage: Usage {
@@ -516,7 +1036,7 @@ mod tests {
         assert_eq!(json["mineru_cache"]["entries"], 47);
         let text = report.text();
         assert!(text.contains("Qdrant\n  error  Qdrant at http://localhost:6334: connection refused\n"), "{text}");
-        assert!(text.contains("MinerU cache\n  entries    47 results, 117.74 MiB\n"), "{text}");
+        assert!(text.contains("MinerU cache\n  entries    47 results, 117.7 MiB\n"), "{text}");
     }
 
     #[test]
@@ -540,14 +1060,23 @@ mod tests {
         assert!(text.contains("  profiles       hybrid, papers\n  scope          --all\n"), "{text}");
         assert!(
             text.contains(
-                "  main chunks     40 up to date (80.0%), 3 to re-index, 0 metadata updates, 7 not indexed, 1 not in \
+                "  main chunks     40 up to date (80%), 3 to re-index, 0 metadata updates, 7 not indexed, 1 not in \
                  library\n"
             ),
             "{text}"
         );
         assert!(text.contains("  main documents  58 of 60 up to date, 2 to write, 0 not in library\n"), "{text}");
-        assert!(text.contains("  index main  laboro_main 5120 points, vectors match\n"), "{text}");
-        assert!(text.contains("Embedding cache\n  entries    94 vector files, 8.58 MiB\n"), "{text}");
+        assert!(text.contains("  index main  laboro_main 5.1K points, vectors match\n"), "{text}");
+        assert!(text.contains("Embedding cache\n  entries    94 vector files, 8.6 MiB\n"), "{text}");
+        assert!(
+            text.contains("  main › body › qwen3             400K tokens in 100 points, $0.008; 400 tokens per page\n"),
+            "{text}"
+        );
+        assert!(text.contains("    estimate                      240K tokens, $0.0048 for 600 pages\n"), "{text}");
+        assert!(
+            text.contains("  main to index                   50 PDFs (600 pages), 5 documents: unknown\n"),
+            "{text}"
+        );
     }
 
     #[test]

@@ -16,6 +16,7 @@ use clap::{CommandFactory as _, Parser, Subcommand};
 use super::mcp;
 use super::output::{ConfigSummary, Reporter, summary_table};
 use super::status;
+use super::usage as spend;
 use crate::config::{ConfigSource, ResolvedConfig};
 use crate::semantic::embedding::EmbeddingClient;
 use crate::semantic::embedding_cache::EmbeddingCache;
@@ -28,6 +29,8 @@ use crate::semantic::progress::{NoProgress, Progress, Step};
 use crate::semantic::qdrant::QdrantStore;
 use crate::semantic::search::{SearchHit, SemanticFilters};
 use crate::semantic::sync;
+use crate::semantic::usage::Ledger;
+use crate::semantic::usage_log::{Context as LogContext, UsageLog};
 use crate::text::safe_text;
 use crate::zotero::driver::{TransportEnablement, ZoteroDriver};
 use crate::zotero::indexing_source::ItemSelector;
@@ -66,6 +69,21 @@ pub(crate) enum Command {
     /// Create and locate the configuration file.
     #[command(subcommand)]
     Config(ConfigCommand),
+    /// Sum the usage log (<cache_dir>/usage.jsonl): requests, tokens and costs of indexing by index,
+    /// vector and endpoint, of searches by profile and endpoint, and per endpoint, priced with the
+    /// configured prices. Reads only the log.
+    Usage(UsageArgs),
+}
+
+/// Arguments of `usage`.
+#[derive(clap::Args, Debug)]
+pub(crate) struct UsageArgs {
+    /// Only lines from this date (YYYY-MM-DD, UTC) or RFC 3339 time on.
+    #[arg(long, value_name = "DATE")]
+    pub(crate) since: Option<String>,
+    /// Print the sums as JSON.
+    #[arg(long)]
+    pub(crate) json: bool,
 }
 
 /// Subcommands for the `item` command. Both preview by default; `--apply` writes through the
@@ -331,6 +349,7 @@ pub(crate) async fn run() -> std::process::ExitCode {
             Ok(std::process::ExitCode::SUCCESS)
         }
         Command::Config(ConfigCommand::Path) => Ok(run_config_path(source)),
+        Command::Usage(args) => run_usage(source, args).await,
     };
     match result {
         Ok(code) => code,
@@ -503,16 +522,36 @@ async fn run_index_eval(source: ConfigSource, args: EvalArgs) -> anyhow::Result<
     let reports = eval::run(&searcher, &queries, args.limit, &profiles, &reporter).await;
     reporter.finish();
     let reports = reports?;
+    let prices = resolved.price_book();
+    let mut spent = Ledger::default();
+    for report in &reports {
+        spent.merge(&report.spent);
+    }
+    record_usage(resolved.usage_log(), &spent, "eval").await;
     if args.json {
         let by_profile: serde_json::Map<String, serde_json::Value> = reports
             .iter()
-            .map(|report| Ok((report.profile.clone(), serde_json::to_value(report)?)))
+            .map(|report| {
+                let mut value = serde_json::to_value(report)?;
+                if let Some(object) = value.as_object_mut() {
+                    object.insert("usage".into(), serde_json::to_value(report.spent.report(&prices))?);
+                }
+                Ok((report.profile.clone(), value))
+            })
             .collect::<Result<_, serde_json::Error>>()?;
         println!("{}", serde_json::to_string_pretty(&by_profile)?);
     } else {
-        print!("{}", eval::table(&reports));
+        print!("{}", eval::table(&reports, &prices));
+        println!("\n{}", spend::table("spent", &spend::search_rows(&spent, &prices)));
     }
     Ok(std::process::ExitCode::SUCCESS)
+}
+
+/// Appends what a command spent to the usage log, unless `[usage].log` is false.
+async fn record_usage(log: Option<UsageLog>, spent: &Ledger, command: &str) {
+    if let Some(log) = log {
+        log.record(spent, &LogContext::now(command, None)).await;
+    }
 }
 
 /// `index search`: run one query through a profile and print the hits.
@@ -525,12 +564,20 @@ async fn run_index_search(source: ConfigSource, args: SearchArgs) -> anyhow::Res
         print_header("laboro index search", file.as_deref(), &resolved, vec![profile.clone()]);
     }
     let started = std::time::Instant::now();
-    let hits = searcher.search(&args.query, args.limit, &SemanticFilters::default(), Some(&profile)).await?;
+    let searched = searcher.search(&args.query, args.limit, &SemanticFilters::default(), Some(&profile)).await?;
+    record_usage(resolved.usage_log(), &searched.spent, "search").await;
+    let prices = resolved.price_book();
     if args.json {
-        println!("{}", serde_json::to_string_pretty(&hits)?);
+        let output = serde_json::json!({"hits": searched.hits, "usage": searched.spent.report(&prices)});
+        println!("{}", serde_json::to_string_pretty(&output)?);
     } else {
-        print!("{}", render_hits(&hits));
-        eprintln!("{} hits in {:.0} ms", hits.len(), started.elapsed().as_secs_f64() * 1000.0);
+        print!("{}", render_hits(&searched.hits));
+        eprintln!(
+            "{} in {}",
+            crate::format::counted(searched.hits.len() as u64, "hit"),
+            crate::format::millis(started.elapsed().as_secs_f64() * 1000.0)
+        );
+        eprint!("{}", spend::lines("spent ", &spend::search_rows(&searched.spent, &prices)));
     }
     Ok(std::process::ExitCode::SUCCESS)
 }
@@ -687,12 +734,83 @@ async fn sync_collection(
     let summary = summary?;
     if dry_run {
         println!("{}", summary.line(true));
-    } else if reporter.is_live() {
+        return Ok(exit_code(summary.is_failure()));
+    }
+    record_usage(
+        resolved.usage_log(),
+        &summary.spent,
+        if rebuild {
+            "rebuild"
+        } else {
+            "sync"
+        },
+    )
+    .await;
+    let rows = spend::indexing_rows(&summary.spent, &resolved.price_book());
+    if reporter.is_live() {
         eprintln!("{}", summary_table(&summary.rows(), started.elapsed()));
+        if rows.is_empty() {
+            eprintln!("spent: nothing (no requests)");
+        } else {
+            eprintln!("{}", spend::table("spent", &rows));
+        }
     } else {
         eprintln!("{}", summary.line(false));
+        if rows.is_empty() {
+            eprintln!("index: spent nothing (no requests)");
+        } else {
+            eprint!("{}", spend::lines("index: spent ", &rows));
+        }
     }
     Ok(exit_code(summary.is_failure()))
+}
+
+/// `usage`: sum the usage log by the indexing and retrieval hierarchies and by endpoint.
+async fn run_usage(source: ConfigSource, args: UsageArgs) -> anyhow::Result<std::process::ExitCode> {
+    let resolved = load_config(source)?;
+    let since = args.since.as_deref().map(parse_since).transpose()?;
+    let log = UsageLog::new(&resolved.storage().cache_dir);
+    let (lines, malformed) = {
+        let log = log.clone();
+        tokio::task::spawn_blocking(move || log.read()).await.context("reading the usage log failed")??
+    };
+    let lines: Vec<_> = lines
+        .into_iter()
+        .filter(|line| {
+            since.is_none_or(|since| {
+                chrono::DateTime::parse_from_rfc3339(&line.at).is_ok_and(|at| at.with_timezone(&chrono::Utc) >= since)
+            })
+        })
+        .collect();
+    let (indexing, searching) = spend::sum_lines(&lines);
+    let prices = resolved.price_book();
+    let mut all = indexing.clone();
+    all.merge(&searching);
+    let summary = spend::UsageSummary {
+        log: log.path().display().to_string(),
+        since: since.map(|since| since.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)),
+        lines: lines.len(),
+        malformed,
+        indexing: indexing.report(&prices),
+        searching: searching.report(&prices),
+        endpoints: spend::by_endpoint(&all).report(&prices),
+    };
+    if args.json {
+        println!("{}", serde_json::to_string_pretty(&summary)?);
+    } else {
+        print!("{}", summary.text(&indexing, &searching, &prices));
+    }
+    Ok(std::process::ExitCode::SUCCESS)
+}
+
+/// `--since`: a date (midnight UTC) or an RFC 3339 time.
+fn parse_since(value: &str) -> anyhow::Result<chrono::DateTime<chrono::Utc>> {
+    if let Ok(date) = chrono::NaiveDate::parse_from_str(value.trim(), "%Y-%m-%d") {
+        return Ok(date.and_time(chrono::NaiveTime::MIN).and_utc());
+    }
+    chrono::DateTime::parse_from_rfc3339(value.trim())
+        .map(|time| time.with_timezone(&chrono::Utc))
+        .map_err(|_| anyhow::anyhow!("--since takes a date (YYYY-MM-DD) or an RFC 3339 time"))
 }
 
 fn exit_code(failed: bool) -> std::process::ExitCode {
@@ -1125,13 +1243,13 @@ fn render_plan(plan: &ExtractPlan) -> String {
         };
         let _ = writeln!(
             output,
-            "{marker} {status} parent={} ({}) attachment={} ({}) filename={} bytes={}",
+            "{marker} {status} parent={} ({}) attachment={} ({}) filename={} size={}",
             row.parent_key,
             safe_text(row.parent_title.as_deref().unwrap_or("(untitled)")),
             row.attachment_key,
             safe_text(row.attachment_title.as_deref().unwrap_or("(untitled)")),
             row.filename.as_deref().map(safe_filename).unwrap_or_else(|| "unknown".into()),
-            row.byte_length.map(|value| value.to_string()).unwrap_or_else(|| "unknown".into()),
+            row.byte_length.map(crate::format::bytes).unwrap_or_else(|| "unknown".into()),
         );
     }
     let count = |wanted: fn(&TargetStatus) -> bool| plan.rows.iter().filter(|row| wanted(&row.status)).count();

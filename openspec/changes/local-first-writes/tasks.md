@@ -1,6 +1,6 @@
 ## 1. Prerequisite
 
-- [ ] 1.1 Archive `metadata-translation`; rebase this change's `zotero-library-driver` delta onto the requirement text it leaves behind; reuse its local write client and key store.
+- [x] 1.1 Archive `metadata-translation`; rebase this change's `zotero-library-driver` delta onto the requirement text it leaves behind; reuse its local write client and key store.
 
 ## 2. Driver and clients
 

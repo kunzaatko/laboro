@@ -2,7 +2,7 @@
 
 ## Purpose
 
-TBD - created by archiving change item-list. Update Purpose after archive.
+Define `laboro item list`, which prints the metadata of selected Zotero items as text or JSON so they can be filtered and passed to other commands, and the list-valued selector flags those commands share.
 
 ## Requirements
 

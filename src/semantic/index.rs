@@ -16,7 +16,7 @@ use crate::semantic::profiles::Level;
 use crate::zotero::indexing_source::LibraryIdentity;
 
 /// Bumped whenever the payload layout changes in a way that needs a re-index.
-pub(crate) const PAYLOAD_VERSION: &str = "5";
+pub(crate) const PAYLOAD_VERSION: &str = "6";
 
 /// Fixed application namespace for UUIDv5 point IDs. Never change it.
 const POINT_NAMESPACE: Uuid = Uuid::from_u128(0x6f1b_5c2e_8a4d_4f3b_9c71_2d5e_0a7b_4c19);
@@ -109,6 +109,8 @@ pub(crate) struct IndexStamp<'a> {
     pub(crate) fingerprint: &'a str,
     /// RFC 3339.
     pub(crate) indexed_at: &'a str,
+    /// What the point cost to make ([`crate::semantic::usage::point_usage`]).
+    pub(crate) usage: &'a Value,
 }
 
 /// Composes the five-root payload (`zotero.parent_item`, `zotero.attachment`,
@@ -159,6 +161,7 @@ pub(crate) fn compose_payload(
             "chunker_version": crate::semantic::mineru::chunker::CHUNKER_VERSION,
             "payload_version": PAYLOAD_VERSION,
             "indexed_at": stamp.indexed_at,
+            "usage": stamp.usage,
         },
         "links": links.root(&chunk.pages),
     })
@@ -175,6 +178,7 @@ pub(crate) fn compose_document_payload(parent_item: &Value, links: &Value, stamp
             "parent_hash": parent_hash(parent_item, links),
             "payload_version": PAYLOAD_VERSION,
             "indexed_at": stamp.indexed_at,
+            "usage": stamp.usage,
         },
         "links": links,
     })
@@ -354,10 +358,17 @@ mod tests {
         }
     }
 
-    const STAMP: IndexStamp<'static> = IndexStamp {
-        fingerprint: "deadbeef",
-        indexed_at: "2026-01-02T03:04:05Z",
-    };
+    static USAGE: LazyLock<Value> = LazyLock::new(
+        || json!({"vectors": {"body": {"tokens": 412}}, "enrichment": {"input_tokens": 2100, "output_tokens": 64}}),
+    );
+
+    fn stamp() -> IndexStamp<'static> {
+        IndexStamp {
+            fingerprint: "deadbeef",
+            indexed_at: "2026-01-02T03:04:05Z",
+            usage: &USAGE,
+        }
+    }
 
     fn compose(chunk: &Chunk) -> Value {
         compose_payload(
@@ -367,7 +378,7 @@ mod tests {
             chunk,
             4,
             Some("4.4.6"),
-            &STAMP,
+            &stamp(),
         )
     }
 
@@ -382,7 +393,7 @@ mod tests {
         let payload = compose_document_payload(
             &json!({"key": "PARENT01", "title": "A Paper", "abstractNote": "Means."}),
             &links,
-            &STAMP,
+            &stamp(),
         );
         assert!(payload["zotero"].get("attachment").is_none() && payload.get("chunk").is_none());
         insta::assert_snapshot!("document-point-payload", serde_json::to_string_pretty(&payload).expect("json"));

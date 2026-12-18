@@ -2,21 +2,25 @@
 
 ## Purpose
 
-TBD - created by archiving change simplify-semantic-index-mvp. Update Purpose after archive.
+Define the `laboro index` commands that turn the PDFs of a Zotero library into Qdrant points and keep them converged: targets and fingerprints, idempotent writes and guarded deletions, locking, dry runs, progress and status reports, and retrieval evaluation.
 
 ## Requirements
 
 ### Requirement: The index CLI SHALL expose extract, sync and rebuild
-The `index` command SHALL provide `extract` (warm the MinerU cache only), `sync` (extract, chunk, enrich when configured, embed, and write points), `rebuild` (recreate the collection, then run an unscoped sync), `eval` (measure retrieval against a query file) and `status` (report index state and coverage). There SHALL be no `add` command and no `--into` option.
+The `index` command SHALL provide `extract`, `sync`, `rebuild`, `eval` and `status`. `sync`, `rebuild` and `status` SHALL accept repeatable `--index NAME` to restrict them to configured indexes, all indexes by default. There SHALL be no `add` command and no `--into` option.
 
 #### Scenario: Options
 - **WHEN** `extract` or `sync` is invoked
-- **THEN** it accepts `--collection NAME_OR_KEY...` (exact collection names or keys) and `--item TITLE_OR_KEY...`, each taking one or more values and repeatable, `--all` and `--dry-run`, and requires at least one selector
-- **AND** `sync` also accepts `--force`
+- **THEN** it accepts `--collection NAME_OR_KEY`, `--item TITLE_OR_KEY`, `--all` and `--dry-run`, and requires at least one selector
+- **AND** `sync` also accepts `--force` and `--index`
 
 #### Scenario: No selector
 - **WHEN** `index sync` runs without selectors
 - **THEN** it fails with usage guidance naming `--all`, `--collection` and `--item`
+
+#### Scenario: One index
+- **WHEN** `index sync --all --index small` runs
+- **THEN** only the `small` index is written
 
 ### Requirement: Targets SHALL be the PDF attachments in scope
 The source SHALL list attachments with content type `application/pdf` in the selected scope, using local-first Zotero reads with Web fallback. Each attachment SHALL be listed with its parent item's `data` JSON. Standalone PDF attachments without a parent SHALL use the attachment itself as the parent. Attachments whose file is unavailable SHALL be reported as skipped.
@@ -26,24 +30,15 @@ The source SHALL list attachments with content type `application/pdf` in the sel
 - **THEN** the targets are the PDF attachments of items in that collection and its subcollections
 
 ### Requirement: Each attachment SHALL have a content fingerprint
-The fingerprint SHALL be SHA-256 over canonical JSON of:
-- the attachment key;
-- the Zotero `md5` and `mtime`;
-- the MinerU `tier` and `ocr_mode`;
-- the chunker version and the `[chunking]` options;
-- the payload version;
-- the embedding `base_url`, `model`, resolved `dimensions`, `document_prefix` and `embed_parts`;
-- the enrichment `base_url`, `model`, `targets`, `window_chars` and prompt version, or null when enrichment is disabled.
-
-Parent-item metadata SHALL NOT be part of the fingerprint.
+Each index SHALL compute a fingerprint per attachment as SHA-256 over canonical JSON of the attachment key, Zotero `md5` and `mtime`, MinerU `tier` and `ocr_mode`, the chunker version and the index's effective chunking, the payload version, the enrichment settings (or null), and the definitions of the index's chunk-level vectors with their endpoints' `api`, `base_url`, `model`, configured `dimensions` and `document_prefix`. Parent-item metadata SHALL NOT be part of it.
 
 #### Scenario: Embedding model changes
-- **WHEN** `[embedding].model` changes
-- **THEN** every attachment's fingerprint changes and the next sync re-embeds it, reusing cached MinerU results
+- **WHEN** the model of an endpoint used by index `main` changes
+- **THEN** `main`'s fingerprints change and the next sync re-embeds it, while other indexes stay unchanged
 
 #### Scenario: Chunking option changes
 - **WHEN** `[chunking].target_chars` changes
-- **THEN** every attachment's fingerprint changes and the next sync re-chunks it, reusing cached MinerU results
+- **THEN** every index without its own `target_chars` is re-chunked, reusing cached MinerU results
 
 ### Requirement: Sync SHALL converge by idempotent writes
 For each target, `sync` SHALL compare the fingerprint and `index.parent_hash` stored for that attachment in the collection with the current ones and write only what differs. Failures SHALL be isolated per attachment, reported, and reflected in a non-zero exit status without stopping other attachments. A rerun after interruption SHALL converge without recovery steps.
@@ -85,25 +80,23 @@ For each target, `sync` SHALL compare the fingerprint and `index.parent_hash` st
 - **THEN** no points are deleted, the run reports the refused deletion count, and the exit status is non-zero
 
 ### Requirement: Collections SHALL be ensured idempotently
-Before writing, the CLI SHALL ensure the collection:
-- create it if absent, with the cosine vector `dense` of the embedding dimension;
-- fail with guidance to run `index rebuild` if the `dense` size differs;
-- create missing payload indexes;
-- re-declare a text index whose parameters differ.
+Before writing, sync SHALL ensure each index's collection: create it if absent with the index's named vectors (cosine dense vectors of their endpoint's dimension, sparse BM25 vectors with the IDF modifier) and the declared payload indexes; and fail with guidance to run `index rebuild --index NAME` if its vectors differ from the configuration. `index rebuild` SHALL recreate the selected collections and run an unscoped sync for them.
 
-`index rebuild` SHALL delete and recreate the collection, then run `sync --all`.
+#### Scenario: Vector added to an index
+- **WHEN** a vector is added to `[indexes.main].vectors` after its collection exists
+- **THEN** sync fails before writing, naming the vector and suggesting `laboro index rebuild --index main`
 
 #### Scenario: Dimension mismatch
-- **WHEN** the configured model produces 1024-dimensional vectors and the collection has 768
-- **THEN** sync fails before writing, suggesting `laboro index rebuild`
+- **WHEN** an endpoint now produces 1024-dimensional vectors and the collection has 768
+- **THEN** sync fails before writing, suggesting a rebuild of that index
 
 #### Scenario: Keyword index added to an existing collection
-- **WHEN** a collection indexed before this change is synced
-- **THEN** the BM25 index on `chunk.text` is created and no point is re-written
+- **WHEN** a `bm25` vector is added to an index whose collection exists
+- **THEN** sync fails before writing and suggests rebuilding that index, because Qdrant cannot add a vector to a collection
 
 #### Scenario: Keyword settings changed
-- **WHEN** `keyword_stopwords` changes, or the index was created without scoring
-- **THEN** sync re-declares the `chunk.text` index with the new parameters, and attachments stay unchanged
+- **WHEN** a `bm25` vector's `stopwords` change
+- **THEN** that index's fingerprints change and the next sync rewrites its points, reusing cached dense vectors
 
 ### Requirement: Dry run SHALL plan without side effects
 `sync --dry-run` SHALL list each target with its action (`index`, `reindex`, `update-metadata`, `unchanged`, `skip`, `delete`) and print totals. To do so it reads only Zotero, the cache directory and the collection. It SHALL NOT contact MinerU or the embedding endpoint, write to Qdrant, or take the lock. If the collection is absent, every target is planned as `index`.
@@ -142,27 +135,27 @@ An attachment whose parsed document yields no chunks SHALL be reported as failed
 - **THEN** sync reports that attachment as failed and exits non-zero
 
 ### Requirement: Eval SHALL measure retrieval for a query file
-`laboro index eval --queries FILE` SHALL run each query of a TOML file through the search used by `zotero_semantic_search`. It takes `--limit` (default 20) and `--mode` (default `[search].mode`). It SHALL report each query's first matching rank, recall at 1, 5, 10 and 20, MRR, and recall@10 per `kind`, together with the mode, as a table or with `--json` as JSON. Eval SHALL take no lock and write nothing.
+`laboro index eval --queries FILE` SHALL run each query through one or more retrieval profiles (`--profile`, repeatable, or `--all-profiles`; default `[retrieval].default`) with `--limit` (default 20). Per profile it SHALL report each query's first matching rank, recall at 1, 5, 10 and 20, MRR, nDCG@10, recall@10 per `kind`, mean and p95 latency, and its spend, side by side as a table or with `--json` as `{profile: report}`. Eval SHALL take no lock and write nothing but its usage log lines.
 
 #### Scenario: Query file
 - **WHEN** the file is read
 - **THEN** each `[[query]]` has `text`, one of `item_key` or `attachment_key`, `pages` (1-based), and optionally `contains` and `kind`
 
 #### Scenario: Matching hit
-- **WHEN** a hit has the expected item or attachment, its pages intersect `pages`, and its text contains `contains` (case-insensitive, whitespace-normalised) when given
+- **WHEN** a chunk hit has the expected item or attachment, its pages intersect `pages`, and its text contains `contains` (case-insensitive, whitespace-normalised) when given, or a document hit has the expected item (for a query naming an attachment, the parent item that the index records for it)
 - **THEN** the hit matches, and the first matching hit's position is the query's rank
 
 #### Scenario: Query not found
 - **WHEN** no hit within the limit matches a query
-- **THEN** that query has no rank, counts as a miss for every recall cutoff, and contributes 0 to MRR
+- **THEN** that query has no rank, counts as a miss for every recall cutoff, and contributes 0 to MRR and nDCG
 
 #### Scenario: Invalid query file
 - **WHEN** a query has neither `item_key` nor `attachment_key`
 - **THEN** eval fails before searching, naming the query index
 
 #### Scenario: Comparing modes
-- **WHEN** eval runs with `--mode keyword` and then `--mode hybrid` on one collection
-- **THEN** both runs use the same collection and report their mode
+- **WHEN** eval runs with `--profile hybrid --profile hybrid-rerank`
+- **THEN** one report shows both profiles' metrics side by side for the same queries
 
 ### Requirement: Index commands SHALL show context and live progress on a terminal
 `extract`, `sync`, `rebuild` and `eval` SHALL start with a header naming the configuration in use: configuration file, Zotero library, Qdrant URL and collection, embedding model, MinerU URL and tier, and the concurrency of each remote service. When stderr is a terminal, `extract`, `sync` and `rebuild` SHALL show one progress bar per stage, each with the attachments it is working on, and an overall bar by pages with elapsed and estimated remaining time; `eval` SHALL show a bar over its queries.
@@ -226,3 +219,57 @@ The overall estimate SHALL count work in PDF pages: page counts are read from th
 #### Scenario: Status of a large library
 - **WHEN** `index status` runs in a terminal on a library of 2000 items
 - **THEN** a spinner names the step and counts inspected attachments until the report prints
+
+### Requirement: Document points SHALL have their own fingerprint
+A document point's fingerprint SHALL be SHA-256 over the item key, the item's parent hash, the payload version and the definitions of the index's document-level vectors.
+
+#### Scenario: Fields change
+- **WHEN** a document vector's `fields` change
+- **THEN** the next sync rewrites the document points and leaves every attachment unchanged
+
+#### Scenario: Title edited
+- **WHEN** an item's title changes in Zotero
+- **THEN** its document point is rewritten and its chunk points get a metadata update without re-embedding
+
+### Requirement: Sync SHALL feed every index from one extraction
+Per attachment, sync SHALL extract once, chunk and enrich once per distinct effective chunking, and write each selected index from those chunks. A failure writing one index SHALL NOT prevent writing the others, and each index keeps the all-or-nothing guarantee per attachment.
+
+#### Scenario: Two indexes, same chunking
+- **WHEN** indexes `a` and `b` share chunking and enrichment is configured
+- **THEN** each chunk is enriched once and both indexes receive it
+
+### Requirement: Embeddings SHALL be cached by vector and content
+Dense vectors SHALL be cached under `<cache_dir>/embeddings`, keyed by their endpoint's identity (`api`, `base_url`, `model`, `dimensions`) and by the composed texts they were computed from. Sync SHALL read the cache before calling an endpoint and write it after. Deleting the cache SHALL change only the cost of the next sync.
+
+#### Scenario: Rebuild
+- **WHEN** `index rebuild --index main` runs after a full sync, with no configuration change
+- **THEN** no embedding request is sent
+
+#### Scenario: New index reuses a vector
+- **WHEN** a new index lists an existing vector `body` and a new BM25 vector
+- **THEN** its first sync sends no embedding request for `body`
+
+### Requirement: The CLI SHALL search with a profile
+`laboro index search QUERY` SHALL run a retrieval profile (`--profile`, default `[retrieval].default`) with `--limit` (default 10) and print the hits (rank, score, item, pages, links and a text excerpt) and the search's spend, or with `--json` an object with `hits` (as `zotero_semantic_search` returns them) and `usage`. It SHALL take no lock and write nothing but its usage log line.
+
+#### Scenario: Inspecting a profile
+- **WHEN** `laboro index search "loss function" --profile notation` runs
+- **THEN** the hits of the `notation` profile are printed
+
+### Requirement: Text output SHALL show numbers in readable units
+The text output of every CLI command SHALL format numbers for reading: counts above 999 with a short-scale suffix rounded to one decimal below 100 of the unit (`1.3K`), byte sizes in IEC units (`19.5 MiB`), costs in US dollars with two decimals from $1 and two significant digits below, never in scientific notation (`$0.0016`), and percentages with at most one decimal. Values SHALL be rounded, not truncated. JSON output SHALL keep exact numbers.
+
+#### Scenario: Token count
+- **WHEN** a report shows 1,399 tokens
+- **THEN** it reads `1.4K tokens`, and the JSON output holds `1399`
+
+#### Scenario: Small cost
+- **WHEN** a cost is 0.0000126 dollars
+- **THEN** it reads `$0.000013`
+
+### Requirement: Terminal output SHALL be styled
+On a terminal, command output SHALL style section titles, labels and outcomes; without a terminal or with `NO_COLOR` set it SHALL be plain text with the same lines.
+
+#### Scenario: Piped status
+- **WHEN** `laboro index status | cat` runs
+- **THEN** the output contains no escape sequences

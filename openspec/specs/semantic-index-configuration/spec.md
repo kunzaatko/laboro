@@ -2,24 +2,24 @@
 
 ## Purpose
 
-TBD - created by archiving change simplify-semantic-index-mvp. Update Purpose after archive.
+Define the strict TOML configuration of Laboro: where the file and cache live, the Zotero, MinerU, Qdrant, translator and model endpoints, the vectors, indexes and retrieval profiles built from them, and the commands that print and locate it.
 
 ## Requirements
 
 ### Requirement: Configuration SHALL use strict namespaces
-The TOML configuration SHALL accept only the namespaces `[zotero]`, `[storage]`, `[mineru]`, `[chunking]`, `[embedding]`, `[enrichment]`, `[qdrant]`, `[search]` and `[translator]`, each rejecting unknown keys. `[zotero]` keeps its existing keys (`library_type`, `library_id`, `local_base_url`, `web_base_url`, `api_key_env`). The configuration file location keeps its existing discovery rules and global `--config` override.
+The TOML configuration SHALL accept only `[zotero]`, `[storage]`, `[mineru]`, `[chunking]`, `[embeddings.*]`, `[vectors.*]`, `[indexes.*]`, `[enrichment]`, `[qdrant]`, `[rerankers.*]`, `[retrieval]` with `[retrieval.*]`, `[translator]` and `[usage]`, each rejecting unknown keys. The file location keeps its discovery rules and the global `--config` override.
 
 #### Scenario: An unknown namespace or key is present
-- **WHEN** the configuration contains `[collections]`, `[retrieval]`, `[providers.mineru]`, or an unknown key inside a known namespace
+- **WHEN** the configuration contains `[search]`, `[embedding]`, `[providers.mineru]`, or an unknown key inside a known namespace
 - **THEN** loading fails with an error naming the offending key
 
 #### Scenario: Only Zotero is configured
 - **WHEN** the configuration contains only `[zotero]`
-- **THEN** the MCP server starts with Zotero tools, and `zotero_semantic_search` and `index sync` report that `[embedding]` must be configured
+- **THEN** the MCP server starts with Zotero tools, and `zotero_semantic_search` and `index sync` report that an index and a retrieval profile must be configured
 
 #### Scenario: Namespaces with defaults
-- **WHEN** `[mineru]`, `[chunking]`, `[qdrant]`, `[search]` or `[translator]` is absent
-- **THEN** it resolves entirely from built-in defaults; `[embedding]` is unavailable until configured, because `model` has no default, and enrichment is disabled while `[enrichment]` is absent
+- **WHEN** `[mineru]`, `[chunking]`, `[qdrant]`, `[translator]` or `[usage]` is absent
+- **THEN** it resolves entirely from built-in defaults; indexing and search are unavailable until an index and a profile are configured, and enrichment is disabled while `[enrichment]` is absent
 
 ### Requirement: Storage SHALL default to platform directories
 `[storage].cache_dir` SHALL be optional and default to `<platform cache directory>/laboro` (`~/Library/Caches/laboro` on macOS, `$XDG_CACHE_HOME/laboro` or `~/.cache/laboro` on Linux). A non-empty `LABORO_CACHE_DIR` environment variable SHALL override both. The cache directory holds the MinerU result ZIPs, the enrichment cache and the index lock file.
@@ -51,35 +51,16 @@ There SHALL be no executable, argument passthrough, or uvx setting.
 - **WHEN** `[mineru]` has no `tier`
 - **THEN** tasks request the `standard` tier
 
-### Requirement: The embedding namespace SHALL describe one OpenAI-compatible endpoint
-`[embedding]` SHALL describe exactly one OpenAI-compatible embeddings endpoint and model, with `model` required when the namespace is present. There SHALL be no backend selector, profiles, or token accounting settings.
+### Requirement: The Qdrant namespace SHALL describe the server
+`[qdrant]` SHALL accept `url` (gRPC URL, default `http://localhost:6334`) and `api_key_env` (optional). Collections SHALL be named by `[indexes.NAME].collection`.
 
-#### Scenario: Accepted keys
-- **WHEN** `[embedding]` is loaded
-- **THEN** it accepts `base_url` (absolute URL, default `http://localhost:11434/v1`), `model`, `api_key_env` (optional) and `dimensions` (optional positive integer)
-- **AND** it accepts `batch_size` (default 32, range 1–2048)
-- **AND** it accepts `query_prefix` and `document_prefix` (optional strings, default empty), prepended to query texts and document texts before embedding
-- **AND** it accepts `embed_parts`, a list of distinct values from `title`, `headings`, `enrichment`, `references`, default `["title", "headings", "enrichment"]`
-
-#### Scenario: Unknown embed part
-- **WHEN** `embed_parts = ["abstract"]`
-- **THEN** loading fails, listing the accepted parts
-
-#### Scenario: Secret resolution
-- **WHEN** `api_key_env` names an unset variable
-- **THEN** the command that needs embeddings fails with an error naming the variable but never printing any secret value
-
-### Requirement: The Qdrant namespace SHALL select one collection
-`[qdrant]` SHALL accept the following keys:
-- `url`: gRPC URL, default `http://localhost:6334`.
-- `collection`: default `zotero`.
-- `api_key_env`: optional.
-
-One configuration file corresponds to exactly one collection. Using a different collection means using a different configuration file.
+#### Scenario: Collection key
+- **WHEN** `[qdrant]` contains `collection`
+- **THEN** loading fails, naming the key
 
 #### Scenario: Two experiments
 - **WHEN** a user wants to compare two embedding models
-- **THEN** they use two configuration files whose `[qdrant].collection` and `[embedding].model` differ
+- **THEN** they declare two indexes in one configuration file, each with its own collection and vectors
 
 ### Requirement: The chunking namespace SHALL tune the element policy and sizes
 `[chunking]` SHALL accept the following keys:
@@ -109,25 +90,6 @@ When the namespace is absent, enrichment SHALL be disabled.
 #### Scenario: Missing model
 - **WHEN** `[enrichment]` is present without `model`
 - **THEN** loading fails, naming `enrichment.model`
-
-### Requirement: The search namespace SHALL select the retrieval mode
-`[search]` SHALL accept:
-- `mode`: `dense`, `hybrid` or `keyword`;
-- `fusion`: `rrf` or `dbsf`, default `rrf`;
-- optional `rrf_k`, at least 1, and only with `rrf`;
-- `candidates`: 1 to 1,000, default 50;
-- `keyword_language`: a non-empty Snowball language name, or `none`, default `english`;
-- `keyword_stopwords`: lowercase single tokens, defaulting to LaTeX markup commands.
-
-The default `mode` SHALL be the one the design's evaluation selects.
-
-#### Scenario: Invalid fusion settings
-- **WHEN** `fusion = "dbsf"` and `rrf_k = 10`
-- **THEN** loading fails naming `search.rrf_k`
-
-#### Scenario: Language disabled
-- **WHEN** `keyword_language = "none"`
-- **THEN** the BM25 index uses no stemmer and no language stopwords, only `keyword_stopwords`
 
 ### Requirement: The configuration file SHALL be discovered in XDG and platform locations
 Without `--config` and without `LABORO_CONFIG_DIR`, the application SHALL load the first existing file of:
@@ -173,10 +135,10 @@ When `LABORO_CONFIG_DIR` is set and non-empty and `--config` is not given, the a
 - **THEN** `other.toml` is loaded
 
 ### Requirement: Remote services SHALL have concurrency settings
-`[mineru]` SHALL accept `concurrency` (MinerU tasks in flight, 1–64, default 2), `[embedding]` SHALL accept `concurrency` (requests in flight, 1–64, default 4) and `[enrichment]` SHALL accept `concurrency` (requests in flight, 1–64, default 4). They only change scheduling, never what is written, so they SHALL NOT be fingerprint inputs.
+`[mineru]` SHALL accept `concurrency` (MinerU tasks in flight, 1–64, default 2), each `[embeddings.NAME]` SHALL accept `concurrency` (requests in flight to that endpoint, 1–64, default 4) and `[enrichment]` SHALL accept `concurrency` (requests in flight, 1–64, default 4). They only change scheduling, never what is written, so they SHALL NOT be fingerprint inputs.
 
 #### Scenario: Raising concurrency
-- **WHEN** `[embedding].concurrency` changes from 4 to 16 and `index sync --all` runs
+- **WHEN** an endpoint's `concurrency` changes from 4 to 16 and `index sync --all` runs
 - **THEN** every attachment that was up to date is reported as unchanged
 
 #### Scenario: Out of range
@@ -193,3 +155,94 @@ When `LABORO_CONFIG_DIR` is set and non-empty and `--config` is not given, the a
 #### Scenario: Translator values out of range
 - **WHEN** `[translator]` sets `concurrency = 0` or `timeout_seconds = 0`
 - **THEN** loading fails with an error naming the key
+
+### Requirement: Embedding endpoints SHALL be named
+`[embeddings.NAME]` SHALL describe one endpoint and model: `api` (adapter, `openai` in this change), `base_url`, `model` (required), `api_key_env`, `dimensions`, `batch_size` (1–2048, default 32), `concurrency`, `query_prefix` and `document_prefix`. Names SHALL be lowercase letters, digits, `-` and `_`.
+
+#### Scenario: Two models
+- **WHEN** `[embeddings.qwen3]` and `[embeddings.nomic]` are configured
+- **THEN** vectors can reference either by name
+
+#### Scenario: Unknown adapter
+- **WHEN** `api = "grpc"`
+- **THEN** loading fails, listing the accepted adapters
+
+### Requirement: Vectors SHALL be named compositions
+`[vectors.NAME]` SHALL declare `type` (`dense` or `bm25`) and `level` (`chunk` or `document`). A `dense` vector SHALL name an embedding endpoint in `embedding`. Chunk-level vectors SHALL accept `blocks` (MinerU block types, default all kept) and `context` (from `title`, `headings`, `enrichment`, `references`, `abstract`; default none). Document-level vectors SHALL accept `fields` (Zotero field names of the payload, `tags`, `creators` and `year`; default `title` and `abstractNote`).
+
+#### Scenario: Equations only
+- **WHEN** a chunk vector has `blocks = ["equation"]` and `context = ["headings"]`
+- **THEN** its embedded text is the heading path, a blank line and the chunk's display equations
+
+#### Scenario: Undefined endpoint
+- **WHEN** a dense vector names `embedding = "missing"`
+- **THEN** loading fails, naming the vector and the endpoint
+
+#### Scenario: Level mismatch
+- **WHEN** a document-level vector sets `blocks`
+- **THEN** loading fails, naming the key and the level
+
+### Requirement: BM25 vectors SHALL carry the keyword settings
+A `bm25` vector SHALL accept `language` (a Snowball language name or `none`, default `english`) and `stopwords` (lowercase tokens, default the LaTeX markup commands), plus the composition keys of its level. It SHALL NOT name an embedding endpoint.
+
+#### Scenario: Keyword text with headings
+- **WHEN** a chunk-level `bm25` vector has `context = ["headings"]`
+- **THEN** a query matching only a heading word finds the chunks under that heading
+
+### Requirement: Indexes SHALL name a collection and its vectors
+`[indexes.NAME]` SHALL declare `collection` (unique across indexes) and `vectors` (one or more defined vector names), and MAY override `[chunking]` keys in `chunking`. At least one index SHALL be configured for indexing and search.
+
+#### Scenario: Shared collection
+- **WHEN** two indexes name the same collection
+- **THEN** loading fails, naming both indexes
+
+#### Scenario: Chunking override
+- **WHEN** `[indexes.small].chunking = { target_chars = 1000, max_chars = 2000 }`
+- **THEN** that index is chunked with those sizes and the other `[chunking]` keys
+
+### Requirement: Retrieval profiles SHALL describe one query
+`[retrieval.NAME]` SHALL declare `description`, `index` and `prefetch` (one or more `{vector, candidates}` with vectors of that index and `candidates` 1–1,000, default 50; each prefetch searches its vector's level), and MAY declare `fusion` (`rrf` with optional `rrf_k`, or `dbsf`; required with several prefetches and rejected with one), `rerank`, `group_by_item` and `documents`. `[retrieval].default` SHALL name a profile.
+
+#### Scenario: Vector from another index
+- **WHEN** a profile on index `main` prefetches a vector `main` does not hold
+- **THEN** loading fails, naming the profile and the vector
+
+#### Scenario: Fusion with one prefetch
+- **WHEN** a profile has one prefetch and `fusion = "rrf"`
+- **THEN** loading fails, naming the profile's `fusion`
+
+#### Scenario: Missing default
+- **WHEN** profiles are configured but `[retrieval].default` is absent
+- **THEN** loading fails, naming `retrieval.default`
+
+### Requirement: A documents stage SHALL name a document-level vector
+A profile's `documents` SHALL be `{vector, candidates}` with a document-level vector of the profile's index and `candidates` 1–1,000 (default 10), and the profile SHALL have at least one chunk-level prefetch.
+
+#### Scenario: Chunk vector as documents stage
+- **WHEN** a profile's `documents.vector` is a chunk-level vector
+- **THEN** loading fails, naming the profile's `documents` stage and the vector's level
+
+### Requirement: Rerankers SHALL be named endpoints
+`[rerankers.NAME]` SHALL declare `api` (`cohere`: `POST {base_url}/rerank` with `model`, `query`, `documents`, `top_n`), `base_url`, `model`, optional `api_key_env` and `concurrency` (1–64, default 4). A profile's `rerank` SHALL name a reranker and MAY set `candidates` (1–1,000, default 50) and `text` (from `title`, `headings`, `text`, `abstract`).
+
+#### Scenario: Undefined reranker
+- **WHEN** a profile's rerank names `reranker = "missing"`
+- **THEN** loading fails, naming the profile and the reranker
+
+### Requirement: Model endpoints SHALL accept prices
+`[embeddings.NAME]` SHALL accept `price_per_million_tokens`; `[enrichment]` SHALL accept `price_per_million_input_tokens` and `price_per_million_output_tokens`; `[rerankers.NAME]` SHALL accept `price_per_thousand_searches` and `price_per_million_tokens`. Each SHALL be an optional non-negative number in US dollars. Prices SHALL NOT be part of any fingerprint.
+
+#### Scenario: Negative price
+- **WHEN** `price_per_million_tokens = -1`
+- **THEN** loading fails, naming the key
+
+#### Scenario: Price change
+- **WHEN** an endpoint's price changes between two syncs
+- **THEN** nothing is re-indexed and reports use the new price
+
+### Requirement: The usage namespace SHALL configure reporting
+`[usage]` SHALL accept `log` (boolean, default `true`, whether `<cache_dir>/usage.jsonl` is written).
+
+#### Scenario: Log disabled
+- **WHEN** `[usage].log = false`
+- **THEN** no command writes the usage log, and commands still print their own spend

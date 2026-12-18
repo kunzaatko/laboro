@@ -2,7 +2,7 @@
 
 ## Purpose
 
-TBD - created by archiving change simplify-semantic-index-mvp. Update Purpose after archive.
+Define what an indexed point is: how MinerU documents are chunked, what text is embedded, how point IDs are derived, and the payload each point carries, so that points are deterministic and self-describing.
 
 ## Requirements
 
@@ -47,40 +47,49 @@ A chunk SHALL be marked `chunk.bibliography: true` when it contains a block of t
 - **THEN** the chunk has `chunk.bibliography: true`
 
 ### Requirement: Embedded text SHALL carry context
-The text sent to the embedding endpoint SHALL be the parts listed in `[embedding].embed_parts` in fixed order (title, headings, enrichment, references), each on its own line when non-empty, then a blank line and the chunk text. `[embedding].document_prefix` SHALL be prepended to the result. The stored `chunk.text` SHALL be the chunk text alone.
+For each vector, the embedded text SHALL be the vector's `context` lines in fixed order (title, abstract, headings, enrichment, references), each on its own line when non-empty, then a blank line and the content of the chunk's units whose block type is in the vector's `blocks`. A chunk whose text is empty for every vector of its index SHALL get no point. A dense vector's endpoint `document_prefix` SHALL be prepended. The stored `chunk.text` SHALL be the full chunk text.
 
 #### Scenario: No headings
-- **WHEN** a document has no headings and no enrichment
+- **WHEN** a document has no headings and no enrichment, and the vector's context is `["title", "headings"]`
 - **THEN** the embedded text is the title, a blank line, and the chunk text
 
 #### Scenario: Body only
-- **WHEN** `embed_parts = []`
+- **WHEN** a vector has `context = []` and default `blocks`
 - **THEN** the embedded text is the chunk text alone
 
+#### Scenario: Selected blocks
+- **WHEN** a chunk holds a paragraph and a table, and the vector's `blocks = ["table"]`
+- **THEN** the embedded text contains the table and not the paragraph
+
+#### Scenario: Empty selection
+- **WHEN** a chunk holds no unit of the vector's `blocks`
+- **THEN** the point has no value for that vector
+
 #### Scenario: Default parts
-- **WHEN** `embed_parts` is not configured and a chunk has heading path `["2 Methods", "2.1 Data"]`
+- **WHEN** a vector has `context = ["title", "headings", "enrichment"]` and a chunk has heading path `["2 Methods", "2.1 Data"]` and no enrichment
 - **THEN** the embedded text is the title, `2 Methods > 2.1 Data`, a blank line, and the chunk text
 
 #### Scenario: References embedded
-- **WHEN** `embed_parts` contains `references` and the chunk refers to equation 3
+- **WHEN** a vector's `context` contains `references` and the chunk refers to equation 3
 - **THEN** the embedded text contains a line `Equation (3): ` followed by its LaTeX before the blank line
 
 ### Requirement: Point IDs SHALL be deterministic UUIDv5
-Each point ID SHALL be UUIDv5 in a fixed application namespace over `"{library_type}:{library_id}:{attachment_key}:{fingerprint}:{ordinal}"`, where `ordinal` is the 0-based chunk index.
+Each point ID SHALL be UUIDv5 in a fixed application namespace. A chunk point's name SHALL be `"{library_type}:{library_id}:chunk:{attachment_key}:{fingerprint}:{ordinal}"`; a document point's name SHALL be `"{library_type}:{library_id}:document:{item_key}:{fingerprint}"`.
 
 #### Scenario: Rerun
 - **WHEN** the same attachment with the same fingerprint is indexed twice
 - **THEN** the same point IDs are written
 
-### Requirement: Payloads SHALL have four roots
-Each point payload SHALL be a JSON object with exactly four roots: `zotero.parent_item`, `zotero.attachment`, `chunk` and `index`.
+### Requirement: Payloads SHALL have five roots
+Each point payload SHALL be a JSON object with exactly five roots: `zotero.parent_item`, `zotero.attachment`, `chunk`, `index` and `links`.
 
 #### Scenario: Root members
 - **WHEN** a payload is composed
 - **THEN** `zotero.parent_item` holds the allowlisted parent fields
 - **AND** `zotero.attachment` holds `key`, `title`, `filename`, `content_type`, `md5`, `mtime` and `version`
 - **AND** `chunk` holds `text`, `heading_path` (array), `pages` (1-based array), `block_types` (array), `boxes` (array of `{page, bbox}`), `ordinal`, `count` and `producer_version`, plus `images` (result-ZIP image entry names referenced by the chunk's blocks) omitted when empty and `bibliography` omitted when false
-- **AND** `index` holds `fingerprint`, `parent_hash` (SHA-256 hex of the canonical, key-sorted JSON of the projected `zotero.parent_item`), `chunker_version`, `payload_version`, `embedding_model` and `indexed_at` (RFC 3339)
+- **AND** `index` holds `fingerprint`, `parent_hash` (SHA-256 hex of the canonical, key-sorted JSON of the projected `zotero.parent_item` together with `links.item` and `links.pdf`; page links are per point and not hashed), `level`, `chunker_version` (chunk points), `payload_version`, `indexed_at` (RFC 3339) and `usage`
+- **AND** `links` holds the Zotero desktop links of the point
 
 #### Scenario: Payload snapshot
 - **WHEN** a fixture document is materialized
@@ -219,13 +228,46 @@ When `[enrichment]` is configured, sync SHALL generate text for each configured 
 - **WHEN** a chat request fails or times out
 - **THEN** the attachment fails, its existing points are unchanged and other attachments continue
 
-### Requirement: Chunk text SHALL have a BM25 full-text index
-In addition to the declared payload indexes, `chunk.text` SHALL have a full-text index with BM25 scoring, word tokenizer, lowercasing, and the stemmer and stopwords from `[search]`. It SHALL be declared in the same constant list as the other payload indexes.
+### Requirement: Points SHALL carry Zotero desktop links
+`links` SHALL hold `item`, a `zotero://select` link to the parent item; `pdf`, a `zotero://open-pdf` link to the attachment; and `pages`, one `zotero://open-pdf` link with `?page=N` per entry of `chunk.pages`, in the same order. The library part SHALL be `library` for a user library and `groups/{library_id}` for a group library.
 
-#### Scenario: Keyword query
-- **WHEN** a keyword or hybrid search runs
-- **THEN** Qdrant ranks chunks by BM25 through the text index on `chunk.text`
+#### Scenario: User library
+- **WHEN** a chunk of attachment `ATT12345` (parent `PAR12345`) spans pages 3 and 4 in a user library
+- **THEN** `links.item` is `zotero://select/library/items/PAR12345`, `links.pdf` is `zotero://open-pdf/library/items/ATT12345`, and `links.pages` is `[".../ATT12345?page=3", ".../ATT12345?page=4"]`
 
-#### Scenario: Default stopwords
-- **WHEN** `[search]` is absent
-- **THEN** the index uses English stemming and stopwords, plus the LaTeX markup commands as extra stopwords
+#### Scenario: Group library
+- **WHEN** the configured library is group 4711
+- **THEN** the links use `zotero://select/groups/4711/items/…` and `zotero://open-pdf/groups/4711/items/…`
+
+#### Scenario: Existing index
+- **WHEN** sync runs on points written before links existed
+- **THEN** their payloads are updated with links and nothing is re-embedded
+
+### Requirement: Points SHALL record their level
+Every point SHALL hold `index.level`, `chunk` or `document`, and `index.level` SHALL be a declared keyword payload index.
+
+#### Scenario: Filtering by level
+- **WHEN** a query is restricted to `index.level = "document"`
+- **THEN** only document points are returned
+
+### Requirement: Document points SHALL describe one item
+An index with a document-level vector SHALL hold one document point per regular parent item in the sync scope that has a title, whether or not it has a PDF. Its payload SHALL have the roots `zotero.parent_item`, `index` and `links` (only `links.item`), and its embedded text SHALL be the vector's `fields` (default `title` and `abstractNote`), one `field: value` line each, leaving out fields without a value.
+
+#### Scenario: Item without a PDF
+- **WHEN** an item with a title and an abstract has no attachment
+- **THEN** the index holds its document point and no chunk point
+
+#### Scenario: Tags and creators
+- **WHEN** a document vector's `fields = ["title", "tags", "creators"]`
+- **THEN** the embedded text has the title, the tags comma-separated and the creator names
+
+### Requirement: Points SHALL record the usage that produced them
+`index.usage` SHALL hold, per dense vector of the point, `{tokens, cost?}`, and for an enriched chunk `enrichment: {input_tokens, output_tokens, cost?}`. A request's reported tokens SHALL be split over its inputs in proportion to their character length so that the shares sum to the reported total; `cost` SHALL be present only when the provider reported one. Usage served from a cache SHALL be the cached usage. Unknown usage SHALL be absent, not zero.
+
+#### Scenario: Batch attribution
+- **WHEN** one embedding request for three texts of 100, 100 and 200 characters reports 40 tokens
+- **THEN** the three points record 10, 10 and 20 tokens for that vector
+
+#### Scenario: Cache hit
+- **WHEN** a point's vector comes from the embedding cache
+- **THEN** its `index.usage` records the tokens stored with the cache entry

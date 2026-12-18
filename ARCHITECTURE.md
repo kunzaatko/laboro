@@ -73,11 +73,12 @@ flowchart LR
 |---|---|---|
 | `delivery::cli` | `index`, `item` and `mcp` argument parsing, exit codes | Zotero/MinerU/Qdrant internals |
 | `delivery::output` | configuration header, planning spinner, per-lane and overall progress bars or plain lines, summary table, the `tracing` writer that suspends the display | the domain's control flow |
-| `delivery::status` | `index status`: sections gathered independently (Qdrant, Zotero listing, coverage, caches), text and JSON | writes of any kind |
+| `delivery::status` | `index status`: sections gathered independently (Qdrant, Zotero listing, coverage, index cost and estimate, caches), text and JSON | writes of any kind |
+| `delivery::usage` | spend tables and lines grouped index › vector › endpoint and profile › endpoint, and `laboro usage` over the usage log | model requests |
 | `delivery::mcp` | MCP tool surface (`tools`, `models`, `server`) | semantic internals beyond the `Searcher` |
 | `zotero` | bounded Zotero capability: generated SDK, local-first reads, web writes, `indexing_service` (attachment listing for indexing), `local_write` (local API keys and the local write transport of the translation operations) | semantic internals, MCP presentation |
 | `zotero::translation` | metadata translation: identifiers, conversion and merge (synchronous), the translation-server client and its answer cache, open-access PDFs, the write backend choice, and the `lookup`/`enrich` operations shared by MCP and `laboro item` | MCP presentation, CLI output |
-| `config` | strict TOML grammar (`[zotero]`, `[storage]`, `[mineru]`, `[chunking]`, `[embeddings.*]`, `[vectors.*]`, `[indexes.*]`, `[enrichment]`, `[qdrant]`, `[rerankers.*]`, `[retrieval]`, `[translator]`), source precedence, secret resolution; `config::profiles` resolves and cross-checks the named tables | secret values in diagnostics |
+| `config` | strict TOML grammar (`[zotero]`, `[storage]`, `[mineru]`, `[chunking]`, `[embeddings.*]`, `[vectors.*]`, `[indexes.*]`, `[enrichment]`, `[qdrant]`, `[rerankers.*]`, `[retrieval]`, `[translator]`, `[usage]`), source precedence, secret resolution; `config::profiles` resolves and cross-checks the named tables | secret values in diagnostics |
 | `semantic::mineru::client` | the MinerU `/v1/tasks` HTTP client, origin-scoped bearer auth, health check | caching, chunking |
 | `semantic::mineru::document` | hand-written, unknown-tolerant serde types for `structured_content.json` | MinerU transport |
 | `semantic::mineru::chunker` | `ChunkingConfig`, packing units into chunks, page Markdown, `CHUNKER_VERSION`; `units` (element policy, unit building), `table` (HTML to Markdown), `references` (cross-reference labels) | Zotero metadata, Qdrant, I/O |
@@ -98,6 +99,8 @@ flowchart LR
 | `semantic::progress` | the display-only `Progress` hook (planning steps, target weights, stages, lane units) and `NoProgress` | rendering |
 | `semantic::search` | the `Searcher`: profile compilation, the documents stage, rerank, filter mapping and hit mapping | MCP presentation |
 | `semantic::lock` | advisory file lock for writing index commands | everything else |
+| `semantic::usage` | reported usage parsing, tallies and ledgers, batch attribution (largest remainder), `index.usage`, prices and report-time costs, recorded usage for status | I/O |
+| `semantic::usage_log` | the append-only `<cache_dir>/usage.jsonl`: line format, locked appends that only warn on failure, reading | index state |
 
 `src/lib.rs` owns the module tree and a narrow `test_support` facade for the
 `laboro-tests` workspace member. Internal modules are private or
@@ -165,6 +168,12 @@ flowchart TD
     the other stages; an attachment's points are upserted only once all of
     them are embedded, a failure fails only its attachment, and deletions of
     absent attachments run after every target has finished.
+13. **Usage is recorded, priced at report time.** Clients return the usage
+    providers report; points keep theirs in `index.usage` and caches keep that
+    of their entries. The usage log (`<cache_dir>/usage.jsonl`) is an
+    append-only record, never index state: nothing reads it but `laboro usage`,
+    a failed write only warns, and it holds no query or document text, URLs or
+    keys. Prices are never fingerprint inputs.
 
 ## Error handling
 
@@ -185,7 +194,7 @@ flowchart TD
 laboro (root crate)
 ├── src/
 │   ├── main.rs, lib.rs    # thin binary entry point; module tree + test_support
-│   ├── delivery/          # cli.rs, output.rs, status.rs and mcp/ (tools, models, server)
+│   ├── delivery/          # cli.rs, output.rs, status.rs, usage.rs and mcp/ (tools, models, server)
 │   ├── zotero/            # bounded Zotero capability
 │   ├── semantic/          # extraction, chunking, cache, payload, vectors, search
 │   ├── config/            # strict TOML grammar and resolution

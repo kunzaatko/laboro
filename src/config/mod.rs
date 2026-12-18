@@ -13,6 +13,7 @@
 pub(crate) mod grammar;
 mod profiles;
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use directories::BaseDirs;
@@ -26,6 +27,7 @@ use crate::semantic::mineru::MineruConfig;
 use crate::semantic::mineru::chunker::ChunkingConfig;
 use crate::semantic::profiles::{IndexConfig, Profiles, RetrievalConfig};
 use crate::semantic::qdrant::QdrantConfig;
+use crate::semantic::usage::{Kind, PriceBook, Prices};
 use crate::zotero::indexing_source::LibraryIdentity;
 use crate::zotero::translation::TranslatorConfig;
 
@@ -119,6 +121,14 @@ pub(crate) struct ResolvedConfig {
     enrichment: Option<EnrichmentConfig>,
     qdrant: QdrantConfig,
     translator: TranslatorConfig,
+    usage: UsageConfig,
+}
+
+/// Resolved `[usage]` settings.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct UsageConfig {
+    /// Whether `<cache_dir>/usage.jsonl` is written.
+    pub(crate) log: bool,
 }
 
 impl ResolvedConfig {
@@ -222,6 +232,31 @@ impl ResolvedConfig {
     /// Resolved `[translator]` settings.
     pub(crate) fn translator(&self) -> TranslatorConfig {
         self.translator.clone()
+    }
+
+    /// The usage log, `<cache_dir>/usage.jsonl`, unless `[usage].log` is false.
+    pub(crate) fn usage_log(&self) -> Option<crate::semantic::usage_log::UsageLog> {
+        self.usage.log.then(|| crate::semantic::usage_log::UsageLog::new(&self.storage.cache_dir))
+    }
+
+    /// The configured prices of every endpoint, by kind and name, in US dollars.
+    pub(crate) fn price_book(&self) -> PriceBook {
+        let mut prices = BTreeMap::new();
+        for (name, endpoint) in &self.profiles.embeddings {
+            prices.insert((Kind::Embedding, name.clone()), (endpoint.model.clone(), endpoint.prices));
+        }
+        for (name, reranker) in &self.profiles.rerankers {
+            prices.insert((Kind::Rerank, name.clone()), (reranker.model.clone(), reranker.prices));
+        }
+        if let Some(enrichment) = &self.enrichment {
+            prices.insert(
+                (Kind::Enrichment, ENRICHMENT_ENDPOINT.to_owned()),
+                (enrichment.model.clone(), enrichment.prices),
+            );
+        }
+        PriceBook {
+            prices,
+        }
     }
 
     /// Resolves the optional Qdrant API key (see [`Self::mineru_api_key`]).
@@ -438,6 +473,7 @@ fn load_from_sources(source: Option<(&Path, &str)>, env: &[(String, String)]) ->
     let enrichment = raw.enrichment.map(validate_enrichment).transpose()?;
     let qdrant = validate_qdrant(raw.qdrant.unwrap_or_default())?;
     let translator = validate_translator(raw.translator.unwrap_or_default())?;
+    let usage = validate_usage(raw.usage.unwrap_or_default());
 
     Ok(ResolvedConfig {
         zotero,
@@ -448,6 +484,7 @@ fn load_from_sources(source: Option<(&Path, &str)>, env: &[(String, String)]) ->
         enrichment,
         qdrant,
         translator,
+        usage,
     })
 }
 
@@ -616,7 +653,37 @@ fn validate_enrichment(raw: grammar::EnrichmentRaw) -> Result<EnrichmentConfig, 
         window_chars: raw.window_chars,
         timeout: std::time::Duration::from_secs(raw.timeout_seconds),
         concurrency: raw.concurrency,
+        prices: Prices {
+            per_million_input_tokens: price(
+                "enrichment.price_per_million_input_tokens",
+                raw.price_per_million_input_tokens,
+            )?,
+            per_million_output_tokens: price(
+                "enrichment.price_per_million_output_tokens",
+                raw.price_per_million_output_tokens,
+            )?,
+            ..Prices::default()
+        },
     })
+}
+
+/// The endpoint name usage reports give the `[enrichment]` chat endpoint.
+pub(crate) const ENRICHMENT_ENDPOINT: &str = "enrichment";
+
+/// Checks an optional price: a finite, non-negative number.
+pub(super) fn price(key: &str, value: Option<f64>) -> Result<Option<f64>, ConfigError> {
+    match value {
+        Some(price) if !price.is_finite() || price < 0.0 => Err(ConfigError::InvalidCrossField {
+            message: format!("{key} must be a non-negative number"),
+        }),
+        value => Ok(value),
+    }
+}
+
+fn validate_usage(raw: grammar::UsageRaw) -> UsageConfig {
+    UsageConfig {
+        log: raw.log,
+    }
 }
 
 fn validate_qdrant(raw: grammar::QdrantRaw) -> Result<QdrantConfig, ConfigError> {
@@ -747,6 +814,57 @@ mod tests {
         let message = with_base(extra).expect_err(extra).to_string();
         for needle in needles {
             assert!(message.contains(needle), "{extra}: {message:?} should name {needle:?}");
+        }
+    }
+
+    #[test]
+    fn prices_and_the_usage_namespace_are_validated() {
+        let defaults = with_base("").expect("minimal");
+        assert_eq!(
+            defaults.usage,
+            UsageConfig {
+                log: true
+            }
+        );
+        assert!(defaults.usage_log().is_some(), "the log is on by default");
+        assert_eq!(defaults.price_book().prices[&(Kind::Embedding, "e".to_owned())].1, Prices::default());
+
+        let priced = with_base(
+            "[embeddings.e2]\nmodel = \"m2\"\nprice_per_million_tokens = 0.02\n\
+             [rerankers.r]\nbase_url = \"http://x\"\nmodel = \"r\"\nprice_per_thousand_searches = 2\n\
+             [enrichment]\nmodel = \"g\"\nprice_per_million_input_tokens = 0.1\nprice_per_million_output_tokens = 0.4\n\
+             [usage]\nlog = false\n",
+        )
+        .expect("prices");
+        let book = priced.price_book();
+        assert_eq!(book.prices(Kind::Embedding, "e2", "m2").and_then(|p| p.per_million_input_tokens), Some(0.02));
+        assert_eq!(book.prices(Kind::Rerank, "r", "r").and_then(|p| p.per_thousand_searches), Some(2.0), "an integer");
+        let enrichment = book.prices(Kind::Enrichment, ENRICHMENT_ENDPOINT, "g").expect("enrichment prices");
+        assert_eq!(enrichment.per_million_output_tokens, Some(0.4));
+        assert!(priced.usage_log().is_none(), "log = false");
+
+        for (bad, needle) in [
+            (
+                "[embeddings.e2]\nmodel = \"m\"\nprice_per_million_tokens = -1\n",
+                "embeddings.e2.price_per_million_tokens",
+            ),
+            (
+                "[embeddings.e2]\nmodel = \"m\"\nprice_per_million_tokens = nan\n",
+                "embeddings.e2.price_per_million_tokens",
+            ),
+            (
+                "[rerankers.r]\nbase_url = \"http://x\"\nmodel = \"r\"\nprice_per_million_tokens = -0.5\n",
+                "rerankers.r.price_per_million_tokens",
+            ),
+            (
+                "[enrichment]\nmodel = \"g\"\nprice_per_million_output_tokens = inf\n",
+                "enrichment.price_per_million_output_tokens",
+            ),
+            ("[usage]\ncurrency = \"USD\"\n", "currency"),
+            ("[usage]\nprice = 1\n", "price"),
+            ("[embeddings.e2]\nmodel = \"m\"\nprice = 1\n", "price"),
+        ] {
+            rejected(bad, &[needle]);
         }
     }
 

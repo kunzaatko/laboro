@@ -64,6 +64,12 @@ const INDEX_FIELDS: &[(&str, &str, &str)] = &[
     ("chunker_version", "string", "Chunker version that produced the chunk; chunk points only."),
     ("payload_version", "string", "Payload layout version."),
     ("indexed_at", "string", "RFC 3339 timestamp of indexing."),
+    (
+        "usage",
+        "object",
+        "Model usage that produced the point, as `{vectors: {name: {tokens, cost}}, enrichment: {input_tokens, \
+         output_tokens, cost}}`; batch usage is split over its inputs and unreported values are absent.",
+    ),
 ];
 
 /// `links` members: `(name, type, meaning)`.

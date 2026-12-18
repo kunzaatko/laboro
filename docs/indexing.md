@@ -195,10 +195,14 @@ laboro index sync
 index: Structured illumination microscopy [ABCD1234] main: reindex 42 points; small: index 57 points (8.1s)
 index: main: 1 document points written
 index: summary: indexed=1 reindexed=1 updated-metadata=0 unchanged=72 skipped=4 documents=1 deleted=0 failed=0 refused-deletions=0
+index: spent main › body › qwen3: 2 requests, 9.1K tokens, $0.00018
 ```
 
-The exit status is non-zero if any attachment failed. `NO_COLOR` turns colours
-off. Only errors are logged by default; `RUST_LOG` raises the level (for example
+The exit status is non-zero if any attachment failed. Text output rounds
+numbers to readable units (`1.3K tokens`, `19.5 MiB`, `80%`, `$0.0016`); the
+`key=value` summary line and every `--json` output keep exact values. Titles,
+labels and outcomes are styled on a terminal only; `NO_COLOR` turns colours off
+and `CLICOLOR_FORCE=1` keeps them when piped. Only errors are logged by default; `RUST_LOG` raises the level (for example
 `RUST_LOG=laboro=debug`), and log lines print above the bars.
 
 ## Concurrency
@@ -269,6 +273,8 @@ embedding endpoint, writes nothing and takes no lock. It reports:
   share), need re-indexing, a metadata update or indexing, or are skipped, and,
   with `--all`, the indexed attachments no longer in the library; and the
   document points up to date and to write;
+- per index, what its points cost to make and an estimate for the rest (see
+  [Costs](#costs));
 - the size of the MinerU, enrichment, embedding and translator caches.
 
 A service that cannot be reached is reported in its section, the rest of the
@@ -281,7 +287,9 @@ report as JSON on stdout.
 expect. It runs each query of a TOML file through the same search path as
 `zotero_semantic_search` and reports, per profile, recall@1/5/10/20, MRR,
 nDCG@10, the mean and 95th-percentile query latency, recall@10 per kind, and
-each query's rank, side by side. It takes no lock and writes nothing.
+each query's rank, side by side, and what each profile spent on query
+embeddings and reranking. It takes no lock and writes nothing but its lines of
+the [usage log](#the-usage-log).
 
 ```bash
 laboro index eval --queries my-queries.toml                                   # [retrieval].default
@@ -321,3 +329,96 @@ counts.
 To compare setups, define them as indexes or vectors of one configuration file
 and as profiles over them, and run `index eval --all-profiles`. The [Benchmarks](benchmarks.md#retrieval) page shows
 the evaluation that chose Laboro's defaults.
+
+## Costs
+
+Embedding, enrichment and rerank endpoints report how many tokens each request
+used (and rerank endpoints how many searches); OpenRouter also reports what it
+charged. Laboro records these quantities and prices them with the prices you
+configure, in US dollars:
+
+```toml
+[embeddings.qwen3]
+price_per_million_tokens = 0.02
+
+[enrichment]
+price_per_million_input_tokens = 0.10
+price_per_million_output_tokens = 0.40
+
+[rerankers.cohere]
+price_per_thousand_searches = 2.0   # providers bill searches or tokens; set either or both
+price_per_million_tokens = 0.05
+```
+
+Without a price, reports show the tokens and an `unknown` cost. A cost the
+provider reported is used as is and marked `(reported)`. Prices are applied when
+a report runs, so changing one re-prices everything already recorded, and it
+never re-indexes. A price applies only to usage of the model its endpoint names
+now. MinerU's parsing is not costed.
+
+Two numbers are kept apart:
+
+- **Spent** is what a run requested from providers. `index sync` and `index
+  rebuild` end with it, by index › vector › endpoint and enrichment per index;
+  `index search` and `index eval` by profile › query embedding or reranker.
+  Cache hits spend nothing, so a rebuild from the caches spends nothing.
+- **Index cost** is what an index's points cost to make, whoever paid for it.
+  Every point records the usage that produced it in `index.usage` (a batch's
+  tokens are split over its texts by length), and the caches keep the usage of
+  their entries, so a point served from a cache still records it.
+
+`index status` sums `index.usage` per index and vector, divides it by the pages
+of the indexed PDFs, and estimates the PDFs in scope that are not indexed or
+due for re-indexing from their page counts (document vectors per document to
+write). From the test library, with fictional prices:
+
+```text
+Index cost
+  u › body › qwen3             101K tokens in 319 points, $0.002; 1.1K tokens per page
+    estimate                   16.7K tokens, $0.00033 for 15 pages
+  u › paper › qwen3            1.1K tokens in 7 points, $0.000022; 159 tokens per document
+    estimate                   1.9K tokens, $0.000038 for 12 documents
+  u › enrichment › gemma4:e2b  47.9K in, 15.5K out tokens in 28 points, $0.011; 526 in, 171 out per page
+    estimate                   7.9K in, 2.6K out tokens, $0.0018 for 15 pages
+  u cost                       $0.013 for 7 PDFs (91 pages)
+  u to index                   1 PDF (15 pages), 12 documents: $0.0022
+```
+
+The estimate is a rate, not a forecast: enrichment in particular depends on
+how many chunks hold its targets (in the run above, the next four PDFs needed
+about twice the enrichment tokens per page). It counts re-indexing that the
+caches may serve, and with nothing indexed yet it is unavailable. Points
+without `index.usage` make the index's cost `unknown`. Usage recording came
+with a new payload version, so the first sync after upgrading from a version
+without it re-indexes every attachment, and embedding and enrichment cache
+entries written before it have no usage and are computed again once.
+
+### The usage log
+
+Every run that sends model requests (`sync`, `rebuild`, `index search`,
+`index eval` and the MCP server's `zotero_semantic_search`) appends one JSON
+line per endpoint to `<cache_dir>/usage.jsonl`, with the time, command, tool,
+profile, index, vector, endpoint, model, requests, tokens and any reported
+cost; never query or document text, URLs or keys. `[usage].log = false` turns
+it off; a log that cannot be written only warns.
+
+`laboro usage` sums the log, by index › vector › endpoint for indexing, by
+profile › endpoint for searches, and per endpoint, with today's prices:
+
+```bash
+laboro usage                          # everything in the log
+laboro usage --since 2026-12-01       # a date (midnight UTC) or an RFC 3339 time
+laboro usage --json                   # the same totals as JSON
+```
+
+```text
+╭─────────────────┬──────────┬────────┬────────────╮
+│ searching       ┆ requests ┆ tokens ┆       cost │
+╞═════════════════╪══════════╪════════╪════════════╡
+│ dense           ┆          ┆        ┆ $0.0000018 │
+│   query › qwen3 ┆        3 ┆     88 ┆ $0.0000018 │
+│ hybrid          ┆          ┆        ┆ $0.0000023 │
+│   query › qwen3 ┆        4 ┆    114 ┆ $0.0000023 │
+│ total           ┆          ┆        ┆  $0.000004 │
+╰─────────────────┴──────────┴────────┴────────────╯
+```

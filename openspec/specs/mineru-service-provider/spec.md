@@ -2,7 +2,7 @@
 
 ## Purpose
 
-TBD - created by archiving change simplify-semantic-index-mvp. Update Purpose after archive.
+Define how Laboro uses MinerU to parse PDFs: as an HTTP client of a separately operated MinerU 4.x API server, with result ZIPs cached unchanged and documents read from their structured content.
 
 ## Requirements
 

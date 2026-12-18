@@ -213,6 +213,14 @@ indicatif = "0.18"
 # escape sequences the example embeds in cells when measuring column widths.
 comfy-table = { version = "8", features = ["custom_styling"] }
 
+# Styling of text output (bold titles, dim labels, coloured outcomes) with per-stream terminal and
+# NO_COLOR detection. Already in the tree through indicatif and comfy-table (readable-output).
+console = "0.16"
+
+# Number scales and thousands separators for text output (`1.3K tokens`, `19.5 MiB`); Laboro
+# rounds before formatting (`crate::format`). Small, no dependencies (readable-output).
+numfmt = "1.2"
+
 # Page counts of local PDFs before extraction, which weight the index commands' progress and
 # estimates (remote-indexing design, D4). Justified: `Document::load_metadata` reads only the
 # cross-reference table, trailer and page tree; counting pages by hand across cross-reference

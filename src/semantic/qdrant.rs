@@ -39,6 +39,7 @@ pub(crate) const LEVEL: &str = "index.level";
 const FINGERPRINT: &str = "index.fingerprint";
 const PARENT_HASH: &str = "index.parent_hash";
 const CHUNK_PAGES: &str = "chunk.pages";
+const INDEX_USAGE: &str = "index.usage";
 const INDEX_ROOT: &str = "index";
 const BIBLIOGRAPHY: &str = "chunk.bibliography";
 
@@ -510,6 +511,31 @@ impl QdrantStore {
             match page.next_page_offset {
                 Some(next) => offset = Some(next),
                 None => return Ok(state),
+            }
+        }
+    }
+
+    /// Visits every point's `index.level`, attachment key, `chunk.pages` and `index.usage` by
+    /// scrolling the collection with a payload selector and no vectors.
+    pub(crate) async fn scroll_usage(&self, visit: &mut (dyn FnMut(&Value) + Send)) -> Result<(), QdrantError> {
+        let mut offset = None;
+        loop {
+            let mut request = ScrollPointsBuilder::new(&self.collection)
+                .limit(SCROLL_PAGE_SIZE)
+                .with_payload(PayloadIncludeSelector::from(
+                    [ATTACHMENT_KEY, LEVEL, CHUNK_PAGES, INDEX_USAGE].map(str::to_owned).to_vec(),
+                ))
+                .with_vectors(false);
+            if let Some(next) = offset.take() {
+                request = request.offset(next);
+            }
+            let page = self.client.scroll(request).await.map_err(|error| self.request_error(error))?;
+            for point in page.result {
+                visit(&Value::from(Payload::from(point.payload)));
+            }
+            match page.next_page_offset {
+                Some(next) => offset = Some(next),
+                None => return Ok(()),
             }
         }
     }

@@ -126,8 +126,9 @@ letters, digits, `-` and `_`.
   OpenAI-compatible `/embeddings`), `base_url` (default Ollama's
   `http://localhost:11434/v1`), `model`, optional `dimensions`, `batch_size`,
   `concurrency` (requests in flight to this endpoint), `query_prefix`,
-  `document_prefix` and `api_key_env`. Several vectors can share one endpoint;
-  each endpoint has one request limit, however many vectors and indexes use it.
+  `document_prefix`, `api_key_env` and `price_per_million_tokens` (see
+  [Costs](indexing.md#costs)). Several vectors can share one endpoint; each
+  endpoint has one request limit, however many vectors and indexes use it.
 - **`[vectors.NAME]`** is one named vector of a point: what text is embedded and
   how.
     - `type = "dense"` embeds the text with `embedding = "NAME"` (an
@@ -180,8 +181,8 @@ vector, or changing a dense vector's size, changes the collection's schema:
 `index sync` then fails with a message to run `laboro index rebuild --index
 NAME`, which recreates the collection and fills it, mostly from the caches.
 
-Settings that do **not** re-index: `[retrieval]`, `[rerankers]`,
-`query_prefix`, `batch_size`, `concurrency`, timeouts, and the parent item's
+Settings that do **not** re-index: `[retrieval]`, `[rerankers]`, `[usage]`,
+prices, `query_prefix`, `batch_size`, `concurrency`, timeouts, and the parent item's
 metadata (title, tags, collections), which sync updates on the points without
 re-embedding.
 
@@ -205,6 +206,7 @@ one index) and compare retrieval profiles over them with
 | `[rerankers.NAME]` | rerank endpoints (Cohere-style `/rerank`) | [Search](search.md#rerank) |
 | `[retrieval]`, `[retrieval.NAME]` | retrieval profiles and the default one | [Search](search.md#retrieval-profiles) |
 | `[translator]` | the Zotero translation server URL, lookup timeout and concurrency | [Adding and enriching items](items.md#the-translation-server) |
+| `[usage]` | whether the usage log is written (costs are in US dollars) | [Indexing](indexing.md#costs) |
 
 `library_id = "0"` means the local library of the running Zotero. For web
 access and writes, set it to your numeric user ID (or a group ID with

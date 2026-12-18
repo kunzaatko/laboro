@@ -3,7 +3,8 @@
 //! [`compile`], [`build_filter`] and [`hit_from_payload`] are pure functions over Qdrant payload
 //! paths and JSON; only [`Searcher::search`] performs I/O (query embeddings, the documents stage,
 //! the main query and the rerank). Hits come from the point payload alone, so no Zotero request
-//! is needed to cite them.
+//! is needed to cite them. A search returns what its model requests spent, by profile and
+//! endpoint, for the caller to report and log.
 
 use std::collections::BTreeMap;
 
@@ -18,6 +19,7 @@ use crate::semantic::profiles::{Level, Profiles, RerankText, RetrievalProfile, V
 use crate::semantic::qdrant::{Branch, PointQuery, QdrantError, QdrantStore, VectorValue, level_condition};
 use crate::semantic::rerank::{RerankClient, RerankError};
 use crate::semantic::resource_uri;
+use crate::semantic::usage::{Key, Kind, Ledger};
 
 pub(crate) const ITEM_KEY: &str = crate::semantic::qdrant::ITEM_KEY;
 pub(crate) const ITEM_TYPE: &str = "zotero.parent_item.itemType";
@@ -338,6 +340,14 @@ pub(crate) fn compile(
     })
 }
 
+/// The hits of one search and what its model requests spent.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct Searched {
+    pub(crate) hits: Vec<SearchHit>,
+    /// Keyed by the profile, its index and the endpoint or reranker.
+    pub(crate) spent: Ledger,
+}
+
 /// Runs retrieval profiles: embeds the query once per endpoint the profile uses, runs the
 /// documents stage and the main query, and reranks.
 pub(crate) struct Searcher {
@@ -425,27 +435,41 @@ impl Searcher {
         endpoints
     }
 
-    /// The query embedded by each endpoint, with that endpoint's query prefix.
-    async fn embed_query(&self, query: &str, endpoints: &[String]) -> Result<BTreeMap<String, Vec<f32>>, SearchError> {
+    /// The query embedded by each endpoint, with that endpoint's query prefix; what each request
+    /// spent is recorded in `spent` under `profile`.
+    async fn embed_query(
+        &self,
+        query: &str,
+        profile: &RetrievalProfile,
+        spent: &mut Ledger,
+    ) -> Result<BTreeMap<String, Vec<f32>>, SearchError> {
+        let endpoints = self.endpoints(profile);
         let requests = endpoints.iter().map(|name| async move {
             let (Some(config), Some(client)) = (self.profiles.embeddings.get(name), self.embedders.get(name)) else {
                 return Err(SearchError::NoVector);
             };
             let text = format!("{}{query}", config.query_prefix);
-            let vector = client.embed(&[text]).await?.into_iter().next().ok_or(SearchError::NoVector)?;
-            Ok((name.clone(), vector))
+            let embedded = client.embed(&[text]).await?;
+            let vector = embedded.vectors.into_iter().next().ok_or(SearchError::NoVector)?;
+            Ok((name.clone(), config.model.clone(), vector, embedded.spent))
         });
-        Ok(try_join_all(requests).await?.into_iter().collect())
+        let mut vectors = BTreeMap::new();
+        for (name, model, vector, tally) in try_join_all(requests).await? {
+            spent.record(search_key(profile, Kind::Embedding, &name, &model), &tally);
+            vectors.insert(name, vector);
+        }
+        Ok(vectors)
     }
 
-    /// Hits of the profile (default `[retrieval].default`), best first, at most `limit`.
+    /// Hits of the profile (default `[retrieval].default`), best first, at most `limit`, and what
+    /// the search spent.
     pub(crate) async fn search(
         &self,
         query: &str,
         limit: u64,
         filters: &SemanticFilters,
         profile: Option<&str>,
-    ) -> Result<Vec<SearchHit>, SearchError> {
+    ) -> Result<Searched, SearchError> {
         let profile = self.profile(profile)?;
         let index = self.profiles.indexes.get(&profile.index).ok_or_else(|| SearchError::UnknownProfile {
             name: profile.name.clone(),
@@ -458,7 +482,8 @@ impl Searcher {
                 index: index.name.clone(),
             });
         }
-        let embedded = self.embed_query(query, &self.endpoints(profile)).await?;
+        let mut spent = Ledger::default();
+        let embedded = self.embed_query(query, profile, &mut spent).await?;
         let filter = build_filter(filters);
         let mut inputs = QueryInputs {
             text: query,
@@ -474,7 +499,10 @@ impl Searcher {
                     .filter_map(|(_, payload)| payload.pointer("/zotero/parent_item/key")?.as_str().map(str::to_owned))
                     .collect();
                 if keys.is_empty() {
-                    return Ok(Vec::new());
+                    return Ok(Searched {
+                        hits: Vec::new(),
+                        spent,
+                    });
                 }
                 Some(keys)
             }
@@ -487,7 +515,10 @@ impl Searcher {
                 SearchError::Rerank(RerankError::Transport(format!("reranker {:?} has no client", stage.reranker)))
             })?;
             let documents: Vec<String> = points.iter().map(|(_, payload)| rerank_text(payload, &stage.text)).collect();
-            let ranked = reranker.rerank(query, &documents, usize::try_from(limit).unwrap_or(usize::MAX)).await?;
+            let (ranked, tally) =
+                reranker.rerank(query, &documents, usize::try_from(limit).unwrap_or(usize::MAX)).await?;
+            let model = self.profiles.rerankers.get(&stage.reranker).map(|config| config.model.as_str());
+            spent.record(search_key(profile, Kind::Rerank, &stage.reranker, model.unwrap_or_default()), &tally);
             let mut slots: Vec<Option<(f32, Value)>> = points.into_iter().map(Some).collect();
             points = ranked
                 .into_iter()
@@ -495,7 +526,22 @@ impl Searcher {
                 .collect();
         }
         points.truncate(usize::try_from(limit).unwrap_or(usize::MAX));
-        Ok(points.iter().filter_map(|(score, payload)| hit_from_payload(*score, payload)).collect())
+        Ok(Searched {
+            hits: points.iter().filter_map(|(score, payload)| hit_from_payload(*score, payload)).collect(),
+            spent,
+        })
+    }
+}
+
+/// The ledger key of a search request of `profile`.
+fn search_key(profile: &RetrievalProfile, kind: Kind, endpoint: &str, model: &str) -> Key {
+    Key {
+        profile: Some(profile.name.clone()),
+        index: Some(profile.index.clone()),
+        kind,
+        endpoint: endpoint.to_owned(),
+        model: model.to_owned(),
+        ..Key::default()
     }
 }
 

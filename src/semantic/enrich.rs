@@ -9,7 +9,9 @@
 //! attachment; a retry keeps its slot.
 //!
 //! Which chunks a target applies to follows from the chunk's `block_types` ([`Target::applies_to`]).
-//! Cache file I/O is synchronous and runs on the blocking executor.
+//! Cache file I/O is synchronous and runs on the blocking executor. A cache entry keeps the usage
+//! of the request that produced it, so a hit still tells what the output cost to make; entries
+//! written without usage are not read.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -26,6 +28,7 @@ use tokio::sync::Semaphore;
 use crate::semantic::embedding::RETRY_DELAYS;
 use crate::semantic::mineru::chunker::Chunk;
 use crate::semantic::progress::{Lane, Progress, TargetId};
+use crate::semantic::usage::{EnrichmentUsage, Kind, Prices, Reported, Tally};
 use crate::text::safe_text;
 
 /// Bumped whenever the prompts change, so cached outputs and fingerprints are invalidated.
@@ -84,6 +87,8 @@ pub(crate) struct EnrichmentConfig {
     pub(crate) timeout: Duration,
     /// Requests in flight (scheduling only; not a fingerprint input).
     pub(crate) concurrency: usize,
+    /// `price_per_million_input_tokens` and `price_per_million_output_tokens` (reporting only).
+    pub(crate) prices: Prices,
 }
 
 impl EnrichmentConfig {
@@ -119,6 +124,16 @@ pub(crate) enum EnrichError {
 pub(crate) struct EnrichStats {
     pub(crate) requests: usize,
     pub(crate) cache_hits: usize,
+}
+
+/// What [`Enricher::enrich`] did: its counts, what each chunk's enrichment cost to make (from the
+/// request or the cache entry; `None` for chunks without a target), and what its requests spent.
+#[derive(Debug, Default, Clone, PartialEq)]
+pub(crate) struct Enriched {
+    pub(crate) stats: EnrichStats,
+    /// Aligned with the chunks.
+    pub(crate) usage: Vec<Option<EnrichmentUsage>>,
+    pub(crate) spent: Tally,
 }
 
 #[derive(Debug)]
@@ -179,7 +194,7 @@ impl Enricher {
         chunks: &mut [Chunk],
         id: TargetId,
         progress: &dyn Progress,
-    ) -> Result<EnrichStats, EnrichError> {
+    ) -> Result<Enriched, EnrichError> {
         let items: Vec<(usize, Target)> = chunks
             .iter()
             .enumerate()
@@ -189,16 +204,21 @@ impl Enricher {
             .collect();
         progress.queued(id, Lane::Enrich, items.len() as u64);
         let view: &[Chunk] = chunks;
-        let results: Vec<(usize, String, bool)> = stream::iter(items)
+        // `Some` when the output was requested: what the request reported.
+        let results: Vec<(usize, Cached, Option<Reported>)> = stream::iter(items)
             .map(|(index, target)| async move {
                 let input = user_prompt(target, title, view, index, self.config.window_chars);
                 let key = self.cache_key(target, &input);
                 let result = match self.cache.get(&key).await? {
-                    Some(text) => (index, text, false),
+                    Some(cached) => (index, cached, None),
                     None => {
-                        let text = self.complete(&input).await?;
-                        self.cache.put(&key, &text).await?;
-                        (index, text, true)
+                        let (output, reported) = self.complete(&input).await?;
+                        let cached = Cached {
+                            output,
+                            usage: EnrichmentUsage::of(&reported),
+                        };
+                        self.cache.put(&key, &cached).await?;
+                        (index, cached, Some(reported))
                     }
                 };
                 progress.advance(id, Lane::Enrich, 1);
@@ -207,20 +227,27 @@ impl Enricher {
             .buffered(self.config.concurrency.max(1))
             .try_collect()
             .await?;
-        let mut stats = EnrichStats::default();
+        let mut enriched = Enriched {
+            usage: vec![None; chunks.len()],
+            ..Enriched::default()
+        };
         let mut outputs: BTreeMap<usize, Vec<String>> = BTreeMap::new();
-        for (index, text, requested) in results {
-            if requested {
-                stats.requests += 1;
-            } else {
-                stats.cache_hits += 1;
+        for (index, cached, reported) in results {
+            match reported {
+                Some(reported) => {
+                    enriched.stats.requests += 1;
+                    enriched.spent.add(&Tally::of(Kind::Enrichment, &reported));
+                }
+                None => enriched.stats.cache_hits += 1,
             }
-            outputs.entry(index).or_default().push(text);
+            let slot = &mut enriched.usage[index];
+            *slot = Some(slot.map_or(cached.usage, |usage| usage.plus(&cached.usage)));
+            outputs.entry(index).or_default().push(cached.output);
         }
         for (index, texts) in outputs {
             chunks[index].enrichment = Some(texts.join(" "));
         }
-        Ok(stats)
+        Ok(enriched)
     }
 
     fn cache_key(&self, target: Target, input: &str) -> String {
@@ -238,7 +265,7 @@ impl Enricher {
 
     /// One chat completion, retried like embedding requests on transport errors, 429 and 5xx,
     /// inside one slot of the shared request limit.
-    async fn complete(&self, input: &str) -> Result<String, EnrichError> {
+    async fn complete(&self, input: &str) -> Result<(String, Reported), EnrichError> {
         let _slot = self
             .requests
             .acquire()
@@ -267,7 +294,7 @@ impl Enricher {
         }
     }
 
-    async fn request(&self, input: &str) -> Result<String, EnrichError> {
+    async fn request(&self, input: &str) -> Result<(String, Reported), EnrichError> {
         let body = json!({
             "model": self.config.model,
             "temperature": 0,
@@ -290,19 +317,22 @@ impl Enricher {
                 body: safe_text(&text.chars().take(200).collect::<String>()),
             });
         }
-        let parsed: ChatResponse = response.json().await.map_err(|error| {
+        let value: Value = response.json().await.map_err(|error| {
             if error.is_timeout() {
                 self.transport_error(error)
             } else {
                 EnrichError::Response(error.without_url().to_string())
             }
         })?;
+        let reported = Reported::chat(&value);
+        let parsed: ChatResponse =
+            serde_json::from_value(value).map_err(|error| EnrichError::Response(error.to_string()))?;
         let content = parsed.choices.into_iter().next().and_then(|choice| choice.message.content).unwrap_or_default();
         let cleaned = clean_output(&content);
         if cleaned.is_empty() {
             return Err(EnrichError::Response("the model returned no text".into()));
         }
-        Ok(cleaned)
+        Ok((cleaned, reported))
     }
 }
 
@@ -411,6 +441,14 @@ pub(crate) fn cache_usage(cache_dir: &Path) -> std::io::Result<crate::semantic::
     crate::semantic::cache::directory_usage(&EnrichmentCache::new(cache_dir).dir, "json")
 }
 
+/// One cache entry: `{"output": ..., "usage": {...}}`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct Cached {
+    output: String,
+    /// Required: entries written before usage was recorded are misses.
+    usage: EnrichmentUsage,
+}
+
 /// Disk cache of enrichment outputs, one JSON file per key.
 #[derive(Debug, Clone)]
 struct EnrichmentCache {
@@ -428,13 +466,12 @@ impl EnrichmentCache {
         self.dir.join(format!("{key}.json"))
     }
 
-    /// The cached output; a missing or unreadable entry is a miss.
-    async fn get(&self, key: &str) -> Result<Option<String>, EnrichError> {
+    /// The cached output and its usage; a missing, unreadable or usage-less entry is a miss.
+    async fn get(&self, key: &str) -> Result<Option<Cached>, EnrichError> {
         let path = self.path_for(key);
         tokio::task::spawn_blocking(move || {
             let bytes = std::fs::read(path).ok()?;
-            let value: Value = serde_json::from_slice(&bytes).ok()?;
-            value.get("output").and_then(Value::as_str).filter(|text| !text.is_empty()).map(str::to_owned)
+            serde_json::from_slice::<Cached>(&bytes).ok().filter(|cached| !cached.output.is_empty())
         })
         .await
         .map_err(|error| EnrichError::Task(error.to_string()))
@@ -442,10 +479,10 @@ impl EnrichmentCache {
 
     /// Publishes an output atomically (temporary file, then rename). The cache only saves work, so
     /// a failed write is logged, not an error.
-    async fn put(&self, key: &str, output: &str) -> Result<(), EnrichError> {
+    async fn put(&self, key: &str, cached: &Cached) -> Result<(), EnrichError> {
         let cache = self.clone();
         let key = key.to_owned();
-        let body = json!({"output": output}).to_string();
+        let body = serde_json::to_string(cached).map_err(|error| EnrichError::Task(error.to_string()))?;
         tokio::task::spawn_blocking(move || {
             if let Err(error) = cache.write(&key, body.as_bytes()) {
                 tracing::warn!(%error, "enrichment output could not be cached");
@@ -492,6 +529,7 @@ mod tests {
             window_chars: 6000,
             timeout: Duration::from_secs(5),
             concurrency: 4,
+            prices: Prices::default(),
         }
     }
 
@@ -589,12 +627,16 @@ mod tests {
             },
             chunk("$$x$$", &["equation"], &["1 Intro"]),
         ];
-        let stats = enricher(&server, &[Target::Context, Target::Equations], dir.path(), Some("secret"))
+        let enriched = enricher(&server, &[Target::Context, Target::Equations], dir.path(), Some("secret"))
             .enrich("Paper", &mut chunks, 0, &NoProgress)
             .await
             .expect("enriches");
+        assert_eq!(enriched.spent.priced.requests, 3);
+        assert_eq!(enriched.spent.priced.unreported, 3, "the mock reports no usage");
+        assert_eq!(enriched.usage[1], None, "no target applies to the bibliography");
+        assert_eq!(enriched.usage[0], Some(EnrichmentUsage::default()), "known to be unknown");
         assert_eq!(
-            stats,
+            enriched.stats,
             EnrichStats {
                 requests: 3,
                 cache_hits: 0
@@ -618,22 +660,23 @@ mod tests {
         let make = || vec![chunk("Prose", &["text"], &["1 Intro"])];
         let enricher = enricher(&server, &[Target::Context], dir.path(), None);
         let mut first = make();
-        assert_eq!(enricher.enrich("Paper", &mut first, 0, &NoProgress).await.expect("first").requests, 1);
+        assert_eq!(enricher.enrich("Paper", &mut first, 0, &NoProgress).await.expect("first").stats.requests, 1);
         let mut second = make();
-        let stats = enricher.enrich("Paper", &mut second, 0, &NoProgress).await.expect("second");
+        let enriched = enricher.enrich("Paper", &mut second, 0, &NoProgress).await.expect("second");
         assert_eq!(
-            stats,
+            enriched.stats,
             EnrichStats {
                 requests: 0,
                 cache_hits: 1
             }
         );
+        assert!(enriched.spent.is_empty(), "a cache hit spends nothing");
         mock.assert_calls(1);
         assert_eq!(first, second);
         assert!(dir.path().join("enrichment").read_dir().expect("dir").count() == 1);
         // A different title changes the prompt and therefore the key.
         let mut other = make();
-        assert_eq!(enricher.enrich("Other paper", &mut other, 0, &NoProgress).await.expect("third").requests, 1);
+        assert_eq!(enricher.enrich("Other paper", &mut other, 0, &NoProgress).await.expect("third").stats.requests, 1);
     }
 
     #[tokio::test]
@@ -664,6 +707,42 @@ mod tests {
         let error = enricher.enrich("Paper", &mut chunks, 0, &NoProgress).await.expect_err("empty");
         assert!(matches!(error, EnrichError::Response(_)), "{error}");
         assert!(!dir.path().join("enrichment").exists(), "nothing was cached");
+    }
+
+    #[tokio::test]
+    async fn cache_entries_keep_the_usage_of_their_request() {
+        let server = MockServer::start();
+        let mock = server.mock(|when, then| {
+            when.method(POST).path("/v1/chat/completions");
+            then.status(200).json_body(json!({"choices": [{"message": {"content": "Note."}}],
+                "usage": {"prompt_tokens": 120, "completion_tokens": 8, "cost": 0.001}}));
+        });
+        let dir = tempfile::tempdir().expect("dir");
+        let enricher = enricher(&server, &[Target::Context, Target::Equations], dir.path(), None);
+        let make = || vec![chunk("$$x$$", &["text", "equation"], &["1 Intro"])];
+        let mut first = make();
+        let requested = enricher.enrich("Paper", &mut first, 0, &NoProgress).await.expect("requested");
+        let expected = EnrichmentUsage {
+            input_tokens: Some(240),
+            output_tokens: Some(16),
+            cost: Some(0.002),
+        };
+        assert_eq!(requested.usage, [Some(expected)], "both targets of the chunk, summed");
+        assert_eq!(requested.spent.charged.input_tokens, 240);
+        assert_eq!(requested.spent.charged_cost, 0.002);
+        let mut second = make();
+        let cached = enricher.enrich("Paper", &mut second, 0, &NoProgress).await.expect("cached");
+        assert_eq!(cached.usage, requested.usage, "a hit records what the output cost to make");
+        assert!(cached.spent.is_empty());
+        mock.assert_calls(2);
+
+        // An entry written before usage was recorded is not read.
+        for entry in std::fs::read_dir(dir.path().join("enrichment")).expect("dir") {
+            std::fs::write(entry.expect("entry").path(), r#"{"output": "Old."}"#).expect("rewrites");
+        }
+        let mut third = make();
+        let again = enricher.enrich("Paper", &mut third, 0, &NoProgress).await.expect("again");
+        assert_eq!(again.stats.requests, 2);
     }
 
     #[test]
@@ -706,7 +785,7 @@ mod tests {
             enricher.enrich("Paper", &mut second, 1, &NoProgress)
         );
         let elapsed = started.elapsed();
-        assert_eq!(a.expect("first").requests + b.expect("second").requests, 8);
+        assert_eq!(a.expect("first").stats.requests + b.expect("second").stats.requests, 8);
         mock.assert_calls(8);
         assert!(elapsed >= DELAY * 4, "at most two requests in flight: {elapsed:?}");
         assert!(elapsed < DELAY * 8, "requests overlap: {elapsed:?}");
@@ -730,7 +809,7 @@ mod tests {
             .enrich("Paper", &mut chunks, 0, &NoProgress)
             .await
             .expect("enriches");
-        assert_eq!(stats.requests, 3);
+        assert_eq!(stats.stats.requests, 3);
         let enrichments: Vec<_> = chunks.iter().map(|chunk| chunk.enrichment.as_deref()).collect();
         assert_eq!(enrichments, [Some("First."), Some("Second."), Some("Third.")]);
     }
