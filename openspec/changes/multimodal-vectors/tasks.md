@@ -6,8 +6,8 @@
 
 ## 2. Phase 2: image vectors
 
-- [ ] 2.1 Verify the adapter table (D3) against current provider APIs.
-- [ ] 2.2 Adapters with image input (`jina`, `voyage`, `cohere`, `openai` chat input); capability validation.
+- [x] 2.1 Verify the adapter table (D3) against current provider APIs.
+- [ ] 2.2 Adapters with image input (`vllm`, `jina`, `voyage`, `cohere`) and the reranker's response shapes (D3); capability validation.
 - [ ] 2.3 Figure and table image vectors; measure on figure queries.
 
 ## 3. Phase 3: multivector rescoring
