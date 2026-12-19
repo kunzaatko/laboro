@@ -65,3 +65,40 @@ Long values are truncated to the terminal width on a terminal; piped output keep
 ### D9. Styling
 
 Titles italic (dim where italics are not supported); stage names in the stage colour; ✓ green, ✗ red; counts and times in the default colour. `NO_COLOR` disables colours and italics, as before.
+
+## Implementation notes
+
+### MinerU reports no page progress (D1)
+
+Checked against the upstream source (`opendatalab/MinerU`, `mineru/tasks/contracts.py` and `docs/en/usage/tasks.md`): `GET /v1/tasks/{task_id}` reports `progress` as `{completed, failed, total}` in files, not pages, and a file's states are `waiting-file`, `pending`, `running`, `completed`, `failed` and `canceled`. The MinerU client calls back on every poll that finds the file `running`; the first such poll starts the document's extraction time (`Progress::parsing`), so download, upload and queue time are not counted. A document never seen `running` (finished between two polls) counts as extracted but is not part of the seconds-per-page measurement.
+
+### Events
+
+- `Progress::working(id, lane, units)` is sent once a request holds its slot of the service's limit: in `Enricher::complete` after the semaphore permit, and in `EmbeddingClient::embed_batch` after its permit (the embedding progress callback now carries `Batch::{Cached, Sent, Embedded}`). `Progress::advance` follows on the answer. Retries inside the slot count as work.
+- `Progress::reused(id, lane, units)` reports units answered from the enrichment or embedding cache. They count as done and as units in no time, so a stage's mean is its working time over all units done (cache hits included); it is known only once some unit was worked, so a stage answered only from caches so far has no estimate.
+- A target's requests overlap, so `working` and `advance` are paired per target and lane in first-in, first-out order. The pairing can differ from the real one, but the sum of the working times of answered requests is the same in any pairing.
+- `Progress::finished` gains `ok`, which picks ✓ or ✗; a failed target's unfinished units leave the queues.
+- `Lane::Write` and `TargetWeight::write` are gone: writing has no bar (D2); `Stage::Write` remains and shows as `writing` on the item line.
+
+### Estimates (D2, D3)
+
+- `[embedding].concurrency` is per endpoint (`[embeddings.NAME].concurrency`). One bar covers every endpoint, so its divisor is the smallest concurrency among the configured endpoints: when several endpoints are busy at once this overestimates the time left rather than underestimates it.
+- Units per page for the pipeline rule come from the documents that reached writing, whose stage totals are final (an index with several chunkings or vectors queues in several steps). With enrichment or embedding in the run, the overall time left is therefore unknown until the first document has been written.
+- "The enrichment of the last extracted document" is the mean pages of the documents not yet in the stage times the units per page at the stage's rate, divided by the concurrency (at most the document's units).
+- Targets without stages (`eval` queries, identifiers to look up) form their own bar, timed from `started` to `finished`; `eval` runs queries one at a time, lookups `[translator].concurrency` at once.
+- A stage bar shows a wave while it has completed nothing, its queue is empty or its time is unknown; its time left is shown only while it has units left.
+
+### Display (D4–D7, D9)
+
+- All lines, bars and waves are rendered as text by `delivery::output` from the meter's view and shown through one `{msg}` bar per line (the planning spinner keeps an indicatif spinner with a `{clock}` key formatted by `format::duration`). The item list is a pool of line bars below the overall row rather than a bar bound to each item: the lines below a removed item move up by being redrawn.
+- A ticker thread redraws every 100 ms while a shown time is under a minute, a wave moves or a line fades, and every second otherwise; events redraw at most every 50 ms. Spinners advance once per tick, so they turn once a second when every time is a minute or more.
+- A finished line holds for 300 ms, then fades over a second from grey 252 to 236 of the 256-colour ramp (detected from `COLORTERM` or a `TERM` naming 256 colours), or turns dim without it; without colours it stays as it is until it is removed. Failed lines (✗) fade too; their error stays in the result line above.
+- The list fits the terminal height (rows minus the bars minus one), with `+N more` as the last line; titles are cut first, then the whole line, to the terminal width.
+- Italics cannot be detected, so titles are italic whenever colours are on (D9's dim fallback is not used); `NO_COLOR` shows them plain.
+- The item line also shows the step between stages (`reading`, `chunking`, `writing`).
+- One document (D5): an `elapsed` row and its item line.
+- Header (D7): vectors read `qwen3, context: title, headings`, `bm25 (english)` or `qwen3, document: title, abstractNote`; endpoints show dimensions only when configured; concurrency reads `N at a time`. The fields this adds to `ConfigSummary` are not serialized, so `index status --json` is unchanged. `index status` prints the same trees; only the stderr header is cut to the terminal width.
+
+### Other commands (D8)
+
+`item add` and `item enrich` report each lookup through two new `Phase` values, `Looking { slot, identifier }` and `Looked { slot, found }`, emitted inside each lookup's future; the CLI maps the lookup phase onto the reporter (`lookup` bar, identifiers in flight) and the other phases onto the spinner, which returns once every lookup has finished. `item list` keeps its spinner.
