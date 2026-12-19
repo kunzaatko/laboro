@@ -16,7 +16,7 @@ Laboro SHALL NOT start, supervise or install MinerU. It SHALL act as an HTTP cli
 - **THEN** the server is started with `--tier standard --concurrency 2`
 
 ### Requirement: Extraction SHALL use the V1 tasks API
-For one PDF attachment, the client SHALL create a task, upload the PDF, poll the task until the file reaches a final status, and download the result ZIP through the server's `/v1/tasks` API. Polls SHALL start at `[mineru].poll_interval_ms` and back off to at most 4 s while the file's status is unchanged. A per-file `error` or a non-`completed` final status SHALL fail the attachment with the server's `code` and `message`.
+For one PDF attachment, the client SHALL create a task, upload the PDF, poll the task until the file reaches a final status, and download the result ZIP through the server's `/v1/tasks` API. Polls SHALL start at `[mineru].poll_interval_ms` and back off to at most 4 s while the status is unchanged. A per-file `error` or a non-`completed` final status SHALL fail the attachment with the server's `code` and `message`; so SHALL a parse running longer than `[mineru].parse_timeout` allows.
 
 #### Scenario: Request sequence
 - **WHEN** one PDF is extracted
@@ -30,8 +30,12 @@ For one PDF attachment, the client SHALL create a task, upload the PDF, poll the
 - **THEN** the downloaded ZIP is validated and published to the cache
 
 #### Scenario: Deadline exceeded
-- **WHEN** `timeout_seconds` elapses before a final status
+- **WHEN** with `parse_timeout = { per_page = 120, minimum = 600 }` a 22-page PDF is still `running` 2640 s after the first poll that found it `running`
 - **THEN** the client sends `POST {url}/v1/tasks/{task_id}/cancel` (errors ignored) and fails that attachment with a timeout error, and other attachments continue
+
+#### Scenario: Queueing does not count
+- **WHEN** a 2-page PDF waits `pending` for 30 minutes behind other documents and then parses for 5 minutes
+- **THEN** it does not time out: its deadline is the 600 s minimum, counted from when it started `running`
 
 #### Scenario: Error envelope
 - **WHEN** a request returns `{"error":{"code":"upload_expired","message":"…"}}`
@@ -56,3 +60,18 @@ The client SHALL report the upload (its bytes, when it starts and ends), MinerU 
 #### Scenario: A queued document
 - **WHEN** the upload succeeds and the next poll finds the file `pending`, then `running`, then `completed` with `parse.duration_ms = 29819`
 - **THEN** the client reports uploading, uploaded, queued, parsing, parsed with 29.819 s, downloading and downloaded, in that order
+
+### Requirement: A MinerU server that stops answering SHALL end the run
+A MinerU request that gets no answer or part of one (refused, dropped or timed-out connection, body cut off) SHALL be sent again after 4 s; a download starts over. 15 such failures in a row over the whole run, any answer resetting the count, SHALL end the extraction: documents in flight and not yet started fail with `MinerU at URL stopped answering after 15 attempts`, and `index extract`, `sync` and `rebuild` exit non-zero. Requests SHALL time out after 120 s.
+
+#### Scenario: The server dies during a run
+- **WHEN** the server is killed while two documents are parsing and five wait, and it refuses connections from then on
+- **THEN** after about 30 s every one of the seven fails with `MinerU at http://127.0.0.1:8000/ stopped answering after 15 attempts`, documents extracted before stay, and the command exits non-zero
+
+#### Scenario: A short outage
+- **WHEN** 14 polls in a row get no answer and the next is answered
+- **THEN** extraction continues, and a later outage counts from zero
+
+#### Scenario: A download cut off
+- **WHEN** the result ZIP's response ends before its `content-length`
+- **THEN** the client downloads it again from the beginning and the attachment succeeds

@@ -69,6 +69,22 @@ The first poll waits `[mineru].poll_interval_ms`; each poll that finds the file 
 
 `mineru-api --concurrency N` (default 1) is the number of parse jobs the server runs at once. `just mineru-serve tier concurrency` and `just services-up tier concurrency` pass it. The configuration docs, the sample configuration and the indexing docs' Concurrency section state that `[mineru].concurrency` only bounds Laboro's tasks in flight and should be at least the server's concurrency (one more keeps the next upload ready).
 
+### D9. A dead server ends the run
+
+A request that gets no answer (refused, dropped, timed out, or a response cut off, D10) is sent again after 4 s. The client counts such failures in a row in one atomic counter shared by every document of the run; any answer from the server resets it, an error status included, since the server is evidently there. At 15 the server counts as gone: the failing request and every later one fail with `MineruError::Gone` ("MinerU at URL stopped answering after 15 attempts") without contacting the server, so the documents in flight and those not yet started fail at once and the command exits non-zero, as for any failed attachment. Documents already extracted continue (in `sync`, to Qdrant). Before, every waiting document polled a dead server until its own 30-minute deadline.
+
+15 × 4 s is a minute of a server refusing connections with one document in flight, 30 s with two (the default `[mineru].concurrency`), since each counts its own failures into the one counter; a short restart or a dropped keep-alive connection is well below. A server that accepts connections but never answers fails each request only after the per-request timeout (120 s), so it takes about half an hour. The threshold is a constant: there is no case yet for configuring it.
+
+### D10. A response cut off is retried
+
+A status or result body that ends early (reqwest's body and decode errors, "error decoding response body") is the same failure as a dropped connection and takes the same retry path (D9); a download starts again from the beginning. Task creation and uploads also go through it: a lost answer to a create leaves at most an orphan task waiting for its upload, which MinerU expires.
+
+### D11. A parse timeout per page, from when parsing starts
+
+`[mineru].timeout_seconds` (1800 s from submission) is replaced by `parse_timeout = { per_page = 120, minimum = 600 }` (seconds). The deadline is `max(minimum, per_page × pages)` and starts at the first poll that finds the file `running`; queueing behind other documents does not count (a dead server while queued is D9's), and a file never seen running has no deadline. The pages are the weighed page count the progress display uses (the PDF's, else the estimate from its size). A parse past its deadline is cancelled (`POST /v1/tasks/{id}/cancel`, errors ignored) and fails the attachment with a timeout naming the key. Uploads, polls and downloads have a 120 s per-request timeout, like the other HTTP clients.
+
+Defaults: a CPU server measured about 8.6 s per text page; scanned pages with OCR and a CPU shared by `--concurrency` parses run several times slower. 120 s per page leaves more than ten times the measured rate, so a slow but working parse is not lost (a lost parse of a long document costs more than waiting on a stuck one); the 600 s minimum covers a cold server loading its models for a short document. On a GPU server both can be lowered to catch a stuck parse sooner. The old key is not migrated (one user; the configuration is strict, so it fails to load naming the unknown key).
+
 ## Risks
 
 - Typify enums reject statuses a later MinerU adds; refreshing the spec with the server version (D1) is the remedy, and an unknown status fails the attachment with a protocol error naming it.

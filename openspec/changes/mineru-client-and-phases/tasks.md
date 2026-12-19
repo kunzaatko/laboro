@@ -17,3 +17,11 @@
 - [x] 3.1 Client tests with httpmock: request sequence, phases, foreign origins without the key, errors, back-off.
 - [x] 3.2 Meter tests with simulated instants: serial and parallel servers, unknown until measured, upload and download at the ends; display tests for the phases and the single-stage row.
 - [x] 3.3 `just mineru-serve` / `services-up` take the server concurrency (D8); docs (indexing, configuration, items) and `sample.toml`.
+
+## 4. Failures and timeouts
+
+- [x] 4.1 One shared counter of requests without an answer; retry after 4 s; 15 in a row end the run with `MineruError::Gone` (D9).
+- [x] 4.2 Body and decode errors retried like dropped connections; downloads start over (D10).
+- [x] 4.3 `[mineru].parse_timeout = { per_page, minimum }` replaces `timeout_seconds`; the deadline starts at `running` and scales with the weighed pages; 120 s per-request timeout (D11).
+- [x] 4.4 Tests: the run stops after the threshold and an answer resets the count; a cut-off download is retried; the deadline does not run while queued and fires after `per_page × pages` of running.
+- [x] 4.5 `sample.toml`, `docs/{configuration,indexing}.md`.

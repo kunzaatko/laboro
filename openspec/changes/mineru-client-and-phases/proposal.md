@@ -6,6 +6,8 @@
 - `index extract`, `item enrich` and `item add` have one stage, yet show a stage bar and an overall row that repeat each other. The overall row of `index extract` showed values that did not add up.
 - The task status is polled every second for as long as a document parses, which fills MinerU's access log.
 - The documentation does not say that the MinerU server needs its own concurrency setting.
+- When the MinerU server dies, every waiting document retries connection errors until its own 30-minute deadline; a response cut off mid-transfer fails the document at once.
+- `[mineru].timeout_seconds` (1800 s per PDF) counts from submission, so documents queued behind others on a one-at-a-time server use up their deadline waiting, and a long scanned PDF on a CPU server (about 8.6 s per page measured) cannot finish at all.
 
 ## What Changes
 
@@ -15,6 +17,8 @@
 - **One stage, one row:** a run with a single stage shows that stage's bar with its counts, the elapsed time and the time left, without an overall row.
 - **Polling:** the poll interval starts at `[mineru].poll_interval_ms` and backs off to 4 s while the file's status stays the same; each poll is logged at trace level only.
 - **Server concurrency:** `just mineru-serve` and `just services-up` take the server's `--concurrency` (default 1); the docs and the sample configuration explain both settings.
+- **A dead server ends the run:** a request without an answer, or with a response cut off, is retried; 15 in a row over the whole run end the extraction with one error, and the command exits non-zero.
+- **BREAKING: per-page parse timeout:** `[mineru].timeout_seconds` is replaced by `parse_timeout = { per_page = 120, minimum = 600 }`. The deadline starts when MinerU starts parsing the document and scales with its pages; uploads, polls and downloads have a per-request timeout.
 
 ## Capabilities
 
@@ -22,7 +26,8 @@
 
 - `mineru-service-provider`: generated client, phase reporting, poll back-off, server concurrency in the recipes.
 - `semantic-index-sync`: extraction phases on the item lines, the extraction estimate, single-stage rows.
+- `semantic-index-configuration`: `[mineru].parse_timeout` replaces `timeout_seconds`.
 
 ## Impact
 
-`openapi/mineru-api.json`, `build_support/{mineru.rs,mineru_openapi.py,coordinator.rs}`, `src/semantic/mineru/client.rs`, `src/semantic/{progress,extract,sync}.rs`, `src/delivery/{meter,output}.rs`, `justfile`, `docs/{indexing,configuration,items}.md`, `src/config/sample.toml`. No configuration key, payload or fingerprint changes.
+`openapi/mineru-api.json`, `build_support/{mineru.rs,mineru_openapi.py,coordinator.rs}`, `src/semantic/mineru/{client,mod}.rs`, `src/semantic/{progress,extract,sync}.rs`, `src/delivery/{meter,output}.rs`, `src/config/{grammar,mod}.rs`, `justfile`, `docs/{indexing,configuration,items}.md`, `src/config/sample.toml`. One configuration key changes (`[mineru].timeout_seconds` → `parse_timeout`, no migration); no payload or fingerprint changes.
