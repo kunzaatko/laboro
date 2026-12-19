@@ -19,7 +19,7 @@ Assumption, from the user: any model reachable over an API through some provider
 - **Page points.** Level `page`: one point per PDF page, with a text vector over the page Markdown and, optionally, an image vector or multivector over the rendered page.
 - **Multivectors.** `type = "multivector"` covers ColBERT-style text and ColPali-style page images. They are stored with MaxSim and no HNSW graph, and profiles use them only in a `rescore` stage over prefetched candidates.
 - **Learned sparse vectors.** `type = "sparse"` comes from an endpoint (SPLADE, bge-m3 sparse), alongside `bm25`.
-- **Adapters.** `api` gains `jina`, `voyage` and `cohere`, plus an image input mode for `openai`-compatible servers that accept it (vLLM). Each adapter declares which vector types and inputs it supports, and the configuration rejects combinations it cannot serve.
+- **Adapters.** `api` gains `vllm` (image input and multivectors through its pooling endpoint), `jina`, `voyage`, `cohere` and `tei`, and the reranker reads each adapter's response shape. Each adapter declares which vector types and inputs it supports, and the configuration rejects combinations it cannot serve.
 - **Hits per level.** Figure and table hits carry the image resource URI and the page link. Equation hits carry the LaTeX and the description.
 
 ## Capabilities

@@ -8,7 +8,7 @@
 - **THEN** each figure point stores the embedding of its image crop
 
 ### Requirement: Adapters SHALL declare their capabilities
-Each embedding and reranker `api` SHALL declare the vector types and inputs it supports (`openai`, `jina`, `voyage`, `cohere`, `tei`). A vector or reranker that needs an unsupported capability SHALL fail at load, naming the vector and the adapter.
+Each embedding and reranker `api` SHALL declare the vector types and inputs it supports (`openai`, `vllm`, `jina`, `voyage`, `cohere`, `tei`). A vector or reranker that needs an unsupported capability SHALL fail at load, naming the vector and the adapter.
 
 #### Scenario: Unsupported image input
 - **WHEN** an `image` vector names an endpoint with `api = "tei"`
