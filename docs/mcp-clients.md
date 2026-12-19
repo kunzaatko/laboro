@@ -141,7 +141,6 @@ knows when to prefer which tool.
 | `zotero_list_collections` | Collections, with scope and pagination. |
 | `zotero_list_tags` | Tags, with filters and pagination. |
 | `zotero_get_attachment_content` | An attachment's metadata, full text, file reference or page text. |
-| `ping` | Health check. |
 
 Reads go to the local Zotero API first and fall back to the authenticated web
 API when needed.

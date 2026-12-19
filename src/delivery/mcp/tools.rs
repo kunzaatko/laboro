@@ -348,12 +348,6 @@ pub type LaboroServer = ZoteroLibraryTools;
 
 #[tool_router(vis = "pub")]
 impl ZoteroLibraryTools {
-    /// Simple health check for the MCP server.
-    #[tool(description = "Health check returning 'pong'.")]
-    fn ping(&self) -> String {
-        "pong".to_string()
-    }
-
     // --- V1 Read tools ---
 
     /// Searches Zotero items by query with filters, sort, and pagination.
