@@ -33,7 +33,6 @@ test_pdf.pdf
 .bv/
 mutants.out/
 .beads/issues.jsonl
-TODO.md
 .opencode/skills/openspec-bulk-archive-change
 .opencode/skills/openspec-new-change
 .opencode/skills/openspec-verify-change
@@ -237,3 +236,4 @@ pyrightconfig.json
 /.mineru-service.lock
 progress-recording.cast
 single-progress-recording.cast
+TODO*.md
