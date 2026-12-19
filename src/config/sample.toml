@@ -87,7 +87,8 @@ vectors = ["body", "keywords", "paper"]
 
 [qdrant]
 url = "http://localhost:6334"          # gRPC; collections are named by [indexes.NAME]
-# api_key_env = "QDRANT_API_KEY"
+# rest_url = "http://localhost:6333"   # REST, for the collection sizes in `index status`; default: url's host on port 6333
+# api_key_env = "QDRANT_API_KEY"       # sent to both
 
 # Optional rerankers, by name: a Cohere-style POST {base_url}/rerank endpoint
 # (Cohere, Jina, Voyage, vLLM, llama.cpp --reranking, Infinity, TEI).

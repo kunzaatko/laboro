@@ -58,7 +58,11 @@ expression: "serde_json::to_string_pretty(&report).expect(\"serializes\")"
             "keywords"
           ]
         },
-        "differences": []
+        "differences": [],
+        "size": {
+          "vectors_bytes": 3546010,
+          "payload_bytes": 1011840
+        }
       }
     }
   },

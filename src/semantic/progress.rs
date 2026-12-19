@@ -169,6 +169,62 @@ impl fmt::Display for Step {
     }
 }
 
+/// What a planned or performed action does, as a diff marks it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Change {
+    /// Something new: an attachment to index, an item to add, a field to fill.
+    Add,
+    /// Something existing changes: a re-index, a metadata update, a kept conflict.
+    Modify,
+    /// Something is removed.
+    Delete,
+    /// Nothing changes: unchanged, cached or skipped.
+    Same,
+    /// The action failed or cannot be taken.
+    Fail,
+}
+
+impl Change {
+    pub(crate) const fn symbol(self) -> char {
+        match self {
+            Self::Add => '+',
+            Self::Modify => '~',
+            Self::Delete => '-',
+            Self::Same => '=',
+            Self::Fail => '!',
+        }
+    }
+}
+
+/// One row of a plan or a result: its change, fixed columns (`head`), a title (or another long
+/// value) a terminal may shorten and the rest (`tail`). Displayed whole: `+ index main Title [KEY]`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Row {
+    pub(crate) change: Change,
+    pub(crate) head: String,
+    pub(crate) title: Option<String>,
+    pub(crate) tail: String,
+}
+
+impl fmt::Display for Row {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let parts = [self.head.as_str(), self.title.as_deref().unwrap_or_default(), self.tail.as_str()];
+        write!(f, "{}", self.change.symbol())?;
+        for part in parts.into_iter().filter(|part| !part.is_empty()) {
+            write!(f, " {part}")?;
+        }
+        Ok(())
+    }
+}
+
+/// How much a log line matters.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Level {
+    Error,
+    Warning,
+    Note,
+}
+
 /// Receives progress events. Every method defaults to doing nothing.
 ///
 /// Object-safe on purpose: runs take a `&dyn Progress`, so the CLI renderer and [`NoProgress`]
@@ -198,10 +254,12 @@ pub(crate) trait Progress: Sync {
     fn advance(&self, _id: TargetId, _lane: Lane, _units: u64) {}
     /// `units` of the target's work in `lane` were answered from a cache, without a request.
     fn reused(&self, _id: TargetId, _lane: Lane, _units: u64) {}
-    /// The target is done, `ok` unless it failed; `line` is its result line, when it has one.
-    fn finished(&self, _id: TargetId, _ok: bool, _line: Option<&str>) {}
-    /// A line that is not a target result: skips, failed lookups, deletion notices, plan rows.
-    fn note(&self, _line: &str) {}
+    /// The target is done, `ok` unless it failed; `row` is its result row, when it has one.
+    fn finished(&self, _id: TargetId, _ok: bool, _row: Option<&Row>) {}
+    /// A row that is no target result: a plan row, a skipped attachment.
+    fn row(&self, _row: &Row) {}
+    /// A warning, error or note: refused deletions, failed lookups, document point results.
+    fn log(&self, _level: Level, _message: &str) {}
 }
 
 /// Ignores every event: runs need no display to be correct.

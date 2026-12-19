@@ -24,7 +24,7 @@ use crate::semantic::mineru::client::{MineruClient, MineruError};
 use crate::semantic::mineru::document::{self, DocumentError};
 use crate::semantic::pages::{self, PageCount};
 use crate::semantic::pipeline::{self, PLANNING_CONCURRENCY};
-use crate::semantic::progress::{Lane, Progress, Stage, Step, TargetId, TargetWeight};
+use crate::semantic::progress::{Change, Lane, Progress, Row, Stage, Step, TargetId, TargetWeight};
 use crate::text::safe_text;
 use crate::zotero::contracts::ReadError;
 use crate::zotero::indexing::IndexingSource;
@@ -223,26 +223,38 @@ pub(crate) enum OutcomeKind {
 pub(crate) struct TargetOutcome {
     pub(crate) parent_key: String,
     pub(crate) attachment_key: String,
+    pub(crate) title: Option<String>,
     pub(crate) kind: OutcomeKind,
     pub(crate) message: String,
 }
 
 impl TargetOutcome {
-    /// One progress line: no secrets and no local paths.
-    pub(crate) fn line(&self) -> String {
-        format!(
-            "index: progress: {:?} {}/{}: {}",
-            self.kind,
-            self.parent_key,
-            self.attachment_key,
-            safe_text(&self.message)
-        )
+    /// The result row: no secrets and no local paths.
+    pub(crate) fn row(&self) -> Row {
+        let (change, head) = match self.kind {
+            OutcomeKind::Extracted => (Change::Add, "extracted"),
+            OutcomeKind::Cached => (Change::Same, "cached"),
+            OutcomeKind::Skipped => (Change::Same, "skipped"),
+            OutcomeKind::Failed => (Change::Fail, "failed"),
+        };
+        Row {
+            change,
+            head: head.to_owned(),
+            title: self.title.as_deref().map(safe_text),
+            tail: if self.attachment_key.is_empty() {
+                safe_text(&self.message)
+            } else {
+                format!("[{}/{}] {}", self.parent_key, self.attachment_key, safe_text(&self.message))
+            },
+        }
     }
 
     fn new(row: &TargetRow, kind: OutcomeKind, message: impl Into<String>) -> Self {
         Self {
             parent_key: row.parent_key.clone(),
             attachment_key: row.attachment_key.clone(),
+            // A failed lookup has no keys or title: its selector names it.
+            title: row.parent_title.clone().or_else(|| row.selector.clone()),
             kind,
             message: message.into(),
         }
@@ -602,7 +614,7 @@ impl<S: IndexingSource> ExtractService<S> {
                 (TargetStatus::Cached, _) => TargetOutcome::new(row, OutcomeKind::Cached, "valid extraction exists"),
                 (TargetStatus::NeedsExtraction(_), None) => TargetOutcome::new(row, OutcomeKind::Failed, "unplanned"),
             };
-            progress.note(&outcome.line());
+            progress.row(&outcome.row());
             outcomes.push(outcome);
         }
         let weights: Vec<TargetWeight> = self
@@ -645,7 +657,7 @@ impl<S: IndexingSource> ExtractService<S> {
                 (id, outcome)
             },
             |(id, outcome): (TargetId, TargetOutcome)| {
-                progress.finished(id, outcome.kind != OutcomeKind::Failed, Some(&outcome.line()));
+                progress.finished(id, outcome.kind != OutcomeKind::Failed, Some(&outcome.row()));
                 outcomes.push(outcome);
             },
         )
@@ -774,14 +786,15 @@ mod tests {
     }
 
     #[test]
-    fn outcome_lines_keep_the_plain_format() {
+    fn outcome_rows_mark_their_change_on_one_line() {
         let mut row = TargetRow::new("PARENT01".into(), "ATTACH01".into());
         row.parent_title = Some("A\nTitle".into());
         assert_eq!(row.label(), "A Title [ATTACH01]");
         let outcome = TargetOutcome::new(&row, OutcomeKind::Failed, "extraction failed: boom\nbad");
-        assert_eq!(outcome.line(), "index: progress: Failed PARENT01/ATTACH01: extraction failed: boom bad");
-        let cached = TargetOutcome::new(&row, OutcomeKind::Cached, "valid extraction exists");
-        assert_eq!(cached.line(), "index: progress: Cached PARENT01/ATTACH01: valid extraction exists");
+        assert_eq!(outcome.row().to_string(), "! failed A Title [PARENT01/ATTACH01] extraction failed: boom bad");
+        let cached =
+            TargetOutcome::new(&TargetRow::new("PARENT01".into(), "ATTACH01".into()), OutcomeKind::Cached, "ok");
+        assert_eq!(cached.row().to_string(), "= cached [PARENT01/ATTACH01] ok");
     }
 
     #[test]
