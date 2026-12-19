@@ -1,71 +1,29 @@
 ---
 source: src/delivery/mcp/tools.rs
-assertion_line: 968
 expression: definition
 ---
 {
   "name": "zotero_list_tags",
-  "description": "List Zotero tags with filters and pagination.",
+  "description": "List Zotero tags, optionally by prefix or collection. Pages by `offset` and `limit` (at most 100); continue with `page.next_offset` until it is absent.",
   "inputSchema": {
     "$defs": {
-      "Page": {
-        "additionalProperties": false,
-        "description": "Generic pagination request.",
-        "properties": {
-          "cursor": {
-            "description": "Opaque cursor from a previous response's `page.next_cursor`.",
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "limit": {
-            "description": "Maximum number of results to return.",
-            "format": "uint",
-            "minimum": 0,
-            "type": [
-              "integer",
-              "null"
-            ]
-          }
-        },
-        "type": "object"
-      },
       "TagFilters": {
         "additionalProperties": false,
         "description": "Filters for tag listing.",
         "properties": {
           "collection_key": {
-            "description": "Filter to tags used in this collection.",
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "item_type": {
-            "description": "Filter to tags used on this item type.",
+            "description": "Only tags used in this collection (collection key).",
             "type": [
               "string",
               "null"
             ]
           },
           "prefix": {
-            "description": "Filter by tag prefix.",
+            "description": "Only tags whose name starts with this prefix.",
             "type": [
               "string",
               "null"
             ]
-          }
-        },
-        "type": "object"
-      },
-      "TagInclude": {
-        "additionalProperties": false,
-        "description": "Include expansions for tag listing.",
-        "properties": {
-          "counts": {
-            "default": false,
-            "type": "boolean"
           }
         },
         "type": "object"
@@ -84,18 +42,21 @@ expression: definition
           }
         ]
       },
-      "include": {
-        "$ref": "#/$defs/TagInclude"
-      },
-      "page": {
-        "anyOf": [
-          {
-            "$ref": "#/$defs/Page"
-          },
-          {
-            "type": "null"
-          }
+      "limit": {
+        "description": "Tags per page, 1-100 (default 50; larger values are capped at 100).",
+        "format": "uint",
+        "minimum": 0,
+        "type": [
+          "integer",
+          "null"
         ]
+      },
+      "offset": {
+        "default": 0,
+        "description": "Position of the first tag to return (default 0); continue with `page.next_offset`.",
+        "format": "uint64",
+        "minimum": 0,
+        "type": "integer"
       }
     },
     "type": "object"

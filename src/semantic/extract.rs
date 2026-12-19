@@ -24,7 +24,7 @@ use crate::semantic::mineru::client::{MineruClient, MineruError};
 use crate::semantic::mineru::document::{self, DocumentError};
 use crate::semantic::pages::{self, PageCount};
 use crate::semantic::pipeline::{self, PLANNING_CONCURRENCY};
-use crate::semantic::progress::{Lane, Progress, Stage, Step, TargetId, TargetWeight};
+use crate::semantic::progress::{Change, Lane, MineruEvent, Progress, Row, Stage, Step, TargetId, TargetWeight};
 use crate::text::safe_text;
 use crate::zotero::contracts::ReadError;
 use crate::zotero::indexing::IndexingSource;
@@ -223,26 +223,38 @@ pub(crate) enum OutcomeKind {
 pub(crate) struct TargetOutcome {
     pub(crate) parent_key: String,
     pub(crate) attachment_key: String,
+    pub(crate) title: Option<String>,
     pub(crate) kind: OutcomeKind,
     pub(crate) message: String,
 }
 
 impl TargetOutcome {
-    /// One progress line: no secrets and no local paths.
-    pub(crate) fn line(&self) -> String {
-        format!(
-            "index: progress: {:?} {}/{}: {}",
-            self.kind,
-            self.parent_key,
-            self.attachment_key,
-            safe_text(&self.message)
-        )
+    /// The result row: no secrets and no local paths.
+    pub(crate) fn row(&self) -> Row {
+        let (change, head) = match self.kind {
+            OutcomeKind::Extracted => (Change::Add, "extracted"),
+            OutcomeKind::Cached => (Change::Same, "cached"),
+            OutcomeKind::Skipped => (Change::Same, "skipped"),
+            OutcomeKind::Failed => (Change::Fail, "failed"),
+        };
+        Row {
+            change,
+            head: head.to_owned(),
+            title: self.title.as_deref().map(safe_text),
+            tail: if self.attachment_key.is_empty() {
+                safe_text(&self.message)
+            } else {
+                format!("[{}/{}] {}", self.parent_key, self.attachment_key, safe_text(&self.message))
+            },
+        }
     }
 
     fn new(row: &TargetRow, kind: OutcomeKind, message: impl Into<String>) -> Self {
         Self {
             parent_key: row.parent_key.clone(),
             attachment_key: row.attachment_key.clone(),
+            // A failed lookup has no keys or title: its selector names it.
+            title: row.parent_title.clone().or_else(|| row.selector.clone()),
             kind,
             message: message.into(),
         }
@@ -602,17 +614,19 @@ impl<S: IndexingSource> ExtractService<S> {
                 (TargetStatus::Cached, _) => TargetOutcome::new(row, OutcomeKind::Cached, "valid extraction exists"),
                 (TargetStatus::NeedsExtraction(_), None) => TargetOutcome::new(row, OutcomeKind::Failed, "unplanned"),
             };
-            progress.note(&outcome.line());
+            progress.row(&outcome.row());
             outcomes.push(outcome);
         }
         let weights: Vec<TargetWeight> = self
             .weigh(&to_extract, progress)
             .await
             .into_iter()
-            .map(|(id, count)| TargetWeight {
+            .zip(&to_extract)
+            .map(|((id, count), (_, row))| TargetWeight {
                 id,
                 pages: count.pages,
                 estimated: count.estimated,
+                bytes: row.byte_length,
                 extract: true,
                 enrich: false,
                 embed: false,
@@ -620,9 +634,9 @@ impl<S: IndexingSource> ExtractService<S> {
             .collect();
         progress.planned(&weights);
         pipeline::extraction_lane(
-            to_extract,
+            to_extract.into_iter().zip(weights.iter().map(|weight| weight.pages)).collect(),
             self.config.concurrency,
-            |(id, row)| async move {
+            |((id, row), pages)| async move {
                 let outcome = match &row.prepared {
                     _ if cancel.is_cancelled() => {
                         TargetOutcome::new(row, OutcomeKind::Failed, "cancelled before this target")
@@ -630,7 +644,7 @@ impl<S: IndexingSource> ExtractService<S> {
                     None => TargetOutcome::new(row, OutcomeKind::Failed, "unplanned"),
                     Some(prepared) => {
                         progress.started(id, &row.label());
-                        match self.extract_one(id, prepared, cancel, progress).await {
+                        match self.extract_one(id, prepared, pages, cancel, progress).await {
                             Ok(chunks) => TargetOutcome::new(
                                 row,
                                 OutcomeKind::Extracted,
@@ -645,7 +659,7 @@ impl<S: IndexingSource> ExtractService<S> {
                 (id, outcome)
             },
             |(id, outcome): (TargetId, TargetOutcome)| {
-                progress.finished(id, outcome.kind != OutcomeKind::Failed, Some(&outcome.line()));
+                progress.finished(id, outcome.kind != OutcomeKind::Failed, Some(&outcome.row()));
                 outcomes.push(outcome);
             },
         )
@@ -658,10 +672,11 @@ impl<S: IndexingSource> ExtractService<S> {
         &self,
         id: TargetId,
         prepared: &Prepared,
+        pages: u32,
         cancel: &CancellationToken,
         progress: &dyn Progress,
     ) -> Result<usize, ExtractError> {
-        let structured = self.extract_target(id, prepared, cancel, progress).await?;
+        let structured = self.extract_target(id, prepared, pages, cancel, progress).await?;
         progress.stage(id, Stage::Chunk);
         let chunking = self.chunking.clone();
         let count = tokio::task::spawn_blocking(move || {
@@ -675,17 +690,20 @@ impl<S: IndexingSource> ExtractService<S> {
         }
     }
 
-    /// The extraction lane's work for one target: extracts it into the cache, reports its real
-    /// page count and returns its `structured_content.json`.
+    /// The extraction lane's work for one target of `pages` pages (as weighed, perhaps estimated):
+    /// extracts it into the cache, reports its real page count and returns its
+    /// `structured_content.json`.
     pub(crate) async fn extract_target(
         &self,
         id: TargetId,
         prepared: &Prepared,
+        pages: u32,
         cancel: &CancellationToken,
         progress: &dyn Progress,
     ) -> Result<Vec<u8>, ExtractError> {
         progress.stage(id, Stage::Extract);
-        let (structured, pages) = self.extract_to_cache(prepared, cancel, &|| progress.parsing(id)).await?;
+        let (structured, pages) =
+            self.extract_to_cache(prepared, pages, cancel, &|event| progress.mineru(id, event)).await?;
         if let Some(pages) = pages {
             progress.pages(id, pages);
             progress.advance(id, Lane::Extract, u64::from(pages));
@@ -703,14 +721,15 @@ impl<S: IndexingSource> ExtractService<S> {
             .map_err(ExtractError::from)
     }
 
-    /// Downloads the PDF, runs it through MinerU, validates the result, publishes it and
-    /// returns its `structured_content.json` and page count. `running` is called while MinerU
-    /// parses it.
+    /// Downloads the PDF of `pages` pages, runs it through MinerU, validates the result, publishes
+    /// it and returns its `structured_content.json` and page count. `report` hears its phases at
+    /// MinerU.
     async fn extract_to_cache(
         &self,
         prepared: &Prepared,
+        pages: u32,
         cancel: &CancellationToken,
-        running: &(dyn Fn() + Sync),
+        report: &(dyn Fn(MineruEvent) + Sync),
     ) -> Result<(Vec<u8>, Option<u32>), ExtractError> {
         let resolved = self.source.resolve_attachment_bytes(&prepared.metadata).await?;
         if resolved.freshness != prepared.metadata.freshness {
@@ -739,7 +758,7 @@ impl<S: IndexingSource> ExtractService<S> {
             _ => "document.pdf".to_owned(),
         };
         let zip = tokio::select! {
-            result = self.client.extract(&file_name, pdf, running) => result?,
+            result = self.client.extract(&file_name, pdf, pages, report) => result?,
             () = cancel.cancelled() => return Err(ExtractError::Cancelled),
         };
         let cache = Arc::clone(&self.cache);
@@ -774,14 +793,15 @@ mod tests {
     }
 
     #[test]
-    fn outcome_lines_keep_the_plain_format() {
+    fn outcome_rows_mark_their_change_on_one_line() {
         let mut row = TargetRow::new("PARENT01".into(), "ATTACH01".into());
         row.parent_title = Some("A\nTitle".into());
         assert_eq!(row.label(), "A Title [ATTACH01]");
         let outcome = TargetOutcome::new(&row, OutcomeKind::Failed, "extraction failed: boom\nbad");
-        assert_eq!(outcome.line(), "index: progress: Failed PARENT01/ATTACH01: extraction failed: boom bad");
-        let cached = TargetOutcome::new(&row, OutcomeKind::Cached, "valid extraction exists");
-        assert_eq!(cached.line(), "index: progress: Cached PARENT01/ATTACH01: valid extraction exists");
+        assert_eq!(outcome.row().to_string(), "! failed A Title [PARENT01/ATTACH01] extraction failed: boom bad");
+        let cached =
+            TargetOutcome::new(&TargetRow::new("PARENT01".into(), "ATTACH01".into()), OutcomeKind::Cached, "ok");
+        assert_eq!(cached.row().to_string(), "= cached [PARENT01/ATTACH01] ok");
     }
 
     #[test]
@@ -791,7 +811,10 @@ mod tests {
             api_key_env: None,
             tier: crate::semantic::mineru::MineruTier::Standard,
             ocr_mode: crate::semantic::mineru::MineruOcrMode::Txt,
-            timeout: std::time::Duration::from_secs(1),
+            parse_timeout: crate::semantic::mineru::ParseTimeout {
+                per_page: std::time::Duration::from_secs(1),
+                minimum: std::time::Duration::from_secs(1),
+            },
             poll_interval: std::time::Duration::from_millis(1),
             concurrency: 2,
         };

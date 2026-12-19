@@ -121,6 +121,17 @@ pub(crate) struct SearchHit {
     /// attachment key. Read them with `resources/read`.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub resources: Vec<String>,
+    /// Chunk hits over MCP: `laboro://attachments/{key}/sections/{position}`, the section that holds
+    /// the chunk, when its extraction is cached. Read it for the surrounding text; the outline
+    /// (`.../sections`) lists every section with its size.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub section: Option<String>,
+    /// Document hits over MCP: the item's PDF attachments with their outline URIs.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<HitAttachment>,
+    /// Chunk hits: the attachment's Zotero `md5`, which locates its cached extraction.
+    #[serde(skip)]
+    pub(crate) attachment_md5: Option<String>,
     /// Equations, figures and tables the chunk refers to, resolved within the document: `kind`,
     /// `label`, `page` and `text` (the LaTeX or the caption). Omitted when the chunk has none.
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -129,6 +140,17 @@ pub(crate) struct SearchHit {
     /// passage with its page link.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub links: Option<HitLinks>,
+}
+
+/// A PDF attachment of a document hit.
+#[derive(Debug, Clone, PartialEq, Serialize, schemars::JsonSchema)]
+pub(crate) struct HitAttachment {
+    /// The attachment key; read it with `zotero_read_document`.
+    pub key: String,
+    /// `laboro://attachments/{key}/sections`, when its extraction is cached: the outline with
+    /// section sizes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub outline: Option<String>,
 }
 
 /// The `links` payload root of a hit.
@@ -191,6 +213,9 @@ pub(crate) fn hit_from_payload(score: f32, payload: &Value) -> Option<SearchHit>
         pages,
         text: text_at("/chunk/text"),
         resources,
+        section: None,
+        attachments: Vec::new(),
+        attachment_md5: text_at("/zotero/attachment/md5").map(|md5| md5.to_ascii_lowercase()),
         references: payload
             .pointer("/chunk/references")
             .and_then(Value::as_array)

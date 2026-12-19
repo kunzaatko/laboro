@@ -4,9 +4,11 @@ icon: lucide/plug
 
 # MCP clients
 
-`laboro mcp` is an MCP server on stdio: the client starts it as a subprocess and
-talks to it over stdin and stdout. Logs go to stderr. It reads the same
-[configuration](configuration.md) as the `index` commands.
+`laboro mcp` is an MCP server on stdio by default: the client starts it as a
+subprocess and talks to it over stdin and stdout. Logs go to stderr. It reads
+the same [configuration](configuration.md) as the `index` commands. It can also
+run on its own and serve any number of local clients over
+[HTTP](#http).
 
 ## Claude Code
 
@@ -71,6 +73,59 @@ Any client that takes the common JSON configuration works the same way:
   configuration directory. Prefer your client's secret storage, if it has one,
   over writing keys into a plain file.
 
+## HTTP
+
+With `--transport http`, `laboro mcp` serves MCP's Streamable HTTP transport
+instead: you start it once, and clients connect to its URL. Zotero is checked,
+and the clients and caches are set up, once for all of them.
+
+```bash
+laboro mcp --transport http
+# laboro mcp: listening on http://127.0.0.1:23120/mcp
+```
+
+It runs until Ctrl-C, which closes the open sessions. Then add it to Claude Code:
+
+```bash
+claude mcp add --transport http zotero http://127.0.0.1:23120/mcp
+```
+
+or to any client that takes the common JSON configuration:
+
+```json
+{
+  "mcpServers": {
+    "zotero": {
+      "type": "http",
+      "url": "http://127.0.0.1:23120/mcp"
+    }
+  }
+}
+```
+
+The `[mcp]` table of the [configuration](configuration.md#the-annotated-sample)
+makes HTTP the default and sets the address and path; `--transport` and `--bind`
+override it for one run:
+
+```toml
+[mcp]
+transport = "http"
+bind = "127.0.0.1:23120"   # or "[::1]:23120"; port 0 picks a free one
+path = "/mcp"
+```
+
+API keys come from the server's environment, not the client's: export the
+variables named in the configuration before `laboro mcp`. `--config` and
+`--write-backend` work as with stdio.
+
+!!! warning "Local only, no authentication"
+    The server listens only on loopback addresses (`127.0.0.1`, `::1`); any
+    other `bind` is an error, because remote access needs authentication, which
+    Laboro does not support yet. Every program running on your machine can
+    still call the tools, writes included, while the server runs. Browser
+    pages from other sites cannot: requests whose `Origin` is not `localhost`,
+    `127.0.0.1` or `[::1]` are refused with 403.
+
 ## Tools
 
 The server sends usage instructions to the client on initialize, so the model
@@ -81,12 +136,16 @@ knows when to prefer which tool.
 | Tool | Does |
 |---|---|
 | `zotero_semantic_search` | Searches the indexed PDF passages (or papers) with a configured retrieval profile: by meaning, exact words, or both. See [Search](search.md#zotero_semantic_search). Needs `laboro index sync` to have run. |
-| `zotero_search_items` | Zotero's own item search, with filters, sorting and pagination. |
-| `zotero_get_items` | One or more items by key, with optional expansions. |
-| `zotero_list_collections` | Collections, with scope and pagination. |
-| `zotero_list_tags` | Tags, with filters and pagination. |
-| `zotero_get_attachment_content` | An attachment's metadata, full text, file reference or page text. |
-| `ping` | Health check. |
+| `zotero_search_items` | Zotero's own item search, with filters and sorting; pages by `offset` and `limit` (at most 100) and returns `total` and `next_offset`. |
+| `zotero_get_items` | Many items by key in one call, with optional expansions (full fields, notes, attachment records, Zotero full text). |
+| `zotero_list_collections` | The whole collection tree (key, name, item count, subcollections), or the subtree of `parent`. |
+| `zotero_list_tags` | Tags, with filters; pages like the search. |
+| `zotero_read_document` | One part of a PDF attachment: `outline`, `section`, `pages`, `document`, `fulltext` or `metadata`. See [Reading documents](#reading-documents). |
+
+Search results and `zotero_get_items` summarize each item: key, citation key,
+title, creators, year, type, DOI, collections, tags, its PDF attachments (with
+the page count and outline URI when the PDF is extracted) and its
+`zotero://select` link.
 
 Reads go to the local Zotero API first and fall back to the authenticated web
 API when needed.
@@ -176,12 +235,51 @@ The server also serves MCP resources, which a client reads with
 | `laboro://docs/zotero/item-types` | Zotero item types |
 | `laboro://docs/zotero/item-types/{item_type}/fields` | the fields and creator types of one item type |
 | `laboro://items/{item_key}/abstract` | an item's abstract (`abstractNote`), from Zotero |
-| `laboro://attachments/{attachment_key}/document` | an attachment's extracted text as Markdown |
+| `laboro://attachments/{attachment_key}/sections` | the outline: sections with pages, sizes and counts of images, tables and equations; no body text |
+| `laboro://attachments/{attachment_key}/sections/{section}` | one section by position (`2.3`): its own text, then its subsections' summaries |
 | `laboro://attachments/{attachment_key}/pages/{page}` | one page as Markdown |
+| `laboro://attachments/{attachment_key}/document` | an attachment's extracted text as Markdown |
+| `laboro://attachments/{attachment_key}/fulltext` | Zotero's own full text of the attachment |
 | `laboro://attachments/{attachment_key}/images/{name}` | an image extracted from the document |
 
-Search hits list the page and image URIs of their passage in `resources`, and
-`zotero://` links that open the item and its pages in Zotero desktop in `links`
-(see [Zotero desktop links](search.md#zotero-desktop-links)). The
-attachment resources read only the MinerU cache and never start an extraction:
-for a document that is not there, run `laboro index sync --item <key>` first.
+Search hits list the page and image URIs of their passage in `resources` and
+the section that holds it in `section`, and `zotero://` links that open the
+item and its pages in Zotero desktop in `links` (see
+[Zotero desktop links](search.md#zotero-desktop-links)). The attachment
+resources read only the MinerU cache and never start an extraction: for a
+document that is not there, run `laboro index sync --item <key>` first.
+
+### Reading documents
+
+A model reads a paper in layers and sees the cost of each step before it takes
+it. `zotero_read_document` and the attachment resources return the same text,
+so clients that do not let the model read resources lose nothing.
+
+1. A search hit names its section (`section`) and pages (`resources`); a
+   document hit lists the item's PDFs with their outline URI (`attachments`).
+2. The **outline** lists every section by its position in the heading tree
+   (`2.3` is the third subsection of the second section; `0` is the text
+   before the first heading, such as the title block and abstract), with the
+   printed heading, the pages, the size in tokens (about characters / 4) and
+   characters, and the number of images, tables and equations. It also gives
+   the size of the whole document and of Zotero's own full text.
+3. A **section** returns its own text and a summary line for each subsection;
+   the model descends explicitly.
+4. The **document** (MinerU's Markdown) and Zotero's **full text** stay
+   available when the whole paper is needed.
+
+The text is MinerU's Markdown, sliced: a section runs from its heading to the
+next heading and a page from its first block to the next page's, so the
+sections, like the pages, add up to the document. Image links point at the
+image resources (`![](laboro://attachments/{key}/images/...)`). Headings are
+nested as MinerU reports them, with the numbering of a heading (`2.1`) taking
+precedence, the same way chunk heading paths are built. Positions follow the
+cached extraction, so a re-extraction with other headings can renumber them.
+
+Every read returns at most `[mcp].max_response_chars` characters (default
+20000, see [Configuration](configuration.md)); the model cannot raise it. A
+longer text is cut at a paragraph and ends with a notice that names the
+continuation: `offset` for the tool (the returned `document.next_offset`), and
+a `?offset=N` URI for resources, such as
+`laboro://attachments/{key}/document?offset=19700`. Offsets count characters
+of the part's whole text.

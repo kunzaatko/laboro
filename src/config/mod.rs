@@ -14,6 +14,7 @@ pub(crate) mod grammar;
 mod profiles;
 
 use std::collections::BTreeMap;
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 
 use directories::BaseDirs;
@@ -21,10 +22,11 @@ use secrecy::SecretString;
 use serde::Deserialize;
 use thiserror::Error;
 
+pub(crate) use self::grammar::McpTransport;
 use self::grammar::{RootRaw, ZoteroRaw};
 use crate::semantic::enrich::EnrichmentConfig;
-use crate::semantic::mineru::MineruConfig;
 use crate::semantic::mineru::chunker::ChunkingConfig;
+use crate::semantic::mineru::{MineruConfig, ParseTimeout};
 use crate::semantic::profiles::{IndexConfig, Profiles, RetrievalConfig};
 use crate::semantic::qdrant::QdrantConfig;
 use crate::semantic::usage::{Kind, PriceBook, Prices};
@@ -116,6 +118,7 @@ pub(crate) struct ResolvedStorage {
 pub(crate) struct ResolvedConfig {
     zotero: ZoteroRaw,
     storage: ResolvedStorage,
+    mcp: McpConfig,
     mineru: MineruConfig,
     chunking: ChunkingConfig,
     profiles: Profiles,
@@ -130,6 +133,46 @@ pub(crate) struct ResolvedConfig {
 pub(crate) struct UsageConfig {
     /// Whether `<cache_dir>/usage.jsonl` is written.
     pub(crate) log: bool,
+}
+
+/// Resolved `[mcp]` settings: how `laboro mcp` is served.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct McpConfig {
+    pub(crate) transport: McpTransport,
+    /// A loopback address; HTTP only.
+    pub(crate) bind: SocketAddr,
+    /// The endpoint path; HTTP only.
+    pub(crate) path: String,
+    /// The most characters one content response returns; longer content is continued by offset.
+    pub(crate) max_response_chars: usize,
+}
+
+impl McpConfig {
+    /// Applies `laboro mcp --transport` and `--bind`, which take precedence over `[mcp]`. A bind
+    /// address needs the HTTP transport and is held to the same loopback rule as the configuration.
+    pub(crate) fn with_overrides(
+        self,
+        transport: Option<McpTransport>,
+        bind: Option<SocketAddr>,
+    ) -> Result<Self, ConfigError> {
+        let transport = transport.unwrap_or(self.transport);
+        let bind = match bind {
+            Some(_) if transport == McpTransport::Stdio => {
+                return Err(ConfigError::InvalidCrossField {
+                    message: "--bind needs the HTTP transport: add --transport http or set [mcp].transport = \"http\""
+                        .to_owned(),
+                });
+            }
+            Some(bind) => loopback_bind("--bind", bind)?,
+            None => self.bind,
+        };
+        Ok(Self {
+            transport,
+            bind,
+            path: self.path,
+            max_response_chars: self.max_response_chars,
+        })
+    }
 }
 
 impl ResolvedConfig {
@@ -150,6 +193,11 @@ impl ResolvedConfig {
 
     pub(crate) fn storage(&self) -> &ResolvedStorage {
         &self.storage
+    }
+
+    /// Resolved `[mcp]` settings.
+    pub(crate) fn mcp(&self) -> McpConfig {
+        self.mcp.clone()
     }
 
     /// Resolved MinerU server settings.
@@ -463,6 +511,7 @@ fn load_from_sources(source: Option<(&Path, &str)>, env: &[(String, String)]) ->
 
     let zotero = validate_zotero(raw.zotero.clone())?;
     let storage = resolve_storage(raw.storage.as_ref(), BaseDirs::new().as_ref().map(BaseDirs::cache_dir))?;
+    let mcp = validate_mcp(raw.mcp.unwrap_or_default())?;
     let mineru = validate_mineru(raw.mineru)?;
     let chunking_raw = raw.chunking.unwrap_or_default();
     let chunking = validate_chunking(chunking_raw.clone())?;
@@ -484,6 +533,7 @@ fn load_from_sources(source: Option<(&Path, &str)>, env: &[(String, String)]) ->
     Ok(ResolvedConfig {
         zotero,
         storage,
+        mcp,
         mineru,
         chunking,
         profiles,
@@ -569,8 +619,8 @@ fn validate_mineru(raw: grammar::MineruRaw) -> Result<MineruConfig, ConfigError>
     if !(1..=MAX_CONCURRENCY).contains(&raw.concurrency) {
         return Err(field("mineru.concurrency must be between 1 and 64"));
     }
-    if raw.timeout_seconds == 0 {
-        return Err(field("mineru.timeout_seconds must be positive"));
+    if raw.parse_timeout.per_page == 0 || raw.parse_timeout.minimum == 0 {
+        return Err(field("mineru.parse_timeout.per_page and minimum must be positive"));
     }
     if raw.poll_interval_ms == 0 {
         return Err(field("mineru.poll_interval_ms must be positive"));
@@ -580,7 +630,10 @@ fn validate_mineru(raw: grammar::MineruRaw) -> Result<MineruConfig, ConfigError>
         api_key_env: raw.api_key_env,
         tier: raw.tier.unwrap_or_default(),
         ocr_mode: raw.ocr_mode,
-        timeout: std::time::Duration::from_secs(raw.timeout_seconds),
+        parse_timeout: ParseTimeout {
+            per_page: std::time::Duration::from_secs(raw.parse_timeout.per_page),
+            minimum: std::time::Duration::from_secs(raw.parse_timeout.minimum),
+        },
         concurrency: raw.concurrency,
         poll_interval: std::time::Duration::from_millis(raw.poll_interval_ms),
     })
@@ -616,6 +669,8 @@ fn validate_chunking(raw: grammar::ChunkingRaw) -> Result<ChunkingConfig, Config
 
 const DEFAULT_ENRICHMENT_BASE_URL: &str = "http://localhost:11434/v1";
 const DEFAULT_QDRANT_URL: &str = "http://localhost:6334";
+/// Qdrant's REST port: `[qdrant].rest_url` defaults to the gRPC URL's host on it.
+const DEFAULT_QDRANT_REST_PORT: u16 = 6333;
 
 fn validate_enrichment(raw: grammar::EnrichmentRaw) -> Result<EnrichmentConfig, ConfigError> {
     let field = |message: &str| ConfigError::InvalidCrossField {
@@ -659,24 +714,15 @@ fn validate_enrichment(raw: grammar::EnrichmentRaw) -> Result<EnrichmentConfig, 
         window_chars: raw.window_chars,
         timeout: std::time::Duration::from_secs(raw.timeout_seconds),
         concurrency: raw.concurrency,
-        prices: Prices {
-            per_million_input_tokens: price(
-                "enrichment.price_per_million_input_tokens",
-                raw.price_per_million_input_tokens,
-            )?,
-            per_million_output_tokens: price(
-                "enrichment.price_per_million_output_tokens",
-                raw.price_per_million_output_tokens,
-            )?,
-            per_million_cached_input_tokens: price(
-                "enrichment.price_per_million_cached_input_tokens",
-                raw.price_per_million_cached_input_tokens,
-            )?,
-            per_million_cache_write_tokens: price(
-                "enrichment.price_per_million_cache_write_tokens",
-                raw.price_per_million_cache_write_tokens,
-            )?,
-            ..Prices::default()
+        prices: {
+            let prices = raw.price.unwrap_or_default();
+            Prices {
+                per_million_input_tokens: price("enrichment.price.input", prices.input)?,
+                per_million_output_tokens: price("enrichment.price.output", prices.output)?,
+                per_million_cached_input_tokens: price("enrichment.price.cached", prices.cached)?,
+                per_million_cache_write_tokens: price("enrichment.price.cache_write", prices.cache_write)?,
+                ..Prices::default()
+            }
         },
     })
 }
@@ -714,9 +760,68 @@ fn validate_qdrant(raw: grammar::QdrantRaw) -> Result<QdrantConfig, ConfigError>
     if raw.api_key_env.as_deref().is_some_and(str::is_empty) {
         return Err(field("qdrant.api_key_env must be non-empty when set"));
     }
+    let rest_url = match raw.rest_url {
+        Some(rest_url) => rest_url,
+        None => {
+            let mut rest_url = url.clone();
+            rest_url.set_path("/");
+            rest_url.set_port(Some(DEFAULT_QDRANT_REST_PORT)).map_err(|()| field("qdrant.url needs a host"))?;
+            rest_url
+        }
+    };
+    if !matches!(rest_url.scheme(), "http" | "https") {
+        return Err(field("qdrant.rest_url must be http(s)"));
+    }
     Ok(QdrantConfig {
         url,
+        rest_url,
         api_key_env: raw.api_key_env,
+    })
+}
+
+/// The MCP server has no authentication yet, so it may only listen where other machines cannot
+/// reach it.
+fn loopback_bind(key: &str, bind: SocketAddr) -> Result<SocketAddr, ConfigError> {
+    if bind.ip().is_loopback() {
+        return Ok(bind);
+    }
+    Err(ConfigError::InvalidCrossField {
+        message: format!(
+            "{key} = {bind} is not a loopback address: remote access to the MCP server needs authentication, which \
+             Laboro does not support yet; bind 127.0.0.1 or [::1]"
+        ),
+    })
+}
+
+/// `[mcp].max_response_chars` when unset.
+pub(crate) const DEFAULT_MAX_RESPONSE_CHARS: usize = 20_000;
+
+/// The smallest `[mcp].max_response_chars`: room for a section heading, some text and a notice.
+const MIN_RESPONSE_CHARS: usize = 1000;
+
+fn validate_mcp(raw: grammar::McpRaw) -> Result<McpConfig, ConfigError> {
+    let bind = loopback_bind("mcp.bind", raw.bind)?;
+    let segment =
+        |segment: &str| !segment.is_empty() && segment.chars().all(|c| c.is_ascii_alphanumeric() || "-._~".contains(c));
+    let path_ok = raw.path == "/" || raw.path.strip_prefix('/').is_some_and(|rest| rest.split('/').all(segment));
+    if !path_ok {
+        return Err(ConfigError::InvalidCrossField {
+            message: "mcp.path must be `/` followed by segments of letters, digits, `-`, `.`, `_` or `~`".to_owned(),
+        });
+    }
+    if raw.max_response_chars < MIN_RESPONSE_CHARS {
+        return Err(ConfigError::InvalidCrossField {
+            message: format!(
+                "mcp.max_response_chars must be at least {MIN_RESPONSE_CHARS}, got {}",
+                raw.max_response_chars
+            ),
+        });
+    }
+    Ok(McpConfig {
+        transport: raw.transport,
+        bind,
+        path: raw.path,
+        max_response_chars: raw.max_response_chars,
     })
 }
 
@@ -788,13 +893,14 @@ mod tests {
         let load = |text: &str| load_from_sources(Some((Path::new("<test>"), text)), &[]);
         let configured = load(
             "[mineru]\nurl = \"https://mineru.example:9000\"\ntier = \"basic\"\nocr_mode = \"ocr\"\n\
-             api_key_env = \"MINERU_KEY\"\ntimeout_seconds = 60\npoll_interval_ms = 250\n",
+             api_key_env = \"MINERU_KEY\"\nparse_timeout = { per_page = 30 }\npoll_interval_ms = 250\n",
         )
         .expect("valid mineru namespace")
         .mineru();
         assert_eq!(configured.tier, crate::semantic::mineru::MineruTier::Basic);
         assert_eq!(configured.ocr_mode, crate::semantic::mineru::MineruOcrMode::Ocr);
         assert_eq!(configured.poll_interval, std::time::Duration::from_millis(250));
+        assert_eq!(configured.parse_timeout.for_pages(100), std::time::Duration::from_secs(3000));
 
         load("[mineru]\nocr_mode = \"txt\"\n").expect("tier is optional");
 
@@ -807,7 +913,8 @@ mod tests {
             "[mineru]\nurl = \"ftp://x\"\n",
             "[mineru]\nurl = \"not a url\"\n",
             "[mineru]\nocr_mode = \"fast\"\n",
-            "[mineru]\ntimeout_seconds = 0\n",
+            "[mineru]\nparse_timeout = { per_page = 0 }\n",
+            "[mineru]\nparse_timeout = { per_page = 60, total = 600 }\n",
             "[mineru]\nconcurrency = 0\n",
             "[mineru]\nconcurrency = 65\n",
         ] {
@@ -838,9 +945,9 @@ mod tests {
     #[test]
     fn prices_and_the_usage_namespace_are_validated() {
         let priced = with_base(
-            "[embeddings.e2]\nmodel = \"m2\"\ndimensions = 4\nprice_per_million_tokens = 0.02\n\
-             [rerankers.r]\nbase_url = \"http://x\"\nmodel = \"r\"\nprice_per_thousand_searches = 2\n\
-             [enrichment]\nmodel = \"g\"\nprice_per_million_input_tokens = 0.1\nprice_per_million_output_tokens = 0.4\n\
+            "[embeddings.e2]\nmodel = \"m2\"\ndimensions = 4\nprice = { input = 0.02 }\n\
+             [rerankers.r]\nbase_url = \"http://x\"\nmodel = \"r\"\nprice = { searches = 2 }\n\
+             [enrichment]\nmodel = \"g\"\nprice = { input = 0.1, output = 0.4 }\n\
              [usage]\nlog = false\n",
         )
         .expect("prices");
@@ -849,11 +956,9 @@ mod tests {
         assert_eq!(book.prices(Kind::Rerank, "r", "r").and_then(|p| p.per_thousand_searches), Some(2.0), "an integer");
         let enrichment = book.prices(Kind::Enrichment, ENRICHMENT_ENDPOINT, "g").expect("enrichment prices");
         assert_eq!(enrichment.per_million_output_tokens, Some(0.4));
-        let cached = with_base(
-            "[enrichment]\nmodel = \"g\"\nprice_per_million_input_tokens = 0.1\n\
-             price_per_million_cached_input_tokens = 0.025\nprice_per_million_cache_write_tokens = 0.125\n",
-        )
-        .expect("cache prices");
+        let cached =
+            with_base("[enrichment]\nmodel = \"g\"\nprice = { input = 0.1, cached = 0.025, cache_write = 0.125 }\n")
+                .expect("cache prices");
         let book = cached.price_book();
         let prices = book.prices(Kind::Enrichment, ENRICHMENT_ENDPOINT, "g").expect("enrichment prices");
         assert_eq!(
@@ -863,33 +968,20 @@ mod tests {
         assert!(priced.usage_log().is_none(), "log = false");
 
         for (bad, needle) in [
+            ("[embeddings.e2]\nmodel = \"m\"\ndimensions = 4\nprice = { input = -1 }\n", "embeddings.e2.price.input"),
+            ("[embeddings.e2]\nmodel = \"m\"\ndimensions = 4\nprice = { input = nan }\n", "embeddings.e2.price.input"),
             (
-                "[embeddings.e2]\nmodel = \"m\"\ndimensions = 4\nprice_per_million_tokens = -1\n",
-                "embeddings.e2.price_per_million_tokens",
+                "[rerankers.r]\nbase_url = \"http://x\"\nmodel = \"r\"\nprice = { input = -0.5 }\n",
+                "rerankers.r.price.input",
             ),
-            (
-                "[embeddings.e2]\nmodel = \"m\"\ndimensions = 4\nprice_per_million_tokens = nan\n",
-                "embeddings.e2.price_per_million_tokens",
-            ),
-            (
-                "[rerankers.r]\nbase_url = \"http://x\"\nmodel = \"r\"\nprice_per_million_tokens = -0.5\n",
-                "rerankers.r.price_per_million_tokens",
-            ),
-            (
-                "[enrichment]\nmodel = \"g\"\nprice_per_million_output_tokens = inf\n",
-                "enrichment.price_per_million_output_tokens",
-            ),
-            (
-                "[enrichment]\nmodel = \"g\"\nprice_per_million_cached_input_tokens = -0.1\n",
-                "enrichment.price_per_million_cached_input_tokens",
-            ),
-            (
-                "[enrichment]\nmodel = \"g\"\nprice_per_million_cache_write_tokens = nan\n",
-                "enrichment.price_per_million_cache_write_tokens",
-            ),
+            ("[enrichment]\nmodel = \"g\"\nprice = { output = inf }\n", "enrichment.price.output"),
+            ("[enrichment]\nmodel = \"g\"\nprice = { cached = -0.1 }\n", "enrichment.price.cached"),
+            ("[enrichment]\nmodel = \"g\"\nprice = { cache_write = nan }\n", "enrichment.price.cache_write"),
             ("[usage]\ncurrency = \"USD\"\n", "currency"),
             ("[usage]\nprice = 1\n", "price"),
             ("[embeddings.e2]\nmodel = \"m\"\ndimensions = 4\nprice = 1\n", "price"),
+            ("[embeddings.e2]\nmodel = \"m\"\ndimensions = 4\nprice = { output = 1 }\n", "output"),
+            ("[rerankers.r]\nbase_url = \"http://x\"\nmodel = \"r\"\nprice = { cached = 1 }\n", "cached"),
         ] {
             rejected(bad, &[needle]);
         }
@@ -916,6 +1008,9 @@ mod tests {
         assert_eq!(endpoint.api, EmbeddingApi::Openai);
         assert_eq!((endpoint.dimensions, endpoint.batch_size), (768, 2048));
         assert_eq!((endpoint.query_prefix.as_str(), endpoint.document_prefix.as_str()), ("query: ", "passage: "));
+        assert_eq!(full.qdrant().rest_url.as_str(), "https://q.example:6333/", "the REST port on the gRPC host");
+        let rest = with_base("[qdrant]\nrest_url = \"https://proxy.example/qdrant/\"\n").expect("rest_url");
+        assert_eq!(rest.qdrant().rest_url.as_str(), "https://proxy.example/qdrant/");
         let missing_key = full.embedding_api_key("remote").expect_err("EMB_KEY is unset");
         assert!(missing_key.to_string().contains("embeddings.remote.api_key_env"), "{missing_key}");
 
@@ -930,6 +1025,7 @@ mod tests {
             ("[embeddings.e2]\nmodel = \"m\"\ndimensions = 4\nembed_parts = []\n", "embed_parts"),
             ("[qdrant]\ncollection = \"zotero\"\n", "collection"),
             ("[qdrant]\nurl = \"nope\"\n", "url"),
+            ("[qdrant]\nrest_url = \"ftp://q.example\"\n", "qdrant.rest_url"),
             ("[embedding]\nmodel = \"m\"\n", "embedding"),
             ("[search]\nmode = \"hybrid\"\n", "search"),
         ] {
@@ -1295,6 +1391,50 @@ mod tests {
     }
 
     #[test]
+    fn mcp_namespace_accepts_loopback_binds_and_valid_paths_only() {
+        let load = |text: &str| load_from_sources(Some((Path::new("<test>"), text)), &[]);
+        let http = load("[mcp]\ntransport = \"http\"\nbind = \"[::1]:0\"\npath = \"/api/mcp-v1\"\n")
+            .expect("IPv6 loopback")
+            .mcp();
+        assert_eq!(http.transport, McpTransport::Http);
+        assert_eq!(http.bind, "[::1]:0".parse::<SocketAddr>().expect("address"));
+        assert_eq!(http.path, "/api/mcp-v1");
+        for bad in [
+            "[mcp]\nbind = \"0.0.0.0:23120\"\n",
+            "[mcp]\nbind = \"[::]:23120\"\n",
+            "[mcp]\nbind = \"192.168.1.20:23120\"\n",
+            "[mcp]\nbind = \"localhost:23120\"\n",
+            "[mcp]\npath = \"mcp\"\n",
+            "[mcp]\npath = \"/mcp/\"\n",
+            "[mcp]\npath = \"/{name}\"\n",
+            "[mcp]\ntransport = \"sse\"\n",
+            "[mcp]\ntoken = \"x\"\n",
+            "[mcp]\nmax_response_chars = 10\n",
+        ] {
+            assert!(load(bad).is_err(), "{bad}");
+        }
+        let error = load("[mcp]\nbind = \"0.0.0.0:23120\"\n").err().map(|error| error.to_string());
+        assert!(error.is_some_and(|message| message.contains("mcp.bind") && message.contains("authentication")));
+        let error = load("[mcp]\nmax_response_chars = 10\n").err().map(|error| error.to_string());
+        assert!(error.is_some_and(|message| message.contains("mcp.max_response_chars")));
+        let smaller = load("[mcp]\nmax_response_chars = 8000\n").expect("8000").mcp();
+        assert_eq!(smaller.max_response_chars, 8000);
+    }
+
+    #[test]
+    fn mcp_flags_take_precedence_over_the_namespace() {
+        let config =
+            load_from_sources(Some((Path::new("<test>"), "[mcp]\ntransport = \"http\"\n")), &[]).expect("http").mcp();
+        let address = |text: &str| text.parse::<SocketAddr>().expect("address");
+        let overridden = config.clone().with_overrides(None, Some(address("127.0.0.2:9000"))).expect("loopback");
+        assert_eq!((overridden.transport, overridden.bind), (McpTransport::Http, address("127.0.0.2:9000")));
+        let stdio = config.clone().with_overrides(Some(McpTransport::Stdio), None).expect("stdio");
+        assert_eq!(stdio.transport, McpTransport::Stdio);
+        assert!(config.clone().with_overrides(None, Some(address("10.0.0.1:9000"))).is_err());
+        assert!(config.with_overrides(Some(McpTransport::Stdio), Some(address("127.0.0.1:9000"))).is_err());
+    }
+
+    #[test]
     fn unset_secret_variable_is_named_but_no_value_is_printed() {
         let error =
             required_secret("embedding.api_key_env", Some("LABORO_TEST_SURELY_UNSET_VAR")).expect_err("unset variable");
@@ -1404,6 +1544,7 @@ local_base_url = "http://127.0.0.1:23119/api/"
         assert_eq!(format!("{:?}", sample.chunking()), format!("{:?}", defaults.chunking()));
         assert_eq!(format!("{:?}", sample.qdrant()), format!("{:?}", defaults.qdrant()));
         assert_eq!(sample.translator(), defaults.translator());
+        assert_eq!(sample.mcp(), defaults.mcp());
         assert!(sample.enrichment().is_none());
         // Indexes and profiles have no default; the sample carries a working setup.
         assert!(sample.retrieval().is_ok());

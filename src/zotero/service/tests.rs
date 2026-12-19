@@ -226,7 +226,7 @@ async fn read_methods_route_through_gateway_and_return_expected_shapes() {
         sort_field: None,
         sort_direction: None,
         limit: Some(10),
-        cursor: None,
+        offset: 0,
     };
     let search = service.search_items_advanced(&search_params).await.expect("search_items_advanced should succeed");
     assert_eq!(search.data.len(), 1);

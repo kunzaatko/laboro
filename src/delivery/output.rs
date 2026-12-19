@@ -27,11 +27,11 @@ use reqwest::Url;
 use serde::Serialize;
 
 pub(crate) use super::meter::Concurrency;
-use super::meter::{Meter, StageState, StageView, Target, Track, View};
+use super::meter::{ExtractPhase, Meter, StageState, StageView, Target, Track, View};
 use crate::config::ResolvedConfig;
 use crate::format::{count, duration};
 use crate::semantic::profiles::{Composition, VectorConfig, VectorKind};
-use crate::semantic::progress::{Lane, Progress, Stage, Step, TargetId, TargetWeight};
+use crate::semantic::progress::{Change, Lane, Level, MineruEvent, Progress, Row, Stage, Step, TargetId, TargetWeight};
 use crate::text::safe_text;
 
 /// The live display log lines must suspend, while one is shown.
@@ -70,6 +70,25 @@ impl Stream {
             Self::Stderr => console::style(value).for_stderr(),
         }
     }
+
+    /// How lines on this stream are styled: colours as `console` decides them for the stream.
+    fn look(self) -> Look {
+        match self {
+            Self::Stdout => Look {
+                colors: console::colors_enabled(),
+                greys: false,
+            },
+            Self::Stderr => Look::stderr(),
+        }
+    }
+
+    /// The stream's width when it is a terminal: rows are fitted to it.
+    fn width(self) -> Option<usize> {
+        match self {
+            Self::Stdout => console::Term::stdout().size_checked().map(|(_, columns)| usize::from(columns)),
+            Self::Stderr => stderr_is_terminal().then(|| terminal_size().1),
+        }
+    }
 }
 
 /// A report or section title: bold on a colour terminal.
@@ -77,12 +96,92 @@ pub(crate) fn title(text: &str, stream: Stream) -> String {
     stream.style(text).bold().to_string()
 }
 
-/// Marks the outcomes in a progress line: `ok` green, `FAILED` red, `refused` yellow.
-fn highlight(line: &str) -> String {
-    let style = |word: &str, colour: console::Color| Stream::Stderr.style(word).fg(colour).to_string();
-    line.replace(" ok (", &format!(" {} (", style("ok", console::Color::Green)))
-        .replace("FAILED", &style("FAILED", console::Color::Red))
-        .replace("refused", &style("refused", console::Color::Yellow))
+/// An estimated value: `≈ $1.20`, `≈ 12 p`, the `≈` dim on a colour terminal. Measured and recorded
+/// values go without it.
+pub(crate) fn approx(value: &str, stream: Stream) -> String {
+    approx_in(value, stream.look())
+}
+
+/// [`approx`] in `look`: the live display's estimates.
+fn approx_in(value: &str, look: Look) -> String {
+    format!("{} {value}", look.paint("≈", Style::new().dim()))
+}
+
+/// The colour of a change: `+` green, `~` yellow, `-` and `!` red, `=` dim.
+fn change_style(change: Change) -> Style {
+    match change {
+        Change::Add => Style::new().green(),
+        Change::Modify => Style::new().yellow(),
+        Change::Delete | Change::Fail => Style::new().red(),
+        Change::Same => Style::new().dim(),
+    }
+}
+
+/// `text` in the colour of `change` on `stream`, for counts that stand for a change (the coverage
+/// of `index status`).
+pub(crate) fn changed(text: &str, change: Change, stream: Stream) -> String {
+    stream.look().paint(text, change_style(change))
+}
+
+/// A plan or result row: its change symbol coloured, an unchanged row dim as a whole, outcomes
+/// highlighted (`ok` green, `FAILED` red), and the title shortened so that the row fits `width`.
+fn render_row(row: &Row, look: Look, width: Option<usize>) -> String {
+    let title = match (&row.title, width) {
+        (Some(title), Some(width)) => {
+            let without = Row {
+                title: None,
+                ..row.clone()
+            };
+            let room = width.saturating_sub(console::measure_text_width(&without.to_string()) + 1).max(MIN_TITLE);
+            Some(console::truncate_str(title, room, "…").into_owned())
+        }
+        (title, _) => title.clone(),
+    };
+    let fitted = Row {
+        title,
+        ..row.clone()
+    };
+    if !look.colors {
+        return fitted.to_string();
+    }
+    if row.change == Change::Same {
+        return look.paint(&fitted.to_string(), change_style(Change::Same));
+    }
+    // Outcomes are marked in the tail only, never in a title.
+    let tail = fitted
+        .tail
+        .replace(" ok", &format!(" {}", look.paint("ok", Style::new().green())))
+        .replace("FAILED", &look.paint("FAILED", Style::new().red()));
+    let row = Row {
+        tail,
+        ..fitted
+    }
+    .to_string();
+    let rest = row.get(fitted.change.symbol().len_utf8()..).unwrap_or_default();
+    format!("{}{rest}", look.paint(&fitted.change.symbol().to_string(), change_style(fitted.change).bold()))
+}
+
+/// A log line: a level marker (`error:` red, `warning:` yellow, `note:` dim) and the message.
+fn log_line(level: Level, message: &str, look: Look) -> String {
+    format!("{} {message}", level_marker(level, look))
+}
+
+fn level_marker(level: Level, look: Look) -> String {
+    match level {
+        Level::Error => look.paint("error:", Style::new().red().bold()),
+        Level::Warning => look.paint("warning:", Style::new().yellow().bold()),
+        Level::Note => look.paint("note:", Style::new().dim()),
+    }
+}
+
+/// A log line for `stream` outside a progress display: `error: …`, `warning: …`, `note: …`.
+pub(crate) fn log(level: Level, message: &str, stream: Stream) -> String {
+    log_line(level, message, stream.look())
+}
+
+/// A plan or result row for `stream`, fitted to its width less `indent` when it is a terminal.
+pub(crate) fn row(row: &Row, stream: Stream, indent: usize) -> String {
+    render_row(row, stream.look(), stream.width().map(|width| width.saturating_sub(indent)))
 }
 
 /// Installs the global `tracing` subscriber for the binary.
@@ -98,8 +197,44 @@ pub(crate) fn init_tracing() {
     use tracing_subscriber::EnvFilter;
 
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("error"));
-    let _ =
-        tracing_subscriber::fmt().with_env_filter(filter).with_ansi(stderr_colors()).with_writer(LogWriter).try_init();
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .with_ansi(stderr_colors())
+        .with_writer(LogWriter)
+        .event_format(LogFormat)
+        .try_init();
+}
+
+/// Formats a `tracing` event like every other log line: a level marker, the message and its
+/// fields (`warning: the usage log could not be written error=…`).
+struct LogFormat;
+
+impl<S, N> tracing_subscriber::fmt::FormatEvent<S, N> for LogFormat
+where
+    S: tracing::Subscriber + for<'a> tracing_subscriber::registry::LookupSpan<'a>,
+    N: for<'a> tracing_subscriber::fmt::FormatFields<'a> + 'static,
+{
+    fn format_event(
+        &self,
+        context: &tracing_subscriber::fmt::FmtContext<'_, S, N>,
+        mut writer: tracing_subscriber::fmt::format::Writer<'_>,
+        event: &tracing::Event<'_>,
+    ) -> std::fmt::Result {
+        let look = Look {
+            colors: writer.has_ansi_escapes(),
+            greys: false,
+        };
+        let marker = match *event.metadata().level() {
+            tracing::Level::ERROR => level_marker(Level::Error, look),
+            tracing::Level::WARN => level_marker(Level::Warning, look),
+            tracing::Level::INFO => level_marker(Level::Note, look),
+            tracing::Level::DEBUG => look.paint("debug:", Style::new().dim()),
+            tracing::Level::TRACE => look.paint("trace:", Style::new().dim()),
+        };
+        write!(writer, "{marker} ")?;
+        context.field_format().format_fields(writer.by_ref(), event)?;
+        writeln!(writer)
+    }
 }
 
 /// A `tracing` writer that buffers one event and writes it to stderr around the live bar.
@@ -285,7 +420,6 @@ impl ConfigSummary {
     /// What the run's services work on at once, for the live display's estimates.
     pub(crate) fn concurrency(&self) -> Concurrency {
         Concurrency {
-            extract: self.mineru_concurrency,
             enrich: self.enrichment_concurrency.unwrap_or(1),
             embed: self.embeddings.iter().map(|(name, endpoint)| (name.clone(), endpoint.concurrency)).collect(),
             targets: 1,
@@ -486,7 +620,12 @@ pub(crate) struct Reporter {
 enum Lines {
     /// Above the live display.
     Live,
-    Plain(Mutex<Box<dyn Write + Send>>),
+    /// To a writer, styled with `look` and fitted to `width` when it is a terminal.
+    Plain {
+        writer: Mutex<Box<dyn Write + Send>>,
+        look: Look,
+        width: Option<usize>,
+    },
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -499,7 +638,14 @@ impl Reporter {
         if stderr_is_terminal() {
             Self::live(Lines::Live, work)
         } else {
-            Self::plain(Box::new(std::io::stderr()))
+            Self {
+                lines: Lines::Plain {
+                    writer: Mutex::new(Box::new(std::io::stderr())),
+                    look: Stream::Stderr.look(),
+                    width: None,
+                },
+                live: Arc::default(),
+            }
         }
     }
 
@@ -512,7 +658,11 @@ impl Reporter {
     /// Plain lines on stdout like [`Reporter::stdout`], with a live display of `work` on stderr
     /// when it is a terminal (the `item` commands' lookups).
     pub(crate) fn stdout_with(work: Work) -> Self {
-        let lines = Lines::Plain(Mutex::new(Box::new(std::io::stdout())));
+        let lines = Lines::Plain {
+            writer: Mutex::new(Box::new(std::io::stdout())),
+            look: Stream::Stdout.look(),
+            width: Stream::Stdout.width(),
+        };
         if stderr_is_terminal() {
             Self::live(lines, work)
         } else {
@@ -532,9 +682,14 @@ impl Reporter {
         }
     }
 
+    #[cfg(test)]
     fn plain(writer: Box<dyn Write + Send>) -> Self {
         Self {
-            lines: Lines::Plain(Mutex::new(writer)),
+            lines: Lines::Plain {
+                writer: Mutex::new(writer),
+                look: Look::PLAIN,
+                width: None,
+            },
             live: Arc::default(),
         }
     }
@@ -577,24 +732,26 @@ impl Reporter {
         }
     }
 
-    fn write_line(&self, line: &str) {
+    /// Writes the line `render` makes for a look and a width: above the live display, so that it
+    /// starts on its own line, or as a plain line.
+    fn write_line(&self, render: impl Fn(Look, Option<usize>) -> String) {
         match &self.lines {
             Lines::Live => match lock(&self.live).as_ref() {
                 Some(live) => {
-                    let line = if live.look.colors {
-                        highlight(line)
-                    } else {
-                        line.to_owned()
-                    };
-                    let _ = live.multi.println(line);
+                    let width = live.size.map_or_else(|| terminal_size().1, |(_, columns)| columns);
+                    let _ = live.multi.println(render(live.look, Some(width)));
                 }
-                None => eprintln!("{line}"),
+                None => eprintln!("{}", render(Stream::Stderr.look(), Stream::Stderr.width())),
             },
-            Lines::Plain(writer) => {
+            Lines::Plain {
+                writer,
+                look,
+                width,
+            } => {
                 // Plain lines replace the live display for good.
                 self.finish();
                 let mut writer = lock(writer);
-                let _ = writeln!(writer, "{line}");
+                let _ = writeln!(writer, "{}", render(*look, *width));
                 let _ = writer.flush();
             }
         }
@@ -692,25 +849,51 @@ fn wave(phase: usize, colour: Color, look: Look) -> String {
     format!("[{}]", look.paint(&inner, Style::new().fg(colour).dim()))
 }
 
-/// One stage bar: `extract [====>   ]  120/400 pages     4m 05s left`; a wave and no time left
-/// until the stage has completed a unit and its time is known.
-fn stage_row(stage: &StageView, work: &Work, phase: usize, look: Look) -> String {
+/// A stage's time left, once it has completed a unit and its time is known.
+fn known_left(stage: &StageView) -> Option<Duration> {
+    stage.left.filter(|_| stage.measured && stage.total > 0)
+}
+
+/// A stage's label, bar and counts: `extract [====>   ]  120/400 pages   `; a wave until its time
+/// is known.
+fn stage_head(stage: &StageView, work: &Work, phase: usize, look: Look) -> String {
     let (label, unit, colour) = match stage.track {
         Track::Lane(lane) => (lane.label(), lane.unit(), lane_colour(lane)),
         Track::Targets => (work.label, work.unit, Color::Cyan),
     };
     let counts = format!("{}/{}", count(stage.done), count(stage.total));
-    let known = stage.measured && stage.total > 0;
-    let (shown, left) = match stage.left.filter(|_| known) {
-        Some(left) => (bar(stage.done as f64 / stage.total as f64, colour, look), Some(left)),
-        None => (wave(phase, colour, look), None),
+    let shown = match known_left(stage) {
+        Some(_) => bar(stage.done as f64 / stage.total as f64, colour, look),
+        None => wave(phase, colour, look),
     };
-    let left = left.filter(|_| stage.done < stage.total);
-    let time = left.map(|left| format!("  {} left", duration(left))).unwrap_or_default();
-    format!("{label:>7} {shown} {counts:>11} {unit:<8}{time}").trim_end().to_owned()
+    format!("{label:>7} {shown} {counts:>11} {unit:<8}")
 }
 
-/// The overall row: `overall [===>    ]  23.4%  1m 12s elapsed, 4m 05s left`, or a wave and no
+/// One stage bar: `extract [====>   ]  120/400 pages     ≈ 4m 05s left`; a wave and no time left
+/// until the stage has completed a unit and its time is known.
+fn stage_row(stage: &StageView, work: &Work, phase: usize, look: Look) -> String {
+    let left = known_left(stage).filter(|_| stage.done < stage.total);
+    let time = left.map(|left| format!("  {} left", approx_in(&duration(left), look))).unwrap_or_default();
+    format!("{}{time}", stage_head(stage, work, phase, look)).trim_end().to_owned()
+}
+
+/// The row of a run with one stage: its bar and counts, then the elapsed time and the time left
+/// (`extract [===>    ]  120/400 pages  1m 12s elapsed, ≈ 4m 05s left`), or a wave and no estimate
+/// while the time left is unknown.
+fn single_stage_row(stage: &StageView, view: &View, work: &Work, phase: usize, look: Look) -> String {
+    let stage = StageView {
+        left: view.left,
+        ..*stage
+    };
+    let elapsed = duration(view.elapsed);
+    let time = match known_left(&stage) {
+        Some(left) => format!("{elapsed} elapsed, {} left", approx_in(&duration(left), look)),
+        None => format!("{elapsed} elapsed, no estimate yet"),
+    };
+    format!("{}  {time}", stage_head(&stage, work, phase, look))
+}
+
+/// The overall row: `overall [===>    ]  23.4%  1m 12s elapsed, ≈ 4m 05s left`, or a wave and no
 /// estimate while the time left is unknown.
 fn overall_row(view: &View, phase: usize, look: Look) -> String {
     let elapsed = duration(view.elapsed);
@@ -720,7 +903,7 @@ fn overall_row(view: &View, phase: usize, look: Look) -> String {
             "overall",
             bar(share, Color::Green, look),
             crate::format::percent(share),
-            duration(left)
+            approx_in(&duration(left), look)
         ),
         _ => format!("{:>7} {}  {elapsed} elapsed, no estimate yet", "overall", wave(phase, Color::Green, look)),
     }
@@ -740,16 +923,19 @@ fn stage_text(target: &Target, look: Look) -> String {
                 Lane::Embed => ("embedding", "embedded"),
             };
             match state {
-                StageState::Queued => look.paint("queued", Style::new().dim()),
+                StageState::Extracting(ExtractPhase::Queued) => look.paint("queued", Style::new().dim()),
+                StageState::Extracting(phase) => {
+                    let doing = match phase {
+                        ExtractPhase::Uploading => "uploading",
+                        ExtractPhase::Downloading => "downloading",
+                        ExtractPhase::Queued | ExtractPhase::Parsing => doing,
+                    };
+                    look.paint(doing, colour)
+                }
                 StageState::Working {
                     done,
                     total,
-                } if lane != Lane::Extract => {
-                    format!("{} {}/{}", look.paint(doing, colour), count(done), count(total))
-                }
-                StageState::Working {
-                    ..
-                } => look.paint(doing, colour),
+                } => format!("{} {}/{}", look.paint(doing, colour), count(done), count(total)),
                 StageState::Done => {
                     format!("{} {}", look.paint(done, colour), look.paint("✓", Style::new().green()))
                 }
@@ -779,12 +965,12 @@ fn item_line(target: &Target, now: Instant, frame: usize, width: usize, look: Lo
     };
     let clock = duration(end.saturating_duration_since(since));
     let pages = if target.is_document() {
-        let approximate = if target.estimated {
-            "~"
+        let pages = format!("{} p", count(u64::from(target.pages)));
+        if target.estimated {
+            format!("  {}", approx_in(&pages, look))
         } else {
-            ""
-        };
-        format!("  {approximate}{} p", count(u64::from(target.pages)))
+            format!("  {pages}")
+        }
     } else {
         String::new()
     };
@@ -794,7 +980,7 @@ fn item_line(target: &Target, now: Instant, frame: usize, width: usize, look: Lo
     } else {
         format!("  {stages}")
     };
-    let fixed = 2 + 6 + 2 + pages.chars().count() + console::measure_text_width(&stages);
+    let fixed = 2 + 6 + 2 + console::measure_text_width(&pages) + console::measure_text_width(&stages);
     let room = width.saturating_sub(fixed).max(MIN_TITLE);
     let title = console::truncate_str(&target.label, room, "…");
     let title = look.paint(&title, Style::new().italic());
@@ -982,6 +1168,8 @@ impl Live {
         let mut rows = Vec::new();
         if self.single {
             rows.push(format!("{:>7} {}", "elapsed", duration(view.elapsed)));
+        } else if let [stage] = view.stages.as_slice() {
+            rows.push(single_stage_row(stage, &view, &self.work, phase, self.look));
         } else {
             for stage in &view.stages {
                 rows.push(stage_row(stage, &self.work, phase, self.look));
@@ -1049,11 +1237,11 @@ impl Progress for Reporter {
     }
 
     fn stage(&self, id: TargetId, stage: Stage) {
-        self.update(|live, now| live.meter.stage(id, stage, now));
+        self.update(|live, _| live.meter.stage(id, stage));
     }
 
-    fn parsing(&self, id: TargetId) {
-        self.update(|live, now| live.meter.parsing(id, now));
+    fn mineru(&self, id: TargetId, event: MineruEvent) {
+        self.update(|live, now| live.meter.mineru(id, event, now));
     }
 
     fn pages(&self, id: TargetId, pages: u32) {
@@ -1080,15 +1268,19 @@ impl Progress for Reporter {
         self.update(|live, _| live.meter.reused(id, lane, units));
     }
 
-    fn finished(&self, id: TargetId, ok: bool, line: Option<&str>) {
-        if let Some(line) = line {
-            self.write_line(line);
+    fn finished(&self, id: TargetId, ok: bool, row: Option<&Row>) {
+        if let Some(row) = row {
+            self.write_line(|look, width| render_row(row, look, width));
         }
         self.update(|live, now| live.meter.finished(id, ok, now));
     }
 
-    fn note(&self, line: &str) {
-        self.write_line(line);
+    fn row(&self, row: &Row) {
+        self.write_line(|look, width| render_row(row, look, width));
+    }
+
+    fn log(&self, level: Level, message: &str) {
+        self.write_line(|look, _| log_line(level, message, look));
     }
 }
 
@@ -1122,6 +1314,7 @@ mod tests {
             id,
             pages,
             estimated: false,
+            bytes: None,
             extract,
             enrich,
             embed: true,
@@ -1148,7 +1341,13 @@ mod tests {
         assert!(!reporter.is_live());
         reporter.step(Step::ListingLibrary);
         reporter.planned(&[weight(0, 12, true, false), weight(1, 3, false, false)]);
-        reporter.note("index: skip [SKIP0001] (not an indexable PDF or file unavailable)");
+        reporter.row(&Row {
+            change: Change::Same,
+            head: "skip".into(),
+            title: None,
+            tail: "[SKIP0001]".into(),
+        });
+        reporter.log(Level::Warning, "main: deletion skipped");
         reporter.started(0, "Paper [ABCD2345]");
         reporter.stage(0, Stage::Extract);
         reporter.advance(0, Lane::Extract, 12);
@@ -1156,17 +1355,92 @@ mod tests {
         reporter.queued(0, Lane::Enrich, 4);
         reporter.working(0, Lane::Enrich, 1);
         reporter.reused(0, Lane::Enrich, 1);
-        reporter.finished(0, true, Some("index: index Paper [ABCD2345] 12 chunks (1.5s)"));
+        reporter.finished(0, true, Some(&paper_row()));
         reporter.started(1, "query 1: text");
         reporter.finished(1, true, None);
         reporter.finish();
         let output = String::from_utf8(buffer.0.lock().expect("buffer").clone()).expect("utf-8");
         assert_eq!(
             output,
-            "index: skip [SKIP0001] (not an indexable PDF or file unavailable)\n\
-             index: index Paper [ABCD2345] 12 chunks (1.5s)\n"
+            "= skip [SKIP0001]\n\
+             warning: main: deletion skipped\n\
+             + Paper [ABCD2345] main: index 12 points (1.5s)\n"
         );
         assert!(!output.contains('\u{1b}') && !output.contains('\r'), "no control sequences");
+    }
+
+    fn paper_row() -> Row {
+        Row {
+            change: Change::Add,
+            head: String::new(),
+            title: Some("Paper".into()),
+            tail: "[ABCD2345] main: index 12 points (1.5s)".into(),
+        }
+    }
+
+    const COLOURS: Look = Look {
+        colors: true,
+        greys: false,
+    };
+
+    #[test]
+    fn a_plan_row_colours_its_symbol_only_with_colours() {
+        let row = Row {
+            change: Change::Modify,
+            head: "reindex         main        ".into(),
+            title: Some("A Paper".into()),
+            tail: "[ABCD2345]".into(),
+        };
+        let plain = render_row(&row, Look::PLAIN, None);
+        assert_eq!(plain, "~ reindex         main         A Paper [ABCD2345]");
+        let coloured = render_row(&row, COLOURS, None);
+        assert_ne!(coloured, plain);
+        assert_eq!(console::strip_ansi_codes(&coloured), plain, "the same row under the colours");
+        assert!(coloured.starts_with(&COLOURS.paint("~", Style::new().yellow().bold())));
+        let unchanged = Row {
+            change: Change::Same,
+            ..row
+        };
+        assert_eq!(render_row(&unchanged, COLOURS, None), COLOURS.paint(&unchanged.to_string(), Style::new().dim()));
+    }
+
+    #[test]
+    fn a_row_shortens_only_its_title_to_the_width() {
+        let row = Row {
+            title: Some("A very long title about structured illumination microscopy".into()),
+            ..paper_row()
+        };
+        let fitted = render_row(&row, Look::PLAIN, Some(60));
+        assert_eq!(console::measure_text_width(&fitted), 60, "{fitted}");
+        assert!(fitted.starts_with("+ A very long") && fitted.ends_with("… [ABCD2345] main: index 12 points (1.5s)"));
+        assert_eq!(render_row(&row, Look::PLAIN, None), row.to_string(), "piped rows stay whole");
+        let narrow = render_row(&row, Look::PLAIN, Some(10));
+        assert!(narrow.contains(" A very long… "), "the title keeps a minimum: {narrow}");
+    }
+
+    #[test]
+    fn log_lines_lead_with_their_level() {
+        assert_eq!(log_line(Level::Error, "boom", Look::PLAIN), "error: boom");
+        assert_eq!(log_line(Level::Note, "fyi", Look::PLAIN), "note: fyi");
+        let warning = log_line(Level::Warning, "careful", COLOURS);
+        assert_eq!(console::strip_ansi_codes(&warning), "warning: careful");
+        assert_ne!(warning, "warning: careful");
+    }
+
+    #[test]
+    fn tracing_events_use_the_log_line_format() {
+        let buffer = Shared::default();
+        let writer = buffer.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_writer(move || writer.clone())
+            .event_format(LogFormat)
+            .finish();
+        tracing::subscriber::with_default(subscriber, || {
+            tracing::warn!(error = "disk full", "the usage log could not be written");
+        });
+        let output = String::from_utf8(buffer.0.lock().expect("buffer").clone()).expect("utf-8");
+        assert_eq!(output, "warning: the usage log could not be written error=\"disk full\"\n");
     }
 
     /// The line of the first item at `now`.
@@ -1181,23 +1455,42 @@ mod tests {
         live.planned(&[weight(0, 30, true, true), weight(1, 10, true, true)], t0);
         assert_eq!(first_item(&mut live, t0), None, "nothing started yet");
         live.meter.started(0, "Optics notes [ABCD2345]".into(), t0);
-        live.meter.stage(0, Stage::Extract, t0);
+        live.meter.stage(0, Stage::Extract);
         let line = first_item(&mut live, t0 + millis(1500)).expect("a line");
         assert!(line.starts_with("⠋   1.5s  Optics notes [ABCD2345]  30 p  queued"), "{line}");
 
-        live.meter.parsing(0, t0 + secs(2));
-        let line = first_item(&mut live, t0 + secs(3)).expect("a line");
-        assert!(line.ends_with("30 p  extracting"), "{line}");
+        // Its phases at MinerU: the upload, the server's queue, the parse, the download.
+        let phases = [
+            (
+                MineruEvent::Uploading {
+                    bytes: 1000,
+                },
+                "uploading",
+            ),
+            (MineruEvent::Uploaded, "queued"),
+            (MineruEvent::Parsing, "extracting"),
+            (
+                MineruEvent::Downloading {
+                    bytes: None,
+                },
+                "downloading",
+            ),
+        ];
+        for (event, shown) in phases {
+            live.meter.mineru(0, event, t0 + secs(2));
+            let line = first_item(&mut live, t0 + secs(3)).expect("a line");
+            assert!(line.ends_with(&format!("30 p  {shown}")), "{line}");
+        }
 
         live.meter.advance(0, Lane::Extract, 30, t0 + secs(4));
-        live.meter.stage(0, Stage::Chunk, t0 + secs(4));
+        live.meter.stage(0, Stage::Chunk);
         let line = first_item(&mut live, t0 + secs(4)).expect("a line");
         assert!(line.ends_with("extracted ✓, chunking"), "{line}");
 
-        live.meter.stage(0, Stage::Enrich, t0 + secs(5));
+        live.meter.stage(0, Stage::Enrich);
         live.meter.queued(0, Lane::Enrich, 30);
         live.meter.reused(0, Lane::Enrich, 10);
-        live.meter.stage(0, Stage::Embed, t0 + secs(6));
+        live.meter.stage(0, Stage::Embed);
         live.meter.embedding(0, "e");
         live.meter.queued(0, Lane::Embed, 100);
         live.meter.working(0, Lane::Embed, 5, t0 + secs(6));
@@ -1207,7 +1500,7 @@ mod tests {
 
         live.meter.reused(0, Lane::Enrich, 20);
         live.meter.reused(0, Lane::Embed, 95);
-        live.meter.stage(0, Stage::Write, t0 + secs(8));
+        live.meter.stage(0, Stage::Write);
         let line = first_item(&mut live, t0 + secs(8)).expect("a line");
         assert!(line.ends_with("extracted ✓, enriched ✓, embedded ✓, writing"), "{line}");
 
@@ -1274,24 +1567,76 @@ mod tests {
         assert!(narrow.rows.iter().chain(&narrow.items).all(|line| console::measure_text_width(line) <= 30));
     }
 
+    /// Extracts the first of two documents: 1000 bytes up and 100 down in no time, 10 pages parsed
+    /// in 20 s from `t0`. Returns the frame while it parses, at 5 s.
+    fn extract_first(live: &mut Live, t0: Instant) -> Frame {
+        live.meter.started(0, "Paper".into(), t0);
+        live.meter.stage(0, Stage::Extract);
+        for event in [
+            MineruEvent::Uploading {
+                bytes: 1000,
+            },
+            MineruEvent::Uploaded,
+            MineruEvent::Parsing,
+        ] {
+            live.meter.mineru(0, event, t0);
+        }
+        let parsing = live.frame_at(t0 + secs(5), 40, 100);
+        live.meter.mineru(
+            0,
+            MineruEvent::Parsed {
+                took: Some(secs(20)),
+                span: None,
+            },
+            t0 + secs(20),
+        );
+        for event in [
+            MineruEvent::Downloading {
+                bytes: Some(100),
+            },
+            MineruEvent::Downloaded {
+                bytes: 100,
+            },
+        ] {
+            live.meter.mineru(0, event, t0 + secs(20));
+        }
+        live.meter.pages(0, 10);
+        live.meter.advance(0, Lane::Extract, 10, t0 + secs(20));
+        parsing
+    }
+
     #[test]
     fn bars_wave_until_their_stage_is_measured() {
         let t0 = Instant::now();
         let mut live = hidden(Look::PLAIN, Work::default());
         live.planned(&[weight(0, 10, true, false), weight(1, 30, true, false)], t0);
-        live.meter.started(0, "Paper".into(), t0);
-        live.meter.stage(0, Stage::Extract, t0);
-        live.meter.parsing(0, t0);
-        let frame = live.frame_at(t0 + secs(5), 40, 100);
+        let frame = extract_first(&mut live, t0);
         assert!(frame.rows.iter().all(|row| row.contains('▁') && !row.contains(" left")), "{:#?}", frame.rows);
         // The wave moves.
         assert_ne!(live.frame_at(t0 + secs(5) + FAST, 40, 100).rows, frame.rows);
 
-        live.meter.pages(0, 10);
-        live.meter.advance(0, Lane::Extract, 10, t0 + secs(20));
+        // The other document: 30 pages at 2 s.
         let frame = live.frame_at(t0 + secs(20), 40, 100);
         assert!(frame.rows[0].contains("=>") && frame.rows[0].ends_with("1m 00s left"), "{:#?}", frame.rows);
         assert!(frame.rows[1].contains('▁'), "embedding has received nothing: {:#?}", frame.rows);
+    }
+
+    #[test]
+    fn a_run_with_one_stage_shows_one_row_with_its_times() {
+        let t0 = Instant::now();
+        let mut live = hidden(Look::PLAIN, Work::default());
+        let extract_only = |id, pages| TargetWeight {
+            embed: false,
+            ..weight(id, pages, true, false)
+        };
+        live.planned(&[extract_only(0, 10), extract_only(1, 30)], t0);
+        let frame = extract_first(&mut live, t0);
+        assert_eq!(frame.rows.len(), 1, "{:#?}", frame.rows);
+        assert!(frame.rows[0].ends_with("5.0s elapsed, no estimate yet"), "{:#?}", frame.rows);
+        let frame = live.frame_at(t0 + secs(20), 40, 100);
+        assert_eq!(frame.rows.len(), 1, "{:#?}", frame.rows);
+        assert!(frame.rows[0].starts_with("extract [======>"), "{:#?}", frame.rows);
+        assert!(frame.rows[0].ends_with("10/40 pages     20.0s elapsed, ≈ 1m 00s left"), "{:#?}", frame.rows);
     }
 
     #[test]
@@ -1300,8 +1645,8 @@ mod tests {
         let mut live = hidden(Look::PLAIN, Work::default());
         live.planned(&[weight(0, 300, true, false)], t0);
         live.meter.started(0, "Thesis".into(), t0);
-        live.meter.stage(0, Stage::Extract, t0);
-        live.meter.parsing(0, t0);
+        live.meter.stage(0, Stage::Extract);
+        live.meter.mineru(0, MineruEvent::Parsing, t0);
         let frame = live.frame_at(t0 + millis(8300), 40, 100);
         assert_eq!(frame.rows, ["elapsed 8.3s"]);
         assert!(frame.items[0].ends_with("Thesis  300 p  extracting"), "{:?}", frame.items);
@@ -1414,7 +1759,6 @@ mod tests {
         assert_eq!(
             summary.concurrency(),
             Concurrency {
-                extract: 2,
                 enrich: 1,
                 embed: BTreeMap::from([("qwen3".to_owned(), 4)]),
                 targets: 1,

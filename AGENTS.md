@@ -21,11 +21,12 @@ just test-gate        # final gate: every test, including live Zotero web API wr
 just clean            # cargo clean
 just changelog        # regenerate CHANGELOG.md (requires GITHUB_TOKEN or gh)
 just release <level> # cargo-release: patch|minor|major (--dry-run to preview)
-just services-up [tier] # Qdrant + MinerU + translation server in one Podman pod (tier `none`: no MinerU)
+just services-up [tier] [concurrency] # Qdrant + MinerU + translation server in one Podman pod (tier `none`: no MinerU)
 just translator-image [translators] # translation server from source (LABORO_TRANSLATOR_FROM=source services-up uses it)
 just services-ready   # wait for Qdrant /readyz, the translation server and MinerU /v1/health
 just services-down    # remove the pod; keeps the Qdrant data and MinerU model volumes
-just mineru-serve [tier] # native MinerU in the foreground (Apple GPU on macOS)
+just mineru-serve [tier] [concurrency] # native MinerU in the foreground (Apple GPU on macOS)
+just mineru-openapi   # refresh openapi/mineru-api.json from the running MinerU server
 just docs             # serve the documentation site (Zensical) with live reload
 just docs-build       # build the site into site/ (--strict: fails on broken links)
 ```
@@ -68,8 +69,8 @@ src/semantic/                # mineru/{client,document,chunker}, cache, payload,
                              # index (fingerprint/point IDs), embedding, qdrant,
                              # extract, sync, search, lock, usage, usage_log
 src/httpmock_client_tests.rs # unit tests with Progenitor-generated httpmock helpers
-build.rs, build_support/     # Progenitor client + httpmock helper generation
-openapi/                     # Zotero web API OpenAPI spec
+build.rs, build_support/     # Progenitor clients (Zotero, MinerU) + httpmock helpers; MinerU spec conversion
+openapi/                     # Zotero web API and MinerU API OpenAPI specs
 tests/                       # laboro-tests workspace member
 tests/src/                   # shared test support (fixtures, guards, helpers)
 tests/tests/                 # integration tests (integration/{read,write}.rs; need live Zotero)
@@ -101,7 +102,8 @@ edits:
 
 - Single binary with `mcp` and `index` commands; both reuse semantic/Zotero
   capability modules. MCP handlers are thin adapters and never call MCP tools
-  internally.
+  internally. `mcp` serves stdio or Streamable HTTP; HTTP binds loopback only
+  (no authentication yet) and shares one server state across sessions.
 - Qdrant is the only index state: points carry `index.level`,
   `index.fingerprint` and `index.parent_hash`, and sync reads state back by
   scrolling each index's collection. There is no database, ledger or job table;

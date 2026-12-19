@@ -13,6 +13,7 @@
 //! work; units answered from a cache arrive through [`Progress::reused`].
 
 use std::fmt;
+use std::time::Duration;
 
 /// A target's position in the run's plan; tells concurrent targets apart.
 pub(crate) type TargetId = usize;
@@ -57,6 +58,8 @@ pub(crate) struct TargetWeight {
     pub(crate) pages: u32,
     /// The page count is a size-based estimate until [`Progress::pages`] corrects it.
     pub(crate) estimated: bool,
+    /// The PDF's size, when known: what an extraction uploads.
+    pub(crate) bytes: Option<u64>,
     /// The target goes through the extraction lane.
     pub(crate) extract: bool,
     /// The target's chunks are enriched.
@@ -72,6 +75,7 @@ impl TargetWeight {
             id,
             pages: 1,
             estimated: false,
+            bytes: None,
             extract: false,
             enrich: false,
             embed: false,
@@ -116,6 +120,34 @@ impl fmt::Display for Stage {
             Self::Write => "write",
         })
     }
+}
+
+/// What happens to one PDF at the MinerU server, in order, as its client sees it. Status events
+/// ([`MineruEvent::Queued`], [`MineruEvent::Parsing`]) are sent when the status changes.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum MineruEvent {
+    /// The PDF's `bytes` are being sent; not sent when the server already holds the file.
+    Uploading {
+        bytes: u64,
+    },
+    Uploaded,
+    /// The server holds the file in its queue.
+    Queued,
+    /// The server is parsing the file.
+    Parsing,
+    /// The server finished parsing it. `took` is the server's own parse time, `span` its start and
+    /// end in seconds since the Unix epoch on the server's clock, when the server reported them.
+    Parsed {
+        took: Option<Duration>,
+        span: Option<(f64, f64)>,
+    },
+    /// The result ZIP is arriving; `bytes` is its size when the server announced it.
+    Downloading {
+        bytes: Option<u64>,
+    },
+    Downloaded {
+        bytes: u64,
+    },
 }
 
 /// A planning step, shown before any target starts.
@@ -169,6 +201,62 @@ impl fmt::Display for Step {
     }
 }
 
+/// What a planned or performed action does, as a diff marks it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Change {
+    /// Something new: an attachment to index, an item to add, a field to fill.
+    Add,
+    /// Something existing changes: a re-index, a metadata update, a kept conflict.
+    Modify,
+    /// Something is removed.
+    Delete,
+    /// Nothing changes: unchanged, cached or skipped.
+    Same,
+    /// The action failed or cannot be taken.
+    Fail,
+}
+
+impl Change {
+    pub(crate) const fn symbol(self) -> char {
+        match self {
+            Self::Add => '+',
+            Self::Modify => '~',
+            Self::Delete => '-',
+            Self::Same => '=',
+            Self::Fail => '!',
+        }
+    }
+}
+
+/// One row of a plan or a result: its change, fixed columns (`head`), a title (or another long
+/// value) a terminal may shorten and the rest (`tail`). Displayed whole: `+ index main Title [KEY]`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Row {
+    pub(crate) change: Change,
+    pub(crate) head: String,
+    pub(crate) title: Option<String>,
+    pub(crate) tail: String,
+}
+
+impl fmt::Display for Row {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let parts = [self.head.as_str(), self.title.as_deref().unwrap_or_default(), self.tail.as_str()];
+        write!(f, "{}", self.change.symbol())?;
+        for part in parts.into_iter().filter(|part| !part.is_empty()) {
+            write!(f, " {part}")?;
+        }
+        Ok(())
+    }
+}
+
+/// How much a log line matters.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Level {
+    Error,
+    Warning,
+    Note,
+}
+
 /// Receives progress events. Every method defaults to doing nothing.
 ///
 /// Object-safe on purpose: runs take a `&dyn Progress`, so the CLI renderer and [`NoProgress`]
@@ -182,9 +270,8 @@ pub(crate) trait Progress: Sync {
     fn started(&self, _id: TargetId, _label: &str) {}
     /// The target entered `stage`.
     fn stage(&self, _id: TargetId, _stage: Stage) {}
-    /// MinerU is parsing the target: its file is running at the server, past any queue. Sent on
-    /// every status poll while it runs, so a display can advance its estimate of the extraction.
-    fn parsing(&self, _id: TargetId) {}
+    /// The target's PDF moved on at the MinerU server (uploaded, queued, parsed, downloaded).
+    fn mineru(&self, _id: TargetId, _event: MineruEvent) {}
     /// The target's real page count, replacing an estimate.
     fn pages(&self, _id: TargetId, _pages: u32) {}
     /// The target adds `units` of work to `lane` (known once it is chunked).
@@ -198,10 +285,12 @@ pub(crate) trait Progress: Sync {
     fn advance(&self, _id: TargetId, _lane: Lane, _units: u64) {}
     /// `units` of the target's work in `lane` were answered from a cache, without a request.
     fn reused(&self, _id: TargetId, _lane: Lane, _units: u64) {}
-    /// The target is done, `ok` unless it failed; `line` is its result line, when it has one.
-    fn finished(&self, _id: TargetId, _ok: bool, _line: Option<&str>) {}
-    /// A line that is not a target result: skips, failed lookups, deletion notices, plan rows.
-    fn note(&self, _line: &str) {}
+    /// The target is done, `ok` unless it failed; `row` is its result row, when it has one.
+    fn finished(&self, _id: TargetId, _ok: bool, _row: Option<&Row>) {}
+    /// A row that is no target result: a plan row, a skipped attachment.
+    fn row(&self, _row: &Row) {}
+    /// A warning, error or note: refused deletions, failed lookups, document point results.
+    fn log(&self, _level: Level, _message: &str) {}
 }
 
 /// Ignores every event: runs need no display to be correct.

@@ -97,7 +97,7 @@ async fn ingest_shaped_read(
             sort_field: None,
             sort_direction: None,
             limit: Some(10),
-            cursor: None,
+            offset: 0,
         })
         .await?;
 

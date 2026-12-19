@@ -87,13 +87,12 @@ public APIs).
 In a terminal, `item add` and `item enrich` show what they do on stderr (never
 with `--json`, and never on stdout, which keeps the report). A spinner names
 the step: reading the schema and the selected items, checking the library,
-looking for PDFs, writing. While identifiers are looked up, a bar counts the
-lookups done with the time left, an overall row the share of the estimated
-time, and a line per identifier in flight its clock:
+looking for PDFs, writing. While identifiers are looked up, one row counts the
+lookups done with the elapsed time and the time left, and a line per
+identifier in flight shows its clock:
 
 ```text
- lookup [========>               ]        4/11 identifiers  9.4s left
-overall [========>               ]  36.5%  5.4s elapsed, 9.4s left
+ lookup [========>               ]        4/11 identifiers  5.4s elapsed, ≈ 9.4s left
 ⠋   2.1s  doi:10.1038/s41592-018-0239-0
 ⠋   0.8s  arxiv:2003.08934
 ```
@@ -123,9 +122,9 @@ laboro item add 10.2307/4486062 arXiv:1706.03762
 
 ```text
 + found doi:10.2307/4486062 "Can History Be Open Source? Wikipedia and the Future of the Past" (journalArticle)
-  pdf none_found: no open-access PDF is known
+  = pdf none_found: no open-access PDF is known
 + found arxiv:1706.03762 "Attention Is All You Need" (preprint)
-  pdf would_attach submitted https://arxiv.org/pdf/1706.03762
+  + pdf would_attach submitted https://arxiv.org/pdf/1706.03762
 item add: found=2 total=2 pdf: none_found=1 would_attach=1 (preview: nothing written; --apply creates the found items and attaches their PDFs)
 ```
 
@@ -174,10 +173,19 @@ The merge only fills what is empty:
   their hyphens and order) are equal.
 
 ```text
-+ would_fill ABCD2345 "Can History Be Open Source?" doi:10.2307/4486062 fill=pages,volume
-  pdf none_found: no open-access PDF is known
-  conflict date: keeps "2006", translation has "2006-06-01"
++ would_fill ABCD2345 "Can History Be Open Source?" doi:10.2307/4486062
+  + pages: "117-146"
+  + volume: "93"
+  ~ date: keeps "2006", translation has "2006-06-01"
+  = pdf none_found: no open-access PDF is known
 ```
+
+Rows start with a symbol, as in a diff and the [index plans](indexing.md#dry-runs):
+`+` a field to fill or a PDF to attach (green on a terminal), `~` a kept
+conflict (yellow), `=` nothing changes (dim), `!` a failure (red). On a
+terminal, long titles and values are shortened to fit; piped output keeps them
+whole and drops the colours. Warnings follow as `warning: …` rows, and the
+summary line keeps its `key=value` counts.
 
 | Status | Means |
 |---|---|

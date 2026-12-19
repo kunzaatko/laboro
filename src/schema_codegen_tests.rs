@@ -140,7 +140,7 @@ fn schema_codegen_inputs_track_add_remove_and_content_changes() {
     for path in ["build_support", "openapi"] {
         std::fs::create_dir_all(directory.path().join(path)).expect("create input directories");
     }
-    for path in ["build.rs", "openapi/zotero-web-api.json"] {
+    for path in ["build.rs", "openapi/zotero-web-api.json", "openapi/mineru-api.json"] {
         std::fs::write(directory.path().join(path), b"baseline").expect("write input");
     }
     let initial = coordinator::input_paths(directory.path()).expect("inputs");

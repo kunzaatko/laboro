@@ -16,9 +16,9 @@ use std::future::Future;
 use std::num::NonZeroU64;
 
 use crate::zotero::client::{Client, ClientPolicies, RequestClass, Source};
-use crate::zotero::contracts::{AttachmentSelectionMode, FulltextMode, ItemBundle};
-use crate::zotero::contracts::{CollectionListParams, SearchParams, TagListParams};
+use crate::zotero::contracts::{FulltextMode, ItemBundle};
 use crate::zotero::contracts::{ReadError, VersionedResponse, WriteError, WriteOutcome, WriteResult};
+use crate::zotero::contracts::{SearchParams, TagListParams};
 use crate::zotero::generated::zotero_web;
 use crate::zotero::indexing_source::LibraryType;
 use crate::zotero::service::ZoteroService;
@@ -415,17 +415,6 @@ impl<'a> SelectedReadService<'a> {
         }
     }
 
-    pub(crate) async fn resolve_attachment_target(
-        &self,
-        parent_item_key: &str,
-        selection_mode: AttachmentSelectionMode,
-    ) -> Result<String, ReadError> {
-        match self {
-            SelectedReadService::Local(svc) => svc.resolve_attachment_target(parent_item_key, selection_mode).await,
-            SelectedReadService::Remote(svc) => svc.resolve_attachment_target(parent_item_key, selection_mode).await,
-        }
-    }
-
     #[cfg(test)]
     pub(crate) async fn search_items(
         &self,
@@ -464,20 +453,22 @@ impl<'a> SelectedReadService<'a> {
         })
     }
 
-    pub(crate) async fn list_collections_paged(
+    /// Every collection of the library, read page by page; trashed ones only with
+    /// `include_trashed`.
+    pub(crate) async fn list_all_collections(
         &self,
-        params: &CollectionListParams<'_>,
-    ) -> Result<VersionedResponse<Vec<crate::zotero::contracts::Collection>>, ReadError> {
-        let resp = match self {
-            SelectedReadService::Local(svc) => svc.list_collections_paged(params).await,
-            SelectedReadService::Remote(svc) => svc.list_collections_paged(params).await,
-        }?;
-        Ok(VersionedResponse {
-            data: resp.data.into_iter().map(crate::zotero::contracts::Collection::from).collect(),
-            library_version: resp.library_version,
-            total_results: resp.total_results,
-            server_id: resp.server_id,
-        })
+        include_trashed: bool,
+    ) -> Result<Vec<crate::zotero::contracts::Collection>, ReadError> {
+        let collections = match self {
+            SelectedReadService::Local(svc) => svc.list_all_collections(include_trashed).await,
+            SelectedReadService::Remote(svc) => svc.list_all_collections(include_trashed).await,
+        }
+        .map_err(|error| match error {
+            crate::zotero::indexing_service::IndexingSourceError::Read(error) => error,
+            crate::zotero::indexing_service::IndexingSourceError::Api(error) => ReadError(error),
+            other => ReadError(crate::zotero::transport::ZoteroApiError::Config(other.to_string())),
+        })?;
+        Ok(collections.into_iter().map(crate::zotero::contracts::Collection::from).collect())
     }
 
     pub(crate) async fn list_tags_paged(

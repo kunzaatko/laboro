@@ -16,7 +16,8 @@ PDFs.
 **Documentation: <https://kunzaatko.github.io/laboro/>**
 
 - `laboro mcp` serves Zotero read/write tools and `zotero_semantic_search`
-  over stdio to any MCP client, such as Claude Code or Claude Desktop.
+  over stdio, or over Streamable HTTP on your machine, to any MCP client, such
+  as Claude Code or Claude Desktop.
 - `laboro index sync` parses your PDFs with a [MinerU](https://github.com/opendatalab/MinerU)
   server, chunks them along their structure (sections, equations with their
   context, theorems, tables, figures), embeds the chunks with an

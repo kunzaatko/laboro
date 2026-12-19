@@ -125,7 +125,7 @@ fn embedding(name: &str, raw: EmbeddingRaw) -> Result<EmbeddingConfig, ConfigErr
         query_prefix: raw.query_prefix,
         document_prefix: raw.document_prefix,
         prices: Prices {
-            per_million_input_tokens: price(&key("price_per_million_tokens"), raw.price_per_million_tokens)?,
+            per_million_input_tokens: price(&key("price.input"), raw.price.unwrap_or_default().input)?,
             ..Prices::default()
         },
     })
@@ -334,10 +334,13 @@ fn reranker(name: &str, raw: RerankerRaw) -> Result<RerankerConfig, ConfigError>
         model: raw.model,
         api_key_env: raw.api_key_env,
         concurrency: raw.concurrency,
-        prices: Prices {
-            per_million_input_tokens: price(&key("price_per_million_tokens"), raw.price_per_million_tokens)?,
-            per_thousand_searches: price(&key("price_per_thousand_searches"), raw.price_per_thousand_searches)?,
-            ..Prices::default()
+        prices: {
+            let prices = raw.price.unwrap_or_default();
+            Prices {
+                per_million_input_tokens: price(&key("price.input"), prices.input)?,
+                per_thousand_searches: price(&key("price.searches"), prices.searches)?,
+                ..Prices::default()
+            }
         },
         min_relevance: min_relevance(&key("min_relevance"), raw.min_relevance)?,
     })

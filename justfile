@@ -310,16 +310,27 @@ docs-build:
 # Local MinerU API server. Runs in the foreground until interrupted; the first
 # start downloads Python, MinerU and its models. `flash` and `basic` are the
 # small-model tiers that run on CPU; `standard` (the default) gives clean LaTeX
-# for equations and tables.
-[doc("Run the pinned MinerU API server in the foreground (tier: flash|basic|standard|advanced)")]
+# for equations and tables. `concurrency` is the number of documents the server
+# parses at once (`mineru-api --concurrency`, default 1); `[mineru].concurrency`
+# only limits how many tasks Laboro sends.
+[doc("Run the pinned MinerU API server in the foreground (tier: flash|basic|standard|advanced; documents parsed at once)")]
 [group("mineru")]
-mineru-serve tier="standard":
-    uvx --python 3.12 --from "mineru=={{ MINERU_VERSION }}" mineru-api --host {{ MINERU_HOST }} --port {{ MINERU_PORT }} --tier {{ tier }}
+mineru-serve tier="standard" concurrency="1":
+    uvx --python 3.12 --from "mineru=={{ MINERU_VERSION }}" mineru-api --host {{ MINERU_HOST }} --port {{ MINERU_PORT }} --tier {{ tier }} --concurrency {{ concurrency }}
 
 [doc("Check that the local MinerU API server is ready")]
 [group("mineru")]
 mineru-ready:
     curl --fail --silent --show-error http://{{ MINERU_HOST }}:{{ MINERU_PORT }}/v1/health
+
+# MinerU's OpenAPI document for the generated client: fetched from the running
+# server and converted from OpenAPI 3.1 to the 3.0 that Progenitor reads by
+# build_support/mineru_openapi.py (deterministic; its rules are listed there).
+[doc("Refresh openapi/mineru-api.json from the running MinerU server")]
+[group("mineru")]
+mineru-openapi:
+    curl --fail --silent --show-error http://{{ MINERU_HOST }}:{{ MINERU_PORT }}/openapi.json | python3 -I build_support/mineru_openapi.py > openapi/mineru-api.json.tmp
+    mv openapi/mineru-api.json.tmp openapi/mineru-api.json
 
 [doc("Run clippy")]
 [group("dev")]
@@ -370,10 +381,10 @@ translator-image translators="":
 # services-down never deletes. On macOS the containerised MinerU runs on CPU; to
 # use the Apple GPU, start the pod with tier `none` (Qdrant only) and run
 # `just mineru-serve` natively.
-[doc("Start Qdrant, MinerU and the translation server in the services pod (tier: flash|basic|standard|advanced, or none without MinerU)")]
+[doc("Start Qdrant, MinerU and the translation server in the services pod (tier: flash|basic|standard|advanced, or none without MinerU; MinerU's documents parsed at once)")]
 [group("services")]
 [script("fish")]
-services-up tier="standard":
+services-up tier="standard" concurrency="1":
     set -l pod {{ SERVICES_POD }}
     set -l tier {{ tier }}
     if not contains -- $tier flash basic standard advanced none
@@ -424,7 +435,7 @@ services-up tier="standard":
         exit 1
     end
     if test $tier != none
-        podman run --detach --pod $pod --name $pod-mineru --volume {{ MINERU_VOLUME }}:/mineru {{ MINERU_PODMAN_ARGS }} {{ MINERU_IMAGE }} --host 0.0.0.0 --port 8000 --tier $tier >/dev/null
+        podman run --detach --pod $pod --name $pod-mineru --volume {{ MINERU_VOLUME }}:/mineru {{ MINERU_PODMAN_ARGS }} {{ MINERU_IMAGE }} --host 0.0.0.0 --port 8000 --tier $tier --concurrency {{ concurrency }} >/dev/null
         or begin
             podman pod rm --force $pod >/dev/null
             echo "{{ fail }} Could not start MinerU; removed pod $pod." >&2
@@ -433,7 +444,7 @@ services-up tier="standard":
     end
     set -l started "Qdrant 127.0.0.1:{{ QDRANT_PORT }}/{{ QDRANT_GRPC_PORT }}, translation server 127.0.0.1:{{ TRANSLATOR_PORT }}"
     if test $tier != none
-        set started "$started, MinerU $tier {{ MINERU_HOST }}:{{ MINERU_PORT }}"
+        set started "$started, MinerU $tier ({{ concurrency }} at once) {{ MINERU_HOST }}:{{ MINERU_PORT }}"
     end
     echo "{{ ok }} Started pod $pod ($started)." >&2
     echo "{{ hint }} Wait for readiness with 'just services-ready'." >&2

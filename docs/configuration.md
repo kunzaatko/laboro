@@ -128,7 +128,7 @@ letters, digits, `-` and `_`.
   size, sent to the endpoint, which must return vectors of that size),
   `batch_size`,
   `concurrency` (requests in flight to this endpoint), `query_prefix`,
-  `document_prefix`, `api_key_env` and `price_per_million_tokens` (see
+  `document_prefix`, `api_key_env` and `price = { input = … }` (see
   [Costs](indexing.md#costs)). Several vectors can share one endpoint; each
   endpoint has one request limit, however many vectors and indexes use it.
 - **`[vectors.NAME]`** is one named vector of a point: what text is embedded and
@@ -184,8 +184,8 @@ vector, or changing a dense vector's size, changes the collection's schema:
 NAME`, which recreates the collection and fills it, mostly from the caches.
 
 Settings that do **not** re-index: `[retrieval]` (including `rrf_weights`),
-`[rerankers]` (including `min_relevance` thresholds), `[usage]`, prices (also
-the enrichment cache prices), `query_prefix`, `batch_size`, `concurrency`, timeouts, and the parent item's
+`[rerankers]` (including `min_relevance` thresholds), `[usage]`, prices (every
+`price` table), `query_prefix`, `batch_size`, `concurrency`, timeouts, and the parent item's
 metadata (title, tags, collections), which sync updates on the points without
 re-embedding.
 
@@ -199,13 +199,14 @@ one index) and compare retrieval profiles over them with
 |---|---|---|
 | `[zotero]` | the library, the local and web API URLs, the API key variable | [MCP clients](mcp-clients.md) |
 | `[storage]` | the cache directory | [above](#the-cache-directory) |
-| `[mineru]` | the MinerU server, tier, OCR mode, timeouts | [Getting started](getting-started.md#the-mineru-tier) |
+| `[mcp]` | how `laboro mcp` is served: stdio or Streamable HTTP, the loopback address and path; `max_response_chars`, the most characters one document, section or page read returns | [MCP clients](mcp-clients.md#http), [Reading documents](mcp-clients.md#reading-documents) |
+| `[mineru]` | the MinerU server, tier, OCR mode, how long it may parse a PDF (`parse_timeout`, per page; see [Convergence and failures](indexing.md#convergence-and-failures)), the tasks Laboro keeps in flight (`concurrency`; the server parses several at once only when started with its own `--concurrency`, see [Concurrency](indexing.md#concurrency)) | [Getting started](getting-started.md#the-mineru-tier) |
 | `[chunking]` | dropped block types, bibliography handling, chunk sizes | [Chunking](chunking.md) |
 | `[embeddings.NAME]` | embedding endpoints: URL, model, prefixes, request limit | [above](#embedding-endpoints-vectors-and-indexes) |
 | `[vectors.NAME]` | dense or BM25 vectors of chunks or items, and what text each embeds | [above](#embedding-endpoints-vectors-and-indexes), [Chunking](chunking.md#what-is-embedded) |
 | `[indexes.NAME]` | Qdrant collections, their vectors and chunking overrides | [above](#embedding-endpoints-vectors-and-indexes) |
 | `[enrichment]` | optional LLM annotations; off unless present; prices of uncached, cached and cache-write prompt tokens | [Enrichment](chunking.md#enrichment), [Costs](indexing.md#costs) |
-| `[qdrant]` | the Qdrant gRPC URL and API key variable | |
+| `[qdrant]` | the Qdrant gRPC URL, the REST URL `index status` reads collection sizes from (default: the gRPC host on port 6333) and the API key variable | [Indexing](indexing.md#index-status) |
 | `[rerankers.NAME]` | rerank endpoints (Cohere-style `/rerank`) and their default relevance threshold | [Search](search.md#relevance-threshold) |
 | `[retrieval]`, `[retrieval.NAME]` | retrieval profiles and the default one; fusion weights and threshold overrides | [Search](search.md#retrieval-profiles) |
 | `[translator]` | the Zotero translation server URL, lookup timeout and concurrency | [Adding and enriching items](items.md#the-translation-server) |

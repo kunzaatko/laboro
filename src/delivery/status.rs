@@ -12,7 +12,7 @@ use std::path::Path;
 
 use serde::Serialize;
 
-use super::output::{ConfigSummary, Stream, key_values, title};
+use super::output::{ConfigSummary, Stream, approx, changed, key_values, title};
 use crate::config::ResolvedConfig;
 use crate::format;
 use crate::semantic::cache::{MineruCache, Usage};
@@ -20,8 +20,8 @@ use crate::semantic::embedding_cache::EmbeddingCache;
 use crate::semantic::enrich;
 use crate::semantic::extract::{ExtractPlan, ExtractService, SelectorUnion, TargetRow};
 use crate::semantic::profiles::{IndexConfig, Level, Profiles, VectorKind};
-use crate::semantic::progress::{Progress, Step};
-use crate::semantic::qdrant::{CollectionStatus, QdrantStore};
+use crate::semantic::progress::{Change, Progress, Step};
+use crate::semantic::qdrant::{self, CollectionSize, CollectionStatus, QdrantStore};
 use crate::semantic::sync::{self, Coverage};
 use crate::semantic::usage::{Key, Kind, PriceBook, Recorded, Tally};
 use crate::text::safe_text;
@@ -100,7 +100,19 @@ pub(crate) struct CacheSection {
 pub(crate) struct QdrantStatus {
     pub(crate) server_version: String,
     /// By index name.
-    pub(crate) indexes: BTreeMap<String, CollectionStatus>,
+    pub(crate) indexes: BTreeMap<String, IndexCollection>,
+    /// Why the sizes are unknown: the telemetry request failed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) telemetry_error: Option<String>,
+}
+
+/// One index's collection: its layout compared with the configuration, and its storage.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(crate) struct IndexCollection {
+    #[serde(flatten)]
+    pub(crate) status: CollectionStatus,
+    /// From Qdrant's REST telemetry; absent when it did not report the collection.
+    pub(crate) size: Option<CollectionSize>,
 }
 
 /// The whole report; `--json` prints it as is.
@@ -485,22 +497,44 @@ pub(crate) async fn gather(
     }
 }
 
-/// The server version and each index's collection compared with its configured vectors.
+/// The server version, each index's collection compared with its configured vectors, and the
+/// collections' sizes from the REST telemetry, which may fail on its own.
 async fn qdrant_status(
     resolved: &ResolvedConfig,
     store: &QdrantStore,
     indexes: &[IndexConfig],
 ) -> anyhow::Result<QdrantStatus> {
     let server_version = store.server_version().await?;
-    let mut statuses = BTreeMap::new();
+    let mut statuses = Vec::new();
     for index in indexes {
         let desired = sync::vector_schema(resolved.profiles(), index);
         let status = store.for_collection(&index.collection).collection_status(&desired).await?;
-        statuses.insert(index.name.clone(), status);
+        statuses.push((index.name.clone(), status));
     }
+    let sizes = match resolved.qdrant_api_key() {
+        Ok(key) => qdrant::collection_sizes(&resolved.qdrant(), key.as_ref()).await.map_err(anyhow::Error::from),
+        Err(error) => Err(error.into()),
+    };
+    let (sizes, telemetry_error) = match sizes {
+        Ok(sizes) => (sizes, None),
+        Err(error) => (BTreeMap::new(), Some(safe_text(&format!("{error:#}")))),
+    };
     Ok(QdrantStatus {
         server_version,
-        indexes: statuses,
+        indexes: statuses
+            .into_iter()
+            .map(|(name, status)| {
+                let size = sizes.get(&status.collection).copied();
+                (
+                    name,
+                    IndexCollection {
+                        status,
+                        size,
+                    },
+                )
+            })
+            .collect(),
+        telemetry_error,
     })
 }
 
@@ -633,19 +667,39 @@ impl StatusReport {
             format!("{}\n{}", title("laboro index status", Stream::Stdout), key_values(&rows, Stream::Stdout));
         section(&mut out, "Qdrant", &self.qdrant, |status| {
             let mut rows = vec![("server".to_owned(), status.server_version.clone())];
-            for (name, collection) in &status.indexes {
-                let state = if !collection.exists {
-                    "does not exist".to_owned()
-                } else if collection.differences.is_empty() {
-                    format!("{}, vectors match", format::counted(collection.points.unwrap_or(0), "point"))
+            for (name, index) in &status.indexes {
+                let collection = &index.status;
+                let state = if collection.exists {
+                    let size = index.size.map_or_else(
+                        || "size unknown".to_owned(),
+                        |size| {
+                            format!(
+                                "vectors {}, payload {}",
+                                format::bytes(size.vectors_bytes),
+                                format::bytes(size.payload_bytes)
+                            )
+                        },
+                    );
+                    let layout = if collection.differences.is_empty() {
+                        "layout matches config".to_owned()
+                    } else {
+                        format!(
+                            "{}; run `laboro index rebuild --index {name}`",
+                            changed(
+                                &format!("layout differs ({})", collection.differences.join("; ")),
+                                Change::Modify,
+                                Stream::Stdout
+                            )
+                        )
+                    };
+                    format!("{}, {size}, {layout}", format::counted(collection.points.unwrap_or(0), "point"))
                 } else {
-                    format!(
-                        "{}, vectors differ ({}); run `laboro index rebuild --index {name}`",
-                        format::counted(collection.points.unwrap_or(0), "point"),
-                        collection.differences.join("; ")
-                    )
+                    "does not exist".to_owned()
                 };
                 rows.push((format!("index {name}"), format!("{} {state}", safe_text(&collection.collection))));
+            }
+            if let Some(error) = &status.telemetry_error {
+                rows.push(("sizes".to_owned(), format!("unknown: {error}")));
             }
             rows
         });
@@ -664,14 +718,14 @@ impl StatusReport {
                     .map_or_else(String::new, |percent| format!(" ({})", format::percent(percent / 100.0)));
                 let mut parts = vec![
                     format!("{} up to date{share}", format::count(coverage.up_to_date as u64)),
-                    format!("{} to re-index", format::count(coverage.reindex as u64)),
-                    format!("{} metadata updates", format::count(coverage.update_metadata as u64)),
-                    format!("{} not indexed", format::count(coverage.not_indexed as u64)),
+                    counted_change(coverage.reindex, "to re-index", Change::Modify),
+                    counted_change(coverage.update_metadata, "metadata updates", Change::Modify),
+                    counted_change(coverage.not_indexed, "not indexed", Change::Add),
                 ];
                 if self.scope.all {
                     parts.push(coverage.no_longer_in_library.map_or_else(
                         || "not in library unknown (incomplete listing)".to_owned(),
-                        |count| format!("{} not in library", format::count(count as u64)),
+                        |count| counted_change(count, "not in library", Change::Delete),
                     ));
                 }
                 rows.push((format!("{name} chunks"), parts.join(", ")));
@@ -682,10 +736,10 @@ impl StatusReport {
                             format::count(documents.up_to_date as u64),
                             format::count(documents.items as u64)
                         ),
-                        format!("{} to write", format::count(documents.to_write as u64)),
+                        counted_change(documents.to_write, "to write", Change::Add),
                     ];
                     if let Some(count) = documents.no_longer_in_library {
-                        parts.push(format!("{} not in library", format::count(count as u64)));
+                        parts.push(counted_change(count, "not in library", Change::Delete));
                     }
                     rows.push((format!("{name} documents"), parts.join(", ")));
                 }
@@ -729,18 +783,19 @@ fn cost_rows(costs: &IndexCosts) -> Vec<(String, String)> {
                 Level::Document => (index.estimate.documents as u64, "documents"),
             };
             if units > 0 {
+                let estimated_units = index.estimate.pages_estimated && usage.level == Level::Chunk;
                 let estimate = usage.estimate.map_or_else(
                     || "unavailable (nothing recorded yet)".to_owned(),
                     |estimate| {
                         format!(
-                            "{}, {} for {} {noun}",
-                            format::counted(estimate.tokens, "token"),
-                            cost(estimate.cost),
-                            format::count(units)
+                            "{}, {} for {}",
+                            approx(&format::counted(estimate.tokens, "token"), Stream::Stdout),
+                            approx_cost(estimate.cost),
+                            approx_if(format!("{} {noun}", format::count(units)), estimated_units)
                         )
                     },
                 );
-                rows.push(("  estimate".to_owned(), estimate));
+                rows.push(("  to index".to_owned(), estimate));
             }
         }
         if let Some(enrichment) = &index.enrichment {
@@ -769,14 +824,14 @@ fn cost_rows(costs: &IndexCosts) -> Vec<(String, String)> {
                     |estimate| {
                         format!(
                             "{} in, {} out tokens, {} for {}",
-                            format::count(estimate.input_tokens),
-                            format::count(estimate.output_tokens),
-                            cost(estimate.cost),
-                            format::counted(index.estimate.pages, "page")
+                            approx(&format::count(estimate.input_tokens), Stream::Stdout),
+                            approx(&format::count(estimate.output_tokens), Stream::Stdout),
+                            approx_cost(estimate.cost),
+                            approx_if(format::counted(index.estimate.pages, "page"), index.estimate.pages_estimated)
                         )
                     },
                 );
-                rows.push(("  estimate".to_owned(), estimate));
+                rows.push(("  to index".to_owned(), estimate));
             }
         }
         let mut total = format!(
@@ -790,23 +845,45 @@ fn cost_rows(costs: &IndexCosts) -> Vec<(String, String)> {
             total.push_str(&format!("; {points} indexed before usage was recorded"));
         }
         rows.push((format!("{name} cost"), total));
-        let estimated = if index.estimate.pages_estimated {
-            " (some page counts estimated)"
-        } else {
-            ""
-        };
         rows.push((
             format!("{name} to index"),
             format!(
-                "{} ({}{estimated}), {}: {}",
+                "{} ({}), {}: {}",
                 counted(index.estimate.pdf_attachments, "PDF"),
-                counted(index.estimate.pages, "page"),
+                approx_if(counted(index.estimate.pages, "page"), index.estimate.pages_estimated),
                 counted(index.estimate.documents, "document"),
-                cost(index.estimate.cost)
+                approx_cost(index.estimate.cost)
             ),
         ));
     }
     rows
+}
+
+/// An estimated cost: `≈ $1.20`; an exact `$0` and `unknown` go without `≈`.
+fn approx_cost(cost: Option<f64>) -> String {
+    match cost {
+        Some(value) if value != 0.0 => approx(&format::usd(cost), Stream::Stdout),
+        _ => format::usd(cost),
+    }
+}
+
+/// `value` marked with `≈` when it is `estimated`.
+fn approx_if(value: String, estimated: bool) -> String {
+    if estimated {
+        approx(&value, Stream::Stdout)
+    } else {
+        value
+    }
+}
+
+/// `3 to re-index`, coloured as the change it stands for unless it is zero.
+fn counted_change(count: usize, what: &str, change: Change) -> String {
+    let text = format!("{} {what}", format::count(count as u64));
+    if count == 0 {
+        text
+    } else {
+        changed(&text, change, Stream::Stdout)
+    }
 }
 
 /// `1 PDF`, `2 PDFs`, `1.2K pages`.
@@ -963,17 +1040,24 @@ mod tests {
                 server_version: "1.20.3".into(),
                 indexes: BTreeMap::from([(
                     "main".to_owned(),
-                    CollectionStatus {
-                        collection: "laboro_main".into(),
-                        exists: true,
-                        points: Some(5120),
-                        vectors: Some(VectorSchema {
-                            dense: BTreeMap::from([("body".to_owned(), 1024), ("paper".to_owned(), 1024)]),
-                            bm25: ["keywords".to_owned()].into(),
+                    IndexCollection {
+                        status: CollectionStatus {
+                            collection: "laboro_main".into(),
+                            exists: true,
+                            points: Some(5120),
+                            vectors: Some(VectorSchema {
+                                dense: BTreeMap::from([("body".to_owned(), 1024), ("paper".to_owned(), 1024)]),
+                                bm25: ["keywords".to_owned()].into(),
+                            }),
+                            differences: Vec::new(),
+                        },
+                        size: Some(CollectionSize {
+                            vectors_bytes: 3_546_010,
+                            payload_bytes: 1_011_840,
                         }),
-                        differences: Vec::new(),
                     },
                 )]),
+                telemetry_error: None,
             }),
             zotero: Section::Ok(Listing {
                 pdf_attachments: 50,
@@ -1078,17 +1162,59 @@ mod tests {
             "{text}"
         );
         assert!(text.contains("  main documents  58 of 60 up to date, 2 to write, 0 not in library\n"), "{text}");
-        assert!(text.contains("  index main  laboro_main 5.1K points, vectors match\n"), "{text}");
+        assert!(
+            text.contains(
+                "  index main  laboro_main 5.1K points, vectors 3.4 MiB, payload 988.1 KiB, layout matches config\n"
+            ),
+            "{text}"
+        );
         assert!(text.contains("Embedding cache\n  entries    94 vector files, 8.6 MiB\n"), "{text}");
         assert!(
             text.contains("  main › body › qwen3             400K tokens in 100 points, $0.008; 400 tokens per page\n"),
             "{text}"
         );
-        assert!(text.contains("    estimate                      240K tokens, $0.0048 for 600 pages\n"), "{text}");
+        assert!(text.contains("    to index                      ≈ 240K tokens, ≈ $0.0048 for 600 pages\n"), "{text}");
         assert!(
             text.contains("  main to index                   50 PDFs (600 pages), 5 documents: unknown\n"),
             "{text}"
         );
+    }
+
+    #[test]
+    fn a_failed_telemetry_leaves_the_sizes_unknown() {
+        let mut report = report();
+        let Section::Ok(qdrant) = &mut report.qdrant else {
+            panic!("the fixture's Qdrant section is ok");
+        };
+        qdrant.telemetry_error = Some("qdrant request to http://localhost:6333 failed: connection refused".into());
+        for index in qdrant.indexes.values_mut() {
+            index.size = None;
+        }
+        assert!(!report.is_failure(), "sizes are not worth failing the command");
+        let text = report.text();
+        assert!(
+            text.contains("  index main  laboro_main 5.1K points, size unknown, layout matches config\n"),
+            "{text}"
+        );
+        assert!(text.contains("  sizes       unknown: qdrant request to http://localhost:6333 failed"), "{text}");
+        let json = serde_json::to_value(&report).expect("json");
+        assert_eq!(json["qdrant"]["indexes"]["main"]["size"], serde_json::Value::Null);
+    }
+
+    #[test]
+    fn estimated_page_counts_and_costs_are_marked() {
+        let mut cost = partly_indexed();
+        cost.estimate.pages_estimated = true;
+        cost.estimate.cost = Some(1.2);
+        let text = cost_rows(&IndexCosts {
+            indexes: BTreeMap::from([("main".to_owned(), cost)]),
+        })
+        .into_iter()
+        .map(|(label, value)| format!("{label}: {value}\n"))
+        .collect::<String>();
+        assert!(text.contains("main to index: 50 PDFs (≈ 600 pages), 5 documents: ≈ $1.20\n"), "{text}");
+        let recorded = text.lines().find(|line| line.starts_with("main cost: ")).expect("cost row");
+        assert!(!recorded.contains('≈'), "recorded costs go without ≈: {recorded}");
     }
 
     #[test]

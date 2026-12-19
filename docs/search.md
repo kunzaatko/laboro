@@ -89,7 +89,7 @@ base_url = "http://127.0.0.1:8080/v1"
 model = "bge-reranker-v2-m3"
 concurrency = 1            # requests in flight
 # api_key_env = "COHERE_API_KEY"
-# price_per_thousand_searches = 2.0   # see Costs in Indexing; a request without reported units is one search
+# price = { searches = 2.0 }   # see Costs in Indexing; a request without reported units is one search
 ```
 
 A profile's `rerank = { reranker = "bge", candidates = 50 }` fetches
@@ -192,6 +192,11 @@ Each hit has:
   text cites ("Eq. (3)", "Figure 2"), with their LaTeX or caption and page;
 - `resources`: `laboro://` URIs of the passage's pages (as Markdown) and
   images, readable through MCP `resources/read`;
+- `section`: the `laboro://` URI of the section that holds the passage, when
+  its extraction is cached (chunk hits);
+- `attachments`: the item's PDF attachments with the URI of their outline
+  (document hits). Sections and outlines are explained in
+  [Reading documents](mcp-clients.md#reading-documents);
 - `links`: Zotero desktop links, described below.
 
 ### Zotero desktop links

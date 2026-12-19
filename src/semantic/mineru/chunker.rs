@@ -8,7 +8,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::document::{Document, Page};
+use super::document::Document;
 use super::references::{Labels, Reference};
 use super::units::{self, Kind, Meta, Section, UNIT_SEPARATOR};
 
@@ -48,12 +48,6 @@ impl Default for ChunkingConfig {
             max_chars: 3200,
             min_chars: 300,
         }
-    }
-}
-
-impl ChunkingConfig {
-    fn drops(&self, block_type: &str) -> bool {
-        self.drop.iter().any(|dropped| dropped == block_type)
     }
 }
 
@@ -122,26 +116,6 @@ impl Chunk {
         let units: Vec<String> = self.units.iter().filter_map(|unit| unit.text_where(&keep)).collect();
         (!units.is_empty()).then(|| units.join(UNIT_SEPARATOR))
     }
-}
-
-/// One page as Markdown: its blocks in reading order separated by blank lines, headings as
-/// `#`-prefixed lines by depth. Blocks in the drop list are omitted, as they are from chunks.
-pub(crate) fn page_markdown(page: &Page, config: &ChunkingConfig) -> String {
-    page.blocks
-        .iter()
-        .filter(|block| !config.drops(&block.block_type))
-        .map(|block| match block.block_type.as_str() {
-            "doc_title" => format!("# {}", units::clean_heading(&block.content)),
-            "paragraph_title" => {
-                let title = units::clean_heading(&block.content);
-                let depth = usize::from(units::heading_depth(&title, block.level)) + 1;
-                format!("{} {title}", "#".repeat(depth.min(6)))
-            }
-            _ => units::block_markdown(block),
-        })
-        .filter(|text| !text.is_empty())
-        .collect::<Vec<_>>()
-        .join(UNIT_SEPARATOR)
 }
 
 /// Chunks a parsed document.
@@ -420,14 +394,14 @@ mod tests {
         }
     }
 
-    fn page(page_idx: u32, blocks: Vec<Block>) -> Page {
-        Page {
+    fn page(page_idx: u32, blocks: Vec<Block>) -> crate::semantic::mineru::document::Page {
+        crate::semantic::mineru::document::Page {
             page_idx,
             blocks,
         }
     }
 
-    fn document(pages: Vec<Page>) -> Document {
+    fn document(pages: Vec<crate::semantic::mineru::document::Page>) -> Document {
         Document {
             producer_version: None,
             pages,
@@ -923,34 +897,6 @@ mod tests {
         assert_eq!(packed[0].pages, vec![5, 6]);
         assert_eq!(packed[0].boxes.len(), 2);
         assert_eq!((packed[0].boxes[0].page, packed[0].boxes[1].page), (5, 6));
-    }
-
-    #[test]
-    fn page_markdown_applies_the_drop_list_and_renders_blocks_like_chunks() {
-        let title = Block {
-            level: Some(1),
-            ..block("doc_title", "**Title**")
-        };
-        let sample = page(
-            0,
-            vec![
-                title,
-                heading("1 Intro"),
-                heading("1.1 Sub"),
-                block("header", "Running head"),
-                text("Body."),
-                captioned("table", "| a | b |", &["Table 1"], None),
-                block("equation", "x^2"),
-            ],
-        );
-        assert_eq!(
-            page_markdown(&sample, &ChunkingConfig::default()),
-            "# Title\n\n## 1 Intro\n\n### 1.1 Sub\n\nBody.\n\nTable 1\n| a | b |\n\n$$x^2$$"
-        );
-        let mut config = ChunkingConfig::default();
-        config.drop.clear();
-        assert!(page_markdown(&sample, &config).contains("Running head"));
-        assert_eq!(page_markdown(&page(0, Vec::new()), &ChunkingConfig::default()), "");
     }
 
     // --- fixtures and snapshots ---

@@ -65,11 +65,15 @@ Enrichment SHALL fill only fields that the item's type has and that are empty. I
 - **THEN** that item's result has status `conflict` and the other items are unaffected
 
 ### Requirement: The CLI SHALL offer the same operations
-`laboro item add IDENTIFIER...` and `laboro item enrich` SHALL perform the lookups, additions and enrichment of the MCP tools. `item enrich` SHALL take identifiers or the selectors `--item`, `--collection` and `--all` (regular top-level items only). Both SHALL print one line per identifier or item and a summary, accept `--json`, and exit non-zero if any lookup or write failed.
+`laboro item add IDENTIFIER...` and `laboro item enrich` SHALL perform the lookups, additions and enrichment of the MCP tools. `item enrich` SHALL take identifiers or the selectors `--item`, `--collection` and `--all` (regular top-level items only). Both SHALL print one row per identifier or item with a change symbol, then for enrich one row per planned field and conflict, and a summary; accept `--json`, and exit non-zero if any lookup or write failed.
 
 #### Scenario: Enrich a collection
 - **WHEN** a user runs `laboro item enrich --collection Thesis`
 - **THEN** every regular item in the collection and its subcollections is planned and nothing is written
+
+#### Scenario: Planned fields
+- **WHEN** a preview fills `abstractNote` and keeps a differing `date`
+- **THEN** the item's rows include `+ abstractNote: …` and `~ date: keeps …`
 
 ### Requirement: Translator answers SHALL be cached
 Every translation-server answer, a not-found answer included, and every open-access resolver answer SHALL be stored under `<cache_dir>/translator/`, keyed by the normalised identifier, and lookups SHALL use a cached answer instead of a request. The cache SHALL hold answers, not plans: duplicate checks and merges SHALL be recomputed on every run. Cache writes SHALL be atomic, an unreadable entry SHALL count as a miss, and `index status` SHALL report the cache.

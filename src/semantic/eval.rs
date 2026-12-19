@@ -527,6 +527,9 @@ mod tests {
             pages: pages.to_vec(),
             text: Some(text.to_owned()),
             resources: Vec::new(),
+            section: None,
+            attachments: Vec::new(),
+            attachment_md5: None,
             references: Vec::new(),
         }
     }

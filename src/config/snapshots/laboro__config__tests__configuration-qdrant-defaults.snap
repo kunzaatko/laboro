@@ -20,5 +20,22 @@ QdrantConfig {
         query: None,
         fragment: None,
     },
+    rest_url: Url {
+        scheme: "http",
+        cannot_be_a_base: false,
+        username: "",
+        password: None,
+        host: Some(
+            Domain(
+                "localhost",
+            ),
+        ),
+        port: Some(
+            6333,
+        ),
+        path: "/",
+        query: None,
+        fragment: None,
+    },
     api_key_env: None,
 }

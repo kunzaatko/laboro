@@ -39,7 +39,7 @@ The tool SHALL add the condition `chunk.bibliography == true` as a `must_not` to
 - **THEN** no bibliography condition is added to the query
 
 ### Requirement: Hits SHALL be self-describing
-Each hit SHALL contain `score` (from the profile's last stage: similarity, fused or reranker score, comparable only within one response), `level`, `item_key`, `title`, `creators`, `year` and `item_type`. Chunk hits SHALL add `attachment_key`, `heading_path`, `pages`, `text` and `references` (omitted when empty); document hits SHALL add `abstract`. The values come from the point payload without Zotero requests.
+Each hit SHALL contain `score` (from the profile's last stage, comparable only within one response), `level`, `item_key`, `title`, `creators`, `year` and `item_type`. Chunk hits SHALL add `attachment_key`, `heading_path`, `pages`, `text`, `references` (omitted when empty) and, over MCP, `section`; document hits SHALL add `abstract` and, over MCP, `attachments`. The other values come from the point payload without Zotero requests.
 
 #### Scenario: Citing a hit
 - **WHEN** a hit is returned
@@ -52,6 +52,7 @@ Each hit SHALL contain `score` (from the profile's last stage: similarity, fused
 #### Scenario: Document hit
 - **WHEN** a profile retrieves document points
 - **THEN** each hit has `level = "document"`, the item fields and the abstract, and no pages or text
+- **AND** over MCP it lists the item's PDF attachments with their outline URIs
 
 ### Requirement: Hits SHALL carry Zotero desktop links
 Each hit SHALL include `links` from the point payload: `item`, `pdf` and `pages`. The server instructions SHALL tell the model that these links open in Zotero desktop and are the way to cite a passage to the user, and that `laboro://` resources are read through MCP.

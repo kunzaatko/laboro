@@ -87,7 +87,7 @@ pub(crate) struct EnrichmentConfig {
     pub(crate) timeout: Duration,
     /// Requests in flight (scheduling only; not a fingerprint input).
     pub(crate) concurrency: usize,
-    /// `price_per_million_input_tokens` and `price_per_million_output_tokens` (reporting only).
+    /// `price` (reporting only).
     pub(crate) prices: Prices,
 }
 

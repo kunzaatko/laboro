@@ -117,6 +117,25 @@ Document points are planned per index as well: how many items need their point
 written (new, or with a changed fingerprint or metadata), how many are
 unchanged, and, with `--all`, how many are no longer in the library.
 
+Each row starts with a symbol, as in a diff: `+` something new (green on a
+terminal), `~` a change (yellow), `-` a deletion (red), `=` nothing changes
+(the whole row dim) and `!` a failure (red). Piped, the symbols stay and the
+colours go; the totals line keeps its `key=value` form for scripts. On a
+terminal, a title too long for the width is shortened with `…`; piped output
+keeps it whole.
+
+```text
++ index           main         Diffusion models for inverse problems [MNOP3456] (needs extraction)
+~ reindex         main         Structured illumination microscopy [ABCD1234]
+= unchanged       main         Neural radiance fields for view synthesis [EFGH5678]
+- delete          main         [QRST7890]
++ documents       main         2 to write, 0 with stale points, 17 unchanged
+Totals (dry run): indexed=1 reindexed=1 updated-metadata=0 unchanged=1 skipped=0 documents=2 deleted=1 failed=0 refused-deletions=0
+```
+
+`extract --dry-run` marks its rows the same way: `+ needs_extraction`,
+`= cached`, `= skipped`, `! unavailable`.
+
 ## Convergence and failures
 
 Sync is idempotent. Point IDs are derived from the library, the attachment, the
@@ -130,6 +149,24 @@ A failed attachment does not stop the run; its existing points stay untouched,
 and the exit status is non-zero. An attachment that yields no chunks at all
 fails with a message naming the tier and OCR mode; that is usually a scanned PDF
 with `ocr_mode = "txt"`, and `ocr_mode = "auto"` fixes it.
+
+MinerU may parse one PDF for `[mineru].parse_timeout`: `per_page` seconds
+(default 120) for each of its pages, at least `minimum` (default 600). The
+clock starts when MinerU starts parsing the PDF, not while the PDF waits in its
+queue, and the pages are the count the progress display shows (an estimate from
+the file size when the PDF cannot be read). A parse that runs longer is
+cancelled and the attachment fails. The defaults are generous for a CPU
+server, which parses a text page in about 9 seconds and a scanned page slower;
+lower them on a GPU server to catch a stuck parse sooner.
+
+A request to MinerU that gets no answer, or only part of one (a refused or
+dropped connection, a timeout, a response cut off), is sent again after 4
+seconds. When 15 requests in a row get no answer, counted over every PDF in
+flight, the server is taken to be gone: the PDFs being extracted and those not
+started yet fail with `MinerU at URL stopped answering after 15 attempts`, and
+the command exits non-zero. That is 30 seconds to a minute after a server that
+refuses connections died; what was already written stays, and the next run
+picks up the rest once the server is back.
 
 ## Deletions and `--force`
 
@@ -185,20 +222,21 @@ Then, in a terminal with several attachments to index, there is a bar per
 working stage, an overall row and a line per attachment in flight:
 
 ```text
-extract [==>                     ]      36/394 pages     6m 22s left
- enrich [=============>          ]      60/106 requests  22.8s left
+extract [==>                     ]      36/394 pages     ≈ 6m 22s left
+ enrich [=============>          ]      60/106 requests  ≈ 22.8s left
   embed [========================]       60/60 chunks
-overall [==>                     ]     9%  54.6s elapsed, 9m 11s left
+overall [==>                     ]     9%  54.6s elapsed, ≈ 9m 11s left
 ✓  54.0s  Structured illumination microscopy with unknown patterns…  14 p  extracted ✓, enriched ✓, embedded ✓
 ⠋  54.6s  Neural radiance fields for view synthesis [EFGH5678]  22 p  extracted ✓, enriching 20/66
-⠋  24.6s  A thesis on phase retrieval [IJKL9012]  ~300 p  extracting
-⠋   2.6s  Diffusion models for inverse problems [MNOP3456]  31 p  queued
+⠋  24.6s  A thesis on phase retrieval [IJKL9012]  ≈ 300 p  extracting
+⠋   3.1s  Spectral methods for imaging [QRST7890]  12 p  downloading
+⠋   2.6s  Diffusion models for inverse problems [MNOP3456]  31 p  uploading
 ```
 
 - **extract** counts the pages extracted of the pages to extract, not
   attachments, because a 300-page thesis is far more work than a 10-page
   paper. A page count is read from the local PDF, from the cached MinerU
-  result, or estimated from the file size (about 100 KB per page, `~` marks
+  result, or estimated from the file size (about 100 KB per page, `≈` marks
   it) until MinerU reports the real one.
 - **enrich** counts the enrichment requests done of those queued so far, and
   **embed** the chunks embedded of those queued so far; an attachment queues
@@ -210,8 +248,10 @@ overall [==>                     ]     9%  54.6s elapsed, 9m 11s left
   (elapsed ÷ (elapsed + time left)), the elapsed time and the time left.
 - Below, each attachment in flight has a line in the order it was queued: a
   spinner, how long ago it was queued, its title in italics, its pages and its
-  stages. MinerU lists it as `queued` until it starts parsing it, then
-  `extracting`, then `extracted ✓`, followed by `enriching 20/66` and
+  stages. Extraction shows its phase: `queued` until Laboro sends the PDF,
+  `uploading` while it does, `queued` again while MinerU holds it in its
+  queue, `extracting` while MinerU parses it, `downloading` while the result
+  arrives, then `extracted ✓`, followed by `enriching 20/66` and
   `embedding 5/100`, each ending with ✓. When the attachment is written, the
   spinner becomes ✓ (✗ when it failed), its clock stops, and the line fades
   and leaves the list. When the list is longer than the terminal, it ends
@@ -226,8 +266,15 @@ result line per attachment
 scrolls above the display, in the order attachments finish, and a table of the
 counts and the total time ends the run.
 
-`index extract` shows the extract bar and the attachment lines; `index eval` a
-bar over the queries with their time left and the queries in flight with their
+A run with one stage has no overall row: its one bar carries the elapsed time
+and the time left. `index extract` shows the extract bar and the attachment
+lines:
+
+```text
+extract [======>                 ]      10/40 pages     20.0s elapsed, ≈ 1m 00s left
+```
+
+`index eval` shows a bar over the queries and the queries in flight with their
 profile.
 
 ### How the time left is estimated
@@ -238,12 +285,22 @@ it has no time left; likewise a queue that has received nothing yet. Until
 every running stage is measured, the overall row shows a wave and `no estimate
 yet`.
 
-- **Extraction:** the seconds per page of the MinerU tasks that finished, from
-  the first status poll that saw the task parsing to its result, times the
-  pages left, divided by `[mineru].concurrency` (at most the documents left).
-  MinerU reports no progress within a document, so a document counts when its
-  result arrives; time spent uploading it or waiting in MinerU's queue is not
-  counted.
+- **Extraction:** each attachment's three phases at MinerU are measured: the
+  upload (bytes per second), the parse (pages, with MinerU's own parse time)
+  and the download (bytes per second, and result bytes per page). Parsing is
+  measured over the server's busy time, the union of the parse intervals: a
+  server that parses two attachments at once counts those seconds once, so
+  its seconds per page reflect how many it really parses at once.
+  `[mineru].concurrency` is not used. The extraction time left is a timeline:
+  MinerU parses everything not yet parsed at its measured rate (less what it
+  has done on the attachments it is parsing), after the next upload when it
+  holds nothing to parse; the last attachment to be uploaded parses alone; and
+  the last download follows. When the uploads or downloads are slower than
+  parsing, they set the time instead. Until each phase that still has work has
+  been measured once (in practice: until the first result has been
+  downloaded), there is no estimate, and neither while an attachment parses
+  for longer than its pages measure. MinerU reports no progress within a
+  document, so a document's pages count when its result arrives.
 - **Enrichment and embedding:** the working time per request or chunk, from the
   moment a request gets its slot of the service's limit to its answer, times
   the requests or chunks left, divided by `[enrichment].concurrency` or
@@ -272,18 +329,29 @@ plain lines without control sequences:
 laboro index sync
   configuration  /Users/me/.config/laboro/config.toml
   ...
-index: Structured illumination microscopy [ABCD1234] main: reindex 42 points; small: index 57 points (8.1s)
-index: main: 1 document points written
+~ Structured illumination microscopy [ABCD1234] main: reindex 42 points; small: index 57 points (8.1s)
++ documents       main         1 point written
 index: summary: indexed=1 reindexed=1 updated-metadata=0 unchanged=72 skipped=4 documents=1 deleted=0 failed=0 refused-deletions=0
 index: spent main › body › qwen3: 2 requests, 9.1K tokens, $0.00018
 ```
 
 The exit status is non-zero if any attachment failed. Text output rounds
 numbers to readable units (`1.3K tokens`, `19.5 MiB`, `80%`, `$0.0016`); the
-`key=value` summary line and every `--json` output keep exact values. Titles,
-labels and outcomes are styled on a terminal only; `NO_COLOR` turns colours off
-and `CLICOLOR_FORCE=1` keeps them when piped. Only errors are logged by default; `RUST_LOG` raises the level (for example
-`RUST_LOG=laboro=debug`), and log lines print above the bars.
+`key=value` summary line and every `--json` output keep exact values. Result
+rows carry the change symbols of [dry runs](#dry-runs). Titles, labels,
+outcomes and symbols are styled on a terminal only; `NO_COLOR` turns colours
+off and `CLICOLOR_FORCE=1` keeps them when piped.
+
+Warnings, errors and notes share one form, a level marker and the message,
+each on its own line; during a live display they print above the bars:
+
+```text
+warning: main: refused to delete 14 attachments; rerun with --force if intended
+error: no Zotero item matches 'Missing title'
+```
+
+Only errors are logged by default; `RUST_LOG` raises the level (for example
+`RUST_LOG=laboro=debug`), and those log lines take the same form (`debug: …`).
 
 ## Concurrency
 
@@ -294,7 +362,13 @@ many attachments at once, in two lanes:
 - **Extraction runs ahead.** Up to `[mineru].concurrency` MinerU tasks are in
   flight at any time, in plan order. Results go straight to the cache, so the
   MinerU server never waits for chunking, enrichment, embedding or Qdrant: it
-  works through the whole queue at its own pace.
+  works through the whole queue at its own pace. `[mineru].concurrency` only
+  limits how many tasks Laboro sends; how many documents the server parses at
+  once is the server's own `--concurrency` option (`mineru-api --concurrency
+  N`, default 1; `just mineru-serve standard 2` or `just services-up standard
+  2`). A server started without it parses one document at a time, whatever
+  `[mineru].concurrency` says. Keep `[mineru].concurrency` at least the
+  server's; one more keeps the next PDF uploaded and waiting in MinerU's queue.
 - **Processing follows.** Every attachment whose result is cached (from before,
   or just extracted) is chunked, enriched, embedded and written, up to 16
   attachments at a time. Their requests share one limit per service:
@@ -315,7 +389,7 @@ them does not re-index anything.
 
 | Setting | Default | Raise it when |
 |---|---|---|
-| `[mineru].concurrency` | 2 | the MinerU server runs tasks in parallel (several GPUs, or a GPU with memory to spare) |
+| `[mineru].concurrency` | 2 | the MinerU server parses several documents at once (started with `--concurrency N`: several GPUs, or a GPU with memory to spare) |
 | `[embeddings.NAME].concurrency` | 4 | the endpoint is a hosted provider; keep it within the provider's rate limit |
 | `[enrichment].concurrency` | 4 | the chat endpoint is a hosted provider; a local Ollama may serve fewer requests per model at a time (see `OLLAMA_NUM_PARALLEL`) |
 
@@ -335,9 +409,9 @@ them does not re-index anything.
 
     `index sync` on its own also keeps the GPU busy, because extraction runs
     ahead of everything else, but the GPU then stays rented until the slowest
-    remaining stage is done with the last attachment. Raise
-    `[mineru].concurrency` until the server is fully used, without running out
-    of GPU memory.
+    remaining stage is done with the last attachment. Raise the server's
+    `--concurrency` until the GPU is fully used, without running out of GPU
+    memory, and `[mineru].concurrency` with it.
 
 ## `index status`
 
@@ -346,9 +420,11 @@ index in order?" without changing anything: it never contacts MinerU or the
 embedding endpoint, writes nothing and takes no lock. It reports:
 
 - the configuration file, the indexes and the retrieval profiles;
-- Qdrant's version and, per index, the collection's point count and whether
-  its vectors match the configuration (a mismatch names the vector and says to
-  run `index rebuild --index NAME`);
+- Qdrant's version and, per index, the collection's point count, the storage
+  its vectors and payload take, and whether its layout matches the
+  configuration: the named vectors with their sizes, distance and BM25
+  modifier. A mismatch reads `layout differs (…)`, names the vector and says to
+  run `index rebuild --index NAME`;
 - per index, the PDF attachments in scope that are up to date (with their
   share), need re-indexing, a metadata update or indexing, or are skipped, and,
   with `--all`, the indexed attachments no longer in the library; and the
@@ -356,6 +432,20 @@ embedding endpoint, writes nothing and takes no lock. It reports:
 - per index, what its points cost to make and an estimate for the rest (see
   [Costs](#costs));
 - the size of the MinerU, enrichment, embedding and translator caches.
+
+```text
+Qdrant
+  server      1.20.3
+  index main  laboro_main 391 points, vectors 3.4 MiB, payload 988.1 KiB, layout matches config
+```
+
+Qdrant reports storage only through its REST API (`GET /telemetry`), while
+Laboro otherwise speaks gRPC: `[qdrant].rest_url` sets the REST address and
+defaults to the host of `[qdrant].url` on port 6333; the API key of
+`[qdrant].api_key_env` goes to both. When the telemetry cannot be read, the
+sizes show as unknown with the reason, and the report and exit status are
+otherwise unaffected. The coverage counts are coloured like plan rows: to
+index green, to re-index and metadata updates yellow, not in library red.
 
 A service that cannot be reached is reported in its section, the rest of the
 report still prints, and the exit status is non-zero. `--json` prints the
@@ -425,33 +515,32 @@ the evaluation that chose Laboro's defaults.
 Embedding, enrichment and rerank endpoints report how many tokens each request
 used (and rerank endpoints how many searches); OpenRouter also reports what it
 charged. Laboro records these quantities and prices them with the prices you
-configure, in US dollars:
+configure, one `price` table per endpoint, in US dollars per million tokens
+(`searches`: per thousand searches):
 
 ```toml
 [embeddings.qwen3]
-price_per_million_tokens = 0.02
+price = { input = 0.02 }
 
 [enrichment]
-price_per_million_input_tokens = 0.10
-price_per_million_output_tokens = 0.40
-price_per_million_cached_input_tokens = 0.025   # default: the input price
-price_per_million_cache_write_tokens = 0.125    # default: the input price
+# cached and cache_write default to input
+price = { input = 0.10, output = 0.40, cached = 0.025, cache_write = 0.125 }
 
 [rerankers.cohere]
-price_per_thousand_searches = 2.0   # providers bill searches or tokens; set either or both
-price_per_million_tokens = 0.05
+price = { searches = 2.0, input = 0.05 }   # providers bill searches or tokens; set either or both
 ```
 
 Chat providers report the prompt tokens they read from their prompt cache
 (`usage.prompt_tokens_details.cached_tokens`) and, for explicit caching
 (OpenRouter), those they wrote to it (`cache_write_tokens`). Both are parts of
 the prompt tokens: Laboro records them with the rest and prices them at the
-cached and cache-write prices, which default to the input price, so nothing
+`cached` and `cache_write` prices, which default to `input`, so nothing
 changes until you set them. Reports show them next to the input tokens when
 there are any, e.g. `47.9K in (12K cached), 15.5K out`.
 
-Without a price, reports show the tokens and an `unknown` cost. A cost the
-provider reported is used as is and marked `(reported)`. Prices are applied when
+Without a `price` (or without the key a quantity needs), reports show the
+tokens and an `unknown` cost. A cost the provider reported is used as is and
+marked `(reported)`. Prices are applied when
 a report runs, so changing one re-prices everything already recorded, and it
 never re-indexes. A price applies only to usage of the model its endpoint names
 now. MinerU's parsing is not costed.
@@ -470,19 +559,22 @@ Two numbers are kept apart:
 `index status` sums `index.usage` per index and vector, divides it by the pages
 of the indexed PDFs, and estimates the PDFs in scope that are not indexed or
 due for re-indexing from their page counts (document vectors per document to
-write). From the test library, with fictional prices:
+write). Every estimated value is marked `≈`; recorded ones are not. From the
+test library, with fictional prices:
 
 ```text
 Index cost
   u › body › qwen3             101K tokens in 319 points, $0.002; 1.1K tokens per page
-    estimate                   16.7K tokens, $0.00033 for 15 pages
+    to index                   ≈ 16.7K tokens, ≈ $0.00033 for 15 pages
   u › paper › qwen3            1.1K tokens in 7 points, $0.000022; 159 tokens per document
-    estimate                   1.9K tokens, $0.000038 for 12 documents
+    to index                   ≈ 1.9K tokens, ≈ $0.000038 for 12 documents
   u › enrichment › gemma4:e2b  47.9K in, 15.5K out tokens in 28 points, $0.011; 526 in, 171 out per page
-    estimate                   7.9K in, 2.6K out tokens, $0.0018 for 15 pages
+    to index                   ≈ 7.9K in, ≈ 2.6K out tokens, ≈ $0.0018 for 15 pages
   u cost                       $0.013 for 7 PDFs (91 pages)
-  u to index                   1 PDF (15 pages), 12 documents: $0.0022
+  u to index                   1 PDF (15 pages), 12 documents: ≈ $0.0022
 ```
+
+A page count estimated from a file size is marked too: `(≈ 15 pages)`.
 
 The estimate is a rate, not a forecast: enrichment in particular depends on
 how many chunks hold its targets (in the run above, the next four PDFs needed

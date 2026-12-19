@@ -23,7 +23,10 @@ MineruConfig {
     api_key_env: None,
     tier: Standard,
     ocr_mode: Auto,
-    timeout: 1800s,
+    parse_timeout: ParseTimeout {
+        per_page: 120s,
+        minimum: 600s,
+    },
     poll_interval: 1s,
     concurrency: 2,
 }

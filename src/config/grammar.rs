@@ -5,6 +5,7 @@
 //! during resolution, not here.
 
 use std::collections::BTreeMap;
+use std::net::SocketAddr;
 
 use reqwest::Url;
 use serde::Deserialize;
@@ -26,6 +27,9 @@ pub(crate) struct RootRaw {
     pub(crate) zotero: ZoteroRaw,
     #[serde(default)]
     pub(crate) storage: Option<StorageRaw>,
+    /// Optional: every key has a default.
+    #[serde(default)]
+    pub(crate) mcp: Option<McpRaw>,
     /// Always present: the built-in defaults supply the server URL.
     pub(crate) mineru: MineruRaw,
     /// Optional: every key has a default.
@@ -85,6 +89,57 @@ pub(crate) struct StorageRaw {
     pub(crate) cache_dir: Option<String>,
 }
 
+/// The `[mcp]` namespace: how `laboro mcp` is served.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct McpRaw {
+    #[serde(default)]
+    pub(crate) transport: McpTransport,
+    /// A loopback IP address and port (HTTP only).
+    #[serde(default = "default_mcp_bind")]
+    pub(crate) bind: SocketAddr,
+    /// The endpoint path (HTTP only).
+    #[serde(default = "default_mcp_path")]
+    pub(crate) path: String,
+    /// The most characters one content response (a document, a section, pages) returns.
+    #[serde(default = "default_max_response_chars")]
+    pub(crate) max_response_chars: usize,
+}
+
+impl Default for McpRaw {
+    fn default() -> Self {
+        Self {
+            transport: McpTransport::default(),
+            bind: default_mcp_bind(),
+            path: default_mcp_path(),
+            max_response_chars: default_max_response_chars(),
+        }
+    }
+}
+
+/// `[mcp].transport` and `laboro mcp --transport`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, clap::ValueEnum)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum McpTransport {
+    /// JSON-RPC over stdin and stdout; the client starts the server.
+    #[default]
+    Stdio,
+    /// MCP Streamable HTTP on a loopback address.
+    Http,
+}
+
+const fn default_mcp_bind() -> SocketAddr {
+    SocketAddr::new(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST), 23120)
+}
+
+const fn default_max_response_chars() -> usize {
+    super::DEFAULT_MAX_RESPONSE_CHARS
+}
+
+fn default_mcp_path() -> String {
+    "/mcp".to_owned()
+}
+
 /// The `[mineru]` namespace describes a separately operated MinerU API server;
 /// there is no executable, argument passthrough or uvx setting.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -98,13 +153,32 @@ pub(crate) struct MineruRaw {
     pub(crate) tier: Option<MineruTier>,
     #[serde(default)]
     pub(crate) ocr_mode: MineruOcrMode,
-    #[serde(default = "default_mineru_timeout_seconds")]
-    pub(crate) timeout_seconds: u64,
+    #[serde(default)]
+    pub(crate) parse_timeout: ParseTimeoutRaw,
     #[serde(default = "default_mineru_poll_interval_ms")]
     pub(crate) poll_interval_ms: u64,
     /// MinerU tasks in flight.
     #[serde(default = "default_mineru_concurrency")]
     pub(crate) concurrency: usize,
+}
+
+/// `[mineru].parse_timeout`: seconds MinerU may parse one document once it runs it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ParseTimeoutRaw {
+    #[serde(default = "default_parse_seconds_per_page")]
+    pub(crate) per_page: u64,
+    #[serde(default = "default_parse_seconds_minimum")]
+    pub(crate) minimum: u64,
+}
+
+impl Default for ParseTimeoutRaw {
+    fn default() -> Self {
+        Self {
+            per_page: default_parse_seconds_per_page(),
+            minimum: default_parse_seconds_minimum(),
+        }
+    }
 }
 
 /// One `[embeddings.NAME]`: an embedding endpoint and model.
@@ -130,9 +204,17 @@ pub(crate) struct EmbeddingRaw {
     /// Prepended to document texts before embedding (instruction-tuned models).
     #[serde(default)]
     pub(crate) document_prefix: String,
-    /// In US dollars; reporting only.
+    /// Reporting only.
     #[serde(default)]
-    pub(crate) price_per_million_tokens: Option<f64>,
+    pub(crate) price: Option<EmbeddingPriceRaw>,
+}
+
+/// `[embeddings.NAME].price`: US dollars per million tokens.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct EmbeddingPriceRaw {
+    #[serde(default)]
+    pub(crate) input: Option<f64>,
 }
 
 /// `[vectors.NAME].type`.
@@ -211,14 +293,22 @@ pub(crate) struct RerankerRaw {
     /// Requests in flight.
     #[serde(default = "default_request_concurrency")]
     pub(crate) concurrency: usize,
-    /// In US dollars; providers bill searches or tokens.
+    /// Reporting only; providers bill searches or tokens.
     #[serde(default)]
-    pub(crate) price_per_thousand_searches: Option<f64>,
-    #[serde(default)]
-    pub(crate) price_per_million_tokens: Option<f64>,
+    pub(crate) price: Option<RerankerPriceRaw>,
     /// Default relevance threshold of the profiles reranking with it.
     #[serde(default)]
     pub(crate) min_relevance: Option<f64>,
+}
+
+/// `[rerankers.NAME].price`: US dollars per thousand searches and per million tokens.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RerankerPriceRaw {
+    #[serde(default)]
+    pub(crate) searches: Option<f64>,
+    #[serde(default)]
+    pub(crate) input: Option<f64>,
 }
 
 /// `[retrieval]`: `default` and one table per profile. Profile names are table keys, so the
@@ -342,17 +432,25 @@ pub(crate) struct EnrichmentRaw {
     /// Chat requests in flight across all attachments.
     #[serde(default = "default_request_concurrency")]
     pub(crate) concurrency: usize,
-    /// In US dollars; reporting only.
+    /// Reporting only.
     #[serde(default)]
-    pub(crate) price_per_million_input_tokens: Option<f64>,
+    pub(crate) price: Option<EnrichmentPriceRaw>,
+}
+
+/// `[enrichment].price`: US dollars per million tokens.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct EnrichmentPriceRaw {
     #[serde(default)]
-    pub(crate) price_per_million_output_tokens: Option<f64>,
+    pub(crate) input: Option<f64>,
+    #[serde(default)]
+    pub(crate) output: Option<f64>,
     /// Prompt tokens read from the provider's cache; default: the input price.
     #[serde(default)]
-    pub(crate) price_per_million_cached_input_tokens: Option<f64>,
+    pub(crate) cached: Option<f64>,
     /// Prompt tokens written to the provider's cache; default: the input price.
     #[serde(default)]
-    pub(crate) price_per_million_cache_write_tokens: Option<f64>,
+    pub(crate) cache_write: Option<f64>,
 }
 
 /// The `[chunking]` namespace: element policy and chunk sizes.
@@ -390,6 +488,9 @@ impl Default for ChunkingRaw {
 pub(crate) struct QdrantRaw {
     #[serde(default, deserialize_with = "optional_absolute_url")]
     pub(crate) url: Option<Url>,
+    /// The REST API, for the collection sizes `index status` reads from the telemetry.
+    #[serde(default, deserialize_with = "optional_absolute_url")]
+    pub(crate) rest_url: Option<Url>,
     #[serde(default)]
     pub(crate) api_key_env: Option<String>,
 }
@@ -512,8 +613,12 @@ fn default_min_chars() -> usize {
     crate::semantic::mineru::chunker::ChunkingConfig::default().min_chars
 }
 
-fn default_mineru_timeout_seconds() -> u64 {
-    1800
+const fn default_parse_seconds_per_page() -> u64 {
+    120
+}
+
+const fn default_parse_seconds_minimum() -> u64 {
+    600
 }
 
 fn default_mineru_poll_interval_ms() -> u64 {

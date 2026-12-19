@@ -1,0 +1,1396 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "MinerU API",
+    "description": "Parse documents into structured Middle JSON via self-hosted or remote capacity.\n\nSubmit a JSON files array to `/v1/tasks`, upload missing files to their one-hour URLs,\nthen poll the task and download each completed file's `result_url`. Each file runs\nas soon as it is ready; other files may still be waiting for upload. File\nentries can instead provide a source `url`, with optional `bytes`; workers download\nthese inputs in the background. Choose one or more of default/docx/html/latex in\n`output_formats`. Task status contains metadata only, never inline result bytes.\nHealth and usage\nendpoints report server readiness and quota state. Tiers (`flash`, `basic`,\n`standard`, `advanced`) select the quality/speed trade-off; the set advertised\nby `/v1/tiers` is what this server can actually serve.\n",
+    "version": "1.0.0"
+  },
+  "paths": {
+    "/v1/health": {
+      "get": {
+        "tags": [
+          "Health"
+        ],
+        "summary": "Get Health",
+        "description": "只读健康状态与已发布设备快照，不在请求中触发选型或模型初始化。",
+        "operationId": "get_health",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HealthResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Service Unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/v1/models": {
+      "get": {
+        "tags": [
+          "Models"
+        ],
+        "summary": "List Models",
+        "description": "List all available parsing models.",
+        "operationId": "list_models",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ModelListResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Service Unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/v1/models/{model}": {
+      "get": {
+        "tags": [
+          "Models"
+        ],
+        "summary": "Get Model",
+        "description": "Retrieve a single model by ID.",
+        "operationId": "get_model",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "model",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "Model ID",
+              "title": "Model"
+            },
+            "description": "Model ID"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ModelInfo"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        }
+      }
+    },
+    "/v1/tiers": {
+      "get": {
+        "tags": [
+          "Tiers"
+        ],
+        "summary": "List Tiers",
+        "description": "发布 PDF/图片可选档位；原生文档的固定 Flash 能力不由该列表控制。",
+        "operationId": "list_tiers",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TierListResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Service Unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/v1/files/{file_id}": {
+      "get": {
+        "tags": [
+          "Files"
+        ],
+        "summary": "Get File",
+        "description": "Retrieve file metadata.",
+        "operationId": "get_file",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "file_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "File ID (file-...)",
+              "title": "File Id"
+            },
+            "description": "File ID (file-...)"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FileObjectModel"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          }
+        }
+      }
+    },
+    "/v1/files/{file_id}/content": {
+      "get": {
+        "tags": [
+          "Files"
+        ],
+        "summary": "Get File Content",
+        "description": "直接流式发送已保存的产物，下载期间持有文件租约。",
+        "operationId": "get_file_content",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "file_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "File ID",
+              "title": "File Id"
+            },
+            "description": "File ID"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "File content",
+            "content": {
+              "application/zip": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden"
+          }
+        }
+      }
+    },
+    "/v1/usage": {
+      "get": {
+        "tags": [
+          "Usage"
+        ],
+        "summary": "Get Usage",
+        "description": "Query current usage and limits.",
+        "operationId": "get_usage",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UsageResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/v1/tasks": {
+      "post": {
+        "tags": [
+          "Tasks"
+        ],
+        "summary": "Create Task",
+        "description": "先验证 JSON 再建立稳定任务 ID，HTTP 结束后逐文件工作独立继续。",
+        "operationId": "create_task",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "tier": {
+                    "type": "string",
+                    "enum": [
+                      "flash",
+                      "basic",
+                      "standard",
+                      "advanced"
+                    ],
+                    "description": "PDF/image tier only. Omitted or null selects the first supported tier in the order standard, basic, flash, advanced; advanced is automatic only when it is the sole available tier. Explicit unsupported tiers are rejected. All servers support native document formats with flash, independently of /v1/tiers and ignoring any valid tier value.",
+                    "nullable": true
+                  },
+                  "ocr_mode": {
+                    "type": "string",
+                    "enum": [
+                      "auto",
+                      "txt",
+                      "ocr"
+                    ],
+                    "default": "auto"
+                  },
+                  "page_range": {
+                    "type": "string",
+                    "default": ""
+                  },
+                  "output_formats": {
+                    "items": {
+                      "type": "string",
+                      "enum": [
+                        "default",
+                        "docx",
+                        "html",
+                        "latex"
+                      ]
+                    },
+                    "type": "array",
+                    "minItems": 1
+                  },
+                  "files": {
+                    "items": {
+                      "properties": {
+                        "file_name": {
+                          "type": "string",
+                          "maxLength": 1024,
+                          "minLength": 1,
+                          "description": "Logical basename, not a path. No '/', backslash, ':', Unicode Cc control characters, or names '.' / '..'. Hidden names and spaces are allowed; accepted names are preserved without trimming or URL decoding."
+                        },
+                        "bytes": {
+                          "type": "integer",
+                          "exclusiveMinimum": true,
+                          "nullable": true,
+                          "minimum": 0
+                        },
+                        "url": {
+                          "type": "string",
+                          "nullable": true
+                        },
+                        "sha256sum": {
+                          "type": "string",
+                          "pattern": "^[a-f0-9]{64}$",
+                          "nullable": true
+                        },
+                        "page_range": {
+                          "type": "string",
+                          "description": "PDF page selection: 1-based inclusive ranges, e.g. '1-5,8,r3-r1'; 'r1' is the last page and 'all' selects every page. Blank means unspecified. Selections are sorted and deduplicated; out-of-bounds pages are omitted. Reversed ranges, '~' and negative page numbers are invalid.",
+                          "nullable": true
+                        }
+                      },
+                      "type": "object",
+                      "required": [
+                        "file_name"
+                      ],
+                      "title": "TaskFileInput",
+                      "description": "仅声明输入，文件标识由服务端分配，不接受任何客户端 ID。"
+                    },
+                    "type": "array",
+                    "maxItems": 100,
+                    "minItems": 1
+                  }
+                },
+                "type": "object",
+                "required": [
+                  "files"
+                ],
+                "title": "CreateTaskRequest",
+                "description": "严格 JSON 创建请求，清单是数组而不是编码后的字符串。"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CreateTaskResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/v1/tasks/{task_id}": {
+      "get": {
+        "tags": [
+          "Tasks"
+        ],
+        "summary": "Get Task",
+        "description": "读取逐文件状态与结果地址，上传链接截止时间保持不变。",
+        "operationId": "get_task",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "task_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Task Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskDetailResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/tasks/{task_id}/uploads/{file_id}": {
+      "put": {
+        "tags": [
+          "Tasks"
+        ],
+        "summary": "Upload Task File",
+        "description": "每条上传链接只接收一个文件，该文件就绪后立即提交执行。",
+        "operationId": "upload_task_file",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "task_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Task Id"
+            }
+          },
+          {
+            "name": "file_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "File Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UploadFileResponse"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/octet-stream": {
+              "schema": {
+                "type": "string",
+                "format": "binary"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/tasks/{task_id}/cancel": {
+      "post": {
+        "tags": [
+          "Tasks"
+        ],
+        "summary": "Cancel Task",
+        "description": "统一取消等待上传与正在执行的任务，不重建后台作业。",
+        "operationId": "cancel_task",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "task_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Task Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CancelTaskResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "CancelTaskResponse": {
+        "properties": {
+          "task_id": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "canceled"
+            ]
+          },
+          "finished_at": {
+            "type": "string"
+          },
+          "files": {
+            "items": {
+              "$ref": "#/components/schemas/CanceledTaskFile"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object",
+        "required": [
+          "task_id",
+          "status",
+          "finished_at",
+          "files"
+        ],
+        "title": "CancelTaskResponse",
+        "description": "取消回执只描述本次取消后的确定终态，不携带上传或查询扩展字段。"
+      },
+      "CanceledTaskFile": {
+        "properties": {
+          "file_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "file_name": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "completed",
+              "failed",
+              "canceled"
+            ]
+          },
+          "parse": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/FileParseInfo"
+              }
+            ],
+            "nullable": true
+          },
+          "result_url": {
+            "type": "string",
+            "nullable": true
+          },
+          "error": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ErrorDetail"
+              }
+            ],
+            "nullable": true
+          }
+        },
+        "type": "object",
+        "required": [
+          "file_id",
+          "file_name",
+          "status"
+        ],
+        "title": "CanceledTaskFile",
+        "description": "取消回执保留每个文件的终态、可下载产物和失败原因。"
+      },
+      "CreateTaskResponse": {
+        "properties": {
+          "task_id": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "waiting-file",
+              "pending",
+              "running",
+              "completed",
+              "partial",
+              "failed",
+              "canceled"
+            ]
+          },
+          "files": {
+            "items": {
+              "$ref": "#/components/schemas/CreatedTaskFile"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object",
+        "required": [
+          "task_id",
+          "status",
+          "files"
+        ],
+        "title": "CreateTaskResponse",
+        "description": "创建回执独立于查询详情，后续详情扩展不会进入创建响应。"
+      },
+      "CreatedTaskFile": {
+        "properties": {
+          "file_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "file_name": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "waiting-file",
+              "pending",
+              "running",
+              "completed",
+              "failed",
+              "canceled"
+            ]
+          },
+          "upload": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/TaskUploadLink"
+              }
+            ],
+            "nullable": true
+          }
+        },
+        "type": "object",
+        "required": [
+          "file_id",
+          "file_name",
+          "status"
+        ],
+        "title": "CreatedTaskFile",
+        "description": "创建回执只提供输入映射、当前状态和可执行的上传动作。"
+      },
+      "ErrorDetail": {
+        "properties": {
+          "code": {
+            "type": "string",
+            "minLength": 1
+          },
+          "message": {
+            "type": "string"
+          },
+          "param": {
+            "type": "string",
+            "nullable": true
+          }
+        },
+        "type": "object",
+        "required": [
+          "code",
+          "message"
+        ],
+        "title": "ErrorDetail",
+        "description": "公共错误只使用稳定错误码和说明，可选参数路径用于精确定位输入。"
+      },
+      "ErrorResponse": {
+        "properties": {
+          "error": {
+            "$ref": "#/components/schemas/ErrorDetail"
+          }
+        },
+        "type": "object",
+        "required": [
+          "error"
+        ],
+        "title": "ErrorResponse"
+      },
+      "FileObjectModel": {
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "object": {
+            "type": "string",
+            "enum": [
+              "file"
+            ]
+          },
+          "bytes": {
+            "type": "integer"
+          },
+          "created_at": {
+            "type": "integer"
+          },
+          "expires_at": {
+            "type": "integer",
+            "nullable": true
+          },
+          "file_name": {
+            "type": "string"
+          },
+          "purpose": {
+            "type": "string",
+            "enum": [
+              "parse",
+              "parse_output"
+            ]
+          },
+          "sha256sum": {
+            "type": "string",
+            "nullable": true
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "bytes",
+          "created_at",
+          "file_name",
+          "purpose"
+        ],
+        "title": "FileObjectModel",
+        "description": "A file resource (source or parse output)."
+      },
+      "FileParseInfo": {
+        "properties": {
+          "tier": {
+            "type": "string",
+            "enum": [
+              "flash",
+              "basic",
+              "standard",
+              "advanced"
+            ]
+          },
+          "duration_ms": {
+            "type": "integer",
+            "nullable": true
+          },
+          "parser_version": {
+            "type": "string",
+            "nullable": true
+          }
+        },
+        "type": "object",
+        "required": [
+          "tier"
+        ],
+        "title": "FileParseInfo"
+      },
+      "HTTPValidationError": {
+        "properties": {
+          "detail": {
+            "items": {
+              "$ref": "#/components/schemas/ValidationError"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object",
+        "title": "HTTPValidationError"
+      },
+      "HealthFeatures": {
+        "properties": {
+          "task_output_formats": {
+            "items": {
+              "type": "string",
+              "enum": [
+                "default",
+                "docx",
+                "html",
+                "latex"
+              ]
+            },
+            "type": "array"
+          },
+          "sources": {
+            "items": {
+              "type": "string",
+              "enum": [
+                "upload",
+                "url"
+              ]
+            },
+            "type": "array"
+          }
+        },
+        "type": "object",
+        "title": "HealthFeatures"
+      },
+      "HealthResponse": {
+        "properties": {
+          "status": {
+            "type": "string",
+            "default": "ok"
+          },
+          "version": {
+            "type": "string"
+          },
+          "features": {
+            "$ref": "#/components/schemas/HealthFeatures"
+          },
+          "runtime": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/HealthRuntime"
+              }
+            ],
+            "nullable": true
+          }
+        },
+        "type": "object",
+        "required": [
+          "version"
+        ],
+        "title": "HealthResponse"
+      },
+      "HealthRuntime": {
+        "properties": {
+          "device": {
+            "type": "string",
+            "enum": [
+              "cpu",
+              "gpu"
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "device"
+        ],
+        "title": "HealthRuntime",
+        "description": "只展示服务进程已确定的默认模式，不代表每个模型的实际 provider。"
+      },
+      "ModelInfo": {
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "object": {
+            "type": "string",
+            "enum": [
+              "model"
+            ]
+          },
+          "created": {
+            "type": "integer"
+          },
+          "owned_by": {
+            "type": "string",
+            "default": "mineru"
+          },
+          "description": {
+            "type": "string",
+            "nullable": true
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "created"
+        ],
+        "title": "ModelInfo"
+      },
+      "ModelListResponse": {
+        "properties": {
+          "object": {
+            "type": "string",
+            "enum": [
+              "list"
+            ]
+          },
+          "data": {
+            "items": {
+              "$ref": "#/components/schemas/ModelInfo"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object",
+        "required": [
+          "data"
+        ],
+        "title": "ModelListResponse"
+      },
+      "TaskDetailResponse": {
+        "properties": {
+          "task_id": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "waiting-file",
+              "pending",
+              "running",
+              "completed",
+              "partial",
+              "failed",
+              "canceled"
+            ]
+          },
+          "created_at": {
+            "type": "string"
+          },
+          "started_at": {
+            "type": "string",
+            "nullable": true
+          },
+          "finished_at": {
+            "type": "string",
+            "nullable": true
+          },
+          "output_formats": {
+            "items": {
+              "type": "string",
+              "enum": [
+                "default",
+                "docx",
+                "html",
+                "latex"
+              ]
+            },
+            "type": "array"
+          },
+          "progress": {
+            "$ref": "#/components/schemas/TaskProgress"
+          },
+          "files": {
+            "items": {
+              "$ref": "#/components/schemas/TaskFileDetail"
+            },
+            "type": "array"
+          },
+          "error": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ErrorDetail"
+              }
+            ],
+            "nullable": true
+          }
+        },
+        "type": "object",
+        "required": [
+          "task_id",
+          "status",
+          "created_at",
+          "output_formats",
+          "progress",
+          "files"
+        ],
+        "title": "TaskDetailResponse",
+        "description": "任务状态只携带元数据；每个成功文件提供自己的下载链接。"
+      },
+      "TaskFileDetail": {
+        "properties": {
+          "file_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "file_name": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "waiting-file",
+              "pending",
+              "running",
+              "completed",
+              "failed",
+              "canceled"
+            ]
+          },
+          "bytes": {
+            "type": "integer",
+            "nullable": true
+          },
+          "url": {
+            "type": "string",
+            "nullable": true
+          },
+          "upload": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/TaskUploadLink"
+              }
+            ],
+            "nullable": true
+          },
+          "parse": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/FileParseInfo"
+              }
+            ],
+            "nullable": true
+          },
+          "result_url": {
+            "type": "string",
+            "nullable": true
+          },
+          "error": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ErrorDetail"
+              }
+            ],
+            "nullable": true
+          }
+        },
+        "type": "object",
+        "required": [
+          "file_id",
+          "file_name",
+          "status"
+        ],
+        "title": "TaskFileDetail",
+        "description": "用统一状态描述文件准备和解析，上传对象仅表示客户端当前可执行的动作。"
+      },
+      "TaskProgress": {
+        "properties": {
+          "completed": {
+            "type": "integer",
+            "default": 0
+          },
+          "failed": {
+            "type": "integer",
+            "default": 0
+          },
+          "total": {
+            "type": "integer",
+            "default": 0
+          }
+        },
+        "type": "object",
+        "title": "TaskProgress"
+      },
+      "TaskUploadLink": {
+        "properties": {
+          "url": {
+            "type": "string"
+          },
+          "headers": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object"
+          },
+          "expires_at": {
+            "type": "integer"
+          }
+        },
+        "type": "object",
+        "required": [
+          "url",
+          "headers",
+          "expires_at"
+        ],
+        "title": "TaskUploadLink",
+        "description": "描述一个文件的上传目标，客户端原样使用服务端给出的地址和请求头。"
+      },
+      "TierInfo": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "enum": [
+              "flash",
+              "basic",
+              "standard",
+              "advanced"
+            ]
+          },
+          "description": {
+            "type": "string"
+          },
+          "current_model": {
+            "type": "string",
+            "nullable": true
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "description"
+        ],
+        "title": "TierInfo"
+      },
+      "TierListResponse": {
+        "properties": {
+          "object": {
+            "type": "string",
+            "enum": [
+              "list"
+            ]
+          },
+          "data": {
+            "items": {
+              "$ref": "#/components/schemas/TierInfo"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object",
+        "required": [
+          "data"
+        ],
+        "title": "TierListResponse"
+      },
+      "UploadFileResponse": {
+        "properties": {
+          "task_id": {
+            "type": "string"
+          },
+          "file_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "waiting-file",
+              "pending",
+              "running",
+              "completed",
+              "failed",
+              "canceled"
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "task_id",
+          "file_id",
+          "status"
+        ],
+        "title": "UploadFileResponse",
+        "description": "确认一次文件上传，仅返回对应文件的身份和当前状态。"
+      },
+      "UsageBillingPeriod": {
+        "properties": {
+          "start": {
+            "type": "string"
+          },
+          "end": {
+            "type": "string",
+            "nullable": true
+          }
+        },
+        "type": "object",
+        "required": [
+          "start"
+        ],
+        "title": "UsageBillingPeriod"
+      },
+      "UsageCurrent": {
+        "properties": {
+          "pages_processed": {
+            "type": "integer",
+            "default": 0
+          },
+          "files_processed": {
+            "type": "integer",
+            "default": 0
+          },
+          "jobs_created": {
+            "type": "integer",
+            "default": 0
+          }
+        },
+        "type": "object",
+        "title": "UsageCurrent"
+      },
+      "UsageLimits": {
+        "properties": {
+          "max_pages_per_file": {
+            "type": "integer",
+            "nullable": true
+          },
+          "max_file_size_bytes": {
+            "type": "integer",
+            "nullable": true
+          },
+          "max_files_per_job": {
+            "type": "integer",
+            "default": 100
+          },
+          "max_concurrent_jobs": {
+            "type": "integer",
+            "default": 1
+          },
+          "max_file_retention_days": {
+            "type": "integer",
+            "nullable": true
+          }
+        },
+        "type": "object",
+        "title": "UsageLimits"
+      },
+      "UsageResponse": {
+        "properties": {
+          "object": {
+            "type": "string",
+            "enum": [
+              "usage"
+            ]
+          },
+          "access_level": {
+            "type": "string",
+            "enum": [
+              "anonymous",
+              "registered"
+            ]
+          },
+          "billing_period": {
+            "$ref": "#/components/schemas/UsageBillingPeriod"
+          },
+          "current": {
+            "$ref": "#/components/schemas/UsageCurrent"
+          },
+          "limits": {
+            "$ref": "#/components/schemas/UsageLimits"
+          }
+        },
+        "type": "object",
+        "required": [
+          "access_level",
+          "billing_period",
+          "current",
+          "limits"
+        ],
+        "title": "UsageResponse"
+      },
+      "ValidationError": {
+        "properties": {
+          "loc": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer"
+                }
+              ]
+            },
+            "type": "array"
+          },
+          "msg": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string"
+          },
+          "input": {},
+          "ctx": {
+            "type": "object"
+          }
+        },
+        "type": "object",
+        "required": [
+          "loc",
+          "msg",
+          "type"
+        ],
+        "title": "ValidationError"
+      }
+    },
+    "securitySchemes": {
+      "HTTPBearer": {
+        "type": "http",
+        "description": "Bearer API key when configured",
+        "scheme": "bearer"
+      }
+    }
+  },
+  "tags": [
+    {
+      "name": "Tasks",
+      "description": "JSON task creation, per-file uploads, details and cancellation receipts."
+    },
+    {
+      "name": "Health",
+      "description": "Liveness and server readiness."
+    },
+    {
+      "name": "Tiers",
+      "description": "Parsing tiers and runtime capability advertised by this server."
+    },
+    {
+      "name": "Models",
+      "description": "VLM models available for parsing."
+    },
+    {
+      "name": "Files",
+      "description": "Inspect saved files and download completed parsing artifacts."
+    },
+    {
+      "name": "Usage",
+      "description": "Remote service quota and usage reporting."
+    }
+  ]
+}

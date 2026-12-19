@@ -35,8 +35,14 @@ clap = { version = "4.6", features = ["derive"] }
 # invokes, so the tap formula's completions depend on it.
 clap_complete = { version = "4.6", features = ["unstable-dynamic"] }
 
-# MCP SDK: server handler model, tool routing, stdio transport.
-rmcp = { version = "3.14", features = ["transport-io", "schemars"] }
+# MCP SDK: server handler model, tool routing, stdio and Streamable HTTP server transports. The
+# HTTP server (with its Host and Origin checks against DNS rebinding) adds one crate, `sse-stream`.
+rmcp = { version = "3.14", features = ["transport-io", "transport-streamable-http-server", "schemars"] }
+
+# Serves rmcp's Streamable HTTP tower service: the accept loop, routing to `[mcp].path` and graceful
+# shutdown. Already compiled through tonic (Qdrant's gRPC client); only `tokio` and `http1` are
+# enabled, so it adds no crate (mcp-http-transport, D2).
+axum = { version = "0.8", default-features = false, features = ["tokio", "http1"] }
 
 # Base64 for MCP blob resource contents (images). rmcp requires it but does not re-export it, and
 # the encoding is the standard alphabet; already in the lockfile, so this adds no new crate.
