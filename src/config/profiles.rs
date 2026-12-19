@@ -105,7 +105,7 @@ fn embedding(name: &str, raw: EmbeddingRaw) -> Result<EmbeddingConfig, ConfigErr
     if raw.api_key_env.as_deref().is_some_and(str::is_empty) {
         return Err(invalid(format!("{} must be non-empty when set", key("api_key_env"))));
     }
-    if raw.dimensions == Some(0) {
+    if raw.dimensions == 0 {
         return Err(invalid(format!("{} must be a positive integer", key("dimensions"))));
     }
     if !(1..=2048).contains(&raw.batch_size) {
@@ -339,7 +339,22 @@ fn reranker(name: &str, raw: RerankerRaw) -> Result<RerankerConfig, ConfigError>
             per_thousand_searches: price(&key("price_per_thousand_searches"), raw.price_per_thousand_searches)?,
             ..Prices::default()
         },
+        min_relevance: min_relevance(&key("min_relevance"), raw.min_relevance)?,
     })
+}
+
+/// Checks a relevance threshold: any finite number, since some rerankers return logits.
+fn min_relevance(key: &str, value: Option<f64>) -> Result<Option<f32>, ConfigError> {
+    value
+        .map(|threshold| {
+            let threshold = threshold as f32;
+            if threshold.is_finite() {
+                Ok(threshold)
+            } else {
+                Err(invalid(format!("{key} must be a finite number")))
+            }
+        })
+        .transpose()
 }
 
 fn candidates(key: &str, value: u64) -> Result<u64, ConfigError> {
@@ -348,6 +363,27 @@ fn candidates(key: &str, value: u64) -> Result<u64, ConfigError> {
     } else {
         Err(invalid(format!("{key} must be between 1 and {MAX_CANDIDATES}")))
     }
+}
+
+/// Checks RRF weights: one positive finite number per prefetch.
+fn rrf_weights(key: &str, weights: &[f64], prefetches: usize) -> Result<Vec<f32>, ConfigError> {
+    if weights.len() != prefetches {
+        return Err(invalid(format!(
+            "{key} must hold one weight per prefetch ({prefetches}), found {}",
+            weights.len()
+        )));
+    }
+    weights
+        .iter()
+        .map(|weight| {
+            let weight = *weight as f32;
+            if weight.is_finite() && weight > 0.0 {
+                Ok(weight)
+            } else {
+                Err(invalid(format!("{key} must hold positive finite numbers")))
+            }
+        })
+        .collect()
 }
 
 fn retrieval(raw: RetrievalRaw, profiles: &Profiles) -> Result<RetrievalConfig, ConfigError> {
@@ -418,8 +454,30 @@ fn profile(name: &str, raw: ProfileRaw, profiles: &Profiles) -> Result<Retrieval
         (Some(_), _, 1) => {
             return Err(invalid(format!("{} needs several prefetches; this profile has one", key("fusion"))));
         }
-        (Some(FusionRaw::Rrf), k, _) => Some(Fusion::Rrf(k)),
+        (Some(FusionRaw::Rrf), k, _) => Some(Fusion::Rrf {
+            k,
+            weights: Vec::new(),
+        }),
         (Some(FusionRaw::Dbsf), None, _) => Some(Fusion::Dbsf),
+    };
+    let fusion = match (fusion, raw.rrf_weights) {
+        (fusion, None) => fusion,
+        (
+            Some(Fusion::Rrf {
+                k,
+                ..
+            }),
+            Some(weights),
+        ) => Some(Fusion::Rrf {
+            k,
+            weights: rrf_weights(&key("rrf_weights"), &weights, prefetch.len())?,
+        }),
+        (_, Some(_)) => {
+            return Err(invalid(format!(
+                "{} is only valid with fusion = \"rrf\" and several prefetches",
+                key("rrf_weights")
+            )));
+        }
     };
     let rerank = raw
         .rerank
@@ -437,10 +495,12 @@ fn profile(name: &str, raw: ProfileRaw, profiles: &Profiles) -> Result<Retrieval
                     key("rerank.text")
                 )));
             }
+            let default = profiles.rerankers.get(&stage.reranker).and_then(|reranker| reranker.min_relevance);
             Ok(RerankStage {
-                reranker: stage.reranker,
                 candidates: candidates(&key("rerank.candidates"), stage.candidates)?,
                 text: distinct(&key("rerank.text"), &stage.text)?,
+                min_relevance: min_relevance(&key("rerank.min_relevance"), stage.min_relevance)?.or(default),
+                reranker: stage.reranker,
             })
         })
         .transpose()?;

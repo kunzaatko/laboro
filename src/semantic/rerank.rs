@@ -30,7 +30,7 @@ pub(crate) enum RerankApi {
 }
 
 /// Resolved `[rerankers.NAME]` settings.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct RerankerConfig {
     pub(crate) api: RerankApi,
     pub(crate) base_url: Url,
@@ -40,6 +40,8 @@ pub(crate) struct RerankerConfig {
     pub(crate) concurrency: usize,
     /// `price_per_thousand_searches` and `price_per_million_tokens` (reporting only).
     pub(crate) prices: Prices,
+    /// The default relevance threshold of the profiles reranking with it.
+    pub(crate) min_relevance: Option<f32>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -187,6 +189,7 @@ mod tests {
             api_key_env: None,
             concurrency: 2,
             prices: Prices::default(),
+            min_relevance: None,
         };
         let mut client = RerankClient::new(&config, key.map(|key| SecretString::from(key.to_owned()))).expect("client");
         client.retry_delays = [Duration::from_millis(1); 2];
@@ -296,6 +299,7 @@ mod tests {
             api_key_env: None,
             concurrency: 1,
             prices: Prices::default(),
+            min_relevance: None,
         };
         let client = RerankClient::new(&config, None).expect("client");
         let documents = vec![

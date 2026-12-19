@@ -14,7 +14,7 @@ use anyhow::Context as _;
 use clap::{CommandFactory as _, Parser, Subcommand};
 
 use super::mcp;
-use super::output::{ConfigSummary, Reporter, summary_table};
+use super::output::{Concurrency, ConfigSummary, Reporter, Work, summary_table};
 use super::status;
 use super::usage as spend;
 use crate::config::{ConfigSource, ResolvedConfig};
@@ -25,7 +25,7 @@ use crate::semantic::eval;
 use crate::semantic::extract::{ExtractPlan, ExtractService, OutcomeKind, SelectorUnion, TargetStatus};
 use crate::semantic::lock::IndexLock;
 use crate::semantic::profiles::VectorKind;
-use crate::semantic::progress::{NoProgress, Progress, Step};
+use crate::semantic::progress::{NoProgress, Progress, Step, TargetWeight};
 use crate::semantic::qdrant::QdrantStore;
 use crate::semantic::search::{SearchHit, SemanticFilters};
 use crate::semantic::sync;
@@ -146,8 +146,8 @@ pub(crate) enum ItemCommand {
     Add(ItemAddArgs),
     /// Fill empty fields of library items from their DOI, ISBN, PMID or arXiv ID (with --apply).
     Enrich(ItemEnrichArgs),
-    /// List the selected items (all without selectors): key, item type, year and title per line,
-    /// or with --json their full Zotero data for jq. Reads only.
+    /// List the selected items (all without selectors): key, citation key, item type, year and
+    /// title per item, or with --json their full Zotero data for jq. Reads only.
     List(ItemListArgs),
 }
 
@@ -343,7 +343,8 @@ pub(crate) struct IndexScope {
     /// values; repeatable).
     #[arg(long = "collection", value_name = "NAME_OR_KEY", num_args = 1..)]
     pub(crate) collection: Vec<String>,
-    /// Include Zotero items by key or exact normalized title (one or more values; repeatable).
+    /// Include Zotero items by key, citation key or exact normalized title (one or more values;
+    /// repeatable).
     #[arg(long = "item", value_name = "TITLE_OR_KEY", num_args = 1..)]
     pub(crate) item: Vec<String>,
     /// Include all items in the configured library.
@@ -475,9 +476,17 @@ fn config_file(source: &ConfigSource) -> Option<std::path::PathBuf> {
     }
 }
 
-/// Prints the configuration header of an index command on stderr.
-fn print_header(title: &str, file: Option<&std::path::Path>, resolved: &ResolvedConfig, profiles: Vec<String>) {
-    eprint!("{}", ConfigSummary::new(file, resolved, profiles).header(title));
+/// Prints the configuration header of an index command on stderr; returns the services'
+/// concurrency for the live display.
+fn print_header(
+    title: &str,
+    file: Option<&std::path::Path>,
+    resolved: &ResolvedConfig,
+    profiles: Vec<String>,
+) -> Concurrency {
+    let summary = ConfigSummary::new(file, resolved, profiles);
+    eprint!("{}", summary.header(title));
+    summary.concurrency()
 }
 
 /// Run the MCP server until the transport closes.
@@ -530,9 +539,9 @@ async fn run_zotero_authorize(source: ConfigSource, args: AuthorizeArgs) -> anyh
 async fn run_index_extract(source: ConfigSource, selectors: IndexSelectors) -> anyhow::Result<std::process::ExitCode> {
     let file = config_file(&source);
     let resolved = load_config(source)?;
-    print_header("laboro index extract", file.as_deref(), &resolved, Vec::new());
+    let concurrency = print_header("laboro index extract", file.as_deref(), &resolved, Vec::new());
     let _lock = write_lock(&resolved, selectors.dry_run)?;
-    let reporter = Reporter::stderr("pages");
+    let reporter = Reporter::stderr(Work::new(concurrency));
     reporter.step(Step::ConnectingZotero);
     let service = extract_service(&resolved, !selectors.dry_run).await?;
     let plan = service.plan(&selectors.union(), &reporter).await?;
@@ -609,8 +618,9 @@ async fn run_index_eval(source: ConfigSource, args: EvalArgs) -> anyhow::Result<
     for name in &profiles {
         searcher.profile(Some(name))?;
     }
-    print_header("laboro index eval", file.as_deref(), &resolved, profiles.clone());
-    let reporter = Reporter::stderr("queries");
+    let concurrency = print_header("laboro index eval", file.as_deref(), &resolved, profiles.clone());
+    // Queries run one after another.
+    let reporter = Reporter::stderr(Work::new(concurrency).targets("search", "queries"));
     let reports = eval::run(&searcher, &queries, args.limit, &profiles, &reporter).await;
     reporter.finish();
     let reports = reports?;
@@ -659,11 +669,18 @@ async fn run_index_search(source: ConfigSource, args: SearchArgs) -> anyhow::Res
     let searched = searcher.search(&args.query, args.limit, &SemanticFilters::default(), Some(&profile)).await?;
     record_usage(resolved.usage_log(), &searched.spent, "search").await;
     let prices = resolved.price_book();
+    let abstention = searched.abstention(&profile);
     if args.json {
-        let output = serde_json::json!({"hits": searched.hits, "usage": searched.spent.report(&prices)});
+        let mut output = serde_json::json!({"hits": searched.hits, "usage": searched.spent.report(&prices)});
+        if let (Some(abstention), Some(object)) = (&abstention, output.as_object_mut()) {
+            object.insert("summary".into(), abstention.as_str().into());
+        }
         println!("{}", serde_json::to_string_pretty(&output)?);
     } else {
         print!("{}", render_hits(&searched.hits));
+        if let Some(abstention) = &abstention {
+            println!("{abstention}");
+        }
         eprintln!(
             "{} in {}",
             crate::format::counted(searched.hits.len() as u64, "hit"),
@@ -724,7 +741,7 @@ async fn run_index_status(source: ConfigSource, args: StatusArgs) -> anyhow::Res
     let file = config_file(&source);
     let resolved = load_config(source)?;
     // The spinner goes to stderr on a terminal only, and never with `--json`.
-    let reporter = (!args.json).then(|| Reporter::stderr("pages"));
+    let reporter = (!args.json).then(|| Reporter::stderr(Work::default()));
     let progress: &dyn Progress = match &reporter {
         Some(reporter) => reporter,
         None => &NoProgress,
@@ -761,7 +778,7 @@ async fn sync_collection(
     } else {
         "laboro index sync"
     };
-    print_header(title, file.as_deref(), &resolved, Vec::new());
+    let concurrency = print_header(title, file.as_deref(), &resolved, Vec::new());
     let indexes = resolved.indexes(index_names)?;
     let profiles = resolved.profiles();
     let _lock = write_lock(&resolved, dry_run)?;
@@ -789,7 +806,7 @@ async fn sync_collection(
     let reporter = if dry_run {
         Reporter::stdout()
     } else {
-        Reporter::stderr("pages")
+        Reporter::stderr(Work::new(concurrency))
     };
     reporter.step(Step::ConnectingZotero);
     let service = extract_service(&resolved, !dry_run).await?;
@@ -952,7 +969,11 @@ struct ItemContext {
 impl ItemContext {
     async fn new(source: ConfigSource, json: bool, write_backend: &WriteBackendArg) -> anyhow::Result<Self> {
         let resolved = load_config(source)?;
-        let reporter = (!json).then(Reporter::stdout);
+        let work = Work::new(Concurrency {
+            targets: resolved.translator().concurrency,
+            ..Concurrency::default()
+        });
+        let reporter = (!json).then(|| Reporter::stdout_with(work.targets("lookup", "identifiers")));
         if let Some(reporter) = &reporter {
             reporter.step(Step::ConnectingZotero);
         }
@@ -974,9 +995,29 @@ impl ItemContext {
         })
     }
 
+    /// Shows a phase: the lookups of identifiers as a live list, the other phases on the
+    /// spinner.
     fn progress(&self, phase: Phase) {
-        if let Some(reporter) = &self.reporter {
-            reporter.message(&phase.to_string());
+        let Some(reporter) = &self.reporter else {
+            return;
+        };
+        match phase {
+            Phase::LookingUp {
+                done: 0,
+                total,
+            } if total > 0 => reporter.planned(&(0..total).map(TargetWeight::plain).collect::<Vec<_>>()),
+            Phase::LookingUp {
+                ..
+            } => {}
+            Phase::Looking {
+                slot,
+                identifier,
+            } => reporter.started(slot, identifier),
+            Phase::Looked {
+                slot,
+                found,
+            } => reporter.finished(slot, found, None),
+            phase => reporter.message(&phase.to_string()),
         }
     }
 
@@ -1226,7 +1267,7 @@ async fn run_item_add(source: ConfigSource, args: ItemAddArgs) -> anyhow::Result
 
 /// `item enrich`: plan the fills of the selected items; with `--apply`, write them.
 async fn run_item_list(source: ConfigSource, args: ItemListArgs) -> anyhow::Result<std::process::ExitCode> {
-    use std::io::Write as _;
+    use std::io::{IsTerminal as _, Write as _};
 
     use crate::zotero::listing::{self, ListRequest};
 
@@ -1257,6 +1298,11 @@ async fn run_item_list(source: ConfigSource, args: ItemListArgs) -> anyhow::Resu
     if args.json {
         serde_json::to_writer_pretty(&mut stdout, &items)?;
         writeln!(stdout)?;
+    } else if stdout.is_terminal() {
+        let width = console::Term::stdout().size_checked().map_or(80, |(_, columns)| usize::from(columns));
+        for line in listing::table(&items, width) {
+            writeln!(stdout, "{line}")?;
+        }
     } else {
         for item in &items {
             writeln!(stdout, "{}", listing::line(item))?;
@@ -1275,7 +1321,7 @@ async fn run_item_enrich(source: ConfigSource, args: ItemEnrichArgs) -> anyhow::
     let mut targets = Vec::new();
     for item in &selectors.items {
         let selector = ItemSelector::parse(item);
-        if matches!(&selector, ItemSelector::ExactTitle(title) if title.normalized.is_empty()) {
+        if selector.is_empty() {
             anyhow::bail!("item selector must not be empty");
         }
         targets.push(EnrichTarget {

@@ -23,7 +23,7 @@ EmbeddingConfig {
     },
     model: "m",
     api_key_env: None,
-    dimensions: None,
+    dimensions: 4,
     batch_size: 32,
     concurrency: 4,
     query_prefix: "",
@@ -31,6 +31,8 @@ EmbeddingConfig {
     prices: Prices {
         per_million_input_tokens: None,
         per_million_output_tokens: None,
+        per_million_cached_input_tokens: None,
+        per_million_cache_write_tokens: None,
         per_thousand_searches: None,
     },
 }

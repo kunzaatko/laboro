@@ -72,7 +72,8 @@ flowchart LR
 | Module | Owns | Must not know about |
 |---|---|---|
 | `delivery::cli` | `index`, `item` and `mcp` argument parsing, exit codes | Zotero/MinerU/Qdrant internals |
-| `delivery::output` | configuration header, planning spinner, per-lane and overall progress bars or plain lines, summary table, the `tracing` writer that suspends the display | the domain's control flow |
+| `delivery::output` | configuration header (indexes and endpoints as trees), planning spinner, stage bars, the overall row and the item lines with their fade, redrawn by a ticker thread, or plain lines; summary table; the `tracing` writer that suspends the display | the domain's control flow |
+| `delivery::meter` | the live display's arithmetic, synchronous with the clock injected: stage counts, working time per unit measured from request start to answer (queue waits excluded), each stage's time left divided by the service's concurrency, the run's time left composed through the pipeline, the never-decreasing share, each item's stage states | rendering, the domain's control flow |
 | `delivery::status` | `index status`: sections gathered independently (Qdrant, Zotero listing, coverage, index cost and estimate, caches), text and JSON | writes of any kind |
 | `delivery::usage` | spend tables and lines grouped index › vector › endpoint and profile › endpoint, and `laboro usage` over the usage log | model requests |
 | `delivery::mcp` | MCP tool surface (`tools`, `models`, `server`) | semantic internals beyond the `Searcher` |
@@ -88,7 +89,7 @@ flowchart LR
 | `semantic::payload` | Zotero parent/attachment projection through a constant field allowlist | chunking |
 | `semantic::index` | pure functions: chunk and document fingerprints, `parent_hash`, UUIDv5 point IDs, chunk and document payload composition, `PAYLOAD_VERSION` | I/O |
 | `semantic::profiles` | the resolved profile types (endpoints, vectors and their text composition, indexes, rerankers, retrieval profiles) and vector definitions for fingerprints | I/O |
-| `semantic::embedding` | OpenAI-compatible embeddings client: batching, dimension probe, bounded retry, one request limit per endpoint | Qdrant |
+| `semantic::embedding` | OpenAI-compatible embeddings client: batching, configured dimensions, bounded retry, one request limit per endpoint | Qdrant |
 | `semantic::embedding_cache` | on-disk vectors keyed by endpoint identity and composed texts | endpoints, Qdrant |
 | `semantic::rerank` | Cohere-style `/rerank` client with bounded retry and a per-endpoint request limit | Qdrant |
 | `semantic::qdrant` | the only `qdrant-client` user: collection schema (named dense and BM25 vectors) and mismatch detection, the one `PAYLOAD_INDEXES` list, state scroll, upsert, delete/set-payload by filter, profile queries (prefetch, fusion, groups) and the server version | embedding, Zotero |
@@ -96,7 +97,7 @@ flowchart LR
 | `semantic::pipeline` | the two lanes: extraction ahead (`[mineru].concurrency`), processing (`DOCUMENTS_IN_FLIGHT`); `PLANNING_CONCURRENCY` | services, Zotero, Qdrant |
 | `semantic::pages` | page counts of local PDFs (`lopdf` metadata) and MinerU results, size-based estimates | everything else |
 | `semantic::sync` | per-index classification, deletion planning, coverage counts, document points, the fan-out sync/dry-run/rebuild work run through the pipeline | transport details |
-| `semantic::progress` | the display-only `Progress` hook (planning steps, target weights, stages, lane units) and `NoProgress` | rendering |
+| `semantic::progress` | the display-only `Progress` hook (planning steps, target weights and the stages each target runs, stages, MinerU parsing, lane units queued, sent, done or reused from a cache, target outcomes) and `NoProgress` | rendering |
 | `semantic::search` | the `Searcher`: profile compilation, the documents stage, rerank, filter mapping and hit mapping | MCP presentation |
 | `semantic::lock` | advisory file lock for writing index commands | everything else |
 | `semantic::usage` | reported usage parsing, tallies and ledgers, batch attribution (largest remainder), `index.usage`, prices and report-time costs, recorded usage for status | I/O |
@@ -228,8 +229,8 @@ declared in that document.
   - `gate` (`just test-gate`) adds the web write subset against the Zotero web API. It is for final gates only, because frequent calls get 403s or 429s.
 - `just test-unit` runs the main crate only.
 - The Qdrant store has ignored live tests (`live_store_roundtrip`,
-  `live_bm25_vectors`, which pins the server-side BM25 request shape). Both
-  need `QDRANT_URL` and use a temporary collection. `live_rerank` needs
+  `live_bm25_vectors`, which pins the server-side BM25 request shape and
+  weighted RRF). Both need `QDRANT_URL` and use a temporary collection. `live_rerank` needs
   `RERANK_URL` and `RERANK_MODEL` (for example `llama-server --reranking`).
 - Developer services: `just services-up` runs Qdrant and MinerU in one Podman
   pod; `just mineru-serve` runs MinerU natively (for the Apple GPU).

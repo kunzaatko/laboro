@@ -428,6 +428,16 @@ async fn indexing_parent_ambiguity_does_not_fall_back_to_a_different_web_match()
     local_server.mock(|when, then| {
         when.method(httpmock::Method::GET)
             .path("/users/0/items")
+            .query_param("q", "A paper")
+            .query_param("qmode", "everything");
+        then.status(200)
+            .header("Total-Results", "0")
+            .header("Content-Type", "application/json")
+            .json_body(serde_json::json!([]));
+    });
+    local_server.mock(|when, then| {
+        when.method(httpmock::Method::GET)
+            .path("/users/0/items")
             .query_param("q", "a paper")
             .query_param("qmode", "titleCreatorYear")
             .query_param("start", "0");
@@ -702,7 +712,7 @@ mod write_selection {
         let server_id = server_id.map(str::to_owned);
         local.mock(move |when, then| {
             when.method(httpmock::Method::GET).path("/users/0/items/top");
-            let then = then.status(200).header(LAST_MODIFIED_VERSION_HEADER, "1").json_body(json!([]));
+            let then = then.status(200).header(LAST_MODIFIED_VERSION_HEADER, "1").json_body(serde_json::json!([]));
             if let Some(server_id) = &server_id {
                 then.header("Zotero-Server-ID", server_id);
             }

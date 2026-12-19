@@ -61,6 +61,13 @@ struct RawQuery {
     contains: Option<String>,
     #[serde(default)]
     kind: Option<String>,
+    /// `false`: the library holds no answer, and the query names no relevant item.
+    #[serde(default = "answerable")]
+    answer: bool,
+}
+
+const fn answerable() -> bool {
+    true
 }
 
 /// One validated query.
@@ -76,6 +83,8 @@ pub(crate) struct Query {
     /// Whitespace-normalised and lowercased.
     pub(crate) contains: Option<String>,
     pub(crate) kind: Option<String>,
+    /// Whether the library holds an answer; an unanswerable query is right to return nothing.
+    pub(crate) answerable: bool,
 }
 
 /// Lowercases and collapses whitespace, for the `contains` comparison.
@@ -99,6 +108,24 @@ pub(crate) fn parse_queries(text: &str) -> Result<Vec<Query>, EvalError> {
             if raw.text.trim().is_empty() {
                 return Err(invalid("`text` must not be empty"));
             }
+            if !raw.answer {
+                if item_key.is_some() || attachment_key.is_some() || !raw.pages.is_empty() || raw.contains.is_some() {
+                    return Err(invalid(
+                        "`answer = false` names no relevant item: drop `item_key`, `attachment_key`, `pages` and \
+                         `contains`",
+                    ));
+                }
+                return Ok(Query {
+                    text: raw.text,
+                    item_key: None,
+                    attachment_key: None,
+                    parent_item: None,
+                    pages: Vec::new(),
+                    contains: None,
+                    kind: non_empty(raw.kind),
+                    answerable: false,
+                });
+            }
             if item_key.is_none() && attachment_key.is_none() {
                 return Err(invalid("needs `item_key` or `attachment_key`"));
             }
@@ -113,15 +140,19 @@ pub(crate) fn parse_queries(text: &str) -> Result<Vec<Query>, EvalError> {
                 pages: raw.pages,
                 contains: non_empty(raw.contains).map(|text| normalise(&text)),
                 kind: non_empty(raw.kind),
+                answerable: true,
             })
         })
         .collect()
 }
 
-/// Whether `hit` is a correct answer. A chunk hit needs the expected item or attachment (every key
+/// Whether `hit` is a correct answer; nothing is for an unanswerable query. A chunk hit needs the expected item or attachment (every key
 /// the query names), a page in `pages`, and `contains` in its text when given; a document hit needs
 /// the expected item, or the parent item of the expected attachment.
 pub(crate) fn is_match(query: &Query, hit: &SearchHit) -> bool {
+    if !query.answerable {
+        return false;
+    }
     if hit.level == Level::Document {
         return query.item_key.as_deref().or(query.parent_item.as_deref()) == Some(hit.item_key.as_str());
     }
@@ -147,10 +178,19 @@ pub(crate) struct QueryResult {
     pub(crate) text: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) kind: Option<String>,
+    /// `false` for a query the library holds no answer to.
+    #[serde(skip_serializing_if = "is_true")]
+    pub(crate) answer: bool,
+    /// Hits returned; fewer than the limit, or none, when a relevance threshold dropped some.
+    pub(crate) hits: usize,
     /// Rank of the first matching hit; absent when nothing within the limit matched.
     pub(crate) rank: Option<usize>,
     /// Wall time of the search, in milliseconds.
     pub(crate) latency_ms: f64,
+}
+
+const fn is_true(value: &bool) -> bool {
+    *value
 }
 
 /// Fraction of queries found at or above each cutoff.
@@ -180,17 +220,33 @@ pub(crate) struct Latency {
     pub(crate) p95_ms: f64,
 }
 
+/// How often a profile returned nothing: a miss for an answerable query, a correct abstention for
+/// an unanswerable one.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+pub(crate) struct Empty {
+    /// Queries the library holds an answer to.
+    pub(crate) answerable: usize,
+    /// Answerable queries that returned no hits.
+    pub(crate) answerable_empty: usize,
+    /// Queries marked `answer = false`.
+    pub(crate) unanswerable: usize,
+    /// Unanswerable queries that returned no hits.
+    pub(crate) abstained: usize,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub(crate) struct Report {
     pub(crate) profile: String,
     pub(crate) limit: u64,
+    /// Over answerable queries only, like MRR and nDCG.
     pub(crate) recall: Recall,
     pub(crate) mrr: f64,
     /// nDCG@10 with one relevant answer per query: `1 / log2(1 + rank)` within the top 10.
     #[serde(rename = "ndcg@10")]
     pub(crate) ndcg_at_10: f64,
     pub(crate) latency: Latency,
-    /// Only queries with a `kind` are listed.
+    pub(crate) empty: Empty,
+    /// Only answerable queries with a `kind` are listed.
     pub(crate) by_kind: BTreeMap<String, KindRecall>,
     pub(crate) queries: Vec<QueryResult>,
     /// What the profile's searches requested from providers; reported by the caller, which knows
@@ -222,10 +278,18 @@ fn latency(queries: &[QueryResult]) -> Latency {
     }
 }
 
-/// Computes recall@1/5/10/20, MRR, nDCG@10, recall@10 per kind and the latency. A query without a
-/// rank is a miss at every cutoff and adds 0 to MRR and nDCG.
+/// Computes recall@1/5/10/20, MRR, nDCG@10 and recall@10 per kind over the answerable queries, the
+/// empty results and the latency. A query without a rank is a miss at every cutoff and adds 0 to
+/// MRR and nDCG.
 pub(crate) fn summarize(queries: Vec<QueryResult>, profile: &str, limit: u64) -> Report {
-    let all: Vec<&QueryResult> = queries.iter().collect();
+    let all: Vec<&QueryResult> = queries.iter().filter(|result| result.answer).collect();
+    let unanswerable = || queries.iter().filter(|result| !result.answer);
+    let empty = Empty {
+        answerable: all.len(),
+        answerable_empty: all.iter().filter(|result| result.hits == 0).count(),
+        unanswerable: unanswerable().count(),
+        abstained: unanswerable().filter(|result| result.hits == 0).count(),
+    };
     let total = all.len().max(1) as f64;
     // A float sum of nothing is -0.0; starting from 0.0 keeps an all-miss score at 0.0.
     let mrr = all.iter().filter_map(|result| result.rank).fold(0.0, |sum, rank| sum + 1.0 / rank as f64) / total;
@@ -235,7 +299,7 @@ pub(crate) fn summarize(queries: Vec<QueryResult>, profile: &str, limit: u64) ->
         .fold(0.0, |sum, rank| sum + 1.0 / (rank as f64 + 1.0).log2())
         / total;
     let mut grouped: BTreeMap<&str, Vec<&QueryResult>> = BTreeMap::new();
-    for result in &queries {
+    for result in all.iter().copied() {
         if let Some(kind) = &result.kind {
             grouped.entry(kind).or_default().push(result);
         }
@@ -264,6 +328,7 @@ pub(crate) fn summarize(queries: Vec<QueryResult>, profile: &str, limit: u64) ->
         mrr,
         ndcg_at_10,
         latency: latency(&queries),
+        empty,
         by_kind,
         queries,
         spent: Ledger::default(),
@@ -311,13 +376,23 @@ pub(crate) fn table(reports: &[Report], prices: &PriceBook) -> String {
         let ranks: String = reports
             .iter()
             .map(|report| {
-                let rank = report.queries.get(position).and_then(|result| result.rank);
-                format!("  {:>width$}", rank.map_or_else(|| "-".to_owned(), |rank| rank.to_string()))
+                let cell = match report.queries.get(position) {
+                    Some(QueryResult {
+                        rank: Some(rank),
+                        ..
+                    }) => rank.to_string(),
+                    Some(result) if result.hits == 0 => "empty".to_owned(),
+                    _ => "-".to_owned(),
+                };
+                format!("  {cell:>width$}")
             })
             .collect();
         let mut text: String = safe_text(&result.text).chars().take(TABLE_TEXT_CHARS).collect();
         if result.text.chars().count() > TABLE_TEXT_CHARS {
             text.push_str("...");
+        }
+        if !result.answer {
+            text.insert_str(0, "[no answer] ");
         }
         let _ = writeln!(
             out,
@@ -326,7 +401,11 @@ pub(crate) fn table(reports: &[Report], prices: &PriceBook) -> String {
             safe_text(result.kind.as_deref().unwrap_or(""))
         );
     }
-    let _ = writeln!(out, "\nqueries={} limit={}\n", first.queries.len(), first.limit);
+    let unanswerable = match first.empty.unanswerable {
+        0 => String::new(),
+        count => format!(" unanswerable={count}"),
+    };
+    let _ = writeln!(out, "\nqueries={} limit={}{unanswerable}\n", first.queries.len(), first.limit);
     let kinds: std::collections::BTreeSet<&String> = reports.iter().flat_map(|report| report.by_kind.keys()).collect();
     let kind_labels: Vec<(String, &String)> = kinds
         .into_iter()
@@ -347,6 +426,10 @@ pub(crate) fn table(reports: &[Report], prices: &PriceBook) -> String {
     row("recall@20", &|report| format!("{:.3}", report.recall.at_20));
     row("mrr", &|report| format!("{:.3}", report.mrr));
     row("ndcg@10", &|report| format!("{:.3}", report.ndcg_at_10));
+    row("empty answerable", &|report| format!("{}/{}", report.empty.answerable_empty, report.empty.answerable));
+    if first.empty.unanswerable > 0 {
+        row("abstained", &|report| format!("{}/{}", report.empty.abstained, report.empty.unanswerable));
+    }
     row("latency mean", &|report| crate::format::millis(report.latency.mean_ms));
     row("latency p95", &|report| crate::format::millis(report.latency.p95_ms));
     for (label, kind) in &kind_labels {
@@ -374,15 +457,7 @@ pub(crate) async fn run(
     progress: &dyn Progress,
 ) -> Result<Vec<Report>, EvalError> {
     let filters = SemanticFilters::default();
-    let weights: Vec<TargetWeight> = (0..queries.len() * profiles.len())
-        .map(|id| TargetWeight {
-            id,
-            pages: 1,
-            estimated: false,
-            extract: false,
-            write: false,
-        })
-        .collect();
+    let weights: Vec<TargetWeight> = (0..queries.len() * profiles.len()).map(TargetWeight::plain).collect();
     progress.planned(&weights);
     let attachments: Vec<String> = queries.iter().filter_map(|query| query.attachment_key.clone()).collect();
     let parents = searcher.attachment_parents(profiles, &attachments).await.map_err(EvalError::Parents)?;
@@ -412,11 +487,13 @@ pub(crate) async fn run(
                 index: position + 1,
                 text: query.text.clone(),
                 kind: query.kind.clone(),
+                answer: query.answerable,
+                hits: searched.hits.len(),
                 rank: first_rank(query, &searched.hits),
                 latency_ms: millis(started.elapsed()),
             });
             spent.merge(&searched.spent);
-            progress.finished(id, None);
+            progress.finished(id, true, None);
         }
         reports.push(Report {
             spent,
@@ -542,9 +619,81 @@ mod tests {
             index,
             text: format!("query {index}"),
             kind: kind.map(str::to_owned),
+            answer: true,
+            hits: 20,
             rank,
             latency_ms: index as f64 * 10.0,
         }
+    }
+
+    /// A query that returned `hits` hits, none of them matching.
+    fn returned(index: usize, answer: bool, hits: usize) -> QueryResult {
+        QueryResult {
+            answer,
+            hits,
+            ..result(index, None, None)
+        }
+    }
+
+    #[test]
+    fn unanswerable_queries_name_no_item_and_match_nothing() {
+        let queries = parse_queries(
+            "[[query]]\ntext = \"a\"\nitem_key = \"K1\"\npages = [3]\n\
+             [[query]]\ntext = \"b\"\nanswer = false\nkind = \"off-topic\"\n",
+        )
+        .expect("valid");
+        assert!(queries[0].answerable);
+        assert!(!queries[1].answerable);
+        assert_eq!(queries[1].kind.as_deref(), Some("off-topic"));
+        assert!(!is_match(&queries[1], &hit("K1", None, &[3], "x")));
+        for toml in [
+            "[[query]]\ntext = \"b\"\nanswer = false\nitem_key = \"K1\"\n",
+            "[[query]]\ntext = \"b\"\nanswer = false\npages = [1]\n",
+        ] {
+            let error = parse_queries(toml).expect_err(toml).to_string();
+            assert!(error.contains("query 1: `answer = false`"), "{error}");
+        }
+    }
+
+    #[test]
+    fn metrics_cover_answerable_queries_and_count_empty_results() {
+        // A thresholded profile: one of 40 answerable queries and two of three unanswerable ones
+        // return nothing.
+        let mut results: Vec<QueryResult> = (1..=39).map(|index| result(index, Some("concept"), Some(1))).collect();
+        results.push(returned(40, true, 0));
+        results.extend([returned(41, false, 0), returned(42, false, 0), returned(43, false, 4)]);
+        let report = summarize(results, "dense", 20);
+        assert_eq!(
+            report.empty,
+            Empty {
+                answerable: 40,
+                answerable_empty: 1,
+                unanswerable: 3,
+                abstained: 2,
+            }
+        );
+        assert_eq!(report.recall.at_1, 39.0 / 40.0, "the empty answerable query is a miss");
+        assert!((report.mrr - 39.0 / 40.0).abs() < 1e-12, "{}", report.mrr);
+        assert!((report.ndcg_at_10 - 39.0 / 40.0).abs() < 1e-12, "{}", report.ndcg_at_10);
+        assert_eq!(report.by_kind["concept"].queries, 39);
+
+        let table = table(std::slice::from_ref(&report), &PriceBook::default());
+        assert!(table.contains(" 40                   empty  query 40"), "{table}");
+        assert!(table.contains(" 43                       -  [no answer] query 43"), "{table}");
+        assert!(table.contains("queries=43 limit=20 unanswerable=3"), "{table}");
+        let row = |cells: &[&str]| table.lines().any(|line| line.split_whitespace().eq(cells.iter().copied()));
+        assert!(row(&["empty", "answerable", "1/40"]), "{table}");
+        assert!(row(&["abstained", "2/3"]), "{table}");
+        let json = serde_json::to_value(&report).expect("json");
+        assert_eq!(
+            json["empty"],
+            serde_json::json!({"answerable": 40, "answerable_empty": 1, "unanswerable": 3, "abstained": 2})
+        );
+        assert_eq!(
+            (json["queries"][40]["answer"].as_bool(), json["queries"][40]["hits"].as_u64()),
+            (Some(false), Some(0))
+        );
+        assert!(json["queries"][0].get("answer").is_none(), "answerable is the default");
     }
 
     #[test]

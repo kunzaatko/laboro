@@ -41,10 +41,13 @@ fn schema_codegen_sdk_construction_defaults_match_wire_omission() {
         "itemType":"attachment",
         "DOI":"10.1234/example",
         "charset":"utf-8",
+        "citationKey":"smith2023optics",
         "deleted":true,
         "relations":{"dc:relation":["one","two"]}
     }))
     .expect("read-only source fields and trash flag");
+    assert_eq!(read.citation_key.as_deref(), Some("smith2023optics"));
+    assert!(!read.extra.contains_key("citationKey"));
     let read_json = serde_json::to_value(read).expect("serialize read DTO");
     assert_eq!(read_json["DOI"], "10.1234/example");
     assert_eq!(read_json["charset"], "utf-8");

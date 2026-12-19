@@ -256,7 +256,9 @@ fn title_comparison_uses_the_normalized_forms() {
 fn selector_classification_routes_keys_and_titles() {
     assert_eq!(ItemSelector::parse("ABCD2345"), ItemSelector::Key("ABCD2345".to_owned()));
     let routed = ItemSelector::parse("A Distributed Ledger");
-    assert!(matches!(routed, ItemSelector::ExactTitle(_)));
+    assert_eq!(routed, ItemSelector::CitationKeyOrTitle("A Distributed Ledger".to_owned()));
+    assert!(!routed.is_empty());
+    assert!(ItemSelector::parse(" \t\u{a0}").is_empty());
 }
 
 #[test]
@@ -276,6 +278,7 @@ async fn title_resolution_pages_all_results_and_matches_exactly() {
     let server = httpmock::MockServer::start();
     let page_one = vec![item("AAAA2345", 1, "journalArticle", "Something Else")];
     let page_two = vec![item("BBBB2345", 2, "book", "Distributed")];
+    mock_citation_key_search(&server, "distributed", Vec::new());
     server.list_items(|when, then| {
         when.library_type(types::LibraryType::Users)
             .library_id(0)
@@ -307,10 +310,7 @@ async fn title_resolution_pages_all_results_and_matches_exactly() {
 
     // Web listings are paged; the local API is read unpaged.
     let service = remote_service(&server);
-    let resolved = service
-        .resolve_parent_item(&ItemSelector::ExactTitle(TitleSelector::normalize("distributed")))
-        .await
-        .expect("unique title match");
+    let resolved = service.resolve_parent_item(&ItemSelector::parse("distributed")).await.expect("unique title match");
     assert_eq!(resolved.key, "BBBB2345");
     assert_eq!(resolved.title(), Some("Distributed"));
     assert_eq!(resolved.version, ObjectVersion(2));
@@ -728,12 +728,10 @@ async fn ambiguous_titles_fail_with_disambiguators() {
             .zotero_api_version(3);
         then.ok(&page.into()).into_inner().header("Total-Results", "2");
     });
+    mock_citation_key_search(&server, "twins", Vec::new());
 
     let service = local_service(&server);
-    let error = service
-        .resolve_parent_item(&ItemSelector::ExactTitle(TitleSelector::normalize("twins")))
-        .await
-        .expect_err("ambiguity must fail");
+    let error = service.resolve_parent_item(&ItemSelector::parse("twins")).await.expect_err("ambiguity must fail");
     match error {
         crate::zotero::indexing_service::IndexingSourceError::AmbiguousTitle {
             count,
@@ -749,6 +747,114 @@ async fn ambiguous_titles_fail_with_disambiguators() {
         }
         other => panic!("expected ambiguity, got {other:?}"),
     }
+}
+
+/// Answers the `everything` quick search for `query` with `items` (one page).
+fn mock_citation_key_search(server: &httpmock::MockServer, query: &str, items: Vec<types::Item>) {
+    let total = items.len().to_string();
+    server.list_items(|when, then| {
+        when.library_type(types::LibraryType::Users)
+            .library_id(0)
+            .q(query)
+            .qmode(types::ItemSearchMode::Everything)
+            .zotero_api_version(3);
+        then.ok(&items.into()).into_inner().header("Total-Results", total.as_str());
+    });
+}
+
+/// Answers the `titleCreatorYear` search for `query` with `items` (one page).
+fn mock_title_search<'a>(server: &'a httpmock::MockServer, query: &str, items: Vec<types::Item>) -> httpmock::Mock<'a> {
+    let total = items.len().to_string();
+    server.mock(|when, then| {
+        when.method(httpmock::Method::GET)
+            .path("/users/0/items")
+            .query_param("q", query)
+            .query_param("qmode", "titleCreatorYear");
+        then.status(200)
+            .header("Total-Results", total.as_str())
+            .header("Content-Type", "application/json")
+            .json_body(serde_json::to_value(items).expect("serialize title results"));
+    })
+}
+
+fn cited(key: &str, title: &str, citation_key: &str) -> types::Item {
+    let mut item = item(key, 1, "journalArticle", title);
+    item.data.citation_key = Some(citation_key.into());
+    item
+}
+
+#[tokio::test]
+async fn a_citation_key_selects_the_one_top_level_item_that_has_exactly_it() {
+    let server = httpmock::MockServer::start();
+    let mut attachment = cited("CHLD2345", "Full text", "smith2023optics");
+    attachment.data.item_type = "attachment".into();
+    attachment.data.parent_item = Some("CITE2345".into());
+    mock_citation_key_search(
+        &server,
+        "smith2023optics",
+        vec![
+            cited("CASE2345", "Other case", "Smith2023optics"),
+            cited("LONG2345", "Longer key", "smith2023opticsb"),
+            attachment,
+            cited("CITE2345", "Optics", "smith2023optics"),
+        ],
+    );
+    let titles = mock_title_search(&server, "smith2023optics", Vec::new());
+
+    let resolved = local_service(&server)
+        .resolve_parent_item(&ItemSelector::parse("smith2023optics"))
+        .await
+        .expect("one item has the citation key");
+    assert_eq!(resolved.key, "CITE2345");
+    assert_eq!(resolved.title(), Some("Optics"));
+    titles.assert_calls(0);
+}
+
+#[tokio::test]
+async fn a_citation_key_of_several_items_fails_naming_them() {
+    let server = httpmock::MockServer::start();
+    mock_citation_key_search(
+        &server,
+        "smith2023",
+        vec![cited("FRST2345", "First paper", "smith2023"), cited("SCND2345", "Second paper", "smith2023")],
+    );
+
+    let error = local_service(&server)
+        .resolve_parent_item(&ItemSelector::parse("smith2023"))
+        .await
+        .expect_err("a shared citation key is ambiguous");
+    assert!(matches!(error, IndexingSourceError::AmbiguousCitationKey { .. }));
+    let message = error.to_string();
+    for named in ["FRST2345", "First paper", "SCND2345", "Second paper"] {
+        assert!(message.contains(named), "{named} missing from {message}");
+    }
+}
+
+#[tokio::test]
+async fn a_value_no_item_has_as_citation_key_is_matched_as_a_title() {
+    let server = httpmock::MockServer::start();
+    mock_citation_key_search(&server, "Optics", Vec::new());
+    mock_title_search(&server, "optics", vec![item("TITL2345", 1, "journalArticle", "Optics")]);
+
+    let resolved =
+        local_service(&server).resolve_parent_item(&ItemSelector::parse("Optics")).await.expect("title match");
+    assert_eq!(resolved.key, "TITL2345");
+}
+
+#[tokio::test]
+async fn search_hits_whose_citation_key_differs_are_not_selected() {
+    let server = httpmock::MockServer::start();
+    // The value only occurs in another field and in a longer citation key.
+    let mut mentioned = item("MENT2345", 1, "journalArticle", "On smith2023");
+    mentioned.data.abstract_note = Some("Extends smith2023.".into());
+    mock_citation_key_search(&server, "smith2023", vec![mentioned, cited("LONG2345", "Longer key", "smith2023a")]);
+    mock_title_search(&server, "smith2023", Vec::new());
+
+    let error = local_service(&server)
+        .resolve_parent_item(&ItemSelector::parse("smith2023"))
+        .await
+        .expect_err("no item has the citation key or the title");
+    assert!(matches!(error, IndexingSourceError::ParentNotFound));
 }
 
 #[tokio::test]

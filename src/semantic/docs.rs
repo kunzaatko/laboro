@@ -68,7 +68,8 @@ const INDEX_FIELDS: &[(&str, &str, &str)] = &[
         "usage",
         "object",
         "Model usage that produced the point, as `{vectors: {name: {tokens, cost}}, enrichment: {input_tokens, \
-         output_tokens, cost}}`; batch usage is split over its inputs and unreported values are absent.",
+         cached_input_tokens, cache_write_tokens, output_tokens, cost}}`; batch usage is split over its inputs, \
+         unreported values are absent and absent cached or cache-write tokens are zero (parts of `input_tokens`).",
     ),
 ];
 
@@ -298,7 +299,7 @@ pub(crate) fn retrieval_profiles_markdown(profiles: &Profiles) -> String {
         "# Retrieval profiles\n\n\
          `zotero_semantic_search` runs one retrieval profile per call: pass its name as `profile`. Profiles \
          differ in what they search (passages or papers), which vectors they combine and what they cost. \
-         Choose by the question; every profile returns hits.\n",
+         Choose by the question; every profile returns hits unless a relevance threshold drops them.\n",
     );
     let Some(retrieval) = &profiles.retrieval else {
         out.push_str("\nNo retrieval profile is configured, so semantic search is unavailable.\n");
@@ -326,7 +327,7 @@ pub(crate) fn retrieval_profiles_markdown(profiles: &Profiles) -> String {
             let _ =
                 writeln!(out, "  - {} ({} candidates)", composition(profiles, &prefetch.vector), prefetch.candidates);
         }
-        if let Some(fusion) = profile.fusion {
+        if let Some(fusion) = &profile.fusion {
             let _ = writeln!(out, "- **Fusion:** {fusion}; `score` is the fused score.");
         } else if let [prefetch] = profile.prefetch.as_slice() {
             let score = match profiles.vectors.get(&prefetch.vector).map(|vector| &vector.kind) {
@@ -344,6 +345,13 @@ pub(crate) fn retrieval_profiles_markdown(profiles: &Profiles) -> String {
                 stage.reranker,
                 parts.join(", ")
             );
+            if let Some(threshold) = stage.min_relevance {
+                let _ = writeln!(
+                    out,
+                    "- **Threshold:** hits scoring below {threshold} are dropped, so the profile may return fewer \
+                     hits or none; an empty result means nothing in the library reached that relevance."
+                );
+            }
         }
         if profile.group_by_item {
             out.push_str("- **Grouping:** one hit per item (its best point).\n");

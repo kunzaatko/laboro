@@ -6165,7 +6165,7 @@
       },
       "ReadItemData": {
         "type": "object",
-        "description": "Editable JSON for an item. Fields depend on itemType; additionalProperties captures type-specific fields. The Extra field (`extra`) is not declared: the generated type keeps it, with every other undeclared field, in its flattened `extra` map (typify names that map `extra`, so a declared `extra` property would collide).",
+        "description": "Editable JSON for an item. Every field of Zotero's `itemFields` is named as an optional property (those present depend on itemType); additionalProperties keeps fields of future Zotero versions. The Extra field (`extra`) is not declared: the generated type keeps it, with every other undeclared field, in its flattened `extra` map (typify names that map `extra`, so a declared `extra` property would collide).",
         "properties": {
           "key": {
             "type": "string"
@@ -6314,6 +6314,291 @@
             "type": "string"
           },
           "libraryCatalog": {
+            "type": "string"
+          },
+          "artworkMedium": {
+            "type": "string"
+          },
+          "medium": {
+            "type": "string"
+          },
+          "artworkSize": {
+            "type": "string"
+          },
+          "eventPlace": {
+            "type": "string"
+          },
+          "citationKey": {
+            "type": "string"
+          },
+          "accessDate": {
+            "type": "string"
+          },
+          "audioRecordingFormat": {
+            "type": "string"
+          },
+          "numberOfVolumes": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "runningTime": {
+            "type": "string"
+          },
+          "billNumber": {
+            "type": "string"
+          },
+          "number": {
+            "type": "string"
+          },
+          "code": {
+            "type": "string"
+          },
+          "codeVolume": {
+            "type": "string"
+          },
+          "section": {
+            "type": "string"
+          },
+          "codePages": {
+            "type": "string"
+          },
+          "legislativeBody": {
+            "type": "string"
+          },
+          "authority": {
+            "type": "string"
+          },
+          "session": {
+            "type": "string"
+          },
+          "history": {
+            "type": "string"
+          },
+          "blogTitle": {
+            "type": "string"
+          },
+          "websiteType": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string"
+          },
+          "seriesNumber": {
+            "type": "string"
+          },
+          "originalDate": {
+            "type": "string"
+          },
+          "originalPublisher": {
+            "type": "string"
+          },
+          "originalPlace": {
+            "type": "string"
+          },
+          "format": {
+            "type": "string"
+          },
+          "numPages": {
+            "type": "string"
+          },
+          "caseName": {
+            "type": "string"
+          },
+          "court": {
+            "type": "string"
+          },
+          "dateDecided": {
+            "type": "string"
+          },
+          "docketNumber": {
+            "type": "string"
+          },
+          "reporter": {
+            "type": "string"
+          },
+          "reporterVolume": {
+            "type": "string"
+          },
+          "firstPage": {
+            "type": "string"
+          },
+          "versionNumber": {
+            "type": "string"
+          },
+          "system": {
+            "type": "string"
+          },
+          "company": {
+            "type": "string"
+          },
+          "programmingLanguage": {
+            "type": "string"
+          },
+          "identifier": {
+            "type": "string"
+          },
+          "repository": {
+            "type": "string"
+          },
+          "repositoryLocation": {
+            "type": "string"
+          },
+          "dictionaryTitle": {
+            "type": "string"
+          },
+          "subject": {
+            "type": "string"
+          },
+          "encyclopediaTitle": {
+            "type": "string"
+          },
+          "distributor": {
+            "type": "string"
+          },
+          "genre": {
+            "type": "string"
+          },
+          "videoRecordingFormat": {
+            "type": "string"
+          },
+          "forumTitle": {
+            "type": "string"
+          },
+          "postType": {
+            "type": "string"
+          },
+          "committee": {
+            "type": "string"
+          },
+          "documentNumber": {
+            "type": "string"
+          },
+          "interviewMedium": {
+            "type": "string"
+          },
+          "partNumber": {
+            "type": "string"
+          },
+          "partTitle": {
+            "type": "string"
+          },
+          "seriesText": {
+            "type": "string"
+          },
+          "journalAbbreviation": {
+            "type": "string"
+          },
+          "PMID": {
+            "type": "string"
+          },
+          "PMCID": {
+            "type": "string"
+          },
+          "letterType": {
+            "type": "string"
+          },
+          "manuscriptType": {
+            "type": "string"
+          },
+          "institution": {
+            "type": "string"
+          },
+          "mapType": {
+            "type": "string"
+          },
+          "scale": {
+            "type": "string"
+          },
+          "country": {
+            "type": "string"
+          },
+          "assignee": {
+            "type": "string"
+          },
+          "issuingAuthority": {
+            "type": "string"
+          },
+          "patentNumber": {
+            "type": "string"
+          },
+          "filingDate": {
+            "type": "string"
+          },
+          "applicationNumber": {
+            "type": "string"
+          },
+          "priorityNumbers": {
+            "type": "string"
+          },
+          "issueDate": {
+            "type": "string"
+          },
+          "priorityDate": {
+            "type": "string"
+          },
+          "references": {
+            "type": "string"
+          },
+          "legalStatus": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "episodeNumber": {
+            "type": "string"
+          },
+          "audioFileType": {
+            "type": "string"
+          },
+          "archiveID": {
+            "type": "string"
+          },
+          "presentationType": {
+            "type": "string"
+          },
+          "meetingName": {
+            "type": "string"
+          },
+          "sessionTitle": {
+            "type": "string"
+          },
+          "programTitle": {
+            "type": "string"
+          },
+          "network": {
+            "type": "string"
+          },
+          "reportNumber": {
+            "type": "string"
+          },
+          "reportType": {
+            "type": "string"
+          },
+          "organization": {
+            "type": "string"
+          },
+          "nameOfAct": {
+            "type": "string"
+          },
+          "codeNumber": {
+            "type": "string"
+          },
+          "publicLawNumber": {
+            "type": "string"
+          },
+          "dateEnacted": {
+            "type": "string"
+          },
+          "thesisType": {
+            "type": "string"
+          },
+          "studio": {
+            "type": "string"
+          },
+          "websiteTitle": {
             "type": "string"
           },
           "charset": {

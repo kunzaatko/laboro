@@ -185,6 +185,12 @@ pub(crate) struct EnrichmentCost {
     /// Chunk points that record enrichment usage.
     pub(crate) points: u64,
     pub(crate) input_tokens: Option<u64>,
+    /// Of `input_tokens`: read from the provider's prompt cache; absent when none were.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub(crate) cached_input_tokens: u64,
+    /// Of `input_tokens`: written to the provider's prompt cache; absent when none were.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub(crate) cache_write_tokens: u64,
     pub(crate) output_tokens: Option<u64>,
     pub(crate) cost: Option<f64>,
     pub(crate) input_tokens_per_page: Option<f64>,
@@ -204,6 +210,10 @@ pub(crate) struct EnrichmentEstimate {
     pub(crate) input_tokens: u64,
     pub(crate) output_tokens: u64,
     pub(crate) cost: Option<f64>,
+}
+
+const fn is_zero(value: &u64) -> bool {
+    *value == 0
 }
 
 /// What is left to embed in one index: from the classification and the page counts.
@@ -315,6 +325,8 @@ pub(crate) fn index_cost(
             model: model.to_owned(),
             points,
             input_tokens: known.then_some(total.input_tokens),
+            cached_input_tokens: total.cached_input_tokens,
+            cache_write_tokens: total.cache_write_tokens,
             output_tokens: known.then_some(total.output_tokens),
             cost,
             input_tokens_per_page: input_rate,
@@ -482,10 +494,7 @@ async fn qdrant_status(
     let server_version = store.server_version().await?;
     let mut statuses = BTreeMap::new();
     for index in indexes {
-        // Dense sizes come from the configuration only: status never probes an endpoint.
-        let desired = sync::vector_schema(resolved.profiles(), index, &|endpoint| {
-            resolved.profiles().embeddings.get(endpoint).and_then(|config| config.dimensions).map(u64::from)
-        });
+        let desired = sync::vector_schema(resolved.profiles(), index);
         let status = store.for_collection(&index.collection).collection_status(&desired).await?;
         statuses.insert(index.name.clone(), status);
     }
@@ -738,8 +747,9 @@ fn cost_rows(costs: &IndexCosts) -> Vec<(String, String)> {
             let label = format!("{name} › enrichment › {}", safe_text(&enrichment.model));
             let recorded = match (enrichment.input_tokens, enrichment.output_tokens) {
                 (Some(input), Some(output)) => format!(
-                    "{} in, {} out tokens in {}, {}",
+                    "{}{}, {} out tokens in {}, {}",
                     format::count(input),
+                    super::usage::input_suffix(enrichment.cached_input_tokens, enrichment.cache_write_tokens),
                     format::count(output),
                     format::counted(enrichment.points, "point"),
                     cost(enrichment.cost)
@@ -924,8 +934,9 @@ mod tests {
                     EndpointSummary {
                         model: "qwen3-embedding:0.6b".into(),
                         url: "http://localhost:11434/v1".into(),
-                        dimensions: Some(1024),
+                        dimensions: 1024,
                         concurrency: 4,
+                        batch_size: 32,
                     },
                 )]),
                 indexes: BTreeMap::from([(
@@ -933,6 +944,7 @@ mod tests {
                     IndexSummary {
                         collection: "laboro_main".into(),
                         vectors: vec!["body".into(), "keywords".into(), "paper".into()],
+                        details: vec!["qwen3".into(), "bm25 (english)".into(), "qwen3, document: title".into()],
                     },
                 )]),
                 mineru_url: "http://127.0.0.1:8000/".into(),
@@ -956,7 +968,7 @@ mod tests {
                         exists: true,
                         points: Some(5120),
                         vectors: Some(VectorSchema {
-                            dense: BTreeMap::from([("body".to_owned(), Some(1024)), ("paper".to_owned(), Some(1024))]),
+                            dense: BTreeMap::from([("body".to_owned(), 1024), ("paper".to_owned(), 1024)]),
                             bm25: ["keywords".to_owned()].into(),
                         }),
                         differences: Vec::new(),

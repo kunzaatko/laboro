@@ -118,8 +118,7 @@ pub(crate) struct EmbeddingRaw {
     pub(crate) model: String,
     #[serde(default)]
     pub(crate) api_key_env: Option<String>,
-    #[serde(default)]
-    pub(crate) dimensions: Option<u32>,
+    pub(crate) dimensions: u32,
     #[serde(default = "default_embedding_batch_size")]
     pub(crate) batch_size: usize,
     /// Embedding requests in flight across all attachments.
@@ -217,6 +216,9 @@ pub(crate) struct RerankerRaw {
     pub(crate) price_per_thousand_searches: Option<f64>,
     #[serde(default)]
     pub(crate) price_per_million_tokens: Option<f64>,
+    /// Default relevance threshold of the profiles reranking with it.
+    #[serde(default)]
+    pub(crate) min_relevance: Option<f64>,
 }
 
 /// `[retrieval]`: `default` and one table per profile. Profile names are table keys, so the
@@ -279,6 +281,9 @@ pub(crate) struct ProfileRaw {
     /// Only with `fusion = "rrf"`; Qdrant's default applies when unset.
     #[serde(default)]
     pub(crate) rrf_k: Option<u32>,
+    /// Only with `fusion = "rrf"`: one weight per prefetch, in prefetch order.
+    #[serde(default)]
+    pub(crate) rrf_weights: Option<Vec<f64>>,
     #[serde(default)]
     pub(crate) rerank: Option<RerankStageRaw>,
     #[serde(default)]
@@ -305,6 +310,9 @@ pub(crate) struct RerankStageRaw {
     pub(crate) candidates: u64,
     #[serde(default = "default_rerank_text")]
     pub(crate) text: Vec<RerankText>,
+    /// Overrides the reranker's `min_relevance` for this profile.
+    #[serde(default)]
+    pub(crate) min_relevance: Option<f64>,
 }
 
 /// A profile's `documents` stage.
@@ -339,6 +347,12 @@ pub(crate) struct EnrichmentRaw {
     pub(crate) price_per_million_input_tokens: Option<f64>,
     #[serde(default)]
     pub(crate) price_per_million_output_tokens: Option<f64>,
+    /// Prompt tokens read from the provider's cache; default: the input price.
+    #[serde(default)]
+    pub(crate) price_per_million_cached_input_tokens: Option<f64>,
+    /// Prompt tokens written to the provider's cache; default: the input price.
+    #[serde(default)]
+    pub(crate) price_per_million_cache_write_tokens: Option<f64>,
 }
 
 /// The `[chunking]` namespace: element policy and chunk sizes.

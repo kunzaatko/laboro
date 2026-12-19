@@ -333,27 +333,33 @@ impl std::fmt::Display for TitleDisambiguator {
     }
 }
 
-/// An `--item` selector: a canonical item key (direct lookup) or an exact
-/// normalized title (searched resolution).
+/// An `--item` selector: a canonical item key (direct lookup), or a citation
+/// key and then an exact normalized title (searched resolution).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ItemSelector {
     /// A syntactically valid Zotero item-key candidate; resolved by direct
     /// lookup without search.
     Key(String),
-    /// A title resolved by exact normalized comparison over search results.
-    ExactTitle(TitleSelector),
+    /// The `citationKey` of one top-level item (exact, case-sensitive), else a
+    /// title by exact normalized comparison, both over search results.
+    CitationKeyOrTitle(String),
 }
 
 impl ItemSelector {
     /// Classifies a raw CLI selector value: an eight-character canonical item
-    /// key candidate takes the direct-lookup path; everything else takes the
-    /// exact normalized title path.
+    /// key candidate takes the direct-lookup path; everything else is searched
+    /// as a citation key, then as an exact normalized title.
     pub(crate) fn parse(value: &str) -> Self {
         if is_canonical_attachment_key(value) {
             Self::Key(value.to_owned())
         } else {
-            Self::ExactTitle(TitleSelector::normalize(value))
+            Self::CitationKeyOrTitle(value.to_owned())
         }
+    }
+
+    /// Whether the selector is empty once normalized (only white space).
+    pub(crate) fn is_empty(&self) -> bool {
+        matches!(self, Self::CitationKeyOrTitle(value) if TitleSelector::normalize(value).normalized.is_empty())
     }
 }
 

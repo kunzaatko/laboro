@@ -380,18 +380,15 @@ impl<S: IndexingSource> ExtractService<S> {
         }
         let parsed: Vec<(&String, ItemSelector)> =
             selectors.items.iter().map(|item| (item, ItemSelector::parse(item))).collect();
-        if parsed
-            .iter()
-            .any(|(_, selector)| matches!(selector, ItemSelector::ExactTitle(title) if title.normalized.is_empty()))
-        {
+        if parsed.iter().any(|(_, selector)| selector.is_empty()) {
             return Err(ExtractError::EmptyItemSelector);
         }
-        // Keys are read in batches; titles are searched one by one.
+        // Keys are read in batches; citation keys and titles are searched one by one.
         let mut keys: Vec<String> = parsed
             .iter()
             .filter_map(|(_, selector)| match selector {
                 ItemSelector::Key(key) => Some(key.clone()),
-                ItemSelector::ExactTitle(_) => None,
+                ItemSelector::CitationKeyOrTitle(_) => None,
             })
             .collect();
         keys.sort();
@@ -408,12 +405,15 @@ impl<S: IndexingSource> ExtractService<S> {
                     // A repeated key: its first occurrence already resolved it.
                     None => continue,
                 },
-                ItemSelector::ExactTitle(_) => self.source.resolve_parent(selector).await,
+                ItemSelector::CitationKeyOrTitle(_) => self.source.resolve_parent(selector).await,
             };
             match resolved {
                 Ok(parent) => parents.push(parent),
                 Err(
                     error @ (IndexingSourceError::AmbiguousTitle {
+                        ..
+                    }
+                    | IndexingSourceError::AmbiguousCitationKey {
                         ..
                     }
                     | IndexingSourceError::AmbiguousCollection {
@@ -614,7 +614,8 @@ impl<S: IndexingSource> ExtractService<S> {
                 pages: count.pages,
                 estimated: count.estimated,
                 extract: true,
-                write: false,
+                enrich: false,
+                embed: false,
             })
             .collect();
         progress.planned(&weights);
@@ -644,7 +645,7 @@ impl<S: IndexingSource> ExtractService<S> {
                 (id, outcome)
             },
             |(id, outcome): (TargetId, TargetOutcome)| {
-                progress.finished(id, Some(&outcome.line()));
+                progress.finished(id, outcome.kind != OutcomeKind::Failed, Some(&outcome.line()));
                 outcomes.push(outcome);
             },
         )
@@ -684,7 +685,7 @@ impl<S: IndexingSource> ExtractService<S> {
         progress: &dyn Progress,
     ) -> Result<Vec<u8>, ExtractError> {
         progress.stage(id, Stage::Extract);
-        let (structured, pages) = self.extract_to_cache(prepared, cancel).await?;
+        let (structured, pages) = self.extract_to_cache(prepared, cancel, &|| progress.parsing(id)).await?;
         if let Some(pages) = pages {
             progress.pages(id, pages);
             progress.advance(id, Lane::Extract, u64::from(pages));
@@ -703,11 +704,13 @@ impl<S: IndexingSource> ExtractService<S> {
     }
 
     /// Downloads the PDF, runs it through MinerU, validates the result, publishes it and
-    /// returns its `structured_content.json` and page count.
+    /// returns its `structured_content.json` and page count. `running` is called while MinerU
+    /// parses it.
     async fn extract_to_cache(
         &self,
         prepared: &Prepared,
         cancel: &CancellationToken,
+        running: &(dyn Fn() + Sync),
     ) -> Result<(Vec<u8>, Option<u32>), ExtractError> {
         let resolved = self.source.resolve_attachment_bytes(&prepared.metadata).await?;
         if resolved.freshness != prepared.metadata.freshness {
@@ -736,7 +739,7 @@ impl<S: IndexingSource> ExtractService<S> {
             _ => "document.pdf".to_owned(),
         };
         let zip = tokio::select! {
-            result = self.client.extract(&file_name, pdf) => result?,
+            result = self.client.extract(&file_name, pdf, running) => result?,
             () = cancel.cancelled() => return Err(ExtractError::Cancelled),
         };
         let cache = Arc::clone(&self.cache);

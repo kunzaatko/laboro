@@ -39,7 +39,7 @@ batch_size = 32
 concurrency = 4                        # requests in flight to this endpoint
 query_prefix = "Instruct: Given a question about a scientific or mathematical text, retrieve passages that answer it\nQuery: "
 document_prefix = ""                   # Qwen3: leave empty; nomic-embed-text: "search_document: "
-# dimensions = 1024                    # default: the model's native size
+dimensions = 1024                      # required: the vector size, sent to the endpoint
 # api_key_env = "OPENAI_API_KEY"
 # price_per_million_tokens = 0.02      # in US dollars; default: unpriced (cost unknown)
 
@@ -82,6 +82,8 @@ vectors = ["body", "keywords", "paper"]
 # api_key_env = "OPENAI_API_KEY"
 # price_per_million_input_tokens = 0.1   # in US dollars; default: unpriced
 # price_per_million_output_tokens = 0.4
+# price_per_million_cached_input_tokens = 0.025  # prompt tokens read from the provider's cache; default: the input price
+# price_per_million_cache_write_tokens = 0.125   # prompt tokens written to it; default: the input price
 
 [qdrant]
 url = "http://localhost:6334"          # gRPC; collections are named by [indexes.NAME]
@@ -97,6 +99,7 @@ url = "http://localhost:6334"          # gRPC; collections are named by [indexes
 # api_key_env = "RERANK_API_KEY"
 # price_per_thousand_searches = 2.0    # providers bill searches or tokens; set either or both
 # price_per_million_tokens = 0.05
+# min_relevance = 0.3                  # drop reranked hits scoring below it (profiles may override); default: none
 
 # Retrieval profiles, by name: how `zotero_semantic_search` and `laboro index
 # search` query an index. The MCP client chooses one by its description.
@@ -112,8 +115,9 @@ prefetch = [
 ]
 fusion = "rrf"                         # with several prefetches: rrf | dbsf
 # rrf_k = 60                           # rrf only; default: Qdrant's
+# rrf_weights = [2, 1]                 # rrf only: one weight per prefetch, in order; default: equal
 group_by_item = false                  # true: one hit per item
-# rerank = { reranker = "bge", candidates = 50, text = ["title", "headings", "text"] }
+# rerank = { reranker = "bge", candidates = 50, text = ["title", "headings", "text"], min_relevance = 0.3 }
 # documents = { vector = "paper", candidates = 10 }  # papers first: search passages of the best items only
 
 [retrieval.papers]

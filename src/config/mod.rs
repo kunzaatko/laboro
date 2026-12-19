@@ -668,6 +668,14 @@ fn validate_enrichment(raw: grammar::EnrichmentRaw) -> Result<EnrichmentConfig, 
                 "enrichment.price_per_million_output_tokens",
                 raw.price_per_million_output_tokens,
             )?,
+            per_million_cached_input_tokens: price(
+                "enrichment.price_per_million_cached_input_tokens",
+                raw.price_per_million_cached_input_tokens,
+            )?,
+            per_million_cache_write_tokens: price(
+                "enrichment.price_per_million_cache_write_tokens",
+                raw.price_per_million_cache_write_tokens,
+            )?,
             ..Prices::default()
         },
     })
@@ -810,7 +818,7 @@ mod tests {
 
     /// A minimal valid profile setup: one endpoint, a dense and a bm25 chunk vector, a document
     /// vector, one index and one profile; `extra` is appended.
-    const BASE: &str = "[embeddings.e]\nmodel = \"m\"\n\
+    const BASE: &str = "[embeddings.e]\nmodel = \"m\"\ndimensions = 4\n\
         [vectors.body]\ntype = \"dense\"\nlevel = \"chunk\"\nembedding = \"e\"\n\
         [vectors.keywords]\ntype = \"bm25\"\nlevel = \"chunk\"\n\
         [vectors.paper]\ntype = \"dense\"\nlevel = \"document\"\nembedding = \"e\"\n\
@@ -830,7 +838,7 @@ mod tests {
     #[test]
     fn prices_and_the_usage_namespace_are_validated() {
         let priced = with_base(
-            "[embeddings.e2]\nmodel = \"m2\"\nprice_per_million_tokens = 0.02\n\
+            "[embeddings.e2]\nmodel = \"m2\"\ndimensions = 4\nprice_per_million_tokens = 0.02\n\
              [rerankers.r]\nbase_url = \"http://x\"\nmodel = \"r\"\nprice_per_thousand_searches = 2\n\
              [enrichment]\nmodel = \"g\"\nprice_per_million_input_tokens = 0.1\nprice_per_million_output_tokens = 0.4\n\
              [usage]\nlog = false\n",
@@ -841,15 +849,26 @@ mod tests {
         assert_eq!(book.prices(Kind::Rerank, "r", "r").and_then(|p| p.per_thousand_searches), Some(2.0), "an integer");
         let enrichment = book.prices(Kind::Enrichment, ENRICHMENT_ENDPOINT, "g").expect("enrichment prices");
         assert_eq!(enrichment.per_million_output_tokens, Some(0.4));
+        let cached = with_base(
+            "[enrichment]\nmodel = \"g\"\nprice_per_million_input_tokens = 0.1\n\
+             price_per_million_cached_input_tokens = 0.025\nprice_per_million_cache_write_tokens = 0.125\n",
+        )
+        .expect("cache prices");
+        let book = cached.price_book();
+        let prices = book.prices(Kind::Enrichment, ENRICHMENT_ENDPOINT, "g").expect("enrichment prices");
+        assert_eq!(
+            (prices.per_million_cached_input_tokens, prices.per_million_cache_write_tokens),
+            (Some(0.025), Some(0.125))
+        );
         assert!(priced.usage_log().is_none(), "log = false");
 
         for (bad, needle) in [
             (
-                "[embeddings.e2]\nmodel = \"m\"\nprice_per_million_tokens = -1\n",
+                "[embeddings.e2]\nmodel = \"m\"\ndimensions = 4\nprice_per_million_tokens = -1\n",
                 "embeddings.e2.price_per_million_tokens",
             ),
             (
-                "[embeddings.e2]\nmodel = \"m\"\nprice_per_million_tokens = nan\n",
+                "[embeddings.e2]\nmodel = \"m\"\ndimensions = 4\nprice_per_million_tokens = nan\n",
                 "embeddings.e2.price_per_million_tokens",
             ),
             (
@@ -860,9 +879,17 @@ mod tests {
                 "[enrichment]\nmodel = \"g\"\nprice_per_million_output_tokens = inf\n",
                 "enrichment.price_per_million_output_tokens",
             ),
+            (
+                "[enrichment]\nmodel = \"g\"\nprice_per_million_cached_input_tokens = -0.1\n",
+                "enrichment.price_per_million_cached_input_tokens",
+            ),
+            (
+                "[enrichment]\nmodel = \"g\"\nprice_per_million_cache_write_tokens = nan\n",
+                "enrichment.price_per_million_cache_write_tokens",
+            ),
             ("[usage]\ncurrency = \"USD\"\n", "currency"),
             ("[usage]\nprice = 1\n", "price"),
-            ("[embeddings.e2]\nmodel = \"m\"\nprice = 1\n", "price"),
+            ("[embeddings.e2]\nmodel = \"m\"\ndimensions = 4\nprice = 1\n", "price"),
         ] {
             rejected(bad, &[needle]);
         }
@@ -887,20 +914,20 @@ mod tests {
         .expect("full config");
         let endpoint = &full.profiles().embeddings["remote"];
         assert_eq!(endpoint.api, EmbeddingApi::Openai);
-        assert_eq!((endpoint.dimensions, endpoint.batch_size), (Some(768), 2048));
+        assert_eq!((endpoint.dimensions, endpoint.batch_size), (768, 2048));
         assert_eq!((endpoint.query_prefix.as_str(), endpoint.document_prefix.as_str()), ("query: ", "passage: "));
         let missing_key = full.embedding_api_key("remote").expect_err("EMB_KEY is unset");
         assert!(missing_key.to_string().contains("embeddings.remote.api_key_env"), "{missing_key}");
 
         for (bad, needle) in [
-            ("[embeddings.e2]\nbase_url = \"http://x\"\n", "model"),
+            ("[embeddings.e2]\nbase_url = \"http://x\"\ndimensions = 4\n", "model"),
             ("[embeddings.e2]\nmodel = \"m\"\ndimensions = 0\n", "embeddings.e2.dimensions"),
-            ("[embeddings.e2]\nmodel = \"m\"\nbatch_size = 2049\n", "embeddings.e2.batch_size"),
-            ("[embeddings.e2]\nmodel = \"m\"\nconcurrency = 0\n", "embeddings.e2.concurrency"),
-            ("[embeddings.e2]\nmodel = \"m\"\napi = \"grpc\"\n", "openai"),
-            ("[embeddings.e2]\nmodel = \"m\"\nbase_url = \"ftp://x\"\n", "embeddings.e2.base_url"),
-            ("[embeddings.E2]\nmodel = \"m\"\n", "[embeddings.E2]"),
-            ("[embeddings.e2]\nmodel = \"m\"\nembed_parts = []\n", "embed_parts"),
+            ("[embeddings.e2]\nmodel = \"m\"\ndimensions = 4\nbatch_size = 2049\n", "embeddings.e2.batch_size"),
+            ("[embeddings.e2]\nmodel = \"m\"\ndimensions = 4\nconcurrency = 0\n", "embeddings.e2.concurrency"),
+            ("[embeddings.e2]\nmodel = \"m\"\ndimensions = 4\napi = \"grpc\"\n", "openai"),
+            ("[embeddings.e2]\nmodel = \"m\"\ndimensions = 4\nbase_url = \"ftp://x\"\n", "embeddings.e2.base_url"),
+            ("[embeddings.E2]\nmodel = \"m\"\ndimensions = 4\n", "[embeddings.E2]"),
+            ("[embeddings.e2]\nmodel = \"m\"\ndimensions = 4\nembed_parts = []\n", "embed_parts"),
             ("[qdrant]\ncollection = \"zotero\"\n", "collection"),
             ("[qdrant]\nurl = \"nope\"\n", "url"),
             ("[embedding]\nmodel = \"m\"\n", "embedding"),
@@ -1029,7 +1056,13 @@ mod tests {
         let retrieval = config.retrieval().expect("profiles");
         assert_eq!(retrieval.default, "hybrid");
         let hybrid = &retrieval.profiles["hybrid"];
-        assert_eq!(hybrid.fusion, Some(Fusion::Rrf(Some(10))));
+        assert_eq!(
+            hybrid.fusion,
+            Some(Fusion::Rrf {
+                k: Some(10),
+                weights: Vec::new()
+            })
+        );
         assert_eq!(hybrid.prefetch[1].candidates, 80);
         assert!(hybrid.prefetch.iter().all(|branch| branch.level == Level::Chunk));
         let rerank = hybrid.rerank.as_ref().expect("rerank");
@@ -1091,6 +1124,80 @@ mod tests {
             &["rerankers.r.concurrency"],
         );
         rejected("[rerankers.r]\nbase_url = \"http://x\"\nmodel = \"m\"\napi = \"jina\"\n", &["cohere"]);
+    }
+
+    #[test]
+    fn rerank_thresholds_default_per_reranker_and_override_per_profile() {
+        let config = with_base(
+            "[rerankers.bge]\nbase_url = \"http://x\"\nmodel = \"bge\"\nmin_relevance = 0.3\n\
+             [rerankers.raw]\nbase_url = \"http://x\"\nmodel = \"logits\"\n\
+             [retrieval]\ndefault = \"base\"\n\
+             [retrieval.base]\ndescription = \"d\"\nindex = \"main\"\nprefetch = [{ vector = \"body\" }]\n\
+             rerank = { reranker = \"bge\" }\n\
+             [retrieval.strict]\ndescription = \"d\"\nindex = \"main\"\nprefetch = [{ vector = \"body\" }]\n\
+             rerank = { reranker = \"bge\", min_relevance = 0.5 }\n\
+             [retrieval.logits]\ndescription = \"d\"\nindex = \"main\"\nprefetch = [{ vector = \"body\" }]\n\
+             rerank = { reranker = \"raw\", min_relevance = -2.5 }\n\
+             [retrieval.unfiltered]\ndescription = \"d\"\nindex = \"main\"\nprefetch = [{ vector = \"body\" }]\n\
+             rerank = { reranker = \"raw\" }\n",
+        )
+        .expect("valid");
+        let threshold = |name: &str| {
+            config.retrieval().expect("profiles").profiles[name].rerank.as_ref().expect("rerank").min_relevance
+        };
+        assert_eq!(threshold("base"), Some(0.3), "the reranker's default");
+        assert_eq!(threshold("strict"), Some(0.5), "the profile's override");
+        assert_eq!(threshold("logits"), Some(-2.5), "logits are not range-checked");
+        assert_eq!(threshold("unfiltered"), None);
+
+        let profile = |body: &str| {
+            format!(
+                "[rerankers.bge]\nbase_url = \"http://x\"\nmodel = \"bge\"\n\
+                 [retrieval]\ndefault = \"p\"\n[retrieval.p]\ndescription = \"d\"\nindex = \"main\"\n{body}\n"
+            )
+        };
+        rejected(
+            &profile("prefetch = [{ vector = \"body\" }]\nmin_relevance = 0.4"),
+            &["retrieval.p", "min_relevance"],
+        );
+        rejected(
+            &profile("prefetch = [{ vector = \"body\" }]\nrerank = { reranker = \"bge\", min_relevance = nan }"),
+            &["retrieval.p.rerank.min_relevance"],
+        );
+        rejected(
+            "[rerankers.r]\nbase_url = \"http://x\"\nmodel = \"m\"\nmin_relevance = inf\n",
+            &["rerankers.r.min_relevance"],
+        );
+        rejected("[embeddings.e2]\nmodel = \"m\"\ndimensions = 4\nmin_relevance = 0.4\n", &["min_relevance"]);
+    }
+
+    #[test]
+    fn rrf_weights_need_rrf_and_one_positive_weight_per_prefetch() {
+        use crate::semantic::qdrant::Fusion;
+        let profile = |body: &str| {
+            format!("[retrieval]\ndefault = \"p\"\n[retrieval.p]\ndescription = \"d\"\nindex = \"main\"\n{body}\n")
+        };
+        let two = "prefetch = [{ vector = \"body\" }, { vector = \"keywords\" }]";
+        let config = with_base(&profile(&format!("{two}\nfusion = \"rrf\"\nrrf_k = 10\nrrf_weights = [3, 1.5]")))
+            .expect("valid");
+        assert_eq!(
+            config.retrieval().expect("profiles").profiles["p"].fusion,
+            Some(Fusion::Rrf {
+                k: Some(10),
+                weights: vec![3.0, 1.5]
+            })
+        );
+        for body in [
+            format!("{two}\nfusion = \"rrf\"\nrrf_weights = [1, 2, 3]"),
+            format!("{two}\nfusion = \"rrf\"\nrrf_weights = [1]"),
+            format!("{two}\nfusion = \"rrf\"\nrrf_weights = [1, 0]"),
+            format!("{two}\nfusion = \"rrf\"\nrrf_weights = [1, -1]"),
+            format!("{two}\nfusion = \"rrf\"\nrrf_weights = [1, inf]"),
+            format!("{two}\nfusion = \"dbsf\"\nrrf_weights = [1, 2]"),
+            "prefetch = [{ vector = \"body\" }]\nrrf_weights = [1]".to_owned(),
+        ] {
+            rejected(&profile(&body), &["retrieval.p.rrf_weights"]);
+        }
     }
 
     #[test]

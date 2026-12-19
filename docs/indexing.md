@@ -83,10 +83,10 @@ least one selector, `status` and `item list` default to `--all`.
 |---|---|
 | `--all` | every PDF attachment in the configured library |
 | `--collection NAME_OR_KEY...` | the items of collections given by key or exact name, including their subcollections |
-| `--item KEY_OR_TITLE...` | items by item key or exact title |
+| `--item KEY_OR_TITLE...` | items by item key, citation key (Zotero's `citationKey` field, exact) or exact title, tried in that order; a citation key several items share is an error |
 
 ```bash
-laboro index sync --collection "Thesis" "Reading group" --item ABCD1234 EFGH5678
+laboro index sync --collection "Thesis" "Reading group" --item ABCD1234 EFGH5678 heintzmann2023sim
 laboro index sync --item $(laboro item list --collection Thesis --json | jq -r '.[] | select(.itemType == "journalArticle") | .key')
 ```
 
@@ -155,35 +155,115 @@ the MCP server take no lock, so you can search while a sync runs.
 ## Progress output
 
 `extract`, `sync`, `rebuild`, `eval` and `search` start with a header on stderr
-naming the configuration file, the Zotero library, the Qdrant URL, the indexes
-with their collections and vectors, the embedding endpoints, the MinerU URL and
-tier, whether enrichment is on, and how many
-requests each service may have in flight.
+naming the configuration file, the Zotero library, the Qdrant URL, the MinerU
+URL and tier, whether enrichment is on, and how many requests each service
+works on at once. Indexes and embedding endpoints are trees, one setting per
+line, so that the header does not wrap; on a terminal, lines longer than its
+width are cut:
+
+```text
+laboro index sync
+  configuration  /Users/me/.config/laboro/config.toml
+  zotero         library users/0, local API http://localhost:23119/api/
+  qdrant         http://localhost:6334/
+  indexes
+  └─ main → laboro_main
+     ├─ body      qwen3, context: title, headings
+     └─ keywords  bm25 (english)
+  embeddings
+  └─ qwen3  qwen3-embedding:0.6b at http://localhost:11434/v1, batch 32, 4 at a time
+  mineru         http://127.0.0.1:8000/, tier standard, 2 at a time
+  enrichment     gemma4:e2b, 4 at a time
+```
 
 While the commands plan (and while `index status` collects its report), a
 spinner names the current step: connecting to Zotero, listing the library,
 inspecting attachments n/N, connecting to Qdrant, reading the collection state,
 checking the MinerU server, counting pages, scanning the caches.
 
-Then, in a terminal, there is one bar per stage and an overall bar:
+Then, in a terminal with several attachments to index, there is a bar per
+working stage, an overall row and a line per attachment in flight:
 
 ```text
- extract [=====>                  ]     41/183   pages        Diffusion models fo… (22 p), Neural radiance… (~31 p)
-  enrich [===========>            ]     88/190   chunks       Structured illumin… (13 p)
-   embed [===========>            ]    159/319   chunks       08 - Structured il… (13 p), 05 - An LED-Based… (22 p), +2 more
-   write [==========>             ]      3/7     attachments  11 - Inferring the… (8 p)
- overall [======>                 ]     26/91    pages        28.0s elapsed, about 1m 09s left
+extract [==>                     ]      36/394 pages     6m 22s left
+ enrich [=============>          ]      60/106 requests  22.8s left
+  embed [========================]       60/60 chunks
+overall [==>                     ]     9%  54.6s elapsed, 9m 11s left
+✓  54.0s  Structured illumination microscopy with unknown patterns…  14 p  extracted ✓, enriched ✓, embedded ✓
+⠋  54.6s  Neural radiance fields for view synthesis [EFGH5678]  22 p  extracted ✓, enriching 20/66
+⠋  24.6s  A thesis on phase retrieval [IJKL9012]  ~300 p  extracting
+⠋   2.6s  Diffusion models for inverse problems [MNOP3456]  31 p  queued
 ```
 
-Each stage bar lists up to three attachments it is working on, with their page
-counts (`~` marks an estimate), and `+N more`. The overall bar counts pages,
-not attachments, because a 40-page paper is far more work than a 4-page one. A
-page count is read from the local PDF, from the cached MinerU result, or
-estimated from the file size (about 100 KB per page) until MinerU reports the
-real one. The time left is the larger of what the extraction stage still needs
-at its current rate and what the whole run needs at its overall rate. One
-result line per attachment scrolls above the bars, in the order attachments
-finish, and a table of the counts and the total time ends the run.
+- **extract** counts the pages extracted of the pages to extract, not
+  attachments, because a 300-page thesis is far more work than a 10-page
+  paper. A page count is read from the local PDF, from the cached MinerU
+  result, or estimated from the file size (about 100 KB per page, `~` marks
+  it) until MinerU reports the real one.
+- **enrich** counts the enrichment requests done of those queued so far, and
+  **embed** the chunks embedded of those queued so far; an attachment queues
+  its requests and chunks once it is chunked. A request or chunk answered from
+  a cache counts as done.
+- Writing to Qdrant has no bar: an attachment's upsert and the deletion of its
+  stale points take milliseconds.
+- **overall** shows the elapsed time as a share of the estimated total time
+  (elapsed ÷ (elapsed + time left)), the elapsed time and the time left.
+- Below, each attachment in flight has a line in the order it was queued: a
+  spinner, how long ago it was queued, its title in italics, its pages and its
+  stages. MinerU lists it as `queued` until it starts parsing it, then
+  `extracting`, then `extracted ✓`, followed by `enriching 20/66` and
+  `embedding 5/100`, each ending with ✓. When the attachment is written, the
+  spinner becomes ✓ (✗ when it failed), its clock stops, and the line fades
+  and leaves the list. When the list is longer than the terminal, it ends
+  with `+N more`.
+
+With one attachment to index there are no bars: its pages would only jump from
+0 to all at the end. Its line and the elapsed time show what it is doing.
+
+Times share one format with `index status`: `12.3s`, `4m 05s`, `2h 03m`. The
+display redraws every 100 ms, so clocks, spinners and waves move smoothly. One
+result line per attachment
+scrolls above the display, in the order attachments finish, and a table of the
+counts and the total time ends the run.
+
+`index extract` shows the extract bar and the attachment lines; `index eval` a
+bar over the queries with their time left and the queries in flight with their
+profile.
+
+### How the time left is estimated
+
+Only what the run has measured is used; nothing is assumed from benchmarks or
+defaults. Until a stage has completed some work, its bar is a moving wave and
+it has no time left; likewise a queue that has received nothing yet. Until
+every running stage is measured, the overall row shows a wave and `no estimate
+yet`.
+
+- **Extraction:** the seconds per page of the MinerU tasks that finished, from
+  the first status poll that saw the task parsing to its result, times the
+  pages left, divided by `[mineru].concurrency` (at most the documents left).
+  MinerU reports no progress within a document, so a document counts when its
+  result arrives; time spent uploading it or waiting in MinerU's queue is not
+  counted.
+- **Enrichment and embedding:** the working time per request or chunk, from the
+  moment a request gets its slot of the service's limit to its answer, times
+  the requests or chunks left, divided by `[enrichment].concurrency` or
+  `[embeddings.NAME].concurrency`. Each embedding endpoint is measured on its
+  own, at its own rate and limit, and the embedding time left is the sum over
+  the endpoints. Time spent waiting in the queue, for example for the next attachment to be
+  extracted, is not work. A batch's time is divided over its chunks, and cache
+  hits count as done in no time.
+- **Overall:** the stages form a pipeline. Extraction ends when its time left
+  is up. Enrichment ends at the later of two times: when extraction ends plus
+  the enrichment of the last attachment it extracts, and when all its work
+  still to come is done at its rate. Its work still to come is what is queued
+  plus, for the attachments not chunked yet, their pages times the requests
+  per page measured so far. Embedding follows enrichment the same way, and the
+  time left is the end of the last stage the run has. When extraction is the
+  bottleneck, the time left is extraction's plus the enrichment and embedding
+  of the last attachment.
+
+The time left is recomputed after every completion, so it moves; the
+percentage on the overall row never moves back.
 
 Piped or redirected, stderr gets the same header, result lines and summary as
 plain lines without control sequences:
@@ -307,6 +387,10 @@ attachment_key = "ABCD1234"   # or item_key
 pages = [3]                   # 1-based; a hit on any of these pages counts
 contains = "phase"            # optional substring the passage must contain
 kind = "equation"             # optional label; recall@10 is reported per kind
+
+[[query]]
+text = "What is the boiling point of tungsten?"
+answer = false                # the library holds no answer: no item, attachment or pages
 ```
 
 A chunk hit matches a query when it is from the same item or attachment, its
@@ -317,14 +401,20 @@ paper, not the passage. The rank of the first matching hit is the query's rank;
 `--limit` (default 20) is the number of hits retrieved and the largest rank that
 counts.
 
-- **recall@k** is the share of queries whose rank is *k* or better.
-- **MRR** (mean reciprocal rank) averages 1/rank over all queries, counting a
-  miss as 0: 1.0 means every answer was the first hit.
-- **nDCG@10** averages 1/log2(1 + rank) over all queries, counting a rank above
-  10 or a miss as 0. With one relevant answer per query, it rewards rank 1
+- **recall@k** is the share of answerable queries whose rank is *k* or better.
+- **MRR** (mean reciprocal rank) averages 1/rank over the answerable queries,
+  counting a miss as 0: 1.0 means every answer was the first hit.
+- **nDCG@10** averages 1/log2(1 + rank) over the answerable queries, counting a
+  rank above 10 or a miss as 0. With one relevant answer per query, it rewards rank 1
   fully, rank 2 with 0.63 and rank 10 with 0.29.
 - **latency** is the wall time of each query, embedding, fusion and rerank
   included; the 95th percentile is the nearest rank.
+- **empty answerable** counts the answerable queries that returned no hits,
+  because a [relevance threshold](search.md#relevance-threshold) dropped them
+  all; they are misses in recall, MRR and nDCG. The query's rank shows `empty`.
+- **abstained** counts the `answer = false` queries that correctly returned no
+  hits. A threshold is well chosen when it abstains on most unanswerable
+  queries and empties few answerable ones.
 
 To compare setups, define them as indexes or vectors of one configuration file
 and as profiles over them, and run `index eval --all-profiles`. The [Benchmarks](benchmarks.md#retrieval) page shows
@@ -344,11 +434,21 @@ price_per_million_tokens = 0.02
 [enrichment]
 price_per_million_input_tokens = 0.10
 price_per_million_output_tokens = 0.40
+price_per_million_cached_input_tokens = 0.025   # default: the input price
+price_per_million_cache_write_tokens = 0.125    # default: the input price
 
 [rerankers.cohere]
 price_per_thousand_searches = 2.0   # providers bill searches or tokens; set either or both
 price_per_million_tokens = 0.05
 ```
+
+Chat providers report the prompt tokens they read from their prompt cache
+(`usage.prompt_tokens_details.cached_tokens`) and, for explicit caching
+(OpenRouter), those they wrote to it (`cache_write_tokens`). Both are parts of
+the prompt tokens: Laboro records them with the rest and prices them at the
+cached and cache-write prices, which default to the input price, so nothing
+changes until you set them. Reports show them next to the input tokens when
+there are any, e.g. `47.9K in (12K cached), 15.5K out`.
 
 Without a price, reports show the tokens and an `unknown` cost. A cost the
 provider reported is used as is and marked `(reported)`. Prices are applied when

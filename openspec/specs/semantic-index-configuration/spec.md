@@ -157,7 +157,7 @@ When `LABORO_CONFIG_DIR` is set and non-empty and `--config` is not given, the a
 - **THEN** loading fails with an error naming the key
 
 ### Requirement: Embedding endpoints SHALL be named
-`[embeddings.NAME]` SHALL describe one endpoint and model: `api` (adapter, `openai` in this change), `base_url`, `model` (required), `api_key_env`, `dimensions`, `batch_size` (1–2048, default 32), `concurrency`, `query_prefix` and `document_prefix`. Names SHALL be lowercase letters, digits, `-` and `_`.
+`[embeddings.NAME]` SHALL describe one endpoint and model: `api` (adapter, `openai` in this change), `base_url`, `model` (required), `api_key_env`, `dimensions` (required, a positive integer: the vector size, sent with every request; a response of another size fails the request), `batch_size` (1–2048, default 32), `concurrency`, `query_prefix` and `document_prefix`. Names SHALL be lowercase letters, digits, `-` and `_`.
 
 #### Scenario: Two models
 - **WHEN** `[embeddings.qwen3]` and `[embeddings.nomic]` are configured
@@ -166,6 +166,10 @@ When `LABORO_CONFIG_DIR` is set and non-empty and `--config` is not given, the a
 #### Scenario: Unknown adapter
 - **WHEN** `api = "grpc"`
 - **THEN** loading fails, listing the accepted adapters
+
+#### Scenario: Dimensions missing
+- **WHEN** `[embeddings.qwen3]` has no `dimensions`
+- **THEN** loading fails, naming `dimensions`
 
 ### Requirement: Vectors SHALL be named compositions
 `[vectors.NAME]` SHALL declare `type` (`dense` or `bm25`) and `level` (`chunk` or `document`). A `dense` vector SHALL name an embedding endpoint in `embedding`. Chunk-level vectors SHALL accept `blocks` (MinerU block types, default all kept) and `context` (from `title`, `headings`, `enrichment`, `references`, `abstract`; default none). Document-level vectors SHALL accept `fields` (Zotero field names of the payload, `tags`, `creators` and `year`; default `title` and `abstractNote`).
@@ -253,3 +257,24 @@ A profile's `documents` SHALL be `{vector, candidates}` with a document-level ve
 #### Scenario: Web-only writes
 - **WHEN** `write_backend = "web"` and Zotero is running with a write-capable local API
 - **THEN** writes go through the web API
+
+### Requirement: Rerank thresholds SHALL be configurable per reranker and profile
+`[rerankers.NAME]` SHALL accept an optional finite `min_relevance`, and a profile's `rerank` table SHALL accept one that overrides it for that profile. `min_relevance` outside a `rerank` table or reranker SHALL fail loading. Thresholds SHALL NOT be part of any fingerprint.
+
+#### Scenario: Threshold without rerank
+- **WHEN** a profile without `rerank` sets `min_relevance`
+- **THEN** loading fails, naming the key
+
+### Requirement: RRF weights SHALL match the prefetches
+`[retrieval.NAME].rrf_weights` SHALL be accepted only with `fusion = "rrf"`, SHALL hold one positive finite number per prefetch, and SHALL fail loading otherwise, naming the key.
+
+#### Scenario: Wrong count
+- **WHEN** a profile with two prefetches sets `rrf_weights = [1, 2, 3]`
+- **THEN** loading fails, naming `rrf_weights`
+
+### Requirement: Enrichment SHALL accept cache prices
+`[enrichment]` SHALL accept optional non-negative `price_per_million_cached_input_tokens` and `price_per_million_cache_write_tokens` in US dollars, each defaulting to `price_per_million_input_tokens`. They SHALL NOT be part of any fingerprint.
+
+#### Scenario: Only the input price
+- **WHEN** `[enrichment]` sets only `price_per_million_input_tokens = 0.1`
+- **THEN** cached and cache-write tokens are priced at 0.1 per million
