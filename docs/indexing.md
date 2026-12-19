@@ -280,7 +280,8 @@ yet`.
   the last download follows. When the uploads or downloads are slower than
   parsing, they set the time instead. Until each phase that still has work has
   been measured once (in practice: until the first result has been
-  downloaded), there is no estimate. MinerU reports no progress within a
+  downloaded), there is no estimate, and neither while an attachment parses
+  for longer than its pages measure. MinerU reports no progress within a
   document, so a document's pages count when its result arrives.
 - **Enrichment and embedding:** the working time per request or chunk, from the
   moment a request gets its slot of the service's limit to its answer, times

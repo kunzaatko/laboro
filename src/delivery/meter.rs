@@ -752,13 +752,17 @@ impl Meter {
             first
         };
 
-        // Parsing: the pages MinerU has not parsed, less the work done on the ones it parses.
+        // Parsing: the pages MinerU has not parsed, less the work done on the ones it parses. A
+        // document parsing longer than its pages measure has no estimate left.
         let unparsed: Vec<&&Target> = waiting.iter().filter(|target| target.mineru.parsed.is_none()).collect();
         let mut parsing = 0.0;
         for target in &unparsed {
             let work = timed(f64::from(target.pages), rates.page)?;
             let done = target.mineru.parsing.map_or(0.0, |start| since(start) / rates.parallel);
-            parsing += (work - done.min(work)).max(0.0);
+            if done > work {
+                return None;
+            }
+            parsing += work - done;
         }
         let last_parse = timed(mean(to_send_pages, to_send), rates.page)? * rates.parallel;
 
@@ -1092,6 +1096,8 @@ mod tests {
         // The 10-page one has been parsing for 10 s: half of its work is done.
         meter.mineru(2, MineruEvent::Parsing, t0 + secs(40));
         assert_eq!(stage(&meter.view(t0 + secs(50)), Track::Lane(Lane::Extract)).left, Some(secs(50)));
+        // Parsing it for longer than its 20 s leaves nothing measured to say how long it takes.
+        assert_eq!(stage(&meter.view(t0 + secs(61)), Track::Lane(Lane::Extract)).left, None);
     }
 
     #[test]

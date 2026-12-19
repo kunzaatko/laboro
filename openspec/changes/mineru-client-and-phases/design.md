@@ -51,7 +51,7 @@ For the documents still to extract:
 
 - `upload` = the bytes still to send ÷ the upload rate, less what running uploads have sent at that rate;
 - `first` = the shortest remaining upload, or 0 when MinerU already holds a document it has not parsed;
-- `processing` = pages not yet parsed × seconds per page, less, for each document being parsed, its time running ÷ `c` (capped at its own work);
+- `processing` = pages not yet parsed × seconds per page, less, for each document being parsed, its time running ÷ `c`. A document parsing longer than its pages measure makes the estimate unknown until it ends (*revised after the live run:* capping it showed `≈ 0.0s left` for minutes);
 - `last_processing` = the mean pages of the documents not yet uploaded × seconds per page × `c`, 0 when all are uploaded;
 - `downloads` = the result bytes still to come ÷ the download rate, and `last_download` the mean of the documents not yet parsed.
 
