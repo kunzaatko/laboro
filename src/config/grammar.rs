@@ -101,6 +101,9 @@ pub(crate) struct McpRaw {
     /// The endpoint path (HTTP only).
     #[serde(default = "default_mcp_path")]
     pub(crate) path: String,
+    /// The most characters one content response (a document, a section, pages) returns.
+    #[serde(default = "default_max_response_chars")]
+    pub(crate) max_response_chars: usize,
 }
 
 impl Default for McpRaw {
@@ -109,6 +112,7 @@ impl Default for McpRaw {
             transport: McpTransport::default(),
             bind: default_mcp_bind(),
             path: default_mcp_path(),
+            max_response_chars: default_max_response_chars(),
         }
     }
 }
@@ -126,6 +130,10 @@ pub(crate) enum McpTransport {
 
 const fn default_mcp_bind() -> SocketAddr {
     SocketAddr::new(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST), 23120)
+}
+
+const fn default_max_response_chars() -> usize {
+    super::DEFAULT_MAX_RESPONSE_CHARS
 }
 
 fn default_mcp_path() -> String {

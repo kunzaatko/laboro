@@ -4,7 +4,7 @@
 //! [`LaboroServer`]) and its router handlers — the thin adapters that parse
 //! typed request parameters, delegate to the shared [`ZoteroDriver`] selection
 //! boundary, and wrap results into structured MCP responses. It also owns the
-//! result-shaping helpers (`success`, cursor/error mapping, write envelope
+//! result-shaping helpers (`success`, paging/error mapping, write envelope
 //! construction).
 //!
 //! ## Thin Adapter Rule (ARCHITECTURE.md invariant #1)
@@ -45,7 +45,8 @@ use crate::zotero::transport::ZoteroApiError;
 use crate::zotero::{ReadError, WriteOutcome, WriteOutcomeStatus};
 
 use super::models::*;
-use super::resources::{self, DocumentStore};
+use super::reading::{DocumentStore, Part, PartText};
+use super::resources;
 use crate::zotero::item_schema::ItemTypeCatalog;
 // =========================================================================
 // Server
@@ -94,6 +95,8 @@ pub struct ZoteroLibraryTools {
     translator: Result<Arc<TranslatorClient>, String>,
     /// Where `zotero_semantic_search` records what it spent; `None` disables the log.
     usage_log: Option<UsageLog>,
+    /// The most characters one document, section or page read returns (`[mcp].max_response_chars`).
+    pub(super) max_response_chars: usize,
 }
 
 impl ZoteroLibraryTools {
@@ -109,7 +112,14 @@ impl ZoteroLibraryTools {
             schema: Arc::default(),
             translator: Err("metadata translation is not configured".to_owned()),
             usage_log: None,
+            max_response_chars: crate::config::DEFAULT_MAX_RESPONSE_CHARS,
         }
+    }
+
+    /// Caps every document, section and page read at `chars` characters.
+    pub(crate) fn with_max_response_chars(mut self, chars: usize) -> Self {
+        self.max_response_chars = chars;
+        self
     }
 
     /// Records what semantic searches spend in the usage log.
@@ -215,6 +225,31 @@ impl ZoteroLibraryTools {
         }
     }
 
+    /// A graceful `zotero_read_document` result without text: no PDF to read, or no Zotero full
+    /// text. The reason is the summary and a warning.
+    fn document_missing(
+        &self,
+        source: &str,
+        attachment_key: Option<String>,
+        part: DocumentPart,
+        reason: String,
+    ) -> CallToolResult {
+        let result = ReadDocumentResult {
+            envelope: Envelope {
+                warnings: vec![reason.clone()],
+                ..Envelope::new(reason, self.library_context(source, None))
+            },
+            document: DocumentRead {
+                attachment_key,
+                part,
+                total_chars: 0,
+                offset: 0,
+                next_offset: None,
+            },
+        };
+        success(&result.envelope.summary, &result)
+    }
+
     /// Returns the active library identity for tool result context.
     fn library_context(&self, source: &str, library_version: Option<i64>) -> ToolContext {
         ToolContext {
@@ -222,45 +257,6 @@ impl ZoteroLibraryTools {
             source: source.to_owned(),
             library_version,
         }
-    }
-
-    /// Builds a [`GetAttachmentContentResult`] response. `warnings` is empty for a
-    /// normal result; the graceful "nothing to return" outcomes carry their
-    /// reason as a warning.
-    fn attachment_response(
-        &self,
-        source: &str,
-        library_version: Option<i64>,
-        summary: String,
-        attachment: AttachmentResult,
-        warnings: Vec<String>,
-    ) -> CallToolResult {
-        let result = GetAttachmentContentResult {
-            envelope: Envelope {
-                warnings,
-                ..Envelope::new(summary, self.library_context(source, library_version))
-            },
-            attachment,
-        };
-        success(&result.envelope.summary, &result)
-    }
-
-    /// Builds a graceful, non-error response indicating that the request did not
-    /// resolve to an attachment item.
-    ///
-    /// Used when the supplied `attachment_key` names a non-attachment item or a
-    /// parent item has no attachment children. Lets callers treat "no attachment
-    /// available" as a normal outcome rather than a hard MCP error.
-    fn no_attachment_result(&self, source: &str, requested_key: &str, reason: &str) -> CallToolResult {
-        self.attachment_response(
-            source,
-            None,
-            format!("No attachment available for {requested_key}"),
-            AttachmentResult::NoAttachment {
-                message: reason.to_owned(),
-            },
-            vec![reason.to_owned()],
-        )
     }
 }
 
@@ -339,7 +335,7 @@ impl ZoteroLibraryTools {
 }
 
 /// Children requests one search runs at a time.
-const CHILDREN_IN_FLIGHT: usize = 8;
+pub(super) const CHILDREN_IN_FLIGHT: usize = 8;
 
 /// Most keys one `zotero_get_items` call takes.
 const MAX_ITEM_KEYS: usize = 100;
@@ -431,7 +427,9 @@ impl ZoteroLibraryTools {
                        no hits with a summary saying no passage reached the threshold means the library holds \
                        nothing relevant, not a failure. Optional filters (item keys, item types, tags, \
                        collection, creator, year range) are ANDed; reference lists are excluded unless \
-                       include_bibliography is set. Use the returned item_key with zotero_get_items. Requires \
+                       include_bibliography is set. Use the returned item_key with zotero_get_items. For more \
+                       context, read a chunk hit's `section` URI (the section holding the passage) or the outline \
+                       of a document hit's attachment, with resources/read or zotero_read_document. Requires \
                        `laboro index sync` to have run.")]
     async fn zotero_semantic_search(
         &self,
@@ -470,9 +468,15 @@ impl ZoteroLibraryTools {
             Some(abstention) => format!("Found no hits matching '{query}': {abstention}"),
             None => format!("Found {} hit(s) matching '{query}' with profile {profile}", searched.hits.len()),
         };
+        let mut hits = searched.hits;
+        let mut warnings = Vec::new();
+        self.link_hits(&mut hits, &mut warnings).await;
         let result = SemanticSearchResult {
-            envelope: Envelope::new(summary, self.library_context("qdrant", None)),
-            hits: searched.hits,
+            envelope: Envelope {
+                warnings,
+                ..Envelope::new(summary, self.library_context("qdrant", None))
+            },
+            hits,
         };
         Ok(success(&result.envelope.summary, &result))
     }
@@ -593,151 +597,96 @@ impl ZoteroLibraryTools {
         Ok(success(&result.envelope.summary, &result))
     }
 
-    /// Gets attachment content (metadata, fulltext, file reference, or page text).
-    ///
-    /// Uses the active configured library.
-    #[tool(description = "Get attachment content (metadata, fulltext, file reference, or page text).")]
-    async fn zotero_get_attachment_content(
+    /// Reads one part of an attachment, as the attachment resources do.
+    #[tool(description = "Read a PDF attachment step by step, cheapest first. `part`: `outline` (the heading tree \
+                          with every section's position, pages, size in tokens and characters and its images, tables \
+                          and equations, plus the size of the whole document and of Zotero's full text; no body \
+                          text), `section` (one section by its outline position in `section`, e.g. `2.3`: its own \
+                          text and the summaries of its subsections), `pages` (`pages.start` to `pages.end`, \
+                          1-based), `document` (the whole extracted Markdown), `fulltext` (Zotero's own full text) \
+                          or `metadata` (the attachment record). A search hit's `section` URI \
+                          (`.../sections/{position}`) ends in the position to pass. Images appear as laboro:// links you can read as resources. A long text is cut at a \
+                          paragraph and ends with a notice: read on with the returned `next_offset` as `offset`. \
+                          `attachment_key` may be a regular item's key to read its first PDF. Extracted parts need \
+                          `laboro index sync` to have run.")]
+    async fn zotero_read_document(
         &self,
-        Parameters(params): Parameters<GetAttachmentContentParams>,
+        Parameters(params): Parameters<ReadDocumentParams>,
     ) -> Result<CallToolResult, McpError> {
-        let svc = self.read_service()?;
-        let source = svc.source_label();
-
-        // F6: Validate page field is only present for page_text mode.
-        if !matches!(params.content.kind, AttachmentContentKind::PageText) && params.page.is_some() {
-            return Err(McpError::invalid_params("page field is only valid when content.kind is page_text", None));
-        }
-
-        // F6: Validate page_text requires valid page range.
-        if matches!(params.content.kind, AttachmentContentKind::PageText) {
-            let page = params.page.as_ref().ok_or_else(|| {
-                McpError::invalid_params("page_text content mode requires page.start and page.end", None)
-            })?;
-            let start = page
-                .start
-                .ok_or_else(|| McpError::invalid_params("page_text content mode requires page.start", None))?;
-            let end =
-                page.end.ok_or_else(|| McpError::invalid_params("page_text content mode requires page.end", None))?;
-            if start == 0 || end == 0 {
-                return Err(McpError::invalid_params("page.start and page.end must be positive (1-based)", None));
-            }
-            if start > end {
-                return Err(McpError::invalid_params("page.start must be less than or equal to page.end", None));
-            }
-        }
-
-        // F10: Resolve the attachment target via the service layer.
-        let attachment_key = match params.target.kind {
-            AttachmentTargetKind::AttachmentKey => params.target.attachment_key.clone().ok_or_else(|| {
-                McpError::invalid_params("attachment_key is required when target.kind is attachment_key", None)
-            })?,
-            AttachmentTargetKind::ParentItem => {
-                let parent_key = params.target.parent_item_key.clone().ok_or_else(|| {
-                    McpError::invalid_params("parent_item_key is required when target.kind is parent_item", None)
-                })?;
-                match svc.resolve_attachment_target(&parent_key, params.target.selection_mode.clone()).await {
-                    Ok(key) => key,
-                    // A parent item with no attachment children (or no PDF when
-                    // `selection_mode` requires one) is a normal state, not an
-                    // error — report it gracefully.
-                    Err(e) if is_no_attachment(&e) => {
-                        let reason = format!("No attachment resolved for parent item {parent_key}: {}", e.0);
-                        return Ok(self.no_attachment_result(source, &parent_key, &reason));
-                    }
-                    Err(e) => return Err(map_read_error(e)),
+        let part =
+            match params.part {
+                DocumentPart::Outline => Part::Outline,
+                DocumentPart::Document => Part::Document,
+                DocumentPart::Fulltext => Part::Fulltext,
+                DocumentPart::Metadata => Part::Metadata,
+                DocumentPart::Section => {
+                    Part::Section(params.section.clone().filter(|section| !section.trim().is_empty()).ok_or_else(
+                        || McpError::invalid_params("part `section` needs `section`, e.g. \"2.1\"", None),
+                    )?)
                 }
-            }
-        };
-
-        // Fetch content based on content.kind.
-        let (attachment_result, library_version) = match params.content.kind {
-            kind @ (AttachmentContentKind::Metadata | AttachmentContentKind::FileReference) => {
-                let resp = svc.get_item(&attachment_key).await.map_err(map_read_error)?;
-                if resp.data.data.item_type != "attachment" {
-                    let reason = format!(
-                        "Item {attachment_key} is of type '{}' and is not an attachment",
-                        resp.data.data.item_type
-                    );
-                    return Ok(self.no_attachment_result(source, &attachment_key, &reason));
-                }
-                let item = resp.data;
-                let attachment = if matches!(kind, AttachmentContentKind::Metadata) {
-                    AttachmentResult::Metadata {
-                        item,
-                    }
-                } else {
-                    AttachmentResult::FileReference {
-                        item,
-                    }
-                };
-                (attachment, resp.library_version)
-            }
-
-            AttachmentContentKind::Fulltext => {
-                match svc.get_item_fulltext(&attachment_key).await {
-                    Ok(resp) => {
-                        // `SelectedReadService::get_item_fulltext` already maps to the
-                        // curated [`crate::zotero::contracts::FulltextContent`] contract;
-                        // no SDK type reaches this handler.
-                        let ft = resp.data;
-                        (
-                            AttachmentResult::Fulltext {
-                                content: ft.content.clone(),
-                                indexed_chars: ft.indexed_chars,
-                                indexed_pages: ft.indexed_pages,
-                                total_chars: ft.total_chars,
-                                total_pages: ft.total_pages,
-                            },
-                            resp.library_version,
-                        )
-                    }
-                    // The Zotero API returns 404 from `GET /items/{key}/fulltext`
-                    // when no full-text content is indexed for the item — a
-                    // normal, documented state (e.g. a PDF not yet OCR'd), not
-                    // an error. Report it as a structured result rather than a
-                    // hard MCP error, consistent with how `zotero_get_items`
-                    // `include.fulltext` downgrades the same condition to a
-                    // warning.
-                    Err(e) if is_no_fulltext(&e) => {
-                        let summary = format!("No full-text content is indexed for attachment {attachment_key}");
-                        return Ok(self.attachment_response(
-                            source,
+                DocumentPart::Pages => {
+                    let pages = params.pages.as_ref().ok_or_else(|| {
+                        McpError::invalid_params("part `pages` needs `pages` with `start` (and `end`)", None)
+                    })?;
+                    let end = pages.end.unwrap_or(pages.start);
+                    if pages.start == 0 || end < pages.start {
+                        return Err(McpError::invalid_params(
+                            "pages are 1-based and `end` must not be before `start`",
                             None,
-                            summary.clone(),
-                            AttachmentResult::NoFulltext {
-                                message: format!(
-                                    "No full-text content was found for attachment {attachment_key} \
-                                     (the Zotero API returned 404). The PDF may not have been OCR'd/indexed yet."
-                                ),
-                            },
-                            vec![summary],
                         ));
                     }
-                    Err(e) => return Err(map_read_error(e)),
+                    Part::Pages(pages.start, end)
                 }
-            }
-
-            AttachmentContentKind::PageText => {
-                return Ok(self.attachment_response(
-                    source,
-                    None,
-                    "Page text extraction not yet supported".to_string(),
-                    AttachmentResult::PageText {
-                        message: "page_text content mode requires the OCR pipeline (not yet implemented)".to_string(),
-                    },
-                    vec!["page_text not yet supported — OCR pipeline pending".to_string()],
-                ));
+            };
+        if params.section.is_some() && !matches!(part, Part::Section(_)) {
+            return Err(McpError::invalid_params("`section` is only valid with part `section`", None));
+        }
+        if params.pages.is_some() && !matches!(part, Part::Pages(..)) {
+            return Err(McpError::invalid_params("`pages` is only valid with part `pages`", None));
+        }
+        let source = self.read_service()?.source_label();
+        let attachment = match self.resolve_attachment(&params.attachment_key).await? {
+            Ok(attachment) => attachment,
+            Err(reason) => return Ok(self.document_missing(source, None, params.part, reason)),
+        };
+        let text = match self.part_text(&attachment, &part).await? {
+            PartText::Text(text) => text,
+            PartText::Missing(reason) => {
+                return Ok(self.document_missing(source, Some(attachment.key), params.part, reason));
             }
         };
-
-        Ok(self.attachment_response(
-            source,
-            library_version,
-            format!("Retrieved attachment content for {attachment_key}"),
-            attachment_result,
-            Vec::new(),
-        ))
+        let limit = self.max_response_chars;
+        let excerpt = super::reading::excerpt(&text, params.offset, limit)
+            .map_err(|error| McpError::invalid_params(error.to_string(), None))?;
+        let body = excerpt.render(limit, |next| format!("`zotero_read_document` with `offset` = {next}"));
+        let summary = match excerpt.next_offset() {
+            Some(next) => format!(
+                "Read {} of attachment {}: characters {} to {next} of {}; continue at offset {next}",
+                part_name(params.part),
+                attachment.key,
+                excerpt.offset,
+                excerpt.total
+            ),
+            None => format!(
+                "Read {} of attachment {} ({} characters)",
+                part_name(params.part),
+                attachment.key,
+                excerpt.total
+            ),
+        };
+        let result = ReadDocumentResult {
+            envelope: Envelope::new(summary, self.library_context(source, None)),
+            document: DocumentRead {
+                attachment_key: Some(attachment.key.clone()),
+                part: params.part,
+                total_chars: excerpt.total,
+                offset: excerpt.offset,
+                next_offset: excerpt.next_offset(),
+            },
+        };
+        let mut response = success(&result.envelope.summary, &result);
+        response.content.push(ContentBlock::text(body));
+        Ok(response)
     }
 
     // --- V1 Write tools ---
@@ -1213,7 +1162,7 @@ fn map_operation_error(error: OperationError) -> McpError {
 /// This is a normal, expected state (a PDF that has not been OCR'd/indexed),
 /// not a transport or configuration failure — callers route it to a graceful
 /// result rather than a hard error.
-fn is_no_fulltext(e: &ReadError) -> bool {
+pub(super) fn is_no_fulltext(e: &ReadError) -> bool {
     matches!(
         &e.0,
         ZoteroApiError::Api {
@@ -1223,25 +1172,16 @@ fn is_no_fulltext(e: &ReadError) -> bool {
     )
 }
 
-/// Returns `true` when a read error indicates that no attachment resolved from
-/// a parent item — i.e. the `Config` errors produced by
-/// [`SelectedReadService::resolve_attachment_target`] when a parent has no
-/// attachment children or no matching PDF.
-///
-/// This is a normal, expected state (e.g. a parent with no child attachments),
-/// not a transport or configuration failure — callers route it to a graceful
-/// result rather than a hard error.
-///
-/// The match is deliberately coupled to the exact messages emitted by
-/// `resolve_attachment_target` in `src/zotero/service.rs`; keep them in sync.
-fn is_no_attachment(e: &ReadError) -> bool {
-    matches!(
-        &e.0,
-        ZoteroApiError::Config(msg)
-            if msg.starts_with("No attachments found for parent item")
-                || msg.starts_with("No attachment found for parent item")
-                || msg.starts_with("No PDF attachment found for parent item")
-    )
+/// The part's name in summaries.
+fn part_name(part: DocumentPart) -> &'static str {
+    match part {
+        DocumentPart::Outline => "the outline",
+        DocumentPart::Section => "a section",
+        DocumentPart::Pages => "pages",
+        DocumentPart::Document => "the document",
+        DocumentPart::Fulltext => "Zotero's full text",
+        DocumentPart::Metadata => "the record",
+    }
 }
 
 /// Maps a [`ReadError`] to an MCP error response.
@@ -1716,29 +1656,50 @@ mod tests {
         assert_eq!(write_attachment_mock.calls(), 1, "write_attachments handler must trash through patch_item");
     }
 
+    fn read_params(key: &str, part: DocumentPart) -> ReadDocumentParams {
+        ReadDocumentParams {
+            attachment_key: key.into(),
+            part,
+            section: None,
+            pages: None,
+            offset: 0,
+        }
+    }
+
+    fn pdf_attachment(key: &str, parent: &str) -> types::Item {
+        serde_json::from_value(serde_json::json!({
+            "key": key, "version": 3,
+            "data": {"key": key, "itemType": "attachment", "contentType": "application/pdf", "title": "Full Text PDF",
+                "md5": "0123456789ABCDEF0123456789ABCDEF", "parentItem": parent, "creators": [], "tags": [],
+                "collections": []}
+        }))
+        .expect("attachment")
+    }
+
+    fn body_text(result: &CallToolResult) -> &str {
+        match result.content.get(2) {
+            Some(ContentBlock::Text(text)) => &text.text,
+            other => panic!("expected the part's text as the third block, got {other:?}"),
+        }
+    }
+
     #[tokio::test]
-    async fn attachment_fulltext_no_fulltext_404_is_graceful_not_error() {
-        // The Zotero API documents `404 Not Found` from `GET /items/{key}/fulltext`
-        // as the expected "no full-text content was found" response (e.g. a PDF
-        // that has not been OCR'd/indexed yet). `zotero_get_attachment_content`
-        // with `content.kind = fulltext` must surface that as a structured
-        // `NoFulltext` result with a warning — not as a hard JSON-RPC error —
-        // consistent with how `zotero_get_items` `include.fulltext` downgrades
-        // the same condition.
-        let api_key = "test-key";
+    async fn read_document_without_zotero_fulltext_is_graceful_not_error() {
+        // Zotero answers 404 from `GET /items/{key}/fulltext` when it has no full text, a normal state.
         let mock_server = httpmock::MockServer::start();
         mock_local_versions_ok(&mock_server);
-
+        let attachment = mock_server.get_item(|when, then| {
+            let key = "U7A79KB9".parse().expect("valid key");
+            when.library_type(types::LibraryType::Users).library_id(0).item_key(&key).zotero_api_version(3);
+            then.ok(&pdf_attachment("U7A79KB9", "PARENT01")).into_inner().header(LAST_MODIFIED_VERSION_HEADER, "3");
+        });
         let fulltext_not_found = mock_server.get_item_fulltext(|when, then| {
-            when.library_type(types::LibraryType::Users)
-                .library_id(0)
-                .item_key(&"U7A79KB9".parse().expect("valid key"))
-                .zotero_api_version(3);
+            let key = "U7A79KB9".parse().expect("valid key");
+            when.library_type(types::LibraryType::Users).library_id(0).item_key(&key).zotero_api_version(3);
             then.not_found();
         });
-
         let server = LaboroServer::connect_with_policies(
-            &config_at_urls(&mock_server.base_url(), &mock_server.base_url(), Some(api_key)),
+            &config_at_urls(&mock_server.base_url(), &mock_server.base_url(), Some("test-key")),
             TransportEnablement::all(),
             &no_throttle_no_backoff_policies(),
         )
@@ -1746,150 +1707,91 @@ mod tests {
         .expect("configure should succeed");
 
         let result = server
-            .zotero_get_attachment_content(Parameters(GetAttachmentContentParams {
-                target: AttachmentTarget {
-                    kind: AttachmentTargetKind::AttachmentKey,
-                    attachment_key: Some("U7A79KB9".into()),
-                    parent_item_key: None,
-                    selection_mode: AttachmentSelectionMode::default(),
-                },
-                content: AttachmentContent {
-                    kind: AttachmentContentKind::Fulltext,
-                },
-                page: None,
-            }))
+            .zotero_read_document(Parameters(read_params("U7A79KB9", DocumentPart::Fulltext)))
             .await
-            .expect("fulltext handler should return Ok (not a hard error)");
+            .expect("a graceful result");
 
-        // The handler must not produce an error result.
-        assert!(
-            result.is_error != Some(true),
-            "no-fulltext 404 must not become a hard MCP error, got: {:?}",
-            result.content
-        );
-
+        assert!(result.is_error != Some(true), "{:?}", result.content);
         let json = structured_json(&result);
-        assert_eq!(json["attachment"]["kind"], "NoFulltext", "full JSON: {json}");
-        assert!(
-            json["attachment"]["message"].as_str().unwrap().contains("404"),
-            "NoFulltext message should explain the 404: {json}"
-        );
+        assert_eq!(json["document"]["attachment_key"], "U7A79KB9", "full JSON: {json}");
+        assert_eq!(json["document"]["total_chars"], 0, "full JSON: {json}");
         assert_eq!(json["warnings"].as_array().map(Vec::len), Some(1), "full JSON: {json}");
-
-        assert_eq!(fulltext_not_found.calls(), 1, "fulltext handler must dispatch to get_item_fulltext");
+        assert_eq!((attachment.calls(), fulltext_not_found.calls()), (1, 1));
     }
 
     #[tokio::test]
-    async fn attachment_content_non_attachment_target_returns_graceful_no_attachment() {
-        // When `target.kind = attachment_key` names a non-attachment item (e.g.
-        // a journal article), `zotero_get_attachment_content` must NOT return it
-        // as attachment content — it should return a graceful `NoAttachment`
-        // result rather than pretending the item is an attachment.
-        let api_key = "test-key";
+    async fn read_document_of_a_regular_item_reads_its_first_pdf_or_reports_none() {
         let mock_server = httpmock::MockServer::start();
         mock_local_versions_ok(&mock_server);
-
-        let get_item_mock = mock_server.get_item(|when, then| {
-            when.library_type(types::LibraryType::Users)
-                .library_id(0)
-                .item_key(&"DE2W7A4Z".parse().expect("valid key"))
-                .zotero_api_version(3);
-            // The target is a journal article, NOT an attachment.
-            then.ok(&item("DE2W7A4Z", 11, "journalArticle", "Not an attachment"))
-                .into_inner()
-                .header(LAST_MODIFIED_VERSION_HEADER, "11");
-        });
-
+        for (parent, children) in [("DE2W7A4Z", vec![pdf_attachment("PDFKEY01", "DE2W7A4Z")]), ("EKB3IHEJ", vec![])] {
+            mock_server.get_item(|when, then| {
+                let key = parent.parse().expect("valid key");
+                when.library_type(types::LibraryType::Users).library_id(0).item_key(&key).zotero_api_version(3);
+                then.ok(&item(parent, 11, "journalArticle", "A paper"))
+                    .into_inner()
+                    .header(LAST_MODIFIED_VERSION_HEADER, "11");
+            });
+            mock_server.list_item_children(|when, then| {
+                let key = parent.parse().expect("valid key");
+                when.library_type(types::LibraryType::Users).library_id(0).item_key(&key).zotero_api_version(3);
+                then.ok(&children).into_inner().header(LAST_MODIFIED_VERSION_HEADER, "11");
+            });
+        }
         let server = LaboroServer::connect_with_policies(
-            &config_at_urls(&mock_server.base_url(), &mock_server.base_url(), Some(api_key)),
+            &config_at_urls(&mock_server.base_url(), &mock_server.base_url(), Some("test-key")),
             TransportEnablement::all(),
             &no_throttle_no_backoff_policies(),
         )
         .await
         .expect("configure should succeed");
 
-        let result = server
-            .zotero_get_attachment_content(Parameters(GetAttachmentContentParams {
-                target: AttachmentTarget {
-                    kind: AttachmentTargetKind::AttachmentKey,
-                    attachment_key: Some("DE2W7A4Z".into()),
-                    parent_item_key: None,
-                    selection_mode: AttachmentSelectionMode::default(),
-                },
-                content: AttachmentContent {
-                    kind: AttachmentContentKind::Metadata,
-                },
-                page: None,
-            }))
+        let read = server
+            .zotero_read_document(Parameters(read_params("DE2W7A4Z", DocumentPart::Metadata)))
             .await
-            .expect("handler should return Ok (not a hard error)");
+            .expect("the PDF's record");
+        assert_eq!(structured_json(&read)["document"]["attachment_key"], "PDFKEY01");
+        let record: serde_json::Value = serde_json::from_str(body_text(&read)).expect("the record as JSON");
+        assert_eq!(record["key"], "PDFKEY01");
 
-        assert!(
-            result.is_error != Some(true),
-            "non-attachment target must not become a hard error, got: {:?}",
-            result.content
-        );
-        let json = structured_json(&result);
-        assert_eq!(json["attachment"]["kind"], "NoAttachment", "full JSON: {json}");
-        assert!(
-            json["attachment"]["message"].as_str().unwrap().contains("not an attachment"),
-            "NoAttachment message should explain the type mismatch: {json}"
-        );
-        assert_eq!(json["warnings"].as_array().map(Vec::len), Some(1), "full JSON: {json}");
-        assert_eq!(get_item_mock.calls(), 1, "handler must dispatch to get_item");
+        let none = server
+            .zotero_read_document(Parameters(read_params("EKB3IHEJ", DocumentPart::Metadata)))
+            .await
+            .expect("a graceful result");
+        assert!(none.is_error != Some(true), "{:?}", none.content);
+        let json = structured_json(&none);
+        assert!(json["document"].get("attachment_key").is_none(), "full JSON: {json}");
+        assert!(json["summary"].as_str().is_some_and(|summary| summary.contains("no PDF")), "full JSON: {json}");
     }
 
     #[tokio::test]
-    async fn attachment_content_parent_with_no_attachments_is_graceful_no_attachment() {
-        // When `target.kind = parent_item` resolves to a parent that has no
-        // attachment children, `zotero_get_attachment_content` must return a
-        // graceful `NoAttachment` result rather than a hard error.
-        let api_key = "test-key";
+    async fn read_document_rejects_a_part_without_its_selector_before_reading() {
         let mock_server = httpmock::MockServer::start();
         mock_local_versions_ok(&mock_server);
-
-        let children_mock = mock_server.list_item_children(|when, then| {
-            when.library_type(types::LibraryType::Users)
-                .library_id(0)
-                .item_key(&"EKB3IHEJ".parse().expect("valid key"))
-                .zotero_api_version(3);
-            let empty: Vec<types::Item> = Vec::new();
-            then.ok(&empty).into_inner().header(LAST_MODIFIED_VERSION_HEADER, "20");
-        });
-
         let server = LaboroServer::connect_with_policies(
-            &config_at_urls(&mock_server.base_url(), &mock_server.base_url(), Some(api_key)),
+            &config_at_urls(&mock_server.base_url(), &mock_server.base_url(), Some("test-key")),
             TransportEnablement::all(),
             &no_throttle_no_backoff_policies(),
         )
         .await
         .expect("configure should succeed");
-
-        let result = server
-            .zotero_get_attachment_content(Parameters(GetAttachmentContentParams {
-                target: AttachmentTarget {
-                    kind: AttachmentTargetKind::ParentItem,
-                    attachment_key: None,
-                    parent_item_key: Some("EKB3IHEJ".into()),
-                    selection_mode: AttachmentSelectionMode::default(),
-                },
-                content: AttachmentContent {
-                    kind: AttachmentContentKind::FileReference,
-                },
-                page: None,
-            }))
-            .await
-            .expect("handler should return Ok (not a hard error)");
-
-        assert!(
-            result.is_error != Some(true),
-            "parent-with-no-attachments must not become a hard error, got: {:?}",
-            result.content
-        );
-        let json = structured_json(&result);
-        assert_eq!(json["attachment"]["kind"], "NoAttachment", "full JSON: {json}");
-        assert_eq!(json["warnings"].as_array().map(Vec::len), Some(1), "full JSON: {json}");
-        assert_eq!(children_mock.calls(), 1, "handler must dispatch to list_item_children");
+        for params in [
+            read_params("ATTACH01", DocumentPart::Section),
+            read_params("ATTACH01", DocumentPart::Pages),
+            ReadDocumentParams {
+                pages: Some(PageRange {
+                    start: 3,
+                    end: Some(2),
+                }),
+                ..read_params("ATTACH01", DocumentPart::Pages)
+            },
+            ReadDocumentParams {
+                section: Some("2".into()),
+                ..read_params("ATTACH01", DocumentPart::Document)
+            },
+        ] {
+            let error = server.zotero_read_document(Parameters(params)).await.expect_err("invalid");
+            assert_eq!(error.code, ErrorCode::INVALID_PARAMS);
+        }
     }
 
     #[tokio::test]
@@ -2055,7 +1957,9 @@ mod tests {
     use crate::semantic::mineru::{MineruConfig, MineruOcrMode, MineruTier};
     use crate::zotero::item_schema::FIXTURE_SCHEMA;
 
-    const STRUCTURED: &[u8] = include_bytes!("../../semantic/mineru/fixtures/structured_content.json");
+    /// A standard-tier result (see [`crate::semantic::mineru::outline`]'s tests).
+    const STRUCTURED: &[u8] = include_bytes!("../../semantic/mineru/fixtures/standard_structured_content.json");
+    const MINERU_MARKDOWN: &str = include_str!("../../semantic/mineru/fixtures/standard_markdown.md");
     const ATTACH_MD5: &str = "A1B2C3D4E5F60718293A4B5C6D7E8F90";
 
     fn mineru_config() -> MineruConfig {
@@ -2084,11 +1988,7 @@ mod tests {
         )
         .await
         .expect("configure")
-        .with_documents(resources::DocumentStore::new(
-            cache_dir,
-            &mineru_config(),
-            crate::semantic::mineru::chunker::ChunkingConfig::default(),
-        ))
+        .with_documents(DocumentStore::new(cache_dir, &mineru_config()))
     }
 
     fn mock_item(mock: &httpmock::MockServer, item: types::Item) {
@@ -2108,9 +2008,9 @@ mod tests {
     fn publish_cached(cache_dir: &std::path::Path, attachment_key: &str) {
         let key = CacheKey::derive(attachment_key, Some(&ATTACH_MD5.to_ascii_lowercase()), Some("flash"), "auto");
         let zip = test_zip(&[
-            ("markdown.md", b"# A Study of Things\n\nFull text."),
+            ("markdown.md", MINERU_MARKDOWN.as_bytes()),
             ("structured_content.json", STRUCTURED),
-            ("images/page_2_image_0.jpg", b"jpg"),
+            ("images/page_0_image_4.jpg", b"jpg"),
         ]);
         MineruCache::new(cache_dir).publish(&key, &zip).expect("publishes");
     }
@@ -2240,17 +2140,19 @@ mod tests {
         publish_cached(cache.path(), "ATTACHAB");
 
         let document = server.read_resource_uri("laboro://attachments/ATTACHAB/document").await.expect("document");
-        assert_eq!(text_of(&document), ("# A Study of Things\n\nFull text.", Some("text/markdown")));
+        let (text, mime) = text_of(&document);
+        assert_eq!(mime, Some("text/markdown"));
+        let linked = MINERU_MARKDOWN.replace("](images/", "](laboro://attachments/ATTACHAB/images/");
+        assert!(linked.starts_with(text.split("\n\n[Cut at").next().unwrap_or_default()), "MinerU's Markdown");
+        assert!(text.contains("![](laboro://attachments/ATTACHAB/images/page_0_image_4.jpg)"));
 
         let page = server.read_resource_uri("laboro://attachments/ATTACHAB/pages/1").await.expect("page");
         let (text, mime) = text_of(&page);
         assert_eq!(mime, Some("text/markdown"));
-        assert!(text.starts_with("# A Study of Things\n\n"), "{text}");
-        assert!(text.contains("\n\n## 1 Introduction\n\n"), "{text}");
-        assert!(!text.contains("Journal of Examples"), "page furniture is skipped");
+        assert!(text.starts_with("RESEARCH ARTICLE\n\n# An LED-Based"), "{text:.80}");
 
         let image =
-            server.read_resource_uri("laboro://attachments/ATTACHAB/images/page_2_image_0.jpg").await.expect("image");
+            server.read_resource_uri("laboro://attachments/ATTACHAB/images/page_0_image_4.jpg").await.expect("image");
         match &image.contents[0] {
             ResourceContents::BlobResourceContents {
                 blob,
@@ -2260,10 +2162,118 @@ mod tests {
             } => {
                 assert_eq!(blob, "anBn", "base64 of the entry bytes");
                 assert_eq!(mime_type.as_deref(), Some("image/jpeg"));
-                assert_eq!(uri, "laboro://attachments/ATTACHAB/images/page_2_image_0.jpg");
+                assert_eq!(uri, "laboro://attachments/ATTACHAB/images/page_0_image_4.jpg");
             }
             other => panic!("expected blob contents, got {other:?}"),
         }
+    }
+
+    #[tokio::test]
+    async fn sections_outline_and_continuations_read_alike_from_resources_and_the_tool() {
+        let mock = httpmock::MockServer::start();
+        let cache = tempfile::tempdir().expect("dir");
+        let server = resource_server(&mock, cache.path()).await.with_max_response_chars(4000);
+        mock_item(&mock, attachment("ATTACHAB"));
+        mock.get_item_fulltext(|when, then| {
+            let key = "ATTACHAB".parse().expect("valid key");
+            when.library_type(types::LibraryType::Users).library_id(0).item_key(&key).zotero_api_version(3);
+            then.not_found();
+        });
+        publish_cached(cache.path(), "ATTACHAB");
+
+        let outline = server.read_resource_uri("laboro://attachments/ATTACHAB/sections").await.expect("outline");
+        let (outline, _) = text_of(&outline);
+        assert!(outline.contains("\n  - `6.1` 4.1 Estimation of experimental phase shift — "), "{outline}");
+        assert!(outline.contains("Zotero full text (`laboro://attachments/ATTACHAB/fulltext`): none in Zotero"));
+
+        let section = server.read_resource_uri("laboro://attachments/ATTACHAB/sections/6").await.expect("section");
+        let (section, _) = text_of(&section);
+        assert!(section.starts_with("## 4 Estimation of the experimental parameters"), "{section:.80}");
+        assert!(section.contains("- `6.1` 4.1 Estimation"), "lists its subsection");
+        let tool = server
+            .zotero_read_document(Parameters(ReadDocumentParams {
+                section: Some("6".into()),
+                ..read_params("ATTACHAB", DocumentPart::Section)
+            }))
+            .await
+            .expect("the tool");
+        assert_eq!(body_text(&tool), section, "the tool and the resource return the same text");
+        let unknown = server.read_resource_uri("laboro://attachments/ATTACHAB/sections/9.9").await.expect_err("9.9");
+        assert!(unknown.message.contains("laboro://attachments/ATTACHAB/sections"), "points at the outline");
+
+        // The document is cut under the limit and continues by offset until it is complete.
+        let mut uri = "laboro://attachments/ATTACHAB/document".to_owned();
+        let mut reads = Vec::new();
+        loop {
+            let read = server.read_resource_uri(&uri).await.expect("document");
+            let (text, _) = text_of(&read);
+            assert!(text.chars().count() <= 4000);
+            reads.push(text.to_owned());
+            match text.rsplit_once("Continue with `") {
+                Some((_, next)) => uri = next.trim_end_matches("`.]").to_owned(),
+                None => break,
+            }
+        }
+        assert!(reads.len() > 2, "{} reads", reads.len());
+        assert!(uri.starts_with("laboro://attachments/ATTACHAB/document?offset="), "{uri}");
+        let offset: usize = uri.rsplit_once('=').and_then(|(_, offset)| offset.parse().ok()).expect("an offset");
+        let tool = server
+            .zotero_read_document(Parameters(ReadDocumentParams {
+                offset,
+                ..read_params("ATTACHAB", DocumentPart::Document)
+            }))
+            .await
+            .expect("the tool");
+        assert_eq!(structured_json(&tool)["document"]["offset"], offset);
+        assert_eq!(body_text(&tool), reads.last().map(String::as_str).unwrap_or_default());
+        let past = server.read_resource_uri("laboro://attachments/ATTACHAB/document?offset=999999").await;
+        assert_eq!(past.expect_err("past the end").code, ErrorCode::INVALID_PARAMS);
+    }
+
+    #[tokio::test]
+    async fn chunk_hits_link_the_section_that_holds_them() {
+        let mock = httpmock::MockServer::start();
+        let cache = tempfile::tempdir().expect("dir");
+        let server = resource_server(&mock, cache.path()).await;
+        publish_cached(cache.path(), "ATTACHAB");
+        let hit = |attachment: &str, headings: &[&str], page: u64| {
+            crate::semantic::search::hit_from_payload(
+                0.5,
+                &serde_json::json!({
+                    "index": {"level": "chunk"},
+                    "zotero": {"parent_item": {"key": "PARENT01"},
+                               "attachment": {"key": attachment, "md5": ATTACH_MD5}},
+                    "chunk": {"heading_path": headings, "pages": [page], "text": "..."}
+                }),
+            )
+            .expect("a hit")
+        };
+        let mut hits = vec![
+            hit("ATTACHAB", &["4 Estimation of the experimental parameters and SIM reconstruction"], 5),
+            hit(
+                "ATTACHAB",
+                &[
+                    "4 Estimation of the experimental parameters and SIM reconstruction",
+                    "4.1 Estimation of experimental phase shift",
+                ],
+                6,
+            ),
+            hit("ATTACHAB", &[], 1),
+            hit("UNCACHED", &["1 Introduction"], 1),
+        ];
+        let mut warnings = Vec::new();
+        server.link_hits(&mut hits, &mut warnings).await;
+        let sections: Vec<Option<&str>> = hits.iter().map(|hit| hit.section.as_deref()).collect();
+        assert_eq!(
+            sections,
+            [
+                Some("laboro://attachments/ATTACHAB/sections/6"),
+                Some("laboro://attachments/ATTACHAB/sections/6.1"),
+                Some("laboro://attachments/ATTACHAB/sections/0"),
+                None,
+            ]
+        );
+        assert!(warnings.is_empty(), "{warnings:?}");
     }
 
     #[tokio::test]
@@ -2313,9 +2323,14 @@ mod tests {
         assert!(error.message.contains("laboro index sync --item ATTACHCD"), "{}", error.message);
         assert!(!cache.path().join("mineru").exists(), "reading never writes the cache");
 
-        let error =
-            server.read_resource_uri("laboro://attachments/PARENTAB/document").await.expect_err("not attachment");
-        assert_eq!(error.code, ErrorCode::INVALID_PARAMS);
+        mock.list_item_children(|when, then| {
+            let key = "PARENTAB".parse().expect("valid key");
+            when.library_type(types::LibraryType::Users).library_id(0).item_key(&key).zotero_api_version(3);
+            then.ok(&Vec::<types::Item>::new()).into_inner().header(LAST_MODIFIED_VERSION_HEADER, "5");
+        });
+        let error = server.read_resource_uri("laboro://attachments/PARENTAB/document").await.expect_err("no PDF");
+        assert_eq!(error.code, ErrorCode::RESOURCE_NOT_FOUND);
+        assert!(error.message.contains("no PDF"), "{}", error.message);
     }
 
     #[tokio::test]

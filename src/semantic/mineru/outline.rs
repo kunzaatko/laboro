@@ -102,6 +102,7 @@ impl Outline {
     }
 
     /// The top-level sections (section `0` included).
+    #[cfg(test)]
     pub(crate) fn roots(&self) -> impl Iterator<Item = &Section> {
         self.sections.iter().filter(|section| section.level == 0)
     }

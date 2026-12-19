@@ -143,6 +143,8 @@ pub(crate) struct McpConfig {
     pub(crate) bind: SocketAddr,
     /// The endpoint path; HTTP only.
     pub(crate) path: String,
+    /// The most characters one content response returns; longer content is continued by offset.
+    pub(crate) max_response_chars: usize,
 }
 
 impl McpConfig {
@@ -168,6 +170,7 @@ impl McpConfig {
             transport,
             bind,
             path: self.path,
+            max_response_chars: self.max_response_chars,
         })
     }
 }
@@ -787,6 +790,12 @@ fn loopback_bind(key: &str, bind: SocketAddr) -> Result<SocketAddr, ConfigError>
     })
 }
 
+/// `[mcp].max_response_chars` when unset.
+pub(crate) const DEFAULT_MAX_RESPONSE_CHARS: usize = 20_000;
+
+/// The smallest `[mcp].max_response_chars`: room for a section heading, some text and a notice.
+const MIN_RESPONSE_CHARS: usize = 1000;
+
 fn validate_mcp(raw: grammar::McpRaw) -> Result<McpConfig, ConfigError> {
     let bind = loopback_bind("mcp.bind", raw.bind)?;
     let segment =
@@ -797,10 +806,19 @@ fn validate_mcp(raw: grammar::McpRaw) -> Result<McpConfig, ConfigError> {
             message: "mcp.path must be `/` followed by segments of letters, digits, `-`, `.`, `_` or `~`".to_owned(),
         });
     }
+    if raw.max_response_chars < MIN_RESPONSE_CHARS {
+        return Err(ConfigError::InvalidCrossField {
+            message: format!(
+                "mcp.max_response_chars must be at least {MIN_RESPONSE_CHARS}, got {}",
+                raw.max_response_chars
+            ),
+        });
+    }
     Ok(McpConfig {
         transport: raw.transport,
         bind,
         path: raw.path,
+        max_response_chars: raw.max_response_chars,
     })
 }
 
@@ -1386,11 +1404,16 @@ mod tests {
             "[mcp]\npath = \"/{name}\"\n",
             "[mcp]\ntransport = \"sse\"\n",
             "[mcp]\ntoken = \"x\"\n",
+            "[mcp]\nmax_response_chars = 10\n",
         ] {
             assert!(load(bad).is_err(), "{bad}");
         }
         let error = load("[mcp]\nbind = \"0.0.0.0:23120\"\n").err().map(|error| error.to_string());
         assert!(error.is_some_and(|message| message.contains("mcp.bind") && message.contains("authentication")));
+        let error = load("[mcp]\nmax_response_chars = 10\n").err().map(|error| error.to_string());
+        assert!(error.is_some_and(|message| message.contains("mcp.max_response_chars")));
+        let smaller = load("[mcp]\nmax_response_chars = 8000\n").expect("8000").mcp();
+        assert_eq!(smaller.max_response_chars, 8000);
     }
 
     #[test]

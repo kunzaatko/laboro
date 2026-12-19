@@ -149,65 +149,28 @@ pub(crate) struct SemanticSearchResult {
     pub hits: Vec<crate::semantic::search::SearchHit>,
 }
 
-/// Discriminated attachment content result.
-///
-/// The `kind` tag identifies which content mode was returned, matching the
-/// `content.kind` discriminator from the request.
+/// What `zotero_read_document` returned: the part's text is the second content block.
 #[derive(Debug, Clone, serde::Serialize, schemars::JsonSchema)]
-#[serde(tag = "kind")]
-pub(crate) enum AttachmentResult {
-    /// Attachment metadata (the attachment item itself).
-    Metadata {
-        item: crate::zotero::Item,
-    },
-    /// Full-text content extracted from the attachment.
-    Fulltext {
-        content: String,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        indexed_chars: Option<i64>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        indexed_pages: Option<i64>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        total_chars: Option<i64>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        total_pages: Option<i64>,
-    },
-    /// The attachment has no indexed full-text content (e.g. a PDF that has not
-    /// been OCR'd/indexed by Zotero yet).
-    ///
-    /// The Zotero API returns `404 Not Found` from `GET /items/{key}/fulltext`
-    /// when no full-text content is found for the item — a normal, expected
-    /// state rather than an error. This variant lets callers distinguish "no
-    /// fulltext yet" from a genuine retrieval failure.
-    NoFulltext {
-        message: String,
-    },
-    /// The target did not resolve to an attachment item — either the supplied
-    /// `attachment_key` names a non-attachment item (e.g. a journal article) or
-    /// the parent item has no attachment children (or no PDF when
-    /// `selection_mode` requires one).
-    ///
-    /// This is a normal, expected state rather than an error; callers can
-    /// distinguish "no attachment available" from a genuine retrieval failure.
-    NoAttachment {
-        message: String,
-    },
-    /// File reference info (the attachment item containing file metadata).
-    FileReference {
-        item: crate::zotero::Item,
-    },
-    /// Page-scoped text extraction (not yet supported in v1).
-    PageText {
-        message: String,
-    },
-}
-
-/// Result for `zotero_get_attachment_content`.
-#[derive(Debug, Clone, serde::Serialize, schemars::JsonSchema)]
-pub(crate) struct GetAttachmentContentResult {
+pub(crate) struct ReadDocumentResult {
     #[serde(flatten)]
     pub envelope: Envelope,
-    pub attachment: AttachmentResult,
+    pub document: DocumentRead,
+}
+
+/// Which part of which attachment was read, and where the text continues.
+#[derive(Debug, Clone, serde::Serialize, schemars::JsonSchema)]
+pub(crate) struct DocumentRead {
+    /// The attachment read (a regular item's key reads its first PDF); absent when none was found.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub attachment_key: Option<String>,
+    pub part: DocumentPart,
+    /// Characters of the part's whole text.
+    pub total_chars: usize,
+    /// The character the returned text starts at.
+    pub offset: usize,
+    /// Pass it as `offset` to read on; absent when the text is complete.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_offset: Option<usize>,
 }
 
 // =========================================================================
@@ -481,68 +444,50 @@ impl SemanticSearchParams {
     }
 }
 
-// --- Get attachment content params ---
+// --- Read document params ---
 
-/// How to resolve the attachment target.
-#[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
+/// What `zotero_read_document` returns of an attachment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize, serde::Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum AttachmentTargetKind {
-    AttachmentKey,
-    ParentItem,
-}
-
-/// How to select an attachment when targeting via parent item.
-///
-/// Domain contract owned by [`crate::zotero::contracts`]; re-exported so the
-/// MCP tool input schema and the Zotero service share one type.
-pub(crate) use crate::zotero::AttachmentSelectionMode;
-
-/// The attachment to resolve.
-#[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct AttachmentTarget {
-    pub kind: AttachmentTargetKind,
-    /// The attachment key (required when `kind` is `attachment_key`).
-    pub attachment_key: Option<String>,
-    /// The parent item key (required when `kind` is `parent_item`).
-    pub parent_item_key: Option<String>,
-    /// Selection mode for parent-item targeting.
-    #[serde(default)]
-    pub selection_mode: AttachmentSelectionMode,
-}
-
-/// What content to return for the attachment.
-#[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum AttachmentContentKind {
-    Metadata,
+pub(crate) enum DocumentPart {
+    /// The heading tree with the size of every section, the document and Zotero's full text; no body text.
+    Outline,
+    /// One section (`section`): its own text and the summaries of its subsections.
+    Section,
+    /// The pages `pages.start` to `pages.end` of the extracted Markdown.
+    Pages,
+    /// The whole extracted Markdown.
+    Document,
+    /// Zotero's own full text of the PDF.
     Fulltext,
-    FileReference,
-    PageText,
+    /// The attachment record (file name, content type, md5, parent item).
+    Metadata,
 }
 
-/// Content selection for attachment retrieval.
+/// A 1-based, inclusive page range.
 #[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct AttachmentContent {
-    pub kind: AttachmentContentKind,
-}
-
-/// Page range for `page_text` content.
-#[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct AttachmentPage {
-    pub start: Option<u32>,
+pub(crate) struct PageRange {
+    pub start: u32,
+    /// Defaults to `start`.
     pub end: Option<u32>,
 }
 
-/// Parameters for `zotero_get_attachment_content`.
+/// Parameters for `zotero_read_document`.
 #[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct GetAttachmentContentParams {
-    pub target: AttachmentTarget,
-    pub content: AttachmentContent,
-    pub page: Option<AttachmentPage>,
+pub(crate) struct ReadDocumentParams {
+    /// An attachment key, or a regular item's key to read its first PDF attachment.
+    pub attachment_key: String,
+    pub part: DocumentPart,
+    /// `part = section`: the position in the outline's heading tree (`2.3` is the third subsection of
+    /// the second section; `0` is the text before the first heading), not the printed number.
+    pub section: Option<String>,
+    /// `part = pages`: the pages to read.
+    pub pages: Option<PageRange>,
+    /// The character to start at: the `next_offset` of a cut response. Defaults to 0.
+    #[serde(default)]
+    pub offset: usize,
 }
 
 // --- Write tool params ---

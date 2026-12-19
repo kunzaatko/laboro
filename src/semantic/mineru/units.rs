@@ -670,26 +670,6 @@ fn note_parts(block: &Block) -> Vec<Part> {
     note_lines(&block.footnotes).into_iter().map(|line| Part::text(line, &block.block_type)).collect()
 }
 
-/// A block as Markdown: what a page resource shows for it. Tables and equations are rendered as
-/// they are in chunks; other blocks are their content, captions and footnotes.
-pub(super) fn block_markdown(block: &Block) -> String {
-    match block.block_type.as_str() {
-        "equation" => match block.content.trim() {
-            "" if block.image_source.is_some() => "[equation]".to_owned(),
-            "" => String::new(),
-            latex => format!("$${latex}$$"),
-        },
-        "table" => note_lines(&block.captions)
-            .into_iter()
-            .chain(std::iter::once(table::to_markdown(&block.content)))
-            .chain(note_lines(&block.footnotes))
-            .filter(|part| !part.is_empty())
-            .collect::<Vec<_>>()
-            .join(LINE_SEPARATOR),
-        _ => full_text(block),
-    }
-}
-
 fn is_separator(line: &str) -> bool {
     line.contains("---") && line.chars().all(|c| matches!(c, '|' | '-' | ':' | ' '))
 }

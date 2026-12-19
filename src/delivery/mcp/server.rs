@@ -28,7 +28,7 @@ use crate::zotero::translation::cache::TranslationCache;
 use crate::zotero::translation::client::TranslatorClient;
 use secrecy::ExposeSecret;
 
-use super::resources::DocumentStore;
+use super::reading::DocumentStore;
 use super::tools::LaboroServer;
 
 /// Start the MCP server over the transport of `mcp` and block until it ends.
@@ -63,7 +63,8 @@ pub(crate) async fn serve(
             LocalKeyStore::new(&resolved.storage().cache_dir),
             write_backend.unwrap_or(resolved.zotero_write_backend()),
         )
-        .with_documents(DocumentStore::new(&resolved.storage().cache_dir, &resolved.mineru(), resolved.chunking()));
+        .with_documents(DocumentStore::new(&resolved.storage().cache_dir, &resolved.mineru()))
+        .with_max_response_chars(mcp.max_response_chars);
     match mcp.transport {
         McpTransport::Stdio => {
             let transport = rmcp::transport::stdio();

@@ -178,17 +178,6 @@ pub enum FulltextMode {
     Full,
 }
 
-/// How to select an attachment when targeting via parent item.
-#[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum AttachmentSelectionMode {
-    /// First attachment (default).
-    #[default]
-    FirstAttachment,
-    /// First PDF attachment.
-    FirstPdf,
-}
-
 // =========================================================================
 // Write contracts
 // =========================================================================

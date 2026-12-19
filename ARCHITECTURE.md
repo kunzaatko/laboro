@@ -77,13 +77,14 @@ flowchart LR
 | `delivery::meter` | the live display's arithmetic, synchronous with the clock injected: stage counts, working time per unit measured from request start to answer (queue waits excluded), each stage's time left divided by the service's concurrency, the extraction timeline from measured upload, parse (the server's busy time) and download rates, the run's time left composed through the pipeline, the never-decreasing share, each item's stage states | rendering, the domain's control flow |
 | `delivery::status` | `index status`: sections gathered independently (Qdrant, Zotero listing, coverage, index cost and estimate, caches), text and JSON | writes of any kind |
 | `delivery::usage` | spend tables and lines grouped index › vector › endpoint and profile › endpoint, and `laboro usage` over the usage log | model requests |
-| `delivery::mcp` | MCP tool surface (`tools`, `models`, `resources`) and `server`: one `LaboroServer` built at startup, served over stdio or Streamable HTTP (axum, every session a clone of it) | semantic internals beyond the `Searcher` |
+| `delivery::mcp` | MCP tool surface (`tools`, `models`, `resources`), `summary` (item summaries, the collection tree), `reading` (attachment parts from the extraction cache, shared by `zotero_read_document` and the resources; the response limit and its continuation) and `server`: one `LaboroServer` built at startup, served over stdio or Streamable HTTP (axum, every session a clone of it) | semantic internals beyond the `Searcher` and the outline |
 | `zotero` | bounded Zotero capability: generated SDK, local-first reads and writes, the write-service selection (`driver::ZoteroDriver::write_service`), `indexing_service` (attachment listing for indexing), `local_write` (local API keys, the authorization prompt and the local write transport) | semantic internals, MCP presentation |
 | `zotero::translation` | metadata translation: identifiers, conversion and merge (synchronous), the translation-server client and its answer cache, open-access PDFs, and the `lookup`/`enrich` operations shared by MCP and `laboro item` | MCP presentation, CLI output, the write backend choice |
 | `config` | strict TOML grammar (`[zotero]`, `[storage]`, `[mcp]`, `[mineru]`, `[chunking]`, `[embeddings.*]`, `[vectors.*]`, `[indexes.*]`, `[enrichment]`, `[qdrant]`, `[rerankers.*]`, `[retrieval]`, `[translator]`, `[usage]`), source precedence, secret resolution; `config::profiles` resolves and cross-checks the named tables | secret values in diagnostics |
 | `semantic::mineru::client` | the MinerU `/v1/tasks` client generated from `openapi/mineru-api.json`, a hand-written fallback for upload and result URLs on other origins, origin-scoped bearer auth, poll back-off, the phase events, health check | caching, chunking |
 | `semantic::mineru::document` | hand-written, unknown-tolerant serde types for `structured_content.json` | MinerU transport |
-| `semantic::mineru::chunker` | `ChunkingConfig`, packing units into chunks, page Markdown, `CHUNKER_VERSION`; `units` (element policy, unit building), `table` (HTML to Markdown), `references` (cross-reference labels) | Zotero metadata, Qdrant, I/O |
+| `semantic::mineru::outline` | the section tree and page spans of an extraction as slices of MinerU's `markdown.md`, nested like chunk heading paths | I/O, Zotero |
+| `semantic::mineru::chunker` | `ChunkingConfig`, packing units into chunks, `CHUNKER_VERSION`; `units` (element policy, unit building), `table` (HTML to Markdown), `references` (cross-reference labels) | Zotero metadata, Qdrant, I/O |
 | `semantic::enrich` | optional chat-endpoint enrichment, its disk cache, the shared `[enrichment].concurrency` request limit and `ENRICHMENT_PROMPT_VERSION` | chunking, Qdrant |
 | `semantic::eval` | `index eval`: query file, hit matching, recall@k, MRR, nDCG@10 and latency per profile, the side-by-side table | writes of any kind |
 | `semantic::cache` | result-ZIP cache: key, validation, atomic publication | MinerU transport |
@@ -317,10 +318,12 @@ Record the decision in the relevant OpenSpec change.
 Eleven tools over the configured Zotero library.
 
 ### Read tools (local API, web fallback)
-- `zotero_search_items` — search items with filters, sort, pagination
-- `zotero_get_items` — items by key with optional expansions
-- `zotero_list_collections`, `zotero_list_tags`
-- `zotero_get_attachment_content` — metadata, fulltext, file reference, page text
+- `zotero_search_items` — search items with filters, sort, offset paging
+- `zotero_get_items` — many items by key with optional expansions
+- `zotero_list_collections` (the whole tree), `zotero_list_tags`
+- `zotero_read_document` — one part of a PDF attachment: outline, section,
+  pages, document, Zotero full text, metadata; the same text as the attachment
+  resources, capped by `[mcp].max_response_chars` with an offset continuation
 
 ### Semantic search (Qdrant)
 - `zotero_semantic_search` — passages or papers retrieved by a configured
@@ -328,9 +331,10 @@ Eleven tools over the configured Zotero library.
   `[retrieval].default`); optional filters `item_keys`, `item_types`, `tags`,
   `collection_key`, `creator`, `year_from`, `year_to`, `include_bibliography`.
   Hits carry score, level, item key, title, creators, year, item type, and for
-  chunks the attachment key, heading path, pages, text and resolved
-  `references` (equations, figures, tables cited in the chunk), for documents
-  the abstract.
+  chunks the attachment key, heading path, pages, text, resolved
+  `references` (equations, figures, tables cited in the chunk) and the URI of
+  the section holding them, for documents the abstract and the PDF attachments
+  with their outline URIs.
 
 ### Write tools (local API first, web fallback)
 - `zotero_write_items`, `zotero_write_collections`, `zotero_write_attachments`
@@ -346,7 +350,10 @@ Eleven tools over the configured Zotero library.
   `context`.
 - Results use a structured envelope: `summary`, `context`, result data, `page`,
   `warnings`, `partial_failures`.
-- Search and list tools use opaque cursor pagination.
+- `zotero_search_items` and `zotero_list_tags` page by `offset` and `limit`
+  (at most 100) and return `total` and `next_offset`.
+- Items are returned as summaries (citing fields, PDF attachments, Zotero
+  link); `include` adds full records.
 - Write tools take arrays of discriminated operations (`op`); mixing `set` with
   incremental `add`/`remove` is rejected.
 - Mutations require `expected_version` (`If-Unmodified-Since-Version`); conflicts

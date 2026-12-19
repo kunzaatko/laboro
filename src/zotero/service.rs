@@ -6,8 +6,8 @@ use std::num::NonZeroU64;
 
 use crate::zotero::client::RequestClass;
 use crate::zotero::contracts::{
-    AttachmentOperation, AttachmentSelectionMode, CollectionOperation, FulltextMode, ItemBundle, ItemOperation,
-    ReadError, VersionedResponse, WriteError, WriteOptions, WriteOutcome, WriteOutcomeStatus, WriteResult,
+    AttachmentOperation, CollectionOperation, FulltextMode, ItemBundle, ItemOperation, ReadError, VersionedResponse,
+    WriteError, WriteOptions, WriteOutcome, WriteOutcomeStatus, WriteResult,
 };
 use crate::zotero::driver::{ReadCapable, TransportClient, WriteCapable};
 use crate::zotero::generated::zotero_web::{self, types};
@@ -459,64 +459,18 @@ where
         Ok((bundles, failures, warnings, library_version))
     }
 
-    /// Resolves an attachment key from a parent item's children, using the
-    /// specified selection mode.
-    ///
-    /// Used by `zotero_get_attachment_content` when `target.kind = parent_item`.
-    /// Returns the resolved attachment key, or an error if no matching
-    /// attachment is found.
-    pub(crate) async fn resolve_attachment_target(
-        &self,
-        parent_item_key: &str,
-        selection_mode: AttachmentSelectionMode,
-    ) -> Result<String, ReadError> {
-        let children_resp = self.get_item_children_filtered(parent_item_key, Some("attachment")).await?;
-
-        let attachments = children_resp.data;
-        if attachments.is_empty() {
-            return Err(ReadError::from(ZoteroApiError::Config(format!(
-                "No attachments found for parent item {parent_item_key}"
-            ))));
-        }
-
-        match selection_mode {
-            AttachmentSelectionMode::FirstAttachment => {
-                attachments.into_iter().next().map(|a| a.key).ok_or_else(|| {
-                    ReadError::from(ZoteroApiError::Config(format!(
-                        "No attachment found for parent item {parent_item_key}"
-                    )))
-                })
-            }
-            AttachmentSelectionMode::FirstPdf => {
-                // The generated ItemData type does not expose contentType or
-                // filename fields. We check the title for ".pdf" extension as
-                // a heuristic. If no PDF is found, return an error.
-                let pdf = attachments
-                    .into_iter()
-                    .find(|a| a.data.title.as_deref().map(|t| t.to_lowercase().ends_with(".pdf")).unwrap_or(false));
-                pdf.map(|a| a.key).ok_or_else(|| {
-                    ReadError::from(ZoteroApiError::Config(format!(
-                        "No PDF attachment found for parent item {parent_item_key}"
-                    )))
-                })
-            }
-        }
-    }
-
     /// Retrieves the child items (notes, attachments) of a parent item.
     ///
     /// Uses the active library identity stored in the service.
     ///
-    /// Used by `zotero_get_items` with `include` expansions and by
-    /// `zotero_get_attachment_content` for parent-item targeting.
+    /// Used by `zotero_get_items` with `include` expansions.
     pub async fn get_item_children(&self, item_key: &str) -> Result<VersionedResponse<Vec<types::Item>>, ReadError> {
         self.get_item_children_filtered(item_key, None).await
     }
 
     /// Retrieves child items of a parent item, optionally filtered by item type.
     ///
-    /// Used by `zotero_get_attachment_content` when `target.kind = parent_item`
-    /// to resolve the attachment via the parent's children.
+    /// Used to list the attachments of an item.
     pub(crate) async fn get_item_children_filtered(
         &self,
         item_key: &str,

@@ -16,7 +16,7 @@ use std::future::Future;
 use std::num::NonZeroU64;
 
 use crate::zotero::client::{Client, ClientPolicies, RequestClass, Source};
-use crate::zotero::contracts::{AttachmentSelectionMode, FulltextMode, ItemBundle};
+use crate::zotero::contracts::{FulltextMode, ItemBundle};
 use crate::zotero::contracts::{ReadError, VersionedResponse, WriteError, WriteOutcome, WriteResult};
 use crate::zotero::contracts::{SearchParams, TagListParams};
 use crate::zotero::generated::zotero_web;
@@ -412,17 +412,6 @@ impl<'a> SelectedReadService<'a> {
             SelectedReadService::Remote(svc) => {
                 svc.get_items_with_expansions(item_keys, include_notes, include_attachments, fulltext_mode).await
             }
-        }
-    }
-
-    pub(crate) async fn resolve_attachment_target(
-        &self,
-        parent_item_key: &str,
-        selection_mode: AttachmentSelectionMode,
-    ) -> Result<String, ReadError> {
-        match self {
-            SelectedReadService::Local(svc) => svc.resolve_attachment_target(parent_item_key, selection_mode).await,
-            SelectedReadService::Remote(svc) => svc.resolve_attachment_target(parent_item_key, selection_mode).await,
         }
     }
 

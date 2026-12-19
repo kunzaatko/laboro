@@ -1,12 +1,9 @@
 //! MCP resources and server instructions.
 //!
 //! Documentation resources are generated from code constants ([`crate::semantic::docs`]) or the
-//! Zotero schema ([`ItemTypeCatalog`], fetched once per process). Content resources (abstract,
-//! document, pages, images) are served **only** from the MinerU result cache and never trigger
-//! extraction: attachment key, then Zotero `md5`, then the cache key derived with the configured
-//! MinerU options (the same derivation as extraction), then a ZIP member.
-
-use std::path::Path;
+//! Zotero schema ([`ItemTypeCatalog`], fetched once per process). Attachment resources (outline,
+//! sections, pages, document, images) read the MinerU result cache through [`super::reading`], which
+//! `zotero_read_document` shares, and never trigger extraction; `fulltext` is Zotero's.
 
 use base64::Engine as _;
 use rmcp::ErrorData as McpError;
@@ -15,14 +12,12 @@ use rmcp::model::{
     ResourceTemplate, ServerCapabilities, ServerConfig,
 };
 
-use crate::semantic::cache::{CacheError, CacheKey, MineruCache};
 use crate::semantic::docs;
-use crate::semantic::mineru::chunker::{self, ChunkingConfig};
-use crate::semantic::mineru::{MineruConfig, document};
 use crate::semantic::profiles::Profiles;
 use crate::semantic::resource_uri::{self, ContentUri};
 use crate::zotero::item_schema::ItemTypeCatalog;
 
+use super::reading::{self, Part, PartText, Resolved};
 use super::tools::ZoteroLibraryTools;
 
 const POINT_SCHEMA_URI: &str = "laboro://docs/semantic/point-schema";
@@ -37,8 +32,8 @@ const INSTRUCTIONS_HEAD: &str = "\
 Zotero research assistant over one Zotero library.
 
 - Native Zotero tools (`zotero_search_items`, `zotero_get_items`, `zotero_list_collections`, \
-`zotero_list_tags`, `zotero_get_attachment_content`) search and read library metadata by keyword, key, \
-collection or tag.
+`zotero_list_tags`) search and read library metadata by keyword, key, collection or tag. Items come as \
+summaries with their PDF attachments; `zotero_get_items` takes many keys in one call.
 - `zotero_semantic_search` finds passages of indexed PDFs (or papers) by meaning or keywords. Prefer it for \
 conceptual questions; prefer the native search for titles, authors and exact fields. It needs `laboro index \
 sync` to have run.";
@@ -49,48 +44,24 @@ const INSTRUCTIONS_TAIL: &str = "\
 - Each hit carries `links`: `zotero://` links that open Zotero desktop on the user's machine (`item` selects \
 the item, `pdf` opens the PDF, `pages` opens each page of the passage). Give the user the page link when \
 you cite a passage, as a Markdown link. They are not MCP resources: you cannot read them.
-- Each hit lists `resources`: `laboro://` URIs of its pages (Markdown text) and images. Read them with \
-resources/read. \
-Other content resources: `laboro://items/{item_key}/abstract` and \
-`laboro://attachments/{attachment_key}/document`. They only read the extraction cache; a miss tells you \
-to run `laboro index sync --item <key>`.
+- Read documents in layers, cheapest first, with `zotero_read_document` or resources/read on the same \
+`laboro://` URIs: a chunk hit's `section` (the section holding the passage) and `resources` (its pages and \
+images); a document hit's `attachments[].outline`. The outline (`laboro://attachments/{key}/sections`) lists \
+every section by position (`2.3`) with pages, size in tokens and characters and its images, tables and \
+equations, and gives the size of the whole `document` and of Zotero's `fulltext`. A section returns its own \
+text and its subsections' summaries; descend explicitly. Read the whole document only when you need it. \
+Images in returned Markdown are `laboro://.../images/...` links you can read.
+- One read returns at most a fixed number of characters; a longer one is cut at a paragraph and ends with \
+how to continue (`offset` for the tool, a `?offset=N` URI for resources). Reads use the extraction cache \
+only; a miss tells you to run `laboro index sync --item <key>`. `laboro://items/{item_key}/abstract` reads an \
+abstract.
 - Documentation resources: `laboro://docs/semantic/retrieval-profiles` (what each profile searches and \
 returns), `laboro://docs/semantic/point-schema` (payload fields and which are indexed), \
 `laboro://docs/semantic/filtering` (how each search filter maps to the payload, and pitfalls), \
 `laboro://docs/zotero/item-types` and `laboro://docs/zotero/item-types/{item_type}/fields` (item types, \
 their fields and creator types).
-- Collection filters take collection keys, not names: find them with `zotero_list_collections`.
+- Collection filters take collection keys, not names: `zotero_list_collections` returns the whole tree.
 - The write tools (`zotero_write_*`) change the library; use them only when asked.";
-
-/// Where and how the MinerU result cache is read (see [`crate::semantic::cache::CacheKey`]).
-#[derive(Clone)]
-pub(crate) struct DocumentStore {
-    cache: MineruCache,
-    tier: &'static str,
-    ocr_mode: &'static str,
-    chunking: ChunkingConfig,
-}
-
-impl DocumentStore {
-    pub(crate) fn new(cache_dir: &Path, mineru: &MineruConfig, chunking: ChunkingConfig) -> Self {
-        Self {
-            cache: MineruCache::new(cache_dir),
-            tier: mineru.tier.as_str(),
-            ocr_mode: mineru.ocr_mode.as_str(),
-            chunking,
-        }
-    }
-}
-
-impl DocumentStore {
-    /// Whether the attachment has a cached extraction (`Some`) and its page count. Blocking: it
-    /// reads the cached `structured_content.json`.
-    pub(crate) fn cached_pages(&self, attachment_key: &str, md5: Option<&str>) -> Option<Option<u32>> {
-        let key = CacheKey::derive(attachment_key, md5, Some(self.tier), self.ocr_mode);
-        let structured = self.cache.read_structured_content(&key).ok()?;
-        Some(crate::semantic::pages::result_pages(&structured))
-    }
-}
 
 /// The server instructions: the fixed guidance with one line per configured retrieval profile.
 pub(super) fn instructions(profiles: Option<&Profiles>) -> String {
@@ -159,16 +130,37 @@ pub(super) fn templates() -> ListResourceTemplatesResult {
             Some("text/plain"),
         ),
         template(
-            "laboro://attachments/{attachment_key}/document",
-            "attachment-document",
-            "Full extracted Markdown of a PDF attachment (from the extraction cache)",
+            "laboro://attachments/{attachment_key}/sections{?offset}",
+            "attachment-outline",
+            "Outline of an extracted PDF attachment: every section's position, heading, pages, size (tokens and \
+             characters) and its images, tables and equations, with the sizes of the document and of Zotero's full \
+             text; no body text. Read it before reading more",
             Some(MARKDOWN),
         ),
         template(
-            "laboro://attachments/{attachment_key}/pages/{page}",
-            "attachment-page",
-            "Markdown text of one page (1-based) of an extracted PDF attachment",
+            "laboro://attachments/{attachment_key}/sections/{section}{?offset}",
+            "attachment-section",
+            "One section by its outline position (`2.3`; `0` is the text before the first heading): its own Markdown, \
+             then the summaries of its subsections",
             Some(MARKDOWN),
+        ),
+        template(
+            "laboro://attachments/{attachment_key}/pages/{page}{?offset}",
+            "attachment-page",
+            "Markdown of one page (1-based) of an extracted PDF attachment",
+            Some(MARKDOWN),
+        ),
+        template(
+            "laboro://attachments/{attachment_key}/document{?offset}",
+            "attachment-document",
+            "The whole extracted Markdown of a PDF attachment; the outline gives its size",
+            Some(MARKDOWN),
+        ),
+        template(
+            "laboro://attachments/{attachment_key}/fulltext{?offset}",
+            "attachment-fulltext",
+            "Zotero's own full text of an attachment (plain text); the outline gives its size",
+            Some("text/plain"),
         ),
         template(
             "laboro://attachments/{attachment_key}/images/{image_name}",
@@ -199,10 +191,6 @@ fn valid_image_name(name: &str) -> bool {
     !name.is_empty() && !name.contains(['/', '\\']) && !name.contains("..")
 }
 
-fn blocking_error(error: tokio::task::JoinError) -> McpError {
-    McpError::internal_error(format!("cache read failed: {error}"), None)
-}
-
 impl ZoteroLibraryTools {
     /// `resources/read`.
     pub(super) async fn read_resource_uri(&self, uri: &str) -> Result<ReadResourceResult, McpError> {
@@ -223,8 +211,8 @@ impl ZoteroLibraryTools {
                         )
                     })?;
                     markdown(uri, text)
-                } else if let Some(content) = resource_uri::parse(uri) {
-                    self.read_content(uri, content).await?
+                } else if let Some((content, offset)) = resource_uri::parse_with_offset(uri) {
+                    self.read_content(uri, content, offset).await?
                 } else {
                     return Err(McpError::resource_not_found(format!("unknown resource {uri}"), None));
                 }
@@ -247,48 +235,17 @@ impl ZoteroLibraryTools {
             .await
     }
 
-    async fn read_content(&self, uri: &str, content: ContentUri) -> Result<ResourceContents, McpError> {
-        match content {
+    /// A content resource; text resources are cut at the response limit and continue at `offset`.
+    async fn read_content(&self, uri: &str, content: ContentUri, offset: usize) -> Result<ResourceContents, McpError> {
+        let (attachment_key, part) = match content {
             ContentUri::Abstract(item_key) => {
-                let item = self.item_json(&item_key).await?;
-                let text = item.pointer("/data/abstractNote").and_then(|value| value.as_str()).unwrap_or_default();
+                let item = self.read_service()?.get_item(&item_key).await.map_err(super::tools::map_read_error)?;
+                let item = serde_json::to_value(&item.data.data).unwrap_or_default();
+                let text = item.get("abstractNote").and_then(|value| value.as_str()).unwrap_or_default();
                 if text.trim().is_empty() {
                     return Err(McpError::resource_not_found(format!("item {item_key} has no abstract"), None));
                 }
-                Ok(ResourceContents::text(text, uri))
-            }
-            ContentUri::Document(attachment) => {
-                let bytes = self.cached_member(&attachment, "markdown.md".to_owned()).await?;
-                let text = String::from_utf8(bytes)
-                    .map_err(|_| McpError::internal_error("markdown.md in the cached result is not UTF-8", None))?;
-                Ok(markdown(uri, text))
-            }
-            ContentUri::Page(attachment, page) => {
-                let number: usize = page.parse().ok().filter(|number| *number >= 1).ok_or_else(|| {
-                    McpError::invalid_params(format!("page must be a positive integer, got {page:?}"), None)
-                })?;
-                let key = self.cache_key(&attachment).await?;
-                let cache = self.documents()?.cache.clone();
-                let bytes = tokio::task::spawn_blocking(move || cache.read_structured_content(&key))
-                    .await
-                    .map_err(blocking_error)?
-                    .map_err(|error| cache_error(&attachment, error))?;
-                let parsed = document::parse(&bytes).map_err(|error| {
-                    McpError::internal_error(format!("cached result of {attachment} is unusable: {error}"), None)
-                })?;
-                let wanted = number - 1;
-                let found = parsed.pages.iter().find(|page| usize::try_from(page.page_idx) == Ok(wanted));
-                let page = found.ok_or_else(|| {
-                    let last = parsed.pages.last().map_or(0, |page| page.page_idx + 1);
-                    McpError::resource_not_found(
-                        format!("page {number} not found; {attachment} has pages 1 to {last}"),
-                        None,
-                    )
-                })?;
-                Ok(markdown(uri, chunker::page_markdown(page, &self.documents()?.chunking)))
-            }
-            ContentUri::Fulltext(_) | ContentUri::Outline(_) | ContentUri::Section(..) => {
-                Err(McpError::resource_not_found(format!("unknown resource {uri}"), None))
+                return Ok(ResourceContents::text(text, uri));
             }
             ContentUri::Image(attachment, name) => {
                 if !valid_image_name(&name) {
@@ -300,64 +257,45 @@ impl ZoteroLibraryTools {
                 let mime = image_mime(&name).ok_or_else(|| {
                     McpError::invalid_params("image name must end in .png, .jpg, .jpeg, .gif or .webp", None)
                 })?;
-                let bytes = self.cached_member(&attachment, format!("images/{name}")).await?;
+                let resolved = self.attachment(&attachment).await?;
+                let bytes = self.cached_member(&resolved, format!("images/{name}")).await?;
                 let blob = base64::engine::general_purpose::STANDARD.encode(bytes);
-                Ok(ResourceContents::blob(blob, uri).with_mime_type(mime))
+                return Ok(ResourceContents::blob(blob, uri).with_mime_type(mime));
             }
+            ContentUri::Document(attachment) => (attachment, Part::Document),
+            ContentUri::Fulltext(attachment) => (attachment, Part::Fulltext),
+            ContentUri::Outline(attachment) => (attachment, Part::Outline),
+            ContentUri::Section(attachment, section) => (attachment, Part::Section(section)),
+            ContentUri::Page(attachment, page) => {
+                let number: u32 = page.parse().ok().filter(|number| *number >= 1).ok_or_else(|| {
+                    McpError::invalid_params(format!("page must be a positive integer, got {page:?}"), None)
+                })?;
+                (attachment, Part::Pages(number, number))
+            }
+        };
+        if part != Part::Fulltext {
+            self.documents()?;
         }
+        let resolved = self.attachment(&attachment_key).await?;
+        let text = match self.part_text(&resolved, &part).await? {
+            PartText::Text(text) => text,
+            PartText::Missing(reason) => return Err(McpError::resource_not_found(reason, None)),
+        };
+        let limit = self.max_response_chars;
+        let excerpt = reading::excerpt(&text, offset, limit)
+            .map_err(|error| McpError::invalid_params(error.to_string(), None))?;
+        let base = uri.split_once('?').map_or(uri, |(base, _)| base);
+        let body = excerpt.render(limit, |next| format!("`{}`", resource_uri::with_offset(base, next)));
+        let mime = if part == Part::Fulltext {
+            "text/plain"
+        } else {
+            MARKDOWN
+        };
+        Ok(ResourceContents::text(body, uri).with_mime_type(mime))
     }
 
-    fn documents(&self) -> Result<&DocumentStore, McpError> {
-        self.documents.as_ref().ok_or_else(|| {
-            McpError::internal_error("document resources are not configured (no MinerU cache for this server)", None)
-        })
-    }
-
-    async fn item_json(&self, key: &str) -> Result<serde_json::Value, McpError> {
-        let item = self.read_service()?.get_item(key).await.map_err(super::tools::map_read_error)?;
-        serde_json::to_value(&item.data)
-            .map_err(|error| McpError::internal_error(format!("item {key} is not serializable: {error}"), None))
-    }
-
-    /// Cache key of an attachment's extraction: Zotero `md5` plus the configured MinerU options.
-    async fn cache_key(&self, attachment_key: &str) -> Result<CacheKey, McpError> {
-        let store = self.documents()?;
-        let item = self.item_json(attachment_key).await?;
-        if item.pointer("/data/itemType").and_then(|value| value.as_str()) != Some("attachment") {
-            return Err(McpError::invalid_params(format!("{attachment_key} is not an attachment"), None));
-        }
-        let md5 = item
-            .pointer("/data/md5")
-            .and_then(|value| value.as_str())
-            .filter(|md5| !md5.is_empty())
-            .map(str::to_ascii_lowercase);
-        Ok(CacheKey::derive(attachment_key, md5.as_deref(), Some(store.tier), store.ocr_mode))
-    }
-
-    /// Reads one ZIP member of the attachment's cached extraction; never extracts.
-    async fn cached_member(&self, attachment: &str, member: String) -> Result<Vec<u8>, McpError> {
-        let key = self.cache_key(attachment).await?;
-        let cache = self.documents()?.cache.clone();
-        tokio::task::spawn_blocking(move || cache.read_member(&key, &member))
-            .await
-            .map_err(blocking_error)?
-            .map_err(|error| cache_error(attachment, error))
-    }
-}
-
-/// Maps a cache failure; a missing entry suggests running the index.
-fn cache_error(attachment: &str, error: CacheError) -> McpError {
-    match error {
-        CacheError::Io(io) if io.kind() == std::io::ErrorKind::NotFound => McpError::resource_not_found(
-            format!(
-                "attachment {attachment} has no cached extraction; run `laboro index sync --item {attachment}` \
-                 (resources never trigger extraction)"
-            ),
-            None,
-        ),
-        CacheError::MissingMember(name) => {
-            McpError::resource_not_found(format!("the extraction of {attachment} has no {name}"), None)
-        }
-        other => McpError::internal_error(format!("cached extraction of {attachment} is unusable: {other}"), None),
+    /// The attachment a resource names; a regular item without a PDF is not found.
+    async fn attachment(&self, key: &str) -> Result<Resolved, McpError> {
+        self.resolve_attachment(key).await?.map_err(|reason| McpError::resource_not_found(reason, None))
     }
 }

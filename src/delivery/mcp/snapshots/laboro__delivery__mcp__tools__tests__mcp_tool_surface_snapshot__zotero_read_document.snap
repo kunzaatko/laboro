@@ -1,0 +1,112 @@
+---
+source: src/delivery/mcp/tools.rs
+expression: definition
+---
+{
+  "name": "zotero_read_document",
+  "description": "Read a PDF attachment step by step, cheapest first. `part`: `outline` (the heading tree with every section's position, pages, size in tokens and characters and its images, tables and equations, plus the size of the whole document and of Zotero's full text; no body text), `section` (one section by its outline position in `section`, e.g. `2.3`: its own text and the summaries of its subsections), `pages` (`pages.start` to `pages.end`, 1-based), `document` (the whole extracted Markdown), `fulltext` (Zotero's own full text) or `metadata` (the attachment record). A search hit's `section` URI (`.../sections/{position}`) ends in the position to pass. Images appear as laboro:// links you can read as resources. A long text is cut at a paragraph and ends with a notice: read on with the returned `next_offset` as `offset`. `attachment_key` may be a regular item's key to read its first PDF. Extracted parts need `laboro index sync` to have run.",
+  "inputSchema": {
+    "$defs": {
+      "DocumentPart": {
+        "description": "What `zotero_read_document` returns of an attachment.",
+        "oneOf": [
+          {
+            "const": "outline",
+            "description": "The heading tree with the size of every section, the document and Zotero's full text; no body text.",
+            "type": "string"
+          },
+          {
+            "const": "section",
+            "description": "One section (`section`): its own text and the summaries of its subsections.",
+            "type": "string"
+          },
+          {
+            "const": "pages",
+            "description": "The pages `pages.start` to `pages.end` of the extracted Markdown.",
+            "type": "string"
+          },
+          {
+            "const": "document",
+            "description": "The whole extracted Markdown.",
+            "type": "string"
+          },
+          {
+            "const": "fulltext",
+            "description": "Zotero's own full text of the PDF.",
+            "type": "string"
+          },
+          {
+            "const": "metadata",
+            "description": "The attachment record (file name, content type, md5, parent item).",
+            "type": "string"
+          }
+        ]
+      },
+      "PageRange": {
+        "additionalProperties": false,
+        "description": "A 1-based, inclusive page range.",
+        "properties": {
+          "end": {
+            "description": "Defaults to `start`.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "start": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "start"
+        ],
+        "type": "object"
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "properties": {
+      "attachment_key": {
+        "description": "An attachment key, or a regular item's key to read its first PDF attachment.",
+        "type": "string"
+      },
+      "offset": {
+        "default": 0,
+        "description": "The character to start at: the `next_offset` of a cut response. Defaults to 0.",
+        "format": "uint",
+        "minimum": 0,
+        "type": "integer"
+      },
+      "pages": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/PageRange"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "`part = pages`: the pages to read."
+      },
+      "part": {
+        "$ref": "#/$defs/DocumentPart"
+      },
+      "section": {
+        "description": "`part = section`: the position in the outline's heading tree (`2.3` is the third subsection of\nthe second section; `0` is the text before the first heading), not the printed number.",
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "attachment_key",
+      "part"
+    ],
+    "type": "object"
+  }
+}
