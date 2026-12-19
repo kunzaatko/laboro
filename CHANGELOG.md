@@ -1,5 +1,43 @@
 # Changelog
 
+## [0.11.0](https://github.com/kunzaatko/laboro/compare/v0.10.0...v0.11.0) - 2026-12-19
+
+### Features
+- *(mineru)* [**breaking**] End the run when MinerU stops answering; per-page parse timeout by [@kunzaatko](https://github.com/kunzaatko)
+- *(mcp)* [**breaking**] Read documents in layers with zotero_read_document by [@kunzaatko](https://github.com/kunzaatko)
+- *(semantic)* Outline an extraction over MinerU's Markdown by [@kunzaatko](https://github.com/kunzaatko)
+- *(mcp)* [**breaking**] Remove the ping tool by [@kunzaatko](https://github.com/kunzaatko)
+- *(mcp)* [**breaking**] Summarize items in search results and zotero_get_items by [@kunzaatko](https://github.com/kunzaatko)
+- *(mcp)* [**breaking**] Page search and tags by offset, list collections as one tree by [@kunzaatko](https://github.com/kunzaatko)
+- *(progress)* Mark the live display's time left as an estimate by [@kunzaatko](https://github.com/kunzaatko)
+- *(progress)* Extraction phases and estimates from measured phases by [@kunzaatko](https://github.com/kunzaatko)
+- *(mineru)* Generate the MinerU client from the server's OpenAPI document by [@kunzaatko](https://github.com/kunzaatko)
+- Git-like plan rows, level-marked log lines, ≈ for estimates, collection sizes in status by [@kunzaatko](https://github.com/kunzaatko)
+- *(mcp)* Serve MCP Streamable HTTP on loopback addresses by [@kunzaatko](https://github.com/kunzaatko)
+- *(config)* [**breaking**] Prices as one `price` table per endpoint by [@kunzaatko](https://github.com/kunzaatko)
+
+### Bug Fixes
+- *(progress)* No extraction estimate while a document parses past its measure by [@kunzaatko](https://github.com/kunzaatko)
+
+### Refactoring
+- *(config)* Drop the hint for former price keys by [@kunzaatko](https://github.com/kunzaatko)
+
+### Specifications
+- Archive price-tables, mcp-http-transport, output-polish, mineru-client-and-phases and mcp-tool-ergonomics by [@kunzaatko](https://github.com/kunzaatko)
+- Add dead-server, retry and parse-timeout decisions to mineru-client-and-phases by [@kunzaatko](https://github.com/kunzaatko)
+- Propose mcp-tool-ergonomics by [@kunzaatko](https://github.com/kunzaatko)
+- Propose mineru-client-and-phases by [@kunzaatko](https://github.com/kunzaatko)
+- Propose output-polish by [@kunzaatko](https://github.com/kunzaatko)
+- Propose mcp-http-transport by [@kunzaatko](https://github.com/kunzaatko)
+- Propose price-tables by [@kunzaatko](https://github.com/kunzaatko)
+
+### Documentation
+- *(architecture)* The meter's extraction timeline and the MinerU phase events by [@kunzaatko](https://github.com/kunzaatko)
+- MinerU phases and estimates, server concurrency in the recipes by [@kunzaatko](https://github.com/kunzaatko)
+
+### Maintenance
+- *(git)* Ignore TODO.md
+
 ## [0.10.0](https://github.com/kunzaatko/laboro/compare/v0.9.0...v0.10.0) - 2026-12-19
 
 ### Features
@@ -33,7 +71,7 @@
 - Relevance thresholds, weighted RRF, cache prices and abstention eval by [@kunzaatko](https://github.com/kunzaatko)
 
 ### Maintenance
-- *(git)* Ignore the asciinema cast files
+- *(git)* Ignore the asciinema cast files by [@kunzaatko](https://github.com/kunzaatko)
 
 ## [0.9.0](https://github.com/kunzaatko/laboro/compare/v0.8.0...v0.9.0) - 2026-12-18
 
