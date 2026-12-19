@@ -146,8 +146,8 @@ pub(crate) enum ItemCommand {
     Add(ItemAddArgs),
     /// Fill empty fields of library items from their DOI, ISBN, PMID or arXiv ID (with --apply).
     Enrich(ItemEnrichArgs),
-    /// List the selected items (all without selectors): key, item type, year and title per line,
-    /// or with --json their full Zotero data for jq. Reads only.
+    /// List the selected items (all without selectors): key, citation key, item type, year and
+    /// title per item, or with --json their full Zotero data for jq. Reads only.
     List(ItemListArgs),
 }
 
@@ -1234,7 +1234,7 @@ async fn run_item_add(source: ConfigSource, args: ItemAddArgs) -> anyhow::Result
 
 /// `item enrich`: plan the fills of the selected items; with `--apply`, write them.
 async fn run_item_list(source: ConfigSource, args: ItemListArgs) -> anyhow::Result<std::process::ExitCode> {
-    use std::io::Write as _;
+    use std::io::{IsTerminal as _, Write as _};
 
     use crate::zotero::listing::{self, ListRequest};
 
@@ -1265,6 +1265,11 @@ async fn run_item_list(source: ConfigSource, args: ItemListArgs) -> anyhow::Resu
     if args.json {
         serde_json::to_writer_pretty(&mut stdout, &items)?;
         writeln!(stdout)?;
+    } else if stdout.is_terminal() {
+        let width = console::Term::stdout().size_checked().map_or(80, |(_, columns)| usize::from(columns));
+        for line in listing::table(&items, width) {
+            writeln!(stdout, "{line}")?;
+        }
     } else {
         for item in &items {
             writeln!(stdout, "{}", listing::line(item))?;
