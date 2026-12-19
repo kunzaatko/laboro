@@ -155,65 +155,114 @@ the MCP server take no lock, so you can search while a sync runs.
 ## Progress output
 
 `extract`, `sync`, `rebuild`, `eval` and `search` start with a header on stderr
-naming the configuration file, the Zotero library, the Qdrant URL, the indexes
-with their collections and vectors, the embedding endpoints, the MinerU URL and
-tier, whether enrichment is on, and how many
-requests each service may have in flight.
+naming the configuration file, the Zotero library, the Qdrant URL, the MinerU
+URL and tier, whether enrichment is on, and how many requests each service
+works on at once. Indexes and embedding endpoints are trees, one setting per
+line, so that the header does not wrap; on a terminal, lines longer than its
+width are cut:
+
+```text
+laboro index sync
+  configuration  /Users/me/.config/laboro/config.toml
+  zotero         library users/0, local API http://localhost:23119/api/
+  qdrant         http://localhost:6334/
+  indexes
+  └─ main → laboro_main
+     ├─ body      qwen3, context: title, headings
+     └─ keywords  bm25 (english)
+  embeddings
+  └─ qwen3  qwen3-embedding:0.6b at http://localhost:11434/v1, batch 32, 4 at a time
+  mineru         http://127.0.0.1:8000/, tier standard, 2 at a time
+  enrichment     gemma4:e2b, 4 at a time
+```
 
 While the commands plan (and while `index status` collects its report), a
 spinner names the current step: connecting to Zotero, listing the library,
 inspecting attachments n/N, connecting to Qdrant, reading the collection state,
 checking the MinerU server, counting pages, scanning the caches.
 
-Then, in a terminal with several attachments to index, there is one bar per
-stage and an overall bar:
+Then, in a terminal with several attachments to index, there is a bar per
+working stage, an overall row and a line per attachment in flight:
 
 ```text
- extract [=====>                  ]     41/183   pages        Diffusion models fo… (22 p) parsing 1m 12s, Neural radiance… (~31 p) queued
-  enrich [===========>            ]     88/190   chunks       Structured illumin… (13 p)
-   embed [===========>            ]    159/319   chunks       08 - Structured il… (13 p), 05 - An LED-Based… (22 p), +2 more
-   write [==========>             ]      3/7     attachments  11 - Inferring the… (8 p)
- overall [======>                 ]     26/91    pages        28.0s elapsed, about 1m 09s left
+extract [==>                     ]      36/394 pages     6m 22s left
+ enrich [=============>          ]      60/106 requests  22.8s left
+  embed [========================]       60/60 chunks
+overall [==>                     ]     9%  54.6s elapsed, 9m 11s left
+✓  54.0s  Structured illumination microscopy with unknown patterns…  14 p  extracted ✓, enriched ✓, embedded ✓
+⠋  54.6s  Neural radiance fields for view synthesis [EFGH5678]  22 p  extracted ✓, enriching 20/66
+⠋  24.6s  A thesis on phase retrieval [IJKL9012]  ~300 p  extracting
+⠋   2.6s  Diffusion models for inverse problems [MNOP3456]  31 p  queued
 ```
 
-Each stage bar lists up to three attachments it is working on, with their page
-counts (`~` marks an estimate), and `+N more`. The overall bar counts pages,
-not attachments, because a 40-page paper is far more work than a 4-page one. A
-page count is read from the local PDF, from the cached MinerU result, or
-estimated from the file size (about 100 KB per page) until MinerU reports the
-real one. One result line per attachment scrolls above the bars, in the order
-attachments finish, and a table of the counts and the total time ends the run.
+- **extract** counts the pages extracted of the pages to extract, not
+  attachments, because a 300-page thesis is far more work than a 10-page
+  paper. A page count is read from the local PDF, from the cached MinerU
+  result, or estimated from the file size (about 100 KB per page, `~` marks
+  it) until MinerU reports the real one.
+- **enrich** counts the enrichment requests done of those queued so far, and
+  **embed** the chunks embedded of those queued so far; an attachment queues
+  its requests and chunks once it is chunked. A request or chunk answered from
+  a cache counts as done.
+- Writing to Qdrant has no bar: an attachment's upsert and the deletion of its
+  stale points take milliseconds.
+- **overall** shows the elapsed time as a share of the estimated total time
+  (elapsed ÷ (elapsed + time left)), the elapsed time and the time left.
+- Below, each attachment in flight has a line in the order it was queued: a
+  spinner, how long ago it was queued, its title in italics, its pages and its
+  stages. MinerU lists it as `queued` until it starts parsing it, then
+  `extracting`, then `extracted ✓`, followed by `enriching 20/66` and
+  `embedding 5/100`, each ending with ✓. When the attachment is written, the
+  spinner becomes ✓ (✗ when it failed), its clock stops, and the line fades
+  and leaves the list. When the list is longer than the terminal, it ends
+  with `+N more`.
 
-### How progress and time left are estimated
+With one attachment to index there are no bars: its pages would only jump from
+0 to all at the end. Its line and the elapsed time show what it is doing.
 
-With one attachment to index, there are no page bars: its pages would only jump
-from 0 to all at the end. A spinner names what it is doing and for how long,
-for example `Thesis (~300 p): parsing in MinerU for 1m 12s`, then
-`embedding 20/80` and `writing`.
+Times share one format with `index status`: `12.3s`, `4m 05s`, `2h 03m`. The
+display redraws every 100 ms while a time shows tenths of a second, and every
+second once all of them are a minute or longer. One result line per attachment
+scrolls above the display, in the order attachments finish, and a table of the
+counts and the total time ends the run.
 
-With several, an attachment's pages advance on the overall bar as it moves
-through the stages, rather than all at once when it is written. It counts its
-pages times its weighted progress through extraction, enrichment, embedding and
-writing. Only what the run has measured is used:
+`index extract` shows the extract bar and the attachment lines; `index eval` a
+bar over the queries with their time left and the queries in flight with their
+profile.
 
-- Each stage weighs its share of the time per page measured in the run. An
-  attachment in flight counts once every stage it goes through has finished on
-  some attachment; until then only finished attachments count.
-- A stage an attachment skips counts as done: a cached MinerU result skips
-  extraction, and enrichment is skipped when it is off.
-- Within enrichment, embedding and writing, the progress is the share of the
-  attachment's requests, chunks and writes done.
-- MinerU reports no progress within a document, so an extraction counts when
-  its result arrives. The extraction stage lists each document as `queued` or
-  with how long MinerU has been parsing it (`parsing 1m 12s`); time spent
-  uploading or waiting in MinerU's queue is not counted.
+### How the time left is estimated
 
-Until some work has completed, the time left reads `no estimate until a
-document completes`. After that it is the larger of what the extraction stage
-still needs at its current rate and what the whole run needs at its overall
-rate; the pages credited for skipped stages took no time, so they do not count
-towards the rate. When the measured shares change, the bar holds its position
-rather than move back.
+Only what the run has measured is used; nothing is assumed from benchmarks or
+defaults. Until a stage has completed some work, its bar is a moving wave and
+it has no time left; likewise a queue that has received nothing yet. Until
+every running stage is measured, the overall row shows a wave and `no estimate
+yet`.
+
+- **Extraction:** the seconds per page of the MinerU tasks that finished, from
+  the first status poll that saw the task parsing to its result, times the
+  pages left, divided by `[mineru].concurrency` (at most the documents left).
+  MinerU reports no progress within a document, so a document counts when its
+  result arrives; time spent uploading it or waiting in MinerU's queue is not
+  counted.
+- **Enrichment and embedding:** the working time per request or chunk, from the
+  moment a request gets its slot of the service's limit to its answer, times
+  the requests or chunks left, divided by `[enrichment].concurrency` or
+  `[embeddings.NAME].concurrency` (the smallest, with several endpoints). Time
+  spent waiting in the queue, for example for the next attachment to be
+  extracted, is not work. A batch's time is divided over its chunks, and cache
+  hits count as done in no time.
+- **Overall:** the stages form a pipeline. Extraction ends when its time left
+  is up. Enrichment ends at the later of two times: when extraction ends plus
+  the enrichment of the last attachment it extracts, and when all its work
+  still to come is done at its rate. Its work still to come is what is queued
+  plus, for the attachments not chunked yet, their pages times the requests
+  per page measured so far. Embedding follows enrichment the same way, and the
+  time left is the end of the last stage the run has. When extraction is the
+  bottleneck, the time left is extraction's plus the enrichment and embedding
+  of the last attachment.
+
+The time left is recomputed after every completion, so it moves; the
+percentage on the overall row never moves back.
 
 Piped or redirected, stderr gets the same header, result lines and summary as
 plain lines without control sequences:
