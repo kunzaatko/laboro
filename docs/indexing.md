@@ -204,14 +204,15 @@ Then, in a terminal with several attachments to index, there is a bar per
 working stage, an overall row and a line per attachment in flight:
 
 ```text
-extract [==>                     ]      36/394 pages     6m 22s left
- enrich [=============>          ]      60/106 requests  22.8s left
+extract [==>                     ]      36/394 pages     ≈ 6m 22s left
+ enrich [=============>          ]      60/106 requests  ≈ 22.8s left
   embed [========================]       60/60 chunks
-overall [==>                     ]     9%  54.6s elapsed, 9m 11s left
+overall [==>                     ]     9%  54.6s elapsed, ≈ 9m 11s left
 ✓  54.0s  Structured illumination microscopy with unknown patterns…  14 p  extracted ✓, enriched ✓, embedded ✓
 ⠋  54.6s  Neural radiance fields for view synthesis [EFGH5678]  22 p  extracted ✓, enriching 20/66
 ⠋  24.6s  A thesis on phase retrieval [IJKL9012]  ≈ 300 p  extracting
-⠋   2.6s  Diffusion models for inverse problems [MNOP3456]  31 p  queued
+⠋   3.1s  Spectral methods for imaging [QRST7890]  12 p  downloading
+⠋   2.6s  Diffusion models for inverse problems [MNOP3456]  31 p  uploading
 ```
 
 - **extract** counts the pages extracted of the pages to extract, not
@@ -229,8 +230,10 @@ overall [==>                     ]     9%  54.6s elapsed, 9m 11s left
   (elapsed ÷ (elapsed + time left)), the elapsed time and the time left.
 - Below, each attachment in flight has a line in the order it was queued: a
   spinner, how long ago it was queued, its title in italics, its pages and its
-  stages. MinerU lists it as `queued` until it starts parsing it, then
-  `extracting`, then `extracted ✓`, followed by `enriching 20/66` and
+  stages. Extraction shows its phase: `queued` until Laboro sends the PDF,
+  `uploading` while it does, `queued` again while MinerU holds it in its
+  queue, `extracting` while MinerU parses it, `downloading` while the result
+  arrives, then `extracted ✓`, followed by `enriching 20/66` and
   `embedding 5/100`, each ending with ✓. When the attachment is written, the
   spinner becomes ✓ (✗ when it failed), its clock stops, and the line fades
   and leaves the list. When the list is longer than the terminal, it ends
@@ -245,8 +248,15 @@ result line per attachment
 scrolls above the display, in the order attachments finish, and a table of the
 counts and the total time ends the run.
 
-`index extract` shows the extract bar and the attachment lines; `index eval` a
-bar over the queries with their time left and the queries in flight with their
+A run with one stage has no overall row: its one bar carries the elapsed time
+and the time left. `index extract` shows the extract bar and the attachment
+lines:
+
+```text
+extract [======>                 ]      10/40 pages     20.0s elapsed, ≈ 1m 00s left
+```
+
+`index eval` shows a bar over the queries and the queries in flight with their
 profile.
 
 ### How the time left is estimated
@@ -257,12 +267,21 @@ it has no time left; likewise a queue that has received nothing yet. Until
 every running stage is measured, the overall row shows a wave and `no estimate
 yet`.
 
-- **Extraction:** the seconds per page of the MinerU tasks that finished, from
-  the first status poll that saw the task parsing to its result, times the
-  pages left, divided by `[mineru].concurrency` (at most the documents left).
-  MinerU reports no progress within a document, so a document counts when its
-  result arrives; time spent uploading it or waiting in MinerU's queue is not
-  counted.
+- **Extraction:** each attachment's three phases at MinerU are measured: the
+  upload (bytes per second), the parse (pages, with MinerU's own parse time)
+  and the download (bytes per second, and result bytes per page). Parsing is
+  measured over the server's busy time, the union of the parse intervals: a
+  server that parses two attachments at once counts those seconds once, so
+  its seconds per page reflect how many it really parses at once.
+  `[mineru].concurrency` is not used. The extraction time left is a timeline:
+  MinerU parses everything not yet parsed at its measured rate (less what it
+  has done on the attachments it is parsing), after the next upload when it
+  holds nothing to parse; the last attachment to be uploaded parses alone; and
+  the last download follows. When the uploads or downloads are slower than
+  parsing, they set the time instead. Until each phase that still has work has
+  been measured once (in practice: until the first result has been
+  downloaded), there is no estimate. MinerU reports no progress within a
+  document, so a document's pages count when its result arrives.
 - **Enrichment and embedding:** the working time per request or chunk, from the
   moment a request gets its slot of the service's limit to its answer, times
   the requests or chunks left, divided by `[enrichment].concurrency` or
@@ -324,7 +343,13 @@ many attachments at once, in two lanes:
 - **Extraction runs ahead.** Up to `[mineru].concurrency` MinerU tasks are in
   flight at any time, in plan order. Results go straight to the cache, so the
   MinerU server never waits for chunking, enrichment, embedding or Qdrant: it
-  works through the whole queue at its own pace.
+  works through the whole queue at its own pace. `[mineru].concurrency` only
+  limits how many tasks Laboro sends; how many documents the server parses at
+  once is the server's own `--concurrency` option (`mineru-api --concurrency
+  N`, default 1; `just mineru-serve standard 2` or `just services-up standard
+  2`). A server started without it parses one document at a time, whatever
+  `[mineru].concurrency` says. Keep `[mineru].concurrency` at least the
+  server's; one more keeps the next PDF uploaded and waiting in MinerU's queue.
 - **Processing follows.** Every attachment whose result is cached (from before,
   or just extracted) is chunked, enriched, embedded and written, up to 16
   attachments at a time. Their requests share one limit per service:
@@ -345,7 +370,7 @@ them does not re-index anything.
 
 | Setting | Default | Raise it when |
 |---|---|---|
-| `[mineru].concurrency` | 2 | the MinerU server runs tasks in parallel (several GPUs, or a GPU with memory to spare) |
+| `[mineru].concurrency` | 2 | the MinerU server parses several documents at once (started with `--concurrency N`: several GPUs, or a GPU with memory to spare) |
 | `[embeddings.NAME].concurrency` | 4 | the endpoint is a hosted provider; keep it within the provider's rate limit |
 | `[enrichment].concurrency` | 4 | the chat endpoint is a hosted provider; a local Ollama may serve fewer requests per model at a time (see `OLLAMA_NUM_PARALLEL`) |
 
@@ -365,9 +390,9 @@ them does not re-index anything.
 
     `index sync` on its own also keeps the GPU busy, because extraction runs
     ahead of everything else, but the GPU then stays rented until the slowest
-    remaining stage is done with the last attachment. Raise
-    `[mineru].concurrency` until the server is fully used, without running out
-    of GPU memory.
+    remaining stage is done with the last attachment. Raise the server's
+    `--concurrency` until the GPU is fully used, without running out of GPU
+    memory, and `[mineru].concurrency` with it.
 
 ## `index status`
 

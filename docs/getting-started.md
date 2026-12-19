@@ -133,6 +133,9 @@ just mineru-serve standard   # MinerU in the foreground on 127.0.0.1:8000 (needs
 `mineru-serve` runs the pinned server through
 [`uvx`](https://docs.astral.sh/uv/); the first start downloads Python, MinerU
 and its models. `just mineru-ready` checks either server's health endpoint.
+`mineru-serve` and `services-up` take a second argument, the number of
+documents MinerU parses at once (its `--concurrency`, default 1), for example
+`just mineru-serve standard 2`; see [Concurrency](indexing.md#concurrency).
 
 On Linux with an NVIDIA GPU, build the image with `just mineru-image '[torch]'`
 and pass the GPU through with `MINERU_PODMAN_ARGS` (see the `justfile`).

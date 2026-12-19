@@ -87,13 +87,12 @@ public APIs).
 In a terminal, `item add` and `item enrich` show what they do on stderr (never
 with `--json`, and never on stdout, which keeps the report). A spinner names
 the step: reading the schema and the selected items, checking the library,
-looking for PDFs, writing. While identifiers are looked up, a bar counts the
-lookups done with the time left, an overall row the share of the estimated
-time, and a line per identifier in flight its clock:
+looking for PDFs, writing. While identifiers are looked up, one row counts the
+lookups done with the elapsed time and the time left, and a line per
+identifier in flight shows its clock:
 
 ```text
- lookup [========>               ]        4/11 identifiers  9.4s left
-overall [========>               ]  36.5%  5.4s elapsed, 9.4s left
+ lookup [========>               ]        4/11 identifiers  5.4s elapsed, ≈ 9.4s left
 ⠋   2.1s  doi:10.1038/s41592-018-0239-0
 ⠋   0.8s  arxiv:2003.08934
 ```
