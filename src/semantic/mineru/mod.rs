@@ -60,6 +60,20 @@ impl MineruOcrMode {
     }
 }
 
+/// How long MinerU may parse one document once it runs it: `per_page` for each of its pages, at
+/// least `minimum`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ParseTimeout {
+    pub(crate) per_page: Duration,
+    pub(crate) minimum: Duration,
+}
+
+impl ParseTimeout {
+    pub(crate) fn for_pages(self, pages: u32) -> Duration {
+        self.per_page.saturating_mul(pages).max(self.minimum)
+    }
+}
+
 /// Resolved `[mineru]` settings.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct MineruConfig {
@@ -67,8 +81,7 @@ pub(crate) struct MineruConfig {
     pub(crate) api_key_env: Option<String>,
     pub(crate) tier: MineruTier,
     pub(crate) ocr_mode: MineruOcrMode,
-    /// Per-attachment deadline.
-    pub(crate) timeout: Duration,
+    pub(crate) parse_timeout: ParseTimeout,
     pub(crate) poll_interval: Duration,
     /// MinerU tasks in flight (scheduling only; not a fingerprint input).
     pub(crate) concurrency: usize,

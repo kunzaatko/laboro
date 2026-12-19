@@ -25,8 +25,8 @@ use thiserror::Error;
 pub(crate) use self::grammar::McpTransport;
 use self::grammar::{RootRaw, ZoteroRaw};
 use crate::semantic::enrich::EnrichmentConfig;
-use crate::semantic::mineru::MineruConfig;
 use crate::semantic::mineru::chunker::ChunkingConfig;
+use crate::semantic::mineru::{MineruConfig, ParseTimeout};
 use crate::semantic::profiles::{IndexConfig, Profiles, RetrievalConfig};
 use crate::semantic::qdrant::QdrantConfig;
 use crate::semantic::usage::{Kind, PriceBook, Prices};
@@ -619,8 +619,8 @@ fn validate_mineru(raw: grammar::MineruRaw) -> Result<MineruConfig, ConfigError>
     if !(1..=MAX_CONCURRENCY).contains(&raw.concurrency) {
         return Err(field("mineru.concurrency must be between 1 and 64"));
     }
-    if raw.timeout_seconds == 0 {
-        return Err(field("mineru.timeout_seconds must be positive"));
+    if raw.parse_timeout.per_page == 0 || raw.parse_timeout.minimum == 0 {
+        return Err(field("mineru.parse_timeout.per_page and minimum must be positive"));
     }
     if raw.poll_interval_ms == 0 {
         return Err(field("mineru.poll_interval_ms must be positive"));
@@ -630,7 +630,10 @@ fn validate_mineru(raw: grammar::MineruRaw) -> Result<MineruConfig, ConfigError>
         api_key_env: raw.api_key_env,
         tier: raw.tier.unwrap_or_default(),
         ocr_mode: raw.ocr_mode,
-        timeout: std::time::Duration::from_secs(raw.timeout_seconds),
+        parse_timeout: ParseTimeout {
+            per_page: std::time::Duration::from_secs(raw.parse_timeout.per_page),
+            minimum: std::time::Duration::from_secs(raw.parse_timeout.minimum),
+        },
         concurrency: raw.concurrency,
         poll_interval: std::time::Duration::from_millis(raw.poll_interval_ms),
     })
@@ -890,13 +893,14 @@ mod tests {
         let load = |text: &str| load_from_sources(Some((Path::new("<test>"), text)), &[]);
         let configured = load(
             "[mineru]\nurl = \"https://mineru.example:9000\"\ntier = \"basic\"\nocr_mode = \"ocr\"\n\
-             api_key_env = \"MINERU_KEY\"\ntimeout_seconds = 60\npoll_interval_ms = 250\n",
+             api_key_env = \"MINERU_KEY\"\nparse_timeout = { per_page = 30 }\npoll_interval_ms = 250\n",
         )
         .expect("valid mineru namespace")
         .mineru();
         assert_eq!(configured.tier, crate::semantic::mineru::MineruTier::Basic);
         assert_eq!(configured.ocr_mode, crate::semantic::mineru::MineruOcrMode::Ocr);
         assert_eq!(configured.poll_interval, std::time::Duration::from_millis(250));
+        assert_eq!(configured.parse_timeout.for_pages(100), std::time::Duration::from_secs(3000));
 
         load("[mineru]\nocr_mode = \"txt\"\n").expect("tier is optional");
 
@@ -909,7 +913,8 @@ mod tests {
             "[mineru]\nurl = \"ftp://x\"\n",
             "[mineru]\nurl = \"not a url\"\n",
             "[mineru]\nocr_mode = \"fast\"\n",
-            "[mineru]\ntimeout_seconds = 0\n",
+            "[mineru]\nparse_timeout = { per_page = 0 }\n",
+            "[mineru]\nparse_timeout = { per_page = 60, total = 600 }\n",
             "[mineru]\nconcurrency = 0\n",
             "[mineru]\nconcurrency = 65\n",
         ] {

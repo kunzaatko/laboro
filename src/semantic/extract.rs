@@ -634,9 +634,9 @@ impl<S: IndexingSource> ExtractService<S> {
             .collect();
         progress.planned(&weights);
         pipeline::extraction_lane(
-            to_extract,
+            to_extract.into_iter().zip(weights.iter().map(|weight| weight.pages)).collect(),
             self.config.concurrency,
-            |(id, row)| async move {
+            |((id, row), pages)| async move {
                 let outcome = match &row.prepared {
                     _ if cancel.is_cancelled() => {
                         TargetOutcome::new(row, OutcomeKind::Failed, "cancelled before this target")
@@ -644,7 +644,7 @@ impl<S: IndexingSource> ExtractService<S> {
                     None => TargetOutcome::new(row, OutcomeKind::Failed, "unplanned"),
                     Some(prepared) => {
                         progress.started(id, &row.label());
-                        match self.extract_one(id, prepared, cancel, progress).await {
+                        match self.extract_one(id, prepared, pages, cancel, progress).await {
                             Ok(chunks) => TargetOutcome::new(
                                 row,
                                 OutcomeKind::Extracted,
@@ -672,10 +672,11 @@ impl<S: IndexingSource> ExtractService<S> {
         &self,
         id: TargetId,
         prepared: &Prepared,
+        pages: u32,
         cancel: &CancellationToken,
         progress: &dyn Progress,
     ) -> Result<usize, ExtractError> {
-        let structured = self.extract_target(id, prepared, cancel, progress).await?;
+        let structured = self.extract_target(id, prepared, pages, cancel, progress).await?;
         progress.stage(id, Stage::Chunk);
         let chunking = self.chunking.clone();
         let count = tokio::task::spawn_blocking(move || {
@@ -689,17 +690,20 @@ impl<S: IndexingSource> ExtractService<S> {
         }
     }
 
-    /// The extraction lane's work for one target: extracts it into the cache, reports its real
-    /// page count and returns its `structured_content.json`.
+    /// The extraction lane's work for one target of `pages` pages (as weighed, perhaps estimated):
+    /// extracts it into the cache, reports its real page count and returns its
+    /// `structured_content.json`.
     pub(crate) async fn extract_target(
         &self,
         id: TargetId,
         prepared: &Prepared,
+        pages: u32,
         cancel: &CancellationToken,
         progress: &dyn Progress,
     ) -> Result<Vec<u8>, ExtractError> {
         progress.stage(id, Stage::Extract);
-        let (structured, pages) = self.extract_to_cache(prepared, cancel, &|event| progress.mineru(id, event)).await?;
+        let (structured, pages) =
+            self.extract_to_cache(prepared, pages, cancel, &|event| progress.mineru(id, event)).await?;
         if let Some(pages) = pages {
             progress.pages(id, pages);
             progress.advance(id, Lane::Extract, u64::from(pages));
@@ -717,11 +721,13 @@ impl<S: IndexingSource> ExtractService<S> {
             .map_err(ExtractError::from)
     }
 
-    /// Downloads the PDF, runs it through MinerU, validates the result, publishes it and
-    /// returns its `structured_content.json` and page count. `report` hears its phases at MinerU.
+    /// Downloads the PDF of `pages` pages, runs it through MinerU, validates the result, publishes
+    /// it and returns its `structured_content.json` and page count. `report` hears its phases at
+    /// MinerU.
     async fn extract_to_cache(
         &self,
         prepared: &Prepared,
+        pages: u32,
         cancel: &CancellationToken,
         report: &(dyn Fn(MineruEvent) + Sync),
     ) -> Result<(Vec<u8>, Option<u32>), ExtractError> {
@@ -752,7 +758,7 @@ impl<S: IndexingSource> ExtractService<S> {
             _ => "document.pdf".to_owned(),
         };
         let zip = tokio::select! {
-            result = self.client.extract(&file_name, pdf, report) => result?,
+            result = self.client.extract(&file_name, pdf, pages, report) => result?,
             () = cancel.cancelled() => return Err(ExtractError::Cancelled),
         };
         let cache = Arc::clone(&self.cache);
@@ -805,7 +811,10 @@ mod tests {
             api_key_env: None,
             tier: crate::semantic::mineru::MineruTier::Standard,
             ocr_mode: crate::semantic::mineru::MineruOcrMode::Txt,
-            timeout: std::time::Duration::from_secs(1),
+            parse_timeout: crate::semantic::mineru::ParseTimeout {
+                per_page: std::time::Duration::from_secs(1),
+                minimum: std::time::Duration::from_secs(1),
+            },
             poll_interval: std::time::Duration::from_millis(1),
             concurrency: 2,
         };

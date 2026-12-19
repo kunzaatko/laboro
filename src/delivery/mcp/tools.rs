@@ -1968,7 +1968,10 @@ mod tests {
             api_key_env: None,
             tier: MineruTier::Flash,
             ocr_mode: MineruOcrMode::Auto,
-            timeout: std::time::Duration::from_secs(1),
+            parse_timeout: crate::semantic::mineru::ParseTimeout {
+                per_page: std::time::Duration::from_secs(1),
+                minimum: std::time::Duration::from_secs(1),
+            },
             poll_interval: std::time::Duration::from_millis(10),
             concurrency: 2,
         }

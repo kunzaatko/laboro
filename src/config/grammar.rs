@@ -153,13 +153,32 @@ pub(crate) struct MineruRaw {
     pub(crate) tier: Option<MineruTier>,
     #[serde(default)]
     pub(crate) ocr_mode: MineruOcrMode,
-    #[serde(default = "default_mineru_timeout_seconds")]
-    pub(crate) timeout_seconds: u64,
+    #[serde(default)]
+    pub(crate) parse_timeout: ParseTimeoutRaw,
     #[serde(default = "default_mineru_poll_interval_ms")]
     pub(crate) poll_interval_ms: u64,
     /// MinerU tasks in flight.
     #[serde(default = "default_mineru_concurrency")]
     pub(crate) concurrency: usize,
+}
+
+/// `[mineru].parse_timeout`: seconds MinerU may parse one document once it runs it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ParseTimeoutRaw {
+    #[serde(default = "default_parse_seconds_per_page")]
+    pub(crate) per_page: u64,
+    #[serde(default = "default_parse_seconds_minimum")]
+    pub(crate) minimum: u64,
+}
+
+impl Default for ParseTimeoutRaw {
+    fn default() -> Self {
+        Self {
+            per_page: default_parse_seconds_per_page(),
+            minimum: default_parse_seconds_minimum(),
+        }
+    }
 }
 
 /// One `[embeddings.NAME]`: an embedding endpoint and model.
@@ -594,8 +613,12 @@ fn default_min_chars() -> usize {
     crate::semantic::mineru::chunker::ChunkingConfig::default().min_chars
 }
 
-fn default_mineru_timeout_seconds() -> u64 {
-    1800
+const fn default_parse_seconds_per_page() -> u64 {
+    120
+}
+
+const fn default_parse_seconds_minimum() -> u64 {
+    600
 }
 
 fn default_mineru_poll_interval_ms() -> u64 {

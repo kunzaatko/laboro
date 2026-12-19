@@ -6,9 +6,11 @@
 //! server names on another origin get a minimal hand-written request. The optional bearer key is
 //! sent only to the configured origin and redirects are never followed, so the key cannot leak to
 //! another host. The client reports each PDF's phases ([`MineruEvent`]) with the server's own
-//! parse timing.
+//! parse timing. A request that gets no answer is sent again; when the server stops answering
+//! altogether, the client gives up for the rest of the run ([`MineruError::Gone`]).
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -21,7 +23,7 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use tokio::time::Instant;
 
-use super::MineruConfig;
+use super::{MineruConfig, ParseTimeout};
 use crate::semantic::progress::MineruEvent;
 
 /// The client generated from `openapi/mineru-api.json` by `build.rs`.
@@ -48,6 +50,13 @@ const MAX_POLL_INTERVAL: Duration = Duration::from_secs(4);
 const POLL_BACKOFF: f64 = 1.5;
 /// The deadline of a health check.
 const HEALTH_TIMEOUT: Duration = Duration::from_secs(10);
+/// The deadline of any other request: a poll, an upload or a download.
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(120);
+/// Requests in a row, over the whole run, that get no answer before the server counts as gone:
+/// with [`RETRY_DELAY`], 30 s to a minute of a server refusing connections.
+const MAX_FAILURES: u32 = 15;
+/// The wait before a request that got no answer is sent again.
+const RETRY_DELAY: Duration = Duration::from_secs(4);
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum MineruError {
@@ -73,8 +82,13 @@ pub(crate) enum MineruError {
         code: String,
         message: String,
     },
-    #[error("MinerU did not finish within {0:?}; the task was cancelled")]
+    #[error("MinerU did not finish parsing within {0:?} (`[mineru].parse_timeout`); the task was cancelled")]
     Timeout(Duration),
+    #[error("MinerU at {url} stopped answering after {attempts} attempts")]
+    Gone {
+        url: String,
+        attempts: u32,
+    },
     #[error("unexpected MinerU response: {0}")]
     Protocol(String),
 }
@@ -131,10 +145,11 @@ async fn failure<E: Envelope>(error: ApiError<E>) -> MineruError {
     }
 }
 
-/// A request's failure that is worth another poll: the server can reset idle keep-alive
-/// connections while its models run.
-fn transient<E>(error: &ApiError<E>) -> bool {
-    matches!(error, ApiError::CommunicationError(error) if error.is_connect() || error.is_request() || error.is_timeout())
+/// A request that got no answer, or only part of one, and is worth sending again: the server can
+/// reset idle keep-alive connections while its models run, or cut a response off.
+fn transient(error: &MineruError) -> bool {
+    matches!(error, MineruError::Http(error)
+        if error.is_connect() || error.is_request() || error.is_timeout() || error.is_body() || error.is_decode())
 }
 
 /// Where a URL the server named leads.
@@ -163,8 +178,11 @@ pub(crate) struct MineruClient {
     base: Url,
     tier: types::CreateTaskRequestTier,
     ocr_mode: types::CreateTaskRequestOcrMode,
-    timeout: Duration,
+    parse_timeout: ParseTimeout,
     poll_interval: Duration,
+    /// Requests in a row that got no answer, over every document.
+    failures: AtomicU32,
+    retry_delay: Duration,
 }
 
 impl MineruClient {
@@ -173,7 +191,7 @@ impl MineruClient {
             reqwest::Client::builder()
                 .redirect(reqwest::redirect::Policy::none())
                 .connect_timeout(Duration::from_secs(10))
-                .timeout(config.timeout)
+                .timeout(REQUEST_TIMEOUT)
         };
         let mut headers = HeaderMap::new();
         if let Some(key) = api_key {
@@ -197,8 +215,10 @@ impl MineruClient {
             base,
             tier: config.tier.as_str().parse().map_err(|_| unknown("such tier"))?,
             ocr_mode: config.ocr_mode.as_str().parse().map_err(|_| unknown("such OCR mode"))?,
-            timeout: config.timeout,
+            parse_timeout: config.parse_timeout,
             poll_interval: config.poll_interval,
+            failures: AtomicU32::new(0),
+            retry_delay: RETRY_DELAY,
         })
     }
 
@@ -225,26 +245,47 @@ impl MineruClient {
         }
     }
 
-    /// Parses one PDF and returns the server's result ZIP unchanged, reporting its phases to
-    /// `report`.
+    /// Parses one PDF of `pages` pages and returns the server's result ZIP unchanged, reporting
+    /// its phases to `report`. Its parse may take `[mineru].parse_timeout` for its pages.
     pub(crate) async fn extract(
         &self,
         file_name: &str,
         pdf: Bytes,
+        pages: u32,
         report: &(dyn Fn(MineruEvent) + Sync),
     ) -> Result<Vec<u8>, MineruError> {
-        let deadline = Instant::now() + self.timeout;
         let task = self.create_task(file_name, &pdf).await?;
-        let work = async {
-            self.upload(&task, pdf, report).await?;
-            let result_url = self.wait(&task.task_id, report).await?;
-            self.download(&result_url, report).await
-        };
-        match tokio::time::timeout_at(deadline, work).await {
-            Ok(result) => result,
-            Err(_) => {
-                self.cancel(&task.task_id).await;
-                Err(MineruError::Timeout(self.timeout))
+        self.upload(&task, pdf, report).await?;
+        let result_url = self.wait(&task.task_id, self.parse_timeout.for_pages(pages), report).await?;
+        self.download(&result_url, report).await
+    }
+
+    /// Runs `attempt` until the server answers. A request without an answer (refused, dropped,
+    /// timed out or cut off) is sent again after the retry delay; [`MAX_FAILURES`] of them in a
+    /// row, counted over every document, end the run: this and every later request fail with
+    /// [`MineruError::Gone`]. Any answer resets the count.
+    async fn retrying<T, F>(&self, mut attempt: impl FnMut() -> F) -> Result<T, MineruError>
+    where
+        F: Future<Output = Result<T, MineruError>>,
+    {
+        loop {
+            if self.failures.load(Ordering::Relaxed) >= MAX_FAILURES {
+                return Err(MineruError::Gone {
+                    url: self.base.to_string(),
+                    attempts: MAX_FAILURES,
+                });
+            }
+            match attempt().await {
+                Err(error) if transient(&error) => {
+                    if self.failures.fetch_add(1, Ordering::Relaxed) + 1 < MAX_FAILURES {
+                        tracing::debug!(%error, "MinerU request got no answer; retrying");
+                        tokio::time::sleep(self.retry_delay).await;
+                    }
+                }
+                answer => {
+                    self.failures.store(0, Ordering::Relaxed);
+                    return answer;
+                }
             }
         }
     }
@@ -299,10 +340,14 @@ impl MineruClient {
             page_range: String::new(),
             tier: Some(self.tier),
         };
-        match self.api.create_task().body(body).send().await {
-            Ok(task) => Ok(task.into_inner()),
-            Err(error) => Err(failure(error).await),
-        }
+        let body = &body;
+        self.retrying(|| async move {
+            match self.api.create_task().body(body.clone()).send().await {
+                Ok(task) => Ok(task.into_inner()),
+                Err(error) => Err(failure(error).await),
+            }
+        })
+        .await
     }
 
     /// Uploads the bytes when the server asks for them. A server that already holds a file with
@@ -323,26 +368,37 @@ impl MineruClient {
         report(MineruEvent::Uploading {
             bytes: pdf.len() as u64,
         });
+        let pdf = &pdf;
         match self.route(&upload.url)? {
             Route::Upload {
                 task_id,
                 file_id,
             } if only_octet_stream(&upload.headers) => {
-                let sent = self.api.upload_task_file().task_id(task_id).file_id(file_id).body(pdf).send().await;
-                if let Err(error) = sent {
-                    return Err(failure(error).await);
-                }
+                let (task_id, file_id) = (&task_id, &file_id);
+                self.retrying(|| async move {
+                    let sent =
+                        self.api.upload_task_file().task_id(task_id).file_id(file_id).body(pdf.clone()).send().await;
+                    match sent {
+                        Ok(_) => Ok(()),
+                        Err(error) => Err(failure(error).await),
+                    }
+                })
+                .await?;
             }
             route => {
                 let url = match route {
                     Route::Other(url) => url,
                     _ => self.base.join(&upload.url).map_err(|error| MineruError::Protocol(error.to_string()))?,
                 };
-                let mut request = self.request(Method::PUT, url);
-                for (name, value) in &upload.headers {
-                    request = request.header(name, value);
-                }
-                ensure_success(request.body(pdf).send().await?).await?;
+                let url = &url;
+                self.retrying(|| async move {
+                    let mut request = self.request(Method::PUT, url.clone());
+                    for (name, value) in &upload.headers {
+                        request = request.header(name, value);
+                    }
+                    ensure_success(request.body(pdf.clone()).send().await?).await.map(drop)
+                })
+                .await?;
             }
         }
         report(MineruEvent::Uploaded);
@@ -350,20 +406,26 @@ impl MineruClient {
     }
 
     /// Polls until the file is final, reporting its status changes; returns its result URL. The
-    /// interval grows while the status stays the same and starts over when it changes.
-    async fn wait(&self, task_id: &str, report: &(dyn Fn(MineruEvent) + Sync)) -> Result<String, MineruError> {
+    /// interval grows while the status stays the same and starts over when it changes. Once the
+    /// file runs, it has `limit` to finish; queueing does not count.
+    async fn wait(
+        &self,
+        task_id: &str,
+        limit: Duration,
+        report: &(dyn Fn(MineruEvent) + Sync),
+    ) -> Result<String, MineruError> {
         let mut interval = self.poll_interval;
         let mut last: Option<FileStatus> = None;
+        let mut deadline: Option<Instant> = None;
         loop {
-            let task = match self.api.get_task().task_id(task_id).send().await {
-                Ok(task) => task.into_inner(),
-                Err(error) if transient(&error) => {
-                    tracing::debug!(%error, "MinerU poll failed; retrying");
-                    tokio::time::sleep(interval).await;
-                    continue;
-                }
-                Err(error) => return Err(failure(error).await),
-            };
+            let task = self
+                .retrying(|| async move {
+                    match self.api.get_task().task_id(task_id).send().await {
+                        Ok(task) => Ok(task.into_inner()),
+                        Err(error) => Err(failure(error).await),
+                    }
+                })
+                .await?;
             if let Some(error) = task.error {
                 return Err(MineruError::Api {
                     code: error.code.to_string(),
@@ -385,7 +447,10 @@ impl MineruClient {
                 interval = self.poll_interval;
                 match file.status {
                     FileStatus::Pending | FileStatus::WaitingFile => report(MineruEvent::Queued),
-                    FileStatus::Running => report(MineruEvent::Parsing),
+                    FileStatus::Running => {
+                        deadline.get_or_insert_with(|| Instant::now() + limit);
+                        report(MineruEvent::Parsing);
+                    }
                     FileStatus::Completed | FileStatus::Failed | FileStatus::Canceled => {}
                 }
             }
@@ -405,6 +470,10 @@ impl MineruClient {
                     });
                 }
                 FileStatus::Pending | FileStatus::WaitingFile | FileStatus::Running => {
+                    if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+                        self.cancel(task_id).await;
+                        return Err(MineruError::Timeout(limit));
+                    }
                     tokio::time::sleep(interval).await;
                 }
             }
@@ -419,26 +488,34 @@ impl MineruClient {
             Route::Content {
                 file_id,
             } => {
-                let response = match self.api.get_file_content().file_id(file_id).send().await {
-                    Ok(response) => response,
-                    Err(error) => return Err(failure(error).await),
-                };
-                report(MineruEvent::Downloading {
-                    bytes: announced(response.headers()),
-                });
-                let chunks: Vec<Bytes> = response.into_inner_stream().try_collect().await?;
-                chunks.concat()
+                let file_id = &file_id;
+                self.retrying(|| async move {
+                    let response = match self.api.get_file_content().file_id(file_id).send().await {
+                        Ok(response) => response,
+                        Err(error) => return Err(failure(error).await),
+                    };
+                    report(MineruEvent::Downloading {
+                        bytes: announced(response.headers()),
+                    });
+                    let chunks: Vec<Bytes> = response.into_inner_stream().try_collect().await?;
+                    Ok(chunks.concat())
+                })
+                .await?
             }
             route => {
                 let url = match route {
                     Route::Other(url) => url,
                     _ => self.base.join(result_url).map_err(|error| MineruError::Protocol(error.to_string()))?,
                 };
-                let response = ensure_success(self.request(Method::GET, url).send().await?).await?;
-                report(MineruEvent::Downloading {
-                    bytes: announced(response.headers()),
-                });
-                response.bytes().await?.to_vec()
+                let url = &url;
+                self.retrying(|| async move {
+                    let response = ensure_success(self.request(Method::GET, url.clone()).send().await?).await?;
+                    report(MineruEvent::Downloading {
+                        bytes: announced(response.headers()),
+                    });
+                    Ok(response.bytes().await?.to_vec())
+                })
+                .await?
             }
         };
         report(MineruEvent::Downloaded {
@@ -505,6 +582,7 @@ async fn status_error(response: reqwest::Response) -> MineruError {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::AtomicUsize;
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
@@ -517,21 +595,36 @@ mod tests {
 
     const PDF: &[u8] = b"%PDF-1.4 fake";
 
-    fn client_at(url: &str, key: Option<&str>, timeout: Duration) -> MineruClient {
+    /// A client that retries at once and allows `parse_timeout` to parse.
+    fn client_with(url: &str, key: Option<&str>, parse_timeout: ParseTimeout) -> MineruClient {
         let config = MineruConfig {
             url: Url::parse(url).expect("mock URL"),
             api_key_env: None,
             tier: MineruTier::Flash,
             ocr_mode: MineruOcrMode::Auto,
-            timeout,
+            parse_timeout,
             poll_interval: Duration::from_millis(20),
             concurrency: 2,
         };
-        MineruClient::new(&config, key.map(|key| SecretString::from(key.to_owned()))).expect("client")
+        let mut client = MineruClient::new(&config, key.map(|key| SecretString::from(key.to_owned()))).expect("client");
+        client.retry_delay = Duration::from_millis(1);
+        client
     }
 
-    fn client_for(server: &MockServer, key: Option<&str>, timeout: Duration) -> MineruClient {
-        client_at(&server.base_url(), key, timeout)
+    fn client_at(url: &str, key: Option<&str>) -> MineruClient {
+        let five_seconds = Duration::from_secs(5);
+        client_with(
+            url,
+            key,
+            ParseTimeout {
+                per_page: five_seconds,
+                minimum: five_seconds,
+            },
+        )
+    }
+
+    fn client_for(server: &MockServer, key: Option<&str>) -> MineruClient {
+        client_at(&server.base_url(), key)
     }
 
     fn task_with_headers(upload_url: &str, headers: serde_json::Value) -> serde_json::Value {
@@ -635,8 +728,8 @@ mod tests {
                 then.status(200).body("ZIPBYTES");
             })
             .await;
-        let client = client_for(&server, Some("secret"), Duration::from_secs(5));
-        let zip = client.extract("a.pdf", Bytes::from_static(PDF), &no_events).await.expect("extract");
+        let client = client_for(&server, Some("secret"));
+        let zip = client.extract("a.pdf", Bytes::from_static(PDF), 1, &no_events).await.expect("extract");
         assert_eq!(zip, b"ZIPBYTES");
         for mock in [&create, &upload, &poll, &download] {
             mock.assert_async().await;
@@ -648,12 +741,12 @@ mod tests {
         let server = MockServer::start_async().await;
         mock_create(&server, task_json("/v1/tasks/t1/uploads/f1")).await;
         mock_upload(&server).await;
-        let client = client_for(&server, None, Duration::from_secs(5));
+        let client = client_for(&server, None);
         let events = Arc::new(Mutex::new(Vec::new()));
         let seen = Arc::clone(&events);
         let handle = tokio::spawn(async move {
             let report = move |event| seen.lock().expect("events").push(event);
-            client.extract("a.pdf", Bytes::from_static(PDF), &report).await
+            client.extract("a.pdf", Bytes::from_static(PDF), 1, &report).await
         });
         // The file waits in MinerU's queue, then parses: each status is reported once. A new answer
         // is mocked before the old one is removed, which answers first while it exists.
@@ -665,7 +758,7 @@ mod tests {
             previous = poll;
         }
         let error = handle.await.expect("join").expect_err("the result URL is unreachable");
-        assert!(matches!(error, MineruError::Http(_)), "{error}");
+        assert!(matches!(error, MineruError::Gone { .. }), "{error}");
         let span = (1_797_692_741.0, 1_797_692_771.0);
         assert_eq!(
             *events.lock().expect("events"),
@@ -691,10 +784,10 @@ mod tests {
         mock_upload(&server).await;
         mock_poll(&server, done_json("/v1/files/f1/content")).await;
         mock_content(&server, "ZIP").await;
-        let client = client_for(&server, None, Duration::from_secs(5));
+        let client = client_for(&server, None);
         let events = Mutex::new(Vec::new());
         let report = |event| events.lock().expect("events").push(event);
-        client.extract("a.pdf", Bytes::from_static(PDF), &report).await.expect("extract");
+        client.extract("a.pdf", Bytes::from_static(PDF), 1, &report).await.expect("extract");
         let events = events.into_inner().expect("events");
         assert_eq!(
             events[events.len() - 2..],
@@ -726,8 +819,8 @@ mod tests {
             .await;
         mock_poll(&server, done_json("/v1/files/f1/content")).await;
         mock_content(&server, "Z").await;
-        let client = client_for(&server, None, Duration::from_secs(5));
-        assert_eq!(client.extract("a.pdf", Bytes::from_static(PDF), &no_events).await.expect("extract"), b"Z");
+        let client = client_for(&server, None);
+        assert_eq!(client.extract("a.pdf", Bytes::from_static(PDF), 1, &no_events).await.expect("extract"), b"Z");
         assert_eq!(upload.calls_async().await, 0);
     }
 
@@ -737,8 +830,8 @@ mod tests {
         mock_create(&server, task_json("/v1/tasks/t1/uploads/f1")).await;
         mock_upload(&server).await;
         let running = mock_poll(&server, status_json("running", serde_json::json!({}))).await;
-        let client = client_for(&server, None, Duration::from_secs(5));
-        let handle = tokio::spawn(async move { client.extract("a.pdf", Bytes::from_static(PDF), &no_events).await });
+        let client = client_for(&server, None);
+        let handle = tokio::spawn(async move { client.extract("a.pdf", Bytes::from_static(PDF), 1, &no_events).await });
         tokio::time::sleep(Duration::from_millis(600)).await;
         // Every 20 ms would be 30 polls; growing by half each time, it is about seven.
         let polls = running.calls_async().await;
@@ -759,8 +852,8 @@ mod tests {
             status_json("failed", serde_json::json!({"error": {"code": "parse_failed", "message": "bad pdf"}})),
         )
         .await;
-        let client = client_for(&server, None, Duration::from_secs(5));
-        let error = client.extract("a.pdf", Bytes::from_static(PDF), &no_events).await.expect_err("fails");
+        let client = client_for(&server, None);
+        let error = client.extract("a.pdf", Bytes::from_static(PDF), 1, &no_events).await.expect_err("fails");
         assert!(matches!(&error, MineruError::FileFailed { code, .. } if code == "parse_failed"), "{error}");
         assert!(error.to_string().contains("bad pdf"));
     }
@@ -771,8 +864,8 @@ mod tests {
         mock_create(&server, task_json("/v1/tasks/t1/uploads/f1")).await;
         mock_upload(&server).await;
         mock_poll(&server, status_json("canceled", serde_json::json!({}))).await;
-        let client = client_for(&server, None, Duration::from_secs(5));
-        let error = client.extract("a.pdf", Bytes::from_static(PDF), &no_events).await.expect_err("fails");
+        let client = client_for(&server, None);
+        let error = client.extract("a.pdf", Bytes::from_static(PDF), 1, &no_events).await.expect_err("fails");
         assert!(error.to_string().contains("canceled"), "{error}");
     }
 
@@ -787,8 +880,8 @@ mod tests {
                     .json_body(serde_json::json!({"error": {"code": "upload_expired", "message": "link expired"}}));
             })
             .await;
-        let client = client_for(&server, None, Duration::from_secs(5));
-        let error = client.extract("a.pdf", Bytes::from_static(PDF), &no_events).await.expect_err("fails");
+        let client = client_for(&server, None);
+        let error = client.extract("a.pdf", Bytes::from_static(PDF), 1, &no_events).await.expect_err("fails");
         let message = error.to_string();
         assert!(message.contains("upload_expired") && message.contains("link expired"), "{message}");
     }
@@ -802,8 +895,8 @@ mod tests {
                 then.status(502).body("bad gateway");
             })
             .await;
-        let client = client_for(&server, None, Duration::from_secs(5));
-        let error = client.extract("a.pdf", Bytes::from_static(PDF), &no_events).await.expect_err("fails");
+        let client = client_for(&server, None);
+        let error = client.extract("a.pdf", Bytes::from_static(PDF), 1, &no_events).await.expect_err("fails");
         assert!(
             matches!(
                 error,
@@ -817,21 +910,126 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn deadline_cancels_the_task_and_reports_timeout() {
+    async fn the_parse_deadline_runs_only_while_parsing_and_scales_with_the_pages() {
         let server = MockServer::start_async().await;
         mock_create(&server, task_json("/v1/tasks/t1/uploads/f1")).await;
         mock_upload(&server).await;
-        mock_poll(&server, status_json("running", serde_json::json!({}))).await;
         let cancel = server
             .mock_async(|when, then| {
                 when.method(POST).path("/v1/tasks/t1/cancel");
                 then.status(500);
             })
             .await;
-        let client = client_for(&server, None, Duration::from_millis(300));
-        let error = client.extract("a.pdf", Bytes::from_static(PDF), &no_events).await.expect_err("times out");
-        assert!(matches!(error, MineruError::Timeout(_)), "{error}");
+        let pending = mock_poll(&server, status_json("pending", serde_json::json!({}))).await;
+        // Three pages at 100 ms each: 300 ms, above the 50 ms minimum.
+        let client = client_with(
+            &server.base_url(),
+            None,
+            ParseTimeout {
+                per_page: Duration::from_millis(100),
+                minimum: Duration::from_millis(50),
+            },
+        );
+        let handle = tokio::spawn(async move { client.extract("a.pdf", Bytes::from_static(PDF), 3, &no_events).await });
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert!(!handle.is_finished(), "queueing counted against the deadline");
+        let _running = mock_poll(&server, status_json("running", serde_json::json!({}))).await;
+        pending.delete_async().await;
+        let running_since = std::time::Instant::now();
+        let error = handle.await.expect("join").expect_err("times out");
+        let ran = running_since.elapsed();
+        assert!(matches!(error, MineruError::Timeout(limit) if limit == Duration::from_millis(300)), "{error}");
+        assert!(ran >= Duration::from_millis(300), "timed out after {ran:?} of parsing");
         cancel.assert_async().await;
+    }
+
+    /// A server on its own port that answers its connections in turn with `answers` (the last one
+    /// repeats) once it has read the request head; `None` hangs up without an answer. Returns its
+    /// URL and the connections it has taken.
+    async fn raw_server(answers: Vec<Option<&'static str>>) -> (String, Arc<AtomicUsize>) {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let url = format!("http://{}", listener.local_addr().expect("address"));
+        let connections = Arc::new(AtomicUsize::new(0));
+        let taken = Arc::clone(&connections);
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let turn = taken.fetch_add(1, Ordering::SeqCst);
+                let answer = answers[turn.min(answers.len() - 1)];
+                tokio::spawn(async move {
+                    let mut head = Vec::new();
+                    let mut buffer = [0; 1024];
+                    while !head.windows(4).any(|window| window == b"\r\n\r\n") {
+                        match stream.read(&mut buffer).await {
+                            Ok(0) | Err(_) => return,
+                            Ok(read) => head.extend_from_slice(&buffer[..read]),
+                        }
+                    }
+                    if let Some(answer) = answer {
+                        stream.write_all(answer.as_bytes()).await.expect("answer");
+                    }
+                });
+            }
+        });
+        (url, connections)
+    }
+
+    #[tokio::test]
+    async fn a_server_that_stops_answering_ends_the_run() {
+        let (url, connections) = raw_server(vec![None]).await;
+        let client = client_at(&url, None);
+        let error = client.extract("a.pdf", Bytes::from_static(PDF), 1, &no_events).await.expect_err("gone");
+        assert!(matches!(error, MineruError::Gone { .. }), "{error}");
+        assert!(error.to_string().contains(&url), "{error}");
+        let tried = connections.load(Ordering::SeqCst);
+        assert_eq!(tried, MAX_FAILURES as usize);
+        // The next document fails at once, without asking the server again.
+        let next = client.extract("b.pdf", Bytes::from_static(PDF), 1, &no_events).await.expect_err("gone");
+        assert!(matches!(next, MineruError::Gone { .. }), "{next}");
+        assert_eq!(connections.load(Ordering::SeqCst), tried);
+    }
+
+    #[tokio::test]
+    async fn any_answer_resets_the_count_of_requests_without_one() {
+        let (url, _) = raw_server(vec![None]).await;
+        let client = client_at(&url, None);
+        let no_answer =
+            || async { Err::<(), _>(MineruError::from(client.plain.get(&url).send().await.expect_err("hung up"))) };
+        // One request short of the limit, then an answer, twice: more failures than the limit in
+        // all, but never that many in a row.
+        for _ in 0..2 {
+            let mut left = MAX_FAILURES - 1;
+            let attempt = || {
+                let answered = left == 0;
+                left = left.saturating_sub(1);
+                async move {
+                    if answered {
+                        Ok(())
+                    } else {
+                        no_answer().await
+                    }
+                }
+            };
+            client.retrying(attempt).await.expect("answered");
+        }
+        let error = client.retrying(no_answer).await.expect_err("gone");
+        assert!(matches!(error, MineruError::Gone { .. }), "{error}");
+    }
+
+    #[tokio::test]
+    async fn a_download_cut_off_is_retried_from_the_beginning() {
+        let server = MockServer::start_async().await;
+        let (storage, connections) = raw_server(vec![
+            Some("HTTP/1.1 200 OK\r\ncontent-length: 100\r\n\r\nZI"),
+            Some("HTTP/1.1 200 OK\r\ncontent-length: 3\r\n\r\nZIP"),
+        ])
+        .await;
+        mock_create(&server, task_json("/v1/tasks/t1/uploads/f1")).await;
+        mock_upload(&server).await;
+        mock_poll(&server, done_json(&format!("{storage}/results/f1.zip"))).await;
+        let client = client_for(&server, None);
+        assert_eq!(client.extract("a.pdf", Bytes::from_static(PDF), 1, &no_events).await.expect("extract"), b"ZIP");
+        assert_eq!(connections.load(Ordering::SeqCst), 2);
     }
 
     #[tokio::test]
@@ -865,8 +1063,8 @@ mod tests {
                 then.status(200).body("ZIP");
             })
             .await;
-        let client = client_for(&server, Some("secret"), Duration::from_secs(5));
-        assert_eq!(client.extract("a.pdf", Bytes::from_static(PDF), &no_events).await.expect("extract"), b"ZIP");
+        let client = client_for(&server, Some("secret"));
+        assert_eq!(client.extract("a.pdf", Bytes::from_static(PDF), 1, &no_events).await.expect("extract"), b"ZIP");
         upload.assert_async().await;
         download.assert_async().await;
     }
@@ -890,14 +1088,14 @@ mod tests {
             .await;
         mock_poll(&server, done_json("/v1/files/f1/content")).await;
         mock_content(&server, "Z").await;
-        let client = client_for(&server, Some("secret"), Duration::from_secs(5));
-        client.extract("a.pdf", Bytes::from_static(PDF), &no_events).await.expect("extract");
+        let client = client_for(&server, Some("secret"));
+        client.extract("a.pdf", Bytes::from_static(PDF), 1, &no_events).await.expect("extract");
         upload.assert_async().await;
     }
 
     #[test]
     fn server_urls_are_routed_by_origin_and_path() {
-        let client = client_at("http://mineru.local:8000/api", None, Duration::from_secs(5));
+        let client = client_at("http://mineru.local:8000/api", None);
         assert_eq!(
             client.route("http://mineru.local:8000/api/v1/tasks/t1/uploads/f1").expect("route"),
             Route::Upload {
@@ -934,8 +1132,8 @@ mod tests {
                 then.status(200);
             })
             .await;
-        let client = client_for(&server, Some("secret"), Duration::from_secs(5));
-        assert!(client.extract("a.pdf", Bytes::from_static(PDF), &no_events).await.is_err());
+        let client = client_for(&server, Some("secret"));
+        assert!(client.extract("a.pdf", Bytes::from_static(PDF), 1, &no_events).await.is_err());
         sink.assert_calls_async(0).await;
     }
 
@@ -948,7 +1146,7 @@ mod tests {
                 then.status(200).json_body(serde_json::json!({"status": "ok", "version": "4.4.6"}));
             })
             .await;
-        let client = client_for(&server, None, Duration::from_secs(5));
+        let client = client_for(&server, None);
         client.health().await.expect("healthy");
         ok.delete_async().await;
         server
@@ -964,7 +1162,7 @@ mod tests {
     #[tokio::test]
     async fn health_failure_names_the_url() {
         let server = MockServer::start_async().await;
-        let client = client_for(&server, None, Duration::from_secs(5));
+        let client = client_for(&server, None);
         drop(server);
         let error = client.health().await.expect_err("unreachable");
         assert!(matches!(error, MineruError::Health { .. }), "{error}");

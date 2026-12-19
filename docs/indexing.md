@@ -150,6 +150,24 @@ and the exit status is non-zero. An attachment that yields no chunks at all
 fails with a message naming the tier and OCR mode; that is usually a scanned PDF
 with `ocr_mode = "txt"`, and `ocr_mode = "auto"` fixes it.
 
+MinerU may parse one PDF for `[mineru].parse_timeout`: `per_page` seconds
+(default 120) for each of its pages, at least `minimum` (default 600). The
+clock starts when MinerU starts parsing the PDF, not while the PDF waits in its
+queue, and the pages are the count the progress display shows (an estimate from
+the file size when the PDF cannot be read). A parse that runs longer is
+cancelled and the attachment fails. The defaults are generous for a CPU
+server, which parses a text page in about 9 seconds and a scanned page slower;
+lower them on a GPU server to catch a stuck parse sooner.
+
+A request to MinerU that gets no answer, or only part of one (a refused or
+dropped connection, a timeout, a response cut off), is sent again after 4
+seconds. When 15 requests in a row get no answer, counted over every PDF in
+flight, the server is taken to be gone: the PDFs being extracted and those not
+started yet fail with `MinerU at URL stopped answering after 15 attempts`, and
+the command exits non-zero. That is 30 seconds to a minute after a server that
+refuses connections died; what was already written stays, and the next run
+picks up the rest once the server is back.
+
 ## Deletions and `--force`
 
 Only an unscoped `index sync --all` deletes. It removes the points of

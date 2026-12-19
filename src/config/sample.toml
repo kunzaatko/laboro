@@ -25,7 +25,8 @@ max_response_chars = 20000             # most characters of one document, sectio
 url = "http://127.0.0.1:8000"
 # tier = "standard"                    # flash | basic | standard | advanced; default: standard
 ocr_mode = "auto"                      # auto | txt | ocr
-timeout_seconds = 1800                 # per PDF
+parse_timeout = { per_page = 120, minimum = 600 }  # seconds MinerU may parse a PDF, counted from when it
+                                       # starts parsing it (not while it is queued): per page, at least minimum
 poll_interval_ms = 1000                # first status poll; backs off to 4 s while the status stays the same
 concurrency = 2                        # MinerU tasks Laboro keeps in flight; the server parses several at
                                        # once only when started with its own `--concurrency N`

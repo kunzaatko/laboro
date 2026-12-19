@@ -859,7 +859,8 @@ pub(crate) async fn run<S: IndexingSource>(
     }
     let targets: Vec<(TargetId, &Planned<'_>)> =
         planned.iter().enumerate().filter(|(_, item)| !item.is_unchanged()).collect();
-    progress.planned(&weigh(service, &targets, enricher.is_some(), progress).await);
+    let weights = weigh(service, &targets, enricher.is_some(), progress).await;
+    progress.planned(&weights);
 
     let cancel = CancellationToken::new();
     let signal = cancel.clone();
@@ -886,6 +887,7 @@ pub(crate) async fn run<S: IndexingSource>(
         },
         settings,
         planned: &planned,
+        pages: weights.iter().map(|weight| (weight.id, weight.pages)).collect(),
         cancel: &cancel,
         progress,
     };
@@ -1416,6 +1418,8 @@ struct Run<'a, S> {
     composer: Composer<'a>,
     settings: &'a Settings<'a>,
     planned: &'a [Planned<'a>],
+    /// The weighed pages of each target, for MinerU's parse timeout.
+    pages: BTreeMap<TargetId, u32>,
     cancel: &'a CancellationToken,
     progress: &'a dyn Progress,
 }
@@ -1457,7 +1461,8 @@ impl<S: IndexingSource> Run<'_, S> {
             .as_ref()
             .ok_or_else(|| self.failed(id, started, anyhow::anyhow!("target was not inspected")))?;
         self.progress.started(id, &row.label());
-        match self.service.extract_target(id, prepared, self.cancel, self.progress).await {
+        let pages = self.pages.get(&id).copied().unwrap_or(1);
+        match self.service.extract_target(id, prepared, pages, self.cancel, self.progress).await {
             Ok(_) => Ok(Job {
                 id,
                 extracted: Some(started),
@@ -1844,7 +1849,7 @@ mod tests {
 
         use super::*;
         use crate::semantic::embedding::EmbeddingConfig;
-        use crate::semantic::mineru::{MineruOcrMode, MineruTier};
+        use crate::semantic::mineru::{MineruOcrMode, MineruTier, ParseTimeout};
         use crate::semantic::profiles::{Bm25Config, Composition, ContextPart};
         use crate::semantic::progress::NoProgress;
         use crate::zotero::indexing_source::LibraryType;
@@ -1924,7 +1929,10 @@ mod tests {
                         api_key_env: None,
                         tier: MineruTier::Standard,
                         ocr_mode: MineruOcrMode::Txt,
-                        timeout: Duration::from_secs(1),
+                        parse_timeout: ParseTimeout {
+                            per_page: Duration::from_secs(1),
+                            minimum: Duration::from_secs(1),
+                        },
                         poll_interval: Duration::from_millis(1),
                         concurrency: 2,
                     },
