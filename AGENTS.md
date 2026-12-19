@@ -101,7 +101,8 @@ edits:
 
 - Single binary with `mcp` and `index` commands; both reuse semantic/Zotero
   capability modules. MCP handlers are thin adapters and never call MCP tools
-  internally.
+  internally. `mcp` serves stdio or Streamable HTTP; HTTP binds loopback only
+  (no authentication yet) and shares one server state across sessions.
 - Qdrant is the only index state: points carry `index.level`,
   `index.fingerprint` and `index.parent_hash`, and sync reads state back by
   scrolling each index's collection. There is no database, ledger or job table;

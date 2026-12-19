@@ -17,7 +17,7 @@ use super::mcp;
 use super::output::{Concurrency, ConfigSummary, Reporter, Work, summary_table};
 use super::status;
 use super::usage as spend;
-use crate::config::{ConfigSource, ResolvedConfig};
+use crate::config::{ConfigSource, McpTransport, ResolvedConfig};
 use crate::semantic::embedding::EmbeddingClient;
 use crate::semantic::embedding_cache::EmbeddingCache;
 use crate::semantic::enrich::Enricher;
@@ -58,7 +58,7 @@ pub(crate) struct Cli {
 /// Available top-level subcommands.
 #[derive(Subcommand)]
 pub(crate) enum Command {
-    /// Serve the MCP server over stdio.
+    /// Serve the MCP server over stdio, or over Streamable HTTP on a loopback address.
     Mcp(McpArgs),
     /// Manage the semantic index.
     #[command(subcommand)]
@@ -81,6 +81,14 @@ pub(crate) enum Command {
 /// Arguments of `mcp`.
 #[derive(clap::Args, Debug)]
 pub(crate) struct McpArgs {
+    /// How the server is reached. Overrides `[mcp].transport`.
+    #[arg(long, value_enum, value_name = "TRANSPORT")]
+    pub(crate) transport: Option<McpTransport>,
+    /// The loopback address and port the HTTP transport listens on, such as `127.0.0.1:23120` or
+    /// `[::1]:23120`. Overrides `[mcp].bind`; remote addresses are refused, since the server has
+    /// no authentication.
+    #[arg(long, value_name = "ADDR")]
+    pub(crate) bind: Option<std::net::SocketAddr>,
     #[command(flatten)]
     pub(crate) write_backend: WriteBackendArg,
 }
@@ -489,10 +497,11 @@ fn print_header(
     summary.concurrency()
 }
 
-/// Run the MCP server until the transport closes.
+/// Run the MCP server until the transport closes (stdio) or Ctrl-C (HTTP).
 async fn run_mcp(source: ConfigSource, args: McpArgs) -> anyhow::Result<std::process::ExitCode> {
     let resolved = load_config(source)?;
-    mcp::serve(resolved, args.write_backend.write_backend).await?;
+    let transport = resolved.mcp().with_overrides(args.transport, args.bind)?;
+    mcp::serve(resolved, args.write_backend.write_backend, transport).await?;
     Ok(std::process::ExitCode::SUCCESS)
 }
 
@@ -1483,6 +1492,19 @@ mod delivery_contract_tests {
             panic!("zotero authorize");
         };
         assert!(args.forget);
+    }
+
+    /// `mcp --transport` and `--bind`; the bind address must be a socket address.
+    #[test]
+    fn mcp_transport_flags_parse() {
+        let Command::Mcp(args) = parse(&["mcp", "--transport", "http", "--bind", "[::1]:9000"]) else {
+            panic!("mcp");
+        };
+        assert_eq!(args.transport, Some(McpTransport::Http));
+        assert_eq!(args.bind, Some("[::1]:9000".parse().expect("address")));
+        use clap::Parser as _;
+        assert!(Cli::try_parse_from(["laboro", "mcp", "--bind", "localhost:9000"]).is_err());
+        assert!(Cli::try_parse_from(["laboro", "mcp", "--transport", "sse"]).is_err());
     }
 
     /// Selector repeats collapse into one union (set semantics).

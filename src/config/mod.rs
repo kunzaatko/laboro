@@ -14,6 +14,7 @@ pub(crate) mod grammar;
 mod profiles;
 
 use std::collections::BTreeMap;
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 
 use directories::BaseDirs;
@@ -21,6 +22,7 @@ use secrecy::SecretString;
 use serde::Deserialize;
 use thiserror::Error;
 
+pub(crate) use self::grammar::McpTransport;
 use self::grammar::{RootRaw, ZoteroRaw};
 use crate::semantic::enrich::EnrichmentConfig;
 use crate::semantic::mineru::MineruConfig;
@@ -116,6 +118,7 @@ pub(crate) struct ResolvedStorage {
 pub(crate) struct ResolvedConfig {
     zotero: ZoteroRaw,
     storage: ResolvedStorage,
+    mcp: McpConfig,
     mineru: MineruConfig,
     chunking: ChunkingConfig,
     profiles: Profiles,
@@ -130,6 +133,43 @@ pub(crate) struct ResolvedConfig {
 pub(crate) struct UsageConfig {
     /// Whether `<cache_dir>/usage.jsonl` is written.
     pub(crate) log: bool,
+}
+
+/// Resolved `[mcp]` settings: how `laboro mcp` is served.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct McpConfig {
+    pub(crate) transport: McpTransport,
+    /// A loopback address; HTTP only.
+    pub(crate) bind: SocketAddr,
+    /// The endpoint path; HTTP only.
+    pub(crate) path: String,
+}
+
+impl McpConfig {
+    /// Applies `laboro mcp --transport` and `--bind`, which take precedence over `[mcp]`. A bind
+    /// address needs the HTTP transport and is held to the same loopback rule as the configuration.
+    pub(crate) fn with_overrides(
+        self,
+        transport: Option<McpTransport>,
+        bind: Option<SocketAddr>,
+    ) -> Result<Self, ConfigError> {
+        let transport = transport.unwrap_or(self.transport);
+        let bind = match bind {
+            Some(_) if transport == McpTransport::Stdio => {
+                return Err(ConfigError::InvalidCrossField {
+                    message: "--bind needs the HTTP transport: add --transport http or set [mcp].transport = \"http\""
+                        .to_owned(),
+                });
+            }
+            Some(bind) => loopback_bind("--bind", bind)?,
+            None => self.bind,
+        };
+        Ok(Self {
+            transport,
+            bind,
+            path: self.path,
+        })
+    }
 }
 
 impl ResolvedConfig {
@@ -150,6 +190,11 @@ impl ResolvedConfig {
 
     pub(crate) fn storage(&self) -> &ResolvedStorage {
         &self.storage
+    }
+
+    /// Resolved `[mcp]` settings.
+    pub(crate) fn mcp(&self) -> McpConfig {
+        self.mcp.clone()
     }
 
     /// Resolved MinerU server settings.
@@ -463,6 +508,7 @@ fn load_from_sources(source: Option<(&Path, &str)>, env: &[(String, String)]) ->
 
     let zotero = validate_zotero(raw.zotero.clone())?;
     let storage = resolve_storage(raw.storage.as_ref(), BaseDirs::new().as_ref().map(BaseDirs::cache_dir))?;
+    let mcp = validate_mcp(raw.mcp.unwrap_or_default())?;
     let mineru = validate_mineru(raw.mineru)?;
     let chunking_raw = raw.chunking.unwrap_or_default();
     let chunking = validate_chunking(chunking_raw.clone())?;
@@ -484,6 +530,7 @@ fn load_from_sources(source: Option<(&Path, &str)>, env: &[(String, String)]) ->
     Ok(ResolvedConfig {
         zotero,
         storage,
+        mcp,
         mineru,
         chunking,
         profiles,
@@ -717,6 +764,37 @@ fn validate_qdrant(raw: grammar::QdrantRaw) -> Result<QdrantConfig, ConfigError>
     Ok(QdrantConfig {
         url,
         api_key_env: raw.api_key_env,
+    })
+}
+
+/// The MCP server has no authentication yet, so it may only listen where other machines cannot
+/// reach it.
+fn loopback_bind(key: &str, bind: SocketAddr) -> Result<SocketAddr, ConfigError> {
+    if bind.ip().is_loopback() {
+        return Ok(bind);
+    }
+    Err(ConfigError::InvalidCrossField {
+        message: format!(
+            "{key} = {bind} is not a loopback address: remote access to the MCP server needs authentication, which \
+             Laboro does not support yet; bind 127.0.0.1 or [::1]"
+        ),
+    })
+}
+
+fn validate_mcp(raw: grammar::McpRaw) -> Result<McpConfig, ConfigError> {
+    let bind = loopback_bind("mcp.bind", raw.bind)?;
+    let segment =
+        |segment: &str| !segment.is_empty() && segment.chars().all(|c| c.is_ascii_alphanumeric() || "-._~".contains(c));
+    let path_ok = raw.path == "/" || raw.path.strip_prefix('/').is_some_and(|rest| rest.split('/').all(segment));
+    if !path_ok {
+        return Err(ConfigError::InvalidCrossField {
+            message: "mcp.path must be `/` followed by segments of letters, digits, `-`, `.`, `_` or `~`".to_owned(),
+        });
+    }
+    Ok(McpConfig {
+        transport: raw.transport,
+        bind,
+        path: raw.path,
     })
 }
 
@@ -1295,6 +1373,45 @@ mod tests {
     }
 
     #[test]
+    fn mcp_namespace_accepts_loopback_binds_and_valid_paths_only() {
+        let load = |text: &str| load_from_sources(Some((Path::new("<test>"), text)), &[]);
+        let http = load("[mcp]\ntransport = \"http\"\nbind = \"[::1]:0\"\npath = \"/api/mcp-v1\"\n")
+            .expect("IPv6 loopback")
+            .mcp();
+        assert_eq!(http.transport, McpTransport::Http);
+        assert_eq!(http.bind, "[::1]:0".parse::<SocketAddr>().expect("address"));
+        assert_eq!(http.path, "/api/mcp-v1");
+        for bad in [
+            "[mcp]\nbind = \"0.0.0.0:23120\"\n",
+            "[mcp]\nbind = \"[::]:23120\"\n",
+            "[mcp]\nbind = \"192.168.1.20:23120\"\n",
+            "[mcp]\nbind = \"localhost:23120\"\n",
+            "[mcp]\npath = \"mcp\"\n",
+            "[mcp]\npath = \"/mcp/\"\n",
+            "[mcp]\npath = \"/{name}\"\n",
+            "[mcp]\ntransport = \"sse\"\n",
+            "[mcp]\ntoken = \"x\"\n",
+        ] {
+            assert!(load(bad).is_err(), "{bad}");
+        }
+        let error = load("[mcp]\nbind = \"0.0.0.0:23120\"\n").err().map(|error| error.to_string());
+        assert!(error.is_some_and(|message| message.contains("mcp.bind") && message.contains("authentication")));
+    }
+
+    #[test]
+    fn mcp_flags_take_precedence_over_the_namespace() {
+        let config =
+            load_from_sources(Some((Path::new("<test>"), "[mcp]\ntransport = \"http\"\n")), &[]).expect("http").mcp();
+        let address = |text: &str| text.parse::<SocketAddr>().expect("address");
+        let overridden = config.clone().with_overrides(None, Some(address("127.0.0.2:9000"))).expect("loopback");
+        assert_eq!((overridden.transport, overridden.bind), (McpTransport::Http, address("127.0.0.2:9000")));
+        let stdio = config.clone().with_overrides(Some(McpTransport::Stdio), None).expect("stdio");
+        assert_eq!(stdio.transport, McpTransport::Stdio);
+        assert!(config.clone().with_overrides(None, Some(address("10.0.0.1:9000"))).is_err());
+        assert!(config.with_overrides(Some(McpTransport::Stdio), Some(address("127.0.0.1:9000"))).is_err());
+    }
+
+    #[test]
     fn unset_secret_variable_is_named_but_no_value_is_printed() {
         let error =
             required_secret("embedding.api_key_env", Some("LABORO_TEST_SURELY_UNSET_VAR")).expect_err("unset variable");
@@ -1404,6 +1521,7 @@ local_base_url = "http://127.0.0.1:23119/api/"
         assert_eq!(format!("{:?}", sample.chunking()), format!("{:?}", defaults.chunking()));
         assert_eq!(format!("{:?}", sample.qdrant()), format!("{:?}", defaults.qdrant()));
         assert_eq!(sample.translator(), defaults.translator());
+        assert_eq!(sample.mcp(), defaults.mcp());
         assert!(sample.enrichment().is_none());
         // Indexes and profiles have no default; the sample carries a working setup.
         assert!(sample.retrieval().is_ok());
