@@ -235,3 +235,5 @@ pyrightconfig.json
 # MinerU API server working files when run via `just mineru-serve`
 /blobs/
 /.mineru-service.lock
+progress-recording.cast
+single-progress-recording.cast
