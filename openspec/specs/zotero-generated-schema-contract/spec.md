@@ -49,3 +49,10 @@ The build SHALL generate the Zotero client and its HTTP mock helpers from `opena
 #### Scenario: Clean offline build
 - **WHEN** the crate is built without network access
 - **THEN** the client and mock helpers are generated from the OpenAPI document and the MCP tool-surface snapshots are unchanged
+
+### Requirement: The read item schema SHALL name every Zotero field
+The OpenAPI schema of item data returned by reads SHALL name every field in Zotero's item field list as an optional property, and SHALL keep accepting fields it does not name.
+
+#### Scenario: Citation key
+- **WHEN** Zotero returns an item whose `citationKey` is set
+- **THEN** the generated read type exposes it as a typed field
