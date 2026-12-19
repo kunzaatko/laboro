@@ -11,8 +11,9 @@ use super::grammar::{
 use super::{ConfigError, MAX_CONCURRENCY, price, validate_chunking};
 use crate::semantic::embedding::EmbeddingConfig;
 use crate::semantic::profiles::{
-    Bm25Config, Composition, DocumentsStage, IndexConfig, Level, NO_LANGUAGE, Prefetch, Profiles, RerankStage,
-    RetrievalConfig, RetrievalProfile, SNOWBALL_LANGUAGES, VectorConfig, VectorKind, is_document_field,
+    Bm25Config, Composition, ContextPart, DocumentsStage, ElementPart, IndexConfig, Level, NO_LANGUAGE, Prefetch,
+    Profiles, RerankStage, RetrievalConfig, RetrievalProfile, SNOWBALL_LANGUAGES, VectorConfig, VectorKind,
+    is_document_field,
 };
 use crate::semantic::qdrant::Fusion;
 use crate::semantic::rerank::RerankerConfig;
@@ -149,14 +150,48 @@ fn vector(
     check_name("vectors", name)?;
     let key = |key: &str| format!("vectors.{name}.{key}");
     let level = raw.level.as_str();
+    // Keys that only some levels take: `(present, key, levels that take it)`.
+    let level_keys = [
+        (raw.blocks.is_some(), "blocks", "chunk"),
+        (raw.fields.is_some(), "fields", "document"),
+        (raw.parts.is_some(), "parts", "equation, figure and table"),
+        (raw.context.is_some() && raw.level == Level::Document, "context", "chunk, element and page"),
+    ];
+    let allowed = |key: &str| match raw.level {
+        Level::Chunk => key == "blocks",
+        Level::Document => key == "fields",
+        Level::Equation | Level::Figure | Level::Table => key == "parts",
+        Level::Page => false,
+    };
+    if let Some((_, field, levels)) =
+        level_keys.iter().find(|(present, field, _)| *present && (*field == "context" || !allowed(field)))
+    {
+        return Err(invalid(format!(
+            "{} is a key of {levels} vectors; this vector has level = \"{level}\"",
+            key(field)
+        )));
+    }
+    let context = distinct(&key("context"), raw.context.as_deref().unwrap_or_default())?;
+    // Context lines each level can compose.
+    let context_parts: &[ContextPart] = match raw.level {
+        Level::Chunk | Level::Document => &[],
+        Level::Equation | Level::Figure | Level::Table => {
+            &[ContextPart::Title, ContextPart::Abstract, ContextPart::Headings]
+        }
+        Level::Page => &[ContextPart::Title, ContextPart::Abstract],
+    };
+    if raw.level != Level::Chunk
+        && let Some(part) = context.iter().find(|part| !context_parts.contains(part))
+    {
+        return Err(invalid(format!(
+            "{}: {:?} is a chunk context line; {level} vectors take {}",
+            key("context"),
+            part.as_str(),
+            context_parts.iter().map(|part| part.as_str()).collect::<Vec<_>>().join(", ")
+        )));
+    }
     let composition = match raw.level {
         Level::Chunk => {
-            if raw.fields.is_some() {
-                return Err(invalid(format!(
-                    "{} is a document-level key; this vector has level = \"{level}\"",
-                    key("fields")
-                )));
-            }
             let blocks = match raw.blocks {
                 Some(blocks) if blocks.is_empty() || blocks.iter().any(String::is_empty) => {
                     return Err(invalid(format!(
@@ -167,21 +202,12 @@ fn vector(
                 Some(blocks) => Some(distinct(&key("blocks"), &blocks)?),
                 None => None,
             };
-            let context = distinct(&key("context"), raw.context.as_deref().unwrap_or_default())?;
             Composition::Chunk {
                 blocks,
                 context,
             }
         }
         Level::Document => {
-            for (present, field) in [(raw.blocks.is_some(), "blocks"), (raw.context.is_some(), "context")] {
-                if present {
-                    return Err(invalid(format!(
-                        "{} is a chunk-level key; this vector has level = \"{level}\"",
-                        key(field)
-                    )));
-                }
-            }
             let fields = match raw.fields {
                 Some(fields) => fields,
                 None => DEFAULT_DOCUMENT_FIELDS.iter().map(|field| (*field).to_owned()).collect(),
@@ -200,6 +226,20 @@ fn vector(
                 fields,
             }
         }
+        Level::Equation | Level::Figure | Level::Table => {
+            let parts = raw.parts.unwrap_or_else(|| vec![ElementPart::Content, ElementPart::Description]);
+            if parts.is_empty() {
+                return Err(invalid(format!("{} must list content, description or both", key("parts"))));
+            }
+            Composition::Element {
+                level: raw.level,
+                parts: distinct(&key("parts"), &parts)?,
+                context,
+            }
+        }
+        Level::Page => Composition::Page {
+            context,
+        },
     };
     let kind = match raw.r#type {
         VectorTypeRaw::Dense => {
@@ -526,9 +566,10 @@ fn profile(name: &str, raw: ProfileRaw, profiles: &Profiles) -> Result<Retrieval
         })
         .transpose()?;
     let levels: BTreeSet<Level> = prefetch.iter().map(|branch| branch.level).collect();
-    if documents.is_some() && !levels.contains(&Level::Chunk) {
+    if documents.is_some() && !levels.iter().any(|level| level.is_attachment()) {
         return Err(invalid(format!(
-            "{}: the documents stage restricts chunk prefetches, and this profile has none",
+            "{}: the documents stage restricts passage prefetches (chunk, element or page), and this profile has \
+             none",
             key("documents")
         )));
     }

@@ -582,12 +582,13 @@ impl PriceBook {
 /// What an index's points record in `index.usage`, summed: what the index cost to make.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct Recorded {
-    /// Shares of chunk-level vectors, by vector name; one entry per point.
+    /// Shares of attachment-level vectors (chunk, element and page levels), by vector name; one
+    /// entry per point.
     pub(crate) chunk_vectors: BTreeMap<String, Tally>,
     /// Shares of document-level vectors, by vector name; one entry per point.
     pub(crate) document_vectors: BTreeMap<String, Tally>,
     pub(crate) enrichment: Tally,
-    /// Attachments whose chunk points record usage, with the highest page of their points.
+    /// Attachments whose points record usage, with the highest page of their points.
     pub(crate) pages: BTreeMap<String, u64>,
     /// Document points that record usage.
     pub(crate) documents: u64,
@@ -596,7 +597,7 @@ pub(crate) struct Recorded {
 }
 
 impl Recorded {
-    /// Adds one point's payload (`index.level`, `index.usage`, the attachment key, `chunk.pages`).
+    /// Adds one point's payload (`index.level`, `index.usage`, the attachment key, its pages).
     pub(crate) fn add(&mut self, payload: &Value) {
         let Some(usage) = payload.pointer("/index/usage").filter(|usage| usage.is_object()) else {
             self.unrecorded += 1;
@@ -607,14 +608,7 @@ impl Recorded {
             &mut self.document_vectors
         } else {
             if let Some(key) = payload.pointer("/zotero/attachment/key").and_then(Value::as_str) {
-                let page = payload
-                    .pointer("/chunk/pages")
-                    .and_then(Value::as_array)
-                    .into_iter()
-                    .flatten()
-                    .filter_map(Value::as_u64)
-                    .max()
-                    .unwrap_or(0);
+                let page = crate::semantic::index::point_pages(payload).into_iter().max().map_or(0, u64::from);
                 let pages = self.pages.entry(key.to_owned()).or_default();
                 *pages = (*pages).max(page);
             }

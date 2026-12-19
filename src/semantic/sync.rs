@@ -34,14 +34,15 @@ use crate::semantic::extract::{
 use crate::semantic::index::{self, DocumentFingerprintInputs, FingerprintInputs, IndexStamp};
 use crate::semantic::links::{AttachmentLinks, item_links};
 use crate::semantic::mineru::MineruConfig;
-use crate::semantic::mineru::chunker::{CHUNKER_VERSION, Chunk, ChunkingConfig, chunk_document};
-use crate::semantic::mineru::document;
+use crate::semantic::mineru::chunker::{CHUNKER_VERSION, Chunk, ChunkingConfig, Element, chunk_document};
+use crate::semantic::mineru::{document, outline};
 use crate::semantic::pages::PageCount;
 use crate::semantic::payload::{attachment_payload, parent_item_payload};
 use crate::semantic::pipeline;
 use crate::semantic::profiles::{IndexConfig, Level, Profiles, VectorConfig, VectorKind};
 use crate::semantic::progress::{Change, Lane, Level as LogLevel, Progress, Row, Stage, Step, TargetId, TargetWeight};
 use crate::semantic::qdrant::{IndexedAttachment, IndexedState, Point, QdrantStore, VectorSchema, VectorValue};
+use crate::semantic::resource_uri;
 use crate::semantic::usage::{self, EnrichmentUsage, Key, Kind, Ledger, Tally, VectorUsage};
 use crate::text::safe_text;
 use crate::zotero::indexing::IndexingSource;
@@ -157,8 +158,19 @@ impl Settings<'_> {
         self.profiles.vectors_of(index).filter(|vector| vector.level() == level).collect()
     }
 
-    fn definitions(&self, index: &IndexConfig, level: Level) -> Vec<Value> {
-        self.vectors_at(index, level).into_iter().map(|vector| self.profiles.definition(vector)).collect()
+    /// The index's attachment-level vectors (chunk, element and page levels), in configuration order.
+    fn attachment_vectors<'v>(&'v self, index: &'v IndexConfig) -> Vec<&'v VectorConfig> {
+        self.profiles.vectors_of(index).filter(|vector| vector.level().is_attachment()).collect()
+    }
+
+    /// The definitions of the index's document-level vectors.
+    fn document_definitions(&self, index: &IndexConfig) -> Vec<Value> {
+        self.vectors_at(index, Level::Document).into_iter().map(|vector| self.profiles.definition(vector)).collect()
+    }
+
+    /// The definitions of the index's attachment-level vectors: the attachment fingerprint's input.
+    fn attachment_definitions(&self, index: &IndexConfig) -> Vec<Value> {
+        self.attachment_vectors(index).into_iter().map(|vector| self.profiles.definition(vector)).collect()
     }
 }
 
@@ -379,7 +391,7 @@ struct IndexAction {
 
 struct Planned<'a> {
     row: &'a TargetRow,
-    /// Only indexes with chunk-level vectors.
+    /// Only indexes with attachment-level vectors.
     indexes: Vec<IndexAction>,
 }
 
@@ -470,7 +482,7 @@ pub(crate) fn classify_targets<'a>(
         documents: Vec::new(),
     };
     let chunk_definitions: Vec<Vec<Value>> =
-        settings.indexes.iter().map(|index| settings.definitions(index, Level::Chunk)).collect();
+        settings.indexes.iter().map(|index| settings.attachment_definitions(index)).collect();
     for row in &plan.rows {
         let Some(prepared) = &row.prepared else {
             // Rows without a key come from failed listings or lookups; the rest are skipped.
@@ -531,7 +543,7 @@ pub(crate) fn classify_targets<'a>(
         classification
             .deletions
             .push((all && has_chunks).then(|| plan_deletions(&listed, &state.attachments, complete, force)));
-        let definitions = settings.definitions(config, Level::Document);
+        let definitions = settings.document_definitions(config);
         if !definitions.is_empty() {
             classification.documents.push(plan_documents(plan, state, settings, position, definitions, all, force));
         }
@@ -1243,12 +1255,13 @@ impl Composer<'_> {
     }
 
     /// Chunks the target once per distinct chunking of the `indexes` to (re-)embed, enriches each
-    /// chunk set, and builds each index's complete point set. A failure fails only the indexes
-    /// that depend on it.
+    /// chunk set, and builds each index's complete point set. `markdown` is MinerU's Markdown,
+    /// present when an index has page vectors. A failure fails only the indexes that depend on it.
     async fn embed<'i>(
         &self,
         id: TargetId,
         structured: Vec<u8>,
+        markdown: Option<String>,
         target: &TargetContext<'_>,
         indexes: &[&'i IndexAction],
     ) -> anyhow::Result<(Vec<(&'i IndexAction, anyhow::Result<Vec<Point>>)>, Option<EnrichStats>)> {
@@ -1263,10 +1276,13 @@ impl Composer<'_> {
         }
         progress.stage(id, Stage::Chunk);
         let configs: Vec<ChunkingConfig> = chunkings.iter().map(|(config, _)| config.clone()).collect();
-        let (chunk_sets, producer_version) = tokio::task::spawn_blocking(move || {
+        let attachment_key = target.attachment_key.to_owned();
+        let (chunk_sets, pages, producer_version) = tokio::task::spawn_blocking(move || {
             document::parse(&structured).map(|parsed| {
                 let sets: Vec<Vec<Chunk>> = configs.iter().map(|config| chunk_document(&parsed, config)).collect();
-                (sets, parsed.producer_version)
+                let pages =
+                    markdown.map(|markdown| page_texts(&parsed, &markdown, &attachment_key)).unwrap_or_default();
+                (sets, pages, parsed.producer_version)
             })
         })
         .await
@@ -1312,32 +1328,57 @@ impl Composer<'_> {
                 }
             };
             for index in members {
-                let points =
-                    self.points(id, index, &chunks, &enrichment_usage, producer_version.as_deref(), target).await;
+                let points = self
+                    .points(id, index, &chunks, &pages, &enrichment_usage, producer_version.as_deref(), target)
+                    .await;
                 results.push((index, points));
             }
         }
         Ok((results, enrichment))
     }
 
-    /// One index's points for a target's chunks. A chunk whose every vector selects nothing gets
-    /// no point. `enrichment` is what each chunk's enrichment cost (empty without enrichment).
+    /// One index's points for a target: a point per chunk, per element (equation, figure, table)
+    /// and per page (`pages` holds each page's Markdown) that one of the index's vectors embeds;
+    /// one whose every vector selects nothing gets no point. `enrichment` is what each chunk's
+    /// enrichment cost (empty without enrichment); a chunk's element descriptions count for it.
+    #[allow(clippy::too_many_arguments)]
     async fn points(
         &self,
         id: TargetId,
         index: &IndexAction,
         chunks: &[Chunk],
+        pages: &[String],
         enrichment: &[Option<EnrichmentUsage>],
         producer_version: Option<&str>,
         target: &TargetContext<'_>,
     ) -> anyhow::Result<Vec<Point>> {
         let progress = self.progress;
         let config = &self.settings.indexes[index.index];
-        let mut values: Vec<Valued> = vec![Valued::default(); chunks.len()];
+        let vectors = self.settings.attachment_vectors(config);
+        let wants = |level: Level| vectors.iter().any(|vector| vector.level() == level);
+        let mut sources: Vec<Source<'_>> = chunks.iter().map(Source::Chunk).collect();
+        if vectors.iter().any(|vector| vector.level().is_element()) {
+            sources.extend(
+                chunks
+                    .iter()
+                    .flat_map(|chunk| chunk.elements.iter().map(move |element| Source::Element(chunk, element))),
+            );
+        }
+        if wants(Level::Page) {
+            sources.extend((1..).zip(pages).map(|(number, markdown)| Source::Page(number, markdown)));
+        }
+        let mut values: Vec<Valued> = vec![Valued::default(); sources.len()];
         progress.stage(id, Stage::Embed);
-        for vector in self.settings.vectors_at(config, Level::Chunk) {
-            let texts: Vec<Option<String>> =
-                chunks.iter().map(|chunk| vector.chunk_text(target.title, target.abstract_note(), chunk)).collect();
+        for vector in vectors {
+            let (title, abstract_note) = (target.title, target.abstract_note());
+            let texts: Vec<Option<String>> = sources
+                .iter()
+                .map(|source| match source {
+                    Source::Chunk(chunk) => vector.chunk_text(title, abstract_note, chunk),
+                    Source::Element(chunk, element) => vector.element_text(title, abstract_note, chunk, element),
+                    Source::Page(_, markdown) => vector.page_text(title, abstract_note, markdown),
+                })
+                .collect();
             if let VectorKind::Dense {
                 embedding,
             } = &vector.kind
@@ -1359,39 +1400,73 @@ impl Composer<'_> {
             }
         }
         let indexed_at = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
-        Ok(chunks
+        let library = self.settings.library;
+        let fingerprint = index.fingerprint.as_str();
+        Ok(sources
             .iter()
-            .enumerate()
             .zip(values)
             .filter(|(_, valued)| !valued.vectors.is_empty())
-            .map(|((position, chunk), valued)| {
-                let usage = usage::point_usage(&valued.usage, enrichment.get(position).and_then(Option::as_ref));
+            .map(|(source, valued)| {
+                let spent = match source {
+                    Source::Chunk(chunk) => enrichment.get(chunk.ordinal).and_then(Option::as_ref),
+                    Source::Element(..) | Source::Page(..) => None,
+                };
+                let usage = usage::point_usage(&valued.usage, spent);
                 let stamp = IndexStamp {
-                    fingerprint: &index.fingerprint,
+                    fingerprint,
                     indexed_at: &indexed_at,
                     usage: &usage,
                 };
+                let (parent, attachment, links) = (target.parent_item, &target.attachment, target.links);
+                let (id, payload) = match source {
+                    Source::Chunk(chunk) => (
+                        index::point_id(library, target.attachment_key, fingerprint, chunk.ordinal),
+                        index::compose_payload(
+                            parent,
+                            attachment,
+                            links,
+                            chunk,
+                            chunks.len(),
+                            producer_version,
+                            &stamp,
+                        ),
+                    ),
+                    Source::Element(chunk, element) => (
+                        index::element_point_id(library, target.attachment_key, fingerprint, element.ordinal),
+                        index::compose_element_payload(parent, attachment, links, chunk, element, &stamp),
+                    ),
+                    Source::Page(number, markdown) => (
+                        index::page_point_id(library, target.attachment_key, fingerprint, *number),
+                        index::compose_page_payload(parent, attachment, links, *number, markdown, &stamp),
+                    ),
+                };
                 Point {
-                    id: index::point_id(
-                        self.settings.library,
-                        target.attachment_key,
-                        &index.fingerprint,
-                        chunk.ordinal,
-                    ),
-                    payload: index::compose_payload(
-                        target.parent_item,
-                        &target.attachment,
-                        target.links,
-                        chunk,
-                        chunks.len(),
-                        producer_version,
-                        &stamp,
-                    ),
+                    id,
+                    payload,
                     vectors: valued.vectors,
                 }
             })
             .collect())
     }
+}
+
+/// What one attachment-level point is made from.
+enum Source<'a> {
+    Chunk(&'a Chunk),
+    /// An element and the chunk holding it.
+    Element(&'a Chunk, &'a Element),
+    /// A 1-based page number and the page's Markdown.
+    Page(u32, &'a str),
+}
+
+/// Each page's Markdown (index 0 is page 1) as the page resource serves it: MinerU's Markdown with
+/// image links rewritten to resource URIs, sliced by the outline; empty for a page without text.
+fn page_texts(parsed: &document::Document, markdown: &str, attachment_key: &str) -> Vec<String> {
+    let linked = resource_uri::link_images(markdown, attachment_key);
+    let outline = outline::build(parsed, &linked);
+    (1..=u32::try_from(outline.pages.len()).unwrap_or(u32::MAX))
+        .map(|number| outline.pages_text(&linked, number, number).unwrap_or_default())
+        .collect()
 }
 
 /// One point's vector values and their usage, by vector name.
@@ -1512,7 +1587,15 @@ impl<S: IndexingSource> Run<'_, S> {
             let embedded = async {
                 progress.stage(id, Stage::Read);
                 let structured = self.service.read_cached(prepared).await?;
-                self.composer.embed(id, structured, &target, &embedding).await
+                let pages = embedding.iter().any(|index| {
+                    !self.settings.vectors_at(&self.settings.indexes[index.index], Level::Page).is_empty()
+                });
+                let markdown = if pages {
+                    Some(self.service.read_cached_markdown(prepared).await?)
+                } else {
+                    None
+                };
+                self.composer.embed(id, structured, markdown, &target, &embedding).await
             };
             tokio::select! {
                 embedded = embedded => embedded?,
@@ -1969,6 +2052,16 @@ mod tests {
         /// Chunks and embeds the fixture for both indexes; returns each index's points and what the
         /// requests spent.
         async fn embed(fixture: &Fixture, progress: &dyn Progress) -> (Vec<anyhow::Result<Vec<Point>>>, Ledger) {
+            embed_document(fixture, STRUCTURED, None, progress).await
+        }
+
+        /// Chunks and embeds a document with its Markdown for every index of the fixture.
+        async fn embed_document(
+            fixture: &Fixture,
+            structured: &[u8],
+            markdown: Option<&str>,
+            progress: &dyn Progress,
+        ) -> (Vec<anyhow::Result<Vec<Point>>>, Ledger) {
             let settings = fixture.settings();
             let parent_item = json!({"key": "PARENT01", "version": 1, "title": "A Paper"});
             let links = AttachmentLinks::new(settings.library, "PARENT01", "ABCD2345");
@@ -1998,11 +2091,71 @@ mod tests {
                 progress,
                 spent: Mutex::default(),
             };
-            let (results, enrichment) =
-                composer.embed(0, STRUCTURED.to_vec(), &target, &indexes).await.expect("chunking succeeds");
+            let (results, enrichment) = composer
+                .embed(0, structured.to_vec(), markdown.map(str::to_owned), &target, &indexes)
+                .await
+                .expect("chunking succeeds");
             assert!(enrichment.is_none());
             let spent = composer.spent.into_inner().expect("lock");
             (results.into_iter().map(|(_, points)| points).collect(), spent)
+        }
+
+        #[tokio::test]
+        async fn element_and_page_points_sit_next_to_the_chunks_they_come_from() {
+            const STANDARD: &[u8] = include_bytes!("mineru/fixtures/standard_structured_content.json");
+            const MARKDOWN: &str = include_str!("mineru/fixtures/standard_markdown.md");
+            let server = MockServer::start();
+            let mut fixture = Fixture::new(&server);
+            let bm25 = |name: &str, composition: Composition| {
+                let vector = VectorConfig {
+                    name: name.into(),
+                    kind: VectorKind::Bm25(Bm25Config::default()),
+                    composition,
+                };
+                (name.to_owned(), vector)
+            };
+            let element = |level: Level| Composition::Element {
+                level,
+                parts: vec![crate::semantic::profiles::ElementPart::Content],
+                context: vec![ContextPart::Headings],
+            };
+            fixture.profiles.vectors.extend([
+                bm25("equations", element(Level::Equation)),
+                bm25("figures", element(Level::Figure)),
+                bm25(
+                    "pages",
+                    Composition::Page {
+                        context: Vec::new(),
+                    },
+                ),
+            ]);
+            fixture.indexes.truncate(1);
+            fixture.indexes[0].vectors = ["keywords", "equations", "figures", "pages"].map(str::to_owned).to_vec();
+            let (results, spent) = embed_document(&fixture, STANDARD, Some(MARKDOWN), &NoProgress).await;
+            assert!(spent.entries.is_empty(), "BM25 only");
+            let points = results.into_iter().next().expect("one index").expect("points");
+            let level = |point: &Point| point.payload["index"]["level"].as_str().unwrap_or_default().to_owned();
+            let count = |wanted: &str| points.iter().filter(|point| level(point) == wanted).count();
+            assert_eq!((count("equation"), count("figure"), count("page")), (12, 2, 7));
+            let chunks = chunk_document(&document::parse(STANDARD).expect("parses"), &ChunkingConfig::default());
+            assert_eq!(count("chunk"), chunks.len());
+            for point in points.iter().filter(|point| level(point) == "equation") {
+                let element = &point.payload["element"];
+                let holder = element["chunk_ordinal"].as_u64().and_then(|ordinal| chunks.get(ordinal as usize));
+                let latex = element["content"].as_str().expect("content");
+                assert!(holder.is_some_and(|chunk| chunk.text.contains(latex)), "the chunk holds {latex}");
+                assert_eq!(point.vectors.keys().collect::<Vec<_>>(), ["equations"], "only its level's vectors");
+            }
+            let linked = resource_uri::link_images(MARKDOWN, "ABCD2345");
+            let outline = outline::build(&document::parse(STANDARD).expect("parses"), &linked);
+            let page = points.iter().find(|point| point.payload["page"]["number"] == 3).expect("page 3");
+            assert_eq!(
+                page.payload["page"]["markdown"].as_str(),
+                outline.pages_text(&linked, 3, 3).as_deref(),
+                "the page as the page resource serves it"
+            );
+            let ids: BTreeSet<&str> = points.iter().map(|point| point.id.as_str()).collect();
+            assert_eq!(ids.len(), points.len(), "point IDs are distinct across levels");
         }
 
         #[tokio::test]

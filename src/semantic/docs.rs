@@ -10,7 +10,7 @@ use std::fmt::Write as _;
 
 use crate::semantic::index::PAYLOAD_VERSION;
 use crate::semantic::payload::{ATTACHMENT_FIELDS, PARENT_FIELDS};
-use crate::semantic::profiles::{Composition, Level, Profiles, RetrievalProfile, VectorKind};
+use crate::semantic::profiles::{Composition, ContextPart, Level, Profiles, RetrievalProfile, VectorKind};
 use crate::semantic::qdrant::{IndexKind, PAYLOAD_INDEXES};
 use crate::semantic::search::{BIBLIOGRAPHY, COLLECTIONS, CREATORS, ITEM_KEY, ITEM_TYPE, TAGS, YEAR};
 
@@ -48,9 +48,42 @@ const CHUNK_FIELDS: &[(&str, &str, &str)] = &[
     ("producer_version", "string", "MinerU version that produced the document; present when known."),
 ];
 
+/// `element` members: `(name, type, meaning)`.
+const ELEMENT_FIELDS: &[(&str, &str, &str)] = &[
+    ("kind", "string", "`equation`, `figure` (MinerU `image` and `chart` blocks) or `table`."),
+    (
+        "label",
+        "string",
+        "The equation tag or the figure or table number, as `chunk.references` give it; absent when none.",
+    ),
+    (
+        "content",
+        "string",
+        "An equation's LaTeX, a figure's captions (panels joined), or a table's caption, Markdown rows and footnotes.",
+    ),
+    ("description", "string", "LLM-written description (enrichment target `elements`); absent otherwise."),
+    ("image", "string", "Result-ZIP entry of a figure's or table's image, such as `images/x.jpg`; absent when none."),
+    ("page", "integer", "1-based PDF page."),
+    ("bbox", "number[]", "`[x0, y0, x1, y1]` normalised to 0..1; absent when unknown."),
+    ("heading_path", "string[]", "Enclosing section headings, outermost first."),
+    ("chunk_ordinal", "integer", "`chunk.ordinal` of the chunk holding the element."),
+    ("ordinal", "integer", "0-based position of the element in its document."),
+];
+
+/// `page` members: `(name, type, meaning)`.
+const PAGE_FIELDS: &[(&str, &str, &str)] = &[
+    ("number", "integer", "1-based PDF page number."),
+    ("markdown", "string", "The page's Markdown, as `laboro://attachments/{key}/pages/{number}` serves it."),
+];
+
 /// `index` members: `(name, type, meaning)`.
 const INDEX_FIELDS: &[(&str, &str, &str)] = &[
-    ("level", "string", "`chunk` (a passage of a PDF) or `document` (an item, from its metadata)."),
+    (
+        "level",
+        "string",
+        "`chunk` (a passage of a PDF), `equation`, `figure`, `table` (an element of a PDF), `page` (a PDF page) or \
+         `document` (an item, from its metadata).",
+    ),
     (
         "fingerprint",
         "string",
@@ -61,7 +94,7 @@ const INDEX_FIELDS: &[(&str, &str, &str)] = &[
         "string",
         "Hash of the `zotero.parent_item` root and `links.item`/`links.pdf`; detects metadata edits.",
     ),
-    ("chunker_version", "string", "Chunker version that produced the chunk; chunk points only."),
+    ("chunker_version", "string", "Chunker version that produced the point; attachment points only."),
     ("payload_version", "string", "Payload layout version."),
     ("indexed_at", "string", "RFC 3339 timestamp of indexing."),
     (
@@ -76,12 +109,12 @@ const INDEX_FIELDS: &[(&str, &str, &str)] = &[
 /// `links` members: `(name, type, meaning)`.
 const LINK_FIELDS: &[(&str, &str, &str)] = &[
     ("item", "string", "`zotero://select/{library}/items/{key}`: selects the parent item."),
-    ("pdf", "string", "`zotero://open-pdf/{library}/items/{attachment}`: opens the PDF; chunk points only."),
+    ("pdf", "string", "`zotero://open-pdf/{library}/items/{attachment}`: opens the PDF; attachment points only."),
     (
         "pages",
         "string[]",
-        "`zotero://open-pdf/...?page=N` for each entry of `chunk.pages`, in order (N is the physical page); chunk \
-         points only.",
+        "`zotero://open-pdf/...?page=N` for each entry of `chunk.pages` in order, or for `element.page` or \
+         `page.number` (N is the physical page); attachment points only.",
     ),
 ];
 
@@ -116,9 +149,11 @@ pub(crate) fn point_schema_markdown() -> String {
     let _ = write!(
         out,
         "# Semantic index point schema\n\n\
-         Each configured index is one Qdrant collection. A point is either one chunk of a PDF attachment \
-         (`index.level = \"chunk\"`, five payload roots) or one Zotero item (`index.level = \"document\"`, \
-         only the `zotero.parent_item`, `index` and `links` roots). Points carry the named vectors of their \
+         Each configured index is one Qdrant collection. A point is one chunk of a PDF attachment \
+         (`index.level = \"chunk\"`, five payload roots), one display equation, figure or table of it \
+         (`index.level` `equation`, `figure` or `table`: an `element` root instead of `chunk`), one page of it \
+         (`index.level = \"page\"`: a `page` root instead of `chunk`) or one Zotero item \
+         (`index.level = \"document\"`, only the `zotero.parent_item`, `index` and `links` roots). Points carry the named vectors of their \
          index (dense or BM25) that apply to their level; `laboro://docs/semantic/retrieval-profiles` lists \
          them. The payload is nested JSON (payload version `{PAYLOAD_VERSION}`). Dotted names such as \
          `zotero.parent_item.year` are payload paths. Empty values are omitted, so any field may be \
@@ -140,8 +175,8 @@ pub(crate) fn point_schema_markdown() -> String {
         row(&mut out, "zotero.parent_item", name, kind, meaning);
     }
     out.push_str(
-        "\n## `zotero.attachment`\n\nThe PDF attachment the chunk comes from (chunk points only); payload names \
-         differ from the Zotero field they copy.\n\n",
+        "\n## `zotero.attachment`\n\nThe PDF attachment the point comes from (chunk, element and page points); \
+         payload names differ from the Zotero field they copy.\n\n",
     );
     table_header(&mut out);
     for (name, field) in ATTACHMENT_FIELDS {
@@ -156,6 +191,19 @@ pub(crate) fn point_schema_markdown() -> String {
     table_header(&mut out);
     for (name, kind, meaning) in CHUNK_FIELDS {
         row(&mut out, "chunk", name, kind, meaning);
+    }
+    out.push_str(
+        "\n## `element`\n\nEquation, figure and table points only. The element is also part of the chunk \
+         `chunk_ordinal` names.\n\n",
+    );
+    table_header(&mut out);
+    for (name, kind, meaning) in ELEMENT_FIELDS {
+        row(&mut out, "element", name, kind, meaning);
+    }
+    out.push_str("\n## `page`\n\nPage points only.\n\n");
+    table_header(&mut out);
+    for (name, kind, meaning) in PAGE_FIELDS {
+        row(&mut out, "page", name, kind, meaning);
     }
     out.push_str("\n## `index`\n\nBookkeeping for sync; not useful for search.\n\n");
     table_header(&mut out);
@@ -235,6 +283,16 @@ pub(crate) fn filtering_markdown() -> String {
     out
 }
 
+/// `what`, followed by its context lines when there are any.
+fn with_lines(what: String, context: &[ContextPart]) -> String {
+    if context.is_empty() {
+        what
+    } else {
+        let lines: Vec<&str> = context.iter().map(|part| part.as_str()).collect();
+        format!("{what}, after context lines: {}", lines.join(", "))
+    }
+}
+
 /// One line describing what a vector embeds.
 fn composition(profiles: &Profiles, vector: &str) -> String {
     let Some(config) = profiles.vectors.get(vector) else {
@@ -263,33 +321,57 @@ fn composition(profiles: &Profiles, vector: &str) -> String {
                     )
                 },
             );
-            if context.is_empty() {
-                format!("chunk text of {blocks}")
-            } else {
-                let lines: Vec<&str> = context.iter().map(|part| part.as_str()).collect();
-                format!("chunk text of {blocks}, after context lines: {}", lines.join(", "))
-            }
+            with_lines(format!("chunk text of {blocks}"), context)
         }
         Composition::Document {
             fields,
         } => format!("item fields {}", fields.iter().map(|field| format!("`{field}`")).collect::<Vec<_>>().join(", ")),
+        Composition::Element {
+            level,
+            parts,
+            context,
+        } => {
+            let parts: Vec<&str> = parts.iter().map(|part| part.as_str()).collect();
+            with_lines(format!("the {} of each {}", parts.join(" and "), level.as_str()), context)
+        }
+        Composition::Page {
+            context,
+        } => with_lines("the Markdown of each PDF page".to_owned(), context),
     };
     format!("`{vector}` ({}-level, {kind}): {what}", config.level().as_str())
 }
 
-/// The hit fields a profile returns.
-fn hit_fields(profile: &RetrievalProfile) -> &'static str {
-    let chunks = profile.prefetch.iter().any(|prefetch| prefetch.level == Level::Chunk);
-    let documents = profile.prefetch.iter().any(|prefetch| prefetch.level == Level::Document);
-    match (chunks, documents) {
-        (true, false) => {
-            "passages: `level = \"chunk\"` hits with `attachment_key`, `heading_path`, `pages`, `text`, \
-             `references` and page links"
-        }
-        (false, _) => {
-            "papers: `level = \"document\"` hits with the item fields and `abstract`, no pages or text, one per item"
-        }
-        (true, true) => "passages and papers mixed: check each hit's `level`",
+/// The hit fields a profile returns, by the levels it searches.
+fn hit_fields(profile: &RetrievalProfile) -> String {
+    let levels: std::collections::BTreeSet<Level> = profile.prefetch.iter().map(|prefetch| prefetch.level).collect();
+    let described: Vec<&str> = levels
+        .iter()
+        .map(|level| match level {
+            Level::Chunk => {
+                "passages: `level = \"chunk\"` hits with `attachment_key`, `heading_path`, `pages`, `text`, \
+                 `references` and page links"
+            }
+            Level::Document => {
+                "papers: `level = \"document\"` hits with the item fields and `abstract`, no pages or text, one per item"
+            }
+            Level::Equation => {
+                "equations: `level = \"equation\"` hits with `element` (`kind`, `label`, `content` as LaTeX, \
+                 `description`, `page`), the page and its link"
+            }
+            Level::Figure => {
+                "figures: `level = \"figure\"` hits with `element` (the caption as `content`), the page and its link, \
+                 and the figure's image resource in `resources` when it has one"
+            }
+            Level::Table => {
+                "tables: `level = \"table\"` hits with `element` (caption and rows as `content`), the page and its \
+                 link, and the table's image resource in `resources` when it has one"
+            }
+            Level::Page => "pages: `level = \"page\"` hits with the page's Markdown as `text`, its number and link",
+        })
+        .collect();
+    match described.as_slice() {
+        [one] => (*one).to_owned(),
+        several => format!("mixed, check each hit's `level`: {}", several.join("; ")),
     }
 }
 

@@ -418,8 +418,10 @@ impl ZoteroLibraryTools {
     /// retrieval profile over the points written by `laboro index sync`. Hits carry everything
     /// needed to cite them from the Qdrant payload; no Zotero request is made.
     #[tool(description = "Search the indexed library by meaning or keywords with a retrieval profile: returns the \
-                       best matching passages (level chunk: item key, title, creators, year, pages, text) or papers \
-                       (level document: item fields and abstract), as the profile defines. `profile` picks one of \
+                       best matching passages (level chunk: item key, title, creators, year, pages, text), papers \
+                       (level document: item fields and abstract), equations, figures or tables (levels equation, \
+                       figure, table: `element` with the LaTeX or caption, page, page link and image resource) or \
+                       pages (level page: the page's Markdown), as the profile defines. `profile` picks one of \
                        the configured profiles (see the server instructions and \
                        laboro://docs/semantic/retrieval-profiles); it defaults to the server's default profile. \
                        `score` comes from the profile's last stage (similarity, fused or reranker score) and \

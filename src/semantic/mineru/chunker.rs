@@ -9,7 +9,7 @@
 use serde::{Deserialize, Serialize};
 
 use super::document::Document;
-use super::references::{Labels, Reference};
+use super::references::{Labels, RefKind, Reference};
 use super::units::{self, Kind, Meta, Section, UNIT_SEPARATOR};
 
 /// Bumped whenever chunk boundaries or chunk contents change.
@@ -82,6 +82,43 @@ impl ChunkUnit {
     }
 }
 
+/// One display equation, figure or table of a document: the element points' source. Built by the
+/// chunker from the same blocks as its units, so an element and the chunk holding it agree.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Element {
+    pub(crate) kind: RefKind,
+    /// The equation tag or the `Figure N`/`Table N` number of its caption, as references use it.
+    pub(crate) label: Option<String>,
+    /// The LaTeX of an equation; the captions (and footnotes) of a figure; a table's caption,
+    /// Markdown rows and footnotes. Never empty.
+    pub(crate) content: String,
+    /// The result-ZIP entry of its image, when it has one.
+    pub(crate) image: Option<String>,
+    /// 1-based page.
+    pub(crate) page: u32,
+    pub(crate) bbox: Option<[f64; 4]>,
+    /// 0-based index among the document's elements.
+    pub(crate) ordinal: usize,
+    /// The ordinal of the chunk that holds it (the first one, for a split table).
+    pub(crate) chunk_ordinal: usize,
+    /// LLM-written description; set by enrichment, never by the chunker.
+    pub(crate) description: Option<String>,
+}
+
+impl Element {
+    /// The heading of the element: `Equation (3)`, `Figure 2`, `Table 1`, or the kind alone.
+    pub(crate) fn heading(&self) -> String {
+        match (self.kind, &self.label) {
+            (RefKind::Equation, Some(label)) => format!("Equation ({label})"),
+            (RefKind::Equation, None) => "Equation".to_owned(),
+            (RefKind::Figure, Some(label)) => format!("Figure {label}"),
+            (RefKind::Figure, None) => "Figure".to_owned(),
+            (RefKind::Table, Some(label)) => format!("Table {label}"),
+            (RefKind::Table, None) => "Table".to_owned(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Chunk {
     pub(crate) text: String,
@@ -103,6 +140,8 @@ pub(crate) struct Chunk {
     /// The units `text` is made of, with the block type of every part: `text` is their texts
     /// joined by [`UNIT_SEPARATOR`].
     pub(crate) units: Vec<ChunkUnit>,
+    /// The display equations, figures and tables the chunk holds (first met in this chunk).
+    pub(crate) elements: Vec<Element>,
 }
 
 impl Chunk {
@@ -122,8 +161,20 @@ impl Chunk {
 pub(crate) fn chunk_document(document: &Document, config: &ChunkingConfig) -> Vec<Chunk> {
     let labels = Labels::collect(document);
     let mut chunks: Vec<Chunk> = Vec::new();
+    let mut seen: Vec<Element> = Vec::new();
     for section in units::build_sections(document, config) {
         for packed in pack(&section, config) {
+            let mut elements = Vec::new();
+            for element in packed.meta.elements {
+                if !seen.contains(&element) {
+                    seen.push(element.clone());
+                    elements.push(Element {
+                        ordinal: seen.len() - 1,
+                        chunk_ordinal: chunks.len(),
+                        ..element
+                    });
+                }
+            }
             let text = packed
                 .units
                 .iter()
@@ -143,6 +194,7 @@ pub(crate) fn chunk_document(document: &Document, config: &ChunkingConfig) -> Ve
                 references,
                 enrichment: None,
                 units: packed.units,
+                elements,
             });
         }
     }
@@ -938,6 +990,14 @@ mod tests {
                     "bibliography": chunk.bibliography,
                     "references": chunk.references,
                     "text": chunk.text.chars().take(text_chars).collect::<String>(),
+                    "elements": chunk.elements.iter().map(|element| serde_json::json!({
+                        "ordinal": element.ordinal,
+                        "kind": element.kind,
+                        "label": element.label,
+                        "page": element.page,
+                        "image": element.image,
+                        "content": element.content.chars().take(text_chars).collect::<String>(),
+                    })).collect::<Vec<_>>(),
                 })
             })
             .collect();
@@ -1011,6 +1071,78 @@ mod tests {
             "synthetic-math-document",
             summary(&chunk_document(&synthetic, &ChunkingConfig::default()), 400)
         );
+    }
+
+    // --- elements ---
+
+    #[test]
+    fn display_equations_figures_and_tables_become_elements_of_their_chunk() {
+        let chunks = chunk_document(
+            &document(vec![
+                page(0, vec![heading("1 Intro"), text("Intro text.")]),
+                page(
+                    1,
+                    vec![
+                        heading("2 Model"),
+                        text("The loss is defined as"),
+                        block("equation", "L = \\sum_i (y_i - f(x_i))^2 \\tag{3}"),
+                        text("where f is the model."),
+                        block("equation", ""),
+                        captioned("table", "<table><tr><td>a</td><td>b</td></tr></table>", &["Table 2. Errors."], None),
+                    ],
+                ),
+            ]),
+            &ChunkingConfig::default(),
+        );
+        let elements: Vec<&Element> = chunks.iter().flat_map(|chunk| &chunk.elements).collect();
+        assert_eq!(elements.len(), 2, "an equation without LaTeX is no element: {elements:?}");
+        let equation = elements[0];
+        assert_eq!((equation.kind, equation.label.as_deref(), equation.page), (RefKind::Equation, Some("3"), 2));
+        assert_eq!(equation.content, "L = \\sum_i (y_i - f(x_i))^2 \\tag{3}");
+        let holder = &chunks[equation.chunk_ordinal];
+        assert!(holder.text.contains("$$L = ") && holder.elements.contains(equation), "the chunk holds it");
+        let table = elements[1];
+        assert_eq!((table.kind, table.label.as_deref(), table.ordinal), (RefKind::Table, Some("2"), 1));
+        assert!(table.content.starts_with("Table 2. Errors.\n") && table.content.contains("| a | b |"));
+        assert_eq!(chunks[table.chunk_ordinal].text, table.content, "a table chunk is its element");
+    }
+
+    #[test]
+    fn panels_join_the_labelled_figure_and_captionless_images_are_no_elements() {
+        let image = |captions: &[&str], source: &str| captioned("image", "", captions, Some(source));
+        let chunks = chunks(vec![
+            text("Body."),
+            image(&[], "images/panel.jpg"),
+            image(&["(a)"], "images/a.jpg"),
+            image(&["(b)"], "images/b.jpg"),
+            image(&["Figure 4. Both panels."], "images/whole.jpg"),
+            image(&["Figure 5. Another figure."], "images/five.jpg"),
+        ]);
+        let figures: Vec<(Option<&str>, &str, Option<&str>)> = chunks
+            .iter()
+            .flat_map(|chunk| &chunk.elements)
+            .map(|figure| (figure.label.as_deref(), figure.content.as_str(), figure.image.as_deref()))
+            .collect();
+        assert_eq!(
+            figures,
+            [
+                (Some("4"), "(a)\n(b)\nFigure 4. Both panels.", Some("images/whole.jpg")),
+                (Some("5"), "Figure 5. Another figure.", Some("images/five.jpg")),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_split_table_is_one_element_of_its_first_piece() {
+        let rows: String = (0..40).map(|row| format!("<tr><td>row {row}</td><td>{row}</td></tr>")).collect();
+        let chunks = chunks_with(
+            vec![captioned("table", &format!("<table>{rows}</table>"), &["Table 1. Long."], None)],
+            &small(200, 300),
+        );
+        assert!(chunks.len() > 1, "the table is split");
+        assert_eq!(chunks.iter().map(|chunk| chunk.elements.len()).collect::<Vec<_>>()[0], 1);
+        assert!(chunks[1..].iter().all(|chunk| chunk.elements.is_empty()));
+        assert!(chunks[0].elements[0].content.contains("row 39"), "the element is the whole table");
     }
 
     /// Every block type a chunk's parts carry.

@@ -10,6 +10,7 @@ expression: "summary(&fixture_chunks(), 80)"
     ],
     "boxes": 1,
     "chars": 42,
+    "elements": [],
     "heading_path": [],
     "images": [],
     "ordinal": 0,
@@ -26,6 +27,7 @@ expression: "summary(&fixture_chunks(), 80)"
     ],
     "boxes": 2,
     "chars": 187,
+    "elements": [],
     "heading_path": [
       "1 Introduction"
     ],
@@ -44,6 +46,7 @@ expression: "summary(&fixture_chunks(), 80)"
     ],
     "boxes": 1,
     "chars": 59,
+    "elements": [],
     "heading_path": [
       "2 Methods"
     ],
@@ -62,6 +65,7 @@ expression: "summary(&fixture_chunks(), 80)"
     ],
     "boxes": 1,
     "chars": 1548,
+    "elements": [],
     "heading_path": [
       "2 Methods",
       "2.1 Data"
@@ -81,6 +85,7 @@ expression: "summary(&fixture_chunks(), 80)"
     ],
     "boxes": 1,
     "chars": 1680,
+    "elements": [],
     "heading_path": [
       "2 Methods",
       "2.1 Data"
@@ -100,6 +105,7 @@ expression: "summary(&fixture_chunks(), 80)"
     ],
     "boxes": 1,
     "chars": 1681,
+    "elements": [],
     "heading_path": [
       "2 Methods",
       "2.1 Data"
@@ -119,6 +125,7 @@ expression: "summary(&fixture_chunks(), 80)"
     ],
     "boxes": 1,
     "chars": 1678,
+    "elements": [],
     "heading_path": [
       "2 Methods",
       "2.1 Data"
@@ -138,6 +145,7 @@ expression: "summary(&fixture_chunks(), 80)"
     ],
     "boxes": 1,
     "chars": 1010,
+    "elements": [],
     "heading_path": [
       "2 Methods",
       "2.1 Data"
@@ -157,6 +165,16 @@ expression: "summary(&fixture_chunks(), 80)"
     ],
     "boxes": 2,
     "chars": 93,
+    "elements": [
+      {
+        "content": "Table 1: Parameter settings.\n| Setting | Value |\n| --- | --- |\n| alpha | 0.5 |\n|",
+        "image": null,
+        "kind": "table",
+        "label": "1",
+        "ordinal": 0,
+        "page": 2
+      }
+    ],
     "heading_path": [
       "2 Methods",
       "2.1 Data"
@@ -176,6 +194,16 @@ expression: "summary(&fixture_chunks(), 80)"
     ],
     "boxes": 2,
     "chars": 45,
+    "elements": [
+      {
+        "content": "Figure 1: Measured response.\nData from run 7.",
+        "image": "images/page_2_image_0.jpg",
+        "kind": "figure",
+        "label": "1",
+        "ordinal": 1,
+        "page": 3
+      }
+    ],
     "heading_path": [
       "3 Results"
     ],
@@ -199,6 +227,16 @@ expression: "summary(&fixture_chunks(), 80)"
     ],
     "boxes": 4,
     "chars": 68,
+    "elements": [
+      {
+        "content": "x^2+y^2=z^2",
+        "image": null,
+        "kind": "equation",
+        "label": null,
+        "ordinal": 2,
+        "page": 3
+      }
+    ],
     "heading_path": [
       "3 Results"
     ],

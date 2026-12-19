@@ -82,6 +82,8 @@ pub(crate) enum ExtractError {
     SourceChanged,
     #[error("blocking operation failed: {0}")]
     Blocking(String),
+    #[error("the cached markdown.md is not UTF-8")]
+    MarkdownNotUtf8,
     #[error(
         "extraction yielded no text chunks (MinerU tier `{tier}`, ocr_mode `{ocr_mode}`); for scanned PDFs use \
          ocr_mode = \"auto\" or \"ocr\""
@@ -719,6 +721,16 @@ impl<S: IndexingSource> ExtractService<S> {
             .await
             .map_err(|error| ExtractError::Blocking(error.to_string()))?
             .map_err(ExtractError::from)
+    }
+
+    /// The cached `markdown.md` of a prepared target, read on the blocking executor.
+    pub(crate) async fn read_cached_markdown(&self, prepared: &Prepared) -> Result<String, ExtractError> {
+        let cache = Arc::clone(&self.cache);
+        let key = prepared.key.clone();
+        let bytes = tokio::task::spawn_blocking(move || cache.read_member(&key, "markdown.md"))
+            .await
+            .map_err(|error| ExtractError::Blocking(error.to_string()))??;
+        String::from_utf8(bytes).map_err(|_| ExtractError::MarkdownNotUtf8)
     }
 
     /// Downloads the PDF of `pages` pages, runs it through MinerU, validates the result, publishes

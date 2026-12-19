@@ -9,6 +9,8 @@
 //! attachment; a retry keeps its slot.
 //!
 //! Which chunks a target applies to follows from the chunk's `block_types` ([`Target::applies_to`]).
+//! The `elements` target instead describes each display equation, figure and table a chunk holds
+//! (its `elements`), one request per element, and sets the element's `description`.
 //! Cache file I/O is synchronous and runs on the blocking executor. A cache entry keeps the usage
 //! of the request that produced it, so a hit still tells what the output cost to make; entries
 //! written without usage are not read.
@@ -26,7 +28,8 @@ use sha2::{Digest, Sha256};
 use tokio::sync::Semaphore;
 
 use crate::semantic::embedding::RETRY_DELAYS;
-use crate::semantic::mineru::chunker::Chunk;
+use crate::semantic::mineru::chunker::{Chunk, Element};
+use crate::semantic::mineru::references::RefKind;
 use crate::semantic::progress::{Lane, Progress, TargetId};
 use crate::semantic::usage::{EnrichmentUsage, Kind, Prices, Reported, Tally};
 use crate::text::safe_text;
@@ -49,6 +52,8 @@ pub(crate) enum Target {
     Tables,
     /// Says what a figure shows, from its caption.
     Figures,
+    /// Describes each display equation, figure and table on its own (element descriptions).
+    Elements,
 }
 
 impl Target {
@@ -58,11 +63,13 @@ impl Target {
             Self::Equations => "equations",
             Self::Tables => "tables",
             Self::Figures => "figures",
+            Self::Elements => "elements",
         }
     }
 
     /// Whether the target is generated for `chunk`: context for every non-bibliography chunk, the
-    /// others for chunks containing the matching block type.
+    /// others for chunks containing the matching block type; `elements` is generated per element,
+    /// never for the chunk.
     pub(crate) fn applies_to(self, chunk: &Chunk) -> bool {
         let has = |types: &[&str]| chunk.block_types.iter().any(|kind| types.contains(&kind.as_str()));
         match self {
@@ -70,6 +77,7 @@ impl Target {
             Self::Equations => !chunk.bibliography && has(&["equation"]),
             Self::Tables => !chunk.bibliography && has(&["table"]),
             Self::Figures => !chunk.bibliography && has(&["image", "chart"]),
+            Self::Elements => false,
         }
     }
 }
@@ -127,7 +135,8 @@ pub(crate) struct EnrichStats {
 }
 
 /// What [`Enricher::enrich`] did: its counts, what each chunk's enrichment cost to make (from the
-/// request or the cache entry; `None` for chunks without a target), and what its requests spent.
+/// request or the cache entry; `None` for chunks without a target; a chunk's element descriptions
+/// count for it), and what its requests spent.
 #[derive(Debug, Default, Clone, PartialEq)]
 pub(crate) struct Enriched {
     pub(crate) stats: EnrichStats,
@@ -185,10 +194,12 @@ impl Enricher {
         })
     }
 
-    /// Sets `enrichment` on every chunk a configured target applies to. Requests run concurrently
-    /// within the enricher's shared limit; outputs keep the chunk and target order. `progress`
-    /// sees one [`Lane::Enrich`] unit per chunk target: [`Progress::working`] and
-    /// [`Progress::advance`] around a request, [`Progress::reused`] for a cache hit.
+    /// Sets `enrichment` on every chunk a configured target applies to and, with the `elements`
+    /// target, `description` on every element of a non-bibliography chunk. Requests run
+    /// concurrently within the enricher's shared limit; outputs keep the chunk and target order.
+    /// `progress` sees one [`Lane::Enrich`] unit per chunk target and per element:
+    /// [`Progress::working`] and [`Progress::advance`] around a request, [`Progress::reused`] for a
+    /// cache hit.
     pub(crate) async fn enrich(
         &self,
         title: &str,
@@ -196,24 +207,41 @@ impl Enricher {
         id: TargetId,
         progress: &dyn Progress,
     ) -> Result<Enriched, EnrichError> {
-        let items: Vec<(usize, Target)> = chunks
+        let describe = self.config.targets.contains(&Target::Elements);
+        let items: Vec<Item> = chunks
             .iter()
             .enumerate()
             .flat_map(|(index, chunk)| {
-                self.config.targets.iter().filter(|target| target.applies_to(chunk)).map(move |target| (index, *target))
+                let targets = self
+                    .config
+                    .targets
+                    .iter()
+                    .filter(|target| target.applies_to(chunk))
+                    .map(move |target| Item::Chunk(index, *target));
+                let elements = (0..chunk.elements.len())
+                    .filter(move |_| describe && !chunk.bibliography)
+                    .map(move |element| Item::Element(index, element));
+                targets.chain(elements)
             })
             .collect();
         progress.queued(id, Lane::Enrich, items.len() as u64);
         let view: &[Chunk] = chunks;
         // `Some` when the output was requested: what the request reported.
-        let results: Vec<(usize, Cached, Option<Reported>)> = stream::iter(items)
-            .map(|(index, target)| async move {
-                let input = user_prompt(target, title, view, index, self.config.window_chars);
+        let results: Vec<(Item, Cached, Option<Reported>)> = stream::iter(items)
+            .map(|item| async move {
+                let (target, input) = match item {
+                    Item::Chunk(index, target) => {
+                        (target, user_prompt(target, title, view, index, self.config.window_chars))
+                    }
+                    Item::Element(index, element) => {
+                        (Target::Elements, element_prompt(title, view, index, element, self.config.window_chars))
+                    }
+                };
                 let key = self.cache_key(target, &input);
                 let result = match self.cache.get(&key).await? {
                     Some(cached) => {
                         progress.reused(id, Lane::Enrich, 1);
-                        (index, cached, None)
+                        (item, cached, None)
                     }
                     None => {
                         let (output, reported) =
@@ -224,7 +252,7 @@ impl Enricher {
                         };
                         self.cache.put(&key, &cached).await?;
                         progress.advance(id, Lane::Enrich, 1);
-                        (index, cached, Some(reported))
+                        (item, cached, Some(reported))
                     }
                 };
                 Ok::<_, EnrichError>(result)
@@ -237,7 +265,7 @@ impl Enricher {
             ..Enriched::default()
         };
         let mut outputs: BTreeMap<usize, Vec<String>> = BTreeMap::new();
-        for (index, cached, reported) in results {
+        for (item, cached, reported) in results {
             match reported {
                 Some(reported) => {
                     enriched.stats.requests += 1;
@@ -245,9 +273,20 @@ impl Enricher {
                 }
                 None => enriched.stats.cache_hits += 1,
             }
+            let index = match item {
+                Item::Chunk(index, _) => {
+                    outputs.entry(index).or_default().push(cached.output);
+                    index
+                }
+                Item::Element(index, element) => {
+                    if let Some(element) = chunks[index].elements.get_mut(element) {
+                        element.description = Some(cached.output);
+                    }
+                    index
+                }
+            };
             let slot = &mut enriched.usage[index];
             *slot = Some(slot.map_or(cached.usage, |usage| usage.plus(&cached.usage)));
-            outputs.entry(index).or_default().push(cached.output);
         }
         for (index, texts) in outputs {
             chunks[index].enrichment = Some(texts.join(" "));
@@ -438,8 +477,57 @@ fn user_prompt(target: Target, title: &str, chunks: &[Chunk], index: usize, wind
         Target::Figures => {
             "Write one plain sentence saying what the figure described by the caption in the passage shows."
         }
+        Target::Elements => "",
     });
     prompt
+}
+
+/// The user message describing element `element` of chunk `index`: the title, the section and the
+/// section window as context, then the element. It is also the cache input.
+fn element_prompt(title: &str, chunks: &[Chunk], index: usize, element: usize, window_chars: usize) -> String {
+    let chunk = &chunks[index];
+    let Some(element) = chunk.elements.get(element) else {
+        return String::new();
+    };
+    let mut prompt = format!("Document title: {}\n", title.trim());
+    if !chunk.heading_path.is_empty() {
+        prompt.push_str(&format!("Section: {}\n", chunk.heading_path.join(" > ")));
+    }
+    prompt.push_str(&format!("\n<section>\n{}\n</section>\n", section_window(chunks, index, window_chars)));
+    let tag = element_tag(element);
+    prompt.push_str(&format!("\n<{tag}>\n{}\n</{tag}>\n\n", element.content));
+    prompt.push_str(match element.kind {
+        RefKind::Equation => {
+            "Say in plain words what the equation computes or states: name the quantity it defines or \
+             solves for, what it depends on, and what its main symbols mean, as the section text defines \
+             them. At most two sentences. Do not copy the LaTeX."
+        }
+        RefKind::Figure => {
+            "Say in plain words what the figure with this caption shows: what is plotted or pictured, \
+             against what, and the takeaway the section draws from it. At most two sentences."
+        }
+        RefKind::Table => {
+            "Say in plain words what the table compares: its rows, columns and quantities, and the \
+             takeaway the section draws from it. At most two sentences."
+        }
+    });
+    prompt
+}
+
+const fn element_tag(element: &Element) -> &'static str {
+    match element.kind {
+        RefKind::Equation => "equation",
+        RefKind::Figure => "figure",
+        RefKind::Table => "table",
+    }
+}
+
+/// One request of [`Enricher::enrich`]: a target of a chunk, or an element (chunk index, element
+/// index) to describe.
+#[derive(Debug, Clone, Copy)]
+enum Item {
+    Chunk(usize, Target),
+    Element(usize, usize),
 }
 
 /// The number and total size of the cached enrichment outputs below `cache_dir`. Reads only.
@@ -523,6 +611,7 @@ mod tests {
             references: Vec::new(),
             enrichment: None,
             units: Vec::new(),
+            elements: Vec::new(),
         }
     }
 
@@ -656,6 +745,58 @@ mod tests {
             Some("It defines x. It defines x."),
             "context then equations, joined"
         );
+    }
+
+    #[tokio::test]
+    async fn the_elements_target_describes_each_element_and_counts_for_its_chunk() {
+        let server = MockServer::start();
+        let equation = server.mock(|when, then| {
+            when.method(POST).path("/v1/chat/completions").body_includes("<equation>");
+            then.status(200).json_body(json!({"choices": [{"message": {"content": "Defines the loss."}}]}));
+        });
+        let figure = server.mock(|when, then| {
+            when.method(POST).path("/v1/chat/completions").body_includes("<figure>");
+            then.status(200).json_body(json!({"choices": [{"message": {"content": "Plots the error."}}]}));
+        });
+        let element = |kind: RefKind, content: &str| Element {
+            kind,
+            label: None,
+            content: content.into(),
+            image: None,
+            page: 1,
+            bbox: None,
+            ordinal: 0,
+            chunk_ordinal: 0,
+            description: None,
+        };
+        let dir = tempfile::tempdir().expect("dir");
+        let mut chunks = vec![
+            Chunk {
+                elements: vec![element(RefKind::Equation, "L = x^2")],
+                ..chunk("The loss is $$L = x^2$$", &["text", "equation"], &["2 Model"])
+            },
+            Chunk {
+                elements: vec![element(RefKind::Figure, "Figure 1. Error.")],
+                ..chunk("Figure 1. Error.", &["image"], &["2 Model"])
+            },
+            Chunk {
+                bibliography: true,
+                elements: vec![element(RefKind::Table, "Table 9.")],
+                ..chunk("[1] Ref", &["ref_text"], &["References"])
+            },
+        ];
+        let enriched = enricher(&server, &[Target::Elements], dir.path(), None)
+            .enrich("Paper", &mut chunks, 0, &NoProgress)
+            .await
+            .expect("enriches");
+        equation.assert_calls(1);
+        figure.assert_calls(1);
+        assert_eq!(enriched.stats.requests, 2, "bibliography elements are not described");
+        assert_eq!(chunks[0].elements[0].description.as_deref(), Some("Defines the loss."));
+        assert_eq!(chunks[1].elements[0].description.as_deref(), Some("Plots the error."));
+        assert_eq!(chunks[2].elements[0].description, None);
+        assert!(chunks.iter().all(|chunk| chunk.enrichment.is_none()), "chunks get no enrichment text");
+        assert!(enriched.usage[0].is_some() && enriched.usage[2].is_none(), "a description counts for its chunk");
     }
 
     #[tokio::test]
