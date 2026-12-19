@@ -27,7 +27,7 @@ use reqwest::Url;
 use serde::Serialize;
 
 pub(crate) use super::meter::Concurrency;
-use super::meter::{Meter, StageState, StageView, Target, Track, View};
+use super::meter::{ExtractPhase, Meter, StageState, StageView, Target, Track, View};
 use crate::config::ResolvedConfig;
 use crate::format::{count, duration};
 use crate::semantic::profiles::{Composition, VectorConfig, VectorKind};
@@ -415,7 +415,6 @@ impl ConfigSummary {
     /// What the run's services work on at once, for the live display's estimates.
     pub(crate) fn concurrency(&self) -> Concurrency {
         Concurrency {
-            extract: self.mineru_concurrency,
             enrich: self.enrichment_concurrency.unwrap_or(1),
             embed: self.embeddings.iter().map(|(name, endpoint)| (name.clone(), endpoint.concurrency)).collect(),
             targets: 1,
@@ -845,22 +844,48 @@ fn wave(phase: usize, colour: Color, look: Look) -> String {
     format!("[{}]", look.paint(&inner, Style::new().fg(colour).dim()))
 }
 
-/// One stage bar: `extract [====>   ]  120/400 pages     4m 05s left`; a wave and no time left
-/// until the stage has completed a unit and its time is known.
-fn stage_row(stage: &StageView, work: &Work, phase: usize, look: Look) -> String {
+/// A stage's time left, once it has completed a unit and its time is known.
+fn known_left(stage: &StageView) -> Option<Duration> {
+    stage.left.filter(|_| stage.measured && stage.total > 0)
+}
+
+/// A stage's label, bar and counts: `extract [====>   ]  120/400 pages   `; a wave until its time
+/// is known.
+fn stage_head(stage: &StageView, work: &Work, phase: usize, look: Look) -> String {
     let (label, unit, colour) = match stage.track {
         Track::Lane(lane) => (lane.label(), lane.unit(), lane_colour(lane)),
         Track::Targets => (work.label, work.unit, Color::Cyan),
     };
     let counts = format!("{}/{}", count(stage.done), count(stage.total));
-    let known = stage.measured && stage.total > 0;
-    let (shown, left) = match stage.left.filter(|_| known) {
-        Some(left) => (bar(stage.done as f64 / stage.total as f64, colour, look), Some(left)),
-        None => (wave(phase, colour, look), None),
+    let shown = match known_left(stage) {
+        Some(_) => bar(stage.done as f64 / stage.total as f64, colour, look),
+        None => wave(phase, colour, look),
     };
-    let left = left.filter(|_| stage.done < stage.total);
+    format!("{label:>7} {shown} {counts:>11} {unit:<8}")
+}
+
+/// One stage bar: `extract [====>   ]  120/400 pages     4m 05s left`; a wave and no time left
+/// until the stage has completed a unit and its time is known.
+fn stage_row(stage: &StageView, work: &Work, phase: usize, look: Look) -> String {
+    let left = known_left(stage).filter(|_| stage.done < stage.total);
     let time = left.map(|left| format!("  {} left", duration(left))).unwrap_or_default();
-    format!("{label:>7} {shown} {counts:>11} {unit:<8}{time}").trim_end().to_owned()
+    format!("{}{time}", stage_head(stage, work, phase, look)).trim_end().to_owned()
+}
+
+/// The row of a run with one stage: its bar and counts, then the elapsed time and the time left
+/// (`extract [===>    ]  120/400 pages  1m 12s elapsed, 4m 05s left`), or a wave and no estimate
+/// while the time left is unknown.
+fn single_stage_row(stage: &StageView, view: &View, work: &Work, phase: usize, look: Look) -> String {
+    let stage = StageView {
+        left: view.left,
+        ..*stage
+    };
+    let elapsed = duration(view.elapsed);
+    let time = match known_left(&stage) {
+        Some(left) => format!("{elapsed} elapsed, {} left", duration(left)),
+        None => format!("{elapsed} elapsed, no estimate yet"),
+    };
+    format!("{}  {time}", stage_head(&stage, work, phase, look))
 }
 
 /// The overall row: `overall [===>    ]  23.4%  1m 12s elapsed, 4m 05s left`, or a wave and no
@@ -893,16 +918,19 @@ fn stage_text(target: &Target, look: Look) -> String {
                 Lane::Embed => ("embedding", "embedded"),
             };
             match state {
-                StageState::Queued => look.paint("queued", Style::new().dim()),
+                StageState::Extracting(ExtractPhase::Queued) => look.paint("queued", Style::new().dim()),
+                StageState::Extracting(phase) => {
+                    let doing = match phase {
+                        ExtractPhase::Uploading => "uploading",
+                        ExtractPhase::Downloading => "downloading",
+                        ExtractPhase::Queued | ExtractPhase::Parsing => doing,
+                    };
+                    look.paint(doing, colour)
+                }
                 StageState::Working {
                     done,
                     total,
-                } if lane != Lane::Extract => {
-                    format!("{} {}/{}", look.paint(doing, colour), count(done), count(total))
-                }
-                StageState::Working {
-                    ..
-                } => look.paint(doing, colour),
+                } => format!("{} {}/{}", look.paint(doing, colour), count(done), count(total)),
                 StageState::Done => {
                     format!("{} {}", look.paint(done, colour), look.paint("✓", Style::new().green()))
                 }
@@ -1135,6 +1163,8 @@ impl Live {
         let mut rows = Vec::new();
         if self.single {
             rows.push(format!("{:>7} {}", "elapsed", duration(view.elapsed)));
+        } else if let [stage] = view.stages.as_slice() {
+            rows.push(single_stage_row(stage, &view, &self.work, phase, self.look));
         } else {
             for stage in &view.stages {
                 rows.push(stage_row(stage, &self.work, phase, self.look));
@@ -1202,13 +1232,11 @@ impl Progress for Reporter {
     }
 
     fn stage(&self, id: TargetId, stage: Stage) {
-        self.update(|live, now| live.meter.stage(id, stage, now));
+        self.update(|live, _| live.meter.stage(id, stage));
     }
 
     fn mineru(&self, id: TargetId, event: MineruEvent) {
-        if event == MineruEvent::Parsing {
-            self.update(|live, now| live.meter.parsing(id, now));
-        }
+        self.update(|live, now| live.meter.mineru(id, event, now));
     }
 
     fn pages(&self, id: TargetId, pages: u32) {
@@ -1422,23 +1450,42 @@ mod tests {
         live.planned(&[weight(0, 30, true, true), weight(1, 10, true, true)], t0);
         assert_eq!(first_item(&mut live, t0), None, "nothing started yet");
         live.meter.started(0, "Optics notes [ABCD2345]".into(), t0);
-        live.meter.stage(0, Stage::Extract, t0);
+        live.meter.stage(0, Stage::Extract);
         let line = first_item(&mut live, t0 + millis(1500)).expect("a line");
         assert!(line.starts_with("⠋   1.5s  Optics notes [ABCD2345]  30 p  queued"), "{line}");
 
-        live.meter.parsing(0, t0 + secs(2));
-        let line = first_item(&mut live, t0 + secs(3)).expect("a line");
-        assert!(line.ends_with("30 p  extracting"), "{line}");
+        // Its phases at MinerU: the upload, the server's queue, the parse, the download.
+        let phases = [
+            (
+                MineruEvent::Uploading {
+                    bytes: 1000,
+                },
+                "uploading",
+            ),
+            (MineruEvent::Uploaded, "queued"),
+            (MineruEvent::Parsing, "extracting"),
+            (
+                MineruEvent::Downloading {
+                    bytes: None,
+                },
+                "downloading",
+            ),
+        ];
+        for (event, shown) in phases {
+            live.meter.mineru(0, event, t0 + secs(2));
+            let line = first_item(&mut live, t0 + secs(3)).expect("a line");
+            assert!(line.ends_with(&format!("30 p  {shown}")), "{line}");
+        }
 
         live.meter.advance(0, Lane::Extract, 30, t0 + secs(4));
-        live.meter.stage(0, Stage::Chunk, t0 + secs(4));
+        live.meter.stage(0, Stage::Chunk);
         let line = first_item(&mut live, t0 + secs(4)).expect("a line");
         assert!(line.ends_with("extracted ✓, chunking"), "{line}");
 
-        live.meter.stage(0, Stage::Enrich, t0 + secs(5));
+        live.meter.stage(0, Stage::Enrich);
         live.meter.queued(0, Lane::Enrich, 30);
         live.meter.reused(0, Lane::Enrich, 10);
-        live.meter.stage(0, Stage::Embed, t0 + secs(6));
+        live.meter.stage(0, Stage::Embed);
         live.meter.embedding(0, "e");
         live.meter.queued(0, Lane::Embed, 100);
         live.meter.working(0, Lane::Embed, 5, t0 + secs(6));
@@ -1448,7 +1495,7 @@ mod tests {
 
         live.meter.reused(0, Lane::Enrich, 20);
         live.meter.reused(0, Lane::Embed, 95);
-        live.meter.stage(0, Stage::Write, t0 + secs(8));
+        live.meter.stage(0, Stage::Write);
         let line = first_item(&mut live, t0 + secs(8)).expect("a line");
         assert!(line.ends_with("extracted ✓, enriched ✓, embedded ✓, writing"), "{line}");
 
@@ -1515,24 +1562,76 @@ mod tests {
         assert!(narrow.rows.iter().chain(&narrow.items).all(|line| console::measure_text_width(line) <= 30));
     }
 
+    /// Extracts the first of two documents: 1000 bytes up and 100 down in no time, 10 pages parsed
+    /// in 20 s from `t0`. Returns the frame while it parses, at 5 s.
+    fn extract_first(live: &mut Live, t0: Instant) -> Frame {
+        live.meter.started(0, "Paper".into(), t0);
+        live.meter.stage(0, Stage::Extract);
+        for event in [
+            MineruEvent::Uploading {
+                bytes: 1000,
+            },
+            MineruEvent::Uploaded,
+            MineruEvent::Parsing,
+        ] {
+            live.meter.mineru(0, event, t0);
+        }
+        let parsing = live.frame_at(t0 + secs(5), 40, 100);
+        live.meter.mineru(
+            0,
+            MineruEvent::Parsed {
+                took: Some(secs(20)),
+                span: None,
+            },
+            t0 + secs(20),
+        );
+        for event in [
+            MineruEvent::Downloading {
+                bytes: Some(100),
+            },
+            MineruEvent::Downloaded {
+                bytes: 100,
+            },
+        ] {
+            live.meter.mineru(0, event, t0 + secs(20));
+        }
+        live.meter.pages(0, 10);
+        live.meter.advance(0, Lane::Extract, 10, t0 + secs(20));
+        parsing
+    }
+
     #[test]
     fn bars_wave_until_their_stage_is_measured() {
         let t0 = Instant::now();
         let mut live = hidden(Look::PLAIN, Work::default());
         live.planned(&[weight(0, 10, true, false), weight(1, 30, true, false)], t0);
-        live.meter.started(0, "Paper".into(), t0);
-        live.meter.stage(0, Stage::Extract, t0);
-        live.meter.parsing(0, t0);
-        let frame = live.frame_at(t0 + secs(5), 40, 100);
+        let frame = extract_first(&mut live, t0);
         assert!(frame.rows.iter().all(|row| row.contains('▁') && !row.contains(" left")), "{:#?}", frame.rows);
         // The wave moves.
         assert_ne!(live.frame_at(t0 + secs(5) + FAST, 40, 100).rows, frame.rows);
 
-        live.meter.pages(0, 10);
-        live.meter.advance(0, Lane::Extract, 10, t0 + secs(20));
+        // The other document: 30 pages at 2 s.
         let frame = live.frame_at(t0 + secs(20), 40, 100);
         assert!(frame.rows[0].contains("=>") && frame.rows[0].ends_with("1m 00s left"), "{:#?}", frame.rows);
         assert!(frame.rows[1].contains('▁'), "embedding has received nothing: {:#?}", frame.rows);
+    }
+
+    #[test]
+    fn a_run_with_one_stage_shows_one_row_with_its_times() {
+        let t0 = Instant::now();
+        let mut live = hidden(Look::PLAIN, Work::default());
+        let extract_only = |id, pages| TargetWeight {
+            embed: false,
+            ..weight(id, pages, true, false)
+        };
+        live.planned(&[extract_only(0, 10), extract_only(1, 30)], t0);
+        let frame = extract_first(&mut live, t0);
+        assert_eq!(frame.rows.len(), 1, "{:#?}", frame.rows);
+        assert!(frame.rows[0].ends_with("5.0s elapsed, no estimate yet"), "{:#?}", frame.rows);
+        let frame = live.frame_at(t0 + secs(20), 40, 100);
+        assert_eq!(frame.rows.len(), 1, "{:#?}", frame.rows);
+        assert!(frame.rows[0].starts_with("extract [======>"), "{:#?}", frame.rows);
+        assert!(frame.rows[0].ends_with("10/40 pages     20.0s elapsed, 1m 00s left"), "{:#?}", frame.rows);
     }
 
     #[test]
@@ -1541,8 +1640,8 @@ mod tests {
         let mut live = hidden(Look::PLAIN, Work::default());
         live.planned(&[weight(0, 300, true, false)], t0);
         live.meter.started(0, "Thesis".into(), t0);
-        live.meter.stage(0, Stage::Extract, t0);
-        live.meter.parsing(0, t0);
+        live.meter.stage(0, Stage::Extract);
+        live.meter.mineru(0, MineruEvent::Parsing, t0);
         let frame = live.frame_at(t0 + millis(8300), 40, 100);
         assert_eq!(frame.rows, ["elapsed 8.3s"]);
         assert!(frame.items[0].ends_with("Thesis  300 p  extracting"), "{:?}", frame.items);
@@ -1655,7 +1754,6 @@ mod tests {
         assert_eq!(
             summary.concurrency(),
             Concurrency {
-                extract: 2,
                 enrich: 1,
                 embed: BTreeMap::from([("qwen3".to_owned(), 4)]),
                 targets: 1,

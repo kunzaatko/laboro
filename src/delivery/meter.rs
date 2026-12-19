@@ -2,15 +2,19 @@
 //! time it has left and the run's time left through the pipeline.
 //!
 //! Every estimate comes from the run; nothing is assumed before it is measured. Extraction is
-//! timed per page over the MinerU tasks that finished, from the first status poll that saw the
-//! task parsing to its result (MinerU reports no progress within a document). Enrichment and
-//! embedding are timed per unit from the moment a request got its slot of the service's limit to
-//! its answer, so time spent waiting in a queue is not work; an embedding batch's time is divided
-//! over its chunks, and a unit answered from a cache counts as done in no time. A stage's time
-//! left is its mean time per unit times the units left, divided by the units the service works on
-//! at once ([`Concurrency`]). Until a unit of a stage has been worked, its time left is unknown.
-//! Embedding is measured per endpoint (`[embeddings.NAME]`), each with its own mean and limit, and
-//! the embedding stage's time is the sum over its endpoints.
+//! measured per document in its three phases at MinerU: the upload (bytes per second), the
+//! server's parse (seconds per page over the server's busy time, the union of the parse
+//! intervals, so that documents parsed at once count once) and the download (bytes per second, and
+//! result bytes per page). Its time left is a timeline over the documents still to extract: the
+//! next upload before the server has work, the server's remaining work, and the last download
+//! after it ([`Meter::extraction_left`]). Enrichment and embedding are timed per unit from the
+//! moment a request got its slot of the service's limit to its answer, so time spent waiting in a
+//! queue is not work; an embedding batch's time is divided over its chunks, and a unit answered
+//! from a cache counts as done in no time. Their time left is the mean time per unit times the
+//! units left, divided by the units the service works on at once ([`Concurrency`]). Until a stage
+//! (or an extraction phase with work left) has been measured, its time left is unknown. Embedding
+//! is measured per endpoint (`[embeddings.NAME]`), each with its own mean and limit, and the
+//! embedding stage's time is the sum over its endpoints.
 //!
 //! The stages form a pipeline, so the run's time left is composed from the end of the stage
 //! before: each stage ends at the later of the previous stage's end plus its own work on the last
@@ -25,13 +29,12 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::time::{Duration, Instant};
 
-use crate::semantic::progress::{Lane, Stage, TargetId, TargetWeight};
+use crate::semantic::progress::{Lane, MineruEvent, Stage, TargetId, TargetWeight};
 
-/// How many units each service works on at once: the divisor of its time left.
+/// How many units each service works on at once: the divisor of its time left. Extraction has
+/// none: `[mineru].concurrency` bounds what Laboro sends, not what the server parses at once.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Concurrency {
-    /// `[mineru].concurrency`.
-    pub(crate) extract: usize,
     /// `[enrichment].concurrency`.
     pub(crate) enrich: usize,
     /// `[embeddings.NAME].concurrency` by endpoint name.
@@ -43,7 +46,6 @@ pub(crate) struct Concurrency {
 impl Default for Concurrency {
     fn default() -> Self {
         Self {
-            extract: 1,
             enrich: 1,
             embed: BTreeMap::new(),
             targets: 1,
@@ -55,9 +57,8 @@ impl Concurrency {
     /// The limit of a track without endpoints (extraction, enrichment, targets).
     fn of(&self, track: Track) -> usize {
         let count = match track {
-            Track::Lane(Lane::Extract) => self.extract,
             Track::Lane(Lane::Enrich) => self.enrich,
-            Track::Lane(Lane::Embed) => 1,
+            Track::Lane(Lane::Extract | Lane::Embed) => 1,
             Track::Targets => self.targets,
         };
         count.max(1)
@@ -115,11 +116,93 @@ impl Queue {
     }
 }
 
+/// Where a document's extraction is.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum ExtractPhase {
+    /// Not sent yet, or held in MinerU's queue.
+    #[default]
+    Queued,
+    Uploading,
+    /// MinerU is parsing it.
+    Parsing,
+    Downloading,
+}
+
+/// A transfer to or from MinerU: when it started, its bytes when known, and when it ended.
+#[derive(Debug, Clone, Copy)]
+struct Transfer {
+    from: Instant,
+    bytes: Option<u64>,
+    to: Option<Instant>,
+}
+
+/// MinerU's parse of a document: when its end was seen, and the server's timing.
+#[derive(Debug, Clone, Copy)]
+struct Parse {
+    at: Instant,
+    took: Option<Duration>,
+    /// Start and end on the server's clock, in seconds.
+    span: Option<(f64, f64)>,
+}
+
+/// A document's way through MinerU: what its line shows and what the extraction estimate measures.
+#[derive(Debug, Default)]
+struct Extraction {
+    phase: ExtractPhase,
+    /// The PDF's size from the plan.
+    bytes: Option<u64>,
+    upload: Option<Transfer>,
+    /// MinerU holds the file: it was uploaded, or needed no upload.
+    held: bool,
+    /// When MinerU was first seen parsing it.
+    parsing: Option<Instant>,
+    parsed: Option<Parse>,
+    download: Option<Transfer>,
+}
+
+/// What the finished phases of the run's extractions measured.
+#[derive(Debug, Clone, Copy, Default)]
+struct Rates {
+    /// Seconds per uploaded byte, and uploaded bytes per page.
+    upload: Option<f64>,
+    upload_bytes_per_page: Option<f64>,
+    /// The server's busy seconds per page parsed, and its parallelism: the documents' parse times
+    /// over the busy time (at least 1).
+    page: Option<f64>,
+    parallel: f64,
+    /// Seconds per downloaded byte, and result bytes per page.
+    download: Option<f64>,
+    result_bytes_per_page: Option<f64>,
+}
+
+/// The length of the union of `intervals`.
+fn busy(mut intervals: Vec<(f64, f64)>) -> f64 {
+    intervals.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut total = 0.0;
+    let mut reach = f64::NEG_INFINITY;
+    for (start, end) in intervals {
+        if end > reach {
+            total += end - start.max(reach);
+            reach = end;
+        }
+    }
+    total
+}
+
+/// `units` at `rate` seconds each: no time without units, unknown without a rate.
+fn timed(units: f64, rate: Option<f64>) -> Option<f64> {
+    if units <= 0.0 {
+        Some(0.0)
+    } else {
+        Some(units * rate?)
+    }
+}
+
 /// The state of one of a target's stages, for its line.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum StageState {
-    /// Waiting for MinerU to start parsing.
-    Queued,
+    /// Extraction, not done yet.
+    Extracting(ExtractPhase),
     Working {
         done: u64,
         total: u64,
@@ -140,8 +223,8 @@ pub(super) struct Target {
     /// When it finished, and whether it succeeded.
     pub(super) finished: Option<(Instant, bool)>,
     stage: Option<Stage>,
-    /// When MinerU was first seen parsing it.
-    parsing: Option<Instant>,
+    /// Its way through MinerU.
+    mineru: Extraction,
     extracted: bool,
     queued: [u64; 3],
     done: [u64; 3],
@@ -172,13 +255,8 @@ impl Target {
                 let state = if lane == Lane::Extract {
                     if self.extracted {
                         StageState::Done
-                    } else if self.parsing.is_some() {
-                        StageState::Working {
-                            done: 0,
-                            total: self.queued[at],
-                        }
                     } else {
-                        StageState::Queued
+                        StageState::Extracting(self.mineru.phase)
                     }
                 } else if !self.entered[at] {
                     return None;
@@ -277,6 +355,10 @@ impl Meter {
                 pages: weight.pages,
                 estimated: weight.estimated,
                 runs,
+                mineru: Extraction {
+                    bytes: weight.bytes,
+                    ..Extraction::default()
+                },
                 ..Target::default()
             };
             if weight.extract {
@@ -305,7 +387,7 @@ impl Meter {
     }
 
     /// The target entered `stage`; a stage past extraction completes it.
-    pub(super) fn stage(&mut self, id: TargetId, stage: Stage, now: Instant) {
+    pub(super) fn stage(&mut self, id: TargetId, stage: Stage) {
         let Some(target) = self.live(id) else {
             return;
         };
@@ -318,14 +400,68 @@ impl Meter {
         }
         if stage != Stage::Extract {
             let pages = target.queued[slot(Lane::Extract)];
-            self.extracted(id, pages, now);
+            self.extracted(id, pages);
         }
     }
 
-    /// MinerU is parsing the target; the first call starts the timing of its extraction.
-    pub(super) fn parsing(&mut self, id: TargetId, now: Instant) {
-        if let Some(target) = self.live(id) {
-            target.parsing.get_or_insert(now);
+    /// The target's PDF moved on at MinerU.
+    pub(super) fn mineru(&mut self, id: TargetId, event: MineruEvent, now: Instant) {
+        let Some(target) = self.live(id) else {
+            return;
+        };
+        let extraction = &mut target.mineru;
+        match event {
+            MineruEvent::Uploading {
+                bytes,
+            } => {
+                extraction.phase = ExtractPhase::Uploading;
+                extraction.upload = Some(Transfer {
+                    from: now,
+                    bytes: Some(bytes),
+                    to: None,
+                });
+            }
+            MineruEvent::Uploaded | MineruEvent::Queued => {
+                extraction.phase = ExtractPhase::Queued;
+                extraction.held = true;
+                if let Some(upload) = &mut extraction.upload {
+                    upload.to.get_or_insert(now);
+                }
+            }
+            MineruEvent::Parsing => {
+                extraction.phase = ExtractPhase::Parsing;
+                extraction.held = true;
+                extraction.parsing.get_or_insert(now);
+            }
+            MineruEvent::Parsed {
+                took,
+                span,
+            } => {
+                extraction.held = true;
+                extraction.parsed = Some(Parse {
+                    at: now,
+                    took,
+                    span,
+                });
+            }
+            MineruEvent::Downloading {
+                bytes,
+            } => {
+                extraction.phase = ExtractPhase::Downloading;
+                extraction.download = Some(Transfer {
+                    from: now,
+                    bytes,
+                    to: None,
+                });
+            }
+            MineruEvent::Downloaded {
+                bytes,
+            } => {
+                if let Some(download) = &mut extraction.download {
+                    download.bytes = Some(bytes);
+                    download.to = Some(now);
+                }
+            }
         }
     }
 
@@ -375,7 +511,7 @@ impl Meter {
     /// overlap, but the sum of their times is the same in any pairing.
     pub(super) fn advance(&mut self, id: TargetId, lane: Lane, units: u64, now: Instant) {
         if lane == Lane::Extract {
-            self.extracted(id, units, now);
+            self.extracted(id, units);
             return;
         }
         let at = slot(lane);
@@ -416,8 +552,8 @@ impl Meter {
         }
     }
 
-    /// The target's extraction completed with `pages`; measured when its parsing was seen.
-    fn extracted(&mut self, id: TargetId, pages: u64, now: Instant) {
+    /// The target's extraction completed with `pages`.
+    fn extracted(&mut self, id: TargetId, pages: u64) {
         let at = slot(Lane::Extract);
         let Some(target) = self.targets.get_mut(&id).filter(|target| target.finished.is_none()) else {
             return;
@@ -431,10 +567,6 @@ impl Meter {
         target.queued[at] = pages;
         target.done[at] = pages;
         queue.done += pages;
-        if let Some(since) = target.parsing {
-            queue.worked += now.saturating_duration_since(since);
-            queue.worked_units += pages;
-        }
     }
 
     /// The target is done: its unfinished work leaves the queues, and a target without stages
@@ -479,7 +611,10 @@ impl Meter {
     }
 
     /// The seconds `track` needs for the units it has queued; `None` until one was worked.
-    fn stage_left(&self, track: Track) -> Option<f64> {
+    fn stage_left(&self, track: Track, now: Instant) -> Option<f64> {
+        if track == Track::Lane(Lane::Extract) {
+            return self.extraction_left(now);
+        }
         if track == Track::Lane(Lane::Embed) {
             // Each endpoint at its own rate and limit, summed.
             return self.endpoints.iter().try_fold(0.0, |sum, (name, queue)| match queue.left() {
@@ -490,13 +625,6 @@ impl Meter {
         let queue = self.queue(track);
         let concurrency = self.concurrency.of(track) as u64;
         let (left, at_once) = match track {
-            // MinerU runs as many tasks at once as it has, at most the documents left.
-            Track::Lane(Lane::Extract) => {
-                let waiting = self.unfinished().filter(|target| target.runs[0] && !target.extracted);
-                let (documents, pages) =
-                    waiting.fold((0, 0), |(documents, pages), target| (documents + 1, pages + target.queued[0]));
-                (pages, concurrency.min(documents))
-            }
             Track::Targets => (queue.left(), concurrency.min(queue.left())),
             Track::Lane(_) => (queue.left(), concurrency),
         };
@@ -508,6 +636,156 @@ impl Meter {
 
     fn unfinished(&self) -> impl Iterator<Item = &Target> {
         self.targets.values().filter(|target| target.finished.is_none())
+    }
+
+    /// Seconds since the run started, the clock of the local intervals.
+    fn at(&self, instant: Instant) -> f64 {
+        self.started.map_or(0.0, |started| instant.saturating_duration_since(started).as_secs_f64())
+    }
+
+    /// The rates the finished phases of every extraction measured.
+    fn rates(&self) -> Rates {
+        let transfers = |pick: fn(&Extraction) -> Option<Transfer>| {
+            let (mut intervals, mut bytes, mut pages) = (Vec::new(), 0u64, 0u64);
+            for target in self.targets.values() {
+                if let Some(Transfer {
+                    from,
+                    bytes: Some(size),
+                    to: Some(to),
+                }) = pick(&target.mineru)
+                {
+                    intervals.push((self.at(from), self.at(to)));
+                    bytes += size;
+                    pages += u64::from(target.pages);
+                }
+            }
+            let per_byte = (bytes > 0).then(|| busy(intervals) / bytes as f64);
+            let per_page = (pages > 0).then(|| bytes as f64 / pages as f64);
+            (per_byte, per_page)
+        };
+        let (upload, upload_bytes_per_page) = transfers(|extraction| extraction.upload);
+        let (download, result_bytes_per_page) = transfers(|extraction| extraction.download);
+        // The parses with a duration: the server's, else the one observed between polls.
+        struct Timed {
+            took: f64,
+            server: Option<(f64, f64)>,
+            local: (f64, f64),
+            pages: u64,
+        }
+        let parses: Vec<Timed> = self
+            .targets
+            .values()
+            .filter_map(|target| {
+                let parse = target.mineru.parsed?;
+                let observed = || target.mineru.parsing.map(|since| parse.at.saturating_duration_since(since));
+                let took = parse.took.or_else(observed)?.as_secs_f64();
+                let end = self.at(parse.at);
+                Some(Timed {
+                    took,
+                    server: parse.span,
+                    local: (end - took, end),
+                    pages: u64::from(target.pages),
+                })
+            })
+            .collect();
+        // One clock for the union: the server's when every parse has its span.
+        let server = parses.iter().all(|parse| parse.server.is_some());
+        let spans = parses.iter().map(|parse| parse.server.filter(|_| server).unwrap_or(parse.local));
+        let busy_time = busy(spans.collect());
+        let pages: u64 = parses.iter().map(|parse| parse.pages).sum();
+        let took: f64 = parses.iter().map(|parse| parse.took).sum();
+        Rates {
+            upload,
+            upload_bytes_per_page,
+            page: (pages > 0).then(|| busy_time / pages as f64),
+            parallel: if busy_time > 0.0 {
+                (took / busy_time).max(1.0)
+            } else {
+                1.0
+            },
+            download,
+            result_bytes_per_page,
+        }
+    }
+
+    /// The seconds until every document still to extract is downloaded: the next upload before
+    /// the server has work, the server's remaining work, and the last download after it; or the
+    /// uploads and the downloads when they are slower. `None` while a phase with work left has
+    /// not been measured.
+    fn extraction_left(&self, now: Instant) -> Option<f64> {
+        let rates = self.rates();
+        let waiting: Vec<&Target> =
+            self.unfinished().filter(|target| target.runs[slot(Lane::Extract)] && !target.extracted).collect();
+        let since = |instant: Instant| now.saturating_duration_since(instant).as_secs_f64();
+        let mean = |sum: f64, count: usize| {
+            if count > 0 {
+                sum / count as f64
+            } else {
+                0.0
+            }
+        };
+
+        // Uploads: the documents MinerU does not hold yet, less what running uploads have sent.
+        let (mut uploads, mut first, mut held) = (0.0, f64::INFINITY, false);
+        let (mut to_send, mut to_send_pages) = (0, 0.0);
+        for target in &waiting {
+            let extraction = &target.mineru;
+            if extraction.held {
+                held |= extraction.parsed.is_none();
+                continue;
+            }
+            let pages = f64::from(target.pages);
+            let bytes = match extraction.upload.and_then(|upload| upload.bytes).or(extraction.bytes) {
+                Some(bytes) => bytes as f64,
+                None => pages * rates.upload_bytes_per_page?,
+            };
+            let sent = extraction.upload.map_or(0.0, |upload| since(upload.from));
+            let left = (timed(bytes, rates.upload)? - sent).max(0.0);
+            uploads += left;
+            first = first.min(left);
+            to_send += 1;
+            to_send_pages += pages;
+        }
+        let first = if held || to_send == 0 {
+            0.0
+        } else {
+            first
+        };
+
+        // Parsing: the pages MinerU has not parsed, less the work done on the ones it parses.
+        let unparsed: Vec<&&Target> = waiting.iter().filter(|target| target.mineru.parsed.is_none()).collect();
+        let mut parsing = 0.0;
+        for target in &unparsed {
+            let work = timed(f64::from(target.pages), rates.page)?;
+            let done = target.mineru.parsing.map_or(0.0, |start| since(start) / rates.parallel);
+            parsing += (work - done.min(work)).max(0.0);
+        }
+        let last_parse = timed(mean(to_send_pages, to_send), rates.page)? * rates.parallel;
+
+        // Downloads: the result bytes still to come, by the measured result size per page.
+        let (mut downloads, mut unparsed_downloads) = (0.0, 0.0);
+        for target in &waiting {
+            let extraction = &target.mineru;
+            let pages = f64::from(target.pages);
+            let bytes = match extraction.download.and_then(|download| download.bytes) {
+                Some(bytes) => bytes as f64,
+                None => pages * rates.result_bytes_per_page?,
+            };
+            let received = extraction.download.map_or(0.0, |download| since(download.from));
+            let left = (timed(bytes, rates.download)? - received).max(0.0);
+            downloads += left;
+            if extraction.parsed.is_none() {
+                unparsed_downloads += left;
+            }
+        }
+        let last_download = mean(unparsed_downloads, unparsed.len());
+
+        let parsed_by = if unparsed.is_empty() {
+            0.0
+        } else {
+            (uploads + last_parse).max(first + parsing)
+        };
+        Some((parsed_by + last_download).max(downloads))
     }
 
     /// When `lane` ends, in seconds from now, given that the stage before it ends at `previous`:
@@ -583,15 +861,15 @@ impl Meter {
     }
 
     /// The run's time left in seconds, stage after stage.
-    fn time_left(&self) -> Option<f64> {
+    fn time_left(&self, now: Instant) -> Option<f64> {
         if self.targets.is_empty() || self.all_finished() {
             return Some(0.0);
         }
         if !self.runs.contains(&true) {
-            return self.stage_left(Track::Targets);
+            return self.stage_left(Track::Targets, now);
         }
         let mut end = if self.runs[slot(Lane::Extract)] {
-            self.stage_left(Track::Lane(Lane::Extract))?
+            self.stage_left(Track::Lane(Lane::Extract), now)?
         } else {
             0.0
         };
@@ -617,11 +895,11 @@ impl Meter {
                     done: queue.done,
                     total: queue.queued.max(queue.done),
                     measured: queue.done > 0,
-                    left: self.stage_left(track).and_then(seconds),
+                    left: self.stage_left(track, now).and_then(seconds),
                 }
             })
             .collect();
-        let left = self.time_left().and_then(seconds);
+        let left = self.time_left(now).and_then(seconds);
         let share = left.map(|left| {
             let total = (elapsed + left).as_secs_f64();
             let share = if total > 0.0 {
@@ -650,7 +928,7 @@ mod tests {
             id,
             pages,
             estimated: false,
-            bytes: None,
+            bytes: Some(1000),
             extract,
             enrich,
             embed: true,
@@ -661,9 +939,8 @@ mod tests {
         Duration::from_secs(seconds)
     }
 
-    fn concurrency(extract: usize, enrich: usize, embed: usize) -> Concurrency {
+    fn concurrency(enrich: usize, embed: usize) -> Concurrency {
         Concurrency {
-            extract,
             enrich,
             embed: BTreeMap::from([("e".to_owned(), embed)]),
             targets: 1,
@@ -677,12 +954,12 @@ mod tests {
     #[test]
     fn embedding_time_left_sums_its_endpoints_each_at_its_own_rate() {
         let t0 = Instant::now();
-        let mut limits = concurrency(1, 1, 1);
+        let mut limits = concurrency(1, 1);
         limits.embed = BTreeMap::from([("a".to_owned(), 1), ("b".to_owned(), 2)]);
         let mut meter = Meter::new(limits);
         meter.planned(&[document(0, 10, false, false)], t0);
         meter.started(0, "Paper".into(), t0);
-        meter.stage(0, Stage::Embed, t0);
+        meter.stage(0, Stage::Embed);
         // Endpoint a: 2 chunks in 2 s, 8 left at one request at a time.
         meter.embedding(0, "a");
         meter.queued(0, Lane::Embed, 10);
@@ -699,54 +976,179 @@ mod tests {
         assert_eq!(embed.left, Some(secs(8 + 4)));
     }
 
-    /// Extracts a target through MinerU: parsing from `start`, its result `parse` later.
-    fn extract(meter: &mut Meter, id: TargetId, pages: u32, start: Instant, parse: Duration) {
-        meter.started(id, format!("doc {id}"), start);
-        meter.stage(id, Stage::Extract, start);
-        meter.parsing(id, start);
+    /// Sends a target's 1000 bytes to MinerU at `at` in no time.
+    fn upload(meter: &mut Meter, id: TargetId, at: Instant) {
+        meter.started(id, format!("doc {id}"), at);
+        meter.stage(id, Stage::Extract);
+        meter.mineru(
+            id,
+            MineruEvent::Uploading {
+                bytes: 1000,
+            },
+            at,
+        );
+        meter.mineru(id, MineruEvent::Uploaded, at);
+    }
+
+    /// Ends a target's parse at `at`, `took` after it started, with the server's `span`.
+    fn parsed(meter: &mut Meter, id: TargetId, at: Instant, took: Duration, span: Option<(f64, f64)>) {
+        meter.mineru(
+            id,
+            MineruEvent::Parsed {
+                took: Some(took),
+                span,
+            },
+            at,
+        );
+    }
+
+    /// Downloads a target's 100-byte result from `from` to `to` and completes its extraction.
+    fn download(meter: &mut Meter, id: TargetId, pages: u32, from: Instant, to: Instant) {
+        let bytes = 100;
+        meter.mineru(
+            id,
+            MineruEvent::Downloading {
+                bytes: Some(bytes),
+            },
+            from,
+        );
+        meter.mineru(
+            id,
+            MineruEvent::Downloaded {
+                bytes,
+            },
+            to,
+        );
         meter.pages(id, pages);
-        meter.advance(id, Lane::Extract, u64::from(pages), start + parse);
+        meter.advance(id, Lane::Extract, u64::from(pages), to);
+    }
+
+    /// Extracts a target through MinerU: uploaded and parsing from `start`, its result `parse`
+    /// later; upload and download take no time.
+    fn extract(meter: &mut Meter, id: TargetId, pages: u32, start: Instant, parse: Duration) {
+        upload(meter, id, start);
+        meter.mineru(id, MineruEvent::Parsing, start);
+        parsed(meter, id, start + parse, parse, None);
+        download(meter, id, pages, start + parse, start + parse);
     }
 
     /// Embeds `chunks` in one request taking `work`, sent at `start`, then writes the target.
     fn embed(meter: &mut Meter, id: TargetId, chunks: u64, start: Instant, work: Duration) {
-        meter.stage(id, Stage::Embed, start);
+        meter.stage(id, Stage::Embed);
         meter.embedding(id, "e");
         meter.queued(id, Lane::Embed, chunks);
         meter.working(id, Lane::Embed, chunks, start);
         meter.advance(id, Lane::Embed, chunks, start + work);
-        meter.stage(id, Stage::Write, start + work);
+        meter.stage(id, Stage::Write);
         meter.finished(id, true, start + work);
     }
 
     #[test]
-    fn extraction_time_left_is_unknown_until_a_document_is_extracted() {
+    fn extraction_time_left_is_unknown_until_a_document_is_downloaded() {
         let t0 = Instant::now();
-        let mut meter = Meter::new(concurrency(2, 1, 1));
-        meter.planned(&[document(0, 300, true, false), document(1, 10, true, false), document(2, 90, true, false)], t0);
-        meter.started(0, "thesis".into(), t0);
-        meter.stage(0, Stage::Extract, t0);
-        meter.parsing(0, t0 + secs(5));
-        let view = meter.view(t0 + secs(1000));
+        let mut meter = Meter::new(concurrency(1, 1));
+        meter.planned(&[document(0, 10, true, false), document(1, 10, true, false)], t0);
+        upload(&mut meter, 0, t0);
+        meter.mineru(0, MineruEvent::Parsing, t0);
+        parsed(&mut meter, 0, t0 + secs(20), secs(20), None);
+        meter.mineru(
+            0,
+            MineruEvent::Downloading {
+                bytes: Some(100),
+            },
+            t0 + secs(20),
+        );
+        let view = meter.view(t0 + secs(21));
         let extraction = stage(&view, Track::Lane(Lane::Extract));
-        assert_eq!((extraction.done, extraction.total, extraction.left), (0, 400, None));
-        assert_eq!((view.left, view.share), (None, None), "nothing measured yet");
+        assert_eq!((extraction.done, extraction.total, extraction.left), (0, 20, None), "no download measured");
+        assert_eq!((view.left, view.share), (None, None));
+        download(&mut meter, 0, 10, t0 + secs(20), t0 + secs(21));
+        // The other document: its upload in no time, 10 pages at 2 s, 100 bytes at 1 s.
+        assert_eq!(stage(&meter.view(t0 + secs(21)), Track::Lane(Lane::Extract)).left, Some(secs(21)));
+    }
 
-        // The paper parsed 10 pages in 20 s: 2 s a page, 390 pages left, two tasks at once.
-        extract(&mut meter, 1, 10, t0, secs(20));
-        let view = meter.view(t0 + secs(20));
-        let extraction = stage(&view, Track::Lane(Lane::Extract));
-        assert_eq!((extraction.done, extraction.total), (10, 400));
-        assert_eq!(extraction.left, Some(secs(390)));
+    #[test]
+    fn a_server_that_parses_one_document_at_a_time_is_measured_per_page() {
+        let t0 = Instant::now();
+        let mut meter = Meter::new(concurrency(1, 1));
+        let planned: Vec<TargetWeight> =
+            [10, 10, 10, 20].into_iter().enumerate().map(|(id, pages)| document(id, pages, true, false)).collect();
+        meter.planned(&planned, t0);
+        // Two documents parsed one after the other, 20 s each on the server's clock.
+        for id in [0, 1] {
+            upload(&mut meter, id, t0);
+        }
+        let end = |id: u64| t0 + secs(20 * (id + 1));
+        for id in [0, 1] {
+            let start = 20.0 * id as f64;
+            parsed(&mut meter, id as usize, end(id), secs(20), Some((start, start + 20.0)));
+            download(&mut meter, id as usize, 10, end(id), end(id));
+        }
+        // 30 pages wait at MinerU: 60 s at 2 s a page.
+        for id in [2, 3] {
+            upload(&mut meter, id, t0 + secs(40));
+        }
+        assert_eq!(stage(&meter.view(t0 + secs(40)), Track::Lane(Lane::Extract)).left, Some(secs(60)));
+        // The 10-page one has been parsing for 10 s: half of its work is done.
+        meter.mineru(2, MineruEvent::Parsing, t0 + secs(40));
+        assert_eq!(stage(&meter.view(t0 + secs(50)), Track::Lane(Lane::Extract)).left, Some(secs(50)));
+    }
+
+    #[test]
+    fn a_server_that_parses_two_at_once_counts_its_busy_time_once() {
+        let t0 = Instant::now();
+        let mut meter = Meter::new(concurrency(1, 1));
+        meter.planned(&(0..3).map(|id| document(id, 10, true, false)).collect::<Vec<_>>(), t0);
+        // Two 10-page documents parsed over the same 40 s: 2 s a page, two at once.
+        for id in [0, 1] {
+            upload(&mut meter, id, t0);
+            parsed(&mut meter, id, t0 + secs(40), secs(40), Some((100.0, 140.0)));
+            download(&mut meter, id, 10, t0 + secs(40), t0 + secs(40));
+        }
+        // The third waits at the server: 10 pages at 2 s, not at the 4 s each document took.
+        upload(&mut meter, 2, t0 + secs(40));
+        assert_eq!(stage(&meter.view(t0 + secs(40)), Track::Lane(Lane::Extract)).left, Some(secs(20)));
+    }
+
+    #[test]
+    fn the_first_upload_and_the_last_download_frame_the_parsing() {
+        let t0 = Instant::now();
+        let mut meter = Meter::new(concurrency(1, 1));
+        meter.planned(&[document(0, 10, true, false), document(1, 10, true, false)], t0);
+        // 1000 bytes up in 2 s, 10 pages parsed in 20 s, 100 bytes down in 1 s.
+        meter.started(0, "doc 0".into(), t0);
+        meter.mineru(
+            0,
+            MineruEvent::Uploading {
+                bytes: 1000,
+            },
+            t0,
+        );
+        meter.mineru(0, MineruEvent::Uploaded, t0 + secs(2));
+        meter.mineru(0, MineruEvent::Parsing, t0 + secs(2));
+        parsed(&mut meter, 0, t0 + secs(22), secs(20), None);
+        download(&mut meter, 0, 10, t0 + secs(22), t0 + secs(23));
+        // The other document: 2 s up, 20 s parsing, 1 s down.
+        assert_eq!(stage(&meter.view(t0 + secs(23)), Track::Lane(Lane::Extract)).left, Some(secs(23)));
+        // Half way through its upload.
+        meter.started(1, "doc 1".into(), t0 + secs(23));
+        meter.mineru(
+            1,
+            MineruEvent::Uploading {
+                bytes: 1000,
+            },
+            t0 + secs(23),
+        );
+        assert_eq!(stage(&meter.view(t0 + secs(24)), Track::Lane(Lane::Extract)).left, Some(secs(22)));
     }
 
     #[test]
     fn queue_waits_are_not_working_time_and_concurrency_divides_the_time_left() {
         let t0 = Instant::now();
-        let mut meter = Meter::new(concurrency(1, 4, 1));
+        let mut meter = Meter::new(concurrency(4, 1));
         meter.planned(&[document(0, 10, false, true)], t0);
         meter.started(0, "paper".into(), t0);
-        meter.stage(0, Stage::Enrich, t0);
+        meter.stage(0, Stage::Enrich);
         meter.queued(0, Lane::Enrich, 42);
         // Every request waits a minute for its slot, then takes two seconds.
         for request in 0..2 {
@@ -762,10 +1164,10 @@ mod tests {
     #[test]
     fn a_batch_divides_its_time_over_its_chunks_and_cache_hits_take_none() {
         let t0 = Instant::now();
-        let mut meter = Meter::new(concurrency(1, 1, 2));
+        let mut meter = Meter::new(concurrency(1, 2));
         meter.planned(&[document(0, 10, false, false)], t0);
         meter.started(0, "paper".into(), t0);
-        meter.stage(0, Stage::Embed, t0);
+        meter.stage(0, Stage::Embed);
         meter.embedding(0, "e");
         meter.queued(0, Lane::Embed, 100);
         meter.working(0, Lane::Embed, 32, t0);
@@ -780,7 +1182,7 @@ mod tests {
     #[test]
     fn the_time_left_follows_the_pipeline() {
         let t0 = Instant::now();
-        let mut meter = Meter::new(concurrency(1, 1, 1));
+        let mut meter = Meter::new(concurrency(1, 1));
         let planned: Vec<TargetWeight> = (0..4).map(|id| document(id, 10, true, false)).collect();
         meter.planned(&planned, t0);
         // The first document: 10 pages extracted in 100 s, 20 chunks embedded in 10 s.
@@ -796,7 +1198,7 @@ mod tests {
 
         // Embedding becomes the bottleneck: a document waits with many queued chunks.
         extract(&mut meter, 1, 10, t0 + secs(110), secs(100));
-        meter.stage(1, Stage::Embed, t0 + secs(210));
+        meter.stage(1, Stage::Embed);
         meter.embedding(1, "e");
         meter.queued(1, Lane::Embed, 2000);
         let view = meter.view(t0 + secs(210));
@@ -807,12 +1209,12 @@ mod tests {
     #[test]
     fn enrichment_feeds_embedding_and_skipped_stages_add_nothing() {
         let t0 = Instant::now();
-        let mut meter = Meter::new(concurrency(1, 2, 1));
+        let mut meter = Meter::new(concurrency(2, 1));
         // Cached extractions: the run has no extraction stage.
         meter.planned(&[document(0, 10, false, true), document(1, 10, false, true)], t0);
         assert!(!meter.view(t0).stages.iter().any(|stage| stage.track == Track::Lane(Lane::Extract)));
         meter.started(0, "first".into(), t0);
-        meter.stage(0, Stage::Enrich, t0);
+        meter.stage(0, Stage::Enrich);
         meter.queued(0, Lane::Enrich, 4);
         for request in 0..4 {
             meter.working(0, Lane::Enrich, 1, t0 + secs(request * 10));
@@ -828,12 +1230,12 @@ mod tests {
     #[test]
     fn the_share_never_decreases() {
         let t0 = Instant::now();
-        let mut meter = Meter::new(concurrency(1, 1, 1));
+        let mut meter = Meter::new(concurrency(1, 1));
         let mut planned: Vec<TargetWeight> = (0..3).map(|id| document(id, 10, true, false)).collect();
         planned[2].estimated = true;
         meter.planned(&planned, t0);
         extract(&mut meter, 0, 10, t0, secs(10));
-        meter.stage(0, Stage::Write, t0 + secs(10));
+        meter.stage(0, Stage::Write);
         meter.finished(0, true, t0 + secs(10));
         let before = meter.view(t0 + secs(10));
         assert_eq!(before.left, Some(secs(20)));
@@ -846,7 +1248,7 @@ mod tests {
         extract(&mut meter, 1, 10, t0 + secs(11), secs(10));
         extract(&mut meter, 2, 1000, t0 + secs(21), secs(1000));
         for id in [1, 2] {
-            meter.stage(id, Stage::Write, t0 + secs(1021));
+            meter.stage(id, Stage::Write);
             meter.finished(id, id == 1, t0 + secs(1021));
         }
         let view = meter.view(t0 + secs(1021));
@@ -877,14 +1279,15 @@ mod tests {
         thesis.estimated = true;
         meter.planned(&[thesis, document(1, 10, true, true)], t0);
         meter.started(0, "thesis".into(), t0);
-        meter.stage(0, Stage::Extract, t0);
-        assert_eq!(meter.started_targets().next().map(Target::stages), Some(vec![(Lane::Extract, StageState::Queued)]));
-        meter.parsing(0, t0);
+        meter.stage(0, Stage::Extract);
+        let queued = StageState::Extracting(ExtractPhase::Queued);
+        assert_eq!(meter.started_targets().next().map(Target::stages), Some(vec![(Lane::Extract, queued)]));
+        meter.mineru(0, MineruEvent::Parsing, t0);
         meter.pages(0, 300);
         assert_eq!(stage(&meter.view(t0), Track::Lane(Lane::Extract)).total, 310);
         meter.advance(0, Lane::Extract, 300, t0 + secs(30));
-        meter.stage(0, Stage::Chunk, t0 + secs(30));
-        meter.stage(0, Stage::Enrich, t0 + secs(31));
+        meter.stage(0, Stage::Chunk);
+        meter.stage(0, Stage::Enrich);
         meter.queued(0, Lane::Enrich, 30);
         meter.working(0, Lane::Enrich, 1, t0 + secs(31));
         meter.advance(0, Lane::Enrich, 1, t0 + secs(32));
