@@ -99,7 +99,12 @@ pub(crate) fn title(text: &str, stream: Stream) -> String {
 /// An estimated value: `≈ $1.20`, `≈ 12 p`, the `≈` dim on a colour terminal. Measured and recorded
 /// values go without it.
 pub(crate) fn approx(value: &str, stream: Stream) -> String {
-    format!("{} {value}", stream.look().paint("≈", Style::new().dim()))
+    approx_in(value, stream.look())
+}
+
+/// [`approx`] in `look`: the live display's estimates.
+fn approx_in(value: &str, look: Look) -> String {
+    format!("{} {value}", look.paint("≈", Style::new().dim()))
 }
 
 /// The colour of a change: `+` green, `~` yellow, `-` and `!` red, `=` dim.
@@ -864,16 +869,16 @@ fn stage_head(stage: &StageView, work: &Work, phase: usize, look: Look) -> Strin
     format!("{label:>7} {shown} {counts:>11} {unit:<8}")
 }
 
-/// One stage bar: `extract [====>   ]  120/400 pages     4m 05s left`; a wave and no time left
+/// One stage bar: `extract [====>   ]  120/400 pages     ≈ 4m 05s left`; a wave and no time left
 /// until the stage has completed a unit and its time is known.
 fn stage_row(stage: &StageView, work: &Work, phase: usize, look: Look) -> String {
     let left = known_left(stage).filter(|_| stage.done < stage.total);
-    let time = left.map(|left| format!("  {} left", duration(left))).unwrap_or_default();
+    let time = left.map(|left| format!("  {} left", approx_in(&duration(left), look))).unwrap_or_default();
     format!("{}{time}", stage_head(stage, work, phase, look)).trim_end().to_owned()
 }
 
 /// The row of a run with one stage: its bar and counts, then the elapsed time and the time left
-/// (`extract [===>    ]  120/400 pages  1m 12s elapsed, 4m 05s left`), or a wave and no estimate
+/// (`extract [===>    ]  120/400 pages  1m 12s elapsed, ≈ 4m 05s left`), or a wave and no estimate
 /// while the time left is unknown.
 fn single_stage_row(stage: &StageView, view: &View, work: &Work, phase: usize, look: Look) -> String {
     let stage = StageView {
@@ -882,13 +887,13 @@ fn single_stage_row(stage: &StageView, view: &View, work: &Work, phase: usize, l
     };
     let elapsed = duration(view.elapsed);
     let time = match known_left(&stage) {
-        Some(left) => format!("{elapsed} elapsed, {} left", duration(left)),
+        Some(left) => format!("{elapsed} elapsed, {} left", approx_in(&duration(left), look)),
         None => format!("{elapsed} elapsed, no estimate yet"),
     };
     format!("{}  {time}", stage_head(&stage, work, phase, look))
 }
 
-/// The overall row: `overall [===>    ]  23.4%  1m 12s elapsed, 4m 05s left`, or a wave and no
+/// The overall row: `overall [===>    ]  23.4%  1m 12s elapsed, ≈ 4m 05s left`, or a wave and no
 /// estimate while the time left is unknown.
 fn overall_row(view: &View, phase: usize, look: Look) -> String {
     let elapsed = duration(view.elapsed);
@@ -898,7 +903,7 @@ fn overall_row(view: &View, phase: usize, look: Look) -> String {
             "overall",
             bar(share, Color::Green, look),
             crate::format::percent(share),
-            duration(left)
+            approx_in(&duration(left), look)
         ),
         _ => format!("{:>7} {}  {elapsed} elapsed, no estimate yet", "overall", wave(phase, Color::Green, look)),
     }
@@ -960,12 +965,12 @@ fn item_line(target: &Target, now: Instant, frame: usize, width: usize, look: Lo
     };
     let clock = duration(end.saturating_duration_since(since));
     let pages = if target.is_document() {
-        let approximate = if target.estimated {
-            format!("{} ", look.paint("≈", Style::new().dim()))
+        let pages = format!("{} p", count(u64::from(target.pages)));
+        if target.estimated {
+            format!("  {}", approx_in(&pages, look))
         } else {
-            String::new()
-        };
-        format!("  {approximate}{} p", count(u64::from(target.pages)))
+            format!("  {pages}")
+        }
     } else {
         String::new()
     };
@@ -1631,7 +1636,7 @@ mod tests {
         let frame = live.frame_at(t0 + secs(20), 40, 100);
         assert_eq!(frame.rows.len(), 1, "{:#?}", frame.rows);
         assert!(frame.rows[0].starts_with("extract [======>"), "{:#?}", frame.rows);
-        assert!(frame.rows[0].ends_with("10/40 pages     20.0s elapsed, 1m 00s left"), "{:#?}", frame.rows);
+        assert!(frame.rows[0].ends_with("10/40 pages     20.0s elapsed, ≈ 1m 00s left"), "{:#?}", frame.rows);
     }
 
     #[test]
