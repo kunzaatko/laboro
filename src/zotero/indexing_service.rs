@@ -5,8 +5,8 @@
 //! the curated indexing-source records in [`crate::zotero::indexing_source`].
 //! It owns:
 //!
-//! - exact normalized title/key parent resolution (including ambiguity
-//!   classification with disambiguators),
+//! - key, citation key and exact normalized title parent resolution
+//!   (including ambiguity classification with disambiguators),
 //! - batched target reads: the whole library and collections from listings
 //!   that carry each parent's child attachments, item keys in `itemKey`
 //!   batches, and unpaged local listings,
@@ -70,6 +70,12 @@ pub(crate) enum IndexingSourceError {
         count: usize,
         candidates: Vec<TitleDisambiguator>,
     },
+    /// The citation key belongs to more than one top-level item.
+    #[error("ambiguous citation key {citation_key:?}: {} items match: {candidates}", candidates.0.len())]
+    AmbiguousCitationKey {
+        citation_key: String,
+        candidates: Candidates,
+    },
     /// No collection has the exact requested name.
     #[error("no collection has the exact name {0:?}")]
     CollectionNotFound(String),
@@ -93,6 +99,22 @@ pub(crate) enum IndexingSourceError {
     SourceUnavailable {
         outcome: SourceOutcome,
     },
+}
+
+/// The items an ambiguous selector matched, shown one `; `-separated disambiguator each.
+#[derive(Debug)]
+pub(crate) struct Candidates(pub(crate) Vec<TitleDisambiguator>);
+
+impl std::fmt::Display for Candidates {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        for (index, candidate) in self.0.iter().enumerate() {
+            if index > 0 {
+                f.write_str("; ")?;
+            }
+            write!(f, "{candidate}")?;
+        }
+        Ok(())
+    }
 }
 
 /// One child-attachment metadata result. The key is retained even when the
@@ -142,7 +164,7 @@ fn local_file_probe() -> &'static reqwest::Client {
 /// [`crate::zotero::indexing::IndexingSource`] facade; semantic orchestration
 /// never receives the transport-specific service directly.
 pub(crate) trait IndexingSourceReads {
-    /// Resolves one parent item by canonical key or exact normalized title.
+    /// Resolves one parent item by canonical key, citation key or exact normalized title.
     async fn resolve_parent_item(&self, selector: &ItemSelector) -> Result<ResolvedParentItem, IndexingSourceError>;
 
     /// Resolves a collection key or exact name (a key wins) and traverses its descendants.
@@ -196,7 +218,10 @@ where
                 let server_id = versioned.server_id.clone();
                 self.curate_parent(versioned.data, server_id).await
             }
-            ItemSelector::ExactTitle(selector) => self.resolve_parent_by_title(selector.normalized.as_str()).await,
+            ItemSelector::CitationKeyOrTitle(value) => match self.resolve_parent_by_citation_key(value).await {
+                Err(IndexingSourceError::ParentNotFound) => self.resolve_parent_by_title(value).await,
+                resolved => resolved,
+            },
         }
     }
 
@@ -1035,17 +1060,16 @@ where
         }
     }
 
-    /// Resolves a parent by exact normalized title: retrieves every result
-    /// page of a `titleCreatorYear` search and compares normalized titles,
-    /// failing as ambiguous (with disambiguators) or not-found rather than
-    /// silently selecting an approximate candidate. The loop terminates with
-    /// the server identity of the last observed page, which labels the
-    /// curated record's observation.
-    async fn resolve_parent_by_title(&self, selector: &str) -> Result<ResolvedParentItem, IndexingSourceError> {
-        let normalized = TitleSelector::normalize(selector);
+    /// Every result of a quick search (`q`, in `mode`) and the server identity of the last page,
+    /// which labels the curated record's observation.
+    async fn quick_search(
+        &self,
+        query: &str,
+        mode: types::ItemSearchMode,
+    ) -> Result<(Vec<types::Item>, Option<ServerId>), IndexingSourceError> {
         let lt = types::LibraryType::from(self.library_type);
         let limit = self.listing_limit();
-        let mut matches: Vec<types::Item> = Vec::new();
+        let mut items: Vec<types::Item> = Vec::new();
         let mut final_page_server_id = None;
         paged(
             PageEnd::TotalOrEmpty,
@@ -1053,7 +1077,7 @@ where
             |start| async move {
                 let sdk = self.gateway().sdk().clone();
                 let library_id = self.library_id;
-                let query = selector.to_owned();
+                let query = query.to_owned();
                 let rv = self
                     .gateway()
                     .execute(RequestClass::get(), move || {
@@ -1065,7 +1089,7 @@ where
                                 .library_type(lt)
                                 .library_id(library_id)
                                 .q(query)
-                                .qmode(types::ItemSearchMode::TitleCreatorYear)
+                                .qmode(mode)
                                 .start(start)
                                 .zotero_api_version(3);
                             match limit {
@@ -1083,7 +1107,7 @@ where
                     types::ItemsResponse::ItemArray(items) => items,
                     types::ItemsResponse::VersionMap(_) => {
                         return Err(IndexingSourceError::Decode(
-                            "title search read unexpectedly returned a versions map".to_owned(),
+                            "item search read unexpectedly returned a versions map".to_owned(),
                         ));
                     }
                 };
@@ -1094,25 +1118,62 @@ where
                 })
             },
             |(page, server_id)| {
-                matches.extend(
-                    page.into_iter()
-                        .filter(|item| item.data.title.as_deref().is_some_and(|title| normalized.matches(title))),
-                );
+                items.extend(page);
                 final_page_server_id = server_id;
                 Ok(())
             },
         )
         .await?;
+        Ok((items, final_page_server_id))
+    }
+
+    /// Resolves a parent by exact normalized title: retrieves every result
+    /// page of a `titleCreatorYear` search and compares normalized titles,
+    /// failing as ambiguous (with disambiguators) or not-found rather than
+    /// silently selecting an approximate candidate.
+    async fn resolve_parent_by_title(&self, selector: &str) -> Result<ResolvedParentItem, IndexingSourceError> {
+        let normalized = TitleSelector::normalize(selector);
+        let (items, server_id) =
+            self.quick_search(&normalized.normalized, types::ItemSearchMode::TitleCreatorYear).await?;
+        let mut matches: Vec<types::Item> = items
+            .into_iter()
+            .filter(|item| item.data.title.as_deref().is_some_and(|title| normalized.matches(title)))
+            .collect();
         match matches.len() {
             0 => Err(IndexingSourceError::ParentNotFound),
             1 => {
                 let item = matches.remove(0);
-                self.curate_parent(item, final_page_server_id).await
+                self.curate_parent(item, server_id).await
             }
             count => Err(IndexingSourceError::AmbiguousTitle {
                 selector: normalized.normalized.clone(),
                 count,
                 candidates: matches.iter().map(disambiguator).collect::<Result<Vec<_>, _>>()?,
+            }),
+        }
+    }
+
+    /// Resolves a parent by citation key: an `everything` quick search for the value, of which
+    /// only top-level items whose `citationKey` equals it exactly count (the search also matches
+    /// children and other fields containing it). Several matches fail as ambiguous.
+    async fn resolve_parent_by_citation_key(
+        &self,
+        citation_key: &str,
+    ) -> Result<ResolvedParentItem, IndexingSourceError> {
+        let (items, server_id) = self.quick_search(citation_key, types::ItemSearchMode::Everything).await?;
+        let mut matches: Vec<types::Item> = items
+            .into_iter()
+            .filter(|item| item.data.parent_item.is_none() && item.data.citation_key.as_deref() == Some(citation_key))
+            .collect();
+        match matches.len() {
+            0 => Err(IndexingSourceError::ParentNotFound),
+            1 => {
+                let item = matches.remove(0);
+                self.curate_parent(item, server_id).await
+            }
+            _ => Err(IndexingSourceError::AmbiguousCitationKey {
+                citation_key: citation_key.to_owned(),
+                candidates: Candidates(matches.iter().map(disambiguator).collect::<Result<Vec<_>, _>>()?),
             }),
         }
     }

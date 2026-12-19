@@ -380,18 +380,15 @@ impl<S: IndexingSource> ExtractService<S> {
         }
         let parsed: Vec<(&String, ItemSelector)> =
             selectors.items.iter().map(|item| (item, ItemSelector::parse(item))).collect();
-        if parsed
-            .iter()
-            .any(|(_, selector)| matches!(selector, ItemSelector::ExactTitle(title) if title.normalized.is_empty()))
-        {
+        if parsed.iter().any(|(_, selector)| selector.is_empty()) {
             return Err(ExtractError::EmptyItemSelector);
         }
-        // Keys are read in batches; titles are searched one by one.
+        // Keys are read in batches; citation keys and titles are searched one by one.
         let mut keys: Vec<String> = parsed
             .iter()
             .filter_map(|(_, selector)| match selector {
                 ItemSelector::Key(key) => Some(key.clone()),
-                ItemSelector::ExactTitle(_) => None,
+                ItemSelector::CitationKeyOrTitle(_) => None,
             })
             .collect();
         keys.sort();
@@ -408,12 +405,15 @@ impl<S: IndexingSource> ExtractService<S> {
                     // A repeated key: its first occurrence already resolved it.
                     None => continue,
                 },
-                ItemSelector::ExactTitle(_) => self.source.resolve_parent(selector).await,
+                ItemSelector::CitationKeyOrTitle(_) => self.source.resolve_parent(selector).await,
             };
             match resolved {
                 Ok(parent) => parents.push(parent),
                 Err(
                     error @ (IndexingSourceError::AmbiguousTitle {
+                        ..
+                    }
+                    | IndexingSourceError::AmbiguousCitationKey {
                         ..
                     }
                     | IndexingSourceError::AmbiguousCollection {

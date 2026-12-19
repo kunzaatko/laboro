@@ -629,3 +629,40 @@ async fn translation_adds_and_enriches_by_identifier(setup: Setup) {
     guard.cleanup().await.expect("Cleanup should succeed");
 }
 write_test!(translation_adds_and_enriches_by_identifier, local_write_integration => Local);
+
+async fn items_are_selected_by_citation_key(setup: Setup) {
+    let mut guard = setup.guard().await;
+    let ws = setup.driver.write_service().await.expect("write service");
+    // Unique per run: the fixture collection's key.
+    let citation_key = format!("laboroTest{}", guard.collection_key().expect("fixture collection"));
+    let create = |title: &str, citation_key: String| ItemOperation::CreateItem {
+        item: serde_json::json!({
+            "itemType": "journalArticle",
+            "title": format!("{}: {title}", guard.prefix()),
+            "citationKey": citation_key,
+            "collections": [guard.collection_key()]
+        }),
+    };
+    let outcomes = ws
+        .execute_item_operations(
+            &[create("Cited", citation_key.clone()), create("Longer citation key", format!("{citation_key}b"))],
+            &WriteOptions::default(),
+        )
+        .await;
+    let keys: Vec<String> = outcomes
+        .iter()
+        .map(|outcome| outcome.target_key.clone().unwrap_or_else(|| panic!("create failed: {outcome:?}")))
+        .collect();
+    for key in &keys {
+        guard.track_item(key);
+    }
+
+    let listed = laboro::test_support::list_items(&setup.driver, std::slice::from_ref(&citation_key))
+        .await
+        .expect("the citation key selects an item");
+    assert_eq!(listed.len(), 1, "{listed:?}");
+    assert_eq!(listed[0]["key"], keys[0].as_str());
+    assert_eq!(listed[0]["citationKey"], citation_key.as_str());
+    guard.cleanup().await.expect("Cleanup should succeed");
+}
+write_test!(items_are_selected_by_citation_key, local_write_integration => Local);

@@ -221,6 +221,17 @@ pub mod test_support {
         Ok(serde_json::json!({"results": report.results, "source": report.source, "warnings": report.warnings}))
     }
 
+    /// The `data` of the items `laboro item list --item` selects with `items` (keys, citation keys
+    /// or exact titles), in selection order.
+    pub async fn list_items(driver: &ZoteroDriver, items: &[String]) -> anyhow::Result<Vec<serde_json::Value>> {
+        let request = crate::zotero::listing::ListRequest {
+            items,
+            collections: &[],
+            all: false,
+        };
+        Ok(crate::zotero::listing::list(driver, &request, |_| {}).await?)
+    }
+
     /// Runs the `zotero_enrich_items` operation on items by key and returns
     /// `{results, source, warnings}`.
     pub async fn translation_enrich(

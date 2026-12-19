@@ -1,8 +1,9 @@
 //! `laboro item list`: the Zotero `data` of the selected top-level items, read-only.
 //!
-//! Selection reuses the parent resolution of the index commands and `item enrich`: `--item` keys
-//! or exact titles (an attachment key selects its parent), `--collection` keys or names with
-//! their subcollections, or the whole library. Each item is listed once, in selection order.
+//! Selection reuses the parent resolution of the index commands and `item enrich`: `--item` keys,
+//! citation keys or exact titles (an attachment key selects its parent), `--collection` keys or
+//! names with their subcollections, or the whole library. Each item is listed once, in selection
+//! order.
 
 use serde_json::Value;
 
@@ -39,18 +40,15 @@ pub(crate) async fn list(
     let mut parents: Vec<ResolvedParentItem> = Vec::new();
     let parsed: Vec<(&String, ItemSelector)> =
         request.items.iter().map(|item| (item, ItemSelector::parse(item))).collect();
-    if parsed
-        .iter()
-        .any(|(_, selector)| matches!(selector, ItemSelector::ExactTitle(title) if title.normalized.is_empty()))
-    {
+    if parsed.iter().any(|(_, selector)| selector.is_empty()) {
         return Err(ListError::EmptySelector);
     }
-    // Keys are read in batches; titles are searched one by one.
+    // Keys are read in batches; citation keys and titles are searched one by one.
     let keys: Vec<String> = parsed
         .iter()
         .filter_map(|(_, selector)| match selector {
             ItemSelector::Key(key) => Some(key.clone()),
-            ItemSelector::ExactTitle(_) => None,
+            ItemSelector::CitationKeyOrTitle(_) => None,
         })
         .collect();
     let mut by_key = std::collections::HashMap::new();
@@ -58,7 +56,8 @@ pub(crate) async fn list(
         step(&format!("reading {} items", keys.len()));
         by_key.extend(zotero.resolve_parent_keys(&keys).await?);
     }
-    let titles = parsed.iter().filter(|(_, selector)| matches!(selector, ItemSelector::ExactTitle(_))).count();
+    let searches =
+        parsed.iter().filter(|(_, selector)| matches!(selector, ItemSelector::CitationKeyOrTitle(_))).count();
     let mut searched = 0;
     for (item, selector) in &parsed {
         let resolved = match selector {
@@ -67,9 +66,9 @@ pub(crate) async fn list(
                 // A repeated key: its first occurrence already resolved it.
                 None => continue,
             },
-            ItemSelector::ExactTitle(_) => {
+            ItemSelector::CitationKeyOrTitle(_) => {
                 searched += 1;
-                step(&format!("searching titles {searched}/{titles}"));
+                step(&format!("searching citation keys and titles {searched}/{searches}"));
                 zotero.resolve_parent(selector).await
             }
         };

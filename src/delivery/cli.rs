@@ -343,7 +343,8 @@ pub(crate) struct IndexScope {
     /// values; repeatable).
     #[arg(long = "collection", value_name = "NAME_OR_KEY", num_args = 1..)]
     pub(crate) collection: Vec<String>,
-    /// Include Zotero items by key or exact normalized title (one or more values; repeatable).
+    /// Include Zotero items by key, citation key or exact normalized title (one or more values;
+    /// repeatable).
     #[arg(long = "item", value_name = "TITLE_OR_KEY", num_args = 1..)]
     pub(crate) item: Vec<String>,
     /// Include all items in the configured library.
@@ -1282,7 +1283,7 @@ async fn run_item_enrich(source: ConfigSource, args: ItemEnrichArgs) -> anyhow::
     let mut targets = Vec::new();
     for item in &selectors.items {
         let selector = ItemSelector::parse(item);
-        if matches!(&selector, ItemSelector::ExactTitle(title) if title.normalized.is_empty()) {
+        if selector.is_empty() {
             anyhow::bail!("item selector must not be empty");
         }
         targets.push(EnrichTarget {
