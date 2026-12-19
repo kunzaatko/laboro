@@ -147,6 +147,23 @@ impl ItemTypeFields<'_> {
         self.0.creator_types.iter().any(|candidate| candidate.creator_type == creator_type)
     }
 
+    /// The base field of the type's `field`: its `baseField`, or the field itself.
+    pub(crate) fn base_of<'f>(&self, field: &'f str) -> Option<&'f str>
+    where
+        Self: 'f,
+    {
+        let raw = self.0.fields.iter().find(|candidate| candidate.field == field)?;
+        Some(raw.base_field.as_deref().unwrap_or(field))
+    }
+
+    /// The type's field for the base field `base`: `base` itself or a field mapped to it.
+    pub(crate) fn field_for_base(&self, base: &str) -> Option<&str> {
+        let fields = &self.0.fields;
+        let field =
+            fields.iter().find(|candidate| candidate.field == base || candidate.base_field.as_deref() == Some(base));
+        field.map(|candidate| candidate.field.as_str())
+    }
+
     /// The primary creator type (usually `author`), if the type has creators at all.
     pub(crate) fn primary_creator_type(&self) -> Option<&str> {
         let types = &self.0.creator_types;
