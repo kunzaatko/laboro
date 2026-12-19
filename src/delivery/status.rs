@@ -939,6 +939,7 @@ mod tests {
                         url: "http://localhost:11434/v1".into(),
                         dimensions: Some(1024),
                         concurrency: 4,
+                        batch_size: 32,
                     },
                 )]),
                 indexes: BTreeMap::from([(
@@ -946,6 +947,7 @@ mod tests {
                     IndexSummary {
                         collection: "laboro_main".into(),
                         vectors: vec!["body".into(), "keywords".into(), "paper".into()],
+                        details: vec!["qwen3".into(), "bm25 (english)".into(), "qwen3, document: title".into()],
                     },
                 )]),
                 mineru_url: "http://127.0.0.1:8000/".into(),

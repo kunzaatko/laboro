@@ -457,17 +457,7 @@ pub(crate) async fn run(
     progress: &dyn Progress,
 ) -> Result<Vec<Report>, EvalError> {
     let filters = SemanticFilters::default();
-    let weights: Vec<TargetWeight> = (0..queries.len() * profiles.len())
-        .map(|id| TargetWeight {
-            id,
-            pages: 1,
-            estimated: false,
-            extract: false,
-            enrich: false,
-            embed: false,
-            write: false,
-        })
-        .collect();
+    let weights: Vec<TargetWeight> = (0..queries.len() * profiles.len()).map(TargetWeight::plain).collect();
     progress.planned(&weights);
     let attachments: Vec<String> = queries.iter().filter_map(|query| query.attachment_key.clone()).collect();
     let parents = searcher.attachment_parents(profiles, &attachments).await.map_err(EvalError::Parents)?;
@@ -503,7 +493,7 @@ pub(crate) async fn run(
                 latency_ms: millis(started.elapsed()),
             });
             spent.merge(&searched.spent);
-            progress.finished(id, None);
+            progress.finished(id, true, None);
         }
         reports.push(Report {
             spent,

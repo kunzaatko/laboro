@@ -616,7 +616,6 @@ impl<S: IndexingSource> ExtractService<S> {
                 extract: true,
                 enrich: false,
                 embed: false,
-                write: false,
             })
             .collect();
         progress.planned(&weights);
@@ -646,7 +645,7 @@ impl<S: IndexingSource> ExtractService<S> {
                 (id, outcome)
             },
             |(id, outcome): (TargetId, TargetOutcome)| {
-                progress.finished(id, Some(&outcome.line()));
+                progress.finished(id, outcome.kind != OutcomeKind::Failed, Some(&outcome.line()));
                 outcomes.push(outcome);
             },
         )

@@ -1,21 +1,76 @@
-//! The arithmetic behind the live bars: lane counts, each document's weighted progress through
-//! the stages, the stage weights measured in the run and the time left.
+//! The arithmetic behind the live display: what each stage has done, how long its work takes, the
+//! time it has left and the run's time left through the pipeline.
 //!
-//! A document in flight counts its pages times its weighted completion of extraction, enrichment,
-//! embedding and writing; a stage it skips (a cached extraction, no enrichment) is complete, and a
-//! finished document counts its full pages. A stage's weight is its share of the time per page
-//! the run has measured; nothing is assumed before that: a document in flight counts only once
-//! every stage it goes through has been measured on some document, and the time left is unknown
-//! until some work has completed. MinerU reports no page progress, so a document's extraction
-//! counts when its result arrives.
+//! Every estimate comes from the run; nothing is assumed before it is measured. Extraction is
+//! timed per page over the MinerU tasks that finished, from the first status poll that saw the
+//! task parsing to its result (MinerU reports no progress within a document). Enrichment and
+//! embedding are timed per unit from the moment a request got its slot of the service's limit to
+//! its answer, so time spent waiting in a queue is not work; an embedding batch's time is divided
+//! over its chunks, and a unit answered from a cache counts as done in no time. A stage's time
+//! left is its mean time per unit times the units left, divided by the units the service works on
+//! at once ([`Concurrency`]). Until a unit of a stage has been worked, its time left is unknown.
+//!
+//! The stages form a pipeline, so the run's time left is composed from the end of the stage
+//! before: each stage ends at the later of the previous stage's end plus its own work on the last
+//! document to reach it, and all its work still to come at its measured rate. Work still to come
+//! is what is queued plus, for the documents that have not been chunked yet, their pages times
+//! the units per page measured on the documents that went through the stage. Targets without
+//! stages (`eval` queries, identifiers to look up) are timed from their start to their end.
 //!
 //! Nothing here reads a clock: every event takes the `Instant` it happened at, so tests drive the
 //! meter with a simulated one.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::time::{Duration, Instant};
 
 use crate::semantic::progress::{Lane, Stage, TargetId, TargetWeight};
+
+/// How many units each service works on at once: the divisor of its time left.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Concurrency {
+    /// `[mineru].concurrency`.
+    pub(crate) extract: usize,
+    /// `[enrichment].concurrency`.
+    pub(crate) enrich: usize,
+    /// The smallest `[embeddings.NAME].concurrency` (see the design's implementation notes).
+    pub(crate) embed: usize,
+    /// Targets without stages at once: 1 for `eval`, `[translator].concurrency` for lookups.
+    pub(crate) targets: usize,
+}
+
+impl Default for Concurrency {
+    fn default() -> Self {
+        Self {
+            extract: 1,
+            enrich: 1,
+            embed: 1,
+            targets: 1,
+        }
+    }
+}
+
+impl Concurrency {
+    const fn of(self, track: Track) -> usize {
+        let count = match track {
+            Track::Lane(Lane::Extract) => self.extract,
+            Track::Lane(Lane::Enrich) => self.enrich,
+            Track::Lane(Lane::Embed) => self.embed,
+            Track::Targets => self.targets,
+        };
+        if count == 0 {
+            1
+        } else {
+            count
+        }
+    }
+}
+
+/// What a stage bar counts: a pipeline lane, or the targets themselves when they have no stages.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Track {
+    Lane(Lane),
+    Targets,
+}
 
 /// The position of a lane's entry in the per-lane arrays.
 const fn slot(lane: Lane) -> usize {
@@ -23,35 +78,42 @@ const fn slot(lane: Lane) -> usize {
         Lane::Extract => 0,
         Lane::Enrich => 1,
         Lane::Embed => 2,
-        Lane::Write => 3,
     }
 }
 
-/// The order of the stages: a document that reached a later stage has completed the earlier ones.
-const fn rank(stage: Stage) -> u8 {
-    match stage {
-        Stage::Extract => 0,
-        Stage::Read | Stage::Chunk => 1,
-        Stage::Enrich => 2,
-        Stage::Embed => 3,
-        Stage::Write => 4,
+/// The work of one stage over the whole run.
+#[derive(Debug, Clone, Copy, Default)]
+struct Queue {
+    queued: u64,
+    done: u64,
+    /// The working time of the units done by work, and how many units that was.
+    worked: Duration,
+    worked_units: u64,
+    /// Units answered from a cache, in no time.
+    reused: u64,
+}
+
+impl Queue {
+    /// Mean seconds per unit, once some unit has been worked on.
+    fn mean(&self) -> Option<f64> {
+        (self.worked_units > 0).then(|| self.worked.as_secs_f64() / (self.worked_units + self.reused) as f64)
+    }
+
+    const fn left(&self) -> u64 {
+        self.queued.saturating_sub(self.done)
     }
 }
 
-const fn lane_rank(lane: Lane) -> u8 {
-    match lane {
-        Lane::Extract => 0,
-        Lane::Enrich => 2,
-        Lane::Embed => 3,
-        Lane::Write => 4,
-    }
-}
-
-/// A lane's completed and queued units.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(super) struct LaneCount {
-    pub(super) done: u64,
-    pub(super) total: u64,
+/// The state of one of a target's stages, for its line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum StageState {
+    /// Waiting for MinerU to start parsing.
+    Queued,
+    Working {
+        done: u64,
+        total: u64,
+    },
+    Done,
 }
 
 /// A planned target as the meter tracks it.
@@ -61,329 +123,441 @@ pub(super) struct Target {
     pub(super) pages: u32,
     /// The page count is a size-based estimate.
     pub(super) estimated: bool,
-    pub(super) stage: Option<Stage>,
-    /// The weighted stages the target goes through, by [`slot`].
-    runs: [bool; 4],
-    /// The rank of the latest stage reached.
-    furthest: Option<u8>,
-    /// MinerU returned the result.
-    extracted: bool,
-    /// When MinerU was first seen parsing the target.
+    /// The lanes the target goes through, by [`slot`].
+    runs: [bool; 3],
+    pub(super) started: Option<Instant>,
+    /// When it finished, and whether it succeeded.
+    pub(super) finished: Option<(Instant, bool)>,
+    stage: Option<Stage>,
+    /// When MinerU was first seen parsing it.
     parsing: Option<Instant>,
-    queued: [u64; 4],
-    advanced: [u64; 4],
-    /// The timed stage the target is in, and since when.
-    current: Option<(Lane, Instant)>,
-    entered: [bool; 4],
-    /// Time spent per stage, and how much of it the run's measurements already hold.
-    spent: [Duration; 4],
-    recorded: [Duration; 4],
-    /// The target's pages are in the run's measurement of the stage.
-    measured: [bool; 4],
-    finished: bool,
+    extracted: bool,
+    queued: [u64; 3],
+    done: [u64; 3],
+    entered: [bool; 3],
+    /// Requests sent and not answered yet: when, and for how many units.
+    working: [VecDeque<(Instant, u64)>; 3],
+    /// It reached writing: its units per stage are final.
+    wrote: bool,
 }
 
 impl Target {
-    /// The target is in `lane`'s stage.
-    pub(super) fn in_lane(&self, lane: Lane) -> bool {
-        !self.finished && self.stage.and_then(Stage::lane) == Some(lane)
+    /// The target is a document: it goes through some stage.
+    pub(super) fn is_document(&self) -> bool {
+        self.runs.contains(&true)
     }
 
-    /// The target's completed and queued units in `lane`.
-    pub(super) fn units(&self, lane: Lane) -> LaneCount {
-        LaneCount {
-            done: self.advanced[slot(lane)],
-            total: self.queued[slot(lane)],
-        }
+    /// The states of the stages it goes through and has reached, in pipeline order.
+    pub(super) fn stages(&self) -> Vec<(Lane, StageState)> {
+        Lane::ALL
+            .into_iter()
+            .filter(|lane| self.runs[slot(*lane)])
+            .filter_map(|lane| {
+                let at = slot(lane);
+                let state = if lane == Lane::Extract {
+                    if self.extracted {
+                        StageState::Done
+                    } else if self.parsing.is_some() {
+                        StageState::Working {
+                            done: 0,
+                            total: self.queued[at],
+                        }
+                    } else {
+                        StageState::Queued
+                    }
+                } else if !self.entered[at] {
+                    return None;
+                } else if self.stage.and_then(Stage::lane) != Some(lane) && self.done[at] >= self.queued[at] {
+                    StageState::Done
+                } else {
+                    StageState::Working {
+                        done: self.done[at],
+                        total: self.queued[at],
+                    }
+                };
+                Some((lane, state))
+            })
+            .collect()
     }
 
-    /// How long MinerU has been parsing the target, while it parses.
-    pub(super) fn parsing_for(&self, now: Instant) -> Option<Duration> {
-        self.parsing.filter(|_| !self.extracted).map(|since| now.saturating_duration_since(since))
+    /// The step between the stages it is on (reading, chunking, writing), if any.
+    pub(super) fn step(&self) -> Option<Stage> {
+        self.stage.filter(|stage| stage.lane().is_none())
     }
 }
 
-/// What the bars show at one moment.
+/// One stage bar at one moment.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct StageView {
+    pub(super) track: Track,
+    pub(super) done: u64,
+    pub(super) total: u64,
+    /// Units the stage has completed: until one has, nothing is measured.
+    pub(super) measured: bool,
+    /// `None` until a unit has been worked.
+    pub(super) left: Option<Duration>,
+}
+
+/// What the display shows at one moment.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct View {
     pub(super) elapsed: Duration,
-    /// Pages done (weighted) and planned.
-    pub(super) overall: LaneCount,
-    /// Per lane, in [`Lane::ALL`] order.
-    pub(super) lanes: [LaneCount; 4],
-    /// `None` until some work has completed.
+    pub(super) stages: Vec<StageView>,
+    /// The run's time left; `None` while some running stage is not measured.
     pub(super) left: Option<Duration>,
+    /// Elapsed over the estimated total time, never decreasing; `None` while `left` is.
+    pub(super) share: Option<f64>,
 }
 
 /// The live display's counts and estimates.
 #[derive(Debug, Default)]
 pub(super) struct Meter {
     targets: BTreeMap<TargetId, Target>,
-    lanes: [LaneCount; 4],
-    /// The weighted stages some target goes through.
-    runs: [bool; 4],
+    /// Started targets, in the order they started.
+    order: Vec<TargetId>,
+    queues: [Queue; 3],
+    /// The targets themselves, when none has stages.
+    whole: Queue,
+    /// Some target goes through the lane, by [`slot`].
+    runs: [bool; 3],
+    concurrency: Concurrency,
     started: Option<Instant>,
-    /// Seconds and pages measured per stage over the documents that completed it.
-    measured: [(f64, u64); 4],
-    /// The largest values shown so far: the bars never move backwards.
-    shown_overall: f64,
+    /// The largest share shown so far.
+    shown: f64,
 }
 
 impl Meter {
-    /// The number of planned targets.
+    pub(super) fn new(concurrency: Concurrency) -> Self {
+        Self {
+            concurrency,
+            ..Self::default()
+        }
+    }
+
     pub(super) fn planned_count(&self) -> usize {
         self.targets.len()
     }
 
-    /// The targets not finished yet.
-    pub(super) fn targets(&self) -> impl Iterator<Item = &Target> {
-        self.targets.values().filter(|target| !target.finished)
+    /// Every planned target has finished.
+    pub(super) fn all_finished(&self) -> bool {
+        self.targets.values().all(|target| target.finished.is_some())
     }
 
-    pub(super) fn target_mut(&mut self, id: TargetId) -> Option<&mut Target> {
-        self.targets.get_mut(&id).filter(|target| !target.finished)
+    /// The started targets, in the order they started.
+    pub(super) fn started_targets(&self) -> impl Iterator<Item = &Target> {
+        self.order.iter().filter_map(|id| self.targets.get(id))
+    }
+
+    fn live(&mut self, id: TargetId) -> Option<&mut Target> {
+        self.targets.get_mut(&id).filter(|target| target.finished.is_none())
     }
 
     pub(super) fn planned(&mut self, targets: &[TargetWeight], now: Instant) {
         self.started.get_or_insert(now);
         for weight in targets {
+            let runs = [weight.extract, weight.enrich, weight.embed];
             let mut target = Target {
                 pages: weight.pages,
                 estimated: weight.estimated,
-                runs: [weight.extract, weight.enrich, weight.embed, weight.write],
+                runs,
                 ..Target::default()
             };
             if weight.extract {
                 target.queued[slot(Lane::Extract)] = u64::from(weight.pages);
-                self.lanes[slot(Lane::Extract)].total += u64::from(weight.pages);
+                self.queues[slot(Lane::Extract)].queued += u64::from(weight.pages);
             }
-            if weight.write {
-                target.queued[slot(Lane::Write)] = 1;
-                self.lanes[slot(Lane::Write)].total += 1;
+            for (run, lane) in self.runs.iter_mut().zip(runs) {
+                *run |= lane;
             }
-            for (run, stage) in self.runs.iter_mut().zip(target.runs) {
-                *run |= stage;
+            if !runs.contains(&true) {
+                self.whole.queued += 1;
             }
             self.targets.insert(weight.id, target);
         }
     }
 
-    /// The target entered `stage`; closes the timed stage it leaves and measures the stages it
-    /// has moved past.
+    pub(super) fn started(&mut self, id: TargetId, label: String, now: Instant) {
+        let Some(target) = self.live(id) else {
+            return;
+        };
+        target.label = label;
+        if target.started.is_none() {
+            target.started = Some(now);
+            self.order.push(id);
+        }
+    }
+
+    /// The target entered `stage`; a stage past extraction completes it.
     pub(super) fn stage(&mut self, id: TargetId, stage: Stage, now: Instant) {
-        let Some(target) = self.targets.get_mut(&id).filter(|target| !target.finished) else {
+        let Some(target) = self.live(id) else {
             return;
         };
         target.stage = Some(stage);
-        close(target, now);
-        let rank = rank(stage);
-        for lane in [Lane::Enrich, Lane::Embed] {
-            if target.entered[slot(lane)] && lane_rank(lane) < rank {
-                record(&mut self.measured, target, lane);
-            }
-        }
-        if let Some(lane) = stage.lane().filter(|lane| *lane != Lane::Extract) {
-            target.current = Some((lane, now));
+        if let Some(lane) = stage.lane() {
             target.entered[slot(lane)] = true;
         }
-        target.furthest = target.furthest.max(Some(rank));
+        if stage == Stage::Write {
+            target.wrote = true;
+        }
+        if stage != Stage::Extract {
+            let pages = target.queued[slot(Lane::Extract)];
+            self.extracted(id, pages, now);
+        }
     }
 
     /// MinerU is parsing the target; the first call starts the timing of its extraction.
     pub(super) fn parsing(&mut self, id: TargetId, now: Instant) {
-        if let Some(target) = self.target_mut(id) {
+        if let Some(target) = self.live(id) {
             target.parsing.get_or_insert(now);
         }
     }
 
     /// Replaces a target's page estimate with its real count.
     pub(super) fn pages(&mut self, id: TargetId, pages: u32) {
-        let Some(target) = self.targets.get_mut(&id).filter(|target| !target.finished) else {
+        let Some(target) = self.live(id) else {
             return;
         };
-        let (old, new) = (u64::from(target.pages), u64::from(pages));
         target.pages = pages;
         target.estimated = false;
-        let extract = slot(Lane::Extract);
-        if target.runs[extract] && target.advanced[extract] == 0 {
-            target.queued[extract] = new;
-            let lane = &mut self.lanes[extract];
-            lane.total = lane.total + new - old.min(lane.total);
+        let at = slot(Lane::Extract);
+        if target.runs[at] && !target.extracted {
+            let old = std::mem::replace(&mut target.queued[at], u64::from(pages));
+            let queue = &mut self.queues[at];
+            queue.queued = queue.queued.saturating_sub(old) + u64::from(pages);
         }
     }
 
     pub(super) fn queued(&mut self, id: TargetId, lane: Lane, units: u64) {
-        if let Some(target) = self.target_mut(id) {
-            target.queued[slot(lane)] += units;
-        }
-        self.lanes[slot(lane)].total += units;
+        let Some(target) = self.live(id) else {
+            return;
+        };
+        target.queued[slot(lane)] += units;
+        self.queues[slot(lane)].queued += units;
     }
 
-    /// The target completed `units` of `lane`'s work. Extraction is complete with its result;
-    /// writing once every queued unit is written.
+    /// A request for `units` of the target's work in `lane` was sent.
+    pub(super) fn working(&mut self, id: TargetId, lane: Lane, units: u64, now: Instant) {
+        if let Some(target) = self.live(id) {
+            target.working[slot(lane)].push_back((now, units));
+        }
+    }
+
+    /// The target completed `units` of `lane`'s work. Extraction completes with its result; a
+    /// request's working time is measured from its oldest unanswered start: requests of a target
+    /// overlap, but the sum of their times is the same in any pairing.
     pub(super) fn advance(&mut self, id: TargetId, lane: Lane, units: u64, now: Instant) {
-        self.lanes[slot(lane)].done += units;
-        let Some(target) = self.targets.get_mut(&id).filter(|target| !target.finished) else {
-            return;
-        };
-        let at = slot(lane);
-        target.advanced[at] += units;
-        match lane {
-            Lane::Extract if !target.extracted => {
-                target.extracted = true;
-                if let Some(since) = target.parsing {
-                    target.spent[at] = now.saturating_duration_since(since);
-                    record(&mut self.measured, target, lane);
-                }
-            }
-            Lane::Write if target.advanced[at] >= target.queued[at] => {
-                close(target, now);
-                record(&mut self.measured, target, lane);
-            }
-            _ => {}
-        }
-    }
-
-    /// The target is done: its pages count in full and its unfinished lane work leaves the totals.
-    pub(super) fn finished(&mut self, id: TargetId, now: Instant) {
-        let Some(target) = self.targets.get_mut(&id).filter(|target| !target.finished) else {
-            return;
-        };
-        close(target, now);
-        target.finished = true;
-        for (lane, (queued, advanced)) in self.lanes.iter_mut().zip(target.queued.iter().zip(target.advanced)) {
-            lane.total = lane.total.saturating_sub(queued.saturating_sub(advanced));
-        }
-    }
-
-    /// A stage's measured seconds per page.
-    fn rate(&self, lane: Lane) -> Option<f64> {
-        let (seconds, pages) = self.measured[slot(lane)];
-        (pages > 0).then(|| seconds / pages as f64)
-    }
-
-    /// The stage weights, by [`slot`]: each measured stage's share of the measured time per page.
-    /// Stages not measured yet weigh nothing.
-    pub(super) fn weights(&self) -> [f64; 4] {
-        normalise(Lane::ALL.map(|lane| self.rate(lane).filter(|_| self.runs[slot(lane)]).unwrap_or(0.0)))
-    }
-
-    /// Every stage the target goes through has been measured, so its progress can be weighed.
-    fn weighable(&self, target: &Target) -> bool {
-        Lane::ALL.iter().all(|lane| !target.runs[slot(*lane)] || self.rate(*lane).is_some())
-    }
-
-    /// The fraction of `lane`'s stage the target has done; a stage it skips is complete.
-    fn fraction(&self, target: &Target, lane: Lane) -> f64 {
-        let at = slot(lane);
-        if !target.runs[at] {
-            return 1.0;
-        }
         if lane == Lane::Extract {
-            return if target.extracted || target.furthest.is_some_and(|rank| rank > 0) {
-                1.0
+            self.extracted(id, units, now);
+            return;
+        }
+        let at = slot(lane);
+        let Some(target) = self.targets.get_mut(&id).filter(|target| target.finished.is_none()) else {
+            return;
+        };
+        target.done[at] += units;
+        let queue = &mut self.queues[at];
+        queue.done += units;
+        if let Some((since, _)) = target.working[at].pop_front() {
+            queue.worked += now.saturating_duration_since(since);
+            queue.worked_units += units;
+        }
+    }
+
+    /// `units` of the target's work in `lane` came from a cache.
+    pub(super) fn reused(&mut self, id: TargetId, lane: Lane, units: u64) {
+        let at = slot(lane);
+        let Some(target) = self.live(id) else {
+            return;
+        };
+        target.done[at] += units;
+        self.queues[at].done += units;
+        self.queues[at].reused += units;
+    }
+
+    /// The target's extraction completed with `pages`; measured when its parsing was seen.
+    fn extracted(&mut self, id: TargetId, pages: u64, now: Instant) {
+        let at = slot(Lane::Extract);
+        let Some(target) = self.targets.get_mut(&id).filter(|target| target.finished.is_none()) else {
+            return;
+        };
+        if !target.runs[at] || target.extracted {
+            return;
+        }
+        target.extracted = true;
+        let queue = &mut self.queues[at];
+        queue.queued = queue.queued.saturating_sub(target.queued[at]) + pages;
+        target.queued[at] = pages;
+        target.done[at] = pages;
+        queue.done += pages;
+        if let Some(since) = target.parsing {
+            queue.worked += now.saturating_duration_since(since);
+            queue.worked_units += pages;
+        }
+    }
+
+    /// The target is done: its unfinished work leaves the queues, and a target without stages
+    /// counts as one unit of work from its start.
+    pub(super) fn finished(&mut self, id: TargetId, ok: bool, now: Instant) {
+        let Some(target) = self.targets.get_mut(&id).filter(|target| target.finished.is_none()) else {
+            return;
+        };
+        target.finished = Some((now, ok));
+        for (queue, (queued, done)) in self.queues.iter_mut().zip(target.queued.iter().zip(target.done)) {
+            queue.queued = queue.queued.saturating_sub(queued.saturating_sub(done));
+        }
+        if !target.is_document() {
+            self.whole.done += 1;
+            if let Some(started) = target.started {
+                self.whole.worked += now.saturating_duration_since(started);
+                self.whole.worked_units += 1;
+            }
+        }
+    }
+
+    /// The tracks the run shows bars for.
+    fn tracks(&self) -> Vec<Track> {
+        let lanes: Vec<Track> = Lane::ALL.into_iter().filter(|lane| self.runs[slot(*lane)]).map(Track::Lane).collect();
+        if lanes.is_empty() && !self.targets.is_empty() {
+            vec![Track::Targets]
+        } else {
+            lanes
+        }
+    }
+
+    fn queue(&self, track: Track) -> &Queue {
+        match track {
+            Track::Lane(lane) => &self.queues[slot(lane)],
+            Track::Targets => &self.whole,
+        }
+    }
+
+    /// The seconds `track` needs for the units it has queued; `None` until one was worked.
+    fn stage_left(&self, track: Track) -> Option<f64> {
+        let queue = self.queue(track);
+        let concurrency = self.concurrency.of(track) as u64;
+        let (left, at_once) = match track {
+            // MinerU runs as many tasks at once as it has, at most the documents left.
+            Track::Lane(Lane::Extract) => {
+                let waiting = self.unfinished().filter(|target| target.runs[0] && !target.extracted);
+                let (documents, pages) =
+                    waiting.fold((0, 0), |(documents, pages), target| (documents + 1, pages + target.queued[0]));
+                (pages, concurrency.min(documents))
+            }
+            Track::Targets => (queue.left(), concurrency.min(queue.left())),
+            Track::Lane(_) => (queue.left(), concurrency),
+        };
+        if left == 0 {
+            return Some(0.0);
+        }
+        Some(left as f64 * queue.mean()? / at_once.max(1) as f64)
+    }
+
+    fn unfinished(&self) -> impl Iterator<Item = &Target> {
+        self.targets.values().filter(|target| target.finished.is_none())
+    }
+
+    /// When `lane` ends, in seconds from now, given that the stage before it ends at `previous`.
+    fn pipeline_end(&self, lane: Lane, previous: f64) -> Option<f64> {
+        let at = slot(lane);
+        // Units per page of the documents whose units in the stage are final.
+        let (units, pages) = self
+            .targets
+            .values()
+            .filter(|target| target.runs[at] && target.wrote)
+            .fold((0, 0), |(units, pages), target| (units + target.queued[at], pages + u64::from(target.pages)));
+        let ratio = (pages > 0).then(|| units as f64 / pages as f64);
+        let (mut to_come, mut waiting, mut waiting_pages) = (0.0, 0u64, 0u64);
+        for target in self.unfinished().filter(|target| target.runs[at]) {
+            let expected = if target.wrote {
+                target.queued[at] as f64
             } else {
-                0.0
+                (target.queued[at] as f64).max(f64::from(target.pages) * ratio?)
             };
+            to_come += (expected - target.done[at] as f64).max(0.0);
+            if !target.entered[at] {
+                waiting += 1;
+                waiting_pages += u64::from(target.pages);
+            }
         }
-        match target.queued[at] {
-            0 if target.furthest.is_some_and(|rank| rank > lane_rank(lane)) => 1.0,
-            0 => 0.0,
-            queued => (target.advanced[at] as f64 / queued as f64).min(1.0),
+        if to_come <= 0.0 {
+            return Some(previous);
         }
+        let mean = self.queues[at].mean()?;
+        let concurrency = self.concurrency.of(Track::Lane(lane)) as f64;
+        let all = to_come * mean / concurrency;
+        let last = if waiting > 0 {
+            let units = waiting_pages as f64 / waiting as f64 * ratio.unwrap_or(0.0);
+            units * mean / concurrency.min(units.ceil()).max(1.0)
+        } else {
+            0.0
+        };
+        Some((previous + last).max(all))
     }
 
-    /// Weighted pages done, and the part of them credited for skipped stages. A target in flight
-    /// counts only once every stage it goes through has been measured.
-    fn weighted(&self) -> (f64, f64) {
-        let weights = self.weights();
-        let (mut done, mut credited) = (0.0, 0.0);
-        for target in self.targets.values() {
-            let pages = f64::from(target.pages);
-            if target.finished {
-                done += pages;
-                continue;
-            }
-            if !self.weighable(target) {
-                continue;
-            }
-            let skipped: f64 =
-                Lane::ALL.iter().filter(|lane| !target.runs[slot(**lane)]).map(|lane| weights[slot(*lane)]).sum();
-            credited += pages * skipped;
-            done +=
-                pages * Lane::ALL.iter().map(|lane| weights[slot(*lane)] * self.fraction(target, *lane)).sum::<f64>();
+    /// The run's time left in seconds, stage after stage.
+    fn time_left(&self) -> Option<f64> {
+        if self.targets.is_empty() || self.all_finished() {
+            return Some(0.0);
         }
-        (done, credited)
+        if !self.runs.contains(&true) {
+            return self.stage_left(Track::Targets);
+        }
+        let mut end = if self.runs[slot(Lane::Extract)] {
+            self.stage_left(Track::Lane(Lane::Extract))?
+        } else {
+            0.0
+        };
+        for lane in [Lane::Enrich, Lane::Embed] {
+            if self.runs[slot(lane)] {
+                end = self.pipeline_end(lane, end)?;
+            }
+        }
+        Some(end)
     }
 
-    /// The bars at `now`. The overall count never decreases.
+    /// The display at `now`. The share never decreases.
     pub(super) fn view(&mut self, now: Instant) -> View {
-        let total = self.targets.values().map(|target| u64::from(target.pages)).sum::<u64>();
-        let (done, credited) = self.weighted();
-        self.shown_overall = self.shown_overall.max(done).min(total as f64);
-        let lane = self.lanes[slot(Lane::Extract)];
         let elapsed = self.started.map(|started| now.saturating_duration_since(started)).unwrap_or_default();
-        // Pages credited for skipped stages took no time, so the rate counts only the work done.
-        let worked = (self.shown_overall - credited).max(0.0);
-        let to_work = (total as f64 - credited).max(0.0);
-        let extraction = (lane.total > 0).then_some((lane.done as f64, lane.total as f64));
+        let seconds = |left: f64| Duration::try_from_secs_f64(left).ok();
+        let stages = self
+            .tracks()
+            .into_iter()
+            .map(|track| {
+                let queue = self.queue(track);
+                StageView {
+                    track,
+                    done: queue.done,
+                    total: queue.queued.max(queue.done),
+                    measured: queue.done > 0,
+                    left: self.stage_left(track).and_then(seconds),
+                }
+            })
+            .collect();
+        let left = self.time_left().and_then(seconds);
+        let share = left.map(|left| {
+            let total = (elapsed + left).as_secs_f64();
+            let share = if total > 0.0 {
+                elapsed.as_secs_f64() / total
+            } else {
+                1.0
+            };
+            self.shown = self.shown.max(share);
+            self.shown
+        });
         View {
             elapsed,
-            overall: LaneCount {
-                done: self.shown_overall as u64,
-                total,
-            },
-            lanes: self.lanes,
-            left: remaining_time(elapsed, extraction, (worked, to_work)),
+            stages,
+            left,
+            share,
         }
     }
-}
-
-/// Ends the target's timed stage at `now`.
-fn close(target: &mut Target, now: Instant) {
-    if let Some((lane, since)) = target.current.take() {
-        target.spent[slot(lane)] += now.saturating_duration_since(since);
-    }
-}
-
-/// Adds the target's time in `lane` not measured yet to the run's measurement, and its pages the
-/// first time.
-fn record(measured: &mut [(f64, u64); 4], target: &mut Target, lane: Lane) {
-    let at = slot(lane);
-    let delta = target.spent[at].saturating_sub(target.recorded[at]);
-    target.recorded[at] = target.spent[at];
-    measured[at].0 += delta.as_secs_f64();
-    if !target.measured[at] {
-        target.measured[at] = true;
-        measured[at].1 += u64::from(target.pages);
-    }
-}
-
-fn normalise(values: [f64; 4]) -> [f64; 4] {
-    let sum: f64 = values.iter().sum();
-    if sum <= 0.0 {
-        return [0.0; 4];
-    }
-    values.map(|value| value / sum)
-}
-
-/// The time left: the larger of the extraction lane's remaining pages at its page rate and the
-/// remaining work at the overall rate, each given as (done, total). `None` until some work has
-/// completed.
-fn remaining_time(elapsed: Duration, extract: Option<(f64, f64)>, overall: (f64, f64)) -> Option<Duration> {
-    let at_rate = |(done, total): (f64, f64)| {
-        (done > 0.0)
-            .then(|| Duration::try_from_secs_f64(elapsed.as_secs_f64() * (total - done).max(0.0) / done).ok())
-            .flatten()
-    };
-    [extract.and_then(at_rate), at_rate(overall)].into_iter().flatten().max()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn weight(id: TargetId, pages: u32, extract: bool, enrich: bool) -> TargetWeight {
+    fn document(id: TargetId, pages: u32, extract: bool, enrich: bool) -> TargetWeight {
         TargetWeight {
             id,
             pages,
@@ -391,7 +565,6 @@ mod tests {
             extract,
             enrich,
             embed: true,
-            write: true,
         }
     }
 
@@ -399,215 +572,215 @@ mod tests {
         Duration::from_secs(seconds)
     }
 
-    /// Runs a target from its extracted result through embedding and writing.
-    fn process(meter: &mut Meter, id: TargetId, chunks: u64, start: Instant, embed: Duration, write: Duration) {
-        meter.stage(id, Stage::Read, start);
-        meter.stage(id, Stage::Embed, start);
-        meter.queued(id, Lane::Embed, chunks);
-        meter.advance(id, Lane::Embed, chunks, start + embed);
-        meter.stage(id, Stage::Write, start + embed);
-        meter.advance(id, Lane::Write, 1, start + embed + write);
-        meter.finished(id, start + embed + write);
+    fn concurrency(extract: usize, enrich: usize, embed: usize) -> Concurrency {
+        Concurrency {
+            extract,
+            enrich,
+            embed,
+            targets: 1,
+        }
     }
 
-    /// Runs a target needing extraction through MinerU, from `start` for `parse`.
+    fn stage(view: &View, track: Track) -> StageView {
+        view.stages.iter().copied().find(|stage| stage.track == track).expect("the stage has a bar")
+    }
+
+    /// Extracts a target through MinerU: parsing from `start`, its result `parse` later.
     fn extract(meter: &mut Meter, id: TargetId, pages: u32, start: Instant, parse: Duration) {
+        meter.started(id, format!("doc {id}"), start);
         meter.stage(id, Stage::Extract, start);
         meter.parsing(id, start);
         meter.pages(id, pages);
         meter.advance(id, Lane::Extract, u64::from(pages), start + parse);
     }
 
+    /// Embeds `chunks` in one request taking `work`, sent at `start`, then writes the target.
+    fn embed(meter: &mut Meter, id: TargetId, chunks: u64, start: Instant, work: Duration) {
+        meter.stage(id, Stage::Embed, start);
+        meter.queued(id, Lane::Embed, chunks);
+        meter.working(id, Lane::Embed, chunks, start);
+        meter.advance(id, Lane::Embed, chunks, start + work);
+        meter.stage(id, Stage::Write, start + work);
+        meter.finished(id, true, start + work);
+    }
+
     #[test]
-    fn a_parsing_document_counts_nothing_until_its_result_arrives() {
+    fn extraction_time_left_is_unknown_until_a_document_is_extracted() {
         let t0 = Instant::now();
-        let mut meter = Meter::default();
-        meter.planned(&[weight(0, 300, true, false), weight(1, 10, true, false)], t0);
+        let mut meter = Meter::new(concurrency(2, 1, 1));
+        meter.planned(&[document(0, 300, true, false), document(1, 10, true, false), document(2, 90, true, false)], t0);
+        meter.started(0, "thesis".into(), t0);
         meter.stage(0, Stage::Extract, t0);
-        meter.parsing(0, t0 + secs(60));
-        let long = meter.view(t0 + secs(100_000));
-        assert_eq!(long.overall.done, 0);
-        assert_eq!(long.lanes[slot(Lane::Extract)].done, 0);
-        assert_eq!(long.left, None, "nothing has completed");
-        assert_eq!(meter.targets[&0].parsing_for(t0 + secs(90)), Some(secs(30)));
+        meter.parsing(0, t0 + secs(5));
+        let view = meter.view(t0 + secs(1000));
+        let extraction = stage(&view, Track::Lane(Lane::Extract));
+        assert_eq!((extraction.done, extraction.total, extraction.left), (0, 400, None));
+        assert_eq!((view.left, view.share), (None, None), "nothing measured yet");
 
-        meter.advance(0, Lane::Extract, 300, t0 + secs(400));
-        let parsed = meter.view(t0 + secs(400));
-        assert_eq!(parsed.lanes[slot(Lane::Extract)].done, 300);
-        assert!(parsed.left.is_some(), "a completed extraction gives a rate");
-        assert_eq!(meter.targets[&0].parsing_for(t0 + secs(400)), None);
+        // The paper parsed 10 pages in 20 s: 2 s a page, 390 pages left, two tasks at once.
+        extract(&mut meter, 1, 10, t0, secs(20));
+        let view = meter.view(t0 + secs(20));
+        let extraction = stage(&view, Track::Lane(Lane::Extract));
+        assert_eq!((extraction.done, extraction.total), (10, 400));
+        assert_eq!(extraction.left, Some(secs(390)));
     }
 
     #[test]
-    fn documents_in_flight_count_once_every_stage_they_run_was_measured() {
+    fn queue_waits_are_not_working_time_and_concurrency_divides_the_time_left() {
         let t0 = Instant::now();
-        let mut meter = Meter::default();
-        meter.planned(&[weight(0, 100, true, false), weight(1, 100, true, false)], t0);
-        // The second document is extracted and half embedded before anything finished.
-        extract(&mut meter, 1, 100, t0, secs(100));
-        meter.stage(1, Stage::Read, t0 + secs(100));
-        meter.stage(1, Stage::Embed, t0 + secs(100));
-        meter.queued(1, Lane::Embed, 40);
-        meter.advance(1, Lane::Embed, 20, t0 + secs(110));
-        assert_eq!(meter.view(t0 + secs(110)).overall.done, 0, "embedding and writing are not measured yet");
-
-        // The first document runs through every stage: the second now counts its share.
-        extract(&mut meter, 0, 100, t0, secs(100));
-        process(&mut meter, 0, 40, t0 + secs(100), secs(20), secs(1));
-        let view = meter.view(t0 + secs(121));
-        assert!(100 < view.overall.done && view.overall.done < 200, "{view:?}");
+        let mut meter = Meter::new(concurrency(1, 4, 1));
+        meter.planned(&[document(0, 10, false, true)], t0);
+        meter.started(0, "paper".into(), t0);
+        meter.stage(0, Stage::Enrich, t0);
+        meter.queued(0, Lane::Enrich, 42);
+        // Every request waits a minute for its slot, then takes two seconds.
+        for request in 0..2 {
+            let sent = t0 + secs(60 * (request + 1));
+            meter.working(0, Lane::Enrich, 1, sent);
+            meter.advance(0, Lane::Enrich, 1, sent + secs(2));
+        }
+        let view = meter.view(t0 + secs(122));
+        // 40 requests left at 2 s each, four at a time.
+        assert_eq!(stage(&view, Track::Lane(Lane::Enrich)).left, Some(secs(20)));
     }
 
     #[test]
-    fn skipped_stages_count_as_complete_but_not_as_work_done() {
+    fn a_batch_divides_its_time_over_its_chunks_and_cache_hits_take_none() {
         let t0 = Instant::now();
-        let mut meter = Meter::default();
-        // A cached paper and one MinerU must extract; enrichment is off.
-        meter.planned(&[weight(0, 10, false, false), weight(1, 10, true, false), weight(2, 10, true, false)], t0);
-        extract(&mut meter, 1, 10, t0, secs(50));
-        process(&mut meter, 1, 10, t0 + secs(50), secs(40), secs(10));
-        let (_, credited) = meter.weighted();
-        assert!(credited > 0.0, "the cached paper's extraction is credited");
-        assert!(meter.weights()[slot(Lane::Enrich)].abs() < f64::EPSILON, "enrichment does not run");
-        let view = meter.view(t0 + secs(100));
-        assert!(view.overall.done > 10, "the cached paper counts its extraction");
-        // The rate counts the work done, not the credit: of 25 pages of work (the cached paper's
-        // extraction, half its weight, is credited) 10 took 100 s.
-        assert_eq!(view.left, Some(secs(150)));
-    }
-
-    #[test]
-    fn weights_are_the_time_per_page_measured_in_the_run() {
-        let t0 = Instant::now();
-        let mut meter = Meter::default();
-        meter.planned(&[weight(0, 10, true, true), weight(1, 10, true, true)], t0);
-        assert_eq!(meter.weights(), [0.0; 4], "nothing is assumed before a measurement");
-
-        extract(&mut meter, 0, 10, t0, secs(100));
-        assert!((meter.weights()[slot(Lane::Extract)] - 1.0).abs() < 1e-9);
-
-        // Enrichment takes as long per page as extraction did: they weigh the same.
-        meter.stage(0, Stage::Enrich, t0 + secs(100));
-        meter.queued(0, Lane::Enrich, 5);
-        meter.advance(0, Lane::Enrich, 5, t0 + secs(200));
-        meter.stage(0, Stage::Embed, t0 + secs(200));
-        let two = meter.weights();
-        assert!((two[slot(Lane::Extract)] - 0.5).abs() < 1e-9, "{two:?}");
-        assert!((two[slot(Lane::Enrich)] - 0.5).abs() < 1e-9, "{two:?}");
-
-        // Extraction measured faster on the next document moves weight away from it.
-        extract(&mut meter, 1, 10, t0, secs(10));
-        assert!(meter.weights()[slot(Lane::Extract)] < two[slot(Lane::Extract)]);
-    }
-
-    #[test]
-    fn the_overall_count_never_decreases_when_weights_change() {
-        let t0 = Instant::now();
-        let mut meter = Meter::default();
-        meter.planned(&[weight(0, 100, false, false), weight(1, 10, true, false), weight(2, 10, true, false)], t0);
-        // One document measures every stage with fast embedding.
-        extract(&mut meter, 1, 10, t0, secs(100));
-        process(&mut meter, 1, 10, t0 + secs(100), secs(1), secs(1));
-        // The cached document waits in embedding: its extraction is done, which weighs a lot.
-        meter.stage(0, Stage::Read, t0);
+        let mut meter = Meter::new(concurrency(1, 1, 2));
+        meter.planned(&[document(0, 10, false, false)], t0);
+        meter.started(0, "paper".into(), t0);
         meter.stage(0, Stage::Embed, t0);
         meter.queued(0, Lane::Embed, 100);
-        let mut shown = vec![meter.view(t0 + secs(102)).overall.done];
-        let before = meter.weighted().0;
-        // The next document extracts quickly and embeds slowly, shifting weight to embedding.
-        extract(&mut meter, 2, 10, t0 + secs(102), secs(1));
-        process(&mut meter, 2, 10, t0 + secs(103), secs(600), secs(1));
-        let after = meter.weighted().0;
-        shown.push(meter.view(t0 + secs(704)).overall.done);
-        assert!(after - 10.0 < before, "the first document's weighted pages dropped: {before} -> {after}");
-        assert!(shown.windows(2).all(|pair| pair[0] <= pair[1]), "{shown:?}");
+        meter.working(0, Lane::Embed, 32, t0);
+        meter.reused(0, Lane::Embed, 32);
+        assert_eq!(stage(&meter.view(t0), Track::Lane(Lane::Embed)).left, None, "a cache hit measures nothing");
+        meter.advance(0, Lane::Embed, 32, t0 + secs(16));
+        // 16 s over 64 chunks done is 0.25 s a chunk; 36 left, two batches at once.
+        let left = stage(&meter.view(t0 + secs(16)), Track::Lane(Lane::Embed)).left;
+        assert_eq!(left, Some(Duration::from_millis(4500)));
     }
 
     #[test]
-    fn a_failed_target_counts_in_full_and_drops_its_unfinished_lane_work() {
+    fn the_time_left_follows_the_pipeline() {
         let t0 = Instant::now();
-        let mut meter = Meter::default();
-        let mut thesis = weight(0, 3, true, false);
+        let mut meter = Meter::new(concurrency(1, 1, 1));
+        let planned: Vec<TargetWeight> = (0..4).map(|id| document(id, 10, true, false)).collect();
+        meter.planned(&planned, t0);
+        // The first document: 10 pages extracted in 100 s, 20 chunks embedded in 10 s.
+        extract(&mut meter, 0, 10, t0, secs(100));
+        let view = meter.view(t0 + secs(100));
+        assert_eq!(view.left, None, "embedding is not measured yet");
+        embed(&mut meter, 0, 20, t0 + secs(100), secs(10));
+        // Extraction is the bottleneck: 30 pages at 10 s, then the last document's 20 chunks at
+        // 0.5 s each; embedding everything at its rate would take only 30 s.
+        let view = meter.view(t0 + secs(110));
+        assert_eq!(stage(&view, Track::Lane(Lane::Extract)).left, Some(secs(300)));
+        assert_eq!(view.left, Some(secs(310)));
+
+        // Embedding becomes the bottleneck: a document waits with many queued chunks.
+        extract(&mut meter, 1, 10, t0 + secs(110), secs(100));
+        meter.stage(1, Stage::Embed, t0 + secs(210));
+        meter.queued(1, Lane::Embed, 2000);
+        let view = meter.view(t0 + secs(210));
+        // 2000 chunks plus two documents of 20 at 0.5 s.
+        assert_eq!(view.left, Some(secs(1020)));
+    }
+
+    #[test]
+    fn enrichment_feeds_embedding_and_skipped_stages_add_nothing() {
+        let t0 = Instant::now();
+        let mut meter = Meter::new(concurrency(1, 2, 1));
+        // Cached extractions: the run has no extraction stage.
+        meter.planned(&[document(0, 10, false, true), document(1, 10, false, true)], t0);
+        assert!(!meter.view(t0).stages.iter().any(|stage| stage.track == Track::Lane(Lane::Extract)));
+        meter.started(0, "first".into(), t0);
+        meter.stage(0, Stage::Enrich, t0);
+        meter.queued(0, Lane::Enrich, 4);
+        for request in 0..4 {
+            meter.working(0, Lane::Enrich, 1, t0 + secs(request * 10));
+            meter.advance(0, Lane::Enrich, 1, t0 + secs(request * 10 + 10));
+        }
+        embed(&mut meter, 0, 8, t0 + secs(40), secs(8));
+        // The second document: 4 requests at 10 s, two at once, then 8 chunks at 1 s.
+        let view = meter.view(t0 + secs(48));
+        assert_eq!(view.left, Some(secs(28)));
+        assert_eq!(view.share.map(|share| (share * 100.0).round()), Some(63.0));
+    }
+
+    #[test]
+    fn the_share_never_decreases() {
+        let t0 = Instant::now();
+        let mut meter = Meter::new(concurrency(1, 1, 1));
+        let mut planned: Vec<TargetWeight> = (0..3).map(|id| document(id, 10, true, false)).collect();
+        planned[2].estimated = true;
+        meter.planned(&planned, t0);
+        extract(&mut meter, 0, 10, t0, secs(10));
+        meter.stage(0, Stage::Write, t0 + secs(10));
+        meter.finished(0, true, t0 + secs(10));
+        let before = meter.view(t0 + secs(10));
+        assert_eq!(before.left, Some(secs(20)));
+        // The estimated paper turns out to be a 1000-page thesis: the time left jumps, the share
+        // holds.
+        meter.pages(2, 1000);
+        let after = meter.view(t0 + secs(11));
+        assert_eq!(after.left, Some(secs(1010)));
+        assert_eq!(after.share, before.share);
+        extract(&mut meter, 1, 10, t0 + secs(11), secs(10));
+        extract(&mut meter, 2, 1000, t0 + secs(21), secs(1000));
+        for id in [1, 2] {
+            meter.stage(id, Stage::Write, t0 + secs(1021));
+            meter.finished(id, id == 1, t0 + secs(1021));
+        }
+        let view = meter.view(t0 + secs(1021));
+        assert_eq!((view.left, view.share), (Some(Duration::ZERO), Some(1.0)));
+    }
+
+    #[test]
+    fn targets_without_stages_are_timed_from_start_to_end() {
+        let t0 = Instant::now();
+        let mut meter = Meter::new(Concurrency {
+            targets: 2,
+            ..Concurrency::default()
+        });
+        meter.planned(&(0..5).map(TargetWeight::plain).collect::<Vec<_>>(), t0);
+        assert_eq!(meter.view(t0).stages[0].track, Track::Targets);
+        meter.started(0, "query".into(), t0 + secs(10));
+        meter.finished(0, true, t0 + secs(14));
+        let view = meter.view(t0 + secs(14));
+        // Four left at 4 s each, two at once.
+        assert_eq!((view.stages[0].done, view.stages[0].total, view.left), (1, 5, Some(secs(8))));
+    }
+
+    #[test]
+    fn a_failed_target_leaves_the_queues_and_its_line_keeps_its_stages() {
+        let t0 = Instant::now();
+        let mut meter = Meter::new(Concurrency::default());
+        let mut thesis = document(0, 3, true, true);
         thesis.estimated = true;
-        meter.planned(&[thesis, weight(1, 10, false, false), weight(2, 10, true, false)], t0);
-        let view = meter.view(t0);
-        assert_eq!(view.overall.total, 23);
-        assert_eq!(
-            view.lanes[slot(Lane::Extract)],
-            LaneCount {
-                done: 0,
-                total: 13
-            }
-        );
-
-        // MinerU reports the thesis's real size.
+        meter.planned(&[thesis, document(1, 10, true, true)], t0);
+        meter.started(0, "thesis".into(), t0);
+        meter.stage(0, Stage::Extract, t0);
+        assert_eq!(meter.started_targets().next().map(Target::stages), Some(vec![(Lane::Extract, StageState::Queued)]));
+        meter.parsing(0, t0);
         meter.pages(0, 300);
-        meter.advance(0, Lane::Extract, 300, t0);
-        let view = meter.view(t0);
-        assert_eq!(view.overall.total, 320);
-        assert_eq!(
-            view.lanes[slot(Lane::Extract)],
-            LaneCount {
-                done: 300,
-                total: 310
-            }
-        );
-
-        // The other paper fails in extraction: its lane work is dropped.
-        meter.finished(2, t0);
-        let view = meter.view(t0);
-        assert_eq!(
-            view.lanes[slot(Lane::Extract)],
-            LaneCount {
-                done: 300,
-                total: 300
-            }
-        );
-        assert_eq!(
-            view.lanes[slot(Lane::Write)],
-            LaneCount {
-                done: 0,
-                total: 2
-            }
-        );
-        assert!(view.overall.done >= 10);
-    }
-
-    #[test]
-    fn without_stages_targets_count_when_they_finish() {
-        let t0 = Instant::now();
-        let mut meter = Meter::default();
-        let query = |id| TargetWeight {
-            id,
-            pages: 1,
-            estimated: false,
-            extract: false,
-            enrich: false,
-            embed: false,
-            write: false,
+        assert_eq!(stage(&meter.view(t0), Track::Lane(Lane::Extract)).total, 310);
+        meter.advance(0, Lane::Extract, 300, t0 + secs(30));
+        meter.stage(0, Stage::Chunk, t0 + secs(30));
+        meter.stage(0, Stage::Enrich, t0 + secs(31));
+        meter.queued(0, Lane::Enrich, 30);
+        meter.working(0, Lane::Enrich, 1, t0 + secs(31));
+        meter.advance(0, Lane::Enrich, 1, t0 + secs(32));
+        let line = meter.started_targets().next().map(|target| (target.stages(), target.step()));
+        let enriching = StageState::Working {
+            done: 1,
+            total: 30,
         };
-        meter.planned(&[query(0), query(1)], t0);
-        assert_eq!(meter.view(t0).overall.done, 0);
-        meter.finished(0, t0 + secs(1));
-        let view = meter.view(t0 + secs(1));
-        assert_eq!(
-            view.overall,
-            LaneCount {
-                done: 1,
-                total: 2
-            }
-        );
-        assert_eq!(view.left, Some(secs(1)));
-    }
-
-    #[test]
-    fn the_estimate_follows_the_slower_of_extraction_and_the_whole_run() {
-        let minute = Duration::from_secs(60);
-        assert_eq!(remaining_time(minute, None, (0.0, 100.0)), None, "nothing measured yet");
-        assert_eq!(remaining_time(minute, None, (25.0, 100.0)), Some(minute * 3));
-        // Extraction is the bottleneck: 10 of 100 pages extracted in a minute.
-        assert_eq!(remaining_time(minute, Some((10.0, 100.0)), (25.0, 100.0)), Some(minute * 9));
-        // Extraction is done; the rest of the run decides.
-        assert_eq!(remaining_time(minute, Some((100.0, 100.0)), (50.0, 100.0)), Some(minute));
+        assert_eq!(line, Some((vec![(Lane::Extract, StageState::Done), (Lane::Enrich, enriching)], None)));
+        meter.finished(0, false, t0 + secs(33));
+        let view = meter.view(t0 + secs(33));
+        let enrich = stage(&view, Track::Lane(Lane::Enrich));
+        assert_eq!((enrich.done, enrich.total), (1, 1), "the failed target's requests leave the queue");
+        assert_eq!(meter.started_targets().next().and_then(|target| target.finished), Some((t0 + secs(33), false)));
     }
 }

@@ -44,6 +44,17 @@ impl EmbeddingApi {
     }
 }
 
+/// What happened to texts being embedded, for a progress display.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Batch {
+    /// This many texts came from the embedding cache, without a request.
+    Cached(usize),
+    /// A request of this many texts got its slot of the client's limit and was sent.
+    Sent(usize),
+    /// A request of this many texts was answered.
+    Embedded(usize),
+}
+
 /// Resolved `[embeddings.NAME]` settings.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct EmbeddingConfig {
@@ -181,16 +192,17 @@ impl EmbeddingClient {
     }
 
     /// Embeds `texts` like [`Self::embed`], with up to `concurrency` batches in flight (within the
-    /// client's shared limit); `embedded` sees the size of every finished batch.
+    /// client's shared limit); `progress` sees every batch sent ([`Batch::Sent`]) and answered
+    /// ([`Batch::Embedded`]).
     pub(crate) async fn embed_with(
         &self,
         texts: &[String],
-        embedded: &(dyn Fn(usize) + Sync),
+        progress: &(dyn Fn(Batch) + Sync),
     ) -> Result<Embedded, EmbeddingError> {
         // The futures are built before the stream so that the stream holds no closure over
         // borrowed batches (which would keep callers' futures from being `Send`).
         let requests: Vec<_> =
-            texts.chunks(self.batch_size.max(1)).map(|batch| self.embed_reported(batch, embedded)).collect();
+            texts.chunks(self.batch_size.max(1)).map(|batch| self.embed_reported(batch, progress)).collect();
         let batches: Vec<Embedded> = stream::iter(requests).buffered(self.concurrency).try_collect().await?;
         let mut result = Embedded::default();
         for batch in batches {
@@ -205,10 +217,10 @@ impl EmbeddingClient {
     async fn embed_reported(
         &self,
         batch: &[String],
-        embedded: &(dyn Fn(usize) + Sync),
+        progress: &(dyn Fn(Batch) + Sync),
     ) -> Result<Embedded, EmbeddingError> {
-        let (vectors, reported) = self.embed_batch(batch).await?;
-        embedded(batch.len());
+        let (vectors, reported) = self.embed_batch(batch, progress).await?;
+        progress(Batch::Embedded(batch.len()));
         Ok(Embedded {
             vectors,
             shares: VectorUsage::shares(&reported, batch),
@@ -216,13 +228,19 @@ impl EmbeddingClient {
         })
     }
 
-    /// One batch request, retried inside its slot of the shared limit.
-    async fn embed_batch(&self, batch: &[String]) -> Result<(Vec<Vec<f32>>, Reported), EmbeddingError> {
+    /// One batch request, retried inside its slot of the shared limit; `progress` hears when it
+    /// is sent.
+    async fn embed_batch(
+        &self,
+        batch: &[String],
+        progress: &(dyn Fn(Batch) + Sync),
+    ) -> Result<(Vec<Vec<f32>>, Reported), EmbeddingError> {
         let _slot = self
             .requests
             .acquire()
             .await
             .map_err(|error| EmbeddingError::Transport(format!("request limit closed: {error}")))?;
+        progress(Batch::Sent(batch.len()));
         let mut body = json!({"model": self.model, "input": batch});
         if let (Some(dimensions), Some(object)) = (self.dimensions, body.as_object_mut()) {
             object.insert("dimensions".into(), dimensions.into());
@@ -433,7 +451,11 @@ mod tests {
         });
         let client = limited_client(&server, None, 1, None, 2);
         let finished = std::sync::Mutex::new(0);
-        let count = |size: usize| *finished.lock().expect("lock") += size;
+        let count = |batch: Batch| {
+            if let Batch::Embedded(size) = batch {
+                *finished.lock().expect("lock") += size;
+            }
+        };
         let started = std::time::Instant::now();
         // Two attachments of four batches each against a limit of two: at least four rounds.
         let (one, two) = (texts(4), texts(4));

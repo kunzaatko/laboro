@@ -1,9 +1,11 @@
 //! Output of the index commands: the configuration header, live progress and the summary.
 //!
-//! When stderr is a terminal, [`Reporter`] shows a spinner naming the planning step, then
-//! `indicatif` bars: one per pipeline lane with the attachments in flight, and an overall bar by
-//! pages with the elapsed and estimated remaining time; result lines are printed above them. The
-//! [`super::meter`] does the counting: pages advance within a document as it moves through the stages.
+//! When stderr is a terminal, [`Reporter`] shows a spinner naming the planning step, then a bar
+//! per working stage with its time left, an overall row with the share of the estimated total
+//! time, and below them a line per item in flight with its clock and stages; result lines are
+//! printed above. The [`super::meter`] does the counting and the estimates; this module draws them
+//! through `indicatif`, one line per bar, redrawn by a ticker thread every 100 ms while a shown
+//! time has tenths of a second (or a wave moves, or a line fades) and every second otherwise.
 //! Otherwise it writes the same result lines as plain text with no control sequences. Log lines
 //! from `tracing` go through [`init_tracing`]'s writer, which suspends the live display while it
 //! writes, so logs never tear it. Colours follow the terminal and `NO_COLOR`.
@@ -14,25 +16,38 @@
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::io::{IsTerminal as _, Write};
-use std::ops::Bound;
 use std::path::Path;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
 use comfy_table::{CellAlignment, Table, presets::UTF8_FULL_CONDENSED};
+use console::{Color, Style};
 use indicatif::{MultiProgress, ProgressBar, ProgressDrawTarget, ProgressState, ProgressStyle};
 use reqwest::Url;
 use serde::Serialize;
 
-use super::meter::{Meter, Target};
+pub(crate) use super::meter::Concurrency;
+use super::meter::{Meter, StageState, StageView, Target, Track, View};
 use crate::config::ResolvedConfig;
+use crate::format::{count, duration};
+use crate::semantic::profiles::{Composition, VectorConfig, VectorKind};
 use crate::semantic::progress::{Lane, Progress, Stage, Step, TargetId, TargetWeight};
 use crate::text::safe_text;
 
 /// The live display log lines must suspend, while one is shown.
 static ACTIVE: Mutex<Option<MultiProgress>> = Mutex::new(None);
 
-const TICK: Duration = Duration::from_millis(120);
+/// The redraw interval while a shown time has tenths of a second, a wave moves or a line fades.
+const FAST: Duration = Duration::from_millis(100);
+/// The redraw interval otherwise.
+const SLOW: Duration = Duration::from_secs(1);
+/// Times from a minute on show whole seconds.
+const MINUTE: Duration = Duration::from_secs(60);
+/// Events redraw the display at most this often; the ticker does the rest.
+const EVENT_REDRAW: Duration = Duration::from_millis(50);
+/// A finished item's line stays as it is this long, then fades for [`FADE`] and is removed.
+const HOLD: Duration = Duration::from_millis(300);
+const FADE: Duration = Duration::from_secs(1);
 
 /// Whether stderr is a terminal, which selects the live display.
 pub(crate) fn stderr_is_terminal() -> bool {
@@ -166,6 +181,9 @@ pub(crate) struct EndpointSummary {
     /// Absent when the model's native size is used.
     pub(crate) dimensions: Option<u32>,
     pub(crate) concurrency: usize,
+    /// Texts per request (the header only).
+    #[serde(skip)]
+    pub(crate) batch_size: usize,
 }
 
 /// One index of the header.
@@ -173,6 +191,35 @@ pub(crate) struct EndpointSummary {
 pub(crate) struct IndexSummary {
     pub(crate) collection: String,
     pub(crate) vectors: Vec<String>,
+    /// What each vector is, aligned with `vectors` (the header only): `qwen3, context: title`.
+    #[serde(skip)]
+    pub(crate) details: Vec<String>,
+}
+
+/// A vector as the header describes it: its endpoint or `bm25 (language)`, and what its text is
+/// composed of besides the content.
+fn describe(vector: &VectorConfig) -> String {
+    let kind = match &vector.kind {
+        VectorKind::Dense {
+            embedding,
+        } => safe_text(embedding),
+        VectorKind::Bm25(config) => format!("bm25 ({})", config.language),
+    };
+    match &vector.composition {
+        Composition::Chunk {
+            context,
+            ..
+        } if !context.is_empty() => {
+            let parts: Vec<&str> = context.iter().map(|part| part.as_str()).collect();
+            format!("{kind}, context: {}", parts.join(", "))
+        }
+        Composition::Chunk {
+            ..
+        } => kind,
+        Composition::Document {
+            fields,
+        } => format!("{kind}, document: {}", fields.join(", ")),
+    }
 }
 
 /// A URL without user name or password.
@@ -206,6 +253,7 @@ impl ConfigSummary {
                             url: public_url(&endpoint.base_url),
                             dimensions: endpoint.dimensions,
                             concurrency: endpoint.concurrency,
+                            batch_size: endpoint.batch_size,
                         },
                     )
                 })
@@ -220,6 +268,11 @@ impl ConfigSummary {
                         IndexSummary {
                             collection: index.collection.clone(),
                             vectors: index.vectors.clone(),
+                            details: index
+                                .vectors
+                                .iter()
+                                .map(|name| config.profiles().vectors.get(name).map(describe).unwrap_or_default())
+                                .collect(),
                         },
                     )
                 })
@@ -233,39 +286,51 @@ impl ConfigSummary {
         }
     }
 
-    /// Label and value rows, in display order.
+    /// What the run's services work on at once, for the live display's estimates. Several
+    /// embedding endpoints share one bar: the smallest of their limits is used.
+    pub(crate) fn concurrency(&self) -> Concurrency {
+        Concurrency {
+            extract: self.mineru_concurrency,
+            enrich: self.enrichment_concurrency.unwrap_or(1),
+            embed: self.embeddings.values().map(|endpoint| endpoint.concurrency).min().unwrap_or(1),
+            targets: 1,
+        }
+    }
+
+    /// Label and value rows, in display order. Indexes and embedding endpoints are trees whose
+    /// lines follow the label (see [`key_values`]).
     pub(crate) fn rows(&self) -> Vec<(&'static str, String)> {
-        let embeddings: Vec<String> = self
+        let embeddings: Vec<(String, Vec<(String, String)>)> = self
             .embeddings
             .iter()
             .map(|(name, endpoint)| {
-                let dimensions = endpoint
-                    .dimensions
-                    .map_or_else(|| "native dimensions".to_owned(), |dimensions| format!("{dimensions} dimensions"));
-                format!(
-                    "{name}: {} at {} ({dimensions}), {} in flight",
+                let dimensions =
+                    endpoint.dimensions.map(|dimensions| format!(", {dimensions} dimensions")).unwrap_or_default();
+                let head = format!(
+                    "{name}  {} at {}{dimensions}, batch {}, {} at a time",
                     safe_text(&endpoint.model),
                     endpoint.url,
+                    endpoint.batch_size,
                     endpoint.concurrency
-                )
+                );
+                (head, Vec::new())
             })
             .collect();
-        let indexes: Vec<String> = self
+        let indexes: Vec<(String, Vec<(String, String)>)> = self
             .indexes
             .iter()
             .map(|(name, index)| {
-                format!("{name}: collection {} ({})", safe_text(&index.collection), index.vectors.join(", "))
+                let vectors = index
+                    .vectors
+                    .iter()
+                    .enumerate()
+                    .map(|(at, vector)| (vector.clone(), index.details.get(at).cloned().unwrap_or_default()))
+                    .collect();
+                (format!("{name} → {}", safe_text(&index.collection)), vectors)
             })
             .collect();
-        let none = |values: Vec<String>| {
-            if values.is_empty() {
-                "not configured".to_owned()
-            } else {
-                values.join("; ")
-            }
-        };
         let enrichment = match (&self.enrichment_model, self.enrichment_concurrency) {
-            (Some(model), Some(count)) => format!("{}, {count} in flight", safe_text(model)),
+            (Some(model), Some(count)) => format!("{}, {count} at a time", safe_text(model)),
             (Some(model), None) => safe_text(model),
             (None, _) => "off".to_owned(),
         };
@@ -273,11 +338,11 @@ impl ConfigSummary {
             ("configuration", self.file.as_deref().map_or_else(|| "built-in defaults (no file)".to_owned(), safe_text)),
             ("zotero", format!("library {}, local API {}", self.zotero_library, self.zotero_local_api)),
             ("qdrant", self.qdrant_url.clone()),
-            ("indexes", none(indexes)),
-            ("embeddings", none(embeddings)),
+            ("indexes", tree(indexes)),
+            ("embeddings", tree(embeddings)),
             (
                 "mineru",
-                format!("{}, tier {}, {} in flight", self.mineru_url, self.mineru_tier, self.mineru_concurrency),
+                format!("{}, tier {}, {} at a time", self.mineru_url, self.mineru_tier, self.mineru_concurrency),
             ),
             ("enrichment", enrichment),
         ];
@@ -287,23 +352,73 @@ impl ConfigSummary {
         rows
     }
 
-    /// The header block: a title line, then the configuration rows.
-    /// It goes to stderr, ahead of the progress display.
+    /// The header block: a title line, then the configuration rows, each line cut to the
+    /// terminal's width when stderr is a terminal. It goes to stderr, ahead of the progress
+    /// display.
     pub(crate) fn header(&self, heading: &str) -> String {
+        let width = stderr_is_terminal().then(|| terminal_size().1);
+        self.header_within(heading, width)
+    }
+
+    fn header_within(&self, heading: &str, width: Option<usize>) -> String {
         let mut out = format!("{}\n", title(heading, Stream::Stderr));
         out.push_str(&key_values(&self.rows(), Stream::Stderr));
-        out
+        match width {
+            Some(width) => out.lines().map(|line| format!("{}\n", console::truncate_str(line, width, "…"))).collect(),
+            None => out,
+        }
     }
 }
 
+/// Branches as a tree value for [`key_values`]: each branch's head on its own line, then its
+/// leaves with their names aligned; `not configured` without branches.
+fn tree(branches: Vec<(String, Vec<(String, String)>)>) -> String {
+    if branches.is_empty() {
+        return "not configured".to_owned();
+    }
+    let mut out = String::new();
+    let last_branch = branches.len() - 1;
+    for (at, (head, leaves)) in branches.into_iter().enumerate() {
+        let (joint, stem) = if at == last_branch {
+            ("└─", "   ")
+        } else {
+            ("├─", "│  ")
+        };
+        let _ = write!(out, "\n{joint} {head}");
+        let width = leaves.iter().map(|(name, _)| name.chars().count()).max().unwrap_or(0);
+        let last_leaf = leaves.len().saturating_sub(1);
+        for (at, (name, value)) in leaves.into_iter().enumerate() {
+            let joint = if at == last_leaf {
+                "└─"
+            } else {
+                "├─"
+            };
+            let _ = write!(out, "\n{stem}{joint} {}", format!("{name:<width$}  {value}").trim_end());
+        }
+    }
+    out
+}
+
 /// Renders `label  value` rows with the values aligned, each line indented by two spaces; labels
-/// are dimmed on a colour terminal.
+/// are dimmed on a colour terminal. A value's further lines follow under the label, indented like
+/// it: a value starting with a line break (a tree) starts on the line after the label.
 pub(crate) fn key_values(rows: &[(&str, String)], stream: Stream) -> String {
     let width = rows.iter().map(|(label, _)| label.chars().count()).max().unwrap_or(0);
     let mut out = String::new();
     for (label, value) in rows {
-        let label = stream.style(format!("{label:<width$}")).dim();
-        let _ = writeln!(out, "  {label}  {value}");
+        let mut lines = value.split('\n');
+        match lines.next() {
+            Some(first) if !first.is_empty() => {
+                let label = stream.style(format!("{label:<width$}")).dim();
+                let _ = writeln!(out, "  {label}  {first}");
+            }
+            _ => {
+                let _ = writeln!(out, "  {}", stream.style(label).dim());
+            }
+        }
+        for line in lines {
+            let _ = writeln!(out, "  {line}");
+        }
     }
     out
 }
@@ -322,21 +437,55 @@ pub(crate) fn summary_table(rows: &[(&str, usize)], elapsed: Duration) -> String
     table.to_string()
 }
 
-/// Renders [`Progress`] events: a spinner and progress bars on terminals, plain lines otherwise.
+/// What a live display counts besides the pipeline stages: the services' concurrency, and how
+/// targets without stages are named.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Work {
+    pub(crate) concurrency: Concurrency,
+    /// The bar label and the unit of targets without stages: `search` and `queries`.
+    pub(crate) label: &'static str,
+    pub(crate) unit: &'static str,
+}
+
+impl Work {
+    pub(crate) const fn new(concurrency: Concurrency) -> Self {
+        Self {
+            concurrency,
+            label: "targets",
+            unit: "targets",
+        }
+    }
+
+    /// Names targets without stages: their bar's `label` and `unit`.
+    pub(crate) const fn targets(self, label: &'static str, unit: &'static str) -> Self {
+        Self {
+            label,
+            unit,
+            ..self
+        }
+    }
+}
+
+impl Default for Work {
+    fn default() -> Self {
+        Self::new(Concurrency::default())
+    }
+}
+
+/// Renders [`Progress`] events: a spinner, bars and item lines on terminals, plain lines
+/// otherwise.
 ///
-/// On a terminal, a spinner names the planning step until the run is planned; then one bar per
-/// [`Lane`] with work (extract pages, enrichment requests, embedded chunks, written attachments),
-/// each listing up to three targets in flight, and an overall bar weighted by pages with the
-/// elapsed time and an estimate of the time left. A document's pages advance on the overall bar
-/// as it moves through the stages, and on the extraction bar while MinerU parses it. Result lines
-/// are printed above the bars. Off a terminal only the result lines and notes are written.
+/// On a terminal, a spinner names the planning step until the run is planned; then a bar per
+/// working stage (extracted pages, enrichment requests, embedded chunks, or the targets themselves
+/// when they have no stages) with its time left, an overall row with the share of the estimated
+/// total time, the elapsed time and the time left, and a line per item in flight. A run of one
+/// target shows only its line and the elapsed time. Result lines are printed above. Off a terminal
+/// only the result lines and notes are written.
 pub(crate) struct Reporter {
     /// Where result lines and notes go.
     lines: Lines,
-    /// The live display on stderr, while one is shown.
-    live: Mutex<Option<Live>>,
-    /// The unit of the overall bar: `pages`, or `queries` for `eval`.
-    unit: &'static str,
+    /// The live display on stderr, while one is shown; shared with its ticker thread.
+    live: Arc<Mutex<Option<Live>>>,
 }
 
 /// Where a [`Reporter`] writes result lines.
@@ -346,56 +495,53 @@ enum Lines {
     Plain(Mutex<Box<dyn Write + Send>>),
 }
 
-/// Bar width in characters.
-const BAR_WIDTH: usize = 24;
-/// Targets named per lane before `+N more`.
-const LANE_NAMES: usize = 3;
-/// Characters of a target's label shown in a lane.
-const LABEL_CHARS: usize = 28;
-
-/// The terminal display: the planning spinner, then the bars and the [`Meter`] behind them.
-struct Live {
-    multi: MultiProgress,
-    colors: bool,
-    spinner: Option<ProgressBar>,
-    overall: Option<ProgressBar>,
-    /// One bar per lane, added once the lane has work.
-    lanes: BTreeMap<Lane, ProgressBar>,
-    meter: Meter,
-    /// The run has one target: a spinner names its step instead of the page bars.
-    single: bool,
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 impl Reporter {
-    /// A live display when stderr is a terminal, plain stderr lines otherwise. `unit` names what
-    /// the overall bar counts.
-    pub(crate) fn stderr(unit: &'static str) -> Self {
+    /// A live display when stderr is a terminal, plain stderr lines otherwise.
+    pub(crate) fn stderr(work: Work) -> Self {
         if stderr_is_terminal() {
-            Self {
-                lines: Lines::Live,
-                live: Mutex::new(Some(Live::new(stderr_colors()))),
-                unit,
-            }
+            Self::live(Lines::Live, work)
         } else {
-            Self::plain(Box::new(std::io::stderr()), unit)
+            Self::plain(Box::new(std::io::stderr()))
         }
     }
 
     /// Plain lines on stdout (dry runs, whose plan is the command's output), with the planning
     /// spinner on stderr when it is a terminal. The spinner is cleared before the first line.
     pub(crate) fn stdout() -> Self {
-        Self {
-            lines: Lines::Plain(Mutex::new(Box::new(std::io::stdout()))),
-            live: Mutex::new(stderr_is_terminal().then(|| Live::new(stderr_colors()))),
-            unit: "pages",
+        Self::stdout_with(Work::default())
+    }
+
+    /// Plain lines on stdout like [`Reporter::stdout`], with a live display of `work` on stderr
+    /// when it is a terminal (the `item` commands' lookups).
+    pub(crate) fn stdout_with(work: Work) -> Self {
+        let lines = Lines::Plain(Mutex::new(Box::new(std::io::stdout())));
+        if stderr_is_terminal() {
+            Self::live(lines, work)
+        } else {
+            Self {
+                lines,
+                live: Arc::default(),
+            }
         }
     }
 
-    fn plain(writer: Box<dyn Write + Send>, unit: &'static str) -> Self {
+    fn live(lines: Lines, work: Work) -> Self {
+        let live = Arc::new(Mutex::new(Some(Live::new(work, Look::stderr()))));
+        spawn_ticker(Arc::downgrade(&live));
+        Self {
+            lines,
+            live,
+        }
+    }
+
+    fn plain(writer: Box<dyn Write + Send>) -> Self {
         Self {
             lines: Lines::Plain(Mutex::new(writer)),
-            live: Mutex::new(None),
-            unit,
+            live: Arc::default(),
         }
     }
 
@@ -406,44 +552,42 @@ impl Reporter {
 
     /// Removes the display; plain output is unaffected. Idempotent.
     pub(crate) fn finish(&self) {
-        if let Some(live) = self.live().take() {
+        if let Some(live) = lock(&self.live).take() {
             live.clear();
         }
     }
 
     /// Runs `write` (which prints to stdout or stderr) with the display hidden.
     pub(crate) fn suspend<R>(&self, write: impl FnOnce() -> R) -> R {
-        let multi = self.live().as_ref().map(|live| live.multi.clone());
+        let multi = lock(&self.live).as_ref().map(|live| live.multi.clone());
         match multi {
             Some(multi) => multi.suspend(write),
             None => write(),
         }
     }
 
-    /// Sets the planning spinner's text (what the command is doing); a no-op without a spinner.
+    /// Sets the planning spinner's text (what the command is doing). Once every planned target
+    /// has finished, the spinner replaces the bars again.
     pub(crate) fn message(&self, text: &str) {
-        if let Some(spinner) = self.live().as_ref().and_then(|live| live.spinner.as_ref()) {
-            spinner.set_message(text.to_owned());
-        }
+        self.update(|live, _| live.step(text));
     }
 
-    fn live(&self) -> MutexGuard<'_, Option<Live>> {
-        self.live.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    /// Applies `update` to the live display, if any, and redraws it.
-    fn update(&self, update: impl FnOnce(&mut Live)) {
-        if let Some(live) = self.live().as_mut() {
-            update(live);
-            live.refresh(self.unit);
+    /// Applies `update` to the live display, if any, and redraws it unless it was just redrawn.
+    fn update(&self, update: impl FnOnce(&mut Live, Instant)) {
+        if let Some(live) = lock(&self.live).as_mut() {
+            let now = Instant::now();
+            update(live, now);
+            if live.drawn.is_none_or(|drawn| now.saturating_duration_since(drawn) >= EVENT_REDRAW) {
+                live.redraw(now);
+            }
         }
     }
 
     fn write_line(&self, line: &str) {
         match &self.lines {
-            Lines::Live => match self.live().as_ref() {
+            Lines::Live => match lock(&self.live).as_ref() {
                 Some(live) => {
-                    let line = if live.colors {
+                    let line = if live.look.colors {
                         highlight(line)
                     } else {
                         line.to_owned()
@@ -453,9 +597,9 @@ impl Reporter {
                 None => eprintln!("{line}"),
             },
             Lines::Plain(writer) => {
-                // Plain lines replace the planning spinner for good.
+                // Plain lines replace the live display for good.
                 self.finish();
-                let mut writer = writer.lock().unwrap_or_else(PoisonError::into_inner);
+                let mut writer = lock(writer);
                 let _ = writeln!(writer, "{line}");
                 let _ = writer.flush();
             }
@@ -463,222 +607,462 @@ impl Reporter {
     }
 }
 
-/// A bar that draws nothing until it is added to the display.
-fn hidden_bar(length: u64) -> ProgressBar {
-    ProgressBar::with_draw_target(Some(length), ProgressDrawTarget::hidden())
-}
-
-fn style(template: &str) -> ProgressStyle {
-    ProgressStyle::with_template(template).unwrap_or_else(|_| ProgressStyle::default_bar())
-}
-
-/// The first `LABEL_CHARS` characters of a label, with an ellipsis when cut.
-fn short_label(label: &str) -> String {
-    if label.chars().count() <= LABEL_CHARS {
-        return label.to_owned();
-    }
-    let mut short: String = label.chars().take(LABEL_CHARS - 1).collect();
-    short.push('…');
-    short
-}
-
-/// A target's page count, `~` marking a size-based estimate: `~300`.
-fn page_count(target: &Target) -> String {
-    let approximate = if target.estimated {
-        "~"
-    } else {
-        ""
-    };
-    format!("{approximate}{}", crate::format::count(u64::from(target.pages)))
-}
-
-/// `Optics notes (12 p), Thesis (~300 p), +2 more`.
-fn in_flight<'a>(targets: impl Iterator<Item = &'a Target>) -> String {
-    names(targets, |target| format!("{} ({} p)", target.label, page_count(target)))
-}
-
-/// Up to [`LANE_NAMES`] targets as `describe` names them, then `+N more`.
-fn names<'a>(targets: impl Iterator<Item = &'a Target>, describe: impl Fn(&Target) -> String) -> String {
-    let targets: Vec<&Target> = targets.collect();
-    let mut names: Vec<String> = targets.iter().take(LANE_NAMES).map(|target| describe(target)).collect();
-    if targets.len() > LANE_NAMES {
-        names.push(format!("+{} more", targets.len() - LANE_NAMES));
-    }
-    names.join(", ")
-}
-
-/// An extraction lane entry: `Thesis (~300 p) parsing 1m 12s`, or `queued` until MinerU starts
-/// parsing it.
-fn extracting(target: &Target, now: Instant) -> String {
-    let state = target
-        .parsing_for(now)
-        .map_or_else(|| "queued".to_owned(), |parsing| format!("parsing {}", crate::format::duration(parsing)));
-    format!("{} ({} p) {state}", target.label, page_count(target))
-}
-
-/// What a single target is doing, for the one-document display: `Thesis (~300 p): embedding
-/// 20/80`.
-fn activity(target: &Target, now: Instant) -> String {
-    let step = |verb: &str, lane: Lane| {
-        let units = target.units(lane);
-        if units.total > 0 {
-            format!("{verb} {}/{}", crate::format::count(units.done), crate::format::count(units.total))
-        } else {
-            verb.to_owned()
+/// Redraws the display at the pace it asks for, until it is finished or dropped.
+fn spawn_ticker(display: Weak<Mutex<Option<Live>>>) {
+    let ticker = move || {
+        loop {
+            let Some(display) = display.upgrade() else {
+                return;
+            };
+            let pause = match lock(&display).as_mut() {
+                Some(live) => live.tick(Instant::now()),
+                None => return,
+            };
+            drop(display);
+            std::thread::sleep(pause);
         }
     };
-    let doing = match target.stage {
-        None => "waiting".to_owned(),
-        Some(Stage::Extract) => target.parsing_for(now).map_or_else(
-            || "waiting for MinerU".to_owned(),
-            |parsing| format!("parsing in MinerU for {}", crate::format::duration(parsing)),
-        ),
-        Some(Stage::Read) => "reading the MinerU result".to_owned(),
-        Some(Stage::Chunk) => "chunking".to_owned(),
-        Some(Stage::Enrich) => step("enriching", Lane::Enrich),
-        Some(Stage::Embed) => step("embedding", Lane::Embed),
-        Some(Stage::Write) => "writing".to_owned(),
+    // Without the thread the display still redraws on events.
+    let _ = std::thread::Builder::new().name("laboro-progress".to_owned()).spawn(ticker);
+}
+
+/// The terminal's rows and columns.
+fn terminal_size() -> (usize, usize) {
+    let (rows, columns) = console::Term::stderr().size();
+    (usize::from(rows), usize::from(columns))
+}
+
+/// How lines are styled: colours (off with `NO_COLOR` or off a terminal) and the 256-colour greys
+/// a finished line fades through.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Look {
+    colors: bool,
+    greys: bool,
+}
+
+impl Look {
+    const PLAIN: Self = Self {
+        colors: false,
+        greys: false,
     };
-    if target.label.is_empty() {
-        doing
+
+    fn stderr() -> Self {
+        let colors = stderr_colors();
+        let var = |name: &str| std::env::var(name).unwrap_or_default();
+        let greys = matches!(var("COLORTERM").as_str(), "truecolor" | "24bit") || var("TERM").contains("256");
+        Self {
+            colors,
+            greys: colors && greys,
+        }
+    }
+
+    fn paint(self, text: &str, style: Style) -> String {
+        if self.colors {
+            style.force_styling(true).apply_to(text).to_string()
+        } else {
+            text.to_owned()
+        }
+    }
+}
+
+const fn lane_colour(lane: Lane) -> Color {
+    match lane {
+        Lane::Extract => Color::Blue,
+        Lane::Enrich => Color::Magenta,
+        Lane::Embed => Color::Cyan,
+    }
+}
+
+/// Bar width in characters, between the brackets.
+const BAR_WIDTH: usize = 24;
+/// One period of the wave drawn while a time is not known.
+const WAVE: [char; 8] = ['▁', '▂', '▃', '▄', '▅', '▄', '▃', '▂'];
+const SPINNER: [char; 10] = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
+/// Characters a title keeps however narrow the terminal.
+const MIN_TITLE: usize = 12;
+
+/// `[=========>      ]` for `share` of the work done.
+fn bar(share: f64, colour: Color, look: Look) -> String {
+    let filled = ((share.clamp(0.0, 1.0) * BAR_WIDTH as f64).floor() as usize).min(BAR_WIDTH);
+    let mut inner = "=".repeat(filled);
+    if filled < BAR_WIDTH {
+        inner.push('>');
+        inner.push_str(&" ".repeat(BAR_WIDTH - filled - 1));
+    }
+    format!("[{}]", look.paint(&inner, Style::new().fg(colour)))
+}
+
+/// A wave moving right with `phase`, for a bar whose time is not known yet.
+fn wave(phase: usize, colour: Color, look: Look) -> String {
+    let inner: String = (0..BAR_WIDTH).map(|at| WAVE[(at + WAVE.len() - phase % WAVE.len()) % WAVE.len()]).collect();
+    format!("[{}]", look.paint(&inner, Style::new().fg(colour).dim()))
+}
+
+/// One stage bar: `extract [====>   ]  120/400 pages     4m 05s left`; a wave and no time left
+/// until the stage has completed a unit and its time is known.
+fn stage_row(stage: &StageView, work: &Work, phase: usize, look: Look) -> (String, bool) {
+    let (label, unit, colour) = match stage.track {
+        Track::Lane(lane) => (lane.label(), lane.unit(), lane_colour(lane)),
+        Track::Targets => (work.label, work.unit, Color::Cyan),
+    };
+    let counts = format!("{}/{}", count(stage.done), count(stage.total));
+    let known = stage.measured && stage.total > 0;
+    let (shown, left) = match stage.left.filter(|_| known) {
+        Some(left) => (bar(stage.done as f64 / stage.total as f64, colour, look), Some(left)),
+        None => (wave(phase, colour, look), None),
+    };
+    let left = left.filter(|_| stage.done < stage.total);
+    let time = left.map(|left| format!("  {} left", duration(left))).unwrap_or_default();
+    let fine = !known || left.is_some_and(|left| left < MINUTE);
+    (format!("{label:>7} {shown} {counts:>11} {unit:<8}{time}").trim_end().to_owned(), fine)
+}
+
+/// The overall row: `overall [===>    ]  23.4%  1m 12s elapsed, 4m 05s left`, or a wave and no
+/// estimate while the time left is unknown.
+fn overall_row(view: &View, phase: usize, look: Look) -> (String, bool) {
+    let elapsed = duration(view.elapsed);
+    match (view.share, view.left) {
+        (Some(share), Some(left)) => (
+            format!(
+                "{:>7} {} {:>6}  {elapsed} elapsed, {} left",
+                "overall",
+                bar(share, Color::Green, look),
+                crate::format::percent(share),
+                duration(left)
+            ),
+            view.elapsed < MINUTE || left < MINUTE,
+        ),
+        _ => {
+            (format!("{:>7} {}  {elapsed} elapsed, no estimate yet", "overall", wave(phase, Color::Green, look)), true)
+        }
+    }
+}
+
+/// A target's stages: `extracted ✓, enriching 10/30, embedding 5/100`, then the step between
+/// stages it is on (`chunking`).
+fn stage_text(target: &Target, look: Look) -> String {
+    let mut parts: Vec<String> = target
+        .stages()
+        .into_iter()
+        .map(|(lane, state)| {
+            let colour = Style::new().fg(lane_colour(lane));
+            let (doing, done) = match lane {
+                Lane::Extract => ("extracting", "extracted"),
+                Lane::Enrich => ("enriching", "enriched"),
+                Lane::Embed => ("embedding", "embedded"),
+            };
+            match state {
+                StageState::Queued => look.paint("queued", Style::new().dim()),
+                StageState::Working {
+                    done,
+                    total,
+                } if lane != Lane::Extract => {
+                    format!("{} {}/{}", look.paint(doing, colour), count(done), count(total))
+                }
+                StageState::Working {
+                    ..
+                } => look.paint(doing, colour),
+                StageState::Done => {
+                    format!("{} {}", look.paint(done, colour), look.paint("✓", Style::new().green()))
+                }
+            }
+        })
+        .collect();
+    if target.finished.is_none() {
+        let step = match target.step() {
+            Some(Stage::Read) => Some("reading"),
+            Some(Stage::Chunk) => Some("chunking"),
+            Some(Stage::Write) => Some("writing"),
+            _ => None,
+        };
+        parts.extend(step.map(str::to_owned));
+    }
+    parts.join(", ")
+}
+
+/// One item line: a spinner (✓ or ✗ once finished), the clock since the item was queued, its
+/// title in italics cut to fit `width`, its pages and its stages.
+fn item_line(target: &Target, now: Instant, frame: usize, width: usize, look: Look) -> String {
+    let since = target.started.unwrap_or(now);
+    let (end, mark) = match target.finished {
+        Some((at, true)) => (at, look.paint("✓", Style::new().green())),
+        Some((at, false)) => (at, look.paint("✗", Style::new().red())),
+        None => (now, look.paint(&SPINNER[frame % SPINNER.len()].to_string(), Style::new().green())),
+    };
+    let clock = duration(end.saturating_duration_since(since));
+    let pages = if target.is_document() {
+        let approximate = if target.estimated {
+            "~"
+        } else {
+            ""
+        };
+        format!("  {approximate}{} p", count(u64::from(target.pages)))
     } else {
-        format!("{} ({} p): {doing}", target.label, page_count(target))
+        String::new()
+    };
+    let stages = stage_text(target, look);
+    let stages = if stages.is_empty() {
+        stages
+    } else {
+        format!("  {stages}")
+    };
+    let fixed = 2 + 6 + 2 + pages.chars().count() + console::measure_text_width(&stages);
+    let room = width.saturating_sub(fixed).max(MIN_TITLE);
+    let title = console::truncate_str(&target.label, room, "…");
+    let title = look.paint(&title, Style::new().italic());
+    let line = format!("{mark} {clock:>6}  {title}{pages}{stages}");
+    console::truncate_str(&line, width, "…").into_owned()
+}
+
+/// A finished line's age: `None` while it shows as it is, the fade's progress (0 to 1) while it
+/// fades, and `Some(1.0)` once it is to be removed.
+fn fading(target: &Target, now: Instant) -> Option<f64> {
+    let (at, _) = target.finished?;
+    let age = now.saturating_duration_since(at).checked_sub(HOLD)?;
+    Some((age.as_secs_f64() / FADE.as_secs_f64()).min(1.0))
+}
+
+/// What the display shows at one moment, and when to redraw it.
+#[derive(Debug, Default)]
+struct Frame {
+    /// The stage bars and the overall row.
+    rows: Vec<String>,
+    /// The item lines.
+    items: Vec<String>,
+    /// A shown time has tenths of a second, a wave moves or a line fades.
+    fine: bool,
+}
+
+/// The terminal display: the planning spinner, then the rows and item lines and the [`Meter`]
+/// behind them.
+struct Live {
+    multi: MultiProgress,
+    look: Look,
+    work: Work,
+    /// The terminal's rows and columns; fixed for tests.
+    size: Option<(usize, usize)>,
+    spinner: Option<ProgressBar>,
+    /// The stage bars and the overall row, top to bottom.
+    rows: Vec<ProgressBar>,
+    /// The item lines below them.
+    items: Vec<ProgressBar>,
+    meter: Meter,
+    /// The run has one target: only its line and the elapsed time are shown.
+    single: bool,
+    /// Ticks so far: the spinners' frame.
+    frame: usize,
+    /// The last redraw.
+    drawn: Option<Instant>,
+}
+
+/// A bar showing one line of text, drawn once it is added to the display.
+fn line_bar() -> ProgressBar {
+    let bar = ProgressBar::with_draw_target(None, ProgressDrawTarget::hidden());
+    bar.set_style(ProgressStyle::with_template("{msg}").unwrap_or_else(|_| ProgressStyle::default_bar()));
+    bar
+}
+
+/// The planning spinner: the step and the time it has taken so far.
+fn planning_spinner(look: Look) -> ProgressBar {
+    let template = if look.colors {
+        "{spinner:.green} {clock} {wide_msg}"
+    } else {
+        "{spinner} {clock} {wide_msg}"
+    };
+    let style = ProgressStyle::with_template(template).unwrap_or_else(|_| ProgressStyle::default_spinner()).with_key(
+        "clock",
+        |state: &ProgressState, out: &mut dyn std::fmt::Write| {
+            let _ = out.write_str(&duration(state.elapsed()));
+        },
+    );
+    let spinner = ProgressBar::with_draw_target(None, ProgressDrawTarget::hidden());
+    spinner.set_style(style);
+    spinner.set_message("starting");
+    spinner
+}
+
+/// Shows `lines` on `bars`, which start at `offset` in the display: adds bars or removes the
+/// extra ones from the end.
+fn show(multi: &MultiProgress, bars: &mut Vec<ProgressBar>, lines: Vec<String>, offset: usize) {
+    while bars.len() > lines.len() {
+        if let Some(bar) = bars.pop() {
+            bar.finish_and_clear();
+            multi.remove(&bar);
+        }
+    }
+    while bars.len() < lines.len() {
+        let bar = multi.insert(offset + bars.len(), line_bar());
+        bars.push(bar);
+    }
+    for (bar, line) in bars.iter().zip(lines) {
+        bar.set_message(line);
     }
 }
 
 impl Live {
     /// The display on stderr, registered so that log lines suspend it.
-    fn new(colors: bool) -> Self {
-        let live = Self::with_target(ProgressDrawTarget::stderr(), colors);
-        *ACTIVE.lock().unwrap_or_else(PoisonError::into_inner) = Some(live.multi.clone());
+    fn new(work: Work, look: Look) -> Self {
+        let live = Self::with_target(ProgressDrawTarget::stderr(), work, look, None);
+        *lock(&ACTIVE) = Some(live.multi.clone());
         live
     }
 
-    fn with_target(target: ProgressDrawTarget, colors: bool) -> Self {
+    fn with_target(target: ProgressDrawTarget, work: Work, look: Look, size: Option<(usize, usize)>) -> Self {
         let multi = MultiProgress::with_draw_target(target);
-        let spinner = hidden_bar(0);
-        spinner.set_style(style(if colors {
-            "{spinner:.green} {elapsed_precise} {wide_msg}"
-        } else {
-            "{spinner} {elapsed_precise} {wide_msg}"
-        }));
-        spinner.set_message("starting");
-        let spinner = multi.add(spinner);
-        spinner.enable_steady_tick(TICK);
+        let spinner = multi.add(planning_spinner(look));
         Self {
             multi,
-            colors,
+            look,
+            work,
+            size,
             spinner: Some(spinner),
-            overall: None,
-            lanes: BTreeMap::new(),
-            meter: Meter::default(),
+            rows: Vec::new(),
+            items: Vec::new(),
+            meter: Meter::new(work.concurrency),
             single: false,
+            frame: 0,
+            drawn: None,
         }
     }
 
-    fn clear(self) {
-        let bars = self.spinner.iter().chain(&self.overall).chain(self.lanes.values());
+    fn clear(mut self) {
+        self.drop_bars();
+        let _ = self.multi.clear();
+        *lock(&ACTIVE) = None;
+    }
+
+    /// Removes the spinner, rows and item lines.
+    fn drop_bars(&mut self) {
+        let bars = self.spinner.take().into_iter().chain(self.rows.drain(..)).chain(self.items.drain(..));
         for bar in bars {
             bar.finish_and_clear();
+            self.multi.remove(&bar);
         }
-        let _ = self.multi.clear();
-        *ACTIVE.lock().unwrap_or_else(PoisonError::into_inner) = None;
     }
 
-    fn bar_style(&self, colour: &str) -> ProgressStyle {
-        let bar = if self.colors {
-            format!("{{bar:{BAR_WIDTH}.{colour}}}")
-        } else {
-            format!("{{bar:{BAR_WIDTH}}}")
-        };
-        style(&format!("{{prefix:>8}} [{bar}] {{done:>6}}/{{total:<6}} {{wide_msg}}"))
-            .with_key("done", |state: &ProgressState, out: &mut dyn std::fmt::Write| {
-                let _ = out.write_str(&crate::format::count(state.pos()));
-            })
-            .with_key("total", |state: &ProgressState, out: &mut dyn std::fmt::Write| {
-                let _ = out.write_str(&crate::format::count(state.len().unwrap_or(0)));
-            })
-            .progress_chars("=> ")
+    /// A planning step: shown by the spinner, which returns once every planned target finished.
+    fn step(&mut self, text: &str) {
+        if self.spinner.is_none() && self.meter.planned_count() > 0 && self.meter.all_finished() {
+            self.drop_bars();
+            self.meter = Meter::new(self.work.concurrency);
+            self.spinner = Some(self.multi.add(planning_spinner(self.look)));
+        }
+        if let Some(spinner) = &self.spinner {
+            spinner.set_message(text.to_owned());
+        }
     }
 
-    fn planned(&mut self, targets: &[TargetWeight]) {
+    fn planned(&mut self, targets: &[TargetWeight], now: Instant) {
         if let Some(spinner) = self.spinner.take() {
             spinner.finish_and_clear();
             self.multi.remove(&spinner);
         }
-        self.meter.planned(targets, Instant::now());
-        if self.overall.is_none() {
-            let overall = hidden_bar(0);
-            // One document: its pages advance only at its end, so a spinner shows what it is doing.
-            self.single = self.meter.planned_count() == 1;
-            overall.set_style(if self.single {
-                style(if self.colors {
-                    "{spinner:.green} {elapsed_precise} {wide_msg}"
-                } else {
-                    "{spinner} {elapsed_precise} {wide_msg}"
-                })
+        self.meter.planned(targets, now);
+        self.single = self.meter.planned_count() == 1;
+        self.redraw(now);
+    }
+
+    /// The ticker's redraw: advances the spinners; returns when to tick again.
+    fn tick(&mut self, now: Instant) -> Duration {
+        self.frame += 1;
+        if let Some(spinner) = &self.spinner {
+            spinner.tick();
+            return if spinner.elapsed() < MINUTE {
+                FAST
             } else {
-                self.bar_style("green")
-            });
-            overall.set_prefix("overall");
-            let overall = self.multi.add(overall);
-            overall.enable_steady_tick(TICK);
-            self.overall = Some(overall);
+                SLOW
+            };
+        }
+        self.redraw(now)
+    }
+
+    /// Draws the display at `now`; returns when it next needs a redraw.
+    fn redraw(&mut self, now: Instant) -> Duration {
+        self.drawn = Some(now);
+        if self.spinner.is_some() {
+            return FAST;
+        }
+        let (height, width) = self.size.unwrap_or_else(terminal_size);
+        let frame = self.frame_at(now, height, width);
+        show(&self.multi, &mut self.rows, frame.rows, 0);
+        show(&self.multi, &mut self.items, frame.items, self.rows.len());
+        if frame.fine {
+            FAST
+        } else {
+            SLOW
         }
     }
 
-    fn refresh(&mut self, unit: &str) {
-        let Some(overall) = self.overall.clone() else {
-            return;
-        };
-        let now = Instant::now();
-        if self.single {
-            if let Some(target) = self.meter.targets().next() {
-                overall.set_message(activity(target, now));
-            }
-            return;
+    /// The lines at `now` for a terminal of `height` rows and `width` columns.
+    fn frame_at(&mut self, now: Instant, height: usize, width: usize) -> Frame {
+        if self.meter.planned_count() == 0 {
+            return Frame::default();
         }
         let view = self.meter.view(now);
-        for (lane, count) in Lane::ALL.into_iter().zip(view.lanes) {
-            let targets = self.meter.targets().filter(|target| target.in_lane(lane));
-            let names = if lane == Lane::Extract {
-                names(targets, |target| extracting(target, now))
-            } else {
-                in_flight(targets)
-            };
-            if !self.lanes.contains_key(&lane) && count.total > 0 {
-                let next = self.lanes.range((Bound::Excluded(lane), Bound::Unbounded)).next().map(|(_, bar)| bar);
-                let bar = hidden_bar(count.total);
-                bar.set_style(self.bar_style("cyan/blue"));
-                bar.set_prefix(lane.label());
-                let bar = self.multi.insert_before(next.unwrap_or(&overall), bar);
-                self.lanes.insert(lane, bar);
-            }
-            if let Some(bar) = self.lanes.get(&lane) {
-                bar.set_length(count.total);
-                bar.set_position(count.done.min(count.total));
-                bar.set_message(format!("{}  {names}", lane.unit()));
-            }
-        }
-        let left = view.left.map_or_else(
-            || "no estimate until a document completes".to_owned(),
-            |left| format!("about {} left", crate::format::duration(left)),
-        );
-        // Without lanes (eval), the overall bar names what is in flight.
-        let names = if self.lanes.is_empty() {
-            in_flight_labels(self.meter.targets())
+        let phase = (view.elapsed.as_millis() / FAST.as_millis()) as usize;
+        let mut fine = view.elapsed < MINUTE;
+        let mut rows = Vec::new();
+        if self.single {
+            rows.push(format!("{:>7} {}", "elapsed", duration(view.elapsed)));
         } else {
-            String::new()
-        };
-        overall.set_length(view.overall.total);
-        overall.set_position(view.overall.done.min(view.overall.total));
-        overall.set_message(format!("{unit}  {} elapsed, {left}  {names}", crate::format::duration(view.elapsed)));
+            for stage in &view.stages {
+                let (row, stage_fine) = stage_row(stage, &self.work, phase, self.look);
+                rows.push(row);
+                fine |= stage_fine;
+            }
+            let (row, overall_fine) = overall_row(&view, phase, self.look);
+            rows.push(row);
+            fine |= overall_fine;
+        }
+        let rows: Vec<String> =
+            rows.into_iter().map(|row| console::truncate_str(&row, width, "…").into_owned()).collect();
+        // One spare line for the cursor; at least one line for the items.
+        let room = height.saturating_sub(rows.len() + 1).max(1);
+        let items = self.item_lines(now, room, width, &mut fine);
+        Frame {
+            rows,
+            items,
+            fine,
+        }
     }
-}
 
-/// The labels of started targets, for displays without lanes.
-fn in_flight_labels<'a>(targets: impl Iterator<Item = &'a Target>) -> String {
-    targets.filter(|target| !target.label.is_empty()).map(|target| target.label.as_str()).collect::<Vec<_>>().join(", ")
+    /// The lines of the items in flight and of those still fading, in the order they started;
+    /// `+N more` when they need more than `room` lines.
+    fn item_lines(&self, now: Instant, room: usize, width: usize, fine: &mut bool) -> Vec<String> {
+        let shown: Vec<&Target> =
+            self.meter.started_targets().filter(|target| fading(target, now).is_none_or(|fade| fade < 1.0)).collect();
+        let visible = if shown.len() > room {
+            room - 1
+        } else {
+            shown.len()
+        };
+        let mut lines: Vec<String> = shown[..visible]
+            .iter()
+            .map(|target| {
+                let end = target.finished.map_or(now, |(at, _)| at);
+                *fine |= end.saturating_duration_since(target.started.unwrap_or(now)) < MINUTE;
+                match fading(target, now) {
+                    None => item_line(target, now, self.frame, width, self.look),
+                    Some(fade) => {
+                        *fine = true;
+                        let line = item_line(target, now, self.frame, width, Look::PLAIN);
+                        if self.look.greys {
+                            // From light grey towards the dark end of the 256-colour grey ramp.
+                            let grey = 252 - (fade * 16.0).round() as u8;
+                            self.look.paint(&line, Style::new().color256(grey))
+                        } else {
+                            self.look.paint(&line, Style::new().dim())
+                        }
+                    }
+                }
+            })
+            .collect();
+        if shown.len() > visible {
+            let more = format!("  +{} more", count((shown.len() - visible) as u64));
+            lines.push(self.look.paint(&more, Style::new().dim()));
+        }
+        lines
+    }
 }
 
 impl Progress for Reporter {
@@ -687,44 +1071,46 @@ impl Progress for Reporter {
     }
 
     fn planned(&self, targets: &[TargetWeight]) {
-        if self.is_live() {
-            self.update(|live| live.planned(targets));
-        }
+        self.update(|live, now| live.planned(targets, now));
     }
 
     fn started(&self, id: TargetId, label: &str) {
-        self.update(|live| {
-            if let Some(target) = live.meter.target_mut(id) {
-                target.label = short_label(&safe_text(label));
-            }
-        });
+        self.update(|live, now| live.meter.started(id, safe_text(label), now));
     }
 
     fn stage(&self, id: TargetId, stage: Stage) {
-        self.update(|live| live.meter.stage(id, stage, Instant::now()));
+        self.update(|live, now| live.meter.stage(id, stage, now));
     }
 
     fn parsing(&self, id: TargetId) {
-        self.update(|live| live.meter.parsing(id, Instant::now()));
+        self.update(|live, now| live.meter.parsing(id, now));
     }
 
     fn pages(&self, id: TargetId, pages: u32) {
-        self.update(|live| live.meter.pages(id, pages));
+        self.update(|live, _| live.meter.pages(id, pages));
     }
 
     fn queued(&self, id: TargetId, lane: Lane, units: u64) {
-        self.update(|live| live.meter.queued(id, lane, units));
+        self.update(|live, _| live.meter.queued(id, lane, units));
+    }
+
+    fn working(&self, id: TargetId, lane: Lane, units: u64) {
+        self.update(|live, now| live.meter.working(id, lane, units, now));
     }
 
     fn advance(&self, id: TargetId, lane: Lane, units: u64) {
-        self.update(|live| live.meter.advance(id, lane, units, Instant::now()));
+        self.update(|live, now| live.meter.advance(id, lane, units, now));
     }
 
-    fn finished(&self, id: TargetId, line: Option<&str>) {
+    fn reused(&self, id: TargetId, lane: Lane, units: u64) {
+        self.update(|live, _| live.meter.reused(id, lane, units));
+    }
+
+    fn finished(&self, id: TargetId, ok: bool, line: Option<&str>) {
         if let Some(line) = line {
             self.write_line(line);
         }
-        self.update(|live| live.meter.finished(id, Instant::now()));
+        self.update(|live, now| live.meter.finished(id, ok, now));
     }
 
     fn note(&self, line: &str) {
@@ -740,8 +1126,6 @@ impl Drop for Reporter {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-
     use super::*;
 
     /// A writer the test can read back.
@@ -759,22 +1143,48 @@ mod tests {
         }
     }
 
+    fn weight(id: TargetId, pages: u32, extract: bool, enrich: bool) -> TargetWeight {
+        TargetWeight {
+            id,
+            pages,
+            estimated: false,
+            extract,
+            enrich,
+            embed: true,
+        }
+    }
+
+    fn secs(seconds: u64) -> Duration {
+        Duration::from_secs(seconds)
+    }
+
+    fn millis(millis: u64) -> Duration {
+        Duration::from_millis(millis)
+    }
+
+    /// A display drawn nowhere, 40 rows by 100 columns.
+    fn hidden(look: Look, work: Work) -> Live {
+        Live::with_target(ProgressDrawTarget::hidden(), work, look, Some((40, 100)))
+    }
+
     #[test]
     fn plain_output_is_one_line_per_result_without_control_sequences() {
         let buffer = Shared::default();
-        let reporter = Reporter::plain(Box::new(buffer.clone()), "pages");
+        let reporter = Reporter::plain(Box::new(buffer.clone()));
         assert!(!reporter.is_live());
         reporter.step(Step::ListingLibrary);
-        reporter.planned(&[weight(0, 12, true), weight(1, 3, false)]);
+        reporter.planned(&[weight(0, 12, true, false), weight(1, 3, false, false)]);
         reporter.note("index: skip [SKIP0001] (not an indexable PDF or file unavailable)");
         reporter.started(0, "Paper [ABCD2345]");
         reporter.stage(0, Stage::Extract);
         reporter.advance(0, Lane::Extract, 12);
         reporter.stage(0, Stage::Enrich);
         reporter.queued(0, Lane::Enrich, 4);
-        reporter.finished(0, Some("index: index Paper [ABCD2345] 12 chunks (1.5s)"));
+        reporter.working(0, Lane::Enrich, 1);
+        reporter.reused(0, Lane::Enrich, 1);
+        reporter.finished(0, true, Some("index: index Paper [ABCD2345] 12 chunks (1.5s)"));
         reporter.started(1, "query 1: text");
-        reporter.finished(1, None);
+        reporter.finished(1, true, None);
         reporter.finish();
         let output = String::from_utf8(buffer.0.lock().expect("buffer").clone()).expect("utf-8");
         assert_eq!(
@@ -785,73 +1195,184 @@ mod tests {
         assert!(!output.contains('\u{1b}') && !output.contains('\r'), "no control sequences");
     }
 
-    fn weight(id: TargetId, pages: u32, extract: bool) -> TargetWeight {
-        TargetWeight {
-            id,
-            pages,
-            estimated: false,
-            extract,
-            enrich: false,
-            embed: true,
-            write: true,
+    /// The line of the first item at `now`.
+    fn first_item(live: &mut Live, now: Instant) -> Option<String> {
+        live.frame_at(now, 40, 100).items.into_iter().next()
+    }
+
+    #[test]
+    fn an_item_line_follows_its_document_through_the_stages() {
+        let t0 = Instant::now();
+        let mut live = hidden(Look::PLAIN, Work::default());
+        live.planned(&[weight(0, 30, true, true), weight(1, 10, true, true)], t0);
+        assert_eq!(first_item(&mut live, t0), None, "nothing started yet");
+        live.meter.started(0, "Optics notes [ABCD2345]".into(), t0);
+        live.meter.stage(0, Stage::Extract, t0);
+        let line = first_item(&mut live, t0 + millis(1500)).expect("a line");
+        assert!(line.starts_with("⠋   1.5s  Optics notes [ABCD2345]  30 p  queued"), "{line}");
+
+        live.meter.parsing(0, t0 + secs(2));
+        let line = first_item(&mut live, t0 + secs(3)).expect("a line");
+        assert!(line.ends_with("30 p  extracting"), "{line}");
+
+        live.meter.advance(0, Lane::Extract, 30, t0 + secs(4));
+        live.meter.stage(0, Stage::Chunk, t0 + secs(4));
+        let line = first_item(&mut live, t0 + secs(4)).expect("a line");
+        assert!(line.ends_with("extracted ✓, chunking"), "{line}");
+
+        live.meter.stage(0, Stage::Enrich, t0 + secs(5));
+        live.meter.queued(0, Lane::Enrich, 30);
+        live.meter.reused(0, Lane::Enrich, 10);
+        live.meter.stage(0, Stage::Embed, t0 + secs(6));
+        live.meter.queued(0, Lane::Embed, 100);
+        live.meter.working(0, Lane::Embed, 5, t0 + secs(6));
+        live.meter.advance(0, Lane::Embed, 5, t0 + secs(7));
+        let line = first_item(&mut live, t0 + secs(7)).expect("a line");
+        assert!(line.ends_with("extracted ✓, enriching 10/30, embedding 5/100"), "{line}");
+
+        live.meter.reused(0, Lane::Enrich, 20);
+        live.meter.reused(0, Lane::Embed, 95);
+        live.meter.stage(0, Stage::Write, t0 + secs(8));
+        let line = first_item(&mut live, t0 + secs(8)).expect("a line");
+        assert!(line.ends_with("extracted ✓, enriched ✓, embedded ✓, writing"), "{line}");
+
+        live.meter.finished(0, true, t0 + secs(9));
+        let finished = first_item(&mut live, t0 + secs(9)).expect("a line");
+        assert!(finished.starts_with("✓   9.0s  Optics notes"), "{finished}");
+        assert!(finished.ends_with("extracted ✓, enriched ✓, embedded ✓"), "{finished}");
+        // The clock has stopped while the line fades; then the line is gone.
+        let fading = first_item(&mut live, t0 + secs(9) + HOLD + millis(500)).expect("still shown");
+        assert_eq!(fading, finished);
+        assert_eq!(first_item(&mut live, t0 + secs(9) + HOLD + FADE), None);
+    }
+
+    #[test]
+    fn a_finished_line_fades_through_greys_or_dims() {
+        let t0 = Instant::now();
+        for (look, escape) in [
+            (
+                Look {
+                    colors: true,
+                    greys: true,
+                },
+                "\u{1b}[38;5;",
+            ),
+            (
+                Look {
+                    colors: true,
+                    greys: false,
+                },
+                "\u{1b}[2m",
+            ),
+        ] {
+            let mut live = hidden(look, Work::default());
+            live.planned(&(0..2).map(TargetWeight::plain).collect::<Vec<_>>(), t0);
+            live.meter.started(0, "query".into(), t0);
+            live.meter.finished(0, false, t0 + secs(1));
+            let held = first_item(&mut live, t0 + secs(1)).expect("a line");
+            assert!(held.contains("✗") && !held.starts_with(escape), "{held:?}");
+            let early = first_item(&mut live, t0 + secs(1) + HOLD + millis(100)).expect("a line");
+            let late = first_item(&mut live, t0 + secs(1) + HOLD + millis(900)).expect("a line");
+            assert!(early.starts_with(escape) && late.starts_with(escape), "{early:?}");
+            if look.greys {
+                assert_ne!(early, late, "the grey darkens");
+            }
         }
     }
 
     #[test]
-    fn the_display_adds_a_bar_per_lane_with_work() {
-        let mut live = Live::with_target(ProgressDrawTarget::hidden(), false);
-        live.planned(&[weight(0, 3, true), weight(1, 10, false)]);
-        live.meter.stage(0, Stage::Extract, Instant::now());
-        live.meter.parsing(0, Instant::now());
-        live.meter.queued(1, Lane::Embed, 40);
-        live.refresh("pages");
-        assert_eq!(live.lanes.keys().copied().collect::<Vec<_>>(), [Lane::Extract, Lane::Embed, Lane::Write]);
+    fn the_item_list_fits_the_terminal_height() {
+        let t0 = Instant::now();
+        let mut live = hidden(Look::PLAIN, Work::default());
+        live.planned(&(0..10).map(|id| weight(id, 10, true, false)).collect::<Vec<_>>(), t0);
+        for id in 0..10 {
+            live.meter.started(id, format!("Paper {id}"), t0);
+        }
+        // Extract and embed bars and the overall row leave four lines in eight rows.
+        let frame = live.frame_at(t0, 8, 100);
+        assert_eq!(frame.rows.len(), 3);
+        assert_eq!(frame.items.len(), 4);
+        assert!(frame.items[0].contains("Paper 0") && frame.items[2].contains("Paper 2"), "{:?}", frame.items);
+        assert_eq!(frame.items[3], "  +7 more");
+        // A narrow terminal cuts titles first, then the lines.
+        let narrow = live.frame_at(t0, 40, 30);
+        assert!(narrow.rows.iter().chain(&narrow.items).all(|line| console::measure_text_width(line) <= 30));
+    }
+
+    #[test]
+    fn bars_wave_until_their_stage_is_measured() {
+        let t0 = Instant::now();
+        let mut live = hidden(Look::PLAIN, Work::default());
+        live.planned(&[weight(0, 10, true, false), weight(1, 30, true, false)], t0);
+        live.meter.started(0, "Paper".into(), t0);
+        live.meter.stage(0, Stage::Extract, t0);
+        live.meter.parsing(0, t0);
+        let frame = live.frame_at(t0 + secs(5), 40, 100);
+        assert!(frame.rows.iter().all(|row| row.contains('▁') && !row.contains(" left")), "{:#?}", frame.rows);
+        // The wave moves.
+        assert_ne!(live.frame_at(t0 + secs(5) + FAST, 40, 100).rows, frame.rows);
+
+        live.meter.pages(0, 10);
+        live.meter.advance(0, Lane::Extract, 10, t0 + secs(20));
+        let frame = live.frame_at(t0 + secs(20), 40, 100);
+        assert!(frame.rows[0].contains("=>") && frame.rows[0].ends_with("1m 00s left"), "{:#?}", frame.rows);
+        assert!(frame.rows[1].contains('▁'), "embedding has received nothing: {:#?}", frame.rows);
+    }
+
+    #[test]
+    fn one_document_shows_its_line_and_the_elapsed_time() {
+        let t0 = Instant::now();
+        let mut live = hidden(Look::PLAIN, Work::default());
+        live.planned(&[weight(0, 300, true, false)], t0);
+        live.meter.started(0, "Thesis".into(), t0);
+        live.meter.stage(0, Stage::Extract, t0);
+        live.meter.parsing(0, t0);
+        let frame = live.frame_at(t0 + millis(8300), 40, 100);
+        assert_eq!(frame.rows, ["elapsed 8.3s"]);
+        assert!(frame.items[0].ends_with("Thesis  300 p  extracting"), "{:?}", frame.items);
+    }
+
+    #[test]
+    fn the_display_redraws_faster_while_times_show_tenths() {
+        let t0 = Instant::now();
+        let work = Work::default().targets("search", "queries");
+        let mut live = hidden(Look::PLAIN, work);
+        live.planned(&(0..2).map(TargetWeight::plain).collect::<Vec<_>>(), t0);
+        live.meter.started(0, "query 1".into(), t0);
+        live.meter.finished(0, true, t0 + secs(120));
+        live.meter.started(1, "query 2".into(), t0 + secs(120));
+        assert!(live.frame_at(t0 + secs(130), 40, 100).fine, "query 2 has run for 10 s");
+        let frame = live.frame_at(t0 + secs(200), 40, 100);
+        assert!(!frame.fine, "every shown time is a minute or more: {frame:#?}");
+        assert!(frame.rows[0].starts_with(" search [============>"), "{:#?}", frame.rows);
+    }
+
+    #[test]
+    fn the_display_adds_and_removes_its_lines() {
+        let t0 = Instant::now();
+        let mut live = hidden(Look::PLAIN, Work::default());
+        live.step("listing the Zotero library");
+        assert!(live.spinner.is_some());
+        live.planned(&[weight(0, 3, true, false), weight(1, 10, false, false)], t0);
+        assert!(live.spinner.is_none());
+        live.meter.started(0, "First".into(), t0);
+        live.meter.started(1, "Second".into(), t0);
+        live.redraw(t0);
+        assert_eq!((live.rows.len(), live.items.len()), (3, 2));
+        live.meter.finished(0, true, t0 + secs(1));
+        live.meter.finished(1, true, t0 + secs(1));
+        assert_eq!(live.tick(t0 + secs(1)), FAST, "the lines fade");
+        assert_eq!(live.items.len(), 2);
+        live.redraw(t0 + secs(1) + HOLD + FADE);
+        assert_eq!(live.items.len(), 0, "faded lines are removed");
+        // A planning step after the run brings the spinner back.
+        live.step("looking for open-access PDFs");
+        assert!(live.spinner.is_some() && live.rows.is_empty());
         live.clear();
     }
 
-    #[test]
-    fn one_document_shows_its_step_instead_of_page_bars() {
-        let mut live = Live::with_target(ProgressDrawTarget::hidden(), false);
-        live.planned(&[weight(0, 30, true)]);
-        let now = Instant::now();
-        live.meter.stage(0, Stage::Extract, now);
-        live.refresh("pages");
-        assert!(live.lanes.is_empty());
-        let target = live.meter.targets().next().map(|target| activity(target, now));
-        assert_eq!(target.as_deref(), Some("waiting for MinerU"));
-
-        live.meter.parsing(0, now);
-        live.meter.pages(0, 30);
-        live.meter.advance(0, Lane::Extract, 30, now);
-        live.meter.stage(0, Stage::Embed, now);
-        live.meter.queued(0, Lane::Embed, 80);
-        live.meter.advance(0, Lane::Embed, 20, now);
-        live.refresh("pages");
-        assert!(live.lanes.is_empty());
-        let target = live.meter.targets().next().map(|target| activity(target, now));
-        assert_eq!(target.as_deref(), Some("embedding 20/80"));
-        live.clear();
-    }
-
-    #[test]
-    fn lanes_name_up_to_three_targets_in_flight() {
-        let target = |label: &str, pages, estimated| {
-            let mut target = Target::default();
-            target.label = label.to_owned();
-            target.pages = pages;
-            target.estimated = estimated;
-            target
-        };
-        let targets = [target("Optics notes", 12, false), target("Thesis", 300, true), target("A", 1, false)];
-        assert_eq!(in_flight(targets.iter()), "Optics notes (12 p), Thesis (~300 p), A (1 p)");
-        let more = [target("B", 2, false), target("C", 3, false)];
-        assert_eq!(in_flight(targets.iter().chain(&more)), "Optics notes (12 p), Thesis (~300 p), A (1 p), +2 more");
-        assert_eq!(short_label(&"x".repeat(40)).chars().count(), LABEL_CHARS);
-    }
-
-    #[test]
-    fn header_names_the_configuration_and_concurrency_without_credentials() {
-        let summary = ConfigSummary {
+    fn summary() -> ConfigSummary {
+        ConfigSummary {
             file: Some("/home/u/.config/laboro/config.toml".into()),
             zotero_library: "users/0".into(),
             zotero_local_api: "http://localhost:23119/api/".into(),
@@ -863,41 +1384,69 @@ mod tests {
                     url: "http://localhost:11434/v1".into(),
                     dimensions: None,
                     concurrency: 4,
+                    batch_size: 32,
                 },
             )]),
-            indexes: BTreeMap::from([(
-                "main".to_owned(),
-                IndexSummary {
-                    collection: "laboro_main".into(),
-                    vectors: vec!["body".into(), "keywords".into()],
-                },
-            )]),
+            indexes: BTreeMap::from([
+                (
+                    "main".to_owned(),
+                    IndexSummary {
+                        collection: "laboro_main".into(),
+                        vectors: vec!["body".into(), "keywords".into()],
+                        details: vec!["qwen3, context: title, headings".into(), "bm25 (english)".into()],
+                    },
+                ),
+                (
+                    "papers".to_owned(),
+                    IndexSummary {
+                        collection: "laboro_papers".into(),
+                        vectors: vec!["paper".into()],
+                        details: vec!["qwen3, document: title, abstractNote".into()],
+                    },
+                ),
+            ]),
             mineru_url: "http://127.0.0.1:8000/".into(),
             mineru_tier: "standard".into(),
             mineru_concurrency: 2,
             enrichment_model: None,
             enrichment_concurrency: None,
             profiles: vec!["hybrid".into(), "notation".into()],
-        };
+        }
+    }
+
+    #[test]
+    fn header_shows_indexes_and_endpoints_as_trees_without_credentials() {
+        let summary = summary();
         assert_eq!(
-            summary.header("laboro index eval"),
+            summary.header_within("laboro index eval", None),
             "laboro index eval\n\
              \x20 configuration  /home/u/.config/laboro/config.toml\n\
              \x20 zotero         library users/0, local API http://localhost:23119/api/\n\
              \x20 qdrant         http://localhost:6334/\n\
-             \x20 indexes        main: collection laboro_main (body, keywords)\n\
-             \x20 embeddings     qwen3: qwen3-embedding:0.6b at http://localhost:11434/v1 (native dimensions), 4 in \
-             flight\n\
-             \x20 mineru         http://127.0.0.1:8000/, tier standard, 2 in flight\n\
+             \x20 indexes\n\
+             \x20 ├─ main → laboro_main\n\
+             \x20 │  ├─ body      qwen3, context: title, headings\n\
+             \x20 │  └─ keywords  bm25 (english)\n\
+             \x20 └─ papers → laboro_papers\n\
+             \x20    └─ paper  qwen3, document: title, abstractNote\n\
+             \x20 embeddings\n\
+             \x20 └─ qwen3  qwen3-embedding:0.6b at http://localhost:11434/v1, batch 32, 4 at a time\n\
+             \x20 mineru         http://127.0.0.1:8000/, tier standard, 2 at a time\n\
              \x20 enrichment     off\n\
              \x20 profiles       hybrid, notation\n"
         );
-        let enriched = ConfigSummary {
-            enrichment_model: Some("gemma4:e2b".into()),
-            enrichment_concurrency: Some(8),
-            ..summary
-        };
-        assert!(enriched.header("t").contains("  enrichment     gemma4:e2b, 8 in flight\n"));
+        let narrow = summary.header_within("laboro index eval", Some(40));
+        assert!(narrow.lines().all(|line| console::measure_text_width(line) <= 40), "{narrow}");
+        assert!(narrow.contains("  └─ qwen3  qwen3-embedding:0.6b at htt…\n"), "{narrow}");
+        assert_eq!(
+            summary.concurrency(),
+            Concurrency {
+                extract: 2,
+                enrich: 1,
+                embed: 4,
+                targets: 1,
+            }
+        );
     }
 
     #[test]

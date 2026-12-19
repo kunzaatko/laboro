@@ -42,14 +42,24 @@ const SEARCH_LIMIT: usize = 50;
 /// Item types that are never added or enriched.
 const NOT_REGULAR: [&str; 3] = ["attachment", "note", "annotation"];
 
-/// What an operation is doing, for a spinner.
+/// What an operation is doing, for a spinner or, while identifiers are looked up, a live list.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Phase {
+pub(crate) enum Phase<'a> {
     ReadingSchema,
     ReadingItems,
     LookingUp {
         done: usize,
         total: usize,
+    },
+    /// The lookup at `slot` (counted from 0 within the [`Phase::LookingUp`] total) started.
+    Looking {
+        slot: usize,
+        identifier: &'a str,
+    },
+    /// The lookup at `slot` ended; `found` unless it failed or found nothing.
+    Looked {
+        slot: usize,
+        found: bool,
     },
     CheckingLibrary {
         done: usize,
@@ -71,7 +81,7 @@ pub(crate) enum Phase {
     OpeningWriter,
 }
 
-impl fmt::Display for Phase {
+impl fmt::Display for Phase<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::ReadingSchema => f.write_str("reading the Zotero item schema"),
@@ -80,6 +90,13 @@ impl fmt::Display for Phase {
                 done,
                 total,
             } => write!(f, "looking up identifiers {done}/{total}"),
+            Self::Looking {
+                identifier,
+                ..
+            } => write!(f, "looking up {identifier}"),
+            Self::Looked {
+                ..
+            } => f.write_str("looked up an identifier"),
             Self::CheckingLibrary {
                 done,
                 total,
@@ -584,8 +601,12 @@ pub(crate) async fn lookup(
         total,
     });
     let read = &read;
-    let mut lookups = futures::stream::iter(pending)
-        .map(|(index, identifier)| async move {
+    let mut lookups = futures::stream::iter(pending.into_iter().enumerate())
+        .map(|(slot, (index, identifier))| async move {
+            progress(Phase::Looking {
+                slot,
+                identifier: &identifier.to_string(),
+            });
             let looked = match translate(translator, catalog, &identifier, request.refresh).await {
                 Ok(translation) => {
                     let identifiers = work_identifiers(&identifier, &translation);
@@ -600,6 +621,10 @@ pub(crate) async fn lookup(
                 }
                 Err(error) => Err(error),
             };
+            progress(Phase::Looked {
+                slot,
+                found: looked.as_ref().is_ok_and(|looked| looked.duplicates.is_ok()),
+            });
             (index, identifier, looked)
         })
         .buffered(translator.concurrency().max(1));
@@ -1236,9 +1261,17 @@ async fn translate_all(
         done: 0,
         total,
     });
-    let mut stream = futures::stream::iter(identifiers)
-        .map(|identifier| async move {
+    let mut stream = futures::stream::iter(identifiers.into_iter().enumerate())
+        .map(|(slot, identifier)| async move {
+            progress(Phase::Looking {
+                slot,
+                identifier: &identifier.to_string(),
+            });
             let translated = translate(translator, catalog, &identifier, refresh).await;
+            progress(Phase::Looked {
+                slot,
+                found: translated.is_ok(),
+            });
             (identifier, translated)
         })
         .buffered(translator.concurrency().max(1));

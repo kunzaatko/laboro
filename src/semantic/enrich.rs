@@ -187,7 +187,8 @@ impl Enricher {
 
     /// Sets `enrichment` on every chunk a configured target applies to. Requests run concurrently
     /// within the enricher's shared limit; outputs keep the chunk and target order. `progress`
-    /// sees one [`Lane::Enrich`] unit per chunk target, whether answered by a request or the cache.
+    /// sees one [`Lane::Enrich`] unit per chunk target: [`Progress::working`] and
+    /// [`Progress::advance`] around a request, [`Progress::reused`] for a cache hit.
     pub(crate) async fn enrich(
         &self,
         title: &str,
@@ -210,18 +211,22 @@ impl Enricher {
                 let input = user_prompt(target, title, view, index, self.config.window_chars);
                 let key = self.cache_key(target, &input);
                 let result = match self.cache.get(&key).await? {
-                    Some(cached) => (index, cached, None),
+                    Some(cached) => {
+                        progress.reused(id, Lane::Enrich, 1);
+                        (index, cached, None)
+                    }
                     None => {
-                        let (output, reported) = self.complete(&input).await?;
+                        let (output, reported) =
+                            self.complete(&input, &|| progress.working(id, Lane::Enrich, 1)).await?;
                         let cached = Cached {
                             output,
                             usage: EnrichmentUsage::of(&reported),
                         };
                         self.cache.put(&key, &cached).await?;
+                        progress.advance(id, Lane::Enrich, 1);
                         (index, cached, Some(reported))
                     }
                 };
-                progress.advance(id, Lane::Enrich, 1);
                 Ok::<_, EnrichError>(result)
             })
             .buffered(self.config.concurrency.max(1))
@@ -264,13 +269,14 @@ impl Enricher {
     }
 
     /// One chat completion, retried like embedding requests on transport errors, 429 and 5xx,
-    /// inside one slot of the shared request limit.
-    async fn complete(&self, input: &str) -> Result<(String, Reported), EnrichError> {
+    /// inside one slot of the shared request limit; `sent` is called once the slot is taken.
+    async fn complete(&self, input: &str, sent: &(dyn Fn() + Sync)) -> Result<(String, Reported), EnrichError> {
         let _slot = self
             .requests
             .acquire()
             .await
             .map_err(|error| EnrichError::Transport(format!("request limit closed: {error}")))?;
+        sent();
         let mut attempt = 0;
         loop {
             match self.request(input).await {

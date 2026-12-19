@@ -7,8 +7,10 @@
 //!
 //! Targets run concurrently, so every target event carries the target's [`TargetId`]. Work is
 //! weighted: [`Progress::planned`] announces each target's pages, and each [`Lane`] counts its
-//! own units (pages, enrichment requests, chunks, attachments) through [`Progress::queued`] and
-//! [`Progress::advance`].
+//! own units (pages, enrichment requests, chunks) through [`Progress::queued`] and
+//! [`Progress::advance`]. A display times the work from [`Progress::working`], sent when a
+//! request gets its slot of the service's limit, so that waiting in a queue is not counted as
+//! work; units answered from a cache arrive through [`Progress::reused`].
 
 use std::fmt;
 
@@ -24,19 +26,16 @@ pub(crate) enum Lane {
     Enrich,
     /// Embedding; counts chunks.
     Embed,
-    /// Qdrant writes; counts attachments.
-    Write,
 }
 
 impl Lane {
-    pub(crate) const ALL: [Self; 4] = [Self::Extract, Self::Enrich, Self::Embed, Self::Write];
+    pub(crate) const ALL: [Self; 3] = [Self::Extract, Self::Enrich, Self::Embed];
 
     pub(crate) const fn label(self) -> &'static str {
         match self {
             Self::Extract => "extract",
             Self::Enrich => "enrich",
             Self::Embed => "embed",
-            Self::Write => "write",
         }
     }
 
@@ -46,7 +45,6 @@ impl Lane {
             Self::Extract => "pages",
             Self::Enrich => "requests",
             Self::Embed => "chunks",
-            Self::Write => "attachments",
         }
     }
 }
@@ -65,8 +63,20 @@ pub(crate) struct TargetWeight {
     pub(crate) enrich: bool,
     /// The target's chunks are embedded.
     pub(crate) embed: bool,
-    /// The target is written to Qdrant (one unit of the write lane).
-    pub(crate) write: bool,
+}
+
+impl TargetWeight {
+    /// A target without pages or stages: an `eval` query, an identifier to look up.
+    pub(crate) const fn plain(id: TargetId) -> Self {
+        Self {
+            id,
+            pages: 1,
+            estimated: false,
+            extract: false,
+            enrich: false,
+            embed: false,
+        }
+    }
 }
 
 /// The stage of one target.
@@ -84,14 +94,13 @@ pub(crate) enum Stage {
 }
 
 impl Stage {
-    /// The lane whose bar lists targets in this stage.
+    /// The lane whose units this stage works on.
     pub(crate) const fn lane(self) -> Option<Lane> {
         match self {
             Self::Extract => Some(Lane::Extract),
             Self::Enrich => Some(Lane::Enrich),
             Self::Embed => Some(Lane::Embed),
-            Self::Write => Some(Lane::Write),
-            Self::Read | Self::Chunk => None,
+            Self::Read | Self::Chunk | Self::Write => None,
         }
     }
 }
@@ -180,10 +189,15 @@ pub(crate) trait Progress: Sync {
     fn pages(&self, _id: TargetId, _pages: u32) {}
     /// The target adds `units` of work to `lane` (known once it is chunked).
     fn queued(&self, _id: TargetId, _lane: Lane, _units: u64) {}
+    /// A request for `units` of the target's work in `lane` got its slot of the service's limit
+    /// and was sent; its [`Progress::advance`] follows when it is answered.
+    fn working(&self, _id: TargetId, _lane: Lane, _units: u64) {}
     /// The target completed `units` of work in `lane`.
     fn advance(&self, _id: TargetId, _lane: Lane, _units: u64) {}
-    /// The target is done; `line` is its result line, when it has one.
-    fn finished(&self, _id: TargetId, _line: Option<&str>) {}
+    /// `units` of the target's work in `lane` were answered from a cache, without a request.
+    fn reused(&self, _id: TargetId, _lane: Lane, _units: u64) {}
+    /// The target is done, `ok` unless it failed; `line` is its result line, when it has one.
+    fn finished(&self, _id: TargetId, _ok: bool, _line: Option<&str>) {}
     /// A line that is not a target result: skips, failed lookups, deletion notices, plan rows.
     fn note(&self, _line: &str) {}
 }

@@ -25,7 +25,7 @@ use anyhow::Context as _;
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
-use crate::semantic::embedding::EmbeddingClient;
+use crate::semantic::embedding::{Batch, EmbeddingClient};
 use crate::semantic::embedding_cache::{self, EmbeddingCache, Entry};
 use crate::semantic::enrich::{EnrichStats, Enricher, EnrichmentConfig};
 use crate::semantic::extract::{
@@ -887,7 +887,8 @@ pub(crate) async fn run<S: IndexingSource>(
                 enrichment,
                 elapsed: finished.started.elapsed(),
             };
-            progress.finished(finished.id, Some(&outcome.line()));
+            let ok = outcome.indexes.iter().all(|index| index.result.is_ok());
+            progress.finished(finished.id, ok, Some(&outcome.line()));
         },
     )
     .await;
@@ -967,7 +968,6 @@ async fn weigh<S: IndexingSource>(
                 extract: item.needs_extraction(),
                 enrich: enrich && item.needs_embedding(),
                 embed: item.needs_embedding(),
-                write: true,
             }
         })
         .collect()
@@ -1024,12 +1024,13 @@ type Computed = Option<(VectorValue, VectorUsage)>;
 
 impl Vectors<'_> {
     /// The vector's value for each text (`None` stays `None`), grouped as given: one cache entry
-    /// per group; and what the requests spent. `embedded` counts the texts sent to the endpoint.
+    /// per group; and what the requests spent. `progress` hears of the texts taken from the cache
+    /// and of every request.
     async fn values(
         &self,
         vector: &VectorConfig,
         groups: Vec<Vec<Option<String>>>,
-        embedded: &(dyn Fn(usize) + Sync),
+        progress: &(dyn Fn(Batch) + Sync),
     ) -> anyhow::Result<(Vec<Vec<Computed>>, Tally)> {
         let embedding = match &vector.kind {
             VectorKind::Bm25(config) => {
@@ -1063,7 +1064,7 @@ impl Vectors<'_> {
             .map(|group| group.iter().flatten().map(|text| format!("{}{text}", endpoint.document_prefix)).collect())
             .collect();
         let vector_id = embedding_cache::vector_id(&endpoint.identity());
-        let (entries, spent) = embed_cached(self.cache, &vector_id, client, texts, embedded).await?;
+        let (entries, spent) = embed_cached(self.cache, &vector_id, client, texts, progress).await?;
         let values = groups
             .into_iter()
             .zip(entries)
@@ -1089,7 +1090,7 @@ async fn embed_cached(
     vector_id: &str,
     client: &EmbeddingClient,
     groups: Vec<Vec<String>>,
-    embedded: &(dyn Fn(usize) + Sync),
+    progress: &(dyn Fn(Batch) + Sync),
 ) -> anyhow::Result<(Vec<Entry>, Tally)> {
     let ids: Vec<String> = groups.iter().map(|group| embedding_cache::content_id(group)).collect();
     let lookup = {
@@ -1111,11 +1112,15 @@ async fn embed_cached(
         .context("embedding cache task failed")?
     };
     let missing: Vec<usize> = lookup.iter().enumerate().filter(|(_, hit)| hit.is_none()).map(|(at, _)| at).collect();
+    let cached: usize = groups.iter().zip(&lookup).filter(|(_, hit)| hit.is_some()).map(|(group, _)| group.len()).sum();
+    if cached > 0 {
+        progress(Batch::Cached(cached));
+    }
     if missing.is_empty() {
         return Ok((lookup.into_iter().flatten().collect(), Tally::default()));
     }
     let texts: Vec<String> = missing.iter().flat_map(|at| groups[*at].iter().cloned()).collect();
-    let embedded = client.embed_with(&texts, embedded).await?;
+    let embedded = client.embed_with(&texts, progress).await?;
     let mut fresh = embedded.vectors.into_iter().zip(embedded.shares);
     let mut results = lookup;
     let mut written = Vec::new();
@@ -1163,9 +1168,9 @@ impl Composer<'_> {
         index: &IndexConfig,
         vector: &VectorConfig,
         groups: Vec<Vec<Option<String>>>,
-        embedded: &(dyn Fn(usize) + Sync),
+        progress: &(dyn Fn(Batch) + Sync),
     ) -> anyhow::Result<Vec<Vec<Computed>>> {
-        let (values, spent) = self.vectors.values(vector, groups, embedded).await?;
+        let (values, spent) = self.vectors.values(vector, groups, progress).await?;
         if let (
             VectorKind::Dense {
                 embedding,
@@ -1277,8 +1282,13 @@ impl Composer<'_> {
             if vector.is_dense() {
                 progress.queued(id, Lane::Embed, texts.iter().flatten().count() as u64);
             }
+            let report = |batch: Batch| match batch {
+                Batch::Cached(count) => progress.reused(id, Lane::Embed, count as u64),
+                Batch::Sent(count) => progress.working(id, Lane::Embed, count as u64),
+                Batch::Embedded(count) => progress.advance(id, Lane::Embed, count as u64),
+            };
             let computed = self
-                .values(config, vector, vec![texts], &|count| progress.advance(id, Lane::Embed, count as u64))
+                .values(config, vector, vec![texts], &report)
                 .await
                 .with_context(|| format!("vector {}", vector.name))?;
             for (slot, value) in values.iter_mut().zip(computed.into_iter().flatten()) {
@@ -1468,7 +1478,6 @@ impl<S: IndexingSource> Run<'_, S> {
             };
             results.push((index.index, index.action, updated.await.map_err(|error| format!("{error:#}"))));
         }
-        progress.advance(id, Lane::Write, 1);
         Ok(Written {
             indexes: results,
             enrichment,
@@ -1777,6 +1786,10 @@ mod tests {
             fn advance(&self, _id: TargetId, lane: Lane, units: u64) {
                 self.0.lock().expect("lock").push((lane, "advance", units));
             }
+
+            fn reused(&self, _id: TargetId, lane: Lane, units: u64) {
+                self.0.lock().expect("lock").push((lane, "reused", units));
+            }
         }
 
         struct Fixture {
@@ -1976,9 +1989,12 @@ mod tests {
             assert_eq!(ids.len(), 2 * chunks, "point IDs are distinct across indexes");
             mock.assert_calls(chunks);
             let events = recorder.0.into_inner().expect("lock");
-            let advanced: u64 =
-                events.iter().filter(|(_, kind, _)| *kind == "advance").map(|(_, _, units)| units).sum();
-            assert_eq!(advanced, chunks as u64, "index b's identical texts come from the cache");
+            let sum = |kind: &str| -> u64 {
+                events.iter().filter(|(_, event, _)| *event == kind).map(|(_, _, units)| units).sum()
+            };
+            assert_eq!(sum("advance"), chunks as u64, "index a's texts are embedded");
+            assert_eq!(sum("reused"), chunks as u64, "index b's identical texts come from the cache");
+            assert_eq!(sum("queued"), 2 * chunks as u64, "every text is queued once per index");
 
             // A rebuild (or a new index with the same vector) re-embeds nothing, spends nothing and
             // records the cached usage.
