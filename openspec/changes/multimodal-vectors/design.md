@@ -22,15 +22,22 @@ A new enrichment target `elements` asks the chat model to describe each equation
 
 ### D3. Adapters declare capabilities
 
-| Adapter | Dense text | Dense image | Multivector | Sparse | Rerank |
-|---|---|---|---|---|---|
-| `openai` | yes | with `image_input = "chat"` (vLLM) | no | no | no |
-| `jina` | yes | yes | yes (text, image) | no | yes |
-| `voyage` | yes | yes (multimodal) | no | no | yes |
-| `cohere` | yes | yes | no | no | yes |
-| `tei` | yes | no | no | yes (SPLADE) | yes |
+Checked against each provider's API reference on 2026-12-19 (task 2.1; sources in the research notes of that date):
 
-Verify each row against the provider's current API before implementing its phase. Configuration validation uses the table: an `image` vector on an adapter without image support fails at load, naming both.
+| Adapter | Dense text | Dense image | Multivector | Sparse | Rerank response |
+|---|---|---|---|---|---|
+| `openai` | yes | no (OpenAI takes text only) | no | no | `results[].relevance_score` |
+| `vllm` | yes | `messages` on `/v1/embeddings` (model chat template) | `POST /pooling`, `task = "token_embed"` (ColBERT, ColPali, ColQwen) | no (BGE-M3 token weights need the tokenizer) | `results[].relevance_score` |
+| `jina` | yes | `{"image": …}` (v4, v5, clip-v2) | `return_multivector` (v4: text and images; colbert-v2: text) | no | `results[].relevance_score` |
+| `voyage` | yes | `/v1/multimodalembeddings`, data URLs | no | no | `data[].relevance_score` |
+| `cohere` | yes | `/v2/embed` `images`, data URIs | no | no | `results[].relevance_score` |
+| `tei` | yes | no | no | `/embed_sparse` (SPLADE) | bare array of `{index, score}` |
+
+- **Query side:** image and multivector models embed the text query with the same model and endpoint; only the query flag differs (`task` for Jina, `input_type` for Voyage and Cohere, the checkpoint's own prompt for vLLM).
+- **Rerank shapes:** the reranker reads three response shapes by adapter. Today it reads only `results[]` with `relevance_score`, which Voyage and TEI do not return.
+- **Not adapters:** Ollama serves text embeddings only. Infinity v3 and llama.cpp mirror the `tei` and `vllm` shapes, and their licences or model support are left to the user.
+
+Configuration validation uses the table: an `image` vector on an adapter without image support fails at load, naming both.
 
 ### D4. Multivectors only rescore
 
@@ -41,14 +48,17 @@ Multivectors are large: one vector per token or image patch, so a ColPali page i
 
 ### D5. Page images: render locally
 
-Page points need page images, and MinerU's result has figure crops only.
+MinerU 4.4.6 returns no page renders: its result ZIP holds `markdown.md`, the JSON files and `images/` with figure, chart, table and equation crops only, and `/v1/tasks` has no render option. So page images need a renderer in Laboro.
 
-Options:
-- **(a)** A PDF renderer in Laboro. `pdfium-render` needs a pdfium library on the machine; a pure-Rust renderer avoids that, but its rendering quality must be checked.
-- **(b)** A MinerU option that returns page renders, if MinerU 4.x offers one.
-- **(c)** Leave page images to a later change and ship page text points only.
+| Crate | Licence | Fit |
+|---|---|---|
+| `hayro` 0.10 | Apache-2.0 OR MIT | Pure Rust, no system library, MSRV 1.92; robustness on hostile files still maturing |
+| `pdfium-render` | MIT/Apache | Reference quality; needs libpdfium at run time or a per-platform static build |
+| `mupdf`, `pdfium` (pdfium-rs) | AGPL-3.0, GPL-3.0 | Ruled out by licence |
 
-Recommendation: (c) first, then evaluate (a) against (b) when phase 4 starts. This is the open question of this change.
+Decision: page text points first (phase 4.1). For page images, `hayro` behind a cargo feature, rendering in `spawn_blocking` with a page-size cap, unless its output fails on the test library; then `pdfium-render`.
+
+Storage, at float32: a ColPali-style page is 700–1,030 vectors of 128 dimensions, 360–530 KB per page. Qdrant's PDF tutorial keeps a mean-pooled version (about 32 vectors per page) for the first stage and the full multivector with `m = 0` for rescoring only.
 
 ### D6. Profiles for the model
 
