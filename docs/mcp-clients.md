@@ -4,9 +4,11 @@ icon: lucide/plug
 
 # MCP clients
 
-`laboro mcp` is an MCP server on stdio: the client starts it as a subprocess and
-talks to it over stdin and stdout. Logs go to stderr. It reads the same
-[configuration](configuration.md) as the `index` commands.
+`laboro mcp` is an MCP server on stdio by default: the client starts it as a
+subprocess and talks to it over stdin and stdout. Logs go to stderr. It reads
+the same [configuration](configuration.md) as the `index` commands. It can also
+run on its own and serve any number of local clients over
+[HTTP](#http).
 
 ## Claude Code
 
@@ -70,6 +72,59 @@ Any client that takes the common JSON configuration works the same way:
   [`LABORO_CONFIG_DIR`](configuration.md#environment-variables) to select a
   configuration directory. Prefer your client's secret storage, if it has one,
   over writing keys into a plain file.
+
+## HTTP
+
+With `--transport http`, `laboro mcp` serves MCP's Streamable HTTP transport
+instead: you start it once, and clients connect to its URL. Zotero is checked,
+and the clients and caches are set up, once for all of them.
+
+```bash
+laboro mcp --transport http
+# laboro mcp: listening on http://127.0.0.1:23120/mcp
+```
+
+It runs until Ctrl-C, which closes the open sessions. Then add it to Claude Code:
+
+```bash
+claude mcp add --transport http zotero http://127.0.0.1:23120/mcp
+```
+
+or to any client that takes the common JSON configuration:
+
+```json
+{
+  "mcpServers": {
+    "zotero": {
+      "type": "http",
+      "url": "http://127.0.0.1:23120/mcp"
+    }
+  }
+}
+```
+
+The `[mcp]` table of the [configuration](configuration.md#the-annotated-sample)
+makes HTTP the default and sets the address and path; `--transport` and `--bind`
+override it for one run:
+
+```toml
+[mcp]
+transport = "http"
+bind = "127.0.0.1:23120"   # or "[::1]:23120"; port 0 picks a free one
+path = "/mcp"
+```
+
+API keys come from the server's environment, not the client's: export the
+variables named in the configuration before `laboro mcp`. `--config` and
+`--write-backend` work as with stdio.
+
+!!! warning "Local only, no authentication"
+    The server listens only on loopback addresses (`127.0.0.1`, `::1`); any
+    other `bind` is an error, because remote access needs authentication, which
+    Laboro does not support yet. Every program running on your machine can
+    still call the tools, writes included, while the server runs. Browser
+    pages from other sites cannot: requests whose `Origin` is not `localhost`,
+    `127.0.0.1` or `[::1]` are refused with 403.
 
 ## Tools
 

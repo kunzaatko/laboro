@@ -199,6 +199,7 @@ one index) and compare retrieval profiles over them with
 |---|---|---|
 | `[zotero]` | the library, the local and web API URLs, the API key variable | [MCP clients](mcp-clients.md) |
 | `[storage]` | the cache directory | [above](#the-cache-directory) |
+| `[mcp]` | how `laboro mcp` is served: stdio or Streamable HTTP, the loopback address and path | [MCP clients](mcp-clients.md#http) |
 | `[mineru]` | the MinerU server, tier, OCR mode, timeouts | [Getting started](getting-started.md#the-mineru-tier) |
 | `[chunking]` | dropped block types, bibliography handling, chunk sizes | [Chunking](chunking.md) |
 | `[embeddings.NAME]` | embedding endpoints: URL, model, prefixes, request limit | [above](#embedding-endpoints-vectors-and-indexes) |

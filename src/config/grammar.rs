@@ -5,6 +5,7 @@
 //! during resolution, not here.
 
 use std::collections::BTreeMap;
+use std::net::SocketAddr;
 
 use reqwest::Url;
 use serde::Deserialize;
@@ -26,6 +27,9 @@ pub(crate) struct RootRaw {
     pub(crate) zotero: ZoteroRaw,
     #[serde(default)]
     pub(crate) storage: Option<StorageRaw>,
+    /// Optional: every key has a default.
+    #[serde(default)]
+    pub(crate) mcp: Option<McpRaw>,
     /// Always present: the built-in defaults supply the server URL.
     pub(crate) mineru: MineruRaw,
     /// Optional: every key has a default.
@@ -83,6 +87,49 @@ pub(crate) struct ZoteroRaw {
 pub(crate) struct StorageRaw {
     #[serde(default)]
     pub(crate) cache_dir: Option<String>,
+}
+
+/// The `[mcp]` namespace: how `laboro mcp` is served.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct McpRaw {
+    #[serde(default)]
+    pub(crate) transport: McpTransport,
+    /// A loopback IP address and port (HTTP only).
+    #[serde(default = "default_mcp_bind")]
+    pub(crate) bind: SocketAddr,
+    /// The endpoint path (HTTP only).
+    #[serde(default = "default_mcp_path")]
+    pub(crate) path: String,
+}
+
+impl Default for McpRaw {
+    fn default() -> Self {
+        Self {
+            transport: McpTransport::default(),
+            bind: default_mcp_bind(),
+            path: default_mcp_path(),
+        }
+    }
+}
+
+/// `[mcp].transport` and `laboro mcp --transport`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, clap::ValueEnum)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum McpTransport {
+    /// JSON-RPC over stdin and stdout; the client starts the server.
+    #[default]
+    Stdio,
+    /// MCP Streamable HTTP on a loopback address.
+    Http,
+}
+
+const fn default_mcp_bind() -> SocketAddr {
+    SocketAddr::new(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST), 23120)
+}
+
+fn default_mcp_path() -> String {
+    "/mcp".to_owned()
 }
 
 /// The `[mineru]` namespace describes a separately operated MinerU API server;

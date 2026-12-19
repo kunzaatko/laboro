@@ -10,6 +10,12 @@ api_key_env = "ZOTERO_API_KEY"         # name of the env var; only needed for we
 write_backend = "auto"                 # auto (local API when it can write, else web) | local | web;
                                        # `--write-backend` on writing commands and `laboro mcp` overrides it
 
+# How `laboro mcp` is served. `--transport` and `--bind` override these for one run.
+[mcp]
+transport = "stdio"                    # stdio (the client starts the server) | http (Streamable HTTP)
+bind = "127.0.0.1:23120"               # http: a loopback address and port; remote access is not supported
+path = "/mcp"                          # http: the endpoint, here http://127.0.0.1:23120/mcp
+
 [storage]
 # cache_dir = "/path/to/cache"         # default: platform cache dir; holds MinerU results and index.lock
 

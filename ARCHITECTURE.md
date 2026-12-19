@@ -3,7 +3,8 @@
 Laboro is a single Rust binary for one user, one machine and one Zotero
 library. It has two commands:
 
-- `mcp` serves Zotero read/write tools and `zotero_semantic_search` over stdio.
+- `mcp` serves Zotero read/write tools and `zotero_semantic_search` over stdio,
+  or over Streamable HTTP on a loopback address (`[mcp]`, `--transport http`).
 - `index extract | sync | rebuild` turns the library's PDFs and items into the
   Qdrant collections of the configured indexes for semantic search;
   `index eval` measures retrieval profiles, `index search` runs one query and
@@ -76,10 +77,10 @@ flowchart LR
 | `delivery::meter` | the live display's arithmetic, synchronous with the clock injected: stage counts, working time per unit measured from request start to answer (queue waits excluded), each stage's time left divided by the service's concurrency, the run's time left composed through the pipeline, the never-decreasing share, each item's stage states | rendering, the domain's control flow |
 | `delivery::status` | `index status`: sections gathered independently (Qdrant, Zotero listing, coverage, index cost and estimate, caches), text and JSON | writes of any kind |
 | `delivery::usage` | spend tables and lines grouped index › vector › endpoint and profile › endpoint, and `laboro usage` over the usage log | model requests |
-| `delivery::mcp` | MCP tool surface (`tools`, `models`, `server`) | semantic internals beyond the `Searcher` |
+| `delivery::mcp` | MCP tool surface (`tools`, `models`, `resources`) and `server`: one `LaboroServer` built at startup, served over stdio or Streamable HTTP (axum, every session a clone of it) | semantic internals beyond the `Searcher` |
 | `zotero` | bounded Zotero capability: generated SDK, local-first reads and writes, the write-service selection (`driver::ZoteroDriver::write_service`), `indexing_service` (attachment listing for indexing), `local_write` (local API keys, the authorization prompt and the local write transport) | semantic internals, MCP presentation |
 | `zotero::translation` | metadata translation: identifiers, conversion and merge (synchronous), the translation-server client and its answer cache, open-access PDFs, and the `lookup`/`enrich` operations shared by MCP and `laboro item` | MCP presentation, CLI output, the write backend choice |
-| `config` | strict TOML grammar (`[zotero]`, `[storage]`, `[mineru]`, `[chunking]`, `[embeddings.*]`, `[vectors.*]`, `[indexes.*]`, `[enrichment]`, `[qdrant]`, `[rerankers.*]`, `[retrieval]`, `[translator]`, `[usage]`), source precedence, secret resolution; `config::profiles` resolves and cross-checks the named tables | secret values in diagnostics |
+| `config` | strict TOML grammar (`[zotero]`, `[storage]`, `[mcp]`, `[mineru]`, `[chunking]`, `[embeddings.*]`, `[vectors.*]`, `[indexes.*]`, `[enrichment]`, `[qdrant]`, `[rerankers.*]`, `[retrieval]`, `[translator]`, `[usage]`), source precedence, secret resolution; `config::profiles` resolves and cross-checks the named tables | secret values in diagnostics |
 | `semantic::mineru::client` | the MinerU `/v1/tasks` HTTP client, origin-scoped bearer auth, health check | caching, chunking |
 | `semantic::mineru::document` | hand-written, unknown-tolerant serde types for `structured_content.json` | MinerU transport |
 | `semantic::mineru::chunker` | `ChunkingConfig`, packing units into chunks, page Markdown, `CHUNKER_VERSION`; `units` (element policy, unit building), `table` (HTML to Markdown), `references` (cross-reference labels) | Zotero metadata, Qdrant, I/O |
@@ -182,6 +183,10 @@ flowchart TD
     append-only record, never index state: nothing reads it but `laboro usage`,
     a failed write only warns, and it holds no query or document text, URLs or
     keys. Prices are never fingerprint inputs.
+14. **The MCP HTTP server is loopback-only.** It has no authentication, so a
+    non-loopback bind is a configuration error, and rmcp refuses requests
+    whose `Host` or `Origin` is not local (DNS rebinding). Remote access waits
+    for authentication.
 
 ## Error handling
 
