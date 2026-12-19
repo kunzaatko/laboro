@@ -31,7 +31,7 @@ use super::meter::{Meter, StageState, StageView, Target, Track, View};
 use crate::config::ResolvedConfig;
 use crate::format::{count, duration};
 use crate::semantic::profiles::{Composition, VectorConfig, VectorKind};
-use crate::semantic::progress::{Lane, Progress, Stage, Step, TargetId, TargetWeight};
+use crate::semantic::progress::{Change, Lane, Level, Progress, Row, Stage, Step, TargetId, TargetWeight};
 use crate::text::safe_text;
 
 /// The live display log lines must suspend, while one is shown.
@@ -70,6 +70,25 @@ impl Stream {
             Self::Stderr => console::style(value).for_stderr(),
         }
     }
+
+    /// How lines on this stream are styled: colours as `console` decides them for the stream.
+    fn look(self) -> Look {
+        match self {
+            Self::Stdout => Look {
+                colors: console::colors_enabled(),
+                greys: false,
+            },
+            Self::Stderr => Look::stderr(),
+        }
+    }
+
+    /// The stream's width when it is a terminal: rows are fitted to it.
+    fn width(self) -> Option<usize> {
+        match self {
+            Self::Stdout => console::Term::stdout().size_checked().map(|(_, columns)| usize::from(columns)),
+            Self::Stderr => stderr_is_terminal().then(|| terminal_size().1),
+        }
+    }
 }
 
 /// A report or section title: bold on a colour terminal.
@@ -77,12 +96,87 @@ pub(crate) fn title(text: &str, stream: Stream) -> String {
     stream.style(text).bold().to_string()
 }
 
-/// Marks the outcomes in a progress line: `ok` green, `FAILED` red, `refused` yellow.
-fn highlight(line: &str) -> String {
-    let style = |word: &str, colour: console::Color| Stream::Stderr.style(word).fg(colour).to_string();
-    line.replace(" ok (", &format!(" {} (", style("ok", console::Color::Green)))
-        .replace("FAILED", &style("FAILED", console::Color::Red))
-        .replace("refused", &style("refused", console::Color::Yellow))
+/// An estimated value: `≈ $1.20`, `≈ 12 p`, the `≈` dim on a colour terminal. Measured and recorded
+/// values go without it.
+pub(crate) fn approx(value: &str, stream: Stream) -> String {
+    format!("{} {value}", stream.look().paint("≈", Style::new().dim()))
+}
+
+/// The colour of a change: `+` green, `~` yellow, `-` and `!` red, `=` dim.
+fn change_style(change: Change) -> Style {
+    match change {
+        Change::Add => Style::new().green(),
+        Change::Modify => Style::new().yellow(),
+        Change::Delete | Change::Fail => Style::new().red(),
+        Change::Same => Style::new().dim(),
+    }
+}
+
+/// `text` in the colour of `change` on `stream`, for counts that stand for a change (the coverage
+/// of `index status`).
+pub(crate) fn changed(text: &str, change: Change, stream: Stream) -> String {
+    stream.look().paint(text, change_style(change))
+}
+
+/// A plan or result row: its change symbol coloured, an unchanged row dim as a whole, outcomes
+/// highlighted (`ok` green, `FAILED` red), and the title shortened so that the row fits `width`.
+fn render_row(row: &Row, look: Look, width: Option<usize>) -> String {
+    let title = match (&row.title, width) {
+        (Some(title), Some(width)) => {
+            let without = Row {
+                title: None,
+                ..row.clone()
+            };
+            let room = width.saturating_sub(console::measure_text_width(&without.to_string()) + 1).max(MIN_TITLE);
+            Some(console::truncate_str(title, room, "…").into_owned())
+        }
+        (title, _) => title.clone(),
+    };
+    let fitted = Row {
+        title,
+        ..row.clone()
+    };
+    if !look.colors {
+        return fitted.to_string();
+    }
+    if row.change == Change::Same {
+        return look.paint(&fitted.to_string(), change_style(Change::Same));
+    }
+    // Outcomes are marked in the tail only, never in a title.
+    let tail = fitted
+        .tail
+        .replace(" ok", &format!(" {}", look.paint("ok", Style::new().green())))
+        .replace("FAILED", &look.paint("FAILED", Style::new().red()));
+    let row = Row {
+        tail,
+        ..fitted
+    }
+    .to_string();
+    let rest = row.get(fitted.change.symbol().len_utf8()..).unwrap_or_default();
+    format!("{}{rest}", look.paint(&fitted.change.symbol().to_string(), change_style(fitted.change).bold()))
+}
+
+/// A log line: a level marker (`error:` red, `warning:` yellow, `note:` dim) and the message.
+fn log_line(level: Level, message: &str, look: Look) -> String {
+    format!("{} {message}", level_marker(level, look))
+}
+
+fn level_marker(level: Level, look: Look) -> String {
+    match level {
+        Level::Error => look.paint("error:", Style::new().red().bold()),
+        Level::Warning => look.paint("warning:", Style::new().yellow().bold()),
+        Level::Note => look.paint("note:", Style::new().dim()),
+    }
+}
+
+/// A log line for `stream` outside a progress display: `error: …`, `warning: …`, `note: …`.
+pub(crate) fn log(level: Level, message: &str, stream: Stream) -> String {
+    log_line(level, message, stream.look())
+}
+
+/// A plan or result row for `stream`, fitted to its width less `indent` when it is a terminal.
+pub(crate) fn row(row: &Row, stream: Stream, indent: usize) -> String {
+    render_row(row, stream.look(), stream.width().map(|width| width.saturating_sub(indent)))
 }
 
 /// Installs the global `tracing` subscriber for the binary.
@@ -98,8 +192,44 @@ pub(crate) fn init_tracing() {
     use tracing_subscriber::EnvFilter;
 
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("error"));
-    let _ =
-        tracing_subscriber::fmt().with_env_filter(filter).with_ansi(stderr_colors()).with_writer(LogWriter).try_init();
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .with_ansi(stderr_colors())
+        .with_writer(LogWriter)
+        .event_format(LogFormat)
+        .try_init();
+}
+
+/// Formats a `tracing` event like every other log line: a level marker, the message and its
+/// fields (`warning: the usage log could not be written error=…`).
+struct LogFormat;
+
+impl<S, N> tracing_subscriber::fmt::FormatEvent<S, N> for LogFormat
+where
+    S: tracing::Subscriber + for<'a> tracing_subscriber::registry::LookupSpan<'a>,
+    N: for<'a> tracing_subscriber::fmt::FormatFields<'a> + 'static,
+{
+    fn format_event(
+        &self,
+        context: &tracing_subscriber::fmt::FmtContext<'_, S, N>,
+        mut writer: tracing_subscriber::fmt::format::Writer<'_>,
+        event: &tracing::Event<'_>,
+    ) -> std::fmt::Result {
+        let look = Look {
+            colors: writer.has_ansi_escapes(),
+            greys: false,
+        };
+        let marker = match *event.metadata().level() {
+            tracing::Level::ERROR => level_marker(Level::Error, look),
+            tracing::Level::WARN => level_marker(Level::Warning, look),
+            tracing::Level::INFO => level_marker(Level::Note, look),
+            tracing::Level::DEBUG => look.paint("debug:", Style::new().dim()),
+            tracing::Level::TRACE => look.paint("trace:", Style::new().dim()),
+        };
+        write!(writer, "{marker} ")?;
+        context.field_format().format_fields(writer.by_ref(), event)?;
+        writeln!(writer)
+    }
 }
 
 /// A `tracing` writer that buffers one event and writes it to stderr around the live bar.
@@ -486,7 +616,12 @@ pub(crate) struct Reporter {
 enum Lines {
     /// Above the live display.
     Live,
-    Plain(Mutex<Box<dyn Write + Send>>),
+    /// To a writer, styled with `look` and fitted to `width` when it is a terminal.
+    Plain {
+        writer: Mutex<Box<dyn Write + Send>>,
+        look: Look,
+        width: Option<usize>,
+    },
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -499,7 +634,14 @@ impl Reporter {
         if stderr_is_terminal() {
             Self::live(Lines::Live, work)
         } else {
-            Self::plain(Box::new(std::io::stderr()))
+            Self {
+                lines: Lines::Plain {
+                    writer: Mutex::new(Box::new(std::io::stderr())),
+                    look: Stream::Stderr.look(),
+                    width: None,
+                },
+                live: Arc::default(),
+            }
         }
     }
 
@@ -512,7 +654,11 @@ impl Reporter {
     /// Plain lines on stdout like [`Reporter::stdout`], with a live display of `work` on stderr
     /// when it is a terminal (the `item` commands' lookups).
     pub(crate) fn stdout_with(work: Work) -> Self {
-        let lines = Lines::Plain(Mutex::new(Box::new(std::io::stdout())));
+        let lines = Lines::Plain {
+            writer: Mutex::new(Box::new(std::io::stdout())),
+            look: Stream::Stdout.look(),
+            width: Stream::Stdout.width(),
+        };
         if stderr_is_terminal() {
             Self::live(lines, work)
         } else {
@@ -532,9 +678,14 @@ impl Reporter {
         }
     }
 
+    #[cfg(test)]
     fn plain(writer: Box<dyn Write + Send>) -> Self {
         Self {
-            lines: Lines::Plain(Mutex::new(writer)),
+            lines: Lines::Plain {
+                writer: Mutex::new(writer),
+                look: Look::PLAIN,
+                width: None,
+            },
             live: Arc::default(),
         }
     }
@@ -577,24 +728,26 @@ impl Reporter {
         }
     }
 
-    fn write_line(&self, line: &str) {
+    /// Writes the line `render` makes for a look and a width: above the live display, so that it
+    /// starts on its own line, or as a plain line.
+    fn write_line(&self, render: impl Fn(Look, Option<usize>) -> String) {
         match &self.lines {
             Lines::Live => match lock(&self.live).as_ref() {
                 Some(live) => {
-                    let line = if live.look.colors {
-                        highlight(line)
-                    } else {
-                        line.to_owned()
-                    };
-                    let _ = live.multi.println(line);
+                    let width = live.size.map_or_else(|| terminal_size().1, |(_, columns)| columns);
+                    let _ = live.multi.println(render(live.look, Some(width)));
                 }
-                None => eprintln!("{line}"),
+                None => eprintln!("{}", render(Stream::Stderr.look(), Stream::Stderr.width())),
             },
-            Lines::Plain(writer) => {
+            Lines::Plain {
+                writer,
+                look,
+                width,
+            } => {
                 // Plain lines replace the live display for good.
                 self.finish();
                 let mut writer = lock(writer);
-                let _ = writeln!(writer, "{line}");
+                let _ = writeln!(writer, "{}", render(*look, *width));
                 let _ = writer.flush();
             }
         }
@@ -780,9 +933,9 @@ fn item_line(target: &Target, now: Instant, frame: usize, width: usize, look: Lo
     let clock = duration(end.saturating_duration_since(since));
     let pages = if target.is_document() {
         let approximate = if target.estimated {
-            "~"
+            format!("{} ", look.paint("≈", Style::new().dim()))
         } else {
-            ""
+            String::new()
         };
         format!("  {approximate}{} p", count(u64::from(target.pages)))
     } else {
@@ -794,7 +947,7 @@ fn item_line(target: &Target, now: Instant, frame: usize, width: usize, look: Lo
     } else {
         format!("  {stages}")
     };
-    let fixed = 2 + 6 + 2 + pages.chars().count() + console::measure_text_width(&stages);
+    let fixed = 2 + 6 + 2 + console::measure_text_width(&pages) + console::measure_text_width(&stages);
     let room = width.saturating_sub(fixed).max(MIN_TITLE);
     let title = console::truncate_str(&target.label, room, "…");
     let title = look.paint(&title, Style::new().italic());
@@ -1080,15 +1233,19 @@ impl Progress for Reporter {
         self.update(|live, _| live.meter.reused(id, lane, units));
     }
 
-    fn finished(&self, id: TargetId, ok: bool, line: Option<&str>) {
-        if let Some(line) = line {
-            self.write_line(line);
+    fn finished(&self, id: TargetId, ok: bool, row: Option<&Row>) {
+        if let Some(row) = row {
+            self.write_line(|look, width| render_row(row, look, width));
         }
         self.update(|live, now| live.meter.finished(id, ok, now));
     }
 
-    fn note(&self, line: &str) {
-        self.write_line(line);
+    fn row(&self, row: &Row) {
+        self.write_line(|look, width| render_row(row, look, width));
+    }
+
+    fn log(&self, level: Level, message: &str) {
+        self.write_line(|look, _| log_line(level, message, look));
     }
 }
 
@@ -1148,7 +1305,13 @@ mod tests {
         assert!(!reporter.is_live());
         reporter.step(Step::ListingLibrary);
         reporter.planned(&[weight(0, 12, true, false), weight(1, 3, false, false)]);
-        reporter.note("index: skip [SKIP0001] (not an indexable PDF or file unavailable)");
+        reporter.row(&Row {
+            change: Change::Same,
+            head: "skip".into(),
+            title: None,
+            tail: "[SKIP0001]".into(),
+        });
+        reporter.log(Level::Warning, "main: deletion skipped");
         reporter.started(0, "Paper [ABCD2345]");
         reporter.stage(0, Stage::Extract);
         reporter.advance(0, Lane::Extract, 12);
@@ -1156,17 +1319,92 @@ mod tests {
         reporter.queued(0, Lane::Enrich, 4);
         reporter.working(0, Lane::Enrich, 1);
         reporter.reused(0, Lane::Enrich, 1);
-        reporter.finished(0, true, Some("index: index Paper [ABCD2345] 12 chunks (1.5s)"));
+        reporter.finished(0, true, Some(&paper_row()));
         reporter.started(1, "query 1: text");
         reporter.finished(1, true, None);
         reporter.finish();
         let output = String::from_utf8(buffer.0.lock().expect("buffer").clone()).expect("utf-8");
         assert_eq!(
             output,
-            "index: skip [SKIP0001] (not an indexable PDF or file unavailable)\n\
-             index: index Paper [ABCD2345] 12 chunks (1.5s)\n"
+            "= skip [SKIP0001]\n\
+             warning: main: deletion skipped\n\
+             + Paper [ABCD2345] main: index 12 points (1.5s)\n"
         );
         assert!(!output.contains('\u{1b}') && !output.contains('\r'), "no control sequences");
+    }
+
+    fn paper_row() -> Row {
+        Row {
+            change: Change::Add,
+            head: String::new(),
+            title: Some("Paper".into()),
+            tail: "[ABCD2345] main: index 12 points (1.5s)".into(),
+        }
+    }
+
+    const COLOURS: Look = Look {
+        colors: true,
+        greys: false,
+    };
+
+    #[test]
+    fn a_plan_row_colours_its_symbol_only_with_colours() {
+        let row = Row {
+            change: Change::Modify,
+            head: "reindex         main        ".into(),
+            title: Some("A Paper".into()),
+            tail: "[ABCD2345]".into(),
+        };
+        let plain = render_row(&row, Look::PLAIN, None);
+        assert_eq!(plain, "~ reindex         main         A Paper [ABCD2345]");
+        let coloured = render_row(&row, COLOURS, None);
+        assert_ne!(coloured, plain);
+        assert_eq!(console::strip_ansi_codes(&coloured), plain, "the same row under the colours");
+        assert!(coloured.starts_with(&COLOURS.paint("~", Style::new().yellow().bold())));
+        let unchanged = Row {
+            change: Change::Same,
+            ..row
+        };
+        assert_eq!(render_row(&unchanged, COLOURS, None), COLOURS.paint(&unchanged.to_string(), Style::new().dim()));
+    }
+
+    #[test]
+    fn a_row_shortens_only_its_title_to_the_width() {
+        let row = Row {
+            title: Some("A very long title about structured illumination microscopy".into()),
+            ..paper_row()
+        };
+        let fitted = render_row(&row, Look::PLAIN, Some(60));
+        assert_eq!(console::measure_text_width(&fitted), 60, "{fitted}");
+        assert!(fitted.starts_with("+ A very long") && fitted.ends_with("… [ABCD2345] main: index 12 points (1.5s)"));
+        assert_eq!(render_row(&row, Look::PLAIN, None), row.to_string(), "piped rows stay whole");
+        let narrow = render_row(&row, Look::PLAIN, Some(10));
+        assert!(narrow.contains(" A very long… "), "the title keeps a minimum: {narrow}");
+    }
+
+    #[test]
+    fn log_lines_lead_with_their_level() {
+        assert_eq!(log_line(Level::Error, "boom", Look::PLAIN), "error: boom");
+        assert_eq!(log_line(Level::Note, "fyi", Look::PLAIN), "note: fyi");
+        let warning = log_line(Level::Warning, "careful", COLOURS);
+        assert_eq!(console::strip_ansi_codes(&warning), "warning: careful");
+        assert_ne!(warning, "warning: careful");
+    }
+
+    #[test]
+    fn tracing_events_use_the_log_line_format() {
+        let buffer = Shared::default();
+        let writer = buffer.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_writer(move || writer.clone())
+            .event_format(LogFormat)
+            .finish();
+        tracing::subscriber::with_default(subscriber, || {
+            tracing::warn!(error = "disk full", "the usage log could not be written");
+        });
+        let output = String::from_utf8(buffer.0.lock().expect("buffer").clone()).expect("utf-8");
+        assert_eq!(output, "warning: the usage log could not be written error=\"disk full\"\n");
     }
 
     /// The line of the first item at `now`.

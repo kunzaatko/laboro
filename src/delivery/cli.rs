@@ -14,7 +14,7 @@ use anyhow::Context as _;
 use clap::{CommandFactory as _, Parser, Subcommand};
 
 use super::mcp;
-use super::output::{Concurrency, ConfigSummary, Reporter, Work, summary_table};
+use super::output::{self, Concurrency, ConfigSummary, Reporter, Stream, Work, summary_table};
 use super::status;
 use super::usage as spend;
 use crate::config::{ConfigSource, McpTransport, ResolvedConfig};
@@ -25,7 +25,7 @@ use crate::semantic::eval;
 use crate::semantic::extract::{ExtractPlan, ExtractService, OutcomeKind, SelectorUnion, TargetStatus};
 use crate::semantic::lock::IndexLock;
 use crate::semantic::profiles::VectorKind;
-use crate::semantic::progress::{NoProgress, Progress, Step, TargetWeight};
+use crate::semantic::progress::{Change, Level, NoProgress, Progress, Row, Step, TargetWeight};
 use crate::semantic::qdrant::QdrantStore;
 use crate::semantic::search::{SearchHit, SemanticFilters};
 use crate::semantic::sync;
@@ -420,7 +420,7 @@ pub(crate) async fn run() -> std::process::ExitCode {
     match result {
         Ok(code) => code,
         Err(error) => {
-            eprintln!("error: {error:#}");
+            eprintln!("{}", output::log(Level::Error, &format!("{error:#}"), Stream::Stderr));
             std::process::ExitCode::FAILURE
         }
     }
@@ -465,7 +465,7 @@ fn run_config_path(source: ConfigSource) -> std::process::ExitCode {
             std::process::ExitCode::SUCCESS
         }
         Err(error) => {
-            eprintln!("error: {error:#}");
+            eprintln!("{}", output::log(Level::Error, &format!("{error:#}"), Stream::Stderr));
             std::process::ExitCode::FAILURE
         }
     }
@@ -518,7 +518,14 @@ async fn run_zotero_authorize(source: ConfigSource, args: AuthorizeArgs) -> anyh
         .await?
         .with_local_writes(LocalKeyStore::new(&resolved.storage().cache_dir));
     if !args.forget {
-        eprintln!("asking Zotero for local write access; answer the prompt in Zotero");
+        eprintln!(
+            "{}",
+            output::log(
+                Level::Note,
+                "asking Zotero for local write access; answer the prompt in Zotero",
+                Stream::Stderr
+            )
+        );
     }
     let message = match zotero.authorize_local_writes(args.forget).await? {
         Authorization::Stored => "Laboro may write through the local API of this Zotero; the key is stored",
@@ -1070,7 +1077,7 @@ fn print_item_report<T: serde::Serialize>(
         print!("{}", line(result));
     }
     for warning in &report.warnings {
-        println!("warning: {}", safe_text(warning));
+        println!("{}", output::log(Level::Warning, &safe_text(warning), Stream::Stdout));
     }
     println!("{summary}");
     Ok(())
@@ -1088,86 +1095,102 @@ fn count_line<'a>(statuses: impl Iterator<Item = &'a str>) -> String {
     counts.iter().map(|(name, count)| format!("{name}={count}")).collect::<Vec<_>>().join(" ")
 }
 
-fn quoted_title(item: Option<&serde_json::Value>) -> String {
+fn quoted_title(item: Option<&serde_json::Value>) -> Option<String> {
     item.and_then(|item| item.get("title"))
         .and_then(serde_json::Value::as_str)
-        .map_or_else(String::new, |title| format!(" \"{}\"", safe_text(title)))
+        .map(|title| format!("\"{}\"", safe_text(title)))
 }
 
-const fn lookup_status(status: LookupStatus) -> (&'static str, &'static str) {
+const fn lookup_status(status: LookupStatus) -> (Change, &'static str) {
     match status {
-        LookupStatus::Found => ("+", "found"),
-        LookupStatus::Added => ("+", "added"),
-        LookupStatus::Duplicate => ("=", "duplicate"),
-        LookupStatus::NotFound => ("!", "not_found"),
-        LookupStatus::Invalid => ("!", "invalid"),
-        LookupStatus::Failed => ("!", "failed"),
+        LookupStatus::Found => (Change::Add, "found"),
+        LookupStatus::Added => (Change::Add, "added"),
+        LookupStatus::Duplicate => (Change::Same, "duplicate"),
+        LookupStatus::NotFound => (Change::Fail, "not_found"),
+        LookupStatus::Invalid => (Change::Fail, "invalid"),
+        LookupStatus::Failed => (Change::Fail, "failed"),
     }
+}
+
+/// An item command's rows on stdout: the result row, then indented detail rows and warnings.
+fn item_rows(head: &Row, details: &[Row], warnings: &[String]) -> String {
+    use std::fmt::Write;
+    let mut out = format!("{}\n", output::row(head, Stream::Stdout, 0));
+    for detail in details {
+        let _ = writeln!(out, "  {}", output::row(detail, Stream::Stdout, 2));
+    }
+    for warning in warnings {
+        let _ = writeln!(out, "  {}", output::log(Level::Warning, &safe_text(warning), Stream::Stdout));
+    }
+    out
 }
 
 fn lookup_line(result: &LookupResult) -> String {
     use std::fmt::Write;
-    let (marker, status) = lookup_status(result.status);
-    let mut line =
-        format!("{marker} {status} {}", safe_text(result.normalized.as_deref().unwrap_or(&result.identifier)));
+    let (change, status) = lookup_status(result.status);
+    let mut head = format!("{status} {}", safe_text(result.normalized.as_deref().unwrap_or(&result.identifier)));
     if let Some(key) = &result.key {
-        let _ = write!(line, " key={key}");
+        let _ = write!(head, " key={key}");
     }
-    line.push_str(&quoted_title(result.item.as_ref()));
+    let mut tail = String::new();
     if let Some(item_type) = result.item.as_ref().and_then(|item| item.get("itemType")).and_then(|t| t.as_str()) {
-        let _ = write!(line, " ({item_type})");
+        let _ = write!(tail, "({item_type})");
     }
     if let Some(message) = &result.message {
-        let _ = write!(line, ": {}", safe_text(message));
+        let _ = write!(tail, ": {}", safe_text(message));
     }
-    line.push('\n');
-    line.push_str(&pdf_line(result.pdf.as_ref()));
-    for warning in &result.warnings {
-        let _ = writeln!(line, "  warning: {}", safe_text(warning));
-    }
-    line
+    let row = Row {
+        change,
+        head,
+        title: quoted_title(result.item.as_ref()),
+        tail,
+    };
+    item_rows(&row, &pdf_row(result.pdf.as_ref()).into_iter().collect::<Vec<_>>(), &result.warnings)
 }
 
-/// `  pdf would_attach published https://...`, or nothing without a PDF result.
-fn pdf_line(pdf: Option<&PdfReport>) -> String {
+/// `pdf would_attach published https://...`, or nothing without a PDF result.
+fn pdf_row(pdf: Option<&PdfReport>) -> Option<Row> {
     use std::fmt::Write;
-    let Some(pdf) = pdf else {
-        return String::new();
-    };
-    let mut line = format!("  pdf {}", pdf_status(pdf.status));
+    let pdf = pdf?;
+    let mut tail = String::new();
     if let Some(version) = pdf.version {
         let _ = write!(
-            line,
+            tail,
             " {}",
             serde_json::to_value(version).ok().and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default()
         );
     }
     if let Some(key) = &pdf.key {
-        let _ = write!(line, " key={key}");
+        let _ = write!(tail, " key={key}");
     }
     if let Some(url) = &pdf.url {
-        let _ = write!(line, " {}", safe_text(url));
+        let _ = write!(tail, " {}", safe_text(url));
     }
     if let Some(message) = &pdf.message {
-        let _ = write!(line, ": {}", safe_text(message));
+        let _ = write!(tail, ": {}", safe_text(message));
     }
-    line.push('\n');
-    line
+    let (change, status) = pdf_status(pdf.status);
+    Some(Row {
+        change,
+        head: format!("pdf {status}"),
+        title: None,
+        tail: tail.trim_start().to_owned(),
+    })
 }
 
-const fn pdf_status(status: PdfStatus) -> &'static str {
+const fn pdf_status(status: PdfStatus) -> (Change, &'static str) {
     match status {
-        PdfStatus::Present => "present",
-        PdfStatus::WouldAttach => "would_attach",
-        PdfStatus::Attached => "attached",
-        PdfStatus::NoneFound => "none_found",
-        PdfStatus::Failed => "failed",
+        PdfStatus::Present => (Change::Same, "present"),
+        PdfStatus::WouldAttach => (Change::Add, "would_attach"),
+        PdfStatus::Attached => (Change::Add, "attached"),
+        PdfStatus::NoneFound => (Change::Same, "none_found"),
+        PdfStatus::Failed => (Change::Fail, "failed"),
     }
 }
 
 /// ` pdf: would_attach=1 none_found=2`, or nothing without PDF results.
 fn pdf_counts<'a>(pdfs: impl Iterator<Item = &'a PdfReport>) -> String {
-    let counts = count_line(pdfs.map(|pdf| pdf_status(pdf.status)));
+    let counts = count_line(pdfs.map(|pdf| pdf_status(pdf.status).1));
     if counts.is_empty() {
         String::new()
     } else {
@@ -1175,15 +1198,15 @@ fn pdf_counts<'a>(pdfs: impl Iterator<Item = &'a PdfReport>) -> String {
     }
 }
 
-const fn enrich_status(status: EnrichStatus) -> (&'static str, &'static str) {
+const fn enrich_status(status: EnrichStatus) -> (Change, &'static str) {
     match status {
-        EnrichStatus::Filled => ("+", "filled"),
-        EnrichStatus::WouldFill => ("+", "would_fill"),
-        EnrichStatus::Unchanged => ("=", "unchanged"),
-        EnrichStatus::Skipped => ("-", "skipped"),
-        EnrichStatus::NotInLibrary => ("!", "not_in_library"),
-        EnrichStatus::Conflict => ("!", "conflict"),
-        EnrichStatus::Failed => ("!", "failed"),
+        EnrichStatus::Filled => (Change::Add, "filled"),
+        EnrichStatus::WouldFill => (Change::Add, "would_fill"),
+        EnrichStatus::Unchanged => (Change::Same, "unchanged"),
+        EnrichStatus::Skipped => (Change::Same, "skipped"),
+        EnrichStatus::NotInLibrary => (Change::Fail, "not_in_library"),
+        EnrichStatus::Conflict => (Change::Fail, "conflict"),
+        EnrichStatus::Failed => (Change::Fail, "failed"),
     }
 }
 
@@ -1203,46 +1226,52 @@ fn short_value(value: &serde_json::Value) -> String {
     }
 }
 
+/// The result row of an enriched item, then a `+` row per filled field, a `~` row per kept
+/// conflict, its PDF row and its warnings.
 fn enrich_line(result: &EnrichResult) -> String {
     use std::fmt::Write;
-    let (marker, status) = enrich_status(result.status);
-    let mut line = format!("{marker} {status}");
+    let (change, status) = enrich_status(result.status);
+    let mut head = status.to_owned();
     if let Some(key) = &result.key {
-        let _ = write!(line, " {key}");
+        let _ = write!(head, " {key}");
     } else if let Some(selector) = &result.selector {
-        let _ = write!(line, " {}", safe_text(selector));
+        let _ = write!(head, " {}", safe_text(selector));
     }
-    if let Some(title) = &result.title {
-        let _ = write!(line, " \"{}\"", safe_text(title));
-    }
+    let mut tail = String::new();
     if let Some(identifier) = &result.identifier {
-        let _ = write!(line, " {}", safe_text(identifier));
-    }
-    if !result.filled.is_empty() {
-        let fields: Vec<&str> = result.filled.keys().map(String::as_str).collect();
-        let _ = write!(line, " fill={}", fields.join(","));
+        let _ = write!(tail, " {}", safe_text(identifier));
     }
     if let Some(version) = result.version {
-        let _ = write!(line, " version={version}");
+        let _ = write!(tail, " version={version}");
     }
     if let Some(message) = &result.message {
-        let _ = write!(line, ": {}", safe_text(message));
+        let _ = write!(tail, ": {}", safe_text(message));
     }
-    line.push('\n');
-    line.push_str(&pdf_line(result.pdf.as_ref()));
-    for conflict in &result.conflicts {
-        let _ = writeln!(
-            line,
-            "  conflict {}: keeps \"{}\", translation has \"{}\"",
-            conflict.field,
+    let row = Row {
+        change,
+        head,
+        title: result.title.as_deref().map(|title| format!("\"{}\"", safe_text(title))),
+        tail: tail.trim_start().to_owned(),
+    };
+    // The values take the title's place: a terminal shortens them to fit.
+    let fills = result.filled.iter().map(|(field, value)| Row {
+        change: Change::Add,
+        head: format!("{field}:"),
+        title: Some(format!("\"{}\"", short_value(value))),
+        tail: String::new(),
+    });
+    let conflicts = result.conflicts.iter().map(|conflict| Row {
+        change: Change::Modify,
+        head: format!("{}:", conflict.field),
+        title: Some(format!(
+            "keeps \"{}\", translation has \"{}\"",
             short_value(&conflict.current),
             short_value(&conflict.translated)
-        );
-    }
-    for warning in &result.warnings {
-        let _ = writeln!(line, "  warning: {}", safe_text(warning));
-    }
-    line
+        )),
+        tail: String::new(),
+    });
+    let details: Vec<Row> = fills.chain(conflicts).chain(pdf_row(result.pdf.as_ref())).collect();
+    item_rows(&row, &details, &result.warnings)
 }
 
 /// `item add`: look up identifiers; with `--apply`, create those the library lacks.
@@ -1381,25 +1410,36 @@ fn render_plan(plan: &ExtractPlan) -> String {
     let mut output = String::new();
     for row in &plan.rows {
         if let Some(selector) = &row.selector {
-            let _ = writeln!(output, "! lookup_failed selector={}", safe_text(selector));
+            let failed = Row {
+                change: Change::Fail,
+                head: format!("lookup_failed selector={}", safe_text(selector)),
+                title: None,
+                tail: String::new(),
+            };
+            let _ = writeln!(output, "{}", output::row(&failed, Stream::Stdout, 0));
             continue;
         }
-        let (marker, status) = match row.status {
-            TargetStatus::Cached => ("=", "cached".to_owned()),
-            TargetStatus::NeedsExtraction(source) => ("+", format!("needs_extraction source={source}")),
-            TargetStatus::Skipped => ("-", "skipped".to_owned()),
-            TargetStatus::Unavailable(reason) => ("!", format!("unavailable reason={reason}")),
+        let (change, status) = match row.status {
+            TargetStatus::Cached => (Change::Same, "cached".to_owned()),
+            TargetStatus::NeedsExtraction(source) => (Change::Add, format!("needs_extraction source={source}")),
+            TargetStatus::Skipped => (Change::Same, "skipped".to_owned()),
+            TargetStatus::Unavailable(reason) => (Change::Fail, format!("unavailable reason={reason}")),
         };
-        let _ = writeln!(
-            output,
-            "{marker} {status} parent={} ({}) attachment={} ({}) filename={} size={}",
-            row.parent_key,
-            safe_text(row.parent_title.as_deref().unwrap_or("(untitled)")),
-            row.attachment_key,
-            safe_text(row.attachment_title.as_deref().unwrap_or("(untitled)")),
-            row.filename.as_deref().map(safe_filename).unwrap_or_else(|| "unknown".into()),
-            row.byte_length.map(crate::format::bytes).unwrap_or_else(|| "unknown".into()),
-        );
+        let planned = Row {
+            change,
+            head: status,
+            title: None,
+            tail: format!(
+                "parent={} ({}) attachment={} ({}) filename={} size={}",
+                row.parent_key,
+                safe_text(row.parent_title.as_deref().unwrap_or("(untitled)")),
+                row.attachment_key,
+                safe_text(row.attachment_title.as_deref().unwrap_or("(untitled)")),
+                row.filename.as_deref().map(safe_filename).unwrap_or_else(|| "unknown".into()),
+                row.byte_length.map(crate::format::bytes).unwrap_or_else(|| "unknown".into()),
+            ),
+        };
+        let _ = writeln!(output, "{}", output::row(&planned, Stream::Stdout, 0));
     }
     let count = |wanted: fn(&TargetStatus) -> bool| plan.rows.iter().filter(|row| wanted(&row.status)).count();
     let _ = writeln!(

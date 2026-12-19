@@ -40,7 +40,7 @@ use crate::semantic::pages::PageCount;
 use crate::semantic::payload::{attachment_payload, parent_item_payload};
 use crate::semantic::pipeline;
 use crate::semantic::profiles::{IndexConfig, Level, Profiles, VectorConfig, VectorKind};
-use crate::semantic::progress::{Lane, Progress, Stage, Step, TargetId, TargetWeight};
+use crate::semantic::progress::{Change, Lane, Level as LogLevel, Progress, Row, Stage, Step, TargetId, TargetWeight};
 use crate::semantic::qdrant::{IndexedAttachment, IndexedState, Point, QdrantStore, VectorSchema, VectorValue};
 use crate::semantic::usage::{self, EnrichmentUsage, Key, Kind, Ledger, Tally, VectorUsage};
 use crate::text::safe_text;
@@ -78,6 +78,20 @@ impl Action {
     fn needs_embedding(self) -> bool {
         matches!(self, Self::Index | Self::Reindex)
     }
+
+    /// How a plan row marks the action.
+    pub(crate) const fn change(self) -> Change {
+        match self {
+            Self::Index => Change::Add,
+            Self::Reindex | Self::UpdateMetadata => Change::Modify,
+            Self::Unchanged => Change::Same,
+        }
+    }
+}
+
+/// The fixed columns of a plan row: the action and the index.
+fn plan_head(action: &str, index: &str) -> String {
+    format!("{action:<15} {index:<12}")
 }
 
 /// Compares an attachment's current fingerprint and parent hash with the collection.
@@ -206,8 +220,9 @@ pub(crate) struct Outcome {
 }
 
 impl Outcome {
-    /// One progress line: no secrets and no local paths.
-    pub(crate) fn line(&self) -> String {
+    /// The result row: no secrets and no local paths. Its change is `+` when every index was new,
+    /// `=` when none changed, `!` when one failed and `~` otherwise.
+    pub(crate) fn row(&self) -> Row {
         let details: Vec<String> = self
             .indexes
             .iter()
@@ -230,13 +245,25 @@ impl Outcome {
                 )
             })
             .unwrap_or_default();
-        format!(
-            "index: {} [{}] {}{enrichment} ({})",
-            safe_text(&self.title),
-            self.attachment_key,
-            details.join("; "),
-            crate::format::duration(self.elapsed)
-        )
+        let mut changes = self.indexes.iter().map(|outcome| outcome.action.change());
+        let first = changes.next();
+        let change = match first {
+            _ if self.indexes.iter().any(|outcome| outcome.result.is_err()) => Change::Fail,
+            None => Change::Same,
+            Some(first) if changes.all(|change| change == first) => first,
+            Some(_) => Change::Modify,
+        };
+        Row {
+            change,
+            head: String::new(),
+            title: Some(safe_text(&self.title)),
+            tail: format!(
+                "[{}] {}{enrichment} ({})",
+                self.attachment_key,
+                details.join("; "),
+                crate::format::duration(self.elapsed)
+            ),
+        }
     }
 }
 
@@ -322,15 +349,21 @@ impl Summary {
         match deletion {
             Deletion::Delete(keys) => self.deleted += keys.len(),
             Deletion::Refused(count) => {
-                progress.note(&if dry_run {
-                    format!("{index}: deletion of {count} {what} would be refused without --force")
-                } else {
-                    format!("index: {index}: refused to delete {count} {what}; rerun with --force if intended")
-                });
+                progress.log(
+                    LogLevel::Warning,
+                    &if dry_run {
+                        format!("{index}: deletion of {count} {what} would be refused without --force")
+                    } else {
+                        format!("{index}: refused to delete {count} {what}; rerun with --force if intended")
+                    },
+                );
                 self.refused_deletions += count;
             }
             Deletion::IncompleteListing => {
-                progress.note(&format!("index: {index}: deletion skipped: the attachment listing is incomplete"));
+                progress.log(
+                    LogLevel::Warning,
+                    &format!("{index}: deletion skipped: the attachment listing is incomplete"),
+                );
             }
         }
     }
@@ -387,13 +420,25 @@ struct DocumentPlan {
     deletion: Option<Deletion>,
 }
 
+impl DocumentPlan {
+    /// How the plan's row marks it: `=` with nothing to do, `+` with points to write only, `~`
+    /// with stale points or unqualified items to remove.
+    fn change(&self) -> Change {
+        match (self.write.is_empty(), self.stale.is_empty() && self.unqualified.is_empty()) {
+            (true, true) => Change::Same,
+            (false, true) => Change::Add,
+            _ => Change::Modify,
+        }
+    }
+}
+
 /// What sync would do with a listing: the classified targets, the report lines of the rows that
 /// are no targets, the document plans and the deletion checks of an unscoped sync. Pure: the dry
 /// run, the write run and `index status` all classify through it.
 pub(crate) struct Classification<'a> {
     planned: Vec<Planned<'a>>,
-    /// Lines for failed listings or lookups and for skipped attachments, in listing order.
-    notes: Vec<String>,
+    /// Rows of skipped attachments and errors of failed listings or lookups, in listing order.
+    notes: Vec<Result<Row, String>>,
     failed: usize,
     skipped: usize,
     /// Per index: the attachment deletion check of an unscoped sync.
@@ -431,20 +476,21 @@ pub(crate) fn classify_targets<'a>(
             // Rows without a key come from failed listings or lookups; the rest are skipped.
             if row.attachment_key.is_empty() {
                 classification.failed += 1;
-                classification.notes.push(match (&row.selector, row.status) {
+                classification.notes.push(Err(match (&row.selector, row.status) {
                     (Some(selector), TargetStatus::Unavailable(ITEM_NOT_FOUND)) => {
-                        format!("index: no Zotero item matches '{}'", safe_text(selector))
+                        format!("no Zotero item matches '{}'", safe_text(selector))
                     }
-                    (Some(selector), _) => format!("index: FAILED looking up item '{}'", safe_text(selector)),
-                    (None, _) => {
-                        format!("index: FAILED listing parent {} (attachments could not be read)", row.parent_key)
-                    }
-                });
+                    (Some(selector), _) => format!("looking up item '{}' failed", safe_text(selector)),
+                    (None, _) => format!("listing parent {} failed (attachments could not be read)", row.parent_key),
+                }));
             } else {
                 classification.skipped += 1;
-                classification
-                    .notes
-                    .push(format!("index: skip [{}] (not an indexable PDF or file unavailable)", row.attachment_key));
+                classification.notes.push(Ok(Row {
+                    change: Change::Same,
+                    head: "skip".to_owned(),
+                    title: None,
+                    tail: format!("[{}] (not an indexable PDF or file unavailable)", row.attachment_key),
+                }));
             }
             continue;
         };
@@ -732,7 +778,10 @@ pub(crate) async fn run<S: IndexingSource>(
         ..Summary::default()
     };
     for note in &notes {
-        progress.note(note);
+        match note {
+            Ok(row) => progress.row(row),
+            Err(error) => progress.log(LogLevel::Error, error),
+        }
     }
 
     let Mode::Write {
@@ -745,18 +794,20 @@ pub(crate) async fn run<S: IndexingSource>(
         // Dry run: print the plan and the totals only.
         for item in &planned {
             for index in &item.indexes {
-                progress.note(&format!(
-                    "{:<15} {:<12} {} [{}]{}",
-                    index.action.label(),
-                    settings.indexes[index.index].name,
-                    safe_text(item.row.parent_title.as_deref().unwrap_or("(untitled)")),
-                    item.row.attachment_key,
-                    if index.action.needs_embedding() && !item.row.is_cached() {
-                        " (needs extraction)"
-                    } else {
-                        ""
-                    },
-                ));
+                progress.row(&Row {
+                    change: index.action.change(),
+                    head: plan_head(index.action.label(), &settings.indexes[index.index].name),
+                    title: Some(safe_text(item.row.parent_title.as_deref().unwrap_or("(untitled)"))),
+                    tail: format!(
+                        "[{}]{}",
+                        item.row.attachment_key,
+                        if index.action.needs_embedding() && !item.row.is_cached() {
+                            " (needs extraction)"
+                        } else {
+                            ""
+                        }
+                    ),
+                });
                 summary.count(index.action);
             }
         }
@@ -767,19 +818,29 @@ pub(crate) async fn run<S: IndexingSource>(
             let name = &settings.indexes[position].name;
             if let Deletion::Delete(keys) = deletion {
                 for key in keys {
-                    progress.note(&format!("{:<15} {name:<12} [{key}]", "delete"));
+                    progress.row(&Row {
+                        change: Change::Delete,
+                        head: plan_head("delete", name),
+                        title: None,
+                        tail: format!("[{key}]"),
+                    });
                 }
             }
             summary.deletion(deletion, "attachments", name, true, progress);
         }
         for plan in &documents {
             let name = &settings.indexes[plan.index].name;
-            progress.note(&format!(
-                "{name}: document points: {} to write, {} with stale points, {} unchanged",
-                plan.write.len(),
-                plan.stale.len(),
-                plan.unchanged
-            ));
+            progress.row(&Row {
+                change: plan.change(),
+                head: plan_head("documents", name),
+                title: None,
+                tail: format!(
+                    "{} to write, {} with stale points, {} unchanged",
+                    plan.write.len(),
+                    plan.stale.len(),
+                    plan.unchanged
+                ),
+            });
             summary.documents += plan.write.len();
             summary.deleted += plan.unqualified.len();
             if let Some(deletion) = &plan.deletion {
@@ -875,7 +936,7 @@ pub(crate) async fn run<S: IndexingSource>(
                 elapsed: finished.started.elapsed(),
             };
             let ok = outcome.indexes.iter().all(|index| index.result.is_ok());
-            progress.finished(finished.id, ok, Some(&outcome.line()));
+            progress.finished(finished.id, ok, Some(&outcome.row()));
         },
     )
     .await;
@@ -897,13 +958,21 @@ pub(crate) async fn run<S: IndexingSource>(
         match run.write_documents(plan, &stores[plan.index]).await {
             Ok(written) => {
                 if written > 0 || !plan.stale.is_empty() || !plan.unqualified.is_empty() {
-                    progress.note(&format!("index: {name}: {written} document points written"));
+                    progress.row(&Row {
+                        change: plan.change(),
+                        head: plan_head("documents", name),
+                        title: None,
+                        tail: format!("{} written", crate::format::counted(written as u64, "point")),
+                    });
                 }
                 summary.documents += written;
                 summary.deleted += plan.unqualified.len();
             }
             Err(error) => {
-                progress.note(&format!("index: {name}: document points FAILED: {}", safe_text(&format!("{error:#}"))));
+                progress.log(
+                    LogLevel::Error,
+                    &format!("{name}: writing document points failed: {}", safe_text(&format!("{error:#}"))),
+                );
                 summary.failed += 1;
                 continue;
             }
@@ -1695,7 +1764,7 @@ mod tests {
             enrichment: None,
             elapsed: Duration::from_millis(1500),
         };
-        assert_eq!(ok.line(), "index: A Title [ABCD2345] main: index 12 points (1.5s)");
+        assert_eq!(ok.row().to_string(), "+ A Title [ABCD2345] main: index 12 points (1.5s)");
         let mixed = Outcome {
             indexes: vec![
                 IndexOutcome {
@@ -1716,10 +1785,26 @@ mod tests {
             ..ok
         };
         assert_eq!(
-            mixed.line(),
-            "index: A Title [ABCD2345] main: reindex 12 points; small: update-metadata FAILED: boom bad \
+            mixed.row().to_string(),
+            "! A Title [ABCD2345] main: reindex 12 points; small: update-metadata FAILED: boom bad \
              (enrichment: 3 requests, 9 cached) (1.5s)"
         );
+        let new_and_changed = Outcome {
+            indexes: vec![
+                IndexOutcome {
+                    index: "main".into(),
+                    action: Action::Index,
+                    result: Ok(12),
+                },
+                IndexOutcome {
+                    index: "small".into(),
+                    action: Action::Reindex,
+                    result: Ok(3),
+                },
+            ],
+            ..mixed
+        };
+        assert_eq!(new_and_changed.row().change, Change::Modify, "a new index next to a changed one");
     }
 
     #[test]

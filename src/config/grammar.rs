@@ -461,6 +461,9 @@ impl Default for ChunkingRaw {
 pub(crate) struct QdrantRaw {
     #[serde(default, deserialize_with = "optional_absolute_url")]
     pub(crate) url: Option<Url>,
+    /// The REST API, for the collection sizes `index status` reads from the telemetry.
+    #[serde(default, deserialize_with = "optional_absolute_url")]
+    pub(crate) rest_url: Option<Url>,
     #[serde(default)]
     pub(crate) api_key_env: Option<String>,
 }

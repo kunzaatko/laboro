@@ -667,6 +667,8 @@ fn validate_chunking(raw: grammar::ChunkingRaw) -> Result<ChunkingConfig, Config
 
 const DEFAULT_ENRICHMENT_BASE_URL: &str = "http://localhost:11434/v1";
 const DEFAULT_QDRANT_URL: &str = "http://localhost:6334";
+/// Qdrant's REST port: `[qdrant].rest_url` defaults to the gRPC URL's host on it.
+const DEFAULT_QDRANT_REST_PORT: u16 = 6333;
 
 fn validate_enrichment(raw: grammar::EnrichmentRaw) -> Result<EnrichmentConfig, ConfigError> {
     let field = |message: &str| ConfigError::InvalidCrossField {
@@ -756,8 +758,21 @@ fn validate_qdrant(raw: grammar::QdrantRaw) -> Result<QdrantConfig, ConfigError>
     if raw.api_key_env.as_deref().is_some_and(str::is_empty) {
         return Err(field("qdrant.api_key_env must be non-empty when set"));
     }
+    let rest_url = match raw.rest_url {
+        Some(rest_url) => rest_url,
+        None => {
+            let mut rest_url = url.clone();
+            rest_url.set_path("/");
+            rest_url.set_port(Some(DEFAULT_QDRANT_REST_PORT)).map_err(|()| field("qdrant.url needs a host"))?;
+            rest_url
+        }
+    };
+    if !matches!(rest_url.scheme(), "http" | "https") {
+        return Err(field("qdrant.rest_url must be http(s)"));
+    }
     Ok(QdrantConfig {
         url,
+        rest_url,
         api_key_env: raw.api_key_env,
     })
 }
@@ -979,6 +994,9 @@ mod tests {
         assert_eq!(endpoint.api, EmbeddingApi::Openai);
         assert_eq!((endpoint.dimensions, endpoint.batch_size), (768, 2048));
         assert_eq!((endpoint.query_prefix.as_str(), endpoint.document_prefix.as_str()), ("query: ", "passage: "));
+        assert_eq!(full.qdrant().rest_url.as_str(), "https://q.example:6333/", "the REST port on the gRPC host");
+        let rest = with_base("[qdrant]\nrest_url = \"https://proxy.example/qdrant/\"\n").expect("rest_url");
+        assert_eq!(rest.qdrant().rest_url.as_str(), "https://proxy.example/qdrant/");
         let missing_key = full.embedding_api_key("remote").expect_err("EMB_KEY is unset");
         assert!(missing_key.to_string().contains("embeddings.remote.api_key_env"), "{missing_key}");
 
@@ -993,6 +1011,7 @@ mod tests {
             ("[embeddings.e2]\nmodel = \"m\"\ndimensions = 4\nembed_parts = []\n", "embed_parts"),
             ("[qdrant]\ncollection = \"zotero\"\n", "collection"),
             ("[qdrant]\nurl = \"nope\"\n", "url"),
+            ("[qdrant]\nrest_url = \"ftp://q.example\"\n", "qdrant.rest_url"),
             ("[embedding]\nmodel = \"m\"\n", "embedding"),
             ("[search]\nmode = \"hybrid\"\n", "search"),
         ] {

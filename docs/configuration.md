@@ -206,7 +206,7 @@ one index) and compare retrieval profiles over them with
 | `[vectors.NAME]` | dense or BM25 vectors of chunks or items, and what text each embeds | [above](#embedding-endpoints-vectors-and-indexes), [Chunking](chunking.md#what-is-embedded) |
 | `[indexes.NAME]` | Qdrant collections, their vectors and chunking overrides | [above](#embedding-endpoints-vectors-and-indexes) |
 | `[enrichment]` | optional LLM annotations; off unless present; prices of uncached, cached and cache-write prompt tokens | [Enrichment](chunking.md#enrichment), [Costs](indexing.md#costs) |
-| `[qdrant]` | the Qdrant gRPC URL and API key variable | |
+| `[qdrant]` | the Qdrant gRPC URL, the REST URL `index status` reads collection sizes from (default: the gRPC host on port 6333) and the API key variable | [Indexing](indexing.md#index-status) |
 | `[rerankers.NAME]` | rerank endpoints (Cohere-style `/rerank`) and their default relevance threshold | [Search](search.md#relevance-threshold) |
 | `[retrieval]`, `[retrieval.NAME]` | retrieval profiles and the default one; fusion weights and threshold overrides | [Search](search.md#retrieval-profiles) |
 | `[translator]` | the Zotero translation server URL, lookup timeout and concurrency | [Adding and enriching items](items.md#the-translation-server) |

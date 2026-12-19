@@ -140,7 +140,10 @@ pub(crate) const PAYLOAD_INDEXES: &[(&str, IndexKind)] = &[
 /// Resolved `[qdrant]` settings.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct QdrantConfig {
+    /// The gRPC API, which every request but the telemetry uses.
     pub(crate) url: Url,
+    /// The REST API: only the telemetry, for collection sizes.
+    pub(crate) rest_url: Url,
     pub(crate) api_key_env: Option<String>,
 }
 
@@ -204,6 +207,67 @@ pub(crate) struct CollectionStatus {
     pub(crate) vectors: Option<VectorSchema>,
     /// How the collection's vectors differ from the configuration; empty when they match.
     pub(crate) differences: Vec<String>,
+}
+
+/// A collection's storage as Qdrant's telemetry reports it, summed over its local shards.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
+pub(crate) struct CollectionSize {
+    pub(crate) vectors_bytes: u64,
+    pub(crate) payload_bytes: u64,
+}
+
+/// The lowest telemetry detail level that lists each collection's shards.
+const TELEMETRY_DETAILS: u8 = 3;
+
+/// Reads every collection's storage from `GET {rest_url}/telemetry`, by collection name. Only the
+/// REST API reports sizes; it takes the same API key as gRPC.
+pub(crate) async fn collection_sizes(
+    config: &QdrantConfig,
+    api_key: Option<&SecretString>,
+) -> Result<BTreeMap<String, CollectionSize>, QdrantError> {
+    let origin = config.rest_url.origin().ascii_serialization();
+    let fail = |message: String| QdrantError::Request {
+        origin: origin.clone(),
+        message,
+    };
+    let url = config.rest_url.join("telemetry").map_err(|error| fail(error.to_string()))?;
+    let client =
+        reqwest::Client::builder().timeout(REQUEST_TIMEOUT).build().map_err(|error| fail(error.to_string()))?;
+    let mut request = client.get(url).query(&[("details_level", TELEMETRY_DETAILS)]);
+    if let Some(key) = api_key {
+        request = request.header("api-key", key.expose_secret());
+    }
+    let response = request
+        .send()
+        .await
+        .and_then(reqwest::Response::error_for_status)
+        .map_err(|error| fail(error.without_url().to_string()))?;
+    let body: Value = response.json().await.map_err(|error| fail(error.without_url().to_string()))?;
+    Ok(sizes_from_telemetry(&body))
+}
+
+/// `result.collections.collections[]` by `id`: the sizes of the local shards. A collection none of
+/// whose shards reports sizes is left out, so its size stays unknown.
+fn sizes_from_telemetry(body: &Value) -> BTreeMap<String, CollectionSize> {
+    let collections = body.pointer("/result/collections/collections").and_then(Value::as_array);
+    collections
+        .into_iter()
+        .flatten()
+        .filter_map(|collection| {
+            let name = collection.get("id")?.as_str()?;
+            let shards = collection.get("shards").and_then(Value::as_array)?;
+            let mut size: Option<CollectionSize> = None;
+            for local in shards.iter().filter_map(|shard| shard.get("local")) {
+                let bytes = |key: &str| local.get(key).and_then(Value::as_u64);
+                if let (Some(vectors), Some(payload)) = (bytes("vectors_size_bytes"), bytes("payloads_size_bytes")) {
+                    let total = size.get_or_insert_default();
+                    total.vectors_bytes += vectors;
+                    total.payload_bytes += payload;
+                }
+            }
+            Some((name.to_owned(), size?))
+        })
+        .collect()
 }
 
 /// What the collection records about one indexed attachment (chunk points) or item (document
@@ -819,6 +883,59 @@ mod tests {
 
     use super::*;
 
+    fn rest_config(server: &httpmock::MockServer) -> QdrantConfig {
+        QdrantConfig {
+            url: Url::parse("http://localhost:6334").expect("url"),
+            rest_url: Url::parse(&server.base_url()).expect("url"),
+            api_key_env: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn collection_sizes_sum_the_local_shards_of_the_telemetry() {
+        use httpmock::prelude::*;
+        let server = MockServer::start();
+        let mock = server.mock(|when, then| {
+            when.method(GET).path("/telemetry").query_param("details_level", "3").header("api-key", "secret");
+            then.status(200).json_body(json!({"result": {"collections": {"collections": [
+                {"id": "laboro_main", "shards": [
+                    {"local": {"vectors_size_bytes": 3_000_000, "payloads_size_bytes": 1_000_000}},
+                    {"local": {"vectors_size_bytes": 546_010, "payloads_size_bytes": 11_840}},
+                    {"local": null, "remote": []}
+                ]},
+                {"id": "remote_only", "shards": [{"local": null}]},
+                {"id": "old_server", "shards": [{"local": {"num_points": 3}}]}
+            ]}}}));
+        });
+        let key = SecretString::from("secret".to_owned());
+        let sizes = collection_sizes(&rest_config(&server), Some(&key)).await.expect("sizes");
+        mock.assert();
+        assert_eq!(
+            sizes,
+            BTreeMap::from([(
+                "laboro_main".to_owned(),
+                CollectionSize {
+                    vectors_bytes: 3_546_010,
+                    payload_bytes: 1_011_840
+                }
+            )]),
+            "collections without reported sizes stay unknown"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_failed_telemetry_request_names_the_rest_server() {
+        use httpmock::prelude::*;
+        let server = MockServer::start();
+        server.mock(|when, then| {
+            when.method(GET).path("/telemetry");
+            then.status(403);
+        });
+        let error = collection_sizes(&rest_config(&server), None).await.expect_err("forbidden");
+        let message = error.to_string();
+        assert!(message.contains(&server.base_url()) && message.contains("403"), "{message}");
+    }
+
     fn schema(dense: &[(&str, u64)], bm25: &[&str]) -> VectorSchema {
         VectorSchema {
             dense: dense.iter().map(|(name, size)| ((*name).to_owned(), *size)).collect(),
@@ -1010,6 +1127,7 @@ mod tests {
         };
         let config = QdrantConfig {
             url: Url::parse(&url).expect("QDRANT_URL"),
+            rest_url: Url::parse("http://localhost:6333").expect("url"),
             api_key_env: None,
         };
         let collection = format!("laboro_test_{}", uuid::Uuid::new_v4().simple());

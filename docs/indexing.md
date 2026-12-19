@@ -117,6 +117,25 @@ Document points are planned per index as well: how many items need their point
 written (new, or with a changed fingerprint or metadata), how many are
 unchanged, and, with `--all`, how many are no longer in the library.
 
+Each row starts with a symbol, as in a diff: `+` something new (green on a
+terminal), `~` a change (yellow), `-` a deletion (red), `=` nothing changes
+(the whole row dim) and `!` a failure (red). Piped, the symbols stay and the
+colours go; the totals line keeps its `key=value` form for scripts. On a
+terminal, a title too long for the width is shortened with `…`; piped output
+keeps it whole.
+
+```text
++ index           main         Diffusion models for inverse problems [MNOP3456] (needs extraction)
+~ reindex         main         Structured illumination microscopy [ABCD1234]
+= unchanged       main         Neural radiance fields for view synthesis [EFGH5678]
+- delete          main         [QRST7890]
++ documents       main         2 to write, 0 with stale points, 17 unchanged
+Totals (dry run): indexed=1 reindexed=1 updated-metadata=0 unchanged=1 skipped=0 documents=2 deleted=1 failed=0 refused-deletions=0
+```
+
+`extract --dry-run` marks its rows the same way: `+ needs_extraction`,
+`= cached`, `= skipped`, `! unavailable`.
+
 ## Convergence and failures
 
 Sync is idempotent. Point IDs are derived from the library, the attachment, the
@@ -191,14 +210,14 @@ extract [==>                     ]      36/394 pages     6m 22s left
 overall [==>                     ]     9%  54.6s elapsed, 9m 11s left
 ✓  54.0s  Structured illumination microscopy with unknown patterns…  14 p  extracted ✓, enriched ✓, embedded ✓
 ⠋  54.6s  Neural radiance fields for view synthesis [EFGH5678]  22 p  extracted ✓, enriching 20/66
-⠋  24.6s  A thesis on phase retrieval [IJKL9012]  ~300 p  extracting
+⠋  24.6s  A thesis on phase retrieval [IJKL9012]  ≈ 300 p  extracting
 ⠋   2.6s  Diffusion models for inverse problems [MNOP3456]  31 p  queued
 ```
 
 - **extract** counts the pages extracted of the pages to extract, not
   attachments, because a 300-page thesis is far more work than a 10-page
   paper. A page count is read from the local PDF, from the cached MinerU
-  result, or estimated from the file size (about 100 KB per page, `~` marks
+  result, or estimated from the file size (about 100 KB per page, `≈` marks
   it) until MinerU reports the real one.
 - **enrich** counts the enrichment requests done of those queued so far, and
   **embed** the chunks embedded of those queued so far; an attachment queues
@@ -272,18 +291,29 @@ plain lines without control sequences:
 laboro index sync
   configuration  /Users/me/.config/laboro/config.toml
   ...
-index: Structured illumination microscopy [ABCD1234] main: reindex 42 points; small: index 57 points (8.1s)
-index: main: 1 document points written
+~ Structured illumination microscopy [ABCD1234] main: reindex 42 points; small: index 57 points (8.1s)
++ documents       main         1 point written
 index: summary: indexed=1 reindexed=1 updated-metadata=0 unchanged=72 skipped=4 documents=1 deleted=0 failed=0 refused-deletions=0
 index: spent main › body › qwen3: 2 requests, 9.1K tokens, $0.00018
 ```
 
 The exit status is non-zero if any attachment failed. Text output rounds
 numbers to readable units (`1.3K tokens`, `19.5 MiB`, `80%`, `$0.0016`); the
-`key=value` summary line and every `--json` output keep exact values. Titles,
-labels and outcomes are styled on a terminal only; `NO_COLOR` turns colours off
-and `CLICOLOR_FORCE=1` keeps them when piped. Only errors are logged by default; `RUST_LOG` raises the level (for example
-`RUST_LOG=laboro=debug`), and log lines print above the bars.
+`key=value` summary line and every `--json` output keep exact values. Result
+rows carry the change symbols of [dry runs](#dry-runs). Titles, labels,
+outcomes and symbols are styled on a terminal only; `NO_COLOR` turns colours
+off and `CLICOLOR_FORCE=1` keeps them when piped.
+
+Warnings, errors and notes share one form, a level marker and the message,
+each on its own line; during a live display they print above the bars:
+
+```text
+warning: main: refused to delete 14 attachments; rerun with --force if intended
+error: no Zotero item matches 'Missing title'
+```
+
+Only errors are logged by default; `RUST_LOG` raises the level (for example
+`RUST_LOG=laboro=debug`), and those log lines take the same form (`debug: …`).
 
 ## Concurrency
 
@@ -346,9 +376,11 @@ index in order?" without changing anything: it never contacts MinerU or the
 embedding endpoint, writes nothing and takes no lock. It reports:
 
 - the configuration file, the indexes and the retrieval profiles;
-- Qdrant's version and, per index, the collection's point count and whether
-  its vectors match the configuration (a mismatch names the vector and says to
-  run `index rebuild --index NAME`);
+- Qdrant's version and, per index, the collection's point count, the storage
+  its vectors and payload take, and whether its layout matches the
+  configuration: the named vectors with their sizes, distance and BM25
+  modifier. A mismatch reads `layout differs (…)`, names the vector and says to
+  run `index rebuild --index NAME`;
 - per index, the PDF attachments in scope that are up to date (with their
   share), need re-indexing, a metadata update or indexing, or are skipped, and,
   with `--all`, the indexed attachments no longer in the library; and the
@@ -356,6 +388,20 @@ embedding endpoint, writes nothing and takes no lock. It reports:
 - per index, what its points cost to make and an estimate for the rest (see
   [Costs](#costs));
 - the size of the MinerU, enrichment, embedding and translator caches.
+
+```text
+Qdrant
+  server      1.20.3
+  index main  laboro_main 391 points, vectors 3.4 MiB, payload 988.1 KiB, layout matches config
+```
+
+Qdrant reports storage only through its REST API (`GET /telemetry`), while
+Laboro otherwise speaks gRPC: `[qdrant].rest_url` sets the REST address and
+defaults to the host of `[qdrant].url` on port 6333; the API key of
+`[qdrant].api_key_env` goes to both. When the telemetry cannot be read, the
+sizes show as unknown with the reason, and the report and exit status are
+otherwise unaffected. The coverage counts are coloured like plan rows: to
+index green, to re-index and metadata updates yellow, not in library red.
 
 A service that cannot be reached is reported in its section, the rest of the
 report still prints, and the exit status is non-zero. `--json` prints the
@@ -469,19 +515,22 @@ Two numbers are kept apart:
 `index status` sums `index.usage` per index and vector, divides it by the pages
 of the indexed PDFs, and estimates the PDFs in scope that are not indexed or
 due for re-indexing from their page counts (document vectors per document to
-write). From the test library, with fictional prices:
+write). Every estimated value is marked `≈`; recorded ones are not. From the
+test library, with fictional prices:
 
 ```text
 Index cost
   u › body › qwen3             101K tokens in 319 points, $0.002; 1.1K tokens per page
-    estimate                   16.7K tokens, $0.00033 for 15 pages
+    to index                   ≈ 16.7K tokens, ≈ $0.00033 for 15 pages
   u › paper › qwen3            1.1K tokens in 7 points, $0.000022; 159 tokens per document
-    estimate                   1.9K tokens, $0.000038 for 12 documents
+    to index                   ≈ 1.9K tokens, ≈ $0.000038 for 12 documents
   u › enrichment › gemma4:e2b  47.9K in, 15.5K out tokens in 28 points, $0.011; 526 in, 171 out per page
-    estimate                   7.9K in, 2.6K out tokens, $0.0018 for 15 pages
+    to index                   ≈ 7.9K in, ≈ 2.6K out tokens, ≈ $0.0018 for 15 pages
   u cost                       $0.013 for 7 PDFs (91 pages)
-  u to index                   1 PDF (15 pages), 12 documents: $0.0022
+  u to index                   1 PDF (15 pages), 12 documents: ≈ $0.0022
 ```
+
+A page count estimated from a file size is marked too: `(≈ 15 pages)`.
 
 The estimate is a rate, not a forecast: enrichment in particular depends on
 how many chunks hold its targets (in the run above, the next four PDFs needed

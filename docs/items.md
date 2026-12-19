@@ -123,9 +123,9 @@ laboro item add 10.2307/4486062 arXiv:1706.03762
 
 ```text
 + found doi:10.2307/4486062 "Can History Be Open Source? Wikipedia and the Future of the Past" (journalArticle)
-  pdf none_found: no open-access PDF is known
+  = pdf none_found: no open-access PDF is known
 + found arxiv:1706.03762 "Attention Is All You Need" (preprint)
-  pdf would_attach submitted https://arxiv.org/pdf/1706.03762
+  + pdf would_attach submitted https://arxiv.org/pdf/1706.03762
 item add: found=2 total=2 pdf: none_found=1 would_attach=1 (preview: nothing written; --apply creates the found items and attaches their PDFs)
 ```
 
@@ -174,10 +174,19 @@ The merge only fills what is empty:
   their hyphens and order) are equal.
 
 ```text
-+ would_fill ABCD2345 "Can History Be Open Source?" doi:10.2307/4486062 fill=pages,volume
-  pdf none_found: no open-access PDF is known
-  conflict date: keeps "2006", translation has "2006-06-01"
++ would_fill ABCD2345 "Can History Be Open Source?" doi:10.2307/4486062
+  + pages: "117-146"
+  + volume: "93"
+  ~ date: keeps "2006", translation has "2006-06-01"
+  = pdf none_found: no open-access PDF is known
 ```
+
+Rows start with a symbol, as in a diff and the [index plans](indexing.md#dry-runs):
+`+` a field to fill or a PDF to attach (green on a terminal), `~` a kept
+conflict (yellow), `=` nothing changes (dim), `!` a failure (red). On a
+terminal, long titles and values are shortened to fit; piped output keeps them
+whole and drops the colours. Warnings follow as `warning: …` rows, and the
+summary line keeps its `key=value` counts.
 
 | Status | Means |
 |---|---|
