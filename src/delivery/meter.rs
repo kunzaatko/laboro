@@ -650,6 +650,7 @@ mod tests {
             id,
             pages,
             estimated: false,
+            bytes: None,
             extract,
             enrich,
             embed: true,

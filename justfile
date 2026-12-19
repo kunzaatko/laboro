@@ -321,6 +321,15 @@ mineru-serve tier="standard":
 mineru-ready:
     curl --fail --silent --show-error http://{{ MINERU_HOST }}:{{ MINERU_PORT }}/v1/health
 
+# MinerU's OpenAPI document for the generated client: fetched from the running
+# server and converted from OpenAPI 3.1 to the 3.0 that Progenitor reads by
+# build_support/mineru_openapi.py (deterministic; its rules are listed there).
+[doc("Refresh openapi/mineru-api.json from the running MinerU server")]
+[group("mineru")]
+mineru-openapi:
+    curl --fail --silent --show-error http://{{ MINERU_HOST }}:{{ MINERU_PORT }}/openapi.json | python3 -I build_support/mineru_openapi.py > openapi/mineru-api.json.tmp
+    mv openapi/mineru-api.json.tmp openapi/mineru-api.json
+
 [doc("Run clippy")]
 [group("dev")]
 @lint:

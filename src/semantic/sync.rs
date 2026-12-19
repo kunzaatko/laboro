@@ -1021,6 +1021,7 @@ async fn weigh<S: IndexingSource>(
                 id: *id,
                 pages: count.pages,
                 estimated: count.estimated,
+                bytes: item.row.byte_length,
                 extract: item.needs_extraction(),
                 enrich: enrich && item.needs_embedding(),
                 embed: item.needs_embedding(),

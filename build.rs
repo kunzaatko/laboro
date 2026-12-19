@@ -1,11 +1,13 @@
 // Build script: generates the Zotero web API client from the OpenAPI schema,
-// its `httpmock` helpers, and the MinerU `content_list_v2` parsing types.
+// its `httpmock` helpers, and the MinerU API client from
+// `openapi/mineru-api.json`.
 //
 // This entry point only resolves the manifest/output directories and delegates
 // to the `build_support` tree:
 //
 // - `build_support/coordinator.rs` — ordered orchestration and rerun inputs
 // - `build_support/zotero.rs` — Progenitor client (`codegen.rs`) and `httpmock.rs`
+// - `build_support/mineru.rs` — Progenitor MinerU client (`mineru.rs`)
 // - `build_support/output.rs` — shared format/write helper
 //
 // The generated client is written to `OUT_DIR/codegen.rs` and included via

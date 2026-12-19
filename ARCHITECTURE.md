@@ -81,7 +81,7 @@ flowchart LR
 | `zotero` | bounded Zotero capability: generated SDK, local-first reads and writes, the write-service selection (`driver::ZoteroDriver::write_service`), `indexing_service` (attachment listing for indexing), `local_write` (local API keys, the authorization prompt and the local write transport) | semantic internals, MCP presentation |
 | `zotero::translation` | metadata translation: identifiers, conversion and merge (synchronous), the translation-server client and its answer cache, open-access PDFs, and the `lookup`/`enrich` operations shared by MCP and `laboro item` | MCP presentation, CLI output, the write backend choice |
 | `config` | strict TOML grammar (`[zotero]`, `[storage]`, `[mcp]`, `[mineru]`, `[chunking]`, `[embeddings.*]`, `[vectors.*]`, `[indexes.*]`, `[enrichment]`, `[qdrant]`, `[rerankers.*]`, `[retrieval]`, `[translator]`, `[usage]`), source precedence, secret resolution; `config::profiles` resolves and cross-checks the named tables | secret values in diagnostics |
-| `semantic::mineru::client` | the MinerU `/v1/tasks` HTTP client, origin-scoped bearer auth, health check | caching, chunking |
+| `semantic::mineru::client` | the MinerU `/v1/tasks` client generated from `openapi/mineru-api.json`, a hand-written fallback for upload and result URLs on other origins, origin-scoped bearer auth, poll back-off, the phase events, health check | caching, chunking |
 | `semantic::mineru::document` | hand-written, unknown-tolerant serde types for `structured_content.json` | MinerU transport |
 | `semantic::mineru::chunker` | `ChunkingConfig`, packing units into chunks, page Markdown, `CHUNKER_VERSION`; `units` (element policy, unit building), `table` (HTML to Markdown), `references` (cross-reference labels) | Zotero metadata, Qdrant, I/O |
 | `semantic::enrich` | optional chat-endpoint enrichment, its disk cache, the shared `[enrichment].concurrency` request limit and `ENRICHMENT_PROMPT_VERSION` | chunking, Qdrant |
@@ -213,7 +213,7 @@ laboro (root crate)
 │   ├── config/            # strict TOML grammar and resolution
 │   └── text.rs            # safe text rendering for progress output
 ├── tests/                 # laboro-tests member (live Zotero integration tests)
-├── openapi/               # Zotero web API OpenAPI document (Progenitor input)
+├── openapi/               # Zotero web API and MinerU API OpenAPI documents (Progenitor input)
 ├── build_support/         # build-time client and httpmock helper generation
 ├── deploy/mineru/         # MinerU image for the local services pod (Podman)
 ├── openspec/              # change proposals, designs, specs, tasks
@@ -222,7 +222,10 @@ laboro (root crate)
 
 The Zotero SDK is generated at build time from `openapi/zotero-web-api.json`
 alone; builds never touch the network. Fields the MCP read tools need are
-declared in that document.
+declared in that document. The MinerU client is generated from
+`openapi/mineru-api.json`, the server's `/openapi.json` converted to OpenAPI
+3.0 by `build_support/mineru_openapi.py`; `just mineru-openapi` refreshes it
+from a running server.
 
 ## Build, test, release
 

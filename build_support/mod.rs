@@ -7,10 +7,12 @@
 // |---|---|---|
 // | `output` | validate/format generated syntax, write OUT_DIR files | shared writer |
 // | `zotero` | read the OpenAPI schema, fresh Progenitor instances for SDK/mocks | `codegen.rs`, `httpmock.rs` |
+// | `mineru` | the MinerU API client from the converted `openapi/mineru-api.json` | `mineru.rs` |
 
 use std::path::PathBuf;
 
 pub(crate) mod coordinator;
+pub(crate) mod mineru;
 pub(crate) mod output;
 pub(crate) mod zotero;
 

@@ -68,8 +68,8 @@ src/semantic/                # mineru/{client,document,chunker}, cache, payload,
                              # index (fingerprint/point IDs), embedding, qdrant,
                              # extract, sync, search, lock, usage, usage_log
 src/httpmock_client_tests.rs # unit tests with Progenitor-generated httpmock helpers
-build.rs, build_support/     # Progenitor client + httpmock helper generation
-openapi/                     # Zotero web API OpenAPI spec
+build.rs, build_support/     # Progenitor clients (Zotero, MinerU) + httpmock helpers; MinerU spec conversion
+openapi/                     # Zotero web API and MinerU API OpenAPI specs
 tests/                       # laboro-tests workspace member
 tests/src/                   # shared test support (fixtures, guards, helpers)
 tests/tests/                 # integration tests (integration/{read,write}.rs; need live Zotero)

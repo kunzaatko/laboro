@@ -31,7 +31,7 @@ use super::meter::{Meter, StageState, StageView, Target, Track, View};
 use crate::config::ResolvedConfig;
 use crate::format::{count, duration};
 use crate::semantic::profiles::{Composition, VectorConfig, VectorKind};
-use crate::semantic::progress::{Change, Lane, Level, Progress, Row, Stage, Step, TargetId, TargetWeight};
+use crate::semantic::progress::{Change, Lane, Level, MineruEvent, Progress, Row, Stage, Step, TargetId, TargetWeight};
 use crate::text::safe_text;
 
 /// The live display log lines must suspend, while one is shown.
@@ -1205,8 +1205,10 @@ impl Progress for Reporter {
         self.update(|live, now| live.meter.stage(id, stage, now));
     }
 
-    fn parsing(&self, id: TargetId) {
-        self.update(|live, now| live.meter.parsing(id, now));
+    fn mineru(&self, id: TargetId, event: MineruEvent) {
+        if event == MineruEvent::Parsing {
+            self.update(|live, now| live.meter.parsing(id, now));
+        }
     }
 
     fn pages(&self, id: TargetId, pages: u32) {
@@ -1279,6 +1281,7 @@ mod tests {
             id,
             pages,
             estimated: false,
+            bytes: None,
             extract,
             enrich,
             embed: true,

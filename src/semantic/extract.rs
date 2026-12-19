@@ -24,7 +24,7 @@ use crate::semantic::mineru::client::{MineruClient, MineruError};
 use crate::semantic::mineru::document::{self, DocumentError};
 use crate::semantic::pages::{self, PageCount};
 use crate::semantic::pipeline::{self, PLANNING_CONCURRENCY};
-use crate::semantic::progress::{Change, Lane, Progress, Row, Stage, Step, TargetId, TargetWeight};
+use crate::semantic::progress::{Change, Lane, MineruEvent, Progress, Row, Stage, Step, TargetId, TargetWeight};
 use crate::text::safe_text;
 use crate::zotero::contracts::ReadError;
 use crate::zotero::indexing::IndexingSource;
@@ -621,10 +621,12 @@ impl<S: IndexingSource> ExtractService<S> {
             .weigh(&to_extract, progress)
             .await
             .into_iter()
-            .map(|(id, count)| TargetWeight {
+            .zip(&to_extract)
+            .map(|((id, count), (_, row))| TargetWeight {
                 id,
                 pages: count.pages,
                 estimated: count.estimated,
+                bytes: row.byte_length,
                 extract: true,
                 enrich: false,
                 embed: false,
@@ -697,7 +699,7 @@ impl<S: IndexingSource> ExtractService<S> {
         progress: &dyn Progress,
     ) -> Result<Vec<u8>, ExtractError> {
         progress.stage(id, Stage::Extract);
-        let (structured, pages) = self.extract_to_cache(prepared, cancel, &|| progress.parsing(id)).await?;
+        let (structured, pages) = self.extract_to_cache(prepared, cancel, &|event| progress.mineru(id, event)).await?;
         if let Some(pages) = pages {
             progress.pages(id, pages);
             progress.advance(id, Lane::Extract, u64::from(pages));
@@ -716,13 +718,12 @@ impl<S: IndexingSource> ExtractService<S> {
     }
 
     /// Downloads the PDF, runs it through MinerU, validates the result, publishes it and
-    /// returns its `structured_content.json` and page count. `running` is called while MinerU
-    /// parses it.
+    /// returns its `structured_content.json` and page count. `report` hears its phases at MinerU.
     async fn extract_to_cache(
         &self,
         prepared: &Prepared,
         cancel: &CancellationToken,
-        running: &(dyn Fn() + Sync),
+        report: &(dyn Fn(MineruEvent) + Sync),
     ) -> Result<(Vec<u8>, Option<u32>), ExtractError> {
         let resolved = self.source.resolve_attachment_bytes(&prepared.metadata).await?;
         if resolved.freshness != prepared.metadata.freshness {
@@ -751,7 +752,7 @@ impl<S: IndexingSource> ExtractService<S> {
             _ => "document.pdf".to_owned(),
         };
         let zip = tokio::select! {
-            result = self.client.extract(&file_name, pdf, running) => result?,
+            result = self.client.extract(&file_name, pdf, report) => result?,
             () = cancel.cancelled() => return Err(ExtractError::Cancelled),
         };
         let cache = Arc::clone(&self.cache);
