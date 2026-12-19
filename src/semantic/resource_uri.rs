@@ -12,10 +12,43 @@ pub(crate) enum ContentUri {
     Abstract(String),
     /// `laboro://attachments/{attachment_key}/document`
     Document(String),
+    /// `laboro://attachments/{attachment_key}/fulltext`: Zotero's full text.
+    Fulltext(String),
+    /// `laboro://attachments/{attachment_key}/sections`: the outline.
+    Outline(String),
+    /// `laboro://attachments/{attachment_key}/sections/{section}`; the position is unvalidated.
+    Section(String, String),
     /// `laboro://attachments/{attachment_key}/pages/{page}`; the page is the raw segment.
     Page(String, String),
     /// `laboro://attachments/{attachment_key}/images/{image_name}`; the name is unvalidated.
     Image(String, String),
+}
+
+/// URI of an attachment's extracted Markdown document.
+pub(crate) fn document_uri(attachment_key: &str) -> String {
+    format!("{ATTACHMENTS}{attachment_key}/document")
+}
+
+/// URI of an attachment's Zotero full text.
+pub(crate) fn fulltext_uri(attachment_key: &str) -> String {
+    format!("{ATTACHMENTS}{attachment_key}/fulltext")
+}
+
+/// URI of one section of an attachment's extracted document, by its position (`2.3`).
+pub(crate) fn section_uri(attachment_key: &str, position: &str) -> String {
+    format!("{ATTACHMENTS}{attachment_key}/sections/{position}")
+}
+
+/// `uri` continued at character `offset`.
+pub(crate) fn with_offset(uri: &str, offset: usize) -> String {
+    format!("{uri}?offset={offset}")
+}
+
+/// Rewrites MinerU's relative image links (`](images/x.jpg)`, `src="images/x.jpg"`) in Markdown to
+/// the attachment's image resource URIs.
+pub(crate) fn link_images(markdown: &str, attachment_key: &str) -> String {
+    let images = format!("{ATTACHMENTS}{attachment_key}/images/");
+    markdown.replace("](images/", &format!("]({images}")).replace("src=\"images/", &format!("src=\"{images}"))
 }
 
 /// URI of an attachment's outline: its sections with their sizes.
@@ -35,6 +68,18 @@ pub(crate) fn image_uri(attachment_key: &str, entry: &str) -> Option<String> {
     Some(format!("{ATTACHMENTS}{attachment_key}/images/{name}"))
 }
 
+/// Parses a content URI with its optional `?offset=N` continuation; `None` when `uri` is not one of
+/// the content resources or carries another query.
+pub(crate) fn parse_with_offset(uri: &str) -> Option<(ContentUri, usize)> {
+    match uri.split_once('?') {
+        None => parse(uri).map(|content| (content, 0)),
+        Some((base, query)) => {
+            let offset = query.strip_prefix("offset=")?.parse().ok()?;
+            parse(base).map(|content| (content, offset))
+        }
+    }
+}
+
 /// Parses a content URI; `None` when `uri` is not one of the content resources.
 pub(crate) fn parse(uri: &str) -> Option<ContentUri> {
     let key = |rest: &str| (!rest.is_empty() && !rest.contains('/')).then(|| rest.to_owned());
@@ -46,6 +91,9 @@ pub(crate) fn parse(uri: &str) -> Option<ContentUri> {
     let attachment = key(attachment)?;
     match tail.split_once('/') {
         None if tail == "document" => Some(ContentUri::Document(attachment)),
+        None if tail == "fulltext" => Some(ContentUri::Fulltext(attachment)),
+        None if tail == "sections" => Some(ContentUri::Outline(attachment)),
+        Some(("sections", section)) if !section.is_empty() => Some(ContentUri::Section(attachment, section.to_owned())),
         Some(("pages", page)) if !page.is_empty() => Some(ContentUri::Page(attachment, page.to_owned())),
         Some(("images", name)) if !name.is_empty() => Some(ContentUri::Image(attachment, name.to_owned())),
         _ => None,
@@ -63,6 +111,29 @@ mod tests {
         assert_eq!(parse(&image), Some(ContentUri::Image("ATT1".into(), "a.png".into())));
         assert_eq!(image_uri("ATT1", "other/a.png"), None);
         assert_eq!(image_uri("ATT1", "images/"), None);
+    }
+
+    #[test]
+    fn reading_uris_round_trip_with_their_continuation() {
+        assert_eq!(parse(&outline_uri("A1")), Some(ContentUri::Outline("A1".into())));
+        assert_eq!(parse(&section_uri("A1", "2.3")), Some(ContentUri::Section("A1".into(), "2.3".into())));
+        assert_eq!(parse(&fulltext_uri("A1")), Some(ContentUri::Fulltext("A1".into())));
+        let continued = with_offset(&document_uri("A1"), 19_850);
+        assert_eq!(parse_with_offset(&continued), Some((ContentUri::Document("A1".into()), 19_850)));
+        assert_eq!(parse_with_offset(&page_uri("A1", 2)), Some((ContentUri::Page("A1".into(), "2".into()), 0)));
+        for other in ["laboro://attachments/A1/document?page=2", "laboro://attachments/A1/document?offset=x"] {
+            assert_eq!(parse_with_offset(other), None, "{other}");
+        }
+    }
+
+    #[test]
+    fn image_links_point_at_the_image_resources() {
+        let markdown = "![](images/a.jpg)\n\ntext images/b.jpg\n\n<img src=\"images/c.png\">";
+        assert_eq!(
+            link_images(markdown, "A1"),
+            "![](laboro://attachments/A1/images/a.jpg)\n\ntext images/b.jpg\n\n\
+             <img src=\"laboro://attachments/A1/images/c.png\">"
+        );
     }
 
     #[test]

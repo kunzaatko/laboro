@@ -287,6 +287,9 @@ impl ZoteroLibraryTools {
                 })?;
                 Ok(markdown(uri, chunker::page_markdown(page, &self.documents()?.chunking)))
             }
+            ContentUri::Fulltext(_) | ContentUri::Outline(_) | ContentUri::Section(..) => {
+                Err(McpError::resource_not_found(format!("unknown resource {uri}"), None))
+            }
             ContentUri::Image(attachment, name) => {
                 if !valid_image_name(&name) {
                     return Err(McpError::invalid_params(

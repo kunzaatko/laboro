@@ -1,0 +1,1152 @@
+{
+ "pages": [
+  {
+   "page_idx": 0,
+   "blocks": [
+    {
+     "type": "header",
+     "bbox": [
+      0.054,
+      0.039,
+      0.233,
+      0.065
+     ],
+     "content": "PLOS ONE"
+    },
+    {
+     "type": "text",
+     "bbox": [
+      0.322,
+      0.116,
+      0.459,
+      0.131
+     ],
+     "content": "RESEARCH ARTICLE"
+    },
+    {
+     "type": "doc_title",
+     "bbox": [
+      0.322,
+      0.134,
+      0.934,
+      0.219
+     ],
+     "level": 1,
+     "content": "An LED-Based structured illumination microscope using a digital micromirror device and GPU accelerated image reconstruction"
+    },
+    {
+     "type": "text",
+     "bbox": [
+      0.321,
+      0.231,
+      0.932,
+      0.263
+     ],
+     "content": "**Musa Aydın**[**ID**](https://orcid.org/0000-0002-5825-2230)**1\\*, Yiğit Uysallı2**, Ekin Ö zgönülID2**, Berna Morova2,3, Fatmanur Tiryaki4, Elif Nur Firat-Karalar4,5, Buket Doğan6, Alper Kiraz**[**ID**](https://orcid.org/0000-0001-7977-1286)**2,3,7\\***"
+    },
+    {
+     "type": "image",
+     "bbox": [
+      0.058,
+      0.305,
+      0.149,
+      0.374
+     ],
+     "content": "",
+     "captions": [],
+     "footnotes": [],
+     "image_source": "images/page_0_image_4.jpg"
+    },
+    {
+     "type": "text",
+     "bbox": [
+      0.321,
+      0.27,
+      0.931,
+      0.35
+     ],
+     "content": "1 Department of Computer Engineering, Fatih Sultan Mehmet Vakif University, Istanbul, Turkey, 2 Department of Physics, Koç University, Istanbul, Turkey, 3 KUTTAM, Koç University Research Center for Translational Medicine, Istanbul, Turkey, 4 Department of Molecular Biology and Genetics, Koç University, Istanbul, Turkey, 5 School of Medicine, Koç University, Istanbul, Turkey, 6 Department of Computer Engineering, Marmara University, Istanbul, Turkey, 7 Department of Electrical and Electronics Engineering, Koç University, Istanbul, Turkey"
+    },
+    {
+     "type": "text",
+     "bbox": [
+      0.324,
+      0.359,
+      0.615,
+      0.374
+     ],
+     "content": "\\* maydin@fsm.edu.tr (MA); akiraz@ku.edu.tr (AK)"
+    },
+    {
+     "type": "paragraph_title",
+     "bbox": [
+      0.055,
+      0.43,
+      0.174,
+      0.45
+     ],
+     "level": 2,
+     "content": "OPEN ACCESS"
+    },
+    {
+     "type": "text",
+     "bbox": [
+      0.054,
+      0.455,
+      0.307,
+      0.541
+     ],
+     "content": "**Citation:** Aydın M, Uysallı Y, Özgönül E, Morova B, Tiryaki F, Firat-Karalar EN, et al. (2022) An LED-Based structured illumination microscope using a digital micromirror device and GPU accelerated image reconstruction. PLoS ONE 17(9): e0273990. [https://doi.org/10.1371/journal.pone.0273990](https://doi.org/10.1371/journal.pone.0273990)"
+    },
+    {
+     "type": "text",
+     "bbox": [
+      0.055,
+      0.547,
+      0.286,
+      0.575
+     ],
+     "content": "**Editor:** David Mayerich, University of Houston, UNITED STATES"
+    },
+    {
+     "type": "text",
+     "bbox": [
+      0.055,
+      0.582,
+      0.199,
+      0.598
+     ],
+     "content": "**Received:** January 16, 2022"
+    },
+    {
+     "type": "text",
+     "bbox": [
+      0.055,
+      0.604,
+      0.195,
+      0.619
+     ],
+     "content": "**Accepted:** August 16, 2022"
+    },
+    {
+     "type": "text",
+     "bbox": [
+      0.055,
+      0.625,
+      0.211,
+      0.64
+     ],
+     "content": "**Published:** September 9, 2022"
+    },
+    {
+     "type": "text",
+     "bbox": [
+      0.054,
+      0.647,
+      0.303,
+      0.732
+     ],
+     "content": "**Copyright:** © 2022 Aydın et al. This is an open access article distributed under the terms of the [Creative Commons Attribution License](http://creativecommons.org/licenses/by/4.0/), which permits unrestricted use, distribution, and reproduction in any medium, provided the original author and source are credited."
+    },
+    {
+     "type": "text",
+     "bbox": [
+      0.055,
+      0.738,
+      0.303,
+      0.767
+     ],
+     "content": "**Data Availability Statement:** All relevant data and codes are within the Supporting information files."
+    },
+    {
+     "type": "text",
+     "bbox": [
+      0.054,
+      0.774,
+      0.309,
+      0.9
+     ],
+     "content": "**Funding:** Funded studies This work was supported by Marmara University Scientific Research Projects Coordination Unit (Project Number: FEN-C-DRP-110618-) and TÜBİTAK (Grant No. 118F529). A. Kiraz acknowledges partial support from the Turkish Academy of Sciences (TÜBA). The funders had no role in study design, data collection and analysis, decision to publish, or preparation of the manuscript."
+    },
+    {
+     "type": "paragraph_title",
+     "bbox": [
+      0.322,
+      0.404,
+      0.419,
+      0.424
+     ],
+     "level": 2,
+     "content": "Abstract"
+    },
+    {
+     "type": "text",
+     "bbox": [
+      0.321,
+      0.435,
+      0.941,
+      0.755
+     ],
+     "content": "When combined with computational approaches, fluorescence imaging becomes one of the most powerful tools in biomedical research. It is possible to achieve resolution figures beyond the diffraction limit, and improve the performance and flexibility of high-resolution imaging systems with techniques such as structured illumination microscopy (SIM) reconstruction. In this study, the hardware and software implementation of an LED-based superresolution imaging system using SIM employing GPU accelerated parallel image reconstruction is presented. The sample is illuminated with two-dimensional sinusoidal patterns with various orientations and lateral phase shifts generated using a digital micromirror device (DMD). SIM reconstruction is carried out in frequency space using parallel CUDA kernel functions. Furthermore, a general purpose toolbox for the parallel image reconstruction algorithm and an infrastructure that allows all users to perform parallel operations on images without developing any CUDA kernel code is presented. The developed image reconstruction algorithm was run separately on a CPU and a GPU. Two different SIM reconstruction algorithms have been developed for the CPU as mono-thread CPU algorithm and multi-thread OpenMP CPU algorithm. SIM reconstruction of 1024 × 1024 px images was achieved in 1.49 s using GPU computation, indicating an enhancement by \\*28 and \\*20 in computation time when compared with mono-thread CPU computation and multi-thread OpenMP CPU computation, respectively."
+    },
+    {
+     "type": "paragraph_title",
+     "bbox": [
+      0.324,
+      0.827,
+      0.459,
+      0.845
+     ],
+     "level": 2,
+     "content": "1 Introduction"
+    },
+    {
+     "type": "text",
+     "bbox": [
+      0.321,
+      0.85,
+      0.944,
+      0.901
+     ],
+     "content": "Fluorescence microscopy is a key imaging modality enabling visualization of specific sub-cellular structures that are highlighted with fluorescence markers. In wide-field illumination fluorescence microscopy where the sample is illuminated with a homogeneous intensity"
+    },
+    {
+     "type": "footer",
+     "bbox": [
+      0.055,
+      0.943,
+      0.513,
+      0.958
+     ],
+     "content": "PLOS ONE | [https://doi.org/10.1371/journal.pone.0273990](https://doi.org/10.1371/journal.pone.0273990) September 9, 2022"
+    },
+    {
+     "type": "page_number",
+     "bbox": [
+      0.908,
+      0.944,
+      0.944,
+      0.958
+     ],
+     "content": "1 / 22"
+    }
+   ]
+  },
+  {
+   "page_idx": 1,
+   "blocks": [
+    {
+     "type": "header",
+     "bbox": [
+      0.054,
+      0.045,
+      0.152,
+      0.061
+     ],
+     "content": "PLOS ONE"
+    },
+    {
+     "type": "header",
+     "bbox": [
+      0.505,
+      0.047,
+      0.944,
+      0.063
+     ],
+     "content": "GPU accelerated image reconstruction for structured illumination microscope"
+    },
+    {
+     "type": "text",
+     "bbox": [
+      0.054,
+      0.094,
+      0.296,
+      0.124
+     ],
+     "content": "**Competing interests:** The authors have declared that no competing interests exist."
+    },
+    {
+     "type": "text",
+     "bbox": [
+      0.319,
+      0.095,
+      0.936,
+      0.145
+     ],
+     "content": "distribution across the field, the lateral resolution is limited by the diffraction limit $\\left(\\frac{\\lambda}{2\\mathrm{NA}}\\right)$ that can be brought down to \\*200 nm at visible wavelengths with the use of high numerical aperture (NA) microscope objectives [1, 2]."
+    },
+    {
+     "type": "text",
+     "bbox": [
+      0.32,
+      0.146,
+      0.941,
+      0.441
+     ],
+     "content": "In order to achieve resolution improvements beyond the diffraction limit, a number of super-resolution imaging techniques have been developed, i.e. photoactivated localization microscopy (PALM), stochastic optical reconstruction microscopy (STORM), stimulated emission depletion microscopy (STED) and structured illumination microscopy (SIM) [3–7]. In addition to these techniques, the anisotropic resolution of the 2D camera detector can be used to improve the spatial resolution of microscopic images [8]. In this work, SIM is selected as the method of choice due to its relative ease of setup and cost-effective nature. Majority of the SIM setups in the literature employ spatial light modulators (SLMs) [9, 10]. In such an exemplary system, in order to obtain accurate illumination patterns and phase shifts, sequential optical components are used together with an SLM [11]. An SLM positioned in the camera conjugate plane generates the periodic phase patterns. Following the SLM, a liquid crystal waveplate rotates the laser beams to ensure the beam is s-polarized. Finally, a rotating mask is used in order to select the desired diffraction orders. In another work, Markwirth et al. developed a real time image reconstruction system using an SLM. In that work, the setup employed a graphics processing unit (GPU) for real time image reconstruction, a Fourier mask and a polarizer were used to select the desired diffraction orders together with an SLM in a SIM configuration [12]. SIM devices developed using an SLM are relatively expensive and fragile [13–15]."
+    },
+    {
+     "type": "text",
+     "bbox": [
+      0.32,
+      0.442,
+      0.944,
+      0.802
+     ],
+     "content": "A common and cost-effective alternative for illumination pattern generation is the digital micromirror device (DMD) technology. Laser sources have been frequently used with DMDs for generation of high-contrast illumination patterns in SIM setups [16, 17]. Due to its periodic surface, the DMD creates a blazed grating effect and generates multiple diffractive orders. �1 diffracted orders are then selected and using a polarizer the equivalence of the polarization of diffracted beams are ensured. Such setups utilizing lasers as sources require high precision alignment and are generally costly. In addition, there are low-cost studies that use LED and DMD instead of laser. Dan et al., performed optical sectioning by reconstructing the raw images obtained from the sample illuminated with three DMD illumination patterns with 90 phase difference between them and obtained a 3D high resolution image [18]. In this work, we used a DMD together with LEDs as sources, strongly reducing the complexity of the SIM setup. Hence we took advantage of the low cost, high frame-rate and wide availability of DMD systems [19]. Combined with LED illumination, no additional polarization maintenance was required and diffractive effects were not observed due to the incoherent nature of LED sources. On the other hand, LED illumination is an incoherent illumination mode that reduces speckle noise caused by laser interference [20]. In our setup, square wave modulated intensity patterns were loaded onto the DMD which were later turned into sinusoidally modulated intensity patterns via the diffraction were displayed on the DMD and imaged onto the sample to achieve super-resolution fluorescence microscopy employing conventional striped SIM illumination. Furthermore, the system we have developed has three different colours of programmatically controllable LEDs, enabling multi-spectral imaging of samples with the addition of a suitable filter set."
+    },
+    {
+     "type": "text",
+     "bbox": [
+      0.32,
+      0.802,
+      0.938,
+      0.87
+     ],
+     "content": "In this study, we introduce a MATLAB based parallel image reconstruction algorithm utilizing a custom computer code in CUDA programming language that achieves GPU acceleration of SIM reconstruction. Users can run their programs in parallel without having any prior understanding of parallel programming by simply giving arguments to the appropriate"
+    },
+    {
+     "type": "footer",
+     "bbox": [
+      0.055,
+      0.944,
+      0.512,
+      0.958
+     ],
+     "content": "PLOS ONE | [https://doi.org/10.1371/journal.pone.0273990](https://doi.org/10.1371/journal.pone.0273990) September 9, 2022"
+    },
+    {
+     "type": "page_number",
+     "bbox": [
+      0.906,
+      0.944,
+      0.944,
+      0.957
+     ],
+     "content": "2 / 22"
+    }
+   ]
+  },
+  {
+   "page_idx": 2,
+   "blocks": [
+    {
+     "type": "header",
+     "bbox": [
+      0.054,
+      0.045,
+      0.153,
+      0.061
+     ],
+     "content": "PLOS ONE"
+    },
+    {
+     "type": "header",
+     "bbox": [
+      0.505,
+      0.047,
+      0.944,
+      0.062
+     ],
+     "content": "GPU accelerated image reconstruction for structured illumination microscope"
+    },
+    {
+     "type": "text",
+     "bbox": [
+      0.321,
+      0.095,
+      0.903,
+      0.127
+     ],
+     "content": "routines. Using GPU acceleration we achieve a speed enhancement of up to \\*28 in SIM reconstruction of images with 1028 × 1028 px."
+    },
+    {
+     "type": "text",
+     "bbox": [
+      0.32,
+      0.128,
+      0.944,
+      0.21
+     ],
+     "content": "This paper is organized as follows. Section 2 describes the theory of SIM. Section 3 describes the experimental setup. In Section 4, the steps of the image reconstruction algorithm are explained. In Section 5, GPU-based parallel image reconstruction technique is described. In Section 6, the results obtained from this study are shown and discussed. Conclusions are drawn in Section 7."
+    },
+    {
+     "type": "paragraph_title",
+     "bbox": [
+      0.321,
+      0.231,
+      0.761,
+      0.25
+     ],
+     "level": 2,
+     "content": "2 Theory of structured illumination microscopy"
+    },
+    {
+     "type": "text",
+     "bbox": [
+      0.32,
+      0.255,
+      0.942,
+      0.37
+     ],
+     "content": "SIM is a microscopic super-resolution imaging modality employing spatially modulated illumination patterns and post-processing for obtaining images with a resolution exceeding the diffraction limit. In conventional SIM, the illumination pattern at the focal plane of the sample consists of a sinusoidal stripe pattern with a high spatial frequency, a well-defined phase and orientation. As an example, Fig 1 shows illumination patterns created in 3 different orientations with the same phase value (the illumination patterns created for all 9 images can be found in S4 Fig in S1 File)."
+    },
+    {
+     "type": "text",
+     "bbox": [
+      0.321,
+      0.37,
+      0.939,
+      0.452
+     ],
+     "content": "Spatial modulation of the illumination pattern results in shift in the overall frequency spectrum of the image obtained from the sample. This shift enables the detection of high spatial frequency components which are otherwise undetectable due to the diffraction limit set forth by the microscope objective. In SIM, a single high resolution image is created by running the image reconstruction algorithm with the obtained raw images under all illumination patterns."
+    },
+    {
+     "type": "text",
+     "bbox": [
+      0.321,
+      0.453,
+      0.94,
+      0.535
+     ],
+     "content": "In order to create the characteristic formulation of a microscopic system, the optical system characteristics can be determined by an impulse response. When an input impulse function is given, the output of the system is calculated by the convolution of the input and the impulse [21]. The basic mathematical formulation of image formation in an optical imaging system is given as [22]:"
+    },
+    {
+     "type": "image",
+     "bbox": [
+      0.155,
+      0.599,
+      0.935,
+      0.856
+     ],
+     "content": "",
+     "captions": [
+      {
+       "bbox": [
+        0.151,
+        0.865,
+        0.907,
+        0.898
+       ],
+       "content": "Fig 1. Exemplary illumination patterns created in 3 different orientations $\\theta_{1}=0^{\\circ},\\theta_{2}=120^{\\circ},\\theta_{3}=60^{\\circ}$ with the same phase value of $\\varphi = 120^{\\circ}$ [https://doi.org/10.1371/journal.pone.0273990.g001](https://doi.org/10.1371/journal.pone.0273990.g001)"
+      }
+     ],
+     "footnotes": [],
+     "image_source": "images/page_2_image_8.jpg"
+    },
+    {
+     "type": "equation",
+     "bbox": [
+      0.535,
+      0.54,
+      0.941,
+      0.559
+     ],
+     "content": "D (\\boldsymbol {r}) = [ E _ {m} (\\boldsymbol {r}) \\otimes P S F (\\boldsymbol {r}) ],\\tag{1}",
+     "image_source": "images/page_2_equation_9.jpg"
+    },
+    {
+     "type": "text",
+     "bbox": [
+      0.321,
+      0.569,
+      0.932,
+      0.585
+     ],
+     "content": "where, D(r) is the optical intensity information detected by the detector (e.g. CMOS camera),"
+    },
+    {
+     "type": "page_number",
+     "bbox": [
+      0.907,
+      0.944,
+      0.944,
+      0.957
+     ],
+     "content": "3 / 22"
+    },
+    {
+     "type": "footer",
+     "bbox": [
+      0.055,
+      0.944,
+      0.512,
+      0.958
+     ],
+     "content": "PLOS ONE | [https://doi.org/10.1371/journal.pone.0273990](https://doi.org/10.1371/journal.pone.0273990) September 9, 2022"
+    }
+   ]
+  },
+  {
+   "page_idx": 3,
+   "blocks": [
+    {
+     "type": "header",
+     "bbox": [
+      0.054,
+      0.045,
+      0.153,
+      0.061
+     ],
+     "content": "PLOS ONE"
+    },
+    {
+     "type": "header",
+     "bbox": [
+      0.505,
+      0.047,
+      0.944,
+      0.063
+     ],
+     "content": "GPU accelerated image reconstruction for structured illumination microscope"
+    },
+    {
+     "type": "text",
+     "bbox": [
+      0.321,
+      0.095,
+      0.937,
+      0.145
+     ],
+     "continues_prev": true,
+     "content": "$E_{m}(r)$ is the distribution of the sample fluorescence emission, PSF(r) is the point spread function of the microscope, $r\\equiv (x,y)$ is two dimensional spatial position vector at the image plane and ⊗ denotes the convolution operation. Fourier transform of Eq 1 reveals:"
+    },
+    {
+     "type": "equation",
+     "bbox": [
+      0.533,
+      0.152,
+      0.942,
+      0.171
+     ],
+     "content": "\\tilde {D} (\\boldsymbol {k}) = \\left[ \\tilde {E} _ {m} (\\boldsymbol {k}) \\cdot O T F (\\boldsymbol {k}) \\right],\\tag{2}",
+     "image_source": "images/page_3_equation_3.jpg"
+    },
+    {
+     "type": "text",
+     "bbox": [
+      0.321,
+      0.182,
+      0.943,
+      0.249
+     ],
+     "content": "where, the optical transfer function OTF(k) is the Fourier transform of PSF(r) and k is the spatial frequency vector. OTF(k) indicates the the spatial frequencies accessible by the microscope. In a conventional fluorescence microscope, the fluorescence intensity detected at the image plane is directly proportional to the illumination light intensity, I(r), and is calculated as:"
+    },
+    {
+     "type": "equation",
+     "bbox": [
+      0.554,
+      0.255,
+      0.942,
+      0.273
+     ],
+     "content": "E _ {m} (\\boldsymbol {r}) = I (\\boldsymbol {r}) \\cdot S (\\boldsymbol {r}),\\tag{3}",
+     "image_source": "images/page_3_equation_5.jpg"
+    },
+    {
+     "type": "text",
+     "bbox": [
+      0.321,
+      0.284,
+      0.945,
+      0.317
+     ],
+     "content": "where $S(\\pmb{r})$ indicates the fluorescence emission distribution of the sample. Fourier transform of Eq 3 reveals:"
+    },
+    {
+     "type": "equation",
+     "bbox": [
+      0.546,
+      0.325,
+      0.942,
+      0.344
+     ],
+     "content": "\\tilde {E} _ {m} (\\boldsymbol {k}) = \\tilde {I} (\\boldsymbol {k}) \\otimes \\tilde {S} (\\boldsymbol {k}).\\tag{4}",
+     "image_source": "images/page_3_equation_7.jpg"
+    },
+    {
+     "type": "text",
+     "bbox": [
+      0.341,
+      0.357,
+      0.58,
+      0.373
+     ],
+     "content": "Substitution of Eq 4 in Eq 2 reveals:"
+    },
+    {
+     "type": "equation",
+     "bbox": [
+      0.514,
+      0.381,
+      0.942,
+      0.4
+     ],
+     "content": "\\tilde {D} (\\boldsymbol {k}) = [ \\tilde {I} (\\boldsymbol {k}) \\otimes \\tilde {S} (\\boldsymbol {k}) ] \\cdot O T F (\\boldsymbol {k}).\\tag{5}",
+     "image_source": "images/page_3_equation_9.jpg"
+    },
+    {
+     "type": "text",
+     "bbox": [
+      0.321,
+      0.413,
+      0.93,
+      0.463
+     ],
+     "content": "Hence, for uniform illumination, namely the wide-field illumination, I(r) will take a constant value, and the resulting image will be the product of the sample and the OTF(k), revealing:"
+    },
+    {
+     "type": "equation",
+     "bbox": [
+      0.542,
+      0.47,
+      0.942,
+      0.488
+     ],
+     "content": "\\tilde {D} (\\boldsymbol {k}) = \\tilde {S} (\\boldsymbol {k}) \\cdot O T F (\\boldsymbol {k}).\\tag{6}",
+     "image_source": "images/page_3_equation_11.jpg"
+    },
+    {
+     "type": "text",
+     "bbox": [
+      0.321,
+      0.501,
+      0.931,
+      0.568
+     ],
+     "content": "According to Eq 6, all spatial frequency components of the image detected by the microscope will be limited by the spatial frequency bandwidth of the OTF(k). In SIM however, the sample is illuminated with patterns modulated in the form of sinusoidally distributed stripes. A sinusoidally modulated illumination distribution can be expressed as:"
+    },
+    {
+     "type": "equation",
+     "bbox": [
+      0.503,
+      0.575,
+      0.942,
+      0.592
+     ],
+     "content": "I (\\boldsymbol {r}) = I _ {0} \\left[ 1 + m \\cos \\left(2 \\pi \\boldsymbol {k} _ {\\boldsymbol {\\theta}} \\cdot \\boldsymbol {r} + \\boldsymbol {+} \\right. \\right],\\tag{7}",
+     "image_source": "images/page_3_equation_13.jpg"
+    },
+    {
+     "type": "text",
+     "bbox": [
+      0.321,
+      0.604,
+      0.931,
+      0.654
+     ],
+     "content": "where $k_{\\theta}$ and φ are the magnitude of the frequency vector and initial phase angle value of the sinusoidal illumination pattern, respectively. $I_{0}$ and m are constants that specify the average light intensity and the modulation depth. Fourier transform of Eq 7 then reveals:"
+    },
+    {
+     "type": "page_number",
+     "bbox": [
+      0.907,
+      0.944,
+      0.944,
+      0.957
+     ],
+     "content": "4 / 22"
+    },
+    {
+     "type": "equation",
+     "bbox": [
+      0.435,
+      0.659,
+      0.941,
+      0.689
+     ],
+     "content": "\\tilde {I} (\\boldsymbol {k}) = I _ {0} \\Big [ \\delta (\\boldsymbol {k}) + \\frac {m}{2} \\cdot e ^ {i \\varphi} \\delta (\\boldsymbol {k} - \\boldsymbol {k} _ {\\boldsymbol {\\theta}}) + \\frac {m}{2} \\cdot e ^ {- i \\varphi} \\delta (\\boldsymbol {k} + \\boldsymbol {k} _ {\\boldsymbol {\\theta}}) \\Big ].\\tag{8}",
+     "image_source": "images/page_3_equation_16.jpg"
+    },
+    {
+     "type": "text",
+     "bbox": [
+      0.321,
+      0.701,
+      0.939,
+      0.734
+     ],
+     "content": "Substituting Eq 8 into Eq 5, the frequency spectrum of the obtained image, which is modulated with sinusoidal illumination pattern, is obtained as:"
+    },
+    {
+     "type": "equation",
+     "bbox": [
+      0.411,
+      0.74,
+      0.941,
+      0.769
+     ],
+     "content": "\\tilde {D} (\\boldsymbol {k}) = I _ {0} \\Big [ \\tilde {S} (\\boldsymbol {k}) + \\frac {m}{2} e ^ {i \\varphi} \\tilde {S} (\\boldsymbol {k} - \\boldsymbol {k} _ {\\boldsymbol {\\theta}}) + \\frac {m}{2} e ^ {- i \\varphi} \\tilde {S} (\\boldsymbol {k} + \\boldsymbol {k} _ {\\boldsymbol {\\theta}}) \\Big ] \\cdot O T F (\\boldsymbol {k}).\\tag{9}",
+     "image_source": "images/page_3_equation_18.jpg"
+    },
+    {
+     "type": "text",
+     "bbox": [
+      0.321,
+      0.783,
+      0.936,
+      0.901
+     ],
+     "content": "Here, the first term, $I_0\\tilde{S} (\\pmb {k})$ , corresponds to the frequency spectrum obtained by conventional wide-field illumination microscopy. OTF imposes a cutoff spatial frequency $k_{c}=2\\pi\\frac{2NA}{\\lambda}$ (NA numerical aperture, λ wavelength) such that $k\\leq k_{c}$ is satisfied in the frequency spectrum of the obtained image due to the Abbe diffraction limit [23]. The actual experimental cutoff frequency is generally lower due to additional optical elements and vibrations coupling into the system. Hence, the microscope objective works as a low pass filter in frequency domain, and images can be obtained between $\\pm k_{c}$ cutoff bands."
+    },
+    {
+     "type": "footer",
+     "bbox": [
+      0.055,
+      0.943,
+      0.513,
+      0.959
+     ],
+     "content": "PLOS ONE | [https://doi.org/10.1371/journal.pone.0273990](https://doi.org/10.1371/journal.pone.0273990) September 9, 2022"
+    }
+   ]
+  },
+  {
+   "page_idx": 4,
+   "blocks": [
+    {
+     "type": "page_number",
+     "bbox": [
+      0.908,
+      0.944,
+      0.943,
+      0.957
+     ],
+     "content": "5 / 22"
+    },
+    {
+     "type": "header",
+     "bbox": [
+      0.054,
+      0.045,
+      0.152,
+      0.061
+     ],
+     "content": "PLOS ONE"
+    },
+    {
+     "type": "header",
+     "bbox": [
+      0.505,
+      0.047,
+      0.944,
+      0.062
+     ],
+     "content": "GPU accelerated image reconstruction for structured illumination microscope"
+    },
+    {
+     "type": "text",
+     "bbox": [
+      0.321,
+      0.095,
+      0.941,
+      0.229
+     ],
+     "content": "The $2^{nd}$ and $3^{rd}$ terms in Eq $9(I_{0}\\frac{m}{2}e^{i\\phi}\\tilde{S}(\\boldsymbol{k}-\\boldsymbol{k}_{\\theta}),I_{0}\\frac{m}{2}e^{-i\\phi}\\tilde{S}(\\boldsymbol{k}+\\boldsymbol{k}_{\\theta})$ respectively) indicate the additional frequency content of the detector image that fall within the cutoff frequency range of $k\\leq k_{c}$ thanks to the sinusoidal modulation of the illumination pattern. This additional information resides outside the OTF cutoff frequency and thus can be employed to obtain image resolution beyond the diffraction limit by combining images obtained using sinusoidal illumination patterns with different phases, $k_{\\theta}$ represents the spatial frequency vector of the sinusoidal illumination pattern where θ indicates the orientation of the sinusoidal illumination pattern."
+    },
+    {
+     "type": "text",
+     "bbox": [
+      0.321,
+      0.23,
+      0.935,
+      0.337
+     ],
+     "content": "In conventional stripe SIM, a total of 9 raw images are obtained. These images are modulated by illumination patterns with three different θ values $(0,\\frac{\\pi}{3},\\frac{2\\pi}{3})$ each generated with three different φ values $\\left(0,\\frac{2\\pi}{3},\\frac{4\\pi}{3}\\right)$ at each orientation. As a result of modulation, the center point of the image $\\tilde{S} (\\pmb {k} - \\pmb{k}_{\\theta})$ is shifted by $k_{\\theta}$ These raw images are then shifted back to their original positions in frequency space as specified in Eq 9. This reveals the following linear set of equations which can be solved for $\\tilde{D} (\\pmb {k})$"
+    },
+    {
+     "type": "equation",
+     "bbox": [
+      0.471,
+      0.351,
+      0.942,
+      0.426
+     ],
+     "content": "\\left[ \\begin{array}{c} \\tilde {D} _ {\\varphi_ {1}} (\\boldsymbol {k}) \\\\ \\tilde {D} _ {\\varphi_ {2}} (\\boldsymbol {k}) \\\\ \\tilde {D} _ {\\varphi_ {3}} (\\boldsymbol {k}) \\end{array} \\right] = I _ {0} M \\cdot \\left[ \\begin{array}{c} \\tilde {S} (\\boldsymbol {k}) \\cdot O T F (k) \\\\ \\tilde {S} (\\boldsymbol {k} - \\boldsymbol {k} _ {\\boldsymbol {\\theta}}) \\cdot O T F (k) \\\\ \\tilde {S} (\\boldsymbol {k} + \\boldsymbol {k} _ {\\boldsymbol {\\theta}}) \\cdot O T F (k) \\end{array} \\right],\\tag{10a}",
+     "image_source": "images/page_4_equation_5.jpg"
+    },
+    {
+     "type": "equation",
+     "bbox": [
+      0.516,
+      0.46,
+      0.941,
+      0.55
+     ],
+     "content": "M = \\left[ \\begin{array}{c c c} 1 & \\frac {m}{2} e ^ {i \\varphi_ {1}} & \\frac {m}{2} e ^ {- i \\varphi_ {1}} \\\\ 1 & \\frac {m}{2} e ^ {i \\varphi_ {2}} & \\frac {m}{2} e ^ {- i \\varphi_ {2}} \\\\ 1 & \\frac {m}{2} e ^ {i \\varphi_ {3}} & \\frac {m}{2} e ^ {- i \\varphi_ {3}} \\end{array} \\right].\\tag{10b}",
+     "image_source": "images/page_4_equation_6.jpg"
+    },
+    {
+     "type": "text",
+     "bbox": [
+      0.321,
+      0.569,
+      0.924,
+      0.695
+     ],
+     "content": "Here, the OTF emerges as the most critical parameter needed for solving the set of equations, which is experimentally determined for a given SIM setup. The raw images $\\tilde{D}_{\\varphi_1}(\\boldsymbol{k})$ $\\tilde{D}_{\\varphi_2}(\\boldsymbol {k}),\\tilde{D}_{\\varphi_3}(\\boldsymbol {k})$ obtained for three different phase values $\\left(\\varphi_{1} = 0^{\\circ},\\varphi_{2} = 120^{\\circ},\\varphi_{3} = 240^{\\circ}\\right)$ are given in Eq 10. Images encoded by illumination patterns with different phase values are obtained when the separated frequency components for the raw images are calculated. $\\tilde{S}(\\boldsymbol{k})$ $\\tilde{S} (\\pmb {k} - \\pmb{k}_{\\theta}),\\tilde{S} (\\pmb {k} + \\pmb{k}_{\\theta})$ functions are obtained separately when the equation system below is solved:"
+    },
+    {
+     "type": "equation",
+     "bbox": [
+      0.479,
+      0.711,
+      0.941,
+      0.793
+     ],
+     "content": "\\left[ \\begin{array}{c} \\tilde {S} (\\boldsymbol {k}) \\cdot O T F (\\boldsymbol {k}) \\\\ \\tilde {S} (\\boldsymbol {k} - \\boldsymbol {k} _ {\\boldsymbol {\\theta}}) \\cdot O T F (\\boldsymbol {k}) \\\\ \\tilde {S} (\\boldsymbol {k} + \\boldsymbol {k} _ {\\boldsymbol {\\theta}}) \\cdot O T F (\\boldsymbol {k}) \\end{array} \\right] = M ^ {- 1} \\left[ \\begin{array}{c} \\tilde {D} _ {\\varphi_ {1}} (\\boldsymbol {k}) \\\\ \\tilde {D} _ {\\varphi_ {2}} (\\boldsymbol {k}) \\\\ \\tilde {D} _ {\\varphi_ {3}} (\\boldsymbol {k}) \\end{array} \\right].\\tag{11}",
+     "image_source": "images/page_4_equation_8.jpg"
+    },
+    {
+     "type": "text",
+     "bbox": [
+      0.321,
+      0.814,
+      0.942,
+      0.9
+     ],
+     "content": "When the modulated raw images are multiplied by the inverse of the M matrix, the spectral components are correctly separated according to Eq 11 revealing the solutions for $\\tilde{S} (\\pmb {k})$ $\\tilde{S} (\\pmb {k} - \\pmb{k}_{\\theta}),\\tilde{S} (\\pmb {k} + \\pmb{k}_{\\theta})$ . The resulting nine functions are shifted in the spatial frequency domain, combined, and super resolution images are obtained by inverse Fourier transform. These steps are described in detail in Section 4."
+    },
+    {
+     "type": "footer",
+     "bbox": [
+      0.056,
+      0.943,
+      0.512,
+      0.958
+     ],
+     "content": "PLOS ONE | [https://doi.org/10.1371/journal.pone.0273990](https://doi.org/10.1371/journal.pone.0273990) September 9, 2022"
+    }
+   ]
+  },
+  {
+   "page_idx": 5,
+   "blocks": [
+    {
+     "type": "page_number",
+     "bbox": [
+      0.907,
+      0.944,
+      0.944,
+      0.957
+     ],
+     "content": "6 / 22"
+    },
+    {
+     "type": "header",
+     "bbox": [
+      0.054,
+      0.045,
+      0.153,
+      0.061
+     ],
+     "content": "PLOS ONE"
+    },
+    {
+     "type": "header",
+     "bbox": [
+      0.505,
+      0.047,
+      0.944,
+      0.062
+     ],
+     "content": "GPU accelerated image reconstruction for structured illumination microscope"
+    },
+    {
+     "type": "image",
+     "bbox": [
+      0.328,
+      0.099,
+      0.842,
+      0.34
+     ],
+     "content": "",
+     "captions": [
+      {
+       "bbox": [
+        0.322,
+        0.35,
+        0.639,
+        0.365
+       ],
+       "content": "Fig 2. Schematic of the home-built LED-based SIM setup."
+      }
+     ],
+     "footnotes": [
+      {
+       "bbox": [
+        0.322,
+        0.369,
+        0.579,
+        0.385
+       ],
+       "content": "[https://doi.org/10.1371/journal.pone.0273990.g002](https://doi.org/10.1371/journal.pone.0273990.g002)"
+      }
+     ],
+     "image_source": "images/page_5_image_3.jpg"
+    },
+    {
+     "type": "paragraph_title",
+     "bbox": [
+      0.322,
+      0.41,
+      0.524,
+      0.429
+     ],
+     "level": 2,
+     "content": "3 Experimental setup"
+    },
+    {
+     "type": "text",
+     "bbox": [
+      0.321,
+      0.434,
+      0.923,
+      0.467
+     ],
+     "content": "A home-built, LED-based, compact, low-cost SIM setup employing a DMD was used in the experiments (Fig 2) (see S16 Fig in S1 File for a picture of the setup)."
+    },
+    {
+     "type": "text",
+     "bbox": [
+      0.321,
+      0.467,
+      0.939,
+      0.549
+     ],
+     "content": "In the experimental setup, an oil immersion 60x/1.4 N.A. objective and a f = 200 mm tube lens (L2) form an infinity corrected microscope with 60x magnification. The illumination patterns generated by the DLP projection module (Texas Instruments DLP LightCrafter DLP3000 Evaluation Module) are coupled into the microscope via a f = 30 mm lens (L1) and imaged onto the sample in the focal plane of the objective lens."
+    },
+    {
+     "type": "text",
+     "bbox": [
+      0.321,
+      0.549,
+      0.943,
+      0.713
+     ],
+     "content": "A dichroic mirror (DC1) and a flip mirror (M1) located in the illumination path are used to reflect the excitation beam onto the sample. The returning signal from the sample is magnified 1.6 times with lenses L2 (f = 30 mm and L3 $(f = 50\\mathrm{mm})$ , and filtered using an appropriate emission filter selected from the wheel. The fluorescence image is registered via a 2MP monochrome sCMOS camera (CS2100M-USB, Thorlabs) placed after the emission filter. The computer used for all experimental studies has the following specifications (Intel Core i7–8700k, 16GB DDR4 2666 MHz RAM, Nvidia Geforce GTX 1070 8GB DDR5 2048 CUDA Cores, Memory Bus 256 Bit). A series of image pre-processing steps, i.e. histogram matching and median filtering, are performed before SIM image reconstruction algorithm, for detailed information about the pre-processing steps please see Section 4 in S1 File."
+    },
+    {
+     "type": "text",
+     "bbox": [
+      0.321,
+      0.713,
+      0.944,
+      0.896
+     ],
+     "content": "For SIM pattern generation using DLP LightCrafter DLP3000 Evaluation Module, a function called patternGenerator (see S5 and S6 Figs in S1 File) has been developed. This function takes phase and period values as parameters and creates illumination patterns in binary image format using these values. The generated patterns are in fact square wave functions since the DMD pixels have only two illumination states. The pattern, when projected onto the sample, will be smoothed out due to the PSF and turn into a sinusoidal pattern. Eq 7 is used to create the illumination patterns and there is a $\\varphi_{n} = 120^{\\circ}$ phase difference between each illumination pattern. Each of the mirrors on the DMD correspond to a pixel in an illumination pattern image. To create a phase difference of $\\varphi_{n} = 120^{\\circ}$ between the three illumination patterns in each angular orientation, illumination patterns are created on the DMD chip as a binary image with a minimum period of six pixels (three pixels on, three pixels off). DMD pixels must"
+    },
+    {
+     "type": "footer",
+     "bbox": [
+      0.055,
+      0.943,
+      0.512,
+      0.958
+     ],
+     "content": "PLOS ONE | [https://doi.org/10.1371/journal.pone.0273990](https://doi.org/10.1371/journal.pone.0273990) September 9, 2022"
+    }
+   ]
+  },
+  {
+   "page_idx": 6,
+   "blocks": [
+    {
+     "type": "page_number",
+     "bbox": [
+      0.907,
+      0.944,
+      0.944,
+      0.957
+     ],
+     "content": "7 / 22"
+    },
+    {
+     "type": "header",
+     "bbox": [
+      0.054,
+      0.045,
+      0.153,
+      0.061
+     ],
+     "content": "PLOS ONE"
+    },
+    {
+     "type": "header",
+     "bbox": [
+      0.505,
+      0.047,
+      0.944,
+      0.063
+     ],
+     "content": "GPU accelerated image reconstruction for structured illumination microscope"
+    },
+    {
+     "type": "text",
+     "bbox": [
+      0.321,
+      0.095,
+      0.924,
+      0.128
+     ],
+     "continues_prev": true,
+     "content": "be at least 6 px/period to create a $\\varphi_{n}=120^{\\circ}$ phase difference between each illumination pattern. Fig 3 illustrates how illumination patterns are created by programming DMD mirrors."
+    },
+    {
+     "type": "text",
+     "bbox": [
+      0.321,
+      0.128,
+      0.934,
+      0.178
+     ],
+     "content": "As shown in Fig 3(b), all pixels are shifted horizontally by 2 positions to create a $\\varphi_{n}=120^{\\circ}$ phase difference between the three illumination patterns. Fig 3(c) shows three illumination patterns with the same angular orientation and a phase difference of $\\varphi_{n}=120^{\\circ}$ between them."
+    },
+    {
+     "type": "paragraph_title",
+     "bbox": [
+      0.321,
+      0.192,
+      0.811,
+      0.227
+     ],
+     "level": 2,
+     "content": "4 Estimation of the experimental parameters and SIM reconstruction"
+    },
+    {
+     "type": "text",
+     "bbox": [
+      0.321,
+      0.234,
+      0.937,
+      0.383
+     ],
+     "content": "Phase shift estimation and illumination frequency estimation processes, which are two important steps of the developed image reconstruction algorithm, are explained in this Section. Phase shift estimation is achieved with step following peak finding in the spatial frequency domain. The modulation frequency estimation of illumination patterns is calculated with phase only correlation [24]. In this Section we describe the steps followed for both estimation processes in detail. Accurate determination of these experimental parameters is one of the most crucial steps in SIM reconstruction. These parameters should be accurately determined for each of the 9 illumination patterns prior to SIM reconstruction as ill-determined parameters often lead artefacts in the reconstructed final images [25, 26] (see S1 Fig in S1 File)."
+    },
+    {
+     "type": "paragraph_title",
+     "bbox": [
+      0.322,
+      0.397,
+      0.675,
+      0.415
+     ],
+     "level": 2,
+     "content": "4.1 Estimation of experimental phase shift"
+    },
+    {
+     "type": "text",
+     "bbox": [
+      0.321,
+      0.42,
+      0.939,
+      0.504
+     ],
+     "content": "During SIM image acquisition, the sample is sequentially illuminated with periodic illumination patterns with different phase values and orientation angles as specified in Eq 7. For image reconstruction, each spectral component corresponding to unique $k_{\\theta}$ values must then be separated. After each spectral component in Eq 11 is solved using the phase information of the illumination patterns that modulate the raw images, the center points of the images $\\tilde{S}(\\boldsymbol{k})$"
+    },
+    {
+     "type": "text",
+     "bbox": [
+      0.321,
+      0.505,
+      0.939,
+      0.637
+     ],
+     "content": "$\\tilde{S} (\\pmb {k} - \\pmb{k}_{\\theta})$ and $\\tilde{S} (\\pmb {k} + \\pmb{k}_{\\theta})$ are calculated for $0, -\\boldsymbol{k}_{\\theta}, +\\boldsymbol{k}_{\\theta}$ orientations. The phase shift of illumination patterns in a specific region of raw images obtained in a $\\theta = 0^{\\circ}$ orientation and modulated with three separate phase values is schematically shown in Fig 3. The region marked with a yellow line on the images in Fig 3 shows the beginning of the period of the illumination pattern that modulates the image. As seen in the resulting images, a phase difference of $\\varphi = 120^{\\circ}$ exists between the illumination patterns on the image. At the bottom of Fig 3(d)–3(f) the positions and states of the DMD mirrors which are used for the generation of the corresponding illumination patterns are indicated."
+    },
+    {
+     "type": "text",
+     "bbox": [
+      0.321,
+      0.638,
+      0.941,
+      0.901
+     ],
+     "content": "The phase values cannot be assumed to be equal to those defined for the DMD illumination patterns, and should be experimentally extracted from detector images. Each DMD illumination pattern is originally constructed with a phase shift of $\\varphi = 0^{\\circ},120^{\\circ}$ and $240^{\\circ}$ . The actual phase however, depends on the optical pathway and the DMD position relative to the sample and should be determined experimentally. In SIM literature, different methods are reported for phase shift estimation from detector images. K, Wicker et al. proposed an iterative method for phase shift estimation with cross-correlation [27]. The method comes together with a relatively high computational cost due to its iterative nature. In addition to iterative phase shift estimation, K. Wicker et al. proposed a method that makes phase shift estimation with non-recursive auto-correlation [28], and the method may produce erroneous results when the spatial frequency of the illumination pattern is low. If the resulting raw images have low SNR or high background blur and the presence of noise from imaging devices (e.g. camera readout noise), the performance of image reconstruction will degrade considerably and will cause residual artefact to occur in the final image [28]. In this study, the phase shift calculation was performed by estimating peak positions in the spatial frequency domain. The developed method is known as “phase of peak” in the literature, and has been used in different studies"
+    },
+    {
+     "type": "footer",
+     "bbox": [
+      0.055,
+      0.943,
+      0.512,
+      0.959
+     ],
+     "content": "PLOS ONE | [https://doi.org/10.1371/journal.pone.0273990](https://doi.org/10.1371/journal.pone.0273990) September 9, 2022"
+    }
+   ]
+  }
+ ],
+ "metadata": {
+  "file_suffix": "pdf",
+  "producer": {
+   "name": "mineru",
+   "version": "4.4.6"
+  },
+  "document": {
+   "title": "An LED-Based structured illumination microscope using a digital micromirror device and GPU accelerated image reconstruction",
+   "authors": [
+    "Musa Aydın, Yiğit Uysallı, Ekin Özgönül, Berna Morova, Fatmanur Tiryaki, Elif Nur Firat-Karalar, Buket Doğan, Alper Kiraz"
+   ],
+   "languages": [
+    "en"
+   ],
+   "identifiers": [
+    "doi:10.1371/journal.pone.0273990"
+   ],
+   "created_at": "2022-09-05T09:59:05+05:30",
+   "modified_at": "2022-09-05T09:59:05+05:30",
+   "creator_application": "PTC Arbortext Layout Developer 12.1.6180/W-x64",
+   "producer_application": "PDFlib+PDI 9.3.1p2 (C++/Win64)",
+   "page_count": 7,
+   "page_count_kind": "physical"
+  }
+ },
+ "extensions": {
+  "mineru": {
+   "tier": "standard",
+   "parse_mode": "txt"
+  },
+  "docvortex_layout": {
+   "version": 1,
+   "pages": [
+    {
+     "page_idx": 0,
+     "width_pt": 612,
+     "height_pt": 792
+    },
+    {
+     "page_idx": 1,
+     "width_pt": 612,
+     "height_pt": 792
+    },
+    {
+     "page_idx": 2,
+     "width_pt": 612,
+     "height_pt": 792
+    },
+    {
+     "page_idx": 3,
+     "width_pt": 612,
+     "height_pt": 792
+    },
+    {
+     "page_idx": 4,
+     "width_pt": 612,
+     "height_pt": 792
+    },
+    {
+     "page_idx": 5,
+     "width_pt": 612,
+     "height_pt": 792
+    },
+    {
+     "page_idx": 6,
+     "width_pt": 612,
+     "height_pt": 792
+    }
+   ]
+  }
+ },
+ "is_full_document": true
+}
