@@ -146,9 +146,12 @@ pub(crate) fn parse_queries(text: &str) -> Result<Vec<Query>, EvalError> {
         .collect()
 }
 
-/// Whether `hit` is a correct answer; nothing is for an unanswerable query. A chunk hit needs the expected item or attachment (every key
-/// the query names), a page in `pages`, and `contains` in its text when given; a document hit needs
-/// the expected item, or the parent item of the expected attachment.
+/// Whether `hit` is a correct answer; nothing is for an unanswerable query. A chunk, element or page
+/// hit needs the expected item or attachment (every key the query names), a page in `pages`, and
+/// `contains` in its text when given: a chunk's text, a page's Markdown, or for an element its
+/// content, its description and the text of the chunk holding it (`text`, which [`run`] fills in
+/// from the index). A document hit needs the expected item, or the parent item of the expected
+/// attachment.
 pub(crate) fn is_match(query: &Query, hit: &SearchHit) -> bool {
     if !query.answerable {
         return false;
@@ -156,13 +159,12 @@ pub(crate) fn is_match(query: &Query, hit: &SearchHit) -> bool {
     if hit.level == Level::Document {
         return query.item_key.as_deref().or(query.parent_item.as_deref()) == Some(hit.item_key.as_str());
     }
+    let element = hit.element.iter().flat_map(|element| [Some(&element.content), element.description.as_ref()]);
+    let mut texts = hit.text.iter().chain(element.flatten());
     query.item_key.as_deref().is_none_or(|key| key == hit.item_key)
         && query.attachment_key.as_deref().is_none_or(|key| hit.attachment_key.as_deref() == Some(key))
         && hit.pages.iter().any(|page| query.pages.contains(page))
-        && query
-            .contains
-            .as_deref()
-            .is_none_or(|needle| hit.text.as_deref().is_some_and(|text| normalise(text).contains(needle)))
+        && query.contains.as_deref().is_none_or(|needle| texts.any(|text| normalise(text).contains(needle)))
 }
 
 /// The 1-based position of the first matching hit.
@@ -483,14 +485,29 @@ pub(crate) async fn run(
                     source,
                 }
             })?;
+            let latency_ms = millis(started.elapsed());
+            let mut hits = searched.hits;
+            if hits.iter().any(|hit| hit.element.is_some()) {
+                let chunks = searcher.element_chunks(profile, &hits).await.map_err(|source| EvalError::Search {
+                    index: position + 1,
+                    profile: profile.clone(),
+                    source,
+                })?;
+                for hit in &mut hits {
+                    let holder = hit.attachment_key.clone().zip(hit.element.as_ref().map(|e| e.chunk_ordinal));
+                    if let Some(text) = holder.and_then(|pair| chunks.get(&pair)) {
+                        hit.text = Some(text.clone());
+                    }
+                }
+            }
             results.push(QueryResult {
                 index: position + 1,
                 text: query.text.clone(),
                 kind: query.kind.clone(),
                 answer: query.answerable,
-                hits: searched.hits.len(),
-                rank: first_rank(query, &searched.hits),
-                latency_ms: millis(started.elapsed()),
+                hits: hits.len(),
+                rank: first_rank(query, &hits),
+                latency_ms,
             });
             spent.merge(&searched.spent);
             progress.finished(id, true, None);
@@ -526,6 +543,7 @@ mod tests {
             heading_path: Vec::new(),
             pages: pages.to_vec(),
             text: Some(text.to_owned()),
+            element: None,
             resources: Vec::new(),
             section: None,
             attachments: Vec::new(),
@@ -601,6 +619,34 @@ mod tests {
         };
         assert!(is_match(&resolved, &document("K9")), "the attachment's parent item");
         assert!(!is_match(&resolved, &document("K1")));
+    }
+
+    #[test]
+    fn an_element_hit_matches_on_its_page_and_the_text_of_its_chunk_or_description() {
+        use crate::semantic::mineru::references::RefKind;
+        use crate::semantic::search::HitElement;
+        let equation = |chunk_text: Option<&str>, description: Option<&str>| SearchHit {
+            level: Level::Equation,
+            text: chunk_text.map(str::to_owned),
+            element: Some(HitElement {
+                kind: RefKind::Equation,
+                label: Some("3".into()),
+                content: "L = \\sum_i e_i^2".into(),
+                description: description.map(str::to_owned),
+                page: 2,
+                chunk_ordinal: 4,
+            }),
+            ..hit("K1", Some("A1"), &[2], "")
+        };
+        let contains =
+            query("[[query]]\ntext = \"q\"\nattachment_key = \"A1\"\npages = [2]\ncontains = \"squared error\"\n");
+        assert!(is_match(&contains, &equation(Some("The squared error is"), None)), "the holding chunk's text");
+        assert!(is_match(&contains, &equation(None, Some("The squared error of the fit."))), "its description");
+        assert!(!is_match(&contains, &equation(None, None)), "the LaTeX alone lacks the words");
+        let latex = query("[[query]]\ntext = \"q\"\nattachment_key = \"A1\"\npages = [2]\ncontains = \"e_i^2\"\n");
+        assert!(is_match(&latex, &equation(None, None)), "its content");
+        let elsewhere = query("[[query]]\ntext = \"q\"\nattachment_key = \"A1\"\npages = [3]\n");
+        assert!(!is_match(&elsewhere, &equation(Some("The squared error is"), None)), "its page decides");
     }
 
     #[test]

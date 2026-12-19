@@ -39,6 +39,8 @@ pub(crate) const LEVEL: &str = "index.level";
 const FINGERPRINT: &str = "index.fingerprint";
 const PARENT_HASH: &str = "index.parent_hash";
 const CHUNK_PAGES: &str = "chunk.pages";
+/// Where a point's pages are ([`crate::semantic::index::point_pages`]).
+const POINT_PAGES: [&str; 3] = [CHUNK_PAGES, "element.page", "page.number"];
 const INDEX_USAGE: &str = "index.usage";
 const INDEX_ROOT: &str = "index";
 const BIBLIOGRAPHY: &str = "chunk.bibliography";
@@ -607,7 +609,7 @@ impl QdrantStore {
         }
     }
 
-    /// Visits every point's `index.level`, attachment key, `chunk.pages` and `index.usage` by
+    /// Visits every point's `index.level`, attachment key, pages and `index.usage` by
     /// scrolling the collection with a payload selector and no vectors.
     pub(crate) async fn scroll_usage(&self, visit: &mut (dyn FnMut(&Value) + Send)) -> Result<(), QdrantError> {
         let mut offset = None;
@@ -615,7 +617,11 @@ impl QdrantStore {
             let mut request = ScrollPointsBuilder::new(&self.collection)
                 .limit(SCROLL_PAGE_SIZE)
                 .with_payload(PayloadIncludeSelector::from(
-                    [ATTACHMENT_KEY, LEVEL, CHUNK_PAGES, INDEX_USAGE].map(str::to_owned).to_vec(),
+                    [ATTACHMENT_KEY, LEVEL, INDEX_USAGE]
+                        .into_iter()
+                        .chain(POINT_PAGES)
+                        .map(str::to_owned)
+                        .collect::<Vec<_>>(),
                 ))
                 .with_vectors(false);
             if let Some(next) = offset.take() {
@@ -664,6 +670,56 @@ impl QdrantStore {
             match page.next_page_offset {
                 Some(next) => offset = Some(next),
                 None => return Ok(parents),
+            }
+        }
+    }
+
+    /// The text of chunks by `(attachment key, chunk ordinal)`, for the given pairs that have a chunk
+    /// point in the collection.
+    pub(crate) async fn chunk_texts(
+        &self,
+        chunks: &[(String, usize)],
+    ) -> Result<BTreeMap<(String, usize), String>, QdrantError> {
+        let mut texts = BTreeMap::new();
+        if chunks.is_empty() {
+            return Ok(texts);
+        }
+        let attachments: Vec<String> = chunks.iter().map(|(key, _)| key.clone()).collect();
+        let ordinals: Vec<i64> = chunks.iter().filter_map(|(_, ordinal)| i64::try_from(*ordinal).ok()).collect();
+        let filter = Filter::must([
+            level_condition(Level::Chunk),
+            Condition::matches(ATTACHMENT_KEY, attachments),
+            Condition::matches("chunk.ordinal", ordinals),
+        ]);
+        let mut offset = None;
+        loop {
+            let mut request = ScrollPointsBuilder::new(&self.collection)
+                .filter(filter.clone())
+                .limit(SCROLL_PAGE_SIZE)
+                .with_payload(PayloadIncludeSelector::from(
+                    [ATTACHMENT_KEY, "chunk.ordinal", "chunk.text"].map(str::to_owned).to_vec(),
+                ))
+                .with_vectors(false);
+            if let Some(next) = offset.take() {
+                request = request.offset(next);
+            }
+            let page = self.client.scroll(request).await.map_err(|error| self.request_error(error))?;
+            for point in page.result {
+                let payload = Value::from(Payload::from(point.payload));
+                if let (Some(key), Some(ordinal), Some(text)) = (
+                    payload.pointer("/zotero/attachment/key").and_then(Value::as_str),
+                    payload.pointer("/chunk/ordinal").and_then(Value::as_u64).and_then(|n| usize::try_from(n).ok()),
+                    payload.pointer("/chunk/text").and_then(Value::as_str),
+                ) {
+                    let pair = (key.to_owned(), ordinal);
+                    if chunks.contains(&pair) {
+                        texts.insert(pair, text.to_owned());
+                    }
+                }
+            }
+            match page.next_page_offset {
+                Some(next) => offset = Some(next),
+                None => return Ok(texts),
             }
         }
     }
@@ -774,7 +830,7 @@ impl QdrantStore {
 
     /// Overwrites `zotero.parent_item`, `links` and `index.parent_hash` on the attachment's points
     /// without touching anything else, in one ordered batch. Page links differ per point, so the
-    /// points' `chunk.pages` are read first.
+    /// points' pages are read first.
     pub(crate) async fn set_parent(
         &self,
         attachment_key: &str,
@@ -789,7 +845,7 @@ impl QdrantStore {
             let mut request = ScrollPointsBuilder::new(&self.collection)
                 .filter(filter.clone())
                 .limit(SCROLL_PAGE_SIZE)
-                .with_payload(PayloadIncludeSelector::from(vec![CHUNK_PAGES.to_owned()]))
+                .with_payload(PayloadIncludeSelector::from(POINT_PAGES.map(str::to_owned).to_vec()))
                 .with_vectors(false);
             if let Some(next) = offset.take() {
                 request = request.offset(next);
@@ -800,12 +856,7 @@ impl QdrantStore {
                     continue;
                 };
                 let payload = Value::from(Payload::from(point.payload));
-                let pages = payload
-                    .pointer("/chunk/pages")
-                    .and_then(Value::as_array)
-                    .map(|pages| pages.iter().filter_map(|page| page.as_u64()?.try_into().ok()).collect())
-                    .unwrap_or_default();
-                by_pages.entry(pages).or_default().push(id);
+                by_pages.entry(crate::semantic::index::point_pages(&payload)).or_default().push(id);
             }
             match page.next_page_offset {
                 Some(next) => offset = Some(next),

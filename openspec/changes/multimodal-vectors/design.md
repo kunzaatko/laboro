@@ -69,6 +69,31 @@ Storage, at float32: a ColPali-style page is 700–1,030 vectors of 128 dimensio
 
 The retrieval-profiles resource marks which hits carry images.
 
+### D7. What phase 1 and page text points settled
+
+Implementing phase 1 and task 4.1 decided details that D1, D2 and D5 left open:
+- **One element per block with text.** An element is one MinerU block: an `equation` block (a display equation) with LaTeX, an `image` or `chart` with a caption, or a `table` with any text. Captionless image blocks before a captioned figure are its panels: they join it (the label and image come from the captioned block, the box is their union). A captionless image no caption follows is no element, since it has nothing to embed in phase 1.
+- **Equations have no `image`.** MinerU crops display equations too, but the crop of LaTeX adds nothing to a text point; the field stays for figures and tables, which phase 2 embeds.
+- **Labels without parentheses.** `label` is the number the cross-reference resolver uses (`3`, not `(3)`), so an element and a `chunk.references` entry match by label.
+- **Extra fields.** `heading_path` (the holding chunk's, so a hit shows where it is without a lookup) and `ordinal` (the element's position in the attachment, part of its point ID). An element split across chunks (a long table) is one point, held by its first chunk.
+- **`parts`.** Element vectors choose `parts = ["content", "description"]` (the default, both) and `context = ["title", "headings"]`. An unenriched element's `description` part is empty, so the same vector works with or without enrichment.
+- **Description usage.** A description's tokens count toward the enrichment usage of the chunk that holds the element (`index.usage.enrichment` of the chunk point), since enrichment runs per chunk and is cached per element. An index with element vectors but no chunk vectors therefore records no enrichment usage on its points; the usage log still records the requests.
+- **Fingerprint.** The fingerprint covers every attachment-level vector definition (chunk, element, page) in configuration order. An index of chunk vectors only keeps its fingerprint, so neither `PAYLOAD_VERSION` nor `CHUNKER_VERSION` changes: existing chunk and document payloads are unchanged.
+- **Page points (D5 option (c)).** A page point holds `page.number` and `page.markdown`, the slice of MinerU's `markdown.md` that `laboro://attachments/{key}/pages/{n}` serves (one function in the outline for both). Pages without text get no point. Page points are written only by an index with a page-level vector, which reads the cached `markdown.md`.
+- **Two-step search** (`documents`) restricts any attachment-level prefetch (chunk, element, page), not only chunk prefetches.
+- **One element kind per profile.** D6's `figures` profile over figures and tables was split into `figures` and `tables`: an element point has only its own kind's vector, so RRF over two element kinds interleaves unrelated lists and ties their first hits, and the measurement saw the order of those ties change from run to run.
+- **Eval matching.** A query names an item or attachment, pages and an optional `contains` substring of the answer. An element hit matches when its item or attachment matches, its `element.page` is one of the query's pages, and `contains` (when set) occurs in the text of the chunk that holds the element, its content or its description; the chunk text is fetched by `(attachment, chunk_ordinal)`. Matching against the holding chunk keeps queries written for passages valid for elements: the element is the answer when its chunk is. A page hit matches on its page number and `contains` against its Markdown.
+
+### Phase 1 and page text results
+
+Measured on the 48 evaluation queries (`docs/benchmarks.md`, "Element and page points"), against the hybrid chunk profile (dense with title and headings, plus BM25):
+- Figure and table points alone, on figure and table queries, raised recall@1 from 0.500 to 0.875 (8 queries) and from 0.600 to 1.000 (5 queries), with captions and table text alone; descriptions changed nothing there.
+- Equation points alone did not beat chunks on equation queries (MRR 0.746 against 0.761, recall@10 0.842 against 0.947), and needed descriptions to get there (LaTeX alone: MRR 0.573).
+- Folding element descriptions into the chunk vector gave the best hybrid result (recall@1 0.750 against 0.667, MRR 0.858 against 0.805), but the same vector alone was worse than the plain dense one; one query moves recall by 0.021.
+- Fusing element or page vectors into the hybrid profile changed results by about one query. Page points alone ranked below chunks.
+
+Nothing becomes a default: the element and page vectors and profiles stay commented examples in `config init`, and the `elements` target stays opt-in. Figure and table profiles over caption-only vectors are the candidate for a default once a larger query set confirms them, since they need no enrichment.
+
 ## Risks
 
 - **Cost:** per-element enrichment multiplies LLM calls by the number of elements. The `elements` target is opt-in, and its eval decides whether it stays.

@@ -281,9 +281,10 @@ pub(crate) fn index_cost(
             continue;
         };
         let level = vector.level();
-        let source = match level {
-            Level::Chunk => &recorded.chunk_vectors,
-            Level::Document => &recorded.document_vectors,
+        let source = if level.is_attachment() {
+            &recorded.chunk_vectors
+        } else {
+            &recorded.document_vectors
         };
         let tally = source.get(&vector.name).copied().unwrap_or_default();
         let key = Key {
@@ -295,9 +296,10 @@ pub(crate) fn index_cost(
         let points = tally.total().requests;
         let tokens = known_tokens(&tally);
         let cost = part_cost(points, &key, &tally);
-        let (basis, units) = match level {
-            Level::Chunk => (pages, remaining.pages),
-            Level::Document => (recorded.documents, remaining.documents as u64),
+        let (basis, units) = if level.is_attachment() {
+            (pages, remaining.pages)
+        } else {
+            (recorded.documents, remaining.documents as u64)
         };
         let rate = tokens.and_then(|tokens| scale(tokens as f64, basis, 1));
         let estimate = rate.map(|rate| Estimate {
@@ -313,7 +315,7 @@ pub(crate) fn index_cost(
                 points,
                 tokens,
                 cost,
-                tokens_per_page: rate.filter(|_| level == Level::Chunk),
+                tokens_per_page: rate.filter(|_| level.is_attachment()),
                 tokens_per_document: rate.filter(|_| level == Level::Document),
                 estimate,
             },
@@ -354,9 +356,10 @@ pub(crate) fn index_cost(
     let estimates = vectors
         .values()
         .map(|vector| {
-            let needed = match vector.level {
-                Level::Chunk => remaining.pages > 0,
-                Level::Document => remaining.documents > 0,
+            let needed = if vector.level.is_attachment() {
+                remaining.pages > 0
+            } else {
+                remaining.documents > 0
             };
             if needed {
                 vector.estimate.and_then(|estimate| estimate.cost)
@@ -778,12 +781,13 @@ fn cost_rows(costs: &IndexCosts) -> Vec<(String, String)> {
                 _ => String::new(),
             };
             rows.push((label, format!("{recorded}{per}")));
-            let (units, noun) = match usage.level {
-                Level::Chunk => (index.estimate.pages, "pages"),
-                Level::Document => (index.estimate.documents as u64, "documents"),
+            let (units, noun) = if usage.level.is_attachment() {
+                (index.estimate.pages, "pages")
+            } else {
+                (index.estimate.documents as u64, "documents")
             };
             if units > 0 {
-                let estimated_units = index.estimate.pages_estimated && usage.level == Level::Chunk;
+                let estimated_units = index.estimate.pages_estimated && usage.level.is_attachment();
                 let estimate = usage.estimate.map_or_else(
                     || "unavailable (nothing recorded yet)".to_owned(),
                     |estimate| {

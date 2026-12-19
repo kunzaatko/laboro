@@ -14,7 +14,7 @@ use crate::semantic::embedding::EmbeddingApi;
 use crate::semantic::enrich::Target;
 use crate::semantic::mineru::chunker::BibliographyPolicy;
 use crate::semantic::mineru::{MineruOcrMode, MineruTier};
-use crate::semantic::profiles::{ContextPart, Level, RerankText};
+use crate::semantic::profiles::{ContextPart, ElementPart, Level, RerankText};
 use crate::semantic::rerank::RerankApi;
 use crate::zotero::driver::WriteBackend;
 use crate::zotero::indexing_source::LibraryType;
@@ -238,9 +238,12 @@ pub(crate) struct VectorRaw {
     /// Chunk level: MinerU block types whose content is embedded; default all kept.
     #[serde(default)]
     pub(crate) blocks: Option<Vec<String>>,
-    /// Chunk level: context lines before the content.
+    /// Chunk, element and page levels: context lines before the content.
     #[serde(default)]
     pub(crate) context: Option<Vec<ContextPart>>,
+    /// Element levels: what of the element is embedded; default content and description.
+    #[serde(default)]
+    pub(crate) parts: Option<Vec<ElementPart>>,
     /// Document level: Zotero fields, one labelled line each.
     #[serde(default)]
     pub(crate) fields: Option<Vec<String>>,

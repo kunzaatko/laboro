@@ -230,7 +230,7 @@ The server also serves MCP resources, which a client reads with
 | URI | Content |
 |---|---|
 | `laboro://docs/semantic/retrieval-profiles` | the configured retrieval profiles: index, vectors, fusion, rerank, what a hit is, cost |
-| `laboro://docs/semantic/point-schema` | the payload fields of chunk and document points, and which are indexed |
+| `laboro://docs/semantic/point-schema` | the payload fields of chunk, element, page and document points, and which are indexed |
 | `laboro://docs/semantic/filtering` | how each search filter maps to the payload, and pitfalls |
 | `laboro://docs/zotero/item-types` | Zotero item types |
 | `laboro://docs/zotero/item-types/{item_type}/fields` | the fields and creator types of one item type |

@@ -1,8 +1,8 @@
 ## 1. Phase 1: element points (text)
 
-- [ ] 1.1 Element extraction from chunk units; element payload; IDs.
-- [ ] 1.2 Enrichment target `elements` (per-element descriptions, cached).
-- [ ] 1.3 Element vectors and hits; query kinds `equation`, `figure` in the eval file; measure.
+- [x] 1.1 Element extraction from chunk units; element payload; IDs.
+- [x] 1.2 Enrichment target `elements` (per-element descriptions, cached).
+- [x] 1.3 Element vectors and hits; query kinds `equation`, `figure` in the eval file; measure.
 
 ## 2. Phase 2: image vectors
 
@@ -17,7 +17,7 @@
 
 ## 4. Phase 4: page points
 
-- [ ] 4.1 Page text points.
+- [x] 4.1 Page text points.
 - [ ] 4.2 Decide page rendering (D5) and, if chosen, page image or ColPali vectors; measure.
 
 ## 5. Each phase

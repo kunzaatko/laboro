@@ -351,19 +351,10 @@ pub(crate) fn section_markdown(attachment_key: &str, extraction: &Extraction, po
 
 /// Pages `start..=end` (1-based) of the extraction's Markdown.
 pub(crate) fn pages_markdown(extraction: &Extraction, start: u32, end: u32) -> Result<String, String> {
-    let count = extraction.outline.pages.len();
-    let in_range = |page: u32| page >= 1 && (page as usize) <= count;
-    if !in_range(start) || !in_range(end) || start > end {
-        return Err(format!("pages {start} to {end} are not in the document, which has pages 1 to {count}"));
-    }
-    let text: String = extraction
-        .outline
-        .pages
-        .iter()
-        .skip(start as usize - 1)
-        .take((end - start) as usize + 1)
-        .filter_map(|range| extraction.markdown.get(range.clone()))
-        .collect();
+    let text = extraction.outline.pages_text(&extraction.markdown, start, end).ok_or_else(|| {
+        let count = extraction.outline.pages.len();
+        format!("pages {start} to {end} are not in the document, which has pages 1 to {count}")
+    })?;
     Ok(if text.trim().is_empty() {
         format!("*The extraction has no text on {}.*", page_span(Some((start, end))).unwrap_or_default())
     } else {
@@ -486,7 +477,8 @@ impl ZoteroLibraryTools {
         })
         .await
         .unwrap_or_default();
-        for hit in hits.iter_mut() {
+        // A page hit is no section's; its page resource is in `resources`.
+        for hit in hits.iter_mut().filter(|hit| hit.level != Level::Page) {
             let Some(key) = hit.attachment_key.as_deref() else {
                 continue;
             };

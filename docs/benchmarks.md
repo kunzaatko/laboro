@@ -161,8 +161,72 @@ headings and chunk text of each candidate.
   by one rank (recall@1 0.667, MRR 0.805), which is the size of most
   differences above.
 
-Step 7 of the ladder (equation and figure points) belongs to the
-`multimodal-vectors` change and is not measured yet.
+### Element and page points
+
+*Source: `multimodal-vectors` change, phase 1 and task 4.1, 2026-12-19. One
+index (`standard` tier, default chunking) holding chunk, element and page
+vectors of the 7 papers: 372 chunks, 57 equations, 57 figures, 12 tables and
+106 pages. Every dense vector uses `qwen3-embedding:0.6b`, with title and
+headings as context; element descriptions come from the `elements` enrichment
+target with `gemma4:e2b` (126 requests, about 15 minutes on a laptop CPU).
+Profiles were scored in one `index eval --all-profiles` run; latency is
+39 ± 3 ms for all of them.*
+
+An element hit counts when it is on one of the query's pages and the query's
+`contains` text occurs in the chunk that holds the element, its content or its
+description; a page hit when the page is one of the query's pages and holds
+the `contains` text.
+
+All 48 queries:
+
+| Profile | recall@1 | recall@5 | recall@10 | MRR | nDCG@10 |
+|---|---|---|---|---|---|
+| chunks, dense + BM25 (baseline, step 3 above) | 0.667 | 0.979 | 0.979 | 0.805 | 0.848 |
+| chunks, dense | 0.646 | 0.896 | 0.896 | 0.760 | 0.790 |
+| chunks with element descriptions, dense + BM25 | **0.750** | 0.979 | **1.000** | **0.858** | **0.894** |
+| chunks with element descriptions, dense | 0.583 | 0.896 | 0.958 | 0.739 | 0.793 |
+| baseline + equation, figure and table vectors (RRF) | 0.688 | 0.958 | **1.000** | 0.809 | 0.856 |
+| chunks with descriptions + element vectors (RRF) | 0.729 | 0.958 | **1.000** | 0.839 | 0.879 |
+| baseline + page vector (RRF) | 0.667 | **1.000** | **1.000** | 0.806 | 0.855 |
+| pages, dense | 0.604 | 0.750 | 0.875 | 0.691 | 0.731 |
+
+Element points alone, each on the queries of its kind, against the baseline
+on the same queries:
+
+| Queries | Profile | recall@1 | recall@5 | recall@10 | MRR | nDCG@10 |
+|---|---|---|---|---|---|---|
+| 19 equation | baseline | 0.632 | **0.947** | **0.947** | **0.761** | **0.804** |
+| | equation points, LaTeX + description | **0.684** | 0.789 | 0.842 | 0.746 | 0.769 |
+| | equation points, LaTeX only | 0.474 | 0.684 | 0.789 | 0.573 | 0.624 |
+| 8 figure | baseline | 0.500 | **1.000** | **1.000** | 0.750 | 0.815 |
+| | figure points, caption + description | **0.875** | **1.000** | **1.000** | **0.917** | **0.938** |
+| | figure points, caption only | **0.875** | **1.000** | **1.000** | 0.906 | 0.929 |
+| 5 table | baseline | 0.600 | **1.000** | **1.000** | 0.767 | 0.826 |
+| | table points, table + description | **1.000** | **1.000** | **1.000** | **1.000** | **1.000** |
+| | table points, table only | **1.000** | **1.000** | **1.000** | **1.000** | **1.000** |
+
+- **Figure and table points answer figure and table questions best**, with
+  their caption or table text alone: recall@1 rose from 0.500 to 0.875 on
+  figure queries (3 of 8) and from 0.600 to 1.000 on table queries (2 of 5),
+  with no enrichment. Few queries back this, and the model has to pick the
+  profile, but such a profile costs one embedding per figure or table.
+- **Equation points need descriptions and still do not beat chunks.** The
+  LaTeX alone embeds poorly (MRR 0.573); with a description the equation
+  points match the baseline at rank 1 but miss more in the top 10, since some
+  equation questions are answered by the text around an equation.
+- **Folding descriptions into chunks** gave the best hybrid numbers (recall@1
+  0.750, MRR 0.858; 4 more queries at rank 1, 3 of them equation queries), but the same vector alone was slightly worse than the plain dense
+  one (recall@1 0.583 against 0.646). It is not conclusive at this size, and
+  costs one chat request per element, so it stays opt-in.
+- **Fusing element vectors into the chunk profile did not help:** with RRF the
+  element lists interleave with the chunk lists, and the hits move by about
+  one query. RRF over the equation, figure and table vectors together ties the
+  first hit of each list, so their order changes from run to run (recall@1
+  between 0.17 and 0.31 over three runs); search one element kind per profile.
+- **Page points did not help** as text: alone they rank below chunks, and
+  fused with the baseline they changed nothing at rank 1.
+- **Run-to-run variation:** the baseline moved by one query at rank 1 over
+  three runs (0.667 to 0.688), as before.
 
 ### Chunking
 

@@ -57,9 +57,9 @@ dimensions = 1024                      # required: the vector size, sent to the 
 # Vectors, by name: what is embedded, at which level, and how.
 [vectors.body]                         # the chunk text with context lines, embedded densely
 type = "dense"                         # dense | bm25
-level = "chunk"                        # chunk | document
+level = "chunk"                        # chunk | document | equation | figure | table | page
 embedding = "qwen3"                    # dense only: an [embeddings.NAME]
-context = ["title", "headings", "enrichment"]  # also: "abstract", "references"; default: none
+context = ["title", "headings", "enrichment"]  # also: "abstract", "references", "element_descriptions"; default: none
 # blocks = ["text", "list", "equation"]  # MinerU block types whose content is embedded; default: all kept
 
 [vectors.keywords]                     # BM25 over the same chunks, computed by Qdrant
@@ -75,6 +75,20 @@ level = "document"
 embedding = "qwen3"
 fields = ["title", "abstractNote", "tags"]  # Zotero fields, plus "creators" and "year"; default: title, abstractNote
 
+# Optional: one point per display equation, figure or table, and per PDF page.
+# [vectors.equations]                  # figures and tables take the same keys
+# type = "dense"
+# level = "equation"                   # equation | figure | table
+# embedding = "qwen3"
+# parts = ["content", "description"]   # the LaTeX, caption or table, and its description (enrichment target "elements"); default: both
+# context = ["title", "headings"]      # also: "abstract"; default: none
+#
+# [vectors.pages]                      # one point per PDF page, from its Markdown
+# type = "dense"
+# level = "page"
+# embedding = "qwen3"
+# context = ["title"]                  # also: "abstract"; default: none
+
 # Indexes, by name: one Qdrant collection each, with a fixed set of vectors.
 # Changing an index's vectors needs `laboro index rebuild --index NAME`.
 [indexes.main]
@@ -86,7 +100,7 @@ vectors = ["body", "keywords", "paper"]
 # [enrichment]
 # base_url = "http://localhost:11434/v1"
 # model = "gemma4:e2b"                 # any OpenAI-compatible chat model
-# targets = ["context", "equations"]   # also: "tables", "figures"
+# targets = ["context", "equations"]   # also: "tables", "figures", "elements" (one description per equation, figure and table)
 # window_chars = 6000                  # section text given to the model for context
 # timeout_seconds = 120
 # concurrency = 4                     # requests in flight across all attachments
@@ -140,6 +154,27 @@ prefetch = [{ vector = "paper", candidates = 50 }]
 description = "Exact symbols, acronyms, identifiers and equation names: keyword search first. Returns passages."
 index = "main"
 prefetch = [{ vector = "keywords", candidates = 100 }]
+
+# With element and page vectors in the index:
+# [retrieval.equations]
+# description = "An equation or formula by what it computes. Returns equations with their LaTeX, page and page link."
+# index = "main"
+# prefetch = [{ vector = "equations", candidates = 50 }]
+#
+# [retrieval.figures]                  # one element kind per profile: RRF over several ties their first hits
+# description = "A figure by what it shows. Returns figures with their caption, page and image."
+# index = "main"
+# prefetch = [{ vector = "figures", candidates = 50 }]
+#
+# [retrieval.tables]
+# description = "A table by what it compares. Returns tables with their content, page and image."
+# index = "main"
+# prefetch = [{ vector = "tables", candidates = 50 }]
+#
+# [retrieval.pages]
+# description = "A whole page by its text. Returns pages with their Markdown."
+# index = "main"
+# prefetch = [{ vector = "pages", candidates = 50 }]
 
 # The Zotero translation server behind `laboro item add|enrich` and the MCP tools
 # zotero_lookup_identifier and zotero_enrich_items (`just services-up` runs it).

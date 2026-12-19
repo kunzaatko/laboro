@@ -30,7 +30,7 @@ pub(crate) use super::meter::Concurrency;
 use super::meter::{ExtractPhase, Meter, StageState, StageView, Target, Track, View};
 use crate::config::ResolvedConfig;
 use crate::format::{count, duration};
-use crate::semantic::profiles::{Composition, VectorConfig, VectorKind};
+use crate::semantic::profiles::{Composition, ContextPart, VectorConfig, VectorKind};
 use crate::semantic::progress::{Change, Lane, Level, MineruEvent, Progress, Row, Stage, Step, TargetId, TargetWeight};
 use crate::text::safe_text;
 
@@ -336,20 +336,33 @@ fn describe(vector: &VectorConfig) -> String {
         } => safe_text(embedding),
         VectorKind::Bm25(config) => format!("bm25 ({})", config.language),
     };
-    match &vector.composition {
-        Composition::Chunk {
-            context,
-            ..
-        } if !context.is_empty() => {
+    let context = |kind: String, context: &[ContextPart]| {
+        if context.is_empty() {
+            kind
+        } else {
             let parts: Vec<&str> = context.iter().map(|part| part.as_str()).collect();
             format!("{kind}, context: {}", parts.join(", "))
         }
+    };
+    match &vector.composition {
         Composition::Chunk {
+            context: parts,
             ..
-        } => kind,
+        } => context(kind, parts),
         Composition::Document {
             fields,
         } => format!("{kind}, document: {}", fields.join(", ")),
+        Composition::Element {
+            level,
+            parts,
+            context: lines,
+        } => {
+            let parts: Vec<&str> = parts.iter().map(|part| part.as_str()).collect();
+            context(format!("{kind}, {}: {}", level.as_str(), parts.join(", ")), lines)
+        }
+        Composition::Page {
+            context: lines,
+        } => context(format!("{kind}, page"), lines),
     }
 }
 

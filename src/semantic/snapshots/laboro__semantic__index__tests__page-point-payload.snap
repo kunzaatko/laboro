@@ -1,0 +1,46 @@
+---
+source: src/semantic/index.rs
+expression: "serde_json::to_string_pretty(&page).expect(\"json\")"
+---
+{
+  "index": {
+    "chunker_version": "4",
+    "fingerprint": "deadbeef",
+    "indexed_at": "2026-01-02T03:04:05Z",
+    "level": "page",
+    "parent_hash": "4793c070a3c97b9ace38205e9ea2457a1d10d33f2fcdf9472543d386ec78dcbb",
+    "payload_version": "6",
+    "usage": {
+      "enrichment": {
+        "input_tokens": 2100,
+        "output_tokens": 64
+      },
+      "vectors": {
+        "body": {
+          "tokens": 412
+        }
+      }
+    }
+  },
+  "links": {
+    "item": "zotero://select/library/items/PARENT01",
+    "pages": [
+      "zotero://open-pdf/library/items/ABCD2345?page=7"
+    ],
+    "pdf": "zotero://open-pdf/library/items/ABCD2345"
+  },
+  "page": {
+    "markdown": "# Results\n\nText.",
+    "number": 7
+  },
+  "zotero": {
+    "attachment": {
+      "content_type": "application/pdf",
+      "key": "ABCD2345"
+    },
+    "parent_item": {
+      "key": "PARENT01",
+      "title": "A Paper"
+    }
+  }
+}

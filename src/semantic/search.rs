@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::semantic::embedding::{EmbeddingClient, EmbeddingError};
-use crate::semantic::mineru::references::Reference;
+use crate::semantic::mineru::references::{RefKind, Reference};
 use crate::semantic::profiles::{Level, Profiles, RerankStage, RerankText, RetrievalProfile, VectorKind};
 use crate::semantic::qdrant::{Branch, PointQuery, QdrantError, QdrantStore, VectorValue, level_condition};
 use crate::semantic::rerank::{RerankClient, RerankError};
@@ -82,15 +82,18 @@ pub(crate) fn build_filter(filters: &SemanticFilters) -> Option<Filter> {
     })
 }
 
-/// One matching point with the facts needed to cite it: a chunk (a passage of a PDF) or a document
-/// (an item's metadata).
+/// One matching point with the facts needed to cite it: a chunk (a passage of a PDF), an element
+/// (a display equation, figure or table of a PDF), a page of a PDF, or a document (an item's
+/// metadata).
 #[derive(Debug, Clone, PartialEq, Serialize, schemars::JsonSchema)]
 pub(crate) struct SearchHit {
     /// Relevance to the query; higher is better. It is the score of the profile's last stage:
     /// cosine similarity (one dense prefetch), BM25 score (one keyword prefetch), fused score
     /// (several prefetches) or the reranker's score. Scores compare only within one response.
     pub score: f32,
-    /// `chunk` (a passage, with pages and text) or `document` (an item, with its abstract).
+    /// `chunk` (a passage, with pages and text), `equation`, `figure` or `table` (an element, with
+    /// `element` and its page), `page` (a PDF page, with its Markdown as text) or `document` (an
+    /// item, with its abstract).
     pub level: Level,
     /// Zotero key of the parent item; pass it to `zotero_get_items`.
     pub item_key: String,
@@ -105,20 +108,23 @@ pub(crate) struct SearchHit {
     /// Document hits: the item's abstract, when it has one.
     #[serde(rename = "abstract", skip_serializing_if = "Option::is_none")]
     pub abstract_note: Option<String>,
-    /// Chunk hits: the Zotero key of the PDF attachment the chunk comes from.
+    /// Chunk, element and page hits: the Zotero key of the PDF attachment the point comes from.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub attachment_key: Option<String>,
-    /// Chunk hits: headings above the chunk, outermost first.
+    /// Chunk and element hits: headings above the chunk or element, outermost first.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub heading_path: Vec<String>,
-    /// Chunk hits: PDF page numbers the chunk spans.
+    /// Chunk, element and page hits: PDF page numbers the point spans.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub pages: Vec<u64>,
-    /// Chunk hits: the chunk text.
+    /// Chunk hits: the chunk text; page hits: the page's Markdown.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
-    /// MCP resource URIs for the chunk's pages (Markdown text) and images; empty without an
-    /// attachment key. Read them with `resources/read`.
+    /// Element hits: the equation, figure or table.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub element: Option<HitElement>,
+    /// MCP resource URIs for the hit's pages (Markdown text) and images (a figure's or table's own
+    /// image for element hits); empty without an attachment key. Read them with `resources/read`.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub resources: Vec<String>,
     /// Chunk hits over MCP: `laboro://attachments/{key}/sections/{position}`, the section that holds
@@ -140,6 +146,25 @@ pub(crate) struct SearchHit {
     /// passage with its page link.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub links: Option<HitLinks>,
+}
+
+/// The element of an equation, figure or table hit.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+pub(crate) struct HitElement {
+    /// `equation`, `figure` or `table`.
+    pub kind: RefKind,
+    /// The equation tag or the figure or table number, as `references` give it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    /// The equation's LaTeX, the figure's caption, or the table's caption and rows.
+    pub content: String,
+    /// LLM-written description, when the index was enriched with element descriptions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// 1-based PDF page.
+    pub page: u32,
+    /// The ordinal of the chunk that holds the element, in its attachment.
+    pub chunk_ordinal: usize,
 }
 
 /// A PDF attachment of a document hit.
@@ -178,24 +203,27 @@ pub(crate) fn hit_from_payload(score: f32, payload: &Value) -> Option<SearchHit>
             .filter_map(|value| value.as_str().map(str::to_owned))
             .collect()
     };
-    let level = match text_at("/index/level").as_deref() {
-        Some("document") => Level::Document,
-        _ => Level::Chunk,
-    };
+    let level = payload
+        .pointer("/index/level")
+        .and_then(|level| serde_json::from_value(level.clone()).ok())
+        .unwrap_or(Level::Chunk);
     let attachment_key = text_at("/zotero/attachment/key");
-    let pages: Vec<u64> = payload
-        .pointer("/chunk/pages")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_u64)
-        .collect();
+    let pages: Vec<u64> = crate::semantic::index::point_pages(payload).into_iter().map(u64::from).collect();
+    let element: Option<HitElement> =
+        payload.get("element").and_then(|element| serde_json::from_value(element.clone()).ok());
+    let images = match &element {
+        Some(_) => text_at("/element/image").into_iter().collect(),
+        None => list_at("/chunk/images"),
+    };
     let resources = attachment_key.as_deref().map_or_else(Vec::new, |attachment| {
         let page_uris = pages.iter().map(|page| resource_uri::page_uri(attachment, *page));
-        let image_uris =
-            list_at("/chunk/images").into_iter().filter_map(|image| resource_uri::image_uri(attachment, &image));
+        let image_uris = images.into_iter().filter_map(|image| resource_uri::image_uri(attachment, &image));
         page_uris.chain(image_uris).collect()
     });
+    let heading_path = match &element {
+        Some(_) => list_at("/element/heading_path"),
+        None => list_at("/chunk/heading_path"),
+    };
     Some(SearchHit {
         score,
         level,
@@ -209,9 +237,10 @@ pub(crate) fn hit_from_payload(score: f32, payload: &Value) -> Option<SearchHit>
             .flatten()
             .filter(|text| !text.trim().is_empty()),
         attachment_key,
-        heading_path: list_at("/chunk/heading_path"),
+        heading_path,
         pages,
-        text: text_at("/chunk/text"),
+        text: text_at("/chunk/text").or_else(|| text_at("/page/markdown")),
+        element,
         resources,
         section: None,
         attachments: Vec::new(),
@@ -233,19 +262,30 @@ pub(crate) fn rerank_text(payload: &Value, parts: &[RerankText]) -> String {
     let text_at = |pointer: &str| payload.pointer(pointer).and_then(Value::as_str).unwrap_or_default().trim();
     let headings: Vec<&str> = payload
         .pointer("/chunk/heading_path")
+        .or_else(|| payload.pointer("/element/heading_path"))
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
         .filter_map(Value::as_str)
         .collect();
     let joined = headings.join(" > ");
+    // An element's text is its content and description; a page's, its Markdown.
+    let element = [text_at("/element/content"), text_at("/element/description")]
+        .into_iter()
+        .filter(|text| !text.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    let text = [text_at("/chunk/text"), text_at("/page/markdown"), element.as_str()]
+        .into_iter()
+        .find(|text| !text.is_empty())
+        .unwrap_or_default();
     parts
         .iter()
         .map(|part| match part {
             RerankText::Title => text_at("/zotero/parent_item/title"),
             RerankText::Abstract => text_at("/zotero/parent_item/abstractNote"),
             RerankText::Headings => joined.as_str(),
-            RerankText::Text => text_at("/chunk/text"),
+            RerankText::Text => text,
         })
         .filter(|text| !text.is_empty())
         .collect::<Vec<_>>()
@@ -483,6 +523,24 @@ impl Searcher {
             }
         }
         Ok(parents)
+    }
+
+    /// The text of the chunks holding the elements of `hits` (keyed by attachment and chunk
+    /// ordinal), from the index `profile` searches; chunks it has no point for are absent.
+    pub(crate) async fn element_chunks(
+        &self,
+        profile: &str,
+        hits: &[SearchHit],
+    ) -> Result<BTreeMap<(String, usize), String>, SearchError> {
+        let pairs: Vec<(String, usize)> = hits
+            .iter()
+            .filter_map(|hit| Some((hit.attachment_key.clone()?, hit.element.as_ref()?.chunk_ordinal)))
+            .collect();
+        let profile = self.profile(Some(profile))?;
+        let Some(index) = self.profiles.indexes.get(&profile.index) else {
+            return Ok(BTreeMap::new());
+        };
+        Ok(self.store.for_collection(&index.collection).chunk_texts(&pairs).await?)
     }
 
     /// The endpoints whose query embedding `profile` needs.
@@ -746,6 +804,45 @@ mod tests {
         assert!(sparse.references.is_empty());
         assert!(sparse.links.is_none(), "points indexed before links have none");
         assert!(hit_from_payload(0.5, &json!({"chunk": {"text": "orphan"}})).is_none());
+    }
+
+    #[test]
+    fn element_and_page_hits_carry_their_element_page_and_image() {
+        let parent = json!({"parent_item": {"key": "ABCD2345", "title": "A Paper"}, "attachment": {"key": "ATT12345"}});
+        let figure = json!({
+            "zotero": parent,
+            "element": {"kind": "figure", "label": "5", "content": "Figure 5. Errors.", "page": 4,
+                        "image": "images/fig5.jpg", "heading_path": ["3 Results"], "chunk_ordinal": 9,
+                        "ordinal": 2, "bbox": [0.1, 0.2, 0.9, 0.6]},
+            "index": {"level": "figure"},
+            "links": {"item": "zotero://select/library/items/ABCD2345",
+                      "pdf": "zotero://open-pdf/library/items/ATT12345",
+                      "pages": ["zotero://open-pdf/library/items/ATT12345?page=4"]}
+        });
+        let hit = hit_from_payload(0.5, &figure).expect("hit");
+        let value = serde_json::to_value(&hit).expect("serializes");
+        assert_eq!(value["level"], "figure");
+        assert_eq!(
+            value["element"],
+            json!({"kind": "figure", "label": "5", "content": "Figure 5. Errors.", "page": 4, "chunk_ordinal": 9})
+        );
+        assert_eq!(
+            hit.resources,
+            ["laboro://attachments/ATT12345/pages/4", "laboro://attachments/ATT12345/images/fig5.jpg"]
+        );
+        assert_eq!(
+            (hit.pages.as_slice(), hit.heading_path.as_slice(), hit.text.as_deref()),
+            (&[4][..], &["3 Results".to_owned()][..], None)
+        );
+        assert_eq!(rerank_text(&figure, &[RerankText::Headings, RerankText::Text]), "3 Results\n\nFigure 5. Errors.");
+        let page = json!({"zotero": parent, "page": {"number": 7, "markdown": "# Results\n\nText."},
+                          "index": {"level": "page"}});
+        let hit = hit_from_payload(0.5, &page).expect("hit");
+        assert_eq!(
+            (hit.level, hit.pages.as_slice(), hit.text.as_deref()),
+            (Level::Page, &[7][..], Some("# Results\n\nText."))
+        );
+        assert_eq!(hit.element, None);
     }
 
     mod profiles {
