@@ -8,6 +8,7 @@
 pub(crate) mod models;
 pub(crate) mod resources;
 pub(crate) mod server;
+pub(crate) mod summary;
 pub(crate) mod tools;
 
 // Narrow internal re-exports so entry points (the binary, the lib facade) can

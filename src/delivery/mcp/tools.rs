@@ -285,7 +285,8 @@ impl ZoteroLibraryTools {
     /// search results. Semantic retrieval is a separate capability.
     ///
     /// Uses the active configured library.
-    #[tool(description = "Search Zotero items by query with filters, sort, and pagination.")]
+    #[tool(description = "Search Zotero items by query with filters and sort. Pages by `offset` and `limit` \
+                       (at most 100); continue with `page.next_offset` until it is absent.")]
     async fn zotero_search_items(
         &self,
         Parameters(params): Parameters<SearchItemsParams>,
@@ -310,8 +311,8 @@ impl ZoteroLibraryTools {
             include_trashed: params.filters.include_trashed,
             sort_field,
             sort_direction,
-            limit: params.page.as_ref().and_then(Page::limit),
-            cursor: params.page.as_ref().and_then(Page::cursor),
+            limit: params.limit,
+            offset: params.offset,
         };
 
         let svc = self.read_service()?;
@@ -319,7 +320,7 @@ impl ZoteroLibraryTools {
         let resp = svc.search_items_advanced(&search_params).await.map_err(map_read_error)?;
 
         let context = self.library_context(source, resp.library_version);
-        let page = page_info(params.page.as_ref(), resp.total_results, resp.data.len())?;
+        let page = page_info(params.offset, resp.total_results, resp.data.len(), params.limit);
 
         let mut warnings = Vec::new();
         if params.filters.collection_keys.len() > 1 {
@@ -446,44 +447,29 @@ impl ZoteroLibraryTools {
         Ok(success(&result.envelope.summary, &result))
     }
 
-    /// Lists Zotero collections with scope and pagination.
+    /// Lists the Zotero collection tree.
     ///
     /// Uses the active configured library.
-    #[tool(description = "List Zotero collections with scope and pagination.")]
+    #[tool(description = "List the library's collections as one tree in one call: key, name, parent, item count \
+                       and subcollections of each. `parent` returns only that collection and its subcollections. \
+                       Collection filters of the other tools take these keys, not names.")]
     async fn zotero_list_collections(
         &self,
         Parameters(params): Parameters<ListCollectionsParams>,
     ) -> Result<CallToolResult, McpError> {
-        // Validate: root_collection_key is not supported by the local API
-        // (no sub-collections endpoint in the generated client).
-        if let Some(scope) = &params.scope
-            && scope.root_collection_key.is_some()
-        {
-            return Err(McpError::invalid_params(
-                "root_collection_key scope is not supported by the local API — use list_collection_items instead",
-                None,
-            ));
-        }
-
-        let scope = params.scope.as_ref();
-        let list_params = crate::zotero::CollectionListParams {
-            root_collection_key: None,
-            include_trashed: scope.map(|s| s.include_trashed).unwrap_or(false),
-            limit: params.page.as_ref().and_then(Page::limit),
-            cursor: params.page.as_ref().and_then(Page::cursor),
-        };
-
         let svc = self.read_service()?;
         let source = svc.source_label();
-        let resp = svc.list_collections_paged(&list_params).await.map_err(map_read_error)?;
-
-        let context = self.library_context(source, resp.library_version);
-        let page = page_info(params.page.as_ref(), resp.total_results, resp.data.len())?;
-
+        let listed = svc.list_all_collections(params.include_trashed).await.map_err(map_read_error)?;
+        let collections = super::summary::collection_tree(&listed, params.parent.as_deref()).map_err(|error| {
+            McpError::invalid_params(format!("{error}; list the collections without `parent`"), None)
+        })?;
+        let summary = match params.parent.as_deref() {
+            Some(parent) => format!("Collection {parent} and its subcollections"),
+            None => format!("{} collection(s), {} at the top level", listed.len(), collections.len()),
+        };
         let result = ListCollectionsResult {
-            envelope: Envelope::new(format!("Found {} collection(s)", page.returned), context),
-            collections: resp.data,
-            page: Some(page),
+            envelope: Envelope::new(summary, self.library_context(source, None)),
+            collections,
         };
         Ok(success(&result.envelope.summary, &result))
     }
@@ -491,7 +477,8 @@ impl ZoteroLibraryTools {
     /// Lists Zotero tags with filters and pagination.
     ///
     /// Uses the active configured library.
-    #[tool(description = "List Zotero tags with filters and pagination.")]
+    #[tool(description = "List Zotero tags, optionally by prefix or collection. Pages by `offset` and `limit` (at \
+                       most 100); continue with `page.next_offset` until it is absent.")]
     async fn zotero_list_tags(
         &self,
         Parameters(params): Parameters<ListTagsParams>,
@@ -500,9 +487,8 @@ impl ZoteroLibraryTools {
         let list_params = crate::zotero::TagListParams {
             prefix: filters.and_then(|f| f.prefix.as_deref()),
             collection_key: filters.and_then(|f| f.collection_key.as_deref()),
-            item_type: filters.and_then(|f| f.item_type.as_deref()),
-            limit: params.page.as_ref().and_then(Page::limit),
-            cursor: params.page.as_ref().and_then(Page::cursor),
+            limit: params.limit,
+            offset: params.offset,
         };
 
         let svc = self.read_service()?;
@@ -510,18 +496,10 @@ impl ZoteroLibraryTools {
         let resp = svc.list_tags_paged(&list_params).await.map_err(map_read_error)?;
 
         let context = self.library_context(source, resp.library_version);
-        let page = page_info(params.page.as_ref(), resp.total_results, resp.data.len())?;
-
-        let mut warnings = Vec::new();
-        if filters.and_then(|f| f.item_type.as_ref()).is_some() {
-            warnings.push("item_type filter on tags is not supported in v1 — filter ignored".to_string());
-        }
+        let page = page_info(params.offset, resp.total_results, resp.data.len(), params.limit);
 
         let result = ListTagsResult {
-            envelope: Envelope {
-                warnings,
-                ..Envelope::new(format!("Found {} tag(s)", page.returned), context)
-            },
+            envelope: Envelope::new(format!("Found {} tag(s)", page.returned), context),
             tags: resp.data,
             page: Some(page),
         };
@@ -981,39 +959,21 @@ fn success(summary: &str, result: &impl serde::Serialize) -> CallToolResult {
     }
 }
 
-/// Builds the pagination metadata for a page of `returned` results: decodes the
-/// request cursor (invalid cursors are MCP invalid-params errors, never page 0)
-/// and computes the next cursor from the page limit (default 50).
-fn page_info(page: Option<&Page>, total_results: Option<u64>, returned: usize) -> Result<PageInfo, McpError> {
-    let limit = page.and_then(Page::limit).unwrap_or(50);
-    let current_offset = crate::zotero::decode_cursor(page.and_then(Page::cursor))
-        .map_err(|e| McpError::invalid_params(format!("invalid cursor: {e}"), None))?;
-    Ok(PageInfo {
+/// The pagination metadata of a page of `returned` results read from `offset` with the caller's
+/// `limit`. The next page starts after the results returned, never after the requested limit (which
+/// Zotero caps); without `Total-Results`, a full page means more may follow.
+fn page_info(offset: u64, total: Option<u64>, returned: usize, limit: Option<usize>) -> PageInfo {
+    let next = offset + returned as u64;
+    let more = match total {
+        Some(total) => next < total,
+        None => returned > 0 && returned as u64 >= crate::zotero::service::page_size(limit).get(),
+    };
+    PageInfo {
+        offset,
         returned,
-        next_cursor: compute_next_cursor(total_results, returned, limit, current_offset),
-    })
-}
-
-/// Computes the next-page cursor from the total result count, the number of
-/// items returned in this page, the page limit, and the current offset.
-///
-/// Returns `Some(cursor)` if more results remain, `None` otherwise.
-fn compute_next_cursor(
-    total_results: Option<u64>,
-    returned: usize,
-    limit: usize,
-    current_offset: u64,
-) -> Option<String> {
-    let next_offset = current_offset + limit as u64;
-    if let Some(total) = total_results {
-        if next_offset < total {
-            return Some(crate::zotero::encode_cursor(next_offset));
-        }
-    } else if returned >= limit {
-        // No Total-Results header — assume more if we got a full page.
-        return Some(crate::zotero::encode_cursor(next_offset));
+        total,
+        next_offset: (more && returned > 0).then_some(next),
     }
-    None
 }
 
 /// Validates that `set` and `add`/`remove` are not both present for the same
@@ -1487,6 +1447,28 @@ mod tests {
     }
 
     #[test]
+    fn pages_advance_by_the_results_returned() {
+        let page = |offset, total, returned, limit| page_info(offset, total, returned, limit).next_offset;
+        // A limit above the cap gets 100 results; the next page starts after them.
+        assert_eq!(page(0, Some(230), 100, Some(500)), Some(100));
+        assert_eq!(page(200, Some(230), 30, Some(50)), None, "the last page");
+        assert_eq!(page(100, Some(200), 100, None), None, "exactly at the end");
+        // Without Total-Results a full page (at the capped size) means more may follow.
+        assert_eq!(page(0, None, 100, Some(500)), Some(100));
+        assert_eq!(page(0, None, 7, Some(10)), None);
+        assert_eq!(page(40, Some(10), 0, None), None, "past the end");
+        assert_eq!(
+            page_info(50, Some(60), 10, None),
+            PageInfo {
+                offset: 50,
+                returned: 10,
+                total: Some(60),
+                next_offset: None,
+            }
+        );
+    }
+
+    #[test]
     fn success_mirrors_summary_and_flattens_envelope_fields() {
         let result = SearchItemsResult {
             envelope: Envelope::new("Found 3 items", test_context("local-api")),
@@ -1594,7 +1576,8 @@ mod tests {
                 },
                 filters: SearchFilters::default(),
                 sort: None,
-                page: None,
+                offset: 0,
+                limit: None,
                 include: SearchInclude::default(),
             }))
             .await
@@ -1602,11 +1585,7 @@ mod tests {
         assert_eq!(search_result.content.len(), 2);
 
         let list_collections_result = server
-            .zotero_list_collections(Parameters(ListCollectionsParams {
-                scope: None,
-                page: None,
-                include: CollectionInclude::default(),
-            }))
+            .zotero_list_collections(Parameters(ListCollectionsParams::default()))
             .await
             .expect("list_collections handler should succeed");
         assert_eq!(list_collections_result.content.len(), 2);
@@ -1857,7 +1836,8 @@ mod tests {
                 },
                 filters: SearchFilters::default(),
                 sort: None,
-                page: None,
+                offset: 0,
+                limit: None,
                 include: SearchInclude::default(),
             }))
             .await
@@ -1894,7 +1874,8 @@ mod tests {
                 },
                 filters: SearchFilters::default(),
                 sort: None,
-                page: None,
+                offset: 0,
+                limit: None,
                 include: SearchInclude::default(),
             }))
             .await
@@ -1925,7 +1906,8 @@ mod tests {
                 },
                 filters: SearchFilters::default(),
                 sort: None,
-                page: None,
+                offset: 0,
+                limit: None,
                 include: SearchInclude::default(),
             }))
             .await;
@@ -1969,7 +1951,8 @@ mod tests {
                 },
                 filters: SearchFilters::default(),
                 sort: None,
-                page: None,
+                offset: 0,
+                limit: None,
                 include: SearchInclude::default(),
             }))
             .await;

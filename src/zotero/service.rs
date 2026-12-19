@@ -26,7 +26,7 @@ pub(crate) const DEFAULT_PAGE_SIZE: usize = 50;
 /// Maximum page size allowed by the Zotero API.
 pub(crate) const MAX_PAGE_SIZE: usize = 100;
 
-use crate::zotero::contracts::{CollectionListParams, SearchParams, TagListParams};
+use crate::zotero::contracts::{SearchParams, TagListParams};
 
 /// A generic Zotero service backed by a typed transport client.
 ///
@@ -152,10 +152,11 @@ fn key<K: for<'a> TryFrom<&'a str>>(key: &str) -> Result<K, ZoteroApiError> {
     K::try_from(key).map_err(|_| ZoteroApiError::Config(format!("invalid Zotero key: {key}")))
 }
 
-/// Clamps the requested page size and decodes the cursor into a `(limit, start)` pair.
-fn page(limit: Option<usize>, cursor: Option<&str>) -> Result<(NonZeroU64, u64), ReadError> {
+/// The page size requested from Zotero: the caller's limit (default [`DEFAULT_PAGE_SIZE`]) clamped
+/// to 1..=[`MAX_PAGE_SIZE`].
+pub(crate) fn page_size(limit: Option<usize>) -> NonZeroU64 {
     let limit = limit.unwrap_or(DEFAULT_PAGE_SIZE).min(MAX_PAGE_SIZE);
-    Ok((NonZeroU64::new(limit as u64).unwrap_or(NonZeroU64::MIN), decode_cursor(cursor)?))
+    NonZeroU64::new(limit as u64).unwrap_or(NonZeroU64::MIN)
 }
 
 impl<TClient> ZoteroService<TClient>
@@ -559,11 +560,11 @@ where
     }
 
     /// Performs an advanced Zotero-native search with filters, sort, and
-    /// cursor-based pagination.
+    /// offset-based pagination.
     ///
     /// This is the full search used by the `zotero_search_items` MCP tool.
     /// It supports query text, search mode, collection/tag/item-type filters,
-    /// sort, and offset-based pagination exposed as opaque cursors.
+    /// sort, and offset-based pagination.
     ///
     /// If `collection_keys` is non-empty, the search routes through
     /// `/collections/<key>/items` using the first key to apply the collection
@@ -573,7 +574,7 @@ where
         &self,
         params: &SearchParams<'_>,
     ) -> Result<VersionedResponse<Vec<types::Item>>, ReadError> {
-        let (page_limit, start) = page(params.limit, params.cursor)?;
+        let (page_limit, start) = (page_size(params.limit), params.offset);
 
         // Build the tag query string from tags_all and tags_any.
         let tag_query = build_tag_query(params.tags_all, params.tags_any);
@@ -683,35 +684,6 @@ where
         Self::versioned_collections(rv)
     }
 
-    /// Lists collections with pagination support.
-    ///
-    /// Used by the `zotero_list_collections` MCP tool. Supports cursor-based
-    /// pagination via the `Total-Results` header.
-    ///
-    /// `root_collection_key` is not a direct query parameter on `/collections` (the Zotero API
-    /// uses `/collections/<key>/collections` for sub-collections), so v1 lists all collections and
-    /// lets the caller filter client-side; the MCP handler adds a warning if it is set.
-    pub(crate) async fn list_collections_paged(
-        &self,
-        params: &CollectionListParams<'_>,
-    ) -> Result<VersionedResponse<Vec<types::Collection>>, ReadError> {
-        let (page_limit, start) = page(params.limit, params.cursor)?;
-        let rv = self
-            .call(RequestClass::get(), |r| async move {
-                r.sdk
-                    .list_collections()
-                    .library_type(r.lt)
-                    .library_id(r.id)
-                    .limit(page_limit)
-                    .start(start)
-                    .zotero_api_version(3)
-                    .send()
-                    .await
-            })
-            .await?;
-        Self::versioned_collections(rv)
-    }
-
     /// Lists the items in a collection.
     ///
     /// Uses the active library identity stored in the service.
@@ -756,12 +728,12 @@ where
     ///
     /// Used by the `zotero_list_tags` MCP tool. Supports prefix filtering
     /// (via the `q` parameter), collection-scoped tags (via the
-    /// `/collections/<key>/tags` endpoint), and cursor-based pagination.
+    /// `/collections/<key>/tags` endpoint), and offset-based pagination.
     pub(crate) async fn list_tags_paged(
         &self,
         params: &TagListParams<'_>,
     ) -> Result<VersionedResponse<Vec<types::Tag>>, ReadError> {
-        let (page_limit, start) = page(params.limit, params.cursor)?;
+        let (page_limit, start) = (page_size(params.limit), params.offset);
 
         // Route through collection-scoped endpoint if a collection key is given.
         // Note: ListCollectionTags does not support q/prefix filtering; prefix
@@ -1958,24 +1930,7 @@ where
     }
 }
 
-// --- Cursor/helpers shared across read and write surfaces ---
-
-/// Encodes a pagination offset as an opaque hex cursor.
-pub(crate) fn encode_cursor(offset: u64) -> String {
-    hex::encode(offset.to_string())
-}
-
-/// Decodes an opaque hex cursor back into a pagination offset.
-pub(crate) fn decode_cursor(cursor: Option<&str>) -> Result<u64, ReadError> {
-    let Some(cursor) = cursor else {
-        return Ok(0);
-    };
-    hex::decode(cursor)
-        .ok()
-        .and_then(|bytes| String::from_utf8(bytes).ok())
-        .and_then(|text| text.parse().ok())
-        .ok_or_else(|| ZoteroApiError::Config("invalid pagination cursor".to_owned()).into())
-}
+// --- Helpers shared across read and write surfaces ---
 
 /// Builds a Zotero tag query string from `tags_all` and `tags_any` filters.
 ///

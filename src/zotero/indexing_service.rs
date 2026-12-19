@@ -229,7 +229,7 @@ where
         &self,
         name: &str,
     ) -> Result<Vec<ResolvedParentItem>, IndexingSourceError> {
-        let collections = self.list_all_collections().await?;
+        let collections = self.list_all_collections(false).await?;
         // A collection key wins over a name, so the `collections` keys of `item list --json`
         // can be passed back.
         if let Some(collection) = collections.iter().find(|item| item.key == name) {
@@ -645,8 +645,12 @@ where
         Ok((children, observed_server_id.flatten()))
     }
 
-    /// Reads every collection page for exact-name selector resolution.
-    async fn list_all_collections(&self) -> Result<Vec<types::Collection>, IndexingSourceError> {
+    /// Reads every collection page (for exact-name selector resolution and the collection tree);
+    /// trashed collections only with `include_trashed`.
+    pub(crate) async fn list_all_collections(
+        &self,
+        include_trashed: bool,
+    ) -> Result<Vec<types::Collection>, IndexingSourceError> {
         let lt = types::LibraryType::from(self.library_type);
         let limit = self.listing_limit();
         let mut collections = Vec::new();
@@ -667,6 +671,11 @@ where
                                 .library_id(library_id)
                                 .start(start)
                                 .zotero_api_version(3);
+                            let request = if include_trashed {
+                                request.include_trashed(1i64)
+                            } else {
+                                request
+                            };
                             match limit {
                                 Some(limit) => request.limit(limit),
                                 None => request,

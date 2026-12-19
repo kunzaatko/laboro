@@ -1,36 +1,12 @@
 ---
 source: src/delivery/mcp/tools.rs
-assertion_line: 785
 expression: definition
 ---
 {
   "name": "zotero_search_items",
-  "description": "Search Zotero items by query with filters, sort, and pagination.",
+  "description": "Search Zotero items by query with filters and sort. Pages by `offset` and `limit` (at most 100); continue with `page.next_offset` until it is absent.",
   "inputSchema": {
     "$defs": {
-      "Page": {
-        "additionalProperties": false,
-        "description": "Generic pagination request.",
-        "properties": {
-          "cursor": {
-            "description": "Opaque cursor from a previous response's `page.next_cursor`.",
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "limit": {
-            "description": "Maximum number of results to return.",
-            "format": "uint",
-            "minimum": 0,
-            "type": [
-              "integer",
-              "null"
-            ]
-          }
-        },
-        "type": "object"
-      },
       "SearchFilters": {
         "additionalProperties": false,
         "description": "Filters for item search.",
@@ -189,15 +165,21 @@ expression: definition
         "$ref": "#/$defs/SearchInclude",
         "description": "Accepted but not yet implemented in v1."
       },
-      "page": {
-        "anyOf": [
-          {
-            "$ref": "#/$defs/Page"
-          },
-          {
-            "type": "null"
-          }
+      "limit": {
+        "description": "Results per page, 1-100 (default 50; larger values are capped at 100).",
+        "format": "uint",
+        "minimum": 0,
+        "type": [
+          "integer",
+          "null"
         ]
+      },
+      "offset": {
+        "default": 0,
+        "description": "Position of the first result to return (default 0); continue with `page.next_offset`.",
+        "format": "uint64",
+        "minimum": 0,
+        "type": "integer"
       },
       "query": {
         "$ref": "#/$defs/SearchQuery"

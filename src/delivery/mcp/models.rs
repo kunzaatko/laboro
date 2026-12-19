@@ -45,12 +45,18 @@ pub(crate) struct ToolContext {
 pub(crate) use crate::zotero::LibraryIdentity;
 
 /// Pagination metadata for paginated read results.
-#[derive(Debug, Clone, serde::Serialize, schemars::JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, schemars::JsonSchema)]
 pub(crate) struct PageInfo {
-    /// Number of items returned in this page.
+    /// Position of the first returned result in the whole result set.
+    pub offset: u64,
+    /// Number of results returned in this page.
     pub returned: usize,
-    /// Opaque cursor for the next page, if more results remain.
-    pub next_cursor: Option<String>,
+    /// Number of results in the whole result set, when Zotero reports it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub total: Option<u64>,
+    /// The `offset` of the next page; absent at the end.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_offset: Option<u64>,
 }
 
 /// A partial failure for a single item or operation.
@@ -126,9 +132,8 @@ pub(crate) struct GetItemsResult {
 pub(crate) struct ListCollectionsResult {
     #[serde(flatten)]
     pub envelope: Envelope,
-    pub collections: Vec<crate::zotero::Collection>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub page: Option<PageInfo>,
+    /// The top-level collections (or the requested collection) with their subcollections.
+    pub collections: Vec<super::summary::CollectionNode>,
 }
 
 /// Result for `zotero_list_tags`.
@@ -221,26 +226,6 @@ pub(crate) struct GetAttachmentContentResult {
 // basic types or enums for now; Group 2/3 will flesh out full validation.
 
 // --- Shared sub-structs ---
-
-/// Generic pagination request.
-#[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct Page {
-    /// Maximum number of results to return.
-    pub limit: Option<usize>,
-    /// Opaque cursor from a previous response's `page.next_cursor`.
-    pub cursor: Option<String>,
-}
-
-impl Page {
-    pub(crate) fn limit(&self) -> Option<usize> {
-        self.limit
-    }
-
-    pub(crate) fn cursor(&self) -> Option<&str> {
-        self.cursor.as_deref()
-    }
-}
 
 /// Sort direction.
 #[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
@@ -368,7 +353,11 @@ pub(crate) struct SearchItemsParams {
     #[serde(default)]
     pub filters: SearchFilters,
     pub sort: Option<Sort>,
-    pub page: Option<Page>,
+    /// Position of the first result to return (default 0); continue with `page.next_offset`.
+    #[serde(default)]
+    pub offset: u64,
+    /// Results per page, 1-100 (default 50; larger values are capped at 100).
+    pub limit: Option<usize>,
     /// Accepted but not yet implemented in v1.
     #[serde(default)]
     #[allow(dead_code, reason = "accepted but not yet honoured by the read path (bd ZoteroMCP-irh)")]
@@ -412,55 +401,14 @@ pub(crate) struct GetItemsParams {
 
 // --- List collections params ---
 
-/// Scope mode for listing collections.
-#[derive(Debug, Clone, Default, serde::Deserialize, schemars::JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum CollectionScopeMode {
-    /// All collections (default).
-    #[default]
-    All,
-    /// Only top-level collections (no parent).
-    TopLevel,
-    /// Flat list under the root collection.
-    Flat,
-}
-
-/// Scope for listing collections.
-#[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct CollectionScope {
-    /// Restrict to children of this collection key.
-    pub root_collection_key: Option<String>,
-    /// Scope mode. Accepted but not yet implemented in v1.
-    #[serde(default)]
-    #[allow(dead_code, reason = "accepted but not yet honoured by the read path (bd ZoteroMCP-irh)")]
-    pub mode: CollectionScopeMode,
-    /// Include trashed collections.
-    #[serde(default)]
-    pub include_trashed: bool,
-}
-
-/// Include expansions for collection listing.
-///
-/// All fields are accepted but not yet implemented in v1.
+/// Parameters for `zotero_list_collections`.
 #[derive(Debug, Clone, Default, serde::Deserialize, schemars::JsonSchema)]
 #[serde(default, deny_unknown_fields)]
-#[allow(dead_code, reason = "accepted but not yet honoured by the read path (bd ZoteroMCP-irh)")]
-pub(crate) struct CollectionInclude {
-    pub path: bool,
-    pub child_counts: bool,
-    pub item_counts: bool,
-}
-
-/// Parameters for `zotero_list_collections`.
-#[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
-#[serde(deny_unknown_fields)]
 pub(crate) struct ListCollectionsParams {
-    pub scope: Option<CollectionScope>,
-    pub page: Option<Page>,
-    #[serde(default)]
-    #[allow(dead_code, reason = "accepted but not yet honoured by the read path (bd ZoteroMCP-irh)")]
-    pub include: CollectionInclude,
+    /// Return only this collection (by key) and its subcollections; default: the whole tree.
+    pub parent: Option<String>,
+    /// Also list collections in the trash.
+    pub include_trashed: bool,
 }
 
 // --- List tags params ---
@@ -469,20 +417,10 @@ pub(crate) struct ListCollectionsParams {
 #[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct TagFilters {
-    /// Filter by tag prefix.
+    /// Only tags whose name starts with this prefix.
     pub prefix: Option<String>,
-    /// Filter to tags used in this collection.
+    /// Only tags used in this collection (collection key).
     pub collection_key: Option<String>,
-    /// Filter to tags used on this item type.
-    pub item_type: Option<String>,
-}
-
-/// Include expansions for tag listing.
-#[derive(Debug, Clone, Default, serde::Deserialize, schemars::JsonSchema)]
-#[serde(default, deny_unknown_fields)]
-#[allow(dead_code, reason = "accepted but not yet honoured by the read path (bd ZoteroMCP-irh)")]
-pub(crate) struct TagInclude {
-    pub counts: bool,
 }
 
 /// Parameters for `zotero_list_tags`.
@@ -490,10 +428,11 @@ pub(crate) struct TagInclude {
 #[serde(deny_unknown_fields)]
 pub(crate) struct ListTagsParams {
     pub filters: Option<TagFilters>,
-    pub page: Option<Page>,
+    /// Position of the first tag to return (default 0); continue with `page.next_offset`.
     #[serde(default)]
-    #[allow(dead_code, reason = "accepted but not yet honoured by the read path (bd ZoteroMCP-irh)")]
-    pub include: TagInclude,
+    pub offset: u64,
+    /// Tags per page, 1-100 (default 50; larger values are capped at 100).
+    pub limit: Option<usize>,
 }
 
 // --- Semantic search params ---

@@ -527,7 +527,7 @@ async fn library_matches(
             sort_field: None,
             sort_direction: None,
             limit: Some(SEARCH_LIMIT),
-            cursor: None,
+            offset: 0,
         };
         for item in read.search_items_advanced(&params).await?.data {
             let candidate = LibraryItem::from_item(&item);

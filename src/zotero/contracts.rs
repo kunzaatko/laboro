@@ -547,23 +547,8 @@ pub(crate) struct SearchParams<'a> {
     /// Maximum number of results to return (clamped to the API page-size
     /// bounds).
     pub limit: Option<usize>,
-    /// Opaque cursor to resume a previous page (hex-encoded offset).
-    pub cursor: Option<&'a str>,
-}
-
-/// Parameters for a paginated collection listing (domain read option).
-#[derive(Debug, Clone)]
-pub(crate) struct CollectionListParams<'a> {
-    /// List only the sub-collections of this collection, when set.
-    #[allow(dead_code, reason = "accepted but not yet honoured by the read path (bd ZoteroMCP-irh)")]
-    pub root_collection_key: Option<&'a str>,
-    /// Include trashed collections in the results.
-    #[allow(dead_code, reason = "accepted but not yet honoured by the read path (bd ZoteroMCP-irh)")]
-    pub include_trashed: bool,
-    /// Maximum number of results to return.
-    pub limit: Option<usize>,
-    /// Opaque cursor to resume a previous page.
-    pub cursor: Option<&'a str>,
+    /// Position of the first result in the whole result set.
+    pub offset: u64,
 }
 
 /// Parameters for a paginated tag listing (domain read option).
@@ -573,52 +558,18 @@ pub(crate) struct TagListParams<'a> {
     pub prefix: Option<&'a str>,
     /// List only the tags of this collection, when set.
     pub collection_key: Option<&'a str>,
-    /// Restrict to tags used by this item type, when set.
-    #[allow(dead_code, reason = "accepted but not yet honoured by the read path (bd ZoteroMCP-irh)")]
-    pub item_type: Option<&'a str>,
-    /// Maximum number of results to return.
+    /// Maximum number of results to return (clamped to the API page-size bounds).
     pub limit: Option<usize>,
-    /// Opaque cursor to resume a previous page.
-    pub cursor: Option<&'a str>,
+    /// Position of the first result in the whole result set.
+    pub offset: u64,
 }
 
-// Cursor and error-mapping helpers live with the service; re-exported for the facade and sibling modules.
-pub(crate) use crate::zotero::service::{decode_cursor, encode_cursor, map_progenitor_error};
+// The error-mapping helper lives with the service; re-exported for the facade and sibling modules.
+pub(crate) use crate::zotero::service::map_progenitor_error;
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    // --- cursor helpers ---
-
-    #[test]
-    fn cursor_roundtrip() {
-        for offset in [0u64, 1, 50, 100, 9999] {
-            let cursor = encode_cursor(offset);
-            let decoded = decode_cursor(Some(&cursor)).unwrap();
-            assert_eq!(decoded, offset);
-        }
-    }
-
-    #[test]
-    fn cursor_none_returns_zero() {
-        assert_eq!(decode_cursor(None).unwrap(), 0);
-    }
-
-    #[test]
-    fn cursor_invalid_hex() {
-        assert!(decode_cursor(Some("!!!not-hex!!!")).is_err());
-    }
-
-    #[test]
-    fn cursor_invalid_utf8() {
-        assert!(decode_cursor(Some(&hex::encode([0xFF, 0xFE]))).is_err());
-    }
-
-    #[test]
-    fn cursor_not_a_number() {
-        assert!(decode_cursor(Some(&hex::encode("not-a-number"))).is_err());
-    }
 
     // --- WriteError ---
 
