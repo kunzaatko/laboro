@@ -1,5 +1,40 @@
 # Changelog
 
+## [0.10.0](https://github.com/kunzaatko/laboro/compare/v0.9.0...v0.10.0) - 2026-12-19
+
+### Features
+- [**breaking**] Require embedding dimensions; measure each embedding endpoint; redraw every 100 ms by [@kunzaatko](https://github.com/kunzaatko)
+- *(progress)* Stage bars with working-time estimates, a pipeline time left and item lines by [@kunzaatko](https://github.com/kunzaatko)
+- *(cli)* Fit item list to the terminal by [@kunzaatko](https://github.com/kunzaatko)
+- *(zotero)* Select items by citation key by [@kunzaatko](https://github.com/kunzaatko)
+- *(zotero)* Name every Zotero item field in the read item schema by [@kunzaatko](https://github.com/kunzaatko)
+- *(progress)* Show only measured progress; a spinner names the step of a single document by [@kunzaatko](https://github.com/kunzaatko)
+- *(progress)* Advance pages within a document by stage-weighted progress by [@kunzaatko](https://github.com/kunzaatko)
+- *(progress)* Report MinerU parsing and the stages each target runs by [@kunzaatko](https://github.com/kunzaatko)
+- *(eval)* Measure abstention with `answer = false` queries by [@kunzaatko](https://github.com/kunzaatko)
+- *(usage)* Record and price cached and cache-write prompt tokens by [@kunzaatko](https://github.com/kunzaatko)
+- *(search)* Relevance thresholds and weighted RRF for retrieval profiles by [@kunzaatko](https://github.com/kunzaatko)
+
+### Bug Fixes
+- *(progress)* Compute time left without a panicking Duration multiply by [@kunzaatko](https://github.com/kunzaatko)
+
+### Specifications
+- Archive retrieval-tuning, item-list-layout-and-citation-keys, required-embedding-dimensions and stage-weighted-progress by [@kunzaatko](https://github.com/kunzaatko)
+- Record stage-weighted-progress implementation notes and complete its tasks by [@kunzaatko](https://github.com/kunzaatko)
+- Tick item-list-layout-and-citation-keys tasks; record implementation notes by [@kunzaatko](https://github.com/kunzaatko)
+- Rework stage-weighted-progress into a stage and item view; propose item-list-layout-and-citation-keys by [@kunzaatko](https://github.com/kunzaatko)
+- Record MinerU task status findings and complete stage-weighted-progress tasks by [@kunzaatko](https://github.com/kunzaatko)
+- Propose retrieval-tuning and stage-weighted-progress by [@kunzaatko](https://github.com/kunzaatko)
+
+### Documentation
+- Describe the stage bars, item lines and time-left estimates by [@kunzaatko](https://github.com/kunzaatko)
+- List layout and citation key selectors by [@kunzaatko](https://github.com/kunzaatko)
+- Explain how indexing progress and time left are estimated by [@kunzaatko](https://github.com/kunzaatko)
+- Relevance thresholds, weighted RRF, cache prices and abstention eval by [@kunzaatko](https://github.com/kunzaatko)
+
+### Maintenance
+- *(git)* Ignore the asciinema cast files
+
 ## [0.9.0](https://github.com/kunzaatko/laboro/compare/v0.8.0...v0.9.0) - 2026-12-18
 
 ### Features
