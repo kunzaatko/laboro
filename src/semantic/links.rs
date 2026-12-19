@@ -50,7 +50,12 @@ fn library_part(library: LibraryIdentity) -> String {
 
 /// The `links` root of an item's document point: `{item}` selects the item.
 pub(crate) fn item_links(library: LibraryIdentity, item_key: &str) -> Value {
-    json!({"item": format!("zotero://select/{}/items/{item_key}", library_part(library))})
+    json!({"item": item_link(library, item_key)})
+}
+
+/// `zotero://select/{library}/items/{item_key}`: selects the item in Zotero desktop.
+pub(crate) fn item_link(library: LibraryIdentity, item_key: &str) -> String {
+    format!("zotero://select/{}/items/{item_key}", library_part(library))
 }
 
 #[cfg(test)]

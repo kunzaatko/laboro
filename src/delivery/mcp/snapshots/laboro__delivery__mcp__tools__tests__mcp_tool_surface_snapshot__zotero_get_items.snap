@@ -1,11 +1,10 @@
 ---
 source: src/delivery/mcp/tools.rs
-assertion_line: 968
 expression: definition
 ---
 {
   "name": "zotero_get_items",
-  "description": "Get one or more Zotero items by key with optional expansions.",
+  "description": "Get many Zotero items in one call: pass every key you need in `item_keys` (up to 100) instead of calling once per item. Each item is summarized (key, citation key, title, creators, year, type, DOI, collections, tags, PDF attachments with their outline URI, Zotero link); `include` adds the full fields, notes, attachment records or Zotero full text.",
   "inputSchema": {
     "$defs": {
       "FulltextMode": {
@@ -34,29 +33,21 @@ expression: definition
         "properties": {
           "attachments": {
             "default": false,
+            "description": "Add every child attachment record (PDFs are always summarized in `pdfs`).",
             "type": "boolean"
           },
-          "collections": {
+          "fields": {
             "default": false,
-            "description": "Accepted but always satisfied — collections are embedded in item data.",
+            "description": "Add each item's complete Zotero data (`fields`).",
             "type": "boolean"
           },
           "fulltext": {
             "$ref": "#/$defs/FulltextMode",
-            "description": "Full-text retrieval mode: `none` (default), `excerpt`, or `full`."
+            "description": "Zotero full text: `none` (default), `excerpt` or `full`."
           },
           "notes": {
             "default": false,
-            "type": "boolean"
-          },
-          "relations": {
-            "default": false,
-            "description": "Accepted but always satisfied — relations are embedded in item data.",
-            "type": "boolean"
-          },
-          "tags": {
-            "default": false,
-            "description": "Accepted but always satisfied — tags are embedded in item data.",
+            "description": "Add the child notes.",
             "type": "boolean"
           }
         },
@@ -70,7 +61,7 @@ expression: definition
         "$ref": "#/$defs/GetItemsInclude"
       },
       "item_keys": {
-        "description": "One or more Zotero item keys (e.g. `ABCD2345`).",
+        "description": "Zotero item keys (e.g. `ABCD2345`): pass all the items you need in one call.",
         "items": {
           "type": "string"
         },

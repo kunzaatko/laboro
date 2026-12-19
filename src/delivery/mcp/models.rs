@@ -108,23 +108,17 @@ pub(crate) struct WriteResultEnvelope {
 pub(crate) struct SearchItemsResult {
     #[serde(flatten)]
     pub envelope: Envelope,
-    pub items: Vec<crate::zotero::Item>,
+    pub items: Vec<super::summary::ItemSummary>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub page: Option<PageInfo>,
 }
-
-/// An item with optional expansions (notes, attachments, fulltext).
-///
-/// Domain contract owned by [`crate::zotero::contracts`]; re-exported for the
-/// MCP result envelopes.
-pub(crate) use crate::zotero::ItemBundle;
 
 /// Result for `zotero_get_items`.
 #[derive(Debug, Clone, serde::Serialize, schemars::JsonSchema)]
 pub(crate) struct GetItemsResult {
     #[serde(flatten)]
     pub envelope: Envelope,
-    pub items: Vec<ItemBundle>,
+    pub items: Vec<super::summary::ItemSummary>,
 }
 
 /// Result for `zotero_list_collections`.
@@ -332,17 +326,11 @@ pub(crate) struct SearchFilters {
 }
 
 /// Include expansions for search results.
-///
-/// All fields are accepted but not yet implemented in v1 — they will be
-/// used when snippet extraction and child-count aggregation are added.
 #[derive(Debug, Clone, Default, serde::Deserialize, schemars::JsonSchema)]
 #[serde(default, deny_unknown_fields)]
-#[allow(dead_code, reason = "accepted but not yet honoured by the read path (bd ZoteroMCP-irh)")]
 pub(crate) struct SearchInclude {
-    pub snippet: bool,
-    pub child_counts: bool,
-    pub collections: bool,
-    pub tags: bool,
+    /// Add each item's complete Zotero data (`fields`).
+    pub fields: bool,
 }
 
 /// Parameters for `zotero_search_items`.
@@ -358,9 +346,7 @@ pub(crate) struct SearchItemsParams {
     pub offset: u64,
     /// Results per page, 1-100 (default 50; larger values are capped at 100).
     pub limit: Option<usize>,
-    /// Accepted but not yet implemented in v1.
     #[serde(default)]
-    #[allow(dead_code, reason = "accepted but not yet honoured by the read path (bd ZoteroMCP-irh)")]
     pub include: SearchInclude,
 }
 
@@ -375,17 +361,14 @@ pub(crate) use crate::zotero::FulltextMode;
 /// Include expansions for `zotero_get_items`.
 #[derive(Debug, Clone, Default, serde::Deserialize, schemars::JsonSchema)]
 #[serde(default, deny_unknown_fields)]
-#[allow(dead_code, reason = "accepted but not yet honoured by the read path (bd ZoteroMCP-irh)")]
 pub(crate) struct GetItemsInclude {
+    /// Add each item's complete Zotero data (`fields`).
+    pub fields: bool,
+    /// Add the child notes.
     pub notes: bool,
+    /// Add every child attachment record (PDFs are always summarized in `pdfs`).
     pub attachments: bool,
-    /// Accepted but always satisfied — collections are embedded in item data.
-    pub collections: bool,
-    /// Accepted but always satisfied — tags are embedded in item data.
-    pub tags: bool,
-    /// Accepted but always satisfied — relations are embedded in item data.
-    pub relations: bool,
-    /// Full-text retrieval mode: `none` (default), `excerpt`, or `full`.
+    /// Zotero full text: `none` (default), `excerpt` or `full`.
     pub fulltext: FulltextMode,
 }
 
@@ -393,7 +376,7 @@ pub(crate) struct GetItemsInclude {
 #[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct GetItemsParams {
-    /// One or more Zotero item keys (e.g. `ABCD2345`).
+    /// Zotero item keys (e.g. `ABCD2345`): pass all the items you need in one call.
     pub item_keys: Vec<String>,
     #[serde(default)]
     pub include: GetItemsInclude,

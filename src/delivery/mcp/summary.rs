@@ -1,11 +1,15 @@
-//! Compact MCP views of Zotero records: the collection tree.
+//! Compact MCP views of Zotero records: the collection tree and item summaries.
 //!
 //! Pure functions over the curated Zotero contracts; the handlers in [`super::tools`] fetch the
 //! records and wrap the views into result envelopes.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use crate::zotero::Collection;
+use serde_json::Value;
+
+use crate::zotero::contracts::FulltextContent;
+use crate::zotero::indexing_source::LibraryIdentity;
+use crate::zotero::{Collection, Item};
 
 /// One collection with its subcollections.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, schemars::JsonSchema)]
@@ -81,6 +85,137 @@ fn nodes(
     out
 }
 
+/// What search results and `zotero_get_items` return for an item.
+#[derive(Debug, Clone, serde::Serialize, schemars::JsonSchema)]
+pub(crate) struct ItemSummary {
+    /// The item key; pass it to `zotero_get_items` or, for a PDF, `zotero_read_document`.
+    pub key: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub citation_key: Option<String>,
+    pub item_type: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// Zotero's creator summary, such as `Doe and Roe` or `Doe et al.`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub creators: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub year: Option<String>,
+    #[serde(rename = "DOI", skip_serializing_if = "Option::is_none")]
+    pub doi: Option<String>,
+    /// Keys of the collections holding the item.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub collections: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
+    /// The parent item of an attachment or note.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parent_item: Option<String>,
+    /// The item's PDF attachments.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub pdfs: Vec<PdfAttachment>,
+    /// `zotero://select/...`: opens the item in Zotero desktop on the user's machine.
+    pub link: String,
+    /// `include.fields`: the item's complete Zotero data.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fields: Option<Value>,
+    /// `include.notes`: the child notes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub notes: Option<Vec<Item>>,
+    /// `include.attachments`: every child attachment record.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub attachments: Option<Vec<Item>>,
+    /// `include.fulltext`: Zotero's full text.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fulltext: Option<FulltextContent>,
+}
+
+/// A PDF attachment of an item.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, schemars::JsonSchema)]
+pub(crate) struct PdfAttachment {
+    /// The attachment key; read it with `zotero_read_document`.
+    pub key: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// Pages of the PDF, when an extraction is cached.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pages: Option<u32>,
+    /// An extraction is cached: its outline, sections and pages can be read.
+    pub extracted: bool,
+    /// `laboro://attachments/{key}/sections` when extracted: the outline with section sizes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub outline: Option<String>,
+    /// The attachment's Zotero `md5`, which locates its cached extraction.
+    #[serde(skip)]
+    pub(crate) md5: Option<String>,
+}
+
+fn text(value: &Value, pointer: &str) -> Option<String> {
+    value.pointer(pointer).and_then(Value::as_str).map(str::trim).filter(|text| !text.is_empty()).map(str::to_owned)
+}
+
+/// The summary of `item` without PDF attachments or expansions.
+pub(crate) fn summarize(item: &Item, library: LibraryIdentity) -> ItemSummary {
+    let json = serde_json::to_value(item).unwrap_or_default();
+    let year = text(&json, "/meta/parsedDate").and_then(|date| {
+        date.get(..4).filter(|year| year.bytes().all(|byte| byte.is_ascii_digit())).map(str::to_owned)
+    });
+    let strings = |pointer: &str, field: Option<&str>| -> Vec<String> {
+        json.pointer(pointer)
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|entry| match field {
+                Some(field) => entry.get(field).and_then(Value::as_str),
+                None => entry.as_str(),
+            })
+            .filter(|text| !text.is_empty())
+            .map(str::to_owned)
+            .collect()
+    };
+    ItemSummary {
+        key: item.key.clone(),
+        citation_key: text(&json, "/data/citationKey"),
+        item_type: item.data.item_type.clone(),
+        title: text(&json, "/data/title"),
+        creators: text(&json, "/meta/creatorSummary"),
+        year,
+        doi: text(&json, "/data/DOI"),
+        collections: strings("/data/collections", None),
+        tags: strings("/data/tags", Some("tag")),
+        parent_item: text(&json, "/data/parentItem"),
+        pdfs: Vec::new(),
+        link: crate::semantic::links::item_link(library, &item.key),
+        fields: None,
+        notes: None,
+        attachments: None,
+        fulltext: None,
+    }
+}
+
+/// Whether the item has child items, so its attachments are worth listing.
+pub(crate) fn has_children(item: &Item) -> bool {
+    item.meta.as_ref().and_then(|meta| meta.num_children).is_some_and(|children| children > 0)
+}
+
+/// The PDF attachments among `children` (by content type), in Zotero's order.
+pub(crate) fn pdf_attachments<'a>(children: impl IntoIterator<Item = &'a Item>) -> Vec<PdfAttachment> {
+    children
+        .into_iter()
+        .filter(|child| child.data.item_type == "attachment")
+        .filter_map(|child| {
+            let json = serde_json::to_value(&child.data).ok()?;
+            (text(&json, "/contentType").as_deref() == Some("application/pdf")).then(|| PdfAttachment {
+                key: child.key.clone(),
+                title: text(&json, "/title"),
+                pages: None,
+                extracted: false,
+                outline: None,
+                md5: text(&json, "/md5").map(|md5| md5.to_ascii_lowercase()),
+            })
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -132,6 +267,42 @@ mod tests {
         assert_eq!((projects.items, projects.parent.as_deref()), (Some(3), None));
         assert_eq!(projects.children[0].parent.as_deref(), Some("ROOT0001"));
         assert_eq!(tree[1].parent.as_deref(), Some("MISSING1"), "an orphan keeps its parent key");
+    }
+
+    #[test]
+    fn summaries_carry_the_citing_fields_and_pdfs_by_content_type() {
+        let item: Item = serde_json::from_value::<types::Item>(serde_json::json!({
+            "key": "ITEM0001", "version": 3,
+            "meta": {"creatorSummary": "Doe and Roe", "parsedDate": "2021-03-04", "numChildren": 2},
+            "data": {"key": "ITEM0001", "itemType": "journalArticle", "title": "Optics", "DOI": "10.1/x",
+                "citationKey": "doe2021optics", "collections": ["COLL0001"], "tags": [{"tag": "ml"}, {"tag": ""}],
+                "creators": [], "relations": {}}
+        }))
+        .expect("item")
+        .into();
+        let library = LibraryIdentity::new(crate::zotero::indexing_source::LibraryType::Users, 7);
+        let summary = summarize(&item, library);
+        assert_eq!(
+            (summary.citation_key.as_deref(), summary.creators.as_deref(), summary.year.as_deref()),
+            (Some("doe2021optics"), Some("Doe and Roe"), Some("2021"))
+        );
+        assert_eq!((summary.doi.as_deref(), summary.tags.as_slice()), (Some("10.1/x"), &["ml".to_owned()][..]));
+        assert_eq!(summary.collections, ["COLL0001"]);
+        assert_eq!(summary.link, "zotero://select/library/items/ITEM0001");
+        assert!(has_children(&item));
+
+        let child = |key: &str, content_type: &str| -> Item {
+            serde_json::from_value::<types::Item>(serde_json::json!({
+                "key": key, "version": 1,
+                "data": {"key": key, "itemType": "attachment", "contentType": content_type, "title": "Full Text",
+                    "md5": "ABC", "parentItem": "ITEM0001", "creators": [], "tags": [], "collections": []}
+            }))
+            .expect("child")
+            .into()
+        };
+        let pdfs = pdf_attachments(&[child("PDF00001", "application/pdf"), child("HTML0001", "text/html")]);
+        assert_eq!(pdfs.iter().map(|pdf| pdf.key.as_str()).collect::<Vec<_>>(), ["PDF00001"]);
+        assert_eq!(pdfs[0].md5.as_deref(), Some("abc"));
     }
 
     #[test]

@@ -264,6 +264,86 @@ impl ZoteroLibraryTools {
     }
 }
 
+impl ZoteroLibraryTools {
+    /// The summaries of search results: their PDF attachments come from one children request per
+    /// item that has children, a few at a time; a failed request becomes a warning.
+    async fn search_summaries(
+        &self,
+        svc: &crate::zotero::driver::SelectedReadService<'_>,
+        items: &[crate::zotero::Item],
+        include: &SearchInclude,
+        warnings: &mut Vec<String>,
+    ) -> Vec<super::summary::ItemSummary> {
+        use futures::StreamExt as _;
+        let library = crate::zotero::indexing::IndexingSource::library(&self.driver);
+        let parents: Vec<String> =
+            items.iter().filter(|item| super::summary::has_children(item)).map(|item| item.key.clone()).collect();
+        let children: std::collections::HashMap<String, Vec<crate::zotero::Item>> = futures::stream::iter(parents)
+            .map(|key| async move {
+                let children = svc.attachment_children(&key).await;
+                (key, children)
+            })
+            .buffer_unordered(CHILDREN_IN_FLIGHT)
+            .filter_map(|(key, children)| {
+                let kept = match children {
+                    Ok(children) => Some((key, children.data.into_iter().map(crate::zotero::Item::from).collect())),
+                    Err(error) => {
+                        warnings.push(format!("could not list the attachments of {key}: {error}"));
+                        None
+                    }
+                };
+                std::future::ready(kept)
+            })
+            .collect()
+            .await;
+        let mut summaries: Vec<_> = items
+            .iter()
+            .map(|item| {
+                let mut summary = super::summary::summarize(item, library);
+                summary.pdfs = super::summary::pdf_attachments(children.get(&item.key).into_iter().flatten());
+                summary.fields = include.fields.then(|| serde_json::to_value(&item.data).ok()).flatten();
+                summary
+            })
+            .collect();
+        self.mark_extracted(&mut summaries).await;
+        summaries
+    }
+
+    /// Marks the PDF attachments that have a cached extraction, with their page counts and outline
+    /// URIs. Without a document store nothing is marked.
+    async fn mark_extracted(&self, summaries: &mut [super::summary::ItemSummary]) {
+        let Some(store) = self.documents.clone() else {
+            return;
+        };
+        let wanted: Vec<(String, Option<String>)> =
+            summaries.iter().flat_map(|summary| &summary.pdfs).map(|pdf| (pdf.key.clone(), pdf.md5.clone())).collect();
+        if wanted.is_empty() {
+            return;
+        }
+        let found = tokio::task::spawn_blocking(move || {
+            wanted
+                .into_iter()
+                .filter_map(|(key, md5)| store.cached_pages(&key, md5.as_deref()).map(|pages| (key, pages)))
+                .collect::<std::collections::HashMap<_, _>>()
+        })
+        .await
+        .unwrap_or_default();
+        for pdf in summaries.iter_mut().flat_map(|summary| summary.pdfs.iter_mut()) {
+            if let Some(pages) = found.get(&pdf.key) {
+                pdf.extracted = true;
+                pdf.pages = *pages;
+                pdf.outline = Some(crate::semantic::resource_uri::outline_uri(&pdf.key));
+            }
+        }
+    }
+}
+
+/// Children requests one search runs at a time.
+const CHILDREN_IN_FLIGHT: usize = 8;
+
+/// Most keys one `zotero_get_items` call takes.
+const MAX_ITEM_KEYS: usize = 100;
+
 pub type LaboroServer = ZoteroLibraryTools;
 
 #[tool_router(vis = "pub")]
@@ -323,6 +403,7 @@ impl ZoteroLibraryTools {
         let page = page_info(params.offset, resp.total_results, resp.data.len(), params.limit);
 
         let mut warnings = Vec::new();
+        let items = self.search_summaries(&svc, &resp.data, &params.include, &mut warnings).await;
         if params.filters.collection_keys.len() > 1 {
             warnings.push(format!(
             "Multiple collection keys ({}) not supported in v1 — collection filter was applied to the first key only",
@@ -335,7 +416,7 @@ impl ZoteroLibraryTools {
                 warnings,
                 ..Envelope::new(format!("Found {} item(s) matching '{}'", page.returned, params.query.text), context)
             },
-            items: resp.data,
+            items,
             page: Some(page),
         };
         Ok(success(&result.envelope.summary, &result))
@@ -405,7 +486,10 @@ impl ZoteroLibraryTools {
     /// Gets one or more Zotero items by key with optional expansions.
     ///
     /// Uses the active configured library.
-    #[tool(description = "Get one or more Zotero items by key with optional expansions.")]
+    #[tool(description = "Get many Zotero items in one call: pass every key you need in `item_keys` (up to 100) \
+                       instead of calling once per item. Each item is summarized (key, citation key, title, \
+                       creators, year, type, DOI, collections, tags, PDF attachments with their outline URI, Zotero \
+                       link); `include` adds the full fields, notes, attachment records or Zotero full text.")]
     async fn zotero_get_items(
         &self,
         Parameters(params): Parameters<GetItemsParams>,
@@ -417,32 +501,41 @@ impl ZoteroLibraryTools {
 
         let svc = self.read_service()?;
         let source = svc.source_label();
+        if params.item_keys.len() > MAX_ITEM_KEYS {
+            return Err(McpError::invalid_params(format!("item_keys holds at most {MAX_ITEM_KEYS} keys"), None));
+        }
+        // Attachments are always read: the summary lists the PDFs.
         let (bundles, failures, warnings, library_version) = svc
-            .get_items_with_expansions(
-                &params.item_keys,
-                params.include.notes,
-                params.include.attachments,
-                params.include.fulltext.clone(),
-            )
+            .get_items_with_expansions(&params.item_keys, params.include.notes, true, params.include.fulltext.clone())
             .await
             .map_err(map_read_error)?;
 
         let context = self.library_context(source, library_version);
-
-        // Note: tags, collections, and relations are already embedded in the
-        // item's `data` field — no extra API call needed. The include flags
-        // for those are effectively always satisfied.
+        let library = crate::zotero::indexing::IndexingSource::library(&self.driver);
+        let mut items: Vec<_> = bundles
+            .into_iter()
+            .map(|bundle| {
+                let mut summary = super::summary::summarize(&bundle.item, library);
+                summary.pdfs = super::summary::pdf_attachments(bundle.attachments.iter().flatten());
+                summary.fields = params.include.fields.then(|| serde_json::to_value(&bundle.item.data).ok()).flatten();
+                summary.notes = bundle.notes;
+                summary.attachments = bundle.attachments.filter(|_| params.include.attachments);
+                summary.fulltext = bundle.fulltext;
+                summary
+            })
+            .collect();
+        self.mark_extracted(&mut items).await;
 
         let result = GetItemsResult {
             envelope: Envelope {
                 warnings,
                 partial_failures: failures,
                 ..Envelope::new(
-                    format!("Retrieved {} of {} requested item(s)", bundles.len(), params.item_keys.len()),
+                    format!("Retrieved {} of {} requested item(s)", items.len(), params.item_keys.len()),
                     context,
                 )
             },
-            items: bundles,
+            items,
         };
         Ok(success(&result.envelope.summary, &result))
     }

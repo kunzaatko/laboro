@@ -82,6 +82,16 @@ impl DocumentStore {
     }
 }
 
+impl DocumentStore {
+    /// Whether the attachment has a cached extraction (`Some`) and its page count. Blocking: it
+    /// reads the cached `structured_content.json`.
+    pub(crate) fn cached_pages(&self, attachment_key: &str, md5: Option<&str>) -> Option<Option<u32>> {
+        let key = CacheKey::derive(attachment_key, md5, Some(self.tier), self.ocr_mode);
+        let structured = self.cache.read_structured_content(&key).ok()?;
+        Some(crate::semantic::pages::result_pages(&structured))
+    }
+}
+
 /// The server instructions: the fixed guidance with one line per configured retrieval profile.
 pub(super) fn instructions(profiles: Option<&Profiles>) -> String {
     let mut out = format!("{INSTRUCTIONS_HEAD}\n");

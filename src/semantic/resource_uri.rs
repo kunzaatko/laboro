@@ -18,6 +18,11 @@ pub(crate) enum ContentUri {
     Image(String, String),
 }
 
+/// URI of an attachment's outline: its sections with their sizes.
+pub(crate) fn outline_uri(attachment_key: &str) -> String {
+    format!("{ATTACHMENTS}{attachment_key}/sections")
+}
+
 /// URI of one page of an attachment's extracted document (1-based).
 pub(crate) fn page_uri(attachment_key: &str, page: u64) -> String {
     format!("{ATTACHMENTS}{attachment_key}/pages/{page}")
