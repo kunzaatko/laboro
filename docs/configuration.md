@@ -141,9 +141,23 @@ letters, digits, `-` and `_`.
       commands such as `mathbf` and `left`).
     - `level = "chunk"` composes the text from a chunk: `context` lists the
       lines put before the chunk text (`title`, `abstract`, `headings`,
-      `enrichment`, `references`, always in this order; default none), and
-      `blocks` keeps only these MinerU block types of the chunk (default all
-      kept types).
+      `enrichment`, `element_descriptions`, `references`, always in this order;
+      default none), and `blocks` keeps only these MinerU block types of the
+      chunk (default all kept types). `element_descriptions` adds one line per
+      described equation, figure and table of the chunk (enrichment target
+      `elements`).
+    - `level = "equation"`, `"figure"` or `"table"` gives one point per display
+      equation, figure (MinerU `image` and `chart` blocks, panels joined with
+      their labelled caption) or table of a PDF: `parts` lists what of the
+      element is embedded (`content`: the LaTeX, the captions, or the table
+      with its caption; `description`: its LLM description from the
+      enrichment target `elements`; default both, in this order), and
+      `context` the lines before it (`title`, `abstract`, `headings`; default
+      none). An element without text (an image-only equation, a figure without
+      a caption) gets no point.
+    - `level = "page"` gives one point per PDF page, composed from the page's
+      Markdown as the page resource serves it; `context` may add `title` and
+      `abstract`. A page without text gets no point.
     - `level = "document"` gives one point per Zotero item, composed from
       `fields`: Zotero fields of the item (default `title` and `abstractNote`),
       plus `creators`, `year` and `tags`.
@@ -166,9 +180,9 @@ points there. Changing any of these changes the fingerprints, so the next
 
 - the MinerU `tier` or `ocr_mode`;
 - any `[chunking]` option, or the index's `chunking` overrides;
-- the definition of a chunk-level vector of the index: its type, `context`,
-  `blocks`, BM25 `language` and `stopwords`, or its endpoint's `api`,
-  `base_url`, `model`, `dimensions` or `document_prefix`;
+- the definition of a chunk-, element- or page-level vector of the index: its
+  type, `context`, `blocks`, `parts`, BM25 `language` and `stopwords`, or its
+  endpoint's `api`, `base_url`, `model`, `dimensions` or `document_prefix`;
 - the enrichment endpoint, model, `targets` or `window_chars`, when enrichment
   is on;
 - a new Laboro version that changes the chunker or the payload.
@@ -203,7 +217,7 @@ one index) and compare retrieval profiles over them with
 | `[mineru]` | the MinerU server, tier, OCR mode, how long it may parse a PDF (`parse_timeout`, per page; see [Convergence and failures](indexing.md#convergence-and-failures)), the tasks Laboro keeps in flight (`concurrency`; the server parses several at once only when started with its own `--concurrency`, see [Concurrency](indexing.md#concurrency)) | [Getting started](getting-started.md#the-mineru-tier) |
 | `[chunking]` | dropped block types, bibliography handling, chunk sizes | [Chunking](chunking.md) |
 | `[embeddings.NAME]` | embedding endpoints: URL, model, prefixes, request limit | [above](#embedding-endpoints-vectors-and-indexes) |
-| `[vectors.NAME]` | dense or BM25 vectors of chunks or items, and what text each embeds | [above](#embedding-endpoints-vectors-and-indexes), [Chunking](chunking.md#what-is-embedded) |
+| `[vectors.NAME]` | dense or BM25 vectors of chunks, equations, figures, tables, pages or items, and what text each embeds | [above](#embedding-endpoints-vectors-and-indexes), [Chunking](chunking.md#what-is-embedded) |
 | `[indexes.NAME]` | Qdrant collections, their vectors and chunking overrides | [above](#embedding-endpoints-vectors-and-indexes) |
 | `[enrichment]` | optional LLM annotations; off unless present; prices of uncached, cached and cache-write prompt tokens | [Enrichment](chunking.md#enrichment), [Costs](indexing.md#costs) |
 | `[qdrant]` | the Qdrant gRPC URL, the REST URL `index status` reads collection sizes from (default: the gRPC host on port 6333) and the API key variable | [Indexing](indexing.md#index-status) |

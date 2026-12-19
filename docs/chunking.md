@@ -70,7 +70,10 @@ its own line, then a blank line, then the chunk text:
 2. `abstract`: the item's abstract;
 3. `headings`: the heading path joined by ` > `;
 4. `enrichment`: the enrichment sentences, when enrichment is configured;
-5. `references`: the resolved references, one per line, for example
+5. `element_descriptions`: the descriptions of the chunk's equations, figures
+   and tables (enrichment target `elements`), one per line, for example
+   `Equation (3): …`;
+6. `references`: the resolved references, one per line, for example
    `Equation (3): …`.
 
 The default is no context; the sample's `body` vector uses
@@ -85,6 +88,31 @@ The stored `chunk.text`, and what hits return, is always the chunk text alone.
 A document-level vector (`level = "document"`) composes one text per Zotero
 item from its `fields`, one `field: value` line each (fields without a value are
 left out), for example the title and abstract.
+
+### Equations, figures, tables and pages
+
+Element-level vectors (`level = "equation"`, `"figure"` or `"table"`) give one
+point per element of a PDF, built from the same blocks as the chunks, so an
+element and the chunk holding it agree:
+
+- an **equation** is one display equation (MinerU `equation` block) with
+  LaTeX; its `content` is the LaTeX and its `label` the `\tag`;
+- a **figure** is an `image` or `chart` block with a caption; panels captioned
+  `(a)`, `(b)` before the block whose caption names the figure are joined with
+  it, and its `image` is that block's image;
+- a **table** is a `table` block with text; its `content` is the caption, the
+  table as Markdown and its footnotes.
+
+A vector composes its `context` lines (`title`, `abstract`, `headings`), a
+blank line, then its `parts`: the `content`, then the `description`, separated
+by a blank line. The point keeps the ordinal of the chunk holding the element,
+so a hit leads back to its passage. Blocks without text (an equation MinerU
+returned only as an image, a captionless panel) make no element.
+
+A page-level vector (`level = "page"`) composes one text per PDF page: its
+`context` lines (`title`, `abstract`), a blank line, then the page's Markdown
+exactly as `laboro://attachments/{key}/pages/{page}` serves it. Pages are text
+only; rendered page images are left to a later change.
 
 For Qwen3 embedding models, leave `document_prefix` empty and keep the default
 `query_prefix`, an instruction for the query side only:
@@ -108,6 +136,7 @@ returned on hits.
 | `equations` | what each equation group states, naming its symbols as the text defines them |
 | `tables` | what each table reports |
 | `figures` | what each figure shows, from its caption (images are not sent) |
+| `elements` | one description per display equation (what it computes and its symbols), figure (what is plotted, the takeaway) and table (what it compares); the prompt gets the title, the heading path, up to `window_chars` of the section and the element. Element vectors embed it as their `description` part, chunk vectors with `element_descriptions` in their `context` |
 
 Enrichment is off unless the `[enrichment]` section is present; its default
 `targets` are `["context", "equations"]`. It works with any OpenAI-compatible

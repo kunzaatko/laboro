@@ -39,7 +39,7 @@ A profile has these keys:
 |---|---|
 | `description` | Required. Tells a model when to pick the profile; it goes into the server instructions. |
 | `index` | Required. The `[indexes.NAME]` to search. |
-| `prefetch` | Required. One or more `{ vector = "NAME", candidates = 50 }`: each vector of the index is searched for up to `candidates` points (1–1000, at least the requested limit). A vector's level decides whether chunk or document points are searched. |
+| `prefetch` | Required. One or more `{ vector = "NAME", candidates = 50 }`: each vector of the index is searched for up to `candidates` points (1–1000, at least the requested limit). A vector's level decides which points are searched: chunk, equation, figure, table, page or document. |
 | `fusion` | `rrf` or `dbsf`; required with several prefetches, not allowed with one. |
 | `rrf_k` | The RRF constant; Qdrant's default when unset. |
 | `rrf_weights` | With `fusion = "rrf"`: one positive weight per prefetch, in prefetch order; equal weights when unset. |
@@ -71,11 +71,23 @@ one query's rank, and `rrf_k = 60` was worse (see
 ### Two-step search
 
 `documents = { vector = "paper", candidates = 10 }` first searches the item
-points with that document-level vector and then searches the chunk prefetches
-only within the best `candidates` items. Use it when the question names a topic
+points with that document-level vector and then searches the other prefetches
+(chunk, element or page) only within the best `candidates` items. Use it when the question names a topic
 whose papers are known by their abstracts: it keeps passages of unrelated
 papers out. It costs one more query (and one more embedding request when the
 vector's endpoint differs).
+
+### Element and page profiles
+
+A profile over an `equation`, `figure`, `table` or `page` vector returns those
+points instead of passages (see [element and page points](chunking.md#equations-figures-tables-and-pages)).
+Give each element kind its own profile: an equation point has no figure
+vector, so RRF over an equation and a figure prefetch interleaves two
+unrelated lists and ties their first hits. In the
+[benchmarks](benchmarks.md#element-and-page-points), figure and table points
+alone answered figure and table questions better than passages, from their
+captions and table text without enrichment; equation points needed
+[descriptions](chunking.md#enrichment) and still did not beat passages.
 
 ### Rerank
 
@@ -181,19 +193,24 @@ Each hit has:
 - `score`: from the profile's last stage: cosine similarity (one dense
   prefetch), BM25 score (one BM25 prefetch), fused score, or the reranker's
   relevance score. Compare scores only within one response;
-- `level`: `chunk` (a passage) or `document` (a paper);
+- `level`: `chunk` (a passage), `equation`, `figure` or `table` (an element of
+  a PDF), `page` (a PDF page) or `document` (a paper);
 - `item_key`, `title`, `creators`, `year`, `item_type`: the parent item, ready
   to cite, and to fetch in full with `zotero_get_items`;
 - `abstract`: the item's abstract, on document hits;
-- `attachment_key`, `heading_path` and `pages`: where the passage is (chunk
-  hits);
-- `text`: the chunk text (chunk hits);
+- `attachment_key`, `heading_path` and `pages`: where the passage, element or
+  page is;
+- `text`: the chunk text (chunk hits) or the page's Markdown (page hits);
+- `element`: `kind`, `label`, `content` (the LaTeX, the caption, or the table),
+  `description` (when enriched with the `elements` target), `page` and
+  `chunk_ordinal` (element hits);
 - `references`: equations, figures and tables elsewhere in the document that the
   text cites ("Eq. (3)", "Figure 2"), with their LaTeX or caption and page;
-- `resources`: `laboro://` URIs of the passage's pages (as Markdown) and
-  images, readable through MCP `resources/read`;
-- `section`: the `laboro://` URI of the section that holds the passage, when
-  its extraction is cached (chunk hits);
+- `resources`: `laboro://` URIs of the hit's pages (as Markdown) and images (a
+  figure's or table's own image on element hits), readable through MCP
+  `resources/read`;
+- `section`: the `laboro://` URI of the section that holds the passage or
+  element, when its extraction is cached (chunk and element hits);
 - `attachments`: the item's PDF attachments with the URI of their outline
   (document hits). Sections and outlines are explained in
   [Reading documents](mcp-clients.md#reading-documents);
