@@ -99,7 +99,7 @@ Before writing, sync SHALL ensure each index's collection: create it if absent w
 - **THEN** that index's fingerprints change and the next sync rewrites its points, reusing cached dense vectors
 
 ### Requirement: Dry run SHALL plan without side effects
-`sync --dry-run` SHALL list each target with its action (`index`, `reindex`, `update-metadata`, `unchanged`, `skip`, `delete`) and print totals. To do so it reads only Zotero, the cache directory and the collection. It SHALL NOT contact MinerU or the embedding endpoint, write to Qdrant, or take the lock. If the collection is absent, every target is planned as `index`.
+`sync --dry-run` SHALL list each target as a plan row with its action (`index`, `reindex`, `update-metadata`, `unchanged`, `skip`, `delete`) and print totals. To do so it reads only Zotero, the cache directory and the collection. It SHALL NOT contact MinerU or the embedding endpoint, write to Qdrant, or take the lock. If the collection is absent, every target is planned as `index`.
 
 #### Scenario: Dimensions not configured
 - **WHEN** an endpoint has no `dimensions`
@@ -117,7 +117,7 @@ Non-dry-run `extract`, non-dry-run `sync`, and `rebuild` SHALL hold a non-blocki
 - **THEN** it exits non-zero without contacting any service
 
 ### Requirement: Progress SHALL be reported per attachment
-Each processed attachment SHALL produce one result line on stderr with its action, parent title, attachment key, chunk count or error, and elapsed time, and the run SHALL end with a summary that counts actions and failures. When stderr is not a terminal, output SHALL be line-oriented without control sequences. Output SHALL NOT include secrets or the local paths of attachment files.
+Each processed attachment SHALL produce one result row on stderr with its change symbol, parent title, attachment key, each index's action with its point count or error, and elapsed time, and the run SHALL end with a summary that counts actions and failures. When stderr is not a terminal, output SHALL be line-oriented without control sequences. Output SHALL NOT include secrets or the local paths of attachment files.
 
 #### Scenario: Summary
 - **WHEN** a sync finishes with 10 indexed, 2 unchanged and 1 failed
@@ -158,11 +158,15 @@ An attachment whose parsed document yields no chunks SHALL be reported as failed
 - **THEN** one report shows both profiles' metrics side by side for the same queries
 
 ### Requirement: Index commands SHALL show context and live progress on a terminal
-`extract`, `sync`, `rebuild` and `eval` SHALL start with a header naming the configuration in use: configuration file, Zotero library, Qdrant URL, the indexes with their collections and vectors and the embedding endpoints as trees with one setting per line, MinerU URL and tier, and the concurrency of each remote service. When stderr is a terminal, they SHALL show a bar per working stage, an overall row and the list of items in flight.
+`extract`, `sync`, `rebuild` and `eval` SHALL start with a header naming the configuration in use: configuration file, Zotero library, Qdrant URL, the indexes with their collections and vectors and the embedding endpoints as trees with one setting per line, MinerU URL and tier, and the concurrency of each remote service. When stderr is a terminal, they SHALL show a bar per working stage, an overall row when the run has more than one stage, and the list of items in flight.
 
 #### Scenario: Long sync on a terminal
 - **WHEN** `index sync --all` runs in a terminal
 - **THEN** the extract, enrich and embed bars advance independently, the items in flight are listed below the overall row, and result lines scroll above them
+
+#### Scenario: Extraction only
+- **WHEN** `index extract --all` runs in a terminal with several PDFs to extract
+- **THEN** one row shows the extract bar, the pages extracted of the pages to extract, the elapsed time and the time left, and no overall row follows it
 
 ### Requirement: Status SHALL be read-only
 `index status` SHALL NOT contact MinerU or the embedding endpoint, write to Qdrant or the cache, or take the lock. It SHALL accept the selectors of `sync`, default to `--all`, and print JSON on stdout with `--json`. An unreachable service SHALL be reported in its section without stopping the report, and the exit status SHALL then be non-zero.
@@ -172,11 +176,19 @@ An attachment whose parsed document yields no chunks SHALL be reported as failed
 - **THEN** the Qdrant section names the configured URL and the error, the Zotero and cache sections are still reported, and the exit status is non-zero
 
 ### Requirement: Status SHALL report the index and its services
-`index status` SHALL report the configuration in use as in the progress header plus the search mode; for Qdrant, the server version, whether the collection exists, its point count and vector size, and whether the `chunk.text` keyword index exists with the configured parameters; and for the MinerU result cache, the number of cached results and their total size.
+`index status` SHALL report the configuration in use as in the progress header; for Qdrant, the server version and per index whether its collection exists, its point count, its vectors' and payload storage size, and whether its layout (named vectors, sizes, distance, BM25 modifier) matches the configuration; and per cache, its entries and their total size. A size Qdrant does not report SHALL be shown as unknown without failing the section.
 
 #### Scenario: Collection absent
 - **WHEN** the configured collection does not exist
 - **THEN** status reports that the collection is absent and every attachment in scope as not indexed
+
+#### Scenario: Collection sizes
+- **WHEN** Qdrant's telemetry reports 3,546,010 vector bytes and 1,011,840 payload bytes for `laboro_main`
+- **THEN** status shows `vectors 3.4 MiB, payload 988.1 KiB` for its index, and the JSON output holds both byte counts
+
+#### Scenario: Telemetry unavailable
+- **WHEN** the REST telemetry request fails
+- **THEN** the sizes are shown as unknown with the error, and the Qdrant section and exit status are otherwise unaffected
 
 ### Requirement: Status SHALL report library coverage
 Using the sync planner, `index status` SHALL count the PDF attachments in scope that are up to date, need re-indexing, need a metadata update, are not indexed, or would be skipped; with `--all`, the indexed attachments no longer in the library; and the share of the attachments in scope that are up to date, as a percentage.
@@ -268,7 +280,7 @@ The text output of every CLI command SHALL format numbers for reading: counts ab
 - **THEN** it reads `$0.000013`
 
 ### Requirement: Terminal output SHALL be styled
-On a terminal, command output SHALL style section titles, labels and outcomes; without a terminal or with `NO_COLOR` set it SHALL be plain text with the same lines.
+On a terminal, command output SHALL style section titles, labels, outcomes, change symbols, level markers and `≈`; without a terminal or with `NO_COLOR` set it SHALL be plain text with the same lines. `index status` SHALL colour coverage counts like plan rows.
 
 #### Scenario: Piped status
 - **WHEN** `laboro index status | cat` runs
@@ -289,7 +301,7 @@ No rate, weight or duration SHALL be assumed before the run measures it. Until o
 - **THEN** the extraction row shows a moving indicator and no time left
 
 ### Requirement: Stage time left SHALL come from working time
-Extraction's time left SHALL be the mean seconds per page of finished MinerU tasks times the pages left; enrichment's and embedding's the mean working time per request or chunk, excluding time spent waiting in the queue, times the requests or chunks left. Each SHALL be divided by the service's concurrency. Each embedding endpoint SHALL be measured with its own mean and concurrency, and the embedding time left SHALL be the sum over the endpoints.
+Extraction's time left SHALL be the end of its timeline from measured phases. Enrichment's and embedding's SHALL be the mean working time per request or chunk, excluding time spent waiting in the queue, times the requests or chunks left, divided by the service's concurrency. Each embedding endpoint SHALL be measured with its own mean and concurrency, and the embedding time left SHALL be the sum over the endpoints.
 
 #### Scenario: Two embedding endpoints
 - **WHEN** endpoint a (one request at a time) has 8 chunks left at 1 s each and endpoint b (two at a time) 16 chunks at 0.5 s each
@@ -300,11 +312,15 @@ Extraction's time left SHALL be the mean seconds per page of finished MinerU tas
 - **THEN** the enrichment time left is computed from two seconds per request
 
 ### Requirement: The overall row SHALL show the share of the estimated total time
-The overall row SHALL show elapsed ÷ (elapsed + time left) as a percentage that never decreases, with the elapsed time and the time left. While any running stage is unmeasured, it SHALL show an indeterminate indicator and that there is no estimate yet.
+The overall row SHALL show elapsed ÷ (elapsed + time left) as a percentage that never decreases, with the elapsed time and the time left. While any running stage is unmeasured, it SHALL show an indeterminate indicator and that there is no estimate yet. A run with a single stage SHALL show the elapsed time and the time left on that stage's row instead of an overall row.
 
 #### Scenario: Half way
 - **WHEN** a run has taken 10 minutes and its time left is 10 minutes
 - **THEN** the overall row shows 50%, `10m 00s` elapsed and `10m 00s` left
+
+#### Scenario: Looking up identifiers
+- **WHEN** `item enrich` looks up eleven identifiers
+- **THEN** the lookup row shows the identifiers done, the elapsed time and the time left, and there is no overall row
 
 ### Requirement: The time left SHALL follow the pipeline
 Each stage SHALL be estimated to end at the later of the previous stage's end plus its own work on the last document from that stage, and its own remaining work at its measured rate. Work still to come SHALL be the queued units plus the pages not yet extracted times the units per page measured so far.
@@ -314,7 +330,7 @@ Each stage SHALL be estimated to end at the later of the previous stage's end pl
 - **THEN** the time left is 30 minutes plus the enrichment and embedding of the last document
 
 ### Requirement: Items in flight SHALL be listed with their stages
-Below the overall row, the terminal display SHALL list the documents in flight in the order they were queued, each with a spinner, a clock since it was queued, its title in italics truncated to the terminal width, its pages and the state of each of its stages, such as `extracted ✓, enriching 10/30, embedding 5/100`. A finished document SHALL show a check mark, stop its clock, fade and leave the list; the list SHALL fit the terminal height, ending with the number of further documents.
+Below the bars, the terminal display SHALL list the documents in flight in the order they were queued, each with a spinner, a clock since it was queued, its title in italics truncated to the terminal width, its pages and the state of each stage: extraction as `queued`, `uploading`, `extracting`, `downloading`, then `extracted ✓`; others as `enriching 10/30`. A finished document SHALL show a check mark, stop its clock, fade and leave the list; the list SHALL fit the terminal height.
 
 #### Scenario: A document moves to embedding
 - **WHEN** a document has been extracted, 10 of its 30 enrichment requests are done and 5 of 100 chunks are embedded
@@ -323,6 +339,10 @@ Below the overall row, the terminal display SHALL list the documents in flight i
 #### Scenario: A document finishes
 - **WHEN** a document's points are written
 - **THEN** its spinner becomes a check mark, its clock stops and its line fades and is removed
+
+#### Scenario: A document waits at MinerU
+- **WHEN** a document's PDF has been uploaded and MinerU reports its file `pending` while it parses another
+- **THEN** the document's line shows `queued`, and `extracting` once MinerU reports it `running`
 
 ### Requirement: One document SHALL show only its line
 A run with one document SHALL show only that document's line and the elapsed time on a terminal, without stage bars or a percentage.
@@ -337,3 +357,46 @@ Every time on the terminal display and in `index status` SHALL use one format (`
 #### Scenario: A short run
 - **WHEN** a document has been running for 8 seconds
 - **THEN** its clock advances in tenths of a second
+
+### Requirement: Plan and result rows SHALL start with a change symbol
+Every row of a plan or result (sync, rebuild, extract, their dry runs) SHALL start with `+` for something new, `~` for a change, `-` for a deletion, `=` for nothing changing and `!` for a failure, coloured green, yellow, red, dim and red on a terminal. Summary lines with `key=value` counts SHALL keep their form.
+
+#### Scenario: Dry run of a changed library
+- **WHEN** a dry run plans one new attachment, one re-index, one deletion and one unchanged attachment
+- **THEN** their rows start with `+ index`, `~ reindex`, `- delete` and `= unchanged`, and the totals line is unchanged
+
+### Requirement: Log lines SHALL share one format on their own line
+Warnings, errors and notes SHALL be printed as a level marker (`error:`, `warning:`, `note:`) and the message, also for `tracing` events. During a progress display they SHALL be printed above it, each starting on its own line.
+
+#### Scenario: A refused deletion during a sync
+- **WHEN** a live sync refuses a large deletion
+- **THEN** a line `warning: …` appears above the bars, not inside a bar's line
+
+### Requirement: Estimated values SHALL be marked
+Every estimated value in text output SHALL be preceded by `≈`, and measured or recorded values SHALL have none. Exact zeros and unknown values SHALL take no `≈`.
+
+#### Scenario: Cost to index the rest
+- **WHEN** status estimates $1.20 to index the attachments in scope that are not indexed
+- **THEN** the row reads `≈ $1.20`, while the recorded cost of the index reads without `≈`
+
+### Requirement: Rows with titles SHALL fit the terminal
+On a terminal, plan, result and item rows SHALL shorten only their title, with `…`, so that the row fits the terminal width. Piped output SHALL keep rows whole.
+
+#### Scenario: A long title in a dry run
+- **WHEN** a dry run on an 80-column terminal plans an attachment with a 200-character title
+- **THEN** its row fits 80 columns and still shows the action, index and attachment key
+
+### Requirement: Extraction SHALL be estimated from measured phases
+Upload (bytes per second), processing (seconds per page over the server's busy time, the union of the parse intervals) and download (bytes per second, result bytes per page) SHALL be measured per document. The extraction end SHALL be the later of the last upload plus that document's parse, the first upload plus the remaining parsing, each followed by the last download, and all downloads. `[mineru].concurrency` SHALL NOT enter it.
+
+#### Scenario: A server that parses one document at a time
+- **WHEN** two 10-page documents each parsed in 20 s one after the other, uploads and downloads took no measurable time, and 30 pages wait at MinerU
+- **THEN** the extraction time left is 60 s, whatever `[mineru].concurrency` is
+
+#### Scenario: A server that parses two at once
+- **WHEN** two 10-page documents parsed in 40 s each over the same 40 s
+- **THEN** processing is measured at 2 s per page, not 4 s
+
+#### Scenario: Nothing downloaded yet
+- **WHEN** the first document has been uploaded and parsed but its result is still downloading
+- **THEN** the extract row shows a moving indicator and no time left

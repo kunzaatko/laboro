@@ -5,11 +5,11 @@
 Define the MCP read tools for Zotero-native retrieval and search that use the local Zotero API, and the integration-test infrastructure that validates end-to-end read behavior against a seeded Zotero read test collection.
 
 This capability is distinct from semantic retrieval (Qdrant-backed search); the two search modes are not merged.
-## Requirements
-### Requirement: MCP SHALL expose Zotero-native read tools
-The system SHALL expose exactly five core Zotero-native read tools for the active configured Zotero library: `zotero_search_items`, `zotero_get_items`, `zotero_list_collections`, `zotero_list_tags`, and `zotero_get_attachment_content`.
 
-These tools SHALL use the active configured library context and MUST NOT require per-call `library_id`, `library_type`, user IDs, or group IDs in their input schemas.
+## Requirements
+
+### Requirement: MCP SHALL expose Zotero-native read tools
+The system SHALL expose exactly five Zotero-native read tools for the active configured library: `zotero_search_items`, `zotero_get_items`, `zotero_list_collections`, `zotero_list_tags` and `zotero_read_document`. Their input schemas MUST NOT require `library_id`, `library_type`, user IDs or group IDs. There SHALL be no `ping` tool.
 
 #### Scenario: Caller performs a native search
 - **WHEN** a caller invokes `zotero_search_items`
@@ -17,11 +17,11 @@ These tools SHALL use the active configured library context and MUST NOT require
 
 #### Scenario: Caller fetches enriched item records
 - **WHEN** a caller invokes `zotero_get_items`
-- **THEN** the MCP accepts one or more Zotero item keys and returns normalized item records for the active configured library
+- **THEN** the MCP accepts one or more Zotero item keys in one call and returns an item summary for each
 
 #### Scenario: Caller needs attachment content
-- **WHEN** a caller invokes `zotero_get_attachment_content`
-- **THEN** the MCP resolves attachment-oriented content for the active configured library without exposing Zotero transport routing details in the request
+- **WHEN** a caller invokes `zotero_read_document`
+- **THEN** the MCP resolves the attachment for the active configured library without exposing Zotero transport routing details in the request
 
 ### Requirement: Native search SHALL remain distinct from semantic search
 The system SHALL treat Zotero-native metadata and full-text-oriented search as a capability distinct from semantic retrieval.
@@ -57,210 +57,48 @@ At minimum, read-tool outputs SHALL include:
 - **THEN** the MCP returns pagination or truncation metadata and does not silently omit the extra results
 
 ### Requirement: Read-tool inputs SHALL use explicit domain-shaped request objects
-The system SHALL define read-tool input schemas as explicit domain-shaped objects rather than flat endpoint-mirroring parameter bags.
-
-`zotero_search_items` SHALL organize its request into `query`, `filters`, `sort`, `page`, and `include` sections.
-
-- `query.text` SHALL be required.
-- `query.mode` SHALL be an explicit enum that distinguishes title/creator/year-oriented search from broader Zotero-native search that may include full-text-backed matching.
-- `filters` SHALL be an object and SHALL NOT be replaced by top-level free-form filter keys.
-- `sort.field` SHALL be an explicit enum.
-- `sort.direction` SHALL be `asc` or `desc`.
-- `page.limit` SHALL be explicit when pagination is requested.
-- `page.cursor` SHALL be opaque.
-- `include` SHALL be an object of explicit booleans or closed enums and SHALL NOT accept arbitrary field names.
-
-`zotero_get_items` SHALL organize its request around `item_keys` and an `include` section that requests optional expansions such as notes, attachments, collections, tags, relations, and full-text views.
-
-- `item_keys` SHALL be a required array of one or more Zotero item keys.
-- `include.notes`, `include.attachments`, `include.collections`, `include.tags`, and `include.relations` SHALL be explicit booleans.
-- `include.fulltext` SHALL be an explicit enum with `none`, `excerpt`, and `full` modes.
-
-`zotero_list_collections` and `zotero_list_tags` SHALL organize their requests around explicit scope/filter sections plus pagination and include metadata.
-
-`zotero_get_attachment_content` SHALL organize its request around an explicit `target` object, an explicit `content` selector, and an optional `page` object.
-
-- `target.kind` SHALL be a discriminator.
-- `content.kind` SHALL be a discriminator.
-- `page` SHALL be valid only for page-scoped extraction modes.
+`zotero_search_items` SHALL take `query` (`text` required, `mode` an enum), `filters` (an object), `sort` (`field` an enum, `direction` `asc` or `desc`), `offset`, `limit` and `include`. `zotero_get_items` SHALL take a required, non-empty `item_keys` array and `include`. `include` SHALL hold explicit booleans or closed enums and SHALL NOT accept field names.
 
 #### Scenario: Caller requests filtered search results
-- **WHEN** a caller needs to combine search text, tags, collection scope, and response expansions
-- **THEN** the tool schema provides explicit query/filter/include sections instead of a flat unordered parameter bag
+- **WHEN** a caller needs to combine search text, tags, collection scope and response expansions
+- **THEN** the tool schema provides explicit query, filters and include sections instead of a flat unordered parameter bag
 
 #### Scenario: Caller requests expanded item bundles
-- **WHEN** a caller requests items together with notes, attachments, tags, or relations
+- **WHEN** a caller requests items together with full fields, notes, attachments or full text
 - **THEN** the tool schema uses an explicit `include` section to request those expansions
 
 ### Requirement: Each read tool SHALL define concrete request fields
-The system SHALL define the concrete request fields for each read tool as part of the stable MCP contract.
-
-`zotero_search_items` SHALL accept only the following top-level request fields:
-
-- `query`
-- `filters`
-- `sort`
-- `page`
-- `include`
-
-Within those sections, the v1 request contract SHALL support at least:
-
-- `query.text`
-- `query.mode`
-- `filters.collection_keys`
-- `filters.tags_all`
-- `filters.tags_any`
-- `filters.item_types`
-- `filters.has_attachments`
-- `filters.include_trashed`
-- `sort.field`
-- `sort.direction`
-- `page.limit`
-- `page.cursor`
-- `include.snippet`
-- `include.child_counts`
-- `include.collections`
-- `include.tags`
-
-`zotero_get_items` SHALL accept only:
-
-- `item_keys`
-- `include`
-
-Within `include`, the v1 request contract SHALL support at least:
-
-- `notes`
-- `attachments`
-- `collections`
-- `tags`
-- `relations`
-- `fulltext`
-
-`zotero_list_collections` SHALL accept only:
-
-- `scope`
-- `page`
-- `include`
-
-Within those sections, the v1 request contract SHALL support at least:
-
-- `scope.root_collection_key`
-- `scope.mode`
-- `scope.include_trashed`
-- `page.limit`
-- `page.cursor`
-- `include.path`
-- `include.child_counts`
-- `include.item_counts`
-
-`zotero_list_tags` SHALL accept only:
-
-- `filters`
-- `page`
-- `include`
-
-Within those sections, the v1 request contract SHALL support at least:
-
-- `filters.prefix`
-- `filters.collection_key`
-- `filters.item_type`
-- `page.limit`
-- `page.cursor`
-- `include.counts`
-
-`zotero_get_attachment_content` SHALL accept only:
-
-- `target`
-- `content`
-- `page`
-
-Within those sections, the v1 request contract SHALL support at least:
-
-- `target.kind`
-- `target.attachment_key` for direct attachment targeting
-- `target.parent_item_key` and `target.selection_mode` for parent-item targeting
-- `content.kind`
-- `page.start`
-- `page.end`
+The tools SHALL reject unknown top-level fields. `zotero_search_items` filters: `collection_keys`, `tags_all`, `tags_any`, `item_types`, `include_trashed`; include: `fields`. `zotero_get_items` include: `fields`, `notes`, `attachments`, `fulltext` (`none`, `excerpt`, `full`). `zotero_list_collections`: `parent`, `include_trashed`. `zotero_list_tags`: `filters` (`prefix`, `collection_key`), `offset`, `limit`. `zotero_read_document`: `attachment_key`, `part`, `section`, `pages`, `offset`.
 
 #### Scenario: Caller validates a search request
-- **WHEN** a caller submits `zotero_search_items`
-- **THEN** the MCP validates the request against those named sections and fields instead of accepting arbitrary top-level keys
+- **WHEN** a caller submits `zotero_search_items` with an unknown top-level key
+- **THEN** the MCP rejects the request instead of ignoring the key
 
 #### Scenario: Caller validates an attachment-content request
-- **WHEN** a caller submits `zotero_get_attachment_content`
-- **THEN** the MCP validates the target and content discriminators before performing attachment resolution
-
-### Requirement: Search and list read tools SHALL support cursor-based pagination metadata
-The system SHALL expose cursor-oriented pagination for search and list tools that can return multi-page result sets.
-
-At minimum, `zotero_search_items`, `zotero_list_collections`, and `zotero_list_tags` SHALL accept page-size controls and an opaque cursor when continuing a result set, and their outputs SHALL return the next cursor when more results remain.
-
-#### Scenario: Caller continues a previous result set
-- **WHEN** a caller provides a pagination cursor to a search or list tool
-- **THEN** the MCP resumes that logical result set and returns the next cursor if further results remain
+- **WHEN** a caller submits `zotero_read_document` with `part = "section"` and no `section`, or `part = "pages"` and no `pages`
+- **THEN** the MCP rejects the request as invalid parameters before reading anything
 
 ### Requirement: Attachment content retrieval SHALL be first-class
-The system SHALL provide `zotero_get_attachment_content` as a first-class read tool for attachment-oriented workflows.
-
-The attachment-content request SHALL use an explicit target object to distinguish attachment-key access from parent-item-based resolution, and it SHALL use an explicit content-mode selector to distinguish metadata, full-text, file-reference, and page-scoped extraction requests.
-
-The `target.kind` discriminator SHALL support exactly these v1 modes:
-
-- `attachment_key`
-- `parent_item`
-
-The `content.kind` discriminator SHALL support exactly these v1 modes:
-
-- `metadata`
-- `fulltext`
-- `file_reference`
-- `page_text`
-
-When `target.kind` is `parent_item`, the request SHALL include `parent_item_key` and `selection_mode`. `selection_mode` SHALL be an explicit enum and SHALL support at least `first_attachment` and `first_pdf`.
-
-When `content.kind` is `page_text`, the request SHALL include `page.start` and `page.end`, and the MCP SHALL reject the request if the page range is missing or invalid.
+`zotero_read_document` SHALL read one `part` of an attachment: `outline`, `section`, `pages` (`{start, end}`, 1-based inclusive), `document`, `fulltext` (Zotero's full text) or `metadata` (the attachment record). It SHALL share the implementation and output of the document resources. A key of a regular item SHALL read that item's first PDF attachment; no PDF is a graceful result, not an error.
 
 #### Scenario: Caller targets an attachment directly
-- **WHEN** a caller provides an attachment-key target and requests full-text or file-oriented content
-- **THEN** the MCP resolves that attachment and returns a normalized attachment-content result
+- **WHEN** a caller reads `part = "section"`, `section = "2.1"` of an extracted attachment
+- **THEN** the result is that section's Markdown with its subsection summaries, exactly as `laboro://attachments/{key}/sections/2.1` returns it
 
 #### Scenario: Caller targets a parent item for attachment access
-- **WHEN** a caller provides a parent-item target and a selection mode for the attachment to inspect
-- **THEN** the MCP resolves the attachment according to that explicit target mode rather than relying on ambiguous implicit selection
+- **WHEN** a caller passes the key of a regular item with a PDF attachment
+- **THEN** the tool reads that PDF and names its attachment key in the result
 
 ### Requirement: Read outputs SHALL use a common structured envelope
-Every read tool SHALL return a structured result envelope with stable top-level fields.
-
-The structured result for every read tool SHALL include at least:
-
-- `summary`
-- `context`
-- `warnings`
-- `partial_failures`
-
-`context` SHALL include at least:
-
-- `library.type`
-- `library.id`
-- `source`
-- `library_version` when available
-
-In addition, each read tool SHALL expose exactly one primary domain result field:
-
-- `zotero_search_items` → `items` plus `page`
-- `zotero_get_items` → `items`
-- `zotero_list_collections` → `collections` plus `page`
-- `zotero_list_tags` → `tags` plus `page`
-- `zotero_get_attachment_content` → `attachment`
+Every read tool SHALL return `summary`, `context` (`library.type`, `library.id`, `source`, `library_version` when available), `warnings` and `partial_failures`, and one primary field: `items` plus `page` for `zotero_search_items`, `items` for `zotero_get_items`, `collections` for `zotero_list_collections`, `tags` plus `page` for `zotero_list_tags`, `document` for `zotero_read_document`, whose text is a separate content block.
 
 #### Scenario: Caller reads a paginated search result
 - **WHEN** `zotero_search_items` returns one page of matches
-- **THEN** the structured output includes `summary`, `context`, `items`, `page`, `warnings`, and `partial_failures`
+- **THEN** the structured output includes `summary`, `context`, `items`, `page`, `warnings` and `partial_failures`
 
 #### Scenario: Caller reads an attachment result
-- **WHEN** `zotero_get_attachment_content` returns attachment-oriented content
-- **THEN** the structured output includes `summary`, `context`, `attachment`, `warnings`, and `partial_failures`
+- **WHEN** `zotero_read_document` returns a part
+- **THEN** the output holds the part's text and `summary`, `context`, `document` (attachment key, part, total characters, offset, `next_offset` when cut), `warnings` and `partial_failures`
 
 ### Requirement: Read tools SHALL prefer local reads and fall back to authenticated remote reads
 The system SHALL route Zotero-native read tools through a shared read-service selection policy that selects one backend per request: it prefers a validated enabled local Zotero API path, otherwise selects an authenticated enabled web API path, and fails explicitly when neither usable path exists. It SHALL NOT retry an operation through the alternative backend after the selected backend returns an operation-level error.
@@ -295,3 +133,35 @@ The structured `context.source` field in every read-tool result SHALL identify t
 - **WHEN** remote transport is disabled and a validated enabled local API path exists
 - **THEN** the MCP performs the read through the local API path and returns `context.source` as `local-api`
 
+### Requirement: Search and tag listing SHALL page by offset
+`zotero_search_items` and `zotero_list_tags` SHALL accept `offset` (default 0) and `limit` (default 50, capped at 100) and return `page` with `offset`, `returned`, `total` when Zotero reports it, and `next_offset` = `offset + returned` while results remain, absent at the end.
+
+#### Scenario: Limit above the cap
+- **WHEN** a caller asks for `limit = 500` from offset 0 and 230 results exist
+- **THEN** 100 results are returned with `total = 230` and `next_offset = 100`
+
+#### Scenario: Last page
+- **WHEN** a caller asks for offset 200 and 230 results exist
+- **THEN** 30 results are returned and `next_offset` is absent
+
+### Requirement: Item results SHALL be summaries
+Search results and `zotero_get_items` SHALL return one summary per item: key, citation key, title, creator summary, year, item type, DOI, collection keys, tag names, parent key of a child item, PDF attachments (key, title, page count when extracted, whether an extraction is cached, outline URI) and the `zotero://select` link. `include` SHALL add the full fields, notes, all attachment records and full text.
+
+#### Scenario: Summary of a paper with a PDF
+- **WHEN** an item with an extracted PDF attachment is returned
+- **THEN** its summary lists the attachment key, `extracted = true`, its page count and `laboro://attachments/{key}/sections`
+
+#### Scenario: Full fields on request
+- **WHEN** `zotero_get_items` is called with `include.fields = true`
+- **THEN** each summary also carries the item's complete Zotero data
+
+### Requirement: Collections SHALL be listed as one tree
+`zotero_list_collections` SHALL return the library's collections as a tree in one call, each node with key, name, parent key, item count and children, without paging. `parent` SHALL return that collection's subtree and reject an unknown key. `include_trashed` SHALL be sent to Zotero.
+
+#### Scenario: Whole tree
+- **WHEN** the library has 150 collections nested three deep
+- **THEN** one call returns all 150 as nested nodes
+
+#### Scenario: Subtree
+- **WHEN** a caller passes `parent` = the key of a collection with two subcollections
+- **THEN** the result is that collection with its two children

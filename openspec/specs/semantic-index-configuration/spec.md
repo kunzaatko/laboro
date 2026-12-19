@@ -7,7 +7,7 @@ Define the strict TOML configuration of Laboro: where the file and cache live, t
 ## Requirements
 
 ### Requirement: Configuration SHALL use strict namespaces
-The TOML configuration SHALL accept only `[zotero]`, `[storage]`, `[mineru]`, `[chunking]`, `[embeddings.*]`, `[vectors.*]`, `[indexes.*]`, `[enrichment]`, `[qdrant]`, `[rerankers.*]`, `[retrieval]` with `[retrieval.*]`, `[translator]` and `[usage]`, each rejecting unknown keys. The file location keeps its discovery rules and the global `--config` override.
+The TOML configuration SHALL accept only `[zotero]`, `[storage]`, `[mcp]`, `[mineru]`, `[chunking]`, `[embeddings.*]`, `[vectors.*]`, `[indexes.*]`, `[enrichment]`, `[qdrant]`, `[rerankers.*]`, `[retrieval]` with `[retrieval.*]`, `[translator]` and `[usage]`, each rejecting unknown keys. The file location keeps its discovery rules and the global `--config` override.
 
 #### Scenario: An unknown namespace or key is present
 - **WHEN** the configuration contains `[search]`, `[embedding]`, `[providers.mineru]`, or an unknown key inside a known namespace
@@ -18,7 +18,7 @@ The TOML configuration SHALL accept only `[zotero]`, `[storage]`, `[mineru]`, `[
 - **THEN** the MCP server starts with Zotero tools, and `zotero_semantic_search` and `index sync` report that an index and a retrieval profile must be configured
 
 #### Scenario: Namespaces with defaults
-- **WHEN** `[mineru]`, `[chunking]`, `[qdrant]`, `[translator]` or `[usage]` is absent
+- **WHEN** `[mcp]`, `[mineru]`, `[chunking]`, `[qdrant]`, `[translator]` or `[usage]` is absent
 - **THEN** it resolves entirely from built-in defaults; indexing and search are unavailable until an index and a profile are configured, and enrichment is disabled while `[enrichment]` is absent
 
 ### Requirement: Storage SHALL default to platform directories
@@ -38,7 +38,7 @@ The TOML configuration SHALL accept only `[zotero]`, `[storage]`, `[mineru]`, `[
 - `api_key_env`: optional environment variable name.
 - `tier`: one of `flash`, `basic`, `standard`, `advanced`, default `standard`.
 - `ocr_mode`: `auto`, `txt` or `ocr`, default `auto`.
-- `timeout_seconds`: per-attachment deadline, default 1800.
+- `parse_timeout`: `{ per_page, minimum }` in positive seconds, default `{ per_page = 120, minimum = 600 }`.
 - `poll_interval_ms`: default 1000.
 
 There SHALL be no executable, argument passthrough, or uvx setting.
@@ -51,8 +51,12 @@ There SHALL be no executable, argument passthrough, or uvx setting.
 - **WHEN** `[mineru]` has no `tier`
 - **THEN** tasks request the `standard` tier
 
+#### Scenario: Only the per-page time is set
+- **WHEN** `parse_timeout = { per_page = 30 }` is configured
+- **THEN** a 100-page PDF may parse for 3000 s and a 10-page PDF for the default minimum of 600 s
+
 ### Requirement: The Qdrant namespace SHALL describe the server
-`[qdrant]` SHALL accept `url` (gRPC URL, default `http://localhost:6334`) and `api_key_env` (optional). Collections SHALL be named by `[indexes.NAME].collection`.
+`[qdrant]` SHALL accept `url` (gRPC URL, default `http://localhost:6334`), `rest_url` (REST URL for telemetry, default `url` on port 6333) and `api_key_env` (optional, used for both). Collections SHALL be named by `[indexes.NAME].collection`.
 
 #### Scenario: Collection key
 - **WHEN** `[qdrant]` contains `collection`
@@ -61,6 +65,10 @@ There SHALL be no executable, argument passthrough, or uvx setting.
 #### Scenario: Two experiments
 - **WHEN** a user wants to compare two embedding models
 - **THEN** they declare two indexes in one configuration file, each with its own collection and vectors
+
+#### Scenario: REST address by default
+- **WHEN** `[qdrant]` sets `url = "https://q.example:6334"` and no `rest_url`
+- **THEN** the REST URL is `https://q.example:6333`
 
 ### Requirement: The chunking namespace SHALL tune the element policy and sizes
 `[chunking]` SHALL accept the following keys:
@@ -234,15 +242,19 @@ A profile's `documents` SHALL be `{vector, candidates}` with a document-level ve
 - **THEN** loading fails, naming the profile and the reranker
 
 ### Requirement: Model endpoints SHALL accept prices
-`[embeddings.NAME]` SHALL accept `price_per_million_tokens`; `[enrichment]` SHALL accept `price_per_million_input_tokens` and `price_per_million_output_tokens`; `[rerankers.NAME]` SHALL accept `price_per_thousand_searches` and `price_per_million_tokens`. Each SHALL be an optional non-negative number in US dollars. Prices SHALL NOT be part of any fingerprint.
+`[embeddings.NAME]`, `[enrichment]` and `[rerankers.NAME]` SHALL accept an optional inline table `price` of non-negative numbers in US dollars: `input` per million tokens for each, `output`, `cached` and `cache_write` per million tokens for enrichment, `searches` per thousand searches for rerankers. Other keys in `price`, and the former `price_per_*` keys, SHALL fail loading. Prices SHALL NOT be part of any fingerprint.
 
 #### Scenario: Negative price
-- **WHEN** `price_per_million_tokens = -1`
+- **WHEN** `price = { input = -1 }`
 - **THEN** loading fails, naming the key
 
 #### Scenario: Price change
 - **WHEN** an endpoint's price changes between two syncs
 - **THEN** nothing is re-indexed and reports use the new price
+
+#### Scenario: Former price key
+- **WHEN** `[embeddings.qwen3]` sets `price_per_million_tokens = 0.02`
+- **THEN** loading fails, naming the unknown key
 
 ### Requirement: The usage namespace SHALL configure reporting
 `[usage]` SHALL accept `log` (boolean, default `true`, whether `<cache_dir>/usage.jsonl` is written).
@@ -273,8 +285,30 @@ A profile's `documents` SHALL be `{vector, candidates}` with a document-level ve
 - **THEN** loading fails, naming `rrf_weights`
 
 ### Requirement: Enrichment SHALL accept cache prices
-`[enrichment]` SHALL accept optional non-negative `price_per_million_cached_input_tokens` and `price_per_million_cache_write_tokens` in US dollars, each defaulting to `price_per_million_input_tokens`. They SHALL NOT be part of any fingerprint.
+`[enrichment].price` SHALL accept optional `cached` (prompt tokens read from the provider's cache) and `cache_write` (prompt tokens written to it), each defaulting to `input`. They SHALL NOT be part of any fingerprint.
 
 #### Scenario: Only the input price
-- **WHEN** `[enrichment]` sets only `price_per_million_input_tokens = 0.1`
+- **WHEN** `[enrichment]` sets only `price = { input = 0.1 }`
 - **THEN** cached and cache-write tokens are priced at 0.1 per million
+
+### Requirement: The MCP namespace SHALL select the server transport
+`[mcp]` SHALL accept `transport` (`stdio`, the default, or `http`), `bind` (an IP address and port, default `127.0.0.1:23120`) and `path` (default `/mcp`: `/` followed by segments of letters, digits, `-`, `.`, `_` or `~`). A `bind` whose address is not loopback, or a malformed `path`, SHALL fail loading with an error naming the key.
+
+#### Scenario: HTTP from the configuration
+- **WHEN** `[mcp]` sets `transport = "http"` and `bind = "127.0.0.1:9000"`
+- **THEN** `laboro mcp` serves Streamable HTTP at `http://127.0.0.1:9000/mcp`
+
+#### Scenario: Invalid MCP values
+- **WHEN** `[mcp]` sets `bind = "0.0.0.0:23120"`, `bind = "localhost:23120"` or `path = "mcp"`
+- **THEN** loading fails with an error naming the key
+
+### Requirement: The MCP namespace SHALL cap content responses
+`[mcp].max_response_chars` (an integer of at least 1000, default 20000) SHALL be the most characters one document, fulltext, outline, section or page response of the MCP server returns. A smaller value SHALL fail loading with an error naming the key.
+
+#### Scenario: Smaller responses
+- **WHEN** `[mcp]` sets `max_response_chars = 8000`
+- **THEN** a document read returns at most 8000 characters and a continuation
+
+#### Scenario: Too small
+- **WHEN** `[mcp]` sets `max_response_chars = 10`
+- **THEN** loading fails with an error naming `mcp.max_response_chars`
