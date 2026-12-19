@@ -41,7 +41,7 @@ query_prefix = "Instruct: Given a question about a scientific or mathematical te
 document_prefix = ""                   # Qwen3: leave empty; nomic-embed-text: "search_document: "
 dimensions = 1024                      # required: the vector size, sent to the endpoint
 # api_key_env = "OPENAI_API_KEY"
-# price_per_million_tokens = 0.02      # in US dollars; default: unpriced (cost unknown)
+# price = { input = 0.02 }            # US dollars per million tokens; default: unpriced (cost unknown)
 
 # Vectors, by name: what is embedded, at which level, and how.
 [vectors.body]                         # the chunk text with context lines, embedded densely
@@ -80,10 +80,10 @@ vectors = ["body", "keywords", "paper"]
 # timeout_seconds = 120
 # concurrency = 4                     # requests in flight across all attachments
 # api_key_env = "OPENAI_API_KEY"
-# price_per_million_input_tokens = 0.1   # in US dollars; default: unpriced
-# price_per_million_output_tokens = 0.4
-# price_per_million_cached_input_tokens = 0.025  # prompt tokens read from the provider's cache; default: the input price
-# price_per_million_cache_write_tokens = 0.125   # prompt tokens written to it; default: the input price
+# US dollars per million tokens; default: unpriced. `cached`: prompt tokens read
+# from the provider's cache, `cache_write`: prompt tokens written to it; both
+# default to `input`.
+# price = { input = 0.1, output = 0.4, cached = 0.025, cache_write = 0.125 }
 
 [qdrant]
 url = "http://localhost:6334"          # gRPC; collections are named by [indexes.NAME]
@@ -97,8 +97,7 @@ url = "http://localhost:6334"          # gRPC; collections are named by [indexes
 # model = "bge-reranker-v2-m3"
 # concurrency = 4
 # api_key_env = "RERANK_API_KEY"
-# price_per_thousand_searches = 2.0    # providers bill searches or tokens; set either or both
-# price_per_million_tokens = 0.05
+# price = { searches = 2.0, input = 0.05 }  # US dollars per thousand searches and per million tokens; set either or both
 # min_relevance = 0.3                  # drop reranked hits scoring below it (profiles may override); default: none
 
 # Retrieval profiles, by name: how `zotero_semantic_search` and `laboro index
@@ -138,7 +137,7 @@ timeout_seconds = 60                   # per lookup
 concurrency = 2                        # lookups in flight; the server queries rate-limited public APIs
 
 # Model usage: every run and MCP search records its requests and tokens; prices
-# are set per endpoint above (price_per_*) and applied when reported. A
+# are set per endpoint above (`price`) and applied when reported. A
 # provider-reported cost (OpenRouter's usage.cost) is used as is.
 [usage]
 log = true                             # append each run's spend to <cache_dir>/usage.jsonl (`laboro usage`)

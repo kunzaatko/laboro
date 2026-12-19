@@ -66,7 +66,7 @@ pub(crate) struct EmbeddingConfig {
     pub(crate) concurrency: usize,
     pub(crate) query_prefix: String,
     pub(crate) document_prefix: String,
-    /// `price_per_million_tokens` (reporting only; not a fingerprint or cache input).
+    /// `price` (reporting only; not a fingerprint or cache input).
     pub(crate) prices: Prices,
 }
 

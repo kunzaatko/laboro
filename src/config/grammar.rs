@@ -130,9 +130,17 @@ pub(crate) struct EmbeddingRaw {
     /// Prepended to document texts before embedding (instruction-tuned models).
     #[serde(default)]
     pub(crate) document_prefix: String,
-    /// In US dollars; reporting only.
+    /// Reporting only.
     #[serde(default)]
-    pub(crate) price_per_million_tokens: Option<f64>,
+    pub(crate) price: Option<EmbeddingPriceRaw>,
+}
+
+/// `[embeddings.NAME].price`: US dollars per million tokens.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct EmbeddingPriceRaw {
+    #[serde(default)]
+    pub(crate) input: Option<f64>,
 }
 
 /// `[vectors.NAME].type`.
@@ -211,14 +219,22 @@ pub(crate) struct RerankerRaw {
     /// Requests in flight.
     #[serde(default = "default_request_concurrency")]
     pub(crate) concurrency: usize,
-    /// In US dollars; providers bill searches or tokens.
+    /// Reporting only; providers bill searches or tokens.
     #[serde(default)]
-    pub(crate) price_per_thousand_searches: Option<f64>,
-    #[serde(default)]
-    pub(crate) price_per_million_tokens: Option<f64>,
+    pub(crate) price: Option<RerankerPriceRaw>,
     /// Default relevance threshold of the profiles reranking with it.
     #[serde(default)]
     pub(crate) min_relevance: Option<f64>,
+}
+
+/// `[rerankers.NAME].price`: US dollars per thousand searches and per million tokens.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RerankerPriceRaw {
+    #[serde(default)]
+    pub(crate) searches: Option<f64>,
+    #[serde(default)]
+    pub(crate) input: Option<f64>,
 }
 
 /// `[retrieval]`: `default` and one table per profile. Profile names are table keys, so the
@@ -342,17 +358,25 @@ pub(crate) struct EnrichmentRaw {
     /// Chat requests in flight across all attachments.
     #[serde(default = "default_request_concurrency")]
     pub(crate) concurrency: usize,
-    /// In US dollars; reporting only.
+    /// Reporting only.
     #[serde(default)]
-    pub(crate) price_per_million_input_tokens: Option<f64>,
+    pub(crate) price: Option<EnrichmentPriceRaw>,
+}
+
+/// `[enrichment].price`: US dollars per million tokens.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct EnrichmentPriceRaw {
     #[serde(default)]
-    pub(crate) price_per_million_output_tokens: Option<f64>,
+    pub(crate) input: Option<f64>,
+    #[serde(default)]
+    pub(crate) output: Option<f64>,
     /// Prompt tokens read from the provider's cache; default: the input price.
     #[serde(default)]
-    pub(crate) price_per_million_cached_input_tokens: Option<f64>,
+    pub(crate) cached: Option<f64>,
     /// Prompt tokens written to the provider's cache; default: the input price.
     #[serde(default)]
-    pub(crate) price_per_million_cache_write_tokens: Option<f64>,
+    pub(crate) cache_write: Option<f64>,
 }
 
 /// The `[chunking]` namespace: element policy and chunk sizes.

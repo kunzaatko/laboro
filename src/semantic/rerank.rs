@@ -38,7 +38,7 @@ pub(crate) struct RerankerConfig {
     pub(crate) api_key_env: Option<String>,
     /// Requests in flight.
     pub(crate) concurrency: usize,
-    /// `price_per_thousand_searches` and `price_per_million_tokens` (reporting only).
+    /// `price` (reporting only).
     pub(crate) prices: Prices,
     /// The default relevance threshold of the profiles reranking with it.
     pub(crate) min_relevance: Option<f32>,

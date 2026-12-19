@@ -128,7 +128,7 @@ letters, digits, `-` and `_`.
   size, sent to the endpoint, which must return vectors of that size),
   `batch_size`,
   `concurrency` (requests in flight to this endpoint), `query_prefix`,
-  `document_prefix`, `api_key_env` and `price_per_million_tokens` (see
+  `document_prefix`, `api_key_env` and `price = { input = … }` (see
   [Costs](indexing.md#costs)). Several vectors can share one endpoint; each
   endpoint has one request limit, however many vectors and indexes use it.
 - **`[vectors.NAME]`** is one named vector of a point: what text is embedded and
@@ -184,8 +184,8 @@ vector, or changing a dense vector's size, changes the collection's schema:
 NAME`, which recreates the collection and fills it, mostly from the caches.
 
 Settings that do **not** re-index: `[retrieval]` (including `rrf_weights`),
-`[rerankers]` (including `min_relevance` thresholds), `[usage]`, prices (also
-the enrichment cache prices), `query_prefix`, `batch_size`, `concurrency`, timeouts, and the parent item's
+`[rerankers]` (including `min_relevance` thresholds), `[usage]`, prices (every
+`price` table), `query_prefix`, `batch_size`, `concurrency`, timeouts, and the parent item's
 metadata (title, tags, collections), which sync updates on the points without
 re-embedding.
 

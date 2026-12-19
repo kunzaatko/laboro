@@ -93,8 +93,12 @@ impl ConfigError {
         // the strict variant distinction required by the error taxonomy.
         // TODO: Consider adding the fields and the span here. It is exposed by the Error struct. <17-09-2026>
         if error.message().contains("unknown field") {
+            let mut message = error.message().to_owned();
+            if message.contains("unknown field `price_per_") {
+                message.push_str("; prices are one table per endpoint, e.g. `price = { input = 0.02 }`");
+            }
             ConfigError::InvalidField {
-                message: error.message().to_owned(),
+                message,
             }
         } else {
             ConfigError::TomlParse {
@@ -659,24 +663,15 @@ fn validate_enrichment(raw: grammar::EnrichmentRaw) -> Result<EnrichmentConfig, 
         window_chars: raw.window_chars,
         timeout: std::time::Duration::from_secs(raw.timeout_seconds),
         concurrency: raw.concurrency,
-        prices: Prices {
-            per_million_input_tokens: price(
-                "enrichment.price_per_million_input_tokens",
-                raw.price_per_million_input_tokens,
-            )?,
-            per_million_output_tokens: price(
-                "enrichment.price_per_million_output_tokens",
-                raw.price_per_million_output_tokens,
-            )?,
-            per_million_cached_input_tokens: price(
-                "enrichment.price_per_million_cached_input_tokens",
-                raw.price_per_million_cached_input_tokens,
-            )?,
-            per_million_cache_write_tokens: price(
-                "enrichment.price_per_million_cache_write_tokens",
-                raw.price_per_million_cache_write_tokens,
-            )?,
-            ..Prices::default()
+        prices: {
+            let prices = raw.price.unwrap_or_default();
+            Prices {
+                per_million_input_tokens: price("enrichment.price.input", prices.input)?,
+                per_million_output_tokens: price("enrichment.price.output", prices.output)?,
+                per_million_cached_input_tokens: price("enrichment.price.cached", prices.cached)?,
+                per_million_cache_write_tokens: price("enrichment.price.cache_write", prices.cache_write)?,
+                ..Prices::default()
+            }
         },
     })
 }
@@ -838,9 +833,9 @@ mod tests {
     #[test]
     fn prices_and_the_usage_namespace_are_validated() {
         let priced = with_base(
-            "[embeddings.e2]\nmodel = \"m2\"\ndimensions = 4\nprice_per_million_tokens = 0.02\n\
-             [rerankers.r]\nbase_url = \"http://x\"\nmodel = \"r\"\nprice_per_thousand_searches = 2\n\
-             [enrichment]\nmodel = \"g\"\nprice_per_million_input_tokens = 0.1\nprice_per_million_output_tokens = 0.4\n\
+            "[embeddings.e2]\nmodel = \"m2\"\ndimensions = 4\nprice = { input = 0.02 }\n\
+             [rerankers.r]\nbase_url = \"http://x\"\nmodel = \"r\"\nprice = { searches = 2 }\n\
+             [enrichment]\nmodel = \"g\"\nprice = { input = 0.1, output = 0.4 }\n\
              [usage]\nlog = false\n",
         )
         .expect("prices");
@@ -849,11 +844,9 @@ mod tests {
         assert_eq!(book.prices(Kind::Rerank, "r", "r").and_then(|p| p.per_thousand_searches), Some(2.0), "an integer");
         let enrichment = book.prices(Kind::Enrichment, ENRICHMENT_ENDPOINT, "g").expect("enrichment prices");
         assert_eq!(enrichment.per_million_output_tokens, Some(0.4));
-        let cached = with_base(
-            "[enrichment]\nmodel = \"g\"\nprice_per_million_input_tokens = 0.1\n\
-             price_per_million_cached_input_tokens = 0.025\nprice_per_million_cache_write_tokens = 0.125\n",
-        )
-        .expect("cache prices");
+        let cached =
+            with_base("[enrichment]\nmodel = \"g\"\nprice = { input = 0.1, cached = 0.025, cache_write = 0.125 }\n")
+                .expect("cache prices");
         let book = cached.price_book();
         let prices = book.prices(Kind::Enrichment, ENRICHMENT_ENDPOINT, "g").expect("enrichment prices");
         assert_eq!(
@@ -863,36 +856,28 @@ mod tests {
         assert!(priced.usage_log().is_none(), "log = false");
 
         for (bad, needle) in [
+            ("[embeddings.e2]\nmodel = \"m\"\ndimensions = 4\nprice = { input = -1 }\n", "embeddings.e2.price.input"),
+            ("[embeddings.e2]\nmodel = \"m\"\ndimensions = 4\nprice = { input = nan }\n", "embeddings.e2.price.input"),
             (
-                "[embeddings.e2]\nmodel = \"m\"\ndimensions = 4\nprice_per_million_tokens = -1\n",
-                "embeddings.e2.price_per_million_tokens",
+                "[rerankers.r]\nbase_url = \"http://x\"\nmodel = \"r\"\nprice = { input = -0.5 }\n",
+                "rerankers.r.price.input",
             ),
-            (
-                "[embeddings.e2]\nmodel = \"m\"\ndimensions = 4\nprice_per_million_tokens = nan\n",
-                "embeddings.e2.price_per_million_tokens",
-            ),
-            (
-                "[rerankers.r]\nbase_url = \"http://x\"\nmodel = \"r\"\nprice_per_million_tokens = -0.5\n",
-                "rerankers.r.price_per_million_tokens",
-            ),
-            (
-                "[enrichment]\nmodel = \"g\"\nprice_per_million_output_tokens = inf\n",
-                "enrichment.price_per_million_output_tokens",
-            ),
-            (
-                "[enrichment]\nmodel = \"g\"\nprice_per_million_cached_input_tokens = -0.1\n",
-                "enrichment.price_per_million_cached_input_tokens",
-            ),
-            (
-                "[enrichment]\nmodel = \"g\"\nprice_per_million_cache_write_tokens = nan\n",
-                "enrichment.price_per_million_cache_write_tokens",
-            ),
+            ("[enrichment]\nmodel = \"g\"\nprice = { output = inf }\n", "enrichment.price.output"),
+            ("[enrichment]\nmodel = \"g\"\nprice = { cached = -0.1 }\n", "enrichment.price.cached"),
+            ("[enrichment]\nmodel = \"g\"\nprice = { cache_write = nan }\n", "enrichment.price.cache_write"),
             ("[usage]\ncurrency = \"USD\"\n", "currency"),
             ("[usage]\nprice = 1\n", "price"),
             ("[embeddings.e2]\nmodel = \"m\"\ndimensions = 4\nprice = 1\n", "price"),
+            ("[embeddings.e2]\nmodel = \"m\"\ndimensions = 4\nprice = { output = 1 }\n", "output"),
+            ("[rerankers.r]\nbase_url = \"http://x\"\nmodel = \"r\"\nprice = { cached = 1 }\n", "cached"),
         ] {
             rejected(bad, &[needle]);
         }
+        // A former key names itself and the table that replaced it.
+        rejected(
+            "[embeddings.e2]\nmodel = \"m\"\ndimensions = 4\nprice_per_million_tokens = 0.02\n",
+            &["price_per_million_tokens", "price = {"],
+        );
     }
 
     #[test]

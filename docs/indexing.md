@@ -425,33 +425,32 @@ the evaluation that chose Laboro's defaults.
 Embedding, enrichment and rerank endpoints report how many tokens each request
 used (and rerank endpoints how many searches); OpenRouter also reports what it
 charged. Laboro records these quantities and prices them with the prices you
-configure, in US dollars:
+configure, one `price` table per endpoint, in US dollars per million tokens
+(`searches`: per thousand searches):
 
 ```toml
 [embeddings.qwen3]
-price_per_million_tokens = 0.02
+price = { input = 0.02 }
 
 [enrichment]
-price_per_million_input_tokens = 0.10
-price_per_million_output_tokens = 0.40
-price_per_million_cached_input_tokens = 0.025   # default: the input price
-price_per_million_cache_write_tokens = 0.125    # default: the input price
+# cached and cache_write default to input
+price = { input = 0.10, output = 0.40, cached = 0.025, cache_write = 0.125 }
 
 [rerankers.cohere]
-price_per_thousand_searches = 2.0   # providers bill searches or tokens; set either or both
-price_per_million_tokens = 0.05
+price = { searches = 2.0, input = 0.05 }   # providers bill searches or tokens; set either or both
 ```
 
 Chat providers report the prompt tokens they read from their prompt cache
 (`usage.prompt_tokens_details.cached_tokens`) and, for explicit caching
 (OpenRouter), those they wrote to it (`cache_write_tokens`). Both are parts of
 the prompt tokens: Laboro records them with the rest and prices them at the
-cached and cache-write prices, which default to the input price, so nothing
+`cached` and `cache_write` prices, which default to `input`, so nothing
 changes until you set them. Reports show them next to the input tokens when
 there are any, e.g. `47.9K in (12K cached), 15.5K out`.
 
-Without a price, reports show the tokens and an `unknown` cost. A cost the
-provider reported is used as is and marked `(reported)`. Prices are applied when
+Without a `price` (or without the key a quantity needs), reports show the
+tokens and an `unknown` cost. A cost the provider reported is used as is and
+marked `(reported)`. Prices are applied when
 a report runs, so changing one re-prices everything already recorded, and it
 never re-indexes. A price applies only to usage of the model its endpoint names
 now. MinerU's parsing is not costed.

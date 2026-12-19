@@ -89,7 +89,7 @@ base_url = "http://127.0.0.1:8080/v1"
 model = "bge-reranker-v2-m3"
 concurrency = 1            # requests in flight
 # api_key_env = "COHERE_API_KEY"
-# price_per_thousand_searches = 2.0   # see Costs in Indexing; a request without reported units is one search
+# price = { searches = 2.0 }   # see Costs in Indexing; a request without reported units is one search
 ```
 
 A profile's `rerank = { reranker = "bge", candidates = 50 }` fetches
