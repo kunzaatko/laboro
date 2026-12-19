@@ -95,12 +95,8 @@ impl ConfigError {
         // the strict variant distinction required by the error taxonomy.
         // TODO: Consider adding the fields and the span here. It is exposed by the Error struct. <17-09-2026>
         if error.message().contains("unknown field") {
-            let mut message = error.message().to_owned();
-            if message.contains("unknown field `price_per_") {
-                message.push_str("; prices are one table per endpoint, e.g. `price = { input = 0.02 }`");
-            }
             ConfigError::InvalidField {
-                message,
+                message: error.message().to_owned(),
             }
         } else {
             ConfigError::TomlParse {
@@ -966,11 +962,6 @@ mod tests {
         ] {
             rejected(bad, &[needle]);
         }
-        // A former key names itself and the table that replaced it.
-        rejected(
-            "[embeddings.e2]\nmodel = \"m\"\ndimensions = 4\nprice_per_million_tokens = 0.02\n",
-            &["price_per_million_tokens", "price = {"],
-        );
     }
 
     #[test]

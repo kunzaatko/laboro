@@ -13,7 +13,7 @@
 
 #### Scenario: Former price key
 - **WHEN** `[embeddings.qwen3]` sets `price_per_million_tokens = 0.02`
-- **THEN** loading fails, naming the key and the `price` table
+- **THEN** loading fails, naming the unknown key
 
 ### Requirement: Enrichment SHALL accept cache prices
 `[enrichment].price` SHALL accept optional `cached` (prompt tokens read from the provider's cache) and `cache_write` (prompt tokens written to it), each defaulting to `input`. They SHALL NOT be part of any fingerprint.

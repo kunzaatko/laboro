@@ -5,7 +5,7 @@ Prices are spread over long, unit-bearing keys (`price_per_million_tokens`, `pri
 ## What Changes
 
 - **BREAKING:** each priced endpoint takes one inline table `price` instead of the `price_per_*` keys: `[embeddings.NAME].price = { input = … }`, `[enrichment].price = { input = …, output = …, cached = …, cache_write = … }`, `[rerankers.NAME].price = { searches = …, input = … }`. Token prices are US dollars per million tokens, `searches` per thousand searches.
-- The former `price_per_*` keys fail loading as unknown keys, with a hint naming the `price` table. There is no migration.
+- The former `price_per_*` keys fail loading as unknown keys. There is no migration.
 - Pricing itself is unchanged: an absent `price` (or an absent needed key) leaves the cost unknown, `cached` and `cache_write` default to `input`, and a provider-reported cost still wins.
 
 ## Capabilities
