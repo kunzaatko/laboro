@@ -189,6 +189,8 @@ pub(crate) trait Progress: Sync {
     fn pages(&self, _id: TargetId, _pages: u32) {}
     /// The target adds `units` of work to `lane` (known once it is chunked).
     fn queued(&self, _id: TargetId, _lane: Lane, _units: u64) {}
+    /// The target's next embedding work goes to the endpoint `[embeddings.NAME]`.
+    fn embedding(&self, _id: TargetId, _name: &str) {}
     /// A request for `units` of the target's work in `lane` got its slot of the service's limit
     /// and was sent; its [`Progress::advance`] follows when it is answered.
     fn working(&self, _id: TargetId, _lane: Lane, _units: u64) {}

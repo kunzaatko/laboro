@@ -221,8 +221,8 @@ With one attachment to index there are no bars: its pages would only jump from
 0 to all at the end. Its line and the elapsed time show what it is doing.
 
 Times share one format with `index status`: `12.3s`, `4m 05s`, `2h 03m`. The
-display redraws every 100 ms while a time shows tenths of a second, and every
-second once all of them are a minute or longer. One result line per attachment
+display redraws every 100 ms, so clocks, spinners and waves move smoothly. One
+result line per attachment
 scrolls above the display, in the order attachments finish, and a table of the
 counts and the total time ends the run.
 
@@ -247,8 +247,9 @@ yet`.
 - **Enrichment and embedding:** the working time per request or chunk, from the
   moment a request gets its slot of the service's limit to its answer, times
   the requests or chunks left, divided by `[enrichment].concurrency` or
-  `[embeddings.NAME].concurrency` (the smallest, with several endpoints). Time
-  spent waiting in the queue, for example for the next attachment to be
+  `[embeddings.NAME].concurrency`. Each embedding endpoint is measured on its
+  own, at its own rate and limit, and the embedding time left is the sum over
+  the endpoints. Time spent waiting in the queue, for example for the next attachment to be
   extracted, is not work. A batch's time is divided over its chunks, and cache
   hits count as done in no time.
 - **Overall:** the stages form a pipeline. Extraction ends when its time left

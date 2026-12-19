@@ -23,7 +23,7 @@ EmbeddingConfig {
     },
     model: "m",
     api_key_env: None,
-    dimensions: None,
+    dimensions: 4,
     batch_size: 32,
     concurrency: 4,
     query_prefix: "",

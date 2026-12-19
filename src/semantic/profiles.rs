@@ -203,10 +203,6 @@ impl VectorConfig {
         }
     }
 
-    pub(crate) const fn is_dense(&self) -> bool {
-        matches!(self.kind, VectorKind::Dense { .. })
-    }
-
     /// The text of a chunk vector for `chunk`: its context lines in fixed order (title, abstract,
     /// headings, enrichment, references), each on its own line when non-empty, then a blank line
     /// and the selected content. `None` when the vector is not a chunk vector or selects nothing.

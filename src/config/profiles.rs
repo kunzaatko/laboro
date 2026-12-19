@@ -105,7 +105,7 @@ fn embedding(name: &str, raw: EmbeddingRaw) -> Result<EmbeddingConfig, ConfigErr
     if raw.api_key_env.as_deref().is_some_and(str::is_empty) {
         return Err(invalid(format!("{} must be non-empty when set", key("api_key_env"))));
     }
-    if raw.dimensions == Some(0) {
+    if raw.dimensions == 0 {
         return Err(invalid(format!("{} must be a positive integer", key("dimensions"))));
     }
     if !(1..=2048).contains(&raw.batch_size) {

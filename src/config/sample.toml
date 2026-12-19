@@ -39,7 +39,7 @@ batch_size = 32
 concurrency = 4                        # requests in flight to this endpoint
 query_prefix = "Instruct: Given a question about a scientific or mathematical text, retrieve passages that answer it\nQuery: "
 document_prefix = ""                   # Qwen3: leave empty; nomic-embed-text: "search_document: "
-# dimensions = 1024                    # default: the model's native size
+dimensions = 1024                      # required: the vector size, sent to the endpoint
 # api_key_env = "OPENAI_API_KEY"
 # price_per_million_tokens = 0.02      # in US dollars; default: unpriced (cost unknown)
 

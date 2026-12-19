@@ -1,7 +1,7 @@
 //! OpenAI-compatible embeddings client.
 //!
 //! One `POST {base_url}/embeddings` per batch with `{"model","input":[...]}`
-//! (plus `"dimensions"` only when configured). Results are re-ordered by the
+//! and the configured `"dimensions"`. Results are re-ordered by the
 //! response `index`. Rate limits (429), server errors (5xx) and connection
 //! failures are retried with a small fixed backoff; everything else fails fast.
 //! At most `[embeddings.NAME].concurrency` requests are in flight per client, shared by
@@ -20,8 +20,6 @@ use tokio::sync::Semaphore;
 use crate::semantic::usage::{Kind, Prices, Reported, Tally, VectorUsage};
 use crate::text::safe_text;
 
-/// Text embedded once to learn the model's vector size when `dimensions` is unset.
-const PROBE_TEXT: &str = "dimension probe";
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(120);
 /// Waits before the second and third attempt of a retryable request (transport error, 429 or 5xx).
 pub(crate) const RETRY_DELAYS: [Duration; 2] = [Duration::from_secs(1), Duration::from_secs(2)];
@@ -30,7 +28,7 @@ pub(crate) const RETRY_DELAYS: [Duration; 2] = [Duration::from_secs(1), Duration
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum EmbeddingApi {
-    /// `POST {base_url}/embeddings` with `{model, input, dimensions?}`: OpenAI and every
+    /// `POST {base_url}/embeddings` with `{model, input, dimensions}`: OpenAI and every
     /// OpenAI-compatible server (Ollama, vLLM, llama.cpp, TEI, LM Studio, ...).
     #[default]
     Openai,
@@ -62,7 +60,7 @@ pub(crate) struct EmbeddingConfig {
     pub(crate) base_url: Url,
     pub(crate) model: String,
     pub(crate) api_key_env: Option<String>,
-    pub(crate) dimensions: Option<u32>,
+    pub(crate) dimensions: u32,
     pub(crate) batch_size: usize,
     /// Requests in flight (scheduling only; not a fingerprint input).
     pub(crate) concurrency: usize,
@@ -94,7 +92,7 @@ impl EmbeddingConfig {
             base_url: base_url.parse().expect("url"),
             model: model.to_owned(),
             api_key_env: None,
-            dimensions: None,
+            dimensions: 4,
             batch_size: 32,
             concurrency: 4,
             query_prefix: String::new(),
@@ -122,7 +120,7 @@ pub(crate) struct EmbeddingClient {
     http: reqwest::Client,
     endpoint: String,
     model: String,
-    dimensions: Option<u32>,
+    dimensions: u32,
     batch_size: usize,
     api_key: Option<SecretString>,
     retry_delays: [Duration; 2],
@@ -169,21 +167,6 @@ impl EmbeddingClient {
             requests: Semaphore::new(config.concurrency.max(1)),
             concurrency: config.concurrency.max(1),
         })
-    }
-
-    /// The vector size: the configured `dimensions`, else one probe request; with what the probe
-    /// spent.
-    pub(crate) async fn resolve_dimension(&self) -> Result<(usize, Tally), EmbeddingError> {
-        if let Some(dimensions) = self.dimensions {
-            return Ok((dimensions as usize, Tally::default()));
-        }
-        let embedded = self.embed(&[PROBE_TEXT.to_owned()]).await?;
-        let size = embedded
-            .vectors
-            .first()
-            .map(Vec::len)
-            .ok_or_else(|| EmbeddingError::Response("empty probe response".into()))?;
-        Ok((size, embedded.spent))
     }
 
     /// Embeds `texts` in batches of `batch_size`, preserving input order.
@@ -241,10 +224,7 @@ impl EmbeddingClient {
             .await
             .map_err(|error| EmbeddingError::Transport(format!("request limit closed: {error}")))?;
         progress(Batch::Sent(batch.len()));
-        let mut body = json!({"model": self.model, "input": batch});
-        if let (Some(dimensions), Some(object)) = (self.dimensions, body.as_object_mut()) {
-            object.insert("dimensions".into(), dimensions.into());
-        }
+        let body = json!({"model": self.model, "input": batch, "dimensions": self.dimensions});
         let mut attempt = 0;
         loop {
             match self.post(&body).await {
@@ -295,9 +275,11 @@ impl EmbeddingClient {
             .into_iter()
             .collect::<Option<_>>()
             .ok_or_else(|| EmbeddingError::Response(format!("expected {expected} embeddings")))?;
-        let width = self.dimensions.map(|dimensions| dimensions as usize).or_else(|| vectors.first().map(Vec::len));
-        if vectors.iter().any(|vector| Some(vector.len()) != width || vector.is_empty()) {
-            return Err(EmbeddingError::Response(format!("embedding size differs from expected {width:?}")));
+        let width = self.dimensions as usize;
+        if vectors.iter().any(|vector| vector.len() != width) {
+            return Err(EmbeddingError::Response(format!(
+                "embedding size differs from the configured {width} dimensions"
+            )));
         }
         Ok(vectors)
     }
@@ -321,13 +303,13 @@ mod tests {
 
     use super::*;
 
-    fn client(server: &MockServer, dimensions: Option<u32>, batch_size: usize, key: Option<&str>) -> EmbeddingClient {
+    fn client(server: &MockServer, dimensions: u32, batch_size: usize, key: Option<&str>) -> EmbeddingClient {
         limited_client(server, dimensions, batch_size, key, 4)
     }
 
     fn limited_client(
         server: &MockServer,
-        dimensions: Option<u32>,
+        dimensions: u32,
         batch_size: usize,
         key: Option<&str>,
         concurrency: usize,
@@ -363,7 +345,7 @@ mod tests {
             when.method(POST).path("/v1/embeddings").json_body(json!({"model": "m", "input": ["t2"], "dimensions": 2}));
             then.status(200).json_body(json!({"data": [{"index": 0, "embedding": [2.0, 2.0]}]}));
         });
-        let embedded = client(&server, Some(2), 2, Some("secret")).embed(&texts(3)).await.expect("embeds");
+        let embedded = client(&server, 2, 2, Some("secret")).embed(&texts(3)).await.expect("embeds");
         assert_eq!(embedded.vectors, vec![vec![0.0, 0.0], vec![1.0, 1.0], vec![2.0, 2.0]]);
         assert!(embedded.shares.iter().all(|share| !share.is_known()), "no usage reported");
         assert_eq!(embedded.spent.priced.requests, 2);
@@ -373,28 +355,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn dimensions_are_omitted_when_unset_and_probed_once() {
-        let server = MockServer::start();
-        let mock = server.mock(|when, then| {
-            when.method(POST).path("/v1/embeddings").json_body(json!({"model": "m", "input": ["dimension probe"]}));
-            then.status(200).json_body(json!({"data": [{"index": 0, "embedding": [0.1, 0.2, 0.3]}]}));
-        });
-        let (size, spent) = client(&server, None, 32, None).resolve_dimension().await.expect("probe");
-        assert_eq!((size, spent.total().requests), (3, 1), "the probe is a request");
-        mock.assert_calls(1);
-        let (size, spent) = client(&server, Some(7), 32, None).resolve_dimension().await.expect("configured");
-        assert_eq!((size, spent.is_empty()), (7, true));
-        mock.assert_calls(1);
-    }
-
-    #[tokio::test]
     async fn retries_rate_limits_then_gives_up_after_three_attempts() {
         let server = MockServer::start();
         let mock = server.mock(|when, then| {
             when.method(POST).path("/v1/embeddings");
             then.status(429).body("slow down");
         });
-        let error = client(&server, None, 32, None).embed(&texts(1)).await.expect_err("fails");
+        let error = client(&server, 1, 32, None).embed(&texts(1)).await.expect_err("fails");
         assert!(
             matches!(
                 error,
@@ -415,7 +382,7 @@ mod tests {
             when.method(POST).path("/v1/embeddings");
             then.status(400).body("no such model");
         });
-        let error = client(&server, None, 32, None).embed(&texts(1)).await.expect_err("fails");
+        let error = client(&server, 1, 32, None).embed(&texts(1)).await.expect_err("fails");
         assert!(error.to_string().contains("400") && error.to_string().contains("no such model"));
         bad.assert_calls(1);
         bad.delete();
@@ -424,9 +391,9 @@ mod tests {
             when.method(POST).path("/v1/embeddings");
             then.status(200).json_body(json!({"data": [{"index": 0, "embedding": [1.0]}]}));
         });
-        let error = client(&server, None, 32, None).embed(&texts(2)).await.expect_err("count mismatch");
+        let error = client(&server, 1, 32, None).embed(&texts(2)).await.expect_err("count mismatch");
         assert!(matches!(error, EmbeddingError::Response(_)));
-        let error = client(&server, Some(2), 32, None).embed(&texts(1)).await.expect_err("size mismatch");
+        let error = client(&server, 2, 32, None).embed(&texts(1)).await.expect_err("size mismatch");
         assert!(matches!(error, EmbeddingError::Response(_)));
     }
 
@@ -437,7 +404,7 @@ mod tests {
             when.method(POST).path("/v1/embeddings");
             then.status(503);
         });
-        assert!(client(&server, None, 32, None).embed(&texts(1)).await.is_err());
+        assert!(client(&server, 1, 32, None).embed(&texts(1)).await.is_err());
         mock.assert_calls(3);
     }
 
@@ -449,7 +416,7 @@ mod tests {
             when.method(POST).path("/v1/embeddings");
             then.status(200).delay(DELAY).json_body(json!({"data": [{"index": 0, "embedding": [1.0]}]}));
         });
-        let client = limited_client(&server, None, 1, None, 2);
+        let client = limited_client(&server, 1, 1, None, 2);
         let finished = std::sync::Mutex::new(0);
         let count = |batch: Batch| {
             if let Batch::Embedded(size) = batch {
@@ -476,14 +443,14 @@ mod tests {
             server.mock(move |when, then| {
                 when.method(POST)
                     .path("/v1/embeddings")
-                    .json_body(json!({"model": "m", "input": [format!("t{index}")]}));
+                    .json_body(json!({"model": "m", "input": [format!("t{index}")], "dimensions": 1}));
                 // Later batches answer first.
                 then.status(200)
                     .delay(Duration::from_millis(40 * (4 - index)))
                     .json_body(json!({"data": [{"index": 0, "embedding": [index as f32]}]}));
             });
         }
-        let vectors = limited_client(&server, None, 1, None, 4).embed(&texts(4)).await.expect("embeds").vectors;
+        let vectors = limited_client(&server, 1, 1, None, 4).embed(&texts(4)).await.expect("embeds").vectors;
         assert_eq!(vectors, vec![vec![0.0], vec![1.0], vec![2.0], vec![3.0]]);
     }
 
@@ -491,20 +458,22 @@ mod tests {
     async fn reported_usage_is_split_over_the_batch_and_summed() {
         let server = MockServer::start();
         server.mock(|when, then| {
-            when.method(POST).path("/v1/embeddings").json_body(json!({"model": "m", "input": ["aa", "bbbbbb"]}));
+            when.method(POST)
+                .path("/v1/embeddings")
+                .json_body(json!({"model": "m", "input": ["aa", "bbbbbb"], "dimensions": 1}));
             then.status(200).json_body(json!({
                 "data": [{"index": 0, "embedding": [1.0]}, {"index": 1, "embedding": [2.0]}],
                 "usage": {"prompt_tokens": 8, "total_tokens": 8}}));
         });
         // OpenRouter adds the cost it charged.
         server.mock(|when, then| {
-            when.method(POST).path("/v1/embeddings").json_body(json!({"model": "m", "input": ["c"]}));
+            when.method(POST).path("/v1/embeddings").json_body(json!({"model": "m", "input": ["c"], "dimensions": 1}));
             then.status(200).json_body(json!({
                 "data": [{"index": 0, "embedding": [3.0]}],
                 "usage": {"prompt_tokens": 3, "cost": 0.0004}}));
         });
         let texts = vec!["aa".to_owned(), "bbbbbb".to_owned(), "c".to_owned()];
-        let embedded = client(&server, None, 2, None).embed(&texts).await.expect("embeds");
+        let embedded = client(&server, 1, 2, None).embed(&texts).await.expect("embeds");
         let tokens: Vec<Option<u64>> = embedded.shares.iter().map(|share| share.tokens).collect();
         assert_eq!(tokens, [Some(2), Some(6), Some(3)]);
         assert_eq!(embedded.shares[2].cost, Some(0.0004));

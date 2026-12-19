@@ -89,7 +89,7 @@ flowchart LR
 | `semantic::payload` | Zotero parent/attachment projection through a constant field allowlist | chunking |
 | `semantic::index` | pure functions: chunk and document fingerprints, `parent_hash`, UUIDv5 point IDs, chunk and document payload composition, `PAYLOAD_VERSION` | I/O |
 | `semantic::profiles` | the resolved profile types (endpoints, vectors and their text composition, indexes, rerankers, retrieval profiles) and vector definitions for fingerprints | I/O |
-| `semantic::embedding` | OpenAI-compatible embeddings client: batching, dimension probe, bounded retry, one request limit per endpoint | Qdrant |
+| `semantic::embedding` | OpenAI-compatible embeddings client: batching, configured dimensions, bounded retry, one request limit per endpoint | Qdrant |
 | `semantic::embedding_cache` | on-disk vectors keyed by endpoint identity and composed texts | endpoints, Qdrant |
 | `semantic::rerank` | Cohere-style `/rerank` client with bounded retry and a per-endpoint request limit | Qdrant |
 | `semantic::qdrant` | the only `qdrant-client` user: collection schema (named dense and BM25 vectors) and mismatch detection, the one `PAYLOAD_INDEXES` list, state scroll, upsert, delete/set-payload by filter, profile queries (prefetch, fusion, groups) and the server version | embedding, Zotero |

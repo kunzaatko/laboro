@@ -118,8 +118,7 @@ pub(crate) struct EmbeddingRaw {
     pub(crate) model: String,
     #[serde(default)]
     pub(crate) api_key_env: Option<String>,
-    #[serde(default)]
-    pub(crate) dimensions: Option<u32>,
+    pub(crate) dimensions: u32,
     #[serde(default = "default_embedding_batch_size")]
     pub(crate) batch_size: usize,
     /// Embedding requests in flight across all attachments.

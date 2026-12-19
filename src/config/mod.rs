@@ -818,7 +818,7 @@ mod tests {
 
     /// A minimal valid profile setup: one endpoint, a dense and a bm25 chunk vector, a document
     /// vector, one index and one profile; `extra` is appended.
-    const BASE: &str = "[embeddings.e]\nmodel = \"m\"\n\
+    const BASE: &str = "[embeddings.e]\nmodel = \"m\"\ndimensions = 4\n\
         [vectors.body]\ntype = \"dense\"\nlevel = \"chunk\"\nembedding = \"e\"\n\
         [vectors.keywords]\ntype = \"bm25\"\nlevel = \"chunk\"\n\
         [vectors.paper]\ntype = \"dense\"\nlevel = \"document\"\nembedding = \"e\"\n\
@@ -838,7 +838,7 @@ mod tests {
     #[test]
     fn prices_and_the_usage_namespace_are_validated() {
         let priced = with_base(
-            "[embeddings.e2]\nmodel = \"m2\"\nprice_per_million_tokens = 0.02\n\
+            "[embeddings.e2]\nmodel = \"m2\"\ndimensions = 4\nprice_per_million_tokens = 0.02\n\
              [rerankers.r]\nbase_url = \"http://x\"\nmodel = \"r\"\nprice_per_thousand_searches = 2\n\
              [enrichment]\nmodel = \"g\"\nprice_per_million_input_tokens = 0.1\nprice_per_million_output_tokens = 0.4\n\
              [usage]\nlog = false\n",
@@ -864,11 +864,11 @@ mod tests {
 
         for (bad, needle) in [
             (
-                "[embeddings.e2]\nmodel = \"m\"\nprice_per_million_tokens = -1\n",
+                "[embeddings.e2]\nmodel = \"m\"\ndimensions = 4\nprice_per_million_tokens = -1\n",
                 "embeddings.e2.price_per_million_tokens",
             ),
             (
-                "[embeddings.e2]\nmodel = \"m\"\nprice_per_million_tokens = nan\n",
+                "[embeddings.e2]\nmodel = \"m\"\ndimensions = 4\nprice_per_million_tokens = nan\n",
                 "embeddings.e2.price_per_million_tokens",
             ),
             (
@@ -889,7 +889,7 @@ mod tests {
             ),
             ("[usage]\ncurrency = \"USD\"\n", "currency"),
             ("[usage]\nprice = 1\n", "price"),
-            ("[embeddings.e2]\nmodel = \"m\"\nprice = 1\n", "price"),
+            ("[embeddings.e2]\nmodel = \"m\"\ndimensions = 4\nprice = 1\n", "price"),
         ] {
             rejected(bad, &[needle]);
         }
@@ -914,20 +914,20 @@ mod tests {
         .expect("full config");
         let endpoint = &full.profiles().embeddings["remote"];
         assert_eq!(endpoint.api, EmbeddingApi::Openai);
-        assert_eq!((endpoint.dimensions, endpoint.batch_size), (Some(768), 2048));
+        assert_eq!((endpoint.dimensions, endpoint.batch_size), (768, 2048));
         assert_eq!((endpoint.query_prefix.as_str(), endpoint.document_prefix.as_str()), ("query: ", "passage: "));
         let missing_key = full.embedding_api_key("remote").expect_err("EMB_KEY is unset");
         assert!(missing_key.to_string().contains("embeddings.remote.api_key_env"), "{missing_key}");
 
         for (bad, needle) in [
-            ("[embeddings.e2]\nbase_url = \"http://x\"\n", "model"),
+            ("[embeddings.e2]\nbase_url = \"http://x\"\ndimensions = 4\n", "model"),
             ("[embeddings.e2]\nmodel = \"m\"\ndimensions = 0\n", "embeddings.e2.dimensions"),
-            ("[embeddings.e2]\nmodel = \"m\"\nbatch_size = 2049\n", "embeddings.e2.batch_size"),
-            ("[embeddings.e2]\nmodel = \"m\"\nconcurrency = 0\n", "embeddings.e2.concurrency"),
-            ("[embeddings.e2]\nmodel = \"m\"\napi = \"grpc\"\n", "openai"),
-            ("[embeddings.e2]\nmodel = \"m\"\nbase_url = \"ftp://x\"\n", "embeddings.e2.base_url"),
-            ("[embeddings.E2]\nmodel = \"m\"\n", "[embeddings.E2]"),
-            ("[embeddings.e2]\nmodel = \"m\"\nembed_parts = []\n", "embed_parts"),
+            ("[embeddings.e2]\nmodel = \"m\"\ndimensions = 4\nbatch_size = 2049\n", "embeddings.e2.batch_size"),
+            ("[embeddings.e2]\nmodel = \"m\"\ndimensions = 4\nconcurrency = 0\n", "embeddings.e2.concurrency"),
+            ("[embeddings.e2]\nmodel = \"m\"\ndimensions = 4\napi = \"grpc\"\n", "openai"),
+            ("[embeddings.e2]\nmodel = \"m\"\ndimensions = 4\nbase_url = \"ftp://x\"\n", "embeddings.e2.base_url"),
+            ("[embeddings.E2]\nmodel = \"m\"\ndimensions = 4\n", "[embeddings.E2]"),
+            ("[embeddings.e2]\nmodel = \"m\"\ndimensions = 4\nembed_parts = []\n", "embed_parts"),
             ("[qdrant]\ncollection = \"zotero\"\n", "collection"),
             ("[qdrant]\nurl = \"nope\"\n", "url"),
             ("[embedding]\nmodel = \"m\"\n", "embedding"),
@@ -1168,7 +1168,7 @@ mod tests {
             "[rerankers.r]\nbase_url = \"http://x\"\nmodel = \"m\"\nmin_relevance = inf\n",
             &["rerankers.r.min_relevance"],
         );
-        rejected("[embeddings.e2]\nmodel = \"m\"\nmin_relevance = 0.4\n", &["min_relevance"]);
+        rejected("[embeddings.e2]\nmodel = \"m\"\ndimensions = 4\nmin_relevance = 0.4\n", &["min_relevance"]);
     }
 
     #[test]

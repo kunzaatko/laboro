@@ -24,7 +24,11 @@ No rate, weight or duration SHALL be assumed before the run measures it. Until o
 - **THEN** the extraction row shows a moving indicator and no time left
 
 ### Requirement: Stage time left SHALL come from working time
-Extraction's time left SHALL be the mean seconds per page of finished MinerU tasks times the pages left; enrichment's and embedding's the mean working time per request or chunk, excluding time spent waiting in the queue, times the requests or chunks left. Each SHALL be divided by the service's concurrency.
+Extraction's time left SHALL be the mean seconds per page of finished MinerU tasks times the pages left; enrichment's and embedding's the mean working time per request or chunk, excluding time spent waiting in the queue, times the requests or chunks left. Each SHALL be divided by the service's concurrency. Each embedding endpoint SHALL be measured with its own mean and concurrency, and the embedding time left SHALL be the sum over the endpoints.
+
+#### Scenario: Two embedding endpoints
+- **WHEN** endpoint a (one request at a time) has 8 chunks left at 1 s each and endpoint b (two at a time) 16 chunks at 0.5 s each
+- **THEN** the embedding time left is 8 s + 4 s = 12 s
 
 #### Scenario: Waiting is not work
 - **WHEN** enrichment requests wait a minute for an extracted document and each then takes two seconds
@@ -63,7 +67,7 @@ A run with one document SHALL show only that document's line and the elapsed tim
 - **THEN** the display shows its line with `extracting` and its clock, and no page bar
 
 ### Requirement: Displayed times SHALL share one format and tick smoothly
-Every time on the terminal display and in `index status` SHALL use one format (`12.3s`, `4m 05s`, `2h 03m`). The display SHALL redraw at least every 100 ms while a shown time is under a minute and at least every second otherwise.
+Every time on the terminal display and in `index status` SHALL use one format (`12.3s`, `4m 05s`, `2h 03m`). The display SHALL redraw at least every 100 ms.
 
 #### Scenario: A short run
 - **WHEN** a document has been running for 8 seconds

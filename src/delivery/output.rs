@@ -37,12 +37,8 @@ use crate::text::safe_text;
 /// The live display log lines must suspend, while one is shown.
 static ACTIVE: Mutex<Option<MultiProgress>> = Mutex::new(None);
 
-/// The redraw interval while a shown time has tenths of a second, a wave moves or a line fades.
+/// The redraw interval: clocks, spinners, waves and fades move at this pace.
 const FAST: Duration = Duration::from_millis(100);
-/// The redraw interval otherwise.
-const SLOW: Duration = Duration::from_secs(1);
-/// Times from a minute on show whole seconds.
-const MINUTE: Duration = Duration::from_secs(60);
 /// Events redraw the display at most this often; the ticker does the rest.
 const EVENT_REDRAW: Duration = Duration::from_millis(50);
 /// A finished item's line stays as it is this long, then fades for [`FADE`] and is removed.
@@ -179,7 +175,7 @@ pub(crate) struct EndpointSummary {
     pub(crate) model: String,
     pub(crate) url: String,
     /// Absent when the model's native size is used.
-    pub(crate) dimensions: Option<u32>,
+    pub(crate) dimensions: u32,
     pub(crate) concurrency: usize,
     /// Texts per request (the header only).
     #[serde(skip)]
@@ -286,13 +282,12 @@ impl ConfigSummary {
         }
     }
 
-    /// What the run's services work on at once, for the live display's estimates. Several
-    /// embedding endpoints share one bar: the smallest of their limits is used.
+    /// What the run's services work on at once, for the live display's estimates.
     pub(crate) fn concurrency(&self) -> Concurrency {
         Concurrency {
             extract: self.mineru_concurrency,
             enrich: self.enrichment_concurrency.unwrap_or(1),
-            embed: self.embeddings.values().map(|endpoint| endpoint.concurrency).min().unwrap_or(1),
+            embed: self.embeddings.iter().map(|(name, endpoint)| (name.clone(), endpoint.concurrency)).collect(),
             targets: 1,
         }
     }
@@ -304,8 +299,7 @@ impl ConfigSummary {
             .embeddings
             .iter()
             .map(|(name, endpoint)| {
-                let dimensions =
-                    endpoint.dimensions.map(|dimensions| format!(", {dimensions} dimensions")).unwrap_or_default();
+                let dimensions = format!(", {} dimensions", endpoint.dimensions);
                 let head = format!(
                     "{name}  {} at {}{dimensions}, batch {}, {} at a time",
                     safe_text(&endpoint.model),
@@ -439,7 +433,7 @@ pub(crate) fn summary_table(rows: &[(&str, usize)], elapsed: Duration) -> String
 
 /// What a live display counts besides the pipeline stages: the services' concurrency, and how
 /// targets without stages are named.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Work {
     pub(crate) concurrency: Concurrency,
     /// The bar label and the unit of targets without stages: `search` and `queries`.
@@ -457,7 +451,7 @@ impl Work {
     }
 
     /// Names targets without stages: their bar's `label` and `unit`.
-    pub(crate) const fn targets(self, label: &'static str, unit: &'static str) -> Self {
+    pub(crate) fn targets(self, label: &'static str, unit: &'static str) -> Self {
         Self {
             label,
             unit,
@@ -700,7 +694,7 @@ fn wave(phase: usize, colour: Color, look: Look) -> String {
 
 /// One stage bar: `extract [====>   ]  120/400 pages     4m 05s left`; a wave and no time left
 /// until the stage has completed a unit and its time is known.
-fn stage_row(stage: &StageView, work: &Work, phase: usize, look: Look) -> (String, bool) {
+fn stage_row(stage: &StageView, work: &Work, phase: usize, look: Look) -> String {
     let (label, unit, colour) = match stage.track {
         Track::Lane(lane) => (lane.label(), lane.unit(), lane_colour(lane)),
         Track::Targets => (work.label, work.unit, Color::Cyan),
@@ -713,28 +707,22 @@ fn stage_row(stage: &StageView, work: &Work, phase: usize, look: Look) -> (Strin
     };
     let left = left.filter(|_| stage.done < stage.total);
     let time = left.map(|left| format!("  {} left", duration(left))).unwrap_or_default();
-    let fine = !known || left.is_some_and(|left| left < MINUTE);
-    (format!("{label:>7} {shown} {counts:>11} {unit:<8}{time}").trim_end().to_owned(), fine)
+    format!("{label:>7} {shown} {counts:>11} {unit:<8}{time}").trim_end().to_owned()
 }
 
 /// The overall row: `overall [===>    ]  23.4%  1m 12s elapsed, 4m 05s left`, or a wave and no
 /// estimate while the time left is unknown.
-fn overall_row(view: &View, phase: usize, look: Look) -> (String, bool) {
+fn overall_row(view: &View, phase: usize, look: Look) -> String {
     let elapsed = duration(view.elapsed);
     match (view.share, view.left) {
-        (Some(share), Some(left)) => (
-            format!(
-                "{:>7} {} {:>6}  {elapsed} elapsed, {} left",
-                "overall",
-                bar(share, Color::Green, look),
-                crate::format::percent(share),
-                duration(left)
-            ),
-            view.elapsed < MINUTE || left < MINUTE,
+        (Some(share), Some(left)) => format!(
+            "{:>7} {} {:>6}  {elapsed} elapsed, {} left",
+            "overall",
+            bar(share, Color::Green, look),
+            crate::format::percent(share),
+            duration(left)
         ),
-        _ => {
-            (format!("{:>7} {}  {elapsed} elapsed, no estimate yet", "overall", wave(phase, Color::Green, look)), true)
-        }
+        _ => format!("{:>7} {}  {elapsed} elapsed, no estimate yet", "overall", wave(phase, Color::Green, look)),
     }
 }
 
@@ -829,8 +817,6 @@ struct Frame {
     rows: Vec<String>,
     /// The item lines.
     items: Vec<String>,
-    /// A shown time has tenths of a second, a wave moves or a line fades.
-    fine: bool,
 }
 
 /// The terminal display: the planning spinner, then the rows and item lines and the [`Meter`]
@@ -910,6 +896,7 @@ impl Live {
     fn with_target(target: ProgressDrawTarget, work: Work, look: Look, size: Option<(usize, usize)>) -> Self {
         let multi = MultiProgress::with_draw_target(target);
         let spinner = multi.add(planning_spinner(look));
+        let meter = Meter::new(work.concurrency.clone());
         Self {
             multi,
             look,
@@ -918,7 +905,7 @@ impl Live {
             spinner: Some(spinner),
             rows: Vec::new(),
             items: Vec::new(),
-            meter: Meter::new(work.concurrency),
+            meter,
             single: false,
             frame: 0,
             drawn: None,
@@ -944,7 +931,7 @@ impl Live {
     fn step(&mut self, text: &str) {
         if self.spinner.is_none() && self.meter.planned_count() > 0 && self.meter.all_finished() {
             self.drop_bars();
-            self.meter = Meter::new(self.work.concurrency);
+            self.meter = Meter::new(self.work.concurrency.clone());
             self.spinner = Some(self.multi.add(planning_spinner(self.look)));
         }
         if let Some(spinner) = &self.spinner {
@@ -967,11 +954,7 @@ impl Live {
         self.frame += 1;
         if let Some(spinner) = &self.spinner {
             spinner.tick();
-            return if spinner.elapsed() < MINUTE {
-                FAST
-            } else {
-                SLOW
-            };
+            return FAST;
         }
         self.redraw(now)
     }
@@ -986,11 +969,7 @@ impl Live {
         let frame = self.frame_at(now, height, width);
         show(&self.multi, &mut self.rows, frame.rows, 0);
         show(&self.multi, &mut self.items, frame.items, self.rows.len());
-        if frame.fine {
-            FAST
-        } else {
-            SLOW
-        }
+        FAST
     }
 
     /// The lines at `now` for a terminal of `height` rows and `width` columns.
@@ -1000,35 +979,29 @@ impl Live {
         }
         let view = self.meter.view(now);
         let phase = (view.elapsed.as_millis() / FAST.as_millis()) as usize;
-        let mut fine = view.elapsed < MINUTE;
         let mut rows = Vec::new();
         if self.single {
             rows.push(format!("{:>7} {}", "elapsed", duration(view.elapsed)));
         } else {
             for stage in &view.stages {
-                let (row, stage_fine) = stage_row(stage, &self.work, phase, self.look);
-                rows.push(row);
-                fine |= stage_fine;
+                rows.push(stage_row(stage, &self.work, phase, self.look));
             }
-            let (row, overall_fine) = overall_row(&view, phase, self.look);
-            rows.push(row);
-            fine |= overall_fine;
+            rows.push(overall_row(&view, phase, self.look));
         }
         let rows: Vec<String> =
             rows.into_iter().map(|row| console::truncate_str(&row, width, "…").into_owned()).collect();
         // One spare line for the cursor; at least one line for the items.
         let room = height.saturating_sub(rows.len() + 1).max(1);
-        let items = self.item_lines(now, room, width, &mut fine);
+        let items = self.item_lines(now, room, width);
         Frame {
             rows,
             items,
-            fine,
         }
     }
 
     /// The lines of the items in flight and of those still fading, in the order they started;
     /// `+N more` when they need more than `room` lines.
-    fn item_lines(&self, now: Instant, room: usize, width: usize, fine: &mut bool) -> Vec<String> {
+    fn item_lines(&self, now: Instant, room: usize, width: usize) -> Vec<String> {
         let shown: Vec<&Target> =
             self.meter.started_targets().filter(|target| fading(target, now).is_none_or(|fade| fade < 1.0)).collect();
         let visible = if shown.len() > room {
@@ -1039,12 +1012,9 @@ impl Live {
         let mut lines: Vec<String> = shown[..visible]
             .iter()
             .map(|target| {
-                let end = target.finished.map_or(now, |(at, _)| at);
-                *fine |= end.saturating_duration_since(target.started.unwrap_or(now)) < MINUTE;
                 match fading(target, now) {
                     None => item_line(target, now, self.frame, width, self.look),
                     Some(fade) => {
-                        *fine = true;
                         let line = item_line(target, now, self.frame, width, Look::PLAIN);
                         if self.look.greys {
                             // From light grey towards the dark end of the 256-colour grey ramp.
@@ -1092,6 +1062,10 @@ impl Progress for Reporter {
 
     fn queued(&self, id: TargetId, lane: Lane, units: u64) {
         self.update(|live, _| live.meter.queued(id, lane, units));
+    }
+
+    fn embedding(&self, id: TargetId, name: &str) {
+        self.update(|live, _| live.meter.embedding(id, name));
     }
 
     fn working(&self, id: TargetId, lane: Lane, units: u64) {
@@ -1224,6 +1198,7 @@ mod tests {
         live.meter.queued(0, Lane::Enrich, 30);
         live.meter.reused(0, Lane::Enrich, 10);
         live.meter.stage(0, Stage::Embed, t0 + secs(6));
+        live.meter.embedding(0, "e");
         live.meter.queued(0, Lane::Embed, 100);
         live.meter.working(0, Lane::Embed, 5, t0 + secs(6));
         live.meter.advance(0, Lane::Embed, 5, t0 + secs(7));
@@ -1333,7 +1308,7 @@ mod tests {
     }
 
     #[test]
-    fn the_display_redraws_faster_while_times_show_tenths() {
+    fn the_stage_bar_fills_once_its_time_is_known() {
         let t0 = Instant::now();
         let work = Work::default().targets("search", "queries");
         let mut live = hidden(Look::PLAIN, work);
@@ -1341,9 +1316,7 @@ mod tests {
         live.meter.started(0, "query 1".into(), t0);
         live.meter.finished(0, true, t0 + secs(120));
         live.meter.started(1, "query 2".into(), t0 + secs(120));
-        assert!(live.frame_at(t0 + secs(130), 40, 100).fine, "query 2 has run for 10 s");
         let frame = live.frame_at(t0 + secs(200), 40, 100);
-        assert!(!frame.fine, "every shown time is a minute or more: {frame:#?}");
         assert!(frame.rows[0].starts_with(" search [============>"), "{:#?}", frame.rows);
     }
 
@@ -1382,7 +1355,7 @@ mod tests {
                 EndpointSummary {
                     model: "qwen3-embedding:0.6b".into(),
                     url: "http://localhost:11434/v1".into(),
-                    dimensions: None,
+                    dimensions: 1024,
                     concurrency: 4,
                     batch_size: 32,
                 },
@@ -1430,7 +1403,7 @@ mod tests {
              \x20 └─ papers → laboro_papers\n\
              \x20    └─ paper  qwen3, document: title, abstractNote\n\
              \x20 embeddings\n\
-             \x20 └─ qwen3  qwen3-embedding:0.6b at http://localhost:11434/v1, batch 32, 4 at a time\n\
+             \x20 └─ qwen3  qwen3-embedding:0.6b at http://localhost:11434/v1, 1024 dimensions, batch 32, 4 at a time\n\
              \x20 mineru         http://127.0.0.1:8000/, tier standard, 2 at a time\n\
              \x20 enrichment     off\n\
              \x20 profiles       hybrid, notation\n"
@@ -1443,7 +1416,7 @@ mod tests {
             Concurrency {
                 extract: 2,
                 enrich: 1,
-                embed: 4,
+                embed: BTreeMap::from([("qwen3".to_owned(), 4)]),
                 targets: 1,
             }
         );

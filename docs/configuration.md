@@ -124,7 +124,9 @@ letters, digits, `-` and `_`.
 
 - **`[embeddings.NAME]`** is an embedding endpoint: `api` (`openai`, any
   OpenAI-compatible `/embeddings`), `base_url` (default Ollama's
-  `http://localhost:11434/v1`), `model`, optional `dimensions`, `batch_size`,
+  `http://localhost:11434/v1`), `model`, `dimensions` (required: the vector
+  size, sent to the endpoint, which must return vectors of that size),
+  `batch_size`,
   `concurrency` (requests in flight to this endpoint), `query_prefix`,
   `document_prefix`, `api_key_env` and `price_per_million_tokens` (see
   [Costs](indexing.md#costs)). Several vectors can share one endpoint; each

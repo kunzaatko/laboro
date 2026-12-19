@@ -494,10 +494,7 @@ async fn qdrant_status(
     let server_version = store.server_version().await?;
     let mut statuses = BTreeMap::new();
     for index in indexes {
-        // Dense sizes come from the configuration only: status never probes an endpoint.
-        let desired = sync::vector_schema(resolved.profiles(), index, &|endpoint| {
-            resolved.profiles().embeddings.get(endpoint).and_then(|config| config.dimensions).map(u64::from)
-        });
+        let desired = sync::vector_schema(resolved.profiles(), index);
         let status = store.for_collection(&index.collection).collection_status(&desired).await?;
         statuses.insert(index.name.clone(), status);
     }
@@ -937,7 +934,7 @@ mod tests {
                     EndpointSummary {
                         model: "qwen3-embedding:0.6b".into(),
                         url: "http://localhost:11434/v1".into(),
-                        dimensions: Some(1024),
+                        dimensions: 1024,
                         concurrency: 4,
                         batch_size: 32,
                     },
@@ -971,7 +968,7 @@ mod tests {
                         exists: true,
                         points: Some(5120),
                         vectors: Some(VectorSchema {
-                            dense: BTreeMap::from([("body".to_owned(), Some(1024)), ("paper".to_owned(), Some(1024))]),
+                            dense: BTreeMap::from([("body".to_owned(), 1024), ("paper".to_owned(), 1024)]),
                             bm25: ["keywords".to_owned()].into(),
                         }),
                         differences: Vec::new(),

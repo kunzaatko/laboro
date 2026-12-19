@@ -9,6 +9,8 @@
 //! over its chunks, and a unit answered from a cache counts as done in no time. A stage's time
 //! left is its mean time per unit times the units left, divided by the units the service works on
 //! at once ([`Concurrency`]). Until a unit of a stage has been worked, its time left is unknown.
+//! Embedding is measured per endpoint (`[embeddings.NAME]`), each with its own mean and limit, and
+//! the embedding stage's time is the sum over its endpoints.
 //!
 //! The stages form a pipeline, so the run's time left is composed from the end of the stage
 //! before: each stage ends at the later of the previous stage's end plus its own work on the last
@@ -26,14 +28,14 @@ use std::time::{Duration, Instant};
 use crate::semantic::progress::{Lane, Stage, TargetId, TargetWeight};
 
 /// How many units each service works on at once: the divisor of its time left.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Concurrency {
     /// `[mineru].concurrency`.
     pub(crate) extract: usize,
     /// `[enrichment].concurrency`.
     pub(crate) enrich: usize,
-    /// The smallest `[embeddings.NAME].concurrency` (see the design's implementation notes).
-    pub(crate) embed: usize,
+    /// `[embeddings.NAME].concurrency` by endpoint name.
+    pub(crate) embed: BTreeMap<String, usize>,
     /// Targets without stages at once: 1 for `eval`, `[translator].concurrency` for lookups.
     pub(crate) targets: usize,
 }
@@ -43,26 +45,35 @@ impl Default for Concurrency {
         Self {
             extract: 1,
             enrich: 1,
-            embed: 1,
+            embed: BTreeMap::new(),
             targets: 1,
         }
     }
 }
 
 impl Concurrency {
-    const fn of(self, track: Track) -> usize {
+    /// The limit of a track without endpoints (extraction, enrichment, targets).
+    fn of(&self, track: Track) -> usize {
         let count = match track {
             Track::Lane(Lane::Extract) => self.extract,
             Track::Lane(Lane::Enrich) => self.enrich,
-            Track::Lane(Lane::Embed) => self.embed,
+            Track::Lane(Lane::Embed) => 1,
             Track::Targets => self.targets,
         };
-        if count == 0 {
-            1
-        } else {
-            count
-        }
+        count.max(1)
     }
+
+    /// The limit of an embedding endpoint (1 when it is not configured).
+    fn endpoint(&self, name: &str) -> usize {
+        self.embed.get(name).copied().unwrap_or(1).max(1)
+    }
+}
+
+/// A service's remaining work in seconds: all of it, and its part of the last document.
+#[derive(Debug, Clone, Copy, Default)]
+struct Work {
+    all: f64,
+    last: f64,
 }
 
 /// What a stage bar counts: a pipeline lane, or the targets themselves when they have no stages.
@@ -137,6 +148,10 @@ pub(super) struct Target {
     entered: [bool; 3],
     /// Requests sent and not answered yet: when, and for how many units.
     working: [VecDeque<(Instant, u64)>; 3],
+    /// The embedding endpoint its current vector is embedded with.
+    endpoint: Option<String>,
+    /// Its embedding units queued and done, by endpoint.
+    embedded: BTreeMap<String, (u64, u64)>,
     /// It reached writing: its units per stage are final.
     wrote: bool,
 }
@@ -216,6 +231,8 @@ pub(super) struct Meter {
     /// Started targets, in the order they started.
     order: Vec<TargetId>,
     queues: [Queue; 3],
+    /// Embedding work by endpoint: the source of the embedding estimates.
+    endpoints: BTreeMap<String, Queue>,
     /// The targets themselves, when none has stages.
     whole: Queue,
     /// Some target goes through the lane, by [`slot`].
@@ -327,12 +344,23 @@ impl Meter {
         }
     }
 
+    /// The target's next embedding units go to the endpoint `name`.
+    pub(super) fn embedding(&mut self, id: TargetId, name: &str) {
+        if let Some(target) = self.live(id) {
+            target.endpoint = Some(name.to_owned());
+        }
+    }
+
     pub(super) fn queued(&mut self, id: TargetId, lane: Lane, units: u64) {
-        let Some(target) = self.live(id) else {
+        let Some(target) = self.targets.get_mut(&id).filter(|target| target.finished.is_none()) else {
             return;
         };
         target.queued[slot(lane)] += units;
         self.queues[slot(lane)].queued += units;
+        if let (Lane::Embed, Some(name)) = (lane, &target.endpoint) {
+            target.embedded.entry(name.clone()).or_default().0 += units;
+            self.endpoints.entry(name.clone()).or_default().queued += units;
+        }
     }
 
     /// A request for `units` of the target's work in `lane` was sent.
@@ -355,11 +383,18 @@ impl Meter {
             return;
         };
         target.done[at] += units;
-        let queue = &mut self.queues[at];
-        queue.done += units;
-        if let Some((since, _)) = target.working[at].pop_front() {
-            queue.worked += now.saturating_duration_since(since);
-            queue.worked_units += units;
+        let worked = target.working[at].pop_front().map(|(since, _)| now.saturating_duration_since(since));
+        let endpoint = (lane == Lane::Embed).then(|| target.endpoint.clone()).flatten();
+        if let Some(name) = &endpoint {
+            target.embedded.entry(name.clone()).or_default().1 += units;
+        }
+        let queues = [Some(&mut self.queues[at]), endpoint.and_then(|name| self.endpoints.get_mut(&name))];
+        for queue in queues.into_iter().flatten() {
+            queue.done += units;
+            if let Some(worked) = worked {
+                queue.worked += worked;
+                queue.worked_units += units;
+            }
         }
     }
 
@@ -370,8 +405,15 @@ impl Meter {
             return;
         };
         target.done[at] += units;
-        self.queues[at].done += units;
-        self.queues[at].reused += units;
+        let endpoint = (lane == Lane::Embed).then(|| target.endpoint.clone()).flatten();
+        if let Some(name) = &endpoint {
+            target.embedded.entry(name.clone()).or_default().1 += units;
+        }
+        let queues = [Some(&mut self.queues[at]), endpoint.and_then(|name| self.endpoints.get_mut(&name))];
+        for queue in queues.into_iter().flatten() {
+            queue.done += units;
+            queue.reused += units;
+        }
     }
 
     /// The target's extraction completed with `pages`; measured when its parsing was seen.
@@ -405,6 +447,11 @@ impl Meter {
         for (queue, (queued, done)) in self.queues.iter_mut().zip(target.queued.iter().zip(target.done)) {
             queue.queued = queue.queued.saturating_sub(queued.saturating_sub(done));
         }
+        for (name, (queued, done)) in &target.embedded {
+            if let Some(queue) = self.endpoints.get_mut(name) {
+                queue.queued = queue.queued.saturating_sub(queued.saturating_sub(*done));
+            }
+        }
         if !target.is_document() {
             self.whole.done += 1;
             if let Some(started) = target.started {
@@ -433,6 +480,13 @@ impl Meter {
 
     /// The seconds `track` needs for the units it has queued; `None` until one was worked.
     fn stage_left(&self, track: Track) -> Option<f64> {
+        if track == Track::Lane(Lane::Embed) {
+            // Each endpoint at its own rate and limit, summed.
+            return self.endpoints.iter().try_fold(0.0, |sum, (name, queue)| match queue.left() {
+                0 => Some(sum),
+                left => Some(sum + left as f64 * queue.mean()? / self.concurrency.endpoint(name) as f64),
+            });
+        }
         let queue = self.queue(track);
         let concurrency = self.concurrency.of(track) as u64;
         let (left, at_once) = match track {
@@ -456,42 +510,76 @@ impl Meter {
         self.targets.values().filter(|target| target.finished.is_none())
     }
 
-    /// When `lane` ends, in seconds from now, given that the stage before it ends at `previous`.
+    /// When `lane` ends, in seconds from now, given that the stage before it ends at `previous`:
+    /// the later of `previous` plus the stage's work on the last document to reach it, and all its
+    /// work still to come. Embedding sums both over its endpoints.
     fn pipeline_end(&self, lane: Lane, previous: f64) -> Option<f64> {
         let at = slot(lane);
+        let mut works: Vec<Work> = Vec::new();
+        // Until an endpoint has been seen, embedding is judged by its documents alone: none to
+        // come once the written documents needed none, unknown before any was written.
+        if lane == Lane::Embed && !self.endpoints.is_empty() {
+            for (name, queue) in &self.endpoints {
+                let units = |target: &Target| target.embedded.get(name).copied().unwrap_or_default();
+                works.push(self.work(at, units, queue.mean(), self.concurrency.endpoint(name) as f64)?);
+            }
+        } else {
+            let units = |target: &Target| (target.queued[at], target.done[at]);
+            let concurrency = self.concurrency.of(Track::Lane(lane)) as f64;
+            works.push(self.work(at, units, self.queues[at].mean(), concurrency)?);
+        }
+        let all: f64 = works.iter().map(|work| work.all).sum();
+        let last: f64 = works.iter().map(|work| work.last).sum();
+        if all <= 0.0 {
+            return Some(previous);
+        }
+        Some((previous + last).max(all))
+    }
+
+    /// One service's remaining work in stage `at`, where `units` gives a target's queued and done
+    /// units with that service.
+    fn work(
+        &self,
+        at: usize,
+        units: impl Fn(&Target) -> (u64, u64),
+        mean: Option<f64>,
+        concurrency: f64,
+    ) -> Option<Work> {
         // Units per page of the documents whose units in the stage are final.
-        let (units, pages) = self
+        let (written, pages) = self
             .targets
             .values()
             .filter(|target| target.runs[at] && target.wrote)
-            .fold((0, 0), |(units, pages), target| (units + target.queued[at], pages + u64::from(target.pages)));
-        let ratio = (pages > 0).then(|| units as f64 / pages as f64);
+            .fold((0, 0), |(sum, pages), target| (sum + units(target).0, pages + u64::from(target.pages)));
+        let ratio = (pages > 0).then(|| written as f64 / pages as f64);
         let (mut to_come, mut waiting, mut waiting_pages) = (0.0, 0u64, 0u64);
         for target in self.unfinished().filter(|target| target.runs[at]) {
+            let (queued, done) = units(target);
             let expected = if target.wrote {
-                target.queued[at] as f64
+                queued as f64
             } else {
-                (target.queued[at] as f64).max(f64::from(target.pages) * ratio?)
+                (queued as f64).max(f64::from(target.pages) * ratio?)
             };
-            to_come += (expected - target.done[at] as f64).max(0.0);
+            to_come += (expected - done as f64).max(0.0);
             if !target.entered[at] {
                 waiting += 1;
                 waiting_pages += u64::from(target.pages);
             }
         }
         if to_come <= 0.0 {
-            return Some(previous);
+            return Some(Work::default());
         }
-        let mean = self.queues[at].mean()?;
-        let concurrency = self.concurrency.of(Track::Lane(lane)) as f64;
-        let all = to_come * mean / concurrency;
+        let mean = mean?;
         let last = if waiting > 0 {
             let units = waiting_pages as f64 / waiting as f64 * ratio.unwrap_or(0.0);
             units * mean / concurrency.min(units.ceil()).max(1.0)
         } else {
             0.0
         };
-        Some((previous + last).max(all))
+        Some(Work {
+            all: to_come * mean / concurrency,
+            last,
+        })
     }
 
     /// The run's time left in seconds, stage after stage.
@@ -576,13 +664,38 @@ mod tests {
         Concurrency {
             extract,
             enrich,
-            embed,
+            embed: BTreeMap::from([("e".to_owned(), embed)]),
             targets: 1,
         }
     }
 
     fn stage(view: &View, track: Track) -> StageView {
         view.stages.iter().copied().find(|stage| stage.track == track).expect("the stage has a bar")
+    }
+
+    #[test]
+    fn embedding_time_left_sums_its_endpoints_each_at_its_own_rate() {
+        let t0 = Instant::now();
+        let mut limits = concurrency(1, 1, 1);
+        limits.embed = BTreeMap::from([("a".to_owned(), 1), ("b".to_owned(), 2)]);
+        let mut meter = Meter::new(limits);
+        meter.planned(&[document(0, 10, false, false)], t0);
+        meter.started(0, "Paper".into(), t0);
+        meter.stage(0, Stage::Embed, t0);
+        // Endpoint a: 2 chunks in 2 s, 8 left at one request at a time.
+        meter.embedding(0, "a");
+        meter.queued(0, Lane::Embed, 10);
+        meter.working(0, Lane::Embed, 2, t0);
+        meter.advance(0, Lane::Embed, 2, t0 + secs(2));
+        // Endpoint b: 4 chunks in 2 s, 16 left at two requests at a time.
+        meter.embedding(0, "b");
+        meter.queued(0, Lane::Embed, 20);
+        meter.working(0, Lane::Embed, 4, t0 + secs(2));
+        meter.advance(0, Lane::Embed, 4, t0 + secs(4));
+        let view = meter.view(t0 + secs(4));
+        let embed = stage(&view, Track::Lane(Lane::Embed));
+        assert_eq!((embed.done, embed.total), (6, 30));
+        assert_eq!(embed.left, Some(secs(8 + 4)));
     }
 
     /// Extracts a target through MinerU: parsing from `start`, its result `parse` later.
@@ -597,6 +710,7 @@ mod tests {
     /// Embeds `chunks` in one request taking `work`, sent at `start`, then writes the target.
     fn embed(meter: &mut Meter, id: TargetId, chunks: u64, start: Instant, work: Duration) {
         meter.stage(id, Stage::Embed, start);
+        meter.embedding(id, "e");
         meter.queued(id, Lane::Embed, chunks);
         meter.working(id, Lane::Embed, chunks, start);
         meter.advance(id, Lane::Embed, chunks, start + work);
@@ -651,6 +765,7 @@ mod tests {
         meter.planned(&[document(0, 10, false, false)], t0);
         meter.started(0, "paper".into(), t0);
         meter.stage(0, Stage::Embed, t0);
+        meter.embedding(0, "e");
         meter.queued(0, Lane::Embed, 100);
         meter.working(0, Lane::Embed, 32, t0);
         meter.reused(0, Lane::Embed, 32);
@@ -681,6 +796,7 @@ mod tests {
         // Embedding becomes the bottleneck: a document waits with many queued chunks.
         extract(&mut meter, 1, 10, t0 + secs(110), secs(100));
         meter.stage(1, Stage::Embed, t0 + secs(210));
+        meter.embedding(1, "e");
         meter.queued(1, Lane::Embed, 2000);
         let view = meter.view(t0 + secs(210));
         // 2000 chunks plus two documents of 20 at 0.5 s.

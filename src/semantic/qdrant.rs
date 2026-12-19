@@ -160,17 +160,15 @@ pub(crate) enum QdrantError {
         index: String,
         differences: String,
     },
-    #[error("cannot create collection {0:?}: a dense vector's size is unknown")]
-    UnknownSize(String),
     #[error("payload is not a JSON object")]
     Payload,
 }
 
 /// The named vectors of a collection: dense vectors (cosine) by size and BM25 sparse vectors (IDF
-/// modifier). A desired dense size of `None` accepts any existing size.
+/// modifier).
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
 pub(crate) struct VectorSchema {
-    pub(crate) dense: BTreeMap<String, Option<u64>>,
+    pub(crate) dense: BTreeMap<String, u64>,
     pub(crate) bm25: BTreeSet<String>,
 }
 
@@ -179,12 +177,12 @@ impl VectorSchema {
     pub(crate) fn differences(&self, desired: &Self) -> Vec<String> {
         let mut out = Vec::new();
         for (name, size) in &desired.dense {
-            match (self.dense.get(name), size) {
-                (None, _) => out.push(format!("dense vector `{name}` is missing")),
-                (Some(Some(have)), Some(want)) if have != want => {
-                    out.push(format!("dense vector `{name}` has size {have}, the endpoint produces {want}"));
+            match self.dense.get(name) {
+                None => out.push(format!("dense vector `{name}` is missing")),
+                Some(have) if have != size => {
+                    out.push(format!("dense vector `{name}` has size {have}, the endpoint produces {size}"));
                 }
-                _ => {}
+                Some(_) => {}
             }
         }
         out.extend(desired.bm25.difference(&self.bm25).map(|name| format!("bm25 vector `{name}` is missing")));
@@ -431,8 +429,7 @@ impl QdrantStore {
         if !self.collection_exists().await? {
             let mut dense = VectorsConfigBuilder::default();
             for (name, size) in &desired.dense {
-                let size = size.ok_or_else(|| QdrantError::UnknownSize(self.collection.clone()))?;
-                dense.add_named_vector_params(name, VectorParamsBuilder::new(size, Distance::Cosine));
+                dense.add_named_vector_params(name, VectorParamsBuilder::new(*size, Distance::Cosine));
             }
             let mut sparse = SparseVectorsConfigBuilder::default();
             for name in &desired.bm25 {
@@ -794,9 +791,9 @@ fn schema_of(info: &CollectionInfo) -> VectorSchema {
     let dense = match params.and_then(|params| params.vectors_config.as_ref()).and_then(|config| config.config.as_ref())
     {
         Some(VectorsConfigKind::ParamsMap(map)) => {
-            map.map.iter().map(|(name, params)| (name.clone(), Some(params.size))).collect()
+            map.map.iter().map(|(name, params)| (name.clone(), params.size)).collect()
         }
-        Some(VectorsConfigKind::Params(params)) => BTreeMap::from([(String::new(), Some(params.size))]),
+        Some(VectorsConfigKind::Params(params)) => BTreeMap::from([(String::new(), params.size)]),
         None => BTreeMap::new(),
     };
     let bm25 = params
@@ -822,7 +819,7 @@ mod tests {
 
     use super::*;
 
-    fn schema(dense: &[(&str, Option<u64>)], bm25: &[&str]) -> VectorSchema {
+    fn schema(dense: &[(&str, u64)], bm25: &[&str]) -> VectorSchema {
         VectorSchema {
             dense: dense.iter().map(|(name, size)| ((*name).to_owned(), *size)).collect(),
             bm25: bm25.iter().map(|name| (*name).to_owned()).collect(),
@@ -831,11 +828,10 @@ mod tests {
 
     #[test]
     fn schema_differences_name_each_vector() {
-        let existing = schema(&[("body", Some(1024))], &["keywords"]);
+        let existing = schema(&[("body", 1024)], &["keywords"]);
         assert!(existing.differences(&existing).is_empty());
-        assert!(existing.differences(&schema(&[("body", None)], &["keywords"])).is_empty(), "unknown size: any");
         assert_eq!(
-            existing.differences(&schema(&[("body", Some(768)), ("paper", Some(768))], &["keywords", "titles"])),
+            existing.differences(&schema(&[("body", 768), ("paper", 768)], &["keywords", "titles"])),
             [
                 "dense vector `body` has size 1024, the endpoint produces 768",
                 "dense vector `paper` is missing",
@@ -1028,7 +1024,7 @@ mod tests {
         let Some(store) = live_store() else {
             return;
         };
-        let desired = schema(&[("body", Some(3))], &["keywords"]);
+        let desired = schema(&[("body", 3)], &["keywords"]);
         assert!(!store.collection_exists().await.expect("exists"));
         let absent = store.collection_status(&desired).await.expect("status");
         assert!(!absent.exists && absent.points.is_none() && absent.vectors.is_none());
@@ -1037,10 +1033,10 @@ mod tests {
         let created = store.collection_status(&desired).await.expect("status");
         assert_eq!(created.vectors, Some(desired.clone()));
         assert!(created.differences.is_empty());
-        let mismatch = store.ensure_collection(&schema(&[("body", Some(4))], &["keywords"]), "main").await;
+        let mismatch = store.ensure_collection(&schema(&[("body", 4)], &["keywords"]), "main").await;
         let mismatch = mismatch.expect_err("size mismatch").to_string();
         assert!(mismatch.contains("index rebuild --index main"), "{mismatch}");
-        let added = store.ensure_collection(&schema(&[("body", Some(3))], &["keywords", "more"]), "main").await;
+        let added = store.ensure_collection(&schema(&[("body", 3)], &["keywords", "more"]), "main").await;
         assert!(added.expect_err("added vector").to_string().contains("`more` is missing"));
 
         let point = |id: &str, attachment: &str, fingerprint: &str, hash: &str, vector: [f32; 3]| Point {
@@ -1138,7 +1134,7 @@ mod tests {
         );
         store.delete_documents(&["P".to_owned()]).await.expect("deletes nothing more");
 
-        store.recreate(&schema(&[("body", Some(4))], &[]), "main").await.expect("recreates with a new size");
+        store.recreate(&schema(&[("body", 4)], &[]), "main").await.expect("recreates with a new size");
         assert_eq!(store.indexed_state().await.expect("state"), IndexedState::default());
         store.delete_collection().await.expect("drops");
         assert!(!store.collection_exists().await.expect("exists"));
@@ -1153,7 +1149,7 @@ mod tests {
         let Some(store) = live_store() else {
             return;
         };
-        let desired = schema(&[("body", Some(3))], &["keywords", "raw"]);
+        let desired = schema(&[("body", 3)], &["keywords", "raw"]);
         store.ensure_collection(&desired, "main").await.expect("creates");
         let english = Bm25Config::default();
         let raw = Bm25Config {

@@ -37,7 +37,7 @@ A run with one document shows only its item line and the elapsed time: a page ba
 
 ### D6. Times
 
-One duration format for every displayed time, the one `index status` uses: `12.3s`, `4m 05s`, `2h 03m`. The display redraws every 100 ms while some shown time is under a minute (tenths visible), otherwise every second. indicatif's own `{elapsed}` keys are not used.
+One duration format for every displayed time, the one `index status` uses: `12.3s`, `4m 05s`, `2h 03m`. The display redraws every 100 ms, whatever the shown times (*revised after review:* first every second once all times reached a minute, which the user found not fluid). indicatif's own `{elapsed}` keys are not used.
 
 ### D7. Header tree
 
@@ -82,7 +82,7 @@ Checked against the upstream source (`opendatalab/MinerU`, `mineru/tasks/contrac
 
 ### Estimates (D2, D3)
 
-- `[embedding].concurrency` is per endpoint (`[embeddings.NAME].concurrency`). One bar covers every endpoint, so its divisor is the smallest concurrency among the configured endpoints: when several endpoints are busy at once this overestimates the time left rather than underestimates it.
+- Embedding is measured per endpoint (`[embeddings.NAME]`): sync names the endpoint before it queues a vector's chunks (`Progress::embedding`), and each endpoint keeps its own mean time per chunk and units per page, divided by its own `concurrency`; the embedding time left and its part of the pipeline rule are the sums over the endpoints. Until an endpoint has been seen, embedding is judged by the documents alone. (*Revised after review:* first one divisor, the smallest concurrency, for all endpoints.)
 - Units per page for the pipeline rule come from the documents that reached writing, whose stage totals are final (an index with several chunkings or vectors queues in several steps). With enrichment or embedding in the run, the overall time left is therefore unknown until the first document has been written.
 - "The enrichment of the last extracted document" is the mean pages of the documents not yet in the stage times the units per page at the stage's rate, divided by the concurrency (at most the document's units).
 - Targets without stages (`eval` queries, identifiers to look up) form their own bar, timed from `started` to `finished`; `eval` runs queries one at a time, lookups `[translator].concurrency` at once.
@@ -91,7 +91,7 @@ Checked against the upstream source (`opendatalab/MinerU`, `mineru/tasks/contrac
 ### Display (D4–D7, D9)
 
 - All lines, bars and waves are rendered as text by `delivery::output` from the meter's view and shown through one `{msg}` bar per line (the planning spinner keeps an indicatif spinner with a `{clock}` key formatted by `format::duration`). The item list is a pool of line bars below the overall row rather than a bar bound to each item: the lines below a removed item move up by being redrawn.
-- A ticker thread redraws every 100 ms while a shown time is under a minute, a wave moves or a line fades, and every second otherwise; events redraw at most every 50 ms. Spinners advance once per tick, so they turn once a second when every time is a minute or more.
+- A ticker thread redraws every 100 ms; events redraw at most every 50 ms. Spinners advance once per tick.
 - A finished line holds for 300 ms, then fades over a second from grey 252 to 236 of the 256-colour ramp (detected from `COLORTERM` or a `TERM` naming 256 colours), or turns dim without it; without colours it stays as it is until it is removed. Failed lines (✗) fade too; their error stays in the result line above.
 - The list fits the terminal height (rows minus the bars minus one), with `+N more` as the last line; titles are cut first, then the whole line, to the terminal width.
 - Italics cannot be detected, so titles are italic whenever colours are on (D9's dim fallback is not used); `NO_COLOR` shows them plain.

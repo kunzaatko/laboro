@@ -136,12 +136,12 @@ fn grouped(
     rows
 }
 
-/// Indexing spend: index › vector › endpoint, enrichment per index, dimension probes apart.
+/// Indexing spend: index › vector › endpoint, enrichment per index.
 pub(crate) fn indexing_rows(ledger: &Ledger, prices: &PriceBook) -> Vec<Row> {
     grouped(
         ledger,
         prices,
-        |key| key.index.clone().unwrap_or_else(|| "dimension probes".to_owned()),
+        |key| key.index.clone().unwrap_or_else(|| "other".to_owned()),
         |key| match (key.kind, &key.vector) {
             (Kind::Enrichment, _) => format!("enrichment › {}", safe_text(&key.model)),
             (_, Some(vector)) => format!("{vector} › {}", key.endpoint),

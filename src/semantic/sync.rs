@@ -148,20 +148,18 @@ impl Settings<'_> {
     }
 }
 
-/// The named vectors an index's collection holds; dense sizes come from `size` (by endpoint name),
-/// `None` accepting any existing size.
-pub(crate) fn vector_schema(
-    profiles: &Profiles,
-    index: &IndexConfig,
-    size: &dyn Fn(&str) -> Option<u64>,
-) -> VectorSchema {
+/// The named vectors an index's collection holds, dense sizes from the endpoints' configured
+/// `dimensions`.
+pub(crate) fn vector_schema(profiles: &Profiles, index: &IndexConfig) -> VectorSchema {
     let mut schema = VectorSchema::default();
     for vector in profiles.vectors_of(index) {
         match &vector.kind {
             VectorKind::Dense {
                 embedding,
             } => {
-                schema.dense.insert(vector.name.clone(), size(embedding));
+                if let Some(endpoint) = profiles.embeddings.get(embedding) {
+                    schema.dense.insert(vector.name.clone(), u64::from(endpoint.dimensions));
+                }
             }
             VectorKind::Bm25(_) => {
                 schema.bm25.insert(vector.name.clone());
@@ -681,7 +679,6 @@ pub(crate) async fn run<S: IndexingSource>(
 
     progress.step(Step::ConnectingQdrant);
     let mut states = Vec::with_capacity(stores.len());
-    let mut probes = Ledger::default();
     match &mode {
         Mode::DryRun => {
             progress.step(Step::ReadingCollection);
@@ -690,19 +687,9 @@ pub(crate) async fn run<S: IndexingSource>(
             }
         }
         Mode::Write {
-            embedders,
             rebuild,
             ..
         } => {
-            // Dense sizes: the configured dimensions, else one probe per endpoint.
-            let mut sizes: BTreeMap<String, u64> = BTreeMap::new();
-            for (name, client) in embedders.iter() {
-                let (size, spent) = client.resolve_dimension().await.with_context(|| format!("embeddings.{name}"))?;
-                sizes.insert(name.clone(), size as u64);
-                if let Some(endpoint) = settings.profiles.embeddings.get(name) {
-                    probes.record(endpoint_key(name, &endpoint.model, None, None), &spent);
-                }
-            }
             // A rebuild re-indexes every target, so a target without a cached extraction needs
             // MinerU: check it before the collections are emptied, not after.
             if *rebuild && plan.rows.iter().any(|row| row.prepared.is_some() && !row.is_cached()) {
@@ -710,7 +697,7 @@ pub(crate) async fn run<S: IndexingSource>(
                 service.ensure_server().await?;
             }
             for (index, store) in settings.indexes.iter().zip(&stores) {
-                let desired = vector_schema(settings.profiles, index, &|endpoint| sizes.get(endpoint).copied());
+                let desired = vector_schema(settings.profiles, index);
                 if *rebuild {
                     store.recreate(&desired, &index.name).await?;
                 } else {
@@ -834,7 +821,7 @@ pub(crate) async fn run<S: IndexingSource>(
             },
             enricher,
             progress,
-            spent: Mutex::new(probes),
+            spent: Mutex::new(Ledger::default()),
         },
         settings,
         planned: &planned,
@@ -1279,7 +1266,11 @@ impl Composer<'_> {
         for vector in self.settings.vectors_at(config, Level::Chunk) {
             let texts: Vec<Option<String>> =
                 chunks.iter().map(|chunk| vector.chunk_text(target.title, target.abstract_note(), chunk)).collect();
-            if vector.is_dense() {
+            if let VectorKind::Dense {
+                embedding,
+            } = &vector.kind
+            {
+                progress.embedding(id, embedding);
                 progress.queued(id, Lane::Embed, texts.iter().flatten().count() as u64);
             }
             let report = |batch: Batch| match batch {
@@ -1817,7 +1808,7 @@ mod tests {
             /// `b` (`body` only).
             fn new(server: &MockServer) -> Self {
                 let endpoint = EmbeddingConfig {
-                    dimensions: Some(2),
+                    dimensions: 2,
                     batch_size: 1,
                     ..EmbeddingConfig::for_test(&server.url("/v1/"), "m")
                 };
