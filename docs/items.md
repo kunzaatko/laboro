@@ -13,20 +13,32 @@ downloaded until you ask for it.
 | | CLI | MCP tool |
 |---|---|---|
 | Look up, and add what the library lacks | `laboro item add IDENTIFIER... [--apply]` | `zotero_lookup_identifier` (`add: true` writes) |
-| Fill empty fields of library items | `laboro item enrich [IDENTIFIER...] [--item KEY...] [--collection NAME_OR_KEY...] [--all] [--apply]` | `zotero_enrich_items` (`apply: true` writes) |
-| List item metadata (read-only) | `laboro item list [--item KEY...] [--collection NAME_OR_KEY...] [--all] [--json]` | – |
+| Fill empty fields of library items | `laboro item enrich [IDENTIFIER...] [--item KEY_OR_TITLE...] [--collection NAME_OR_KEY...] [--all] [--apply]` | `zotero_enrich_items` (`apply: true` writes) |
+| List item metadata (read-only) | `laboro item list [--item KEY_OR_TITLE...] [--collection NAME_OR_KEY...] [--all] [--json]` | – |
 
 ## Listing items
 
-`item list` prints the selected top-level items, all of them without selectors:
-one tab-separated line per item with key, item type, year and title, or with
-`--json` a JSON array of each item's full Zotero `data` (every field under
-Zotero's own names, `key`, `version`, `creators`, `tags`, `collections` and
-`DOI` included). It only reads.
+`item list` prints the selected top-level items, all of them without selectors.
+It only reads. On a terminal it prints aligned columns under bold headers: the
+key (dimmed), the citation key, the item type, the year and the title
+(italic), cut with `…` to fit the terminal's width. When the terminal is too
+narrow, the citation key column goes first, then the item type.
+
+```text
+Key       Citation key       Type            Year  Title
+ABCD1234  heintzmann2023sim  journalArticle  2023  Structured illumination microscopy with…
+EFGH5678                     book            1993  Principles of optics
+```
+
+Piped to another program, it prints one tab-separated line per item with key,
+item type, year, citation key and the whole title, without styles. With
+`--json` it prints a JSON array of each item's full Zotero `data` (every field
+under Zotero's own names, `key`, `version`, `creators`, `tags`, `collections`,
+`citationKey` and `DOI` included).
 
 ```bash
-laboro item list --collection Thesis
-# ABCD1234	journalArticle	2023	Structured illumination microscopy …
+laboro item list --collection Thesis | cat
+# ABCD1234	journalArticle	2023	heintzmann2023sim	Structured illumination microscopy …
 
 # Items of a collection without a DOI:
 laboro item list --collection Thesis --json | jq -r '.[] | select((.DOI // "") == "") | .key'
@@ -41,6 +53,17 @@ laboro index sync --item $(laboro item list --json | jq -r '.[] | select(any((.t
 
 The `collections` of a listed item are collection keys, which `--collection`
 accepts as well as names.
+
+### Citation keys
+
+`--item` accepts citation keys, here and in every command that has it (see
+[selectors](indexing.md#selectors)): `laboro index sync --item heintzmann2023sim`.
+Laboro reads Zotero's `citationKey` field, which Better BibTeX fills (or you
+set by hand); keys kept only in the Extra field are not read. A value that is
+not an item key is searched with Zotero's quick search and matched exactly,
+case included, against the citation keys of top-level items; when no item has
+it, it is taken as an exact title. A citation key that several items share
+fails the command, naming the items.
 
 ## The translation server
 

@@ -83,10 +83,10 @@ least one selector, `status` and `item list` default to `--all`.
 |---|---|
 | `--all` | every PDF attachment in the configured library |
 | `--collection NAME_OR_KEY...` | the items of collections given by key or exact name, including their subcollections |
-| `--item KEY_OR_TITLE...` | items by item key or exact title |
+| `--item KEY_OR_TITLE...` | items by item key, citation key (Zotero's `citationKey` field, exact) or exact title, tried in that order; a citation key several items share is an error |
 
 ```bash
-laboro index sync --collection "Thesis" "Reading group" --item ABCD1234 EFGH5678
+laboro index sync --collection "Thesis" "Reading group" --item ABCD1234 EFGH5678 heintzmann2023sim
 laboro index sync --item $(laboro item list --collection Thesis --json | jq -r '.[] | select(.itemType == "journalArticle") | .key')
 ```
 
