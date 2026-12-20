@@ -9,7 +9,6 @@ use serde_json::Value;
 
 use crate::text::safe_text;
 use crate::zotero::driver::ZoteroDriver;
-use crate::zotero::indexing::IndexingSource as _;
 use crate::zotero::indexing_service::IndexingSourceError;
 use crate::zotero::indexing_source::{ItemSelector, ResolvedParentItem};
 

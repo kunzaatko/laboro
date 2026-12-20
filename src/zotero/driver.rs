@@ -12,7 +12,6 @@
 //! constructed, health-checked, selected, or used as a fallback path.
 
 use std::fmt;
-use std::future::Future;
 use std::num::NonZeroU64;
 
 use crate::zotero::client::{Client, ClientPolicies, RequestClass, Source};
@@ -20,7 +19,11 @@ use crate::zotero::contracts::{FulltextMode, ItemBundle};
 use crate::zotero::contracts::{ReadError, VersionedResponse, WriteError, WriteOutcome, WriteResult};
 use crate::zotero::contracts::{SearchParams, TagListParams};
 use crate::zotero::generated::zotero_web;
-use crate::zotero::indexing_source::LibraryType;
+use crate::zotero::indexing_service::{AttachmentMetadataResolution, IndexingSourceError, ParentKeyResolution};
+use crate::zotero::indexing_source::{
+    AttachmentSource, ItemSelector, LibraryType, ResolvedAttachmentMetadata, ResolvedAttachmentTarget,
+    ResolvedParentItem, SourceOutcome,
+};
 use crate::zotero::service::ZoteroService;
 use crate::zotero::{config::ZoteroConfig, transport::extract_version};
 
@@ -368,6 +371,16 @@ pub enum SelectedReadService<'a> {
     Remote(&'a ZoteroService<RemoteClient>),
 }
 
+/// Runs `$body` with `$service` bound to the selected read backend.
+macro_rules! on_read {
+    ($selected:expr, $service:ident => $body:expr) => {
+        match $selected {
+            SelectedReadService::Local($service) => $body,
+            SelectedReadService::Remote($service) => $body,
+        }
+    };
+}
+
 impl<'a> SelectedReadService<'a> {
     /// The `context.source` label for the selected backend.
     pub const fn source_label(&self) -> &'static str {
@@ -377,24 +390,12 @@ impl<'a> SelectedReadService<'a> {
         }
     }
 
-    /// Delegates a read to the selected backend, so callers do not have to
-    /// match the enum for every operation. This is the full read-tool surface
-    /// the MCP handlers use; each method dispatches to whichever transport was
-    /// selected once per request.
+    /// Reads one item.
     pub(crate) async fn get_item(
         &self,
         item_key: &str,
     ) -> Result<VersionedResponse<crate::zotero::contracts::Item>, ReadError> {
-        let resp = match self {
-            SelectedReadService::Local(svc) => svc.get_item(item_key).await,
-            SelectedReadService::Remote(svc) => svc.get_item(item_key).await,
-        }?;
-        Ok(VersionedResponse {
-            data: crate::zotero::contracts::Item::from(resp.data),
-            library_version: resp.library_version,
-            total_results: resp.total_results,
-            server_id: resp.server_id,
-        })
+        Ok(on_read!(self, svc => svc.get_item(item_key).await)?.map(Into::into))
     }
 
     pub(crate) async fn get_items_with_expansions(
@@ -405,14 +406,9 @@ impl<'a> SelectedReadService<'a> {
         fulltext_mode: FulltextMode,
     ) -> Result<(Vec<ItemBundle>, Vec<crate::zotero::contracts::PartialFailure>, Vec<String>, Option<i64>), ReadError>
     {
-        match self {
-            SelectedReadService::Local(svc) => {
-                svc.get_items_with_expansions(item_keys, include_notes, include_attachments, fulltext_mode).await
-            }
-            SelectedReadService::Remote(svc) => {
-                svc.get_items_with_expansions(item_keys, include_notes, include_attachments, fulltext_mode).await
-            }
-        }
+        on_read!(self, svc => {
+            svc.get_items_with_expansions(item_keys, include_notes, include_attachments, fulltext_mode).await
+        })
     }
 
     #[cfg(test)]
@@ -420,10 +416,7 @@ impl<'a> SelectedReadService<'a> {
         &self,
         query: &str,
     ) -> Result<VersionedResponse<Vec<zotero_web::types::Item>>, ReadError> {
-        match self {
-            SelectedReadService::Local(svc) => svc.search_items(query).await,
-            SelectedReadService::Remote(svc) => svc.search_items(query).await,
-        }
+        on_read!(self, svc => svc.search_items(query).await)
     }
 
     /// The attachment children of `item_key`.
@@ -431,26 +424,15 @@ impl<'a> SelectedReadService<'a> {
         &self,
         item_key: &str,
     ) -> Result<VersionedResponse<Vec<zotero_web::types::Item>>, ReadError> {
-        match self {
-            Self::Local(service) => service.get_item_children_filtered(item_key, Some("attachment")).await,
-            Self::Remote(service) => service.get_item_children_filtered(item_key, Some("attachment")).await,
-        }
+        on_read!(self, svc => svc.get_item_children_filtered(item_key, Some("attachment")).await)
     }
 
     pub(crate) async fn search_items_advanced(
         &self,
         params: &SearchParams<'_>,
     ) -> Result<VersionedResponse<Vec<crate::zotero::contracts::Item>>, ReadError> {
-        let resp = match self {
-            SelectedReadService::Local(svc) => svc.search_items_advanced(params).await,
-            SelectedReadService::Remote(svc) => svc.search_items_advanced(params).await,
-        }?;
-        Ok(VersionedResponse {
-            data: resp.data.into_iter().map(crate::zotero::contracts::Item::from).collect(),
-            library_version: resp.library_version,
-            total_results: resp.total_results,
-            server_id: resp.server_id,
-        })
+        let resp = on_read!(self, svc => svc.search_items_advanced(params).await)?;
+        Ok(resp.map(|items| items.into_iter().map(Into::into).collect()))
     }
 
     /// Every collection of the library, read page by page; trashed ones only with
@@ -459,48 +441,28 @@ impl<'a> SelectedReadService<'a> {
         &self,
         include_trashed: bool,
     ) -> Result<Vec<crate::zotero::contracts::Collection>, ReadError> {
-        let collections = match self {
-            SelectedReadService::Local(svc) => svc.list_all_collections(include_trashed).await,
-            SelectedReadService::Remote(svc) => svc.list_all_collections(include_trashed).await,
-        }
-        .map_err(|error| match error {
-            crate::zotero::indexing_service::IndexingSourceError::Read(error) => error,
-            crate::zotero::indexing_service::IndexingSourceError::Api(error) => ReadError(error),
-            other => ReadError(crate::zotero::transport::ZoteroApiError::Config(other.to_string())),
-        })?;
-        Ok(collections.into_iter().map(crate::zotero::contracts::Collection::from).collect())
+        let collections =
+            on_read!(self, svc => svc.list_all_collections(include_trashed).await).map_err(|error| match error {
+                IndexingSourceError::Read(error) => error,
+                IndexingSourceError::Api(error) => ReadError(error),
+                other => ReadError(crate::zotero::transport::ZoteroApiError::Config(other.to_string())),
+            })?;
+        Ok(collections.into_iter().map(Into::into).collect())
     }
 
     pub(crate) async fn list_tags_paged(
         &self,
         params: &TagListParams<'_>,
     ) -> Result<VersionedResponse<Vec<crate::zotero::contracts::Tag>>, ReadError> {
-        let resp = match self {
-            SelectedReadService::Local(svc) => svc.list_tags_paged(params).await,
-            SelectedReadService::Remote(svc) => svc.list_tags_paged(params).await,
-        }?;
-        Ok(VersionedResponse {
-            data: resp.data.into_iter().map(crate::zotero::contracts::Tag::from).collect(),
-            library_version: resp.library_version,
-            total_results: resp.total_results,
-            server_id: resp.server_id,
-        })
+        let resp = on_read!(self, svc => svc.list_tags_paged(params).await)?;
+        Ok(resp.map(|tags| tags.into_iter().map(Into::into).collect()))
     }
 
     pub(crate) async fn get_item_fulltext(
         &self,
         item_key: &str,
     ) -> Result<VersionedResponse<crate::zotero::contracts::FulltextContent>, ReadError> {
-        let resp = match self {
-            SelectedReadService::Local(svc) => svc.get_item_fulltext(item_key).await,
-            SelectedReadService::Remote(svc) => svc.get_item_fulltext(item_key).await,
-        }?;
-        Ok(VersionedResponse {
-            data: crate::zotero::contracts::FulltextContent::from(resp.data),
-            library_version: resp.library_version,
-            total_results: resp.total_results,
-            server_id: resp.server_id,
-        })
+        Ok(on_read!(self, svc => svc.get_item_fulltext(item_key).await)?.map(Into::into))
     }
 }
 
@@ -665,10 +627,8 @@ pub struct ZoteroDriver {
     /// Authenticated remote service, when the remote transport is enabled and
     /// verified. Serves both read fallback and writes.
     remote: Option<ZoteroService<RemoteClient>>,
-    // FIX: This should be held by the services instead or a config field. This seems to be a duplication. <12-11-2026>
-    /// Retained non-secret interaction configuration and library identity for
-    /// this driver (the single source of library context).
-    context: DriverContext,
+    /// The configured library (the single source of library context).
+    library: crate::zotero::indexing_source::LibraryIdentity,
     /// The transport enablement the driver was constructed with.
     enablement: TransportEnablement,
     /// Where local write keys live, when the caller allows local writes.
@@ -679,39 +639,17 @@ pub struct ZoteroDriver {
     local_prompt: bool,
 }
 
-// FIX: Is this not derivable? <12-11-2026>
+// Not derived: it shows which transports are available, not the services and key store.
 impl fmt::Debug for ZoteroDriver {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
             .debug_struct("ZoteroDriver")
-            .field("library", &self.context.library)
+            .field("library", &self.library)
             .field("local_read_available", &self.local.is_some())
             .field("web_read_available", &self.remote.is_some())
             .field("enablement", &self.enablement)
             .field("write_backend", &self.write_backend)
             .finish()
-    }
-}
-
-/// Non-secret Zotero interaction context retained by the driver.
-///
-/// Deliberately excludes the API key (secret) and the transport base URLs,
-/// which live in the configured clients; this retains the active library
-/// context that future Zotero-backed tool families need to reuse. Library
-/// identity is derived from it (see [`DriverContext::library_identity`]).
-#[derive(Debug, Clone)]
-pub struct DriverContext {
-    /// Active library identity (validated domain form).
-    pub library: crate::zotero::indexing_source::LibraryIdentity,
-}
-
-impl DriverContext {
-    /// The active library identity in its serialized `context` envelope form.
-    pub fn library_identity(&self) -> LibraryIdentity {
-        LibraryIdentity {
-            library_type: self.library.library_type.to_string(),
-            id: self.library.library_id.to_string(),
-        }
     }
 }
 
@@ -744,9 +682,6 @@ impl ZoteroDriver {
         let library_type = library.library_type;
         let library_id = i64::try_from(library.library_id)
             .map_err(|error| DriverError::Config(format!("library ID exceeds the supported range: {error}")))?;
-        let context = DriverContext {
-            library,
-        };
         // Structured fields attached to every verification log so the startup
         // state is debuggable in context. The API key is never logged verbatim;
         // only its cloaked form (first 3 chars) may appear, and only in the
@@ -836,7 +771,7 @@ impl ZoteroDriver {
         Ok(Self {
             local,
             remote,
-            context,
+            library,
             enablement,
             local_keys: None,
             write_backend: WriteBackend::Auto,
@@ -844,10 +779,17 @@ impl ZoteroDriver {
         })
     }
 
-    /// Returns the active library identity for tool-result `context`, derived
-    /// from the retained driver context.
+    /// The active library identity in its serialized tool-result `context` form.
     pub fn library_identity(&self) -> LibraryIdentity {
-        self.context.library_identity()
+        LibraryIdentity {
+            library_type: self.library.library_type.to_string(),
+            id: self.library.library_id.to_string(),
+        }
+    }
+
+    /// The configured Zotero library.
+    pub(crate) fn library(&self) -> crate::zotero::indexing_source::LibraryIdentity {
+        self.library
     }
 
     /// Selects a read service, preferring a validated enabled local backend and
@@ -1016,37 +958,157 @@ impl ZoteroDriver {
             _ => None,
         }
     }
+}
 
-    /// Resolves one indexing parent item through the selected read transport
-    /// (local-first policy at the driver level).
-    pub(crate) async fn resolve_indexing_parent(
+/// Runs one indexing read local-first: on the local service, then on the remote one when the local
+/// read fails in a way the web API may answer.
+macro_rules! local_first {
+    ($driver:expr, $service:ident => $read:expr) => {{
+        let driver = $driver;
+        if let Some($service) = &driver.local {
+            let result = $read;
+            match &result {
+                Err(error) if driver.remote.is_some() && may_fall_back(error) => {}
+                _ => return result,
+            }
+        }
+        match &driver.remote {
+            Some($service) => $read,
+            None => Err(no_read_backend()),
+        }
+    }};
+}
+
+/// Indexing reads: what `semantic::{extract, sync}`, `item list` and the translation operations
+/// need of Zotero (parents in scope, their PDF attachments, the file bytes).
+impl ZoteroDriver {
+    /// Resolves one parent by item key, citation key or exact title.
+    pub(crate) async fn resolve_parent(
         &self,
-        selector: &crate::zotero::indexing_source::ItemSelector,
-    ) -> Result<crate::zotero::indexing_source::ResolvedParentItem, crate::zotero::indexing_service::IndexingSourceError>
-    {
-        use crate::zotero::indexing_service::IndexingSourceReads;
+        selector: &ItemSelector,
+    ) -> Result<ResolvedParentItem, IndexingSourceError> {
+        local_first!(self, service => service.resolve_parent_item(selector).await)
+    }
+
+    /// Resolves parents by canonical item key in batches, in key order; each key carries its own
+    /// result. Keys whose local read may fall back are read from the web API together.
+    pub(crate) async fn resolve_parent_keys(
+        &self,
+        keys: &[String],
+    ) -> Result<Vec<ParentKeyResolution>, IndexingSourceError> {
+        let mut results = match (&self.local, &self.remote) {
+            (Some(local), remote) => match local.resolve_parent_keys(keys).await {
+                Ok(results) => results,
+                Err(error) if remote.is_some() && may_fall_back(&error) => return self.remote_parent_keys(keys).await,
+                Err(error) => return Err(error),
+            },
+            (None, _) => return self.remote_parent_keys(keys).await,
+        };
+        let Some(remote) = &self.remote else {
+            return Ok(results);
+        };
+        let retry: Vec<String> = results
+            .iter()
+            .filter(|(_, result)| result.as_ref().is_err_and(may_fall_back))
+            .map(|(key, _)| key.clone())
+            .collect();
+        if retry.is_empty() {
+            return Ok(results);
+        }
+        match remote.resolve_parent_keys(&retry).await {
+            Ok(remote_results) => {
+                let mut remote_results: std::collections::HashMap<_, _> = remote_results.into_iter().collect();
+                for (key, result) in &mut results {
+                    if let Some(remote_result) = remote_results.remove(key) {
+                        *result = remote_result;
+                    }
+                }
+            }
+            Err(error) => tracing::warn!(%error, "web fallback for item keys failed; keeping the local results"),
+        }
+        Ok(results)
+    }
+
+    async fn remote_parent_keys(&self, keys: &[String]) -> Result<Vec<ParentKeyResolution>, IndexingSourceError> {
+        match &self.remote {
+            Some(remote) => remote.resolve_parent_keys(keys).await,
+            None => Err(no_read_backend()),
+        }
+    }
+
+    /// Resolves every parent reachable from the collection with this key or unique name.
+    pub(crate) async fn collection_parents(&self, name: &str) -> Result<Vec<ResolvedParentItem>, IndexingSourceError> {
+        local_first!(self, service => service.resolve_collection_parents_by_name(name).await)
+    }
+
+    /// Enumerates every top-level parent item of the library.
+    pub(crate) async fn all_parents(&self) -> Result<Vec<ResolvedParentItem>, IndexingSourceError> {
+        local_first!(self, service => service.resolve_all_parent_items().await)
+    }
+
+    /// Reads the metadata of every attachment child without resolving or downloading its bytes.
+    pub(crate) async fn attachment_metadata(
+        &self,
+        parent: &ResolvedParentItem,
+    ) -> Result<Vec<AttachmentMetadataResolution>, IndexingSourceError> {
+        local_first!(self, service => service.resolve_attachment_metadata(self.library, parent).await)
+    }
+
+    /// Resolves a metadata record into a local path or a deferred web download. No bytes are
+    /// fetched.
+    pub(crate) async fn resolve_attachment_bytes(
+        &self,
+        metadata: &ResolvedAttachmentMetadata,
+    ) -> Result<ResolvedAttachmentTarget, IndexingSourceError> {
+        if metadata.freshness.library != self.library {
+            return Err(IndexingSourceError::Decode(
+                "attachment metadata does not belong to this configured library".to_owned(),
+            ));
+        }
+        let web_eligible = matches!(metadata.link_mode(), Some("imported_file" | "imported_url"));
         if let Some(local) = &self.local {
-            match local.resolve_parent_item(selector).await {
-                Ok(parent) => return Ok(parent),
-                Err(error) if self.remote.is_some() && indexing_read_may_fallback_to_web(&error) => {}
+            match local.resolve_attachment_bytes(metadata).await {
+                Ok(target) => return Ok(target),
+                Err(error) if web_eligible && self.remote.is_some() && may_fall_back(&error) => {}
                 Err(error) => return Err(error),
             }
         }
         match &self.remote {
-            Some(remote) => remote.resolve_parent_item(selector).await,
-            None => Err(indexing_no_read_backend()),
+            Some(remote) if web_eligible => remote.resolve_attachment_bytes(metadata).await,
+            _ => Err(IndexingSourceError::SourceUnavailable {
+                outcome: SourceOutcome::NotConfigured,
+            }),
+        }
+    }
+
+    /// Opens the web download of a target resolved to [`AttachmentSource::WebBinary`].
+    pub(crate) async fn open_web_stream(
+        &self,
+        target: &ResolvedAttachmentTarget,
+    ) -> Result<futures::stream::BoxStream<'static, Result<bytes::Bytes, std::io::Error>>, SourceOutcome> {
+        let valid = target.source == AttachmentSource::WebBinary
+            && target.freshness.library == self.library
+            && matches!(target.link_mode.as_deref(), Some("imported_file" | "imported_url"));
+        if !valid {
+            return Err(SourceOutcome::IncompatibleAttachment {
+                reason: "Web stream descriptor does not match an eligible stored attachment".to_owned(),
+            });
+        }
+        match &self.remote {
+            Some(remote) => remote.open_web_binary_stream(&target.freshness.attachment_key).await,
+            None => Err(SourceOutcome::NotConfigured),
         }
     }
 }
 
-fn indexing_no_read_backend() -> crate::zotero::indexing_service::IndexingSourceError {
-    crate::zotero::indexing_service::IndexingSourceError::Api(crate::zotero::transport::ZoteroApiError::Config(
+fn no_read_backend() -> IndexingSourceError {
+    IndexingSourceError::Api(crate::zotero::transport::ZoteroApiError::Config(
         "no usable Zotero indexing read backend".to_owned(),
     ))
 }
 
-fn indexing_read_may_fallback_to_web(error: &crate::zotero::indexing_service::IndexingSourceError) -> bool {
-    use crate::zotero::indexing_service::IndexingSourceError;
+/// Whether a failed local indexing read may be answered by the web API.
+fn may_fall_back(error: &IndexingSourceError) -> bool {
     use crate::zotero::transport::ZoteroApiError;
 
     fn api_failure_may_fallback(error: &ZoteroApiError) -> bool {
@@ -1063,241 +1125,15 @@ fn indexing_read_may_fallback_to_web(error: &crate::zotero::indexing_service::In
     match error {
         IndexingSourceError::Read(error) => api_failure_may_fallback(&error.0),
         IndexingSourceError::Api(error) => api_failure_may_fallback(error),
-        IndexingSourceError::Transport(_) => true,
         IndexingSourceError::SourceUnavailable {
             outcome,
-        } => source_outcome_may_fallback_to_web(outcome),
+        } => matches!(
+            outcome,
+            SourceOutcome::RetryablyUnavailable { .. }
+                | SourceOutcome::MissingBytes { .. }
+                | SourceOutcome::NotConfigured
+        ),
         _ => false,
-    }
-}
-
-fn source_outcome_may_fallback_to_web(outcome: &crate::zotero::indexing_source::SourceOutcome) -> bool {
-    use crate::zotero::indexing_source::SourceOutcome;
-    matches!(
-        outcome,
-        SourceOutcome::RetryablyUnavailable { .. } | SourceOutcome::MissingBytes { .. } | SourceOutcome::NotConfigured
-    )
-}
-
-// RPITIT signatures preserve the explicit `Send` contract required by the
-// runtime facade; writing `async fn` here would erase that bound.
-#[allow(clippy::manual_async_fn)]
-impl crate::zotero::indexing::IndexingSource for ZoteroDriver {
-    fn library(&self) -> crate::zotero::indexing_source::LibraryIdentity {
-        self.context.library
-    }
-
-    fn resolve_parent<'a>(
-        &'a self,
-        selector: &'a crate::zotero::indexing_source::ItemSelector,
-    ) -> impl Future<
-        Output = Result<
-            crate::zotero::indexing_source::ResolvedParentItem,
-            crate::zotero::indexing_service::IndexingSourceError,
-        >,
-    > + Send
-    + 'a {
-        async move { self.resolve_indexing_parent(selector).await }
-    }
-
-    fn resolve_parent_keys<'a>(
-        &'a self,
-        keys: &'a [String],
-    ) -> impl Future<
-        Output = Result<
-            Vec<crate::zotero::indexing_service::ParentKeyResolution>,
-            crate::zotero::indexing_service::IndexingSourceError,
-        >,
-    > + Send
-    + 'a {
-        async move {
-            use crate::zotero::indexing_service::IndexingSourceReads;
-            let local = match &self.local {
-                Some(local) => match local.resolve_parent_keys(keys).await {
-                    Ok(results) => Some(results),
-                    Err(error) if self.remote.is_some() && indexing_read_may_fallback_to_web(&error) => None,
-                    Err(error) => return Err(error),
-                },
-                None => None,
-            };
-            let Some(mut results) = local else {
-                return match &self.remote {
-                    Some(remote) => remote.resolve_parent_keys(keys).await,
-                    None => Err(indexing_no_read_backend()),
-                };
-            };
-            // Keys whose local read may fall back (missing locally, say) are read from the web
-            // API together; the others keep their local result.
-            let Some(remote) = &self.remote else {
-                return Ok(results);
-            };
-            let retry: Vec<String> = results
-                .iter()
-                .filter(|(_, result)| result.as_ref().is_err_and(indexing_read_may_fallback_to_web))
-                .map(|(key, _)| key.clone())
-                .collect();
-            if retry.is_empty() {
-                return Ok(results);
-            }
-            match remote.resolve_parent_keys(&retry).await {
-                Ok(remote_results) => {
-                    let mut remote_results: std::collections::HashMap<_, _> = remote_results.into_iter().collect();
-                    for (key, result) in &mut results {
-                        if let Some(remote_result) = remote_results.remove(key) {
-                            *result = remote_result;
-                        }
-                    }
-                }
-                Err(error) => tracing::warn!(%error, "web fallback for item keys failed; keeping the local results"),
-            }
-            Ok(results)
-        }
-    }
-
-    fn collection_parents<'a>(
-        &'a self,
-        name: &'a str,
-    ) -> impl Future<
-        Output = Result<
-            Vec<crate::zotero::indexing_source::ResolvedParentItem>,
-            crate::zotero::indexing_service::IndexingSourceError,
-        >,
-    > + Send
-    + 'a {
-        async move {
-            use crate::zotero::indexing_service::IndexingSourceReads;
-            if let Some(local) = &self.local {
-                match local.resolve_collection_parents_by_name(name).await {
-                    Ok(parents) => return Ok(parents),
-                    Err(error) if self.remote.is_some() && indexing_read_may_fallback_to_web(&error) => {}
-                    Err(error) => return Err(error),
-                }
-            }
-            match &self.remote {
-                Some(remote) => remote.resolve_collection_parents_by_name(name).await,
-                None => Err(indexing_no_read_backend()),
-            }
-        }
-    }
-
-    fn all_parents(
-        &self,
-    ) -> impl Future<
-        Output = Result<
-            Vec<crate::zotero::indexing_source::ResolvedParentItem>,
-            crate::zotero::indexing_service::IndexingSourceError,
-        >,
-    > + Send {
-        async move {
-            use crate::zotero::indexing_service::IndexingSourceReads;
-            if let Some(local) = &self.local {
-                match local.resolve_all_parent_items().await {
-                    Ok(parents) => return Ok(parents),
-                    Err(error) if self.remote.is_some() && indexing_read_may_fallback_to_web(&error) => {}
-                    Err(error) => return Err(error),
-                }
-            }
-            match &self.remote {
-                Some(remote) => remote.resolve_all_parent_items().await,
-                None => Err(indexing_no_read_backend()),
-            }
-        }
-    }
-
-    fn attachment_metadata<'a>(
-        &'a self,
-        parent: &'a crate::zotero::indexing_source::ResolvedParentItem,
-    ) -> impl Future<
-        Output = Result<
-            Vec<crate::zotero::indexing_service::AttachmentMetadataResolution>,
-            crate::zotero::indexing_service::IndexingSourceError,
-        >,
-    > + Send
-    + 'a {
-        async move {
-            use crate::zotero::indexing_service::IndexingSourceReads;
-            if let Some(local) = &self.local {
-                match local.resolve_attachment_metadata(self.context.library, parent).await {
-                    Ok(metadata) => return Ok(metadata),
-                    Err(error) if self.remote.is_some() && indexing_read_may_fallback_to_web(&error) => {}
-                    Err(error) => return Err(error),
-                }
-            }
-            match &self.remote {
-                Some(remote) => remote.resolve_attachment_metadata(self.context.library, parent).await,
-                None => Err(indexing_no_read_backend()),
-            }
-        }
-    }
-
-    fn resolve_attachment_bytes<'a>(
-        &'a self,
-        metadata: &'a crate::zotero::indexing_source::ResolvedAttachmentMetadata,
-    ) -> impl Future<
-        Output = Result<
-            crate::zotero::indexing_source::ResolvedAttachmentTarget,
-            crate::zotero::indexing_service::IndexingSourceError,
-        >,
-    > + Send
-    + 'a {
-        async move {
-            use crate::zotero::indexing_service::{IndexingSourceError, IndexingSourceReads};
-            use crate::zotero::indexing_source::SourceOutcome;
-
-            if metadata.freshness.library != self.context.library {
-                return Err(IndexingSourceError::Decode(
-                    "attachment metadata does not belong to this configured library".to_owned(),
-                ));
-            }
-            let web_eligible = matches!(metadata.link_mode(), Some("imported_file" | "imported_url"));
-            if let Some(local) = &self.local {
-                match local.resolve_attachment_bytes(metadata).await {
-                    Ok(target) => return Ok(target),
-                    Err(error)
-                        if web_eligible && self.remote.is_some() && indexing_read_may_fallback_to_web(&error) => {}
-                    Err(error) => return Err(error),
-                }
-            }
-            match &self.remote {
-                Some(remote) if web_eligible => remote.resolve_attachment_bytes(metadata).await,
-                Some(_) => Err(IndexingSourceError::SourceUnavailable {
-                    outcome: SourceOutcome::NotConfigured,
-                }),
-                None => Err(IndexingSourceError::SourceUnavailable {
-                    outcome: SourceOutcome::NotConfigured,
-                }),
-            }
-        }
-    }
-
-    fn open_web_stream<'a>(
-        &'a self,
-        target: &'a crate::zotero::indexing_source::ResolvedAttachmentTarget,
-    ) -> impl Future<
-        Output = Result<
-            futures::stream::BoxStream<'static, Result<bytes::Bytes, std::io::Error>>,
-            crate::zotero::indexing_source::SourceOutcome,
-        >,
-    > + Send
-    + 'a {
-        async move {
-            use crate::zotero::indexing_service::IndexingSourceReads;
-            use crate::zotero::indexing_source::{AttachmentSource, SourceOutcome};
-
-            let valid = matches!(target.source, AttachmentSource::WebBinary { .. })
-                && target.freshness.library == self.context.library
-                && target.media.is_pdf_extraction_target()
-                && matches!(target.link_mode.as_deref(), Some("imported_file" | "imported_url"));
-            if !valid {
-                return Err(SourceOutcome::IncompatibleAttachment {
-                    reason: "Web stream descriptor does not match an eligible stored attachment".to_owned(),
-                });
-            }
-            match &self.remote {
-                Some(remote) => remote.open_web_binary_stream(&target.key).await,
-                None => Err(SourceOutcome::NotConfigured),
-            }
-        }
     }
 }
 

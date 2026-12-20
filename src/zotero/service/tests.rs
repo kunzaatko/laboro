@@ -218,7 +218,7 @@ async fn read_methods_route_through_gateway_and_return_expected_shapes() {
     let search_params = SearchParams {
         query: "gateway",
         qmode: None,
-        collection_keys: &[],
+        collection_key: None,
         tags_all: &[],
         tags_any: &[],
         item_types: &[],
@@ -232,7 +232,8 @@ async fn read_methods_route_through_gateway_and_return_expected_shapes() {
     assert_eq!(search.data.len(), 1);
     assert_eq!(search.data[0].key, "SRCHAB23");
 
-    let children = service.get_item_children("JTEMAB23").await.expect("get_item_children should succeed");
+    let children =
+        service.get_item_children_filtered("JTEMAB23", None).await.expect("get_item_children should succeed");
     assert_eq!(children.data.len(), 1);
     assert_eq!(children.data[0].key, "CHLDAB23");
 
@@ -677,7 +678,7 @@ async fn shared_single_client_throttles_many_distinct_service_callers_concurrent
         let local = local.clone();
         joins.push(tokio::spawn(async move {
             barrier.wait().await;
-            local.get_item_children("JKLM2345").await.map(|_| ()).map_err(|e| e.to_string())
+            local.get_item_children_filtered("JKLM2345", None).await.map(|_| ()).map_err(|e| e.to_string())
         }));
     }
     {
@@ -725,7 +726,7 @@ async fn shared_single_client_throttles_many_distinct_service_callers_concurrent
         let remote = remote.clone();
         joins.push(tokio::spawn(async move {
             barrier.wait().await;
-            remote.get_item_children("NPQR2345").await.map(|_| ()).map_err(|e| e.to_string())
+            remote.get_item_children_filtered("NPQR2345", None).await.map(|_| ()).map_err(|e| e.to_string())
         }));
     }
     {

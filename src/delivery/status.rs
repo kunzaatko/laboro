@@ -25,7 +25,6 @@ use crate::semantic::qdrant::{self, CollectionSize, CollectionStatus, QdrantStor
 use crate::semantic::sync::{self, Coverage};
 use crate::semantic::usage::{Key, Kind, PriceBook, Recorded, Tally};
 use crate::text::safe_text;
-use crate::zotero::driver::ZoteroDriver;
 
 /// One section: its facts, or the error that prevented gathering them.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -555,7 +554,7 @@ async fn qdrant_status(
 /// reads what each index's points record in `index.usage` and counts the pages left to embed.
 async fn coverage(
     resolved: &ResolvedConfig,
-    service: &ExtractService<ZoteroDriver>,
+    service: &ExtractService,
     plan: &ExtractPlan,
     store: &QdrantStore,
     indexes: &[IndexConfig],

@@ -155,8 +155,8 @@ fn key<K: for<'a> TryFrom<&'a str>>(key: &str) -> Result<K, ZoteroApiError> {
 /// The page size requested from Zotero: the caller's limit (default [`DEFAULT_PAGE_SIZE`]) clamped
 /// to 1..=[`MAX_PAGE_SIZE`].
 pub(crate) fn page_size(limit: Option<usize>) -> NonZeroU64 {
-    let limit = limit.unwrap_or(DEFAULT_PAGE_SIZE).min(MAX_PAGE_SIZE);
-    NonZeroU64::new(limit as u64).unwrap_or(NonZeroU64::MIN)
+    let limit = limit.unwrap_or(DEFAULT_PAGE_SIZE).clamp(1, MAX_PAGE_SIZE);
+    NonZeroU64::MIN.saturating_add(limit as u64 - 1)
 }
 
 impl<TClient> ZoteroService<TClient>
@@ -459,15 +459,6 @@ where
         Ok((bundles, failures, warnings, library_version))
     }
 
-    /// Retrieves the child items (notes, attachments) of a parent item.
-    ///
-    /// Uses the active library identity stored in the service.
-    ///
-    /// Used by `zotero_get_items` with `include` expansions.
-    pub async fn get_item_children(&self, item_key: &str) -> Result<VersionedResponse<Vec<types::Item>>, ReadError> {
-        self.get_item_children_filtered(item_key, None).await
-    }
-
     /// Retrieves child items of a parent item, optionally filtered by item type.
     ///
     /// Used to list the attachments of an item.
@@ -498,12 +489,8 @@ where
         Ok(Self::versioned(rv))
     }
 
-    /// Performs a Zotero-native metadata search for items.
-    ///
-    /// This is the local-API `q` search, distinct from semantic retrieval
-    /// (Qdrant) — see `ARCHITECTURE.md` invariant #8.
-    ///
-    /// Uses the active library identity stored in the service.
+    /// A plain `q` search (tests only; the tools use [`Self::search_items_advanced`]).
+    #[cfg(test)]
     pub async fn search_items(&self, query: &str) -> Result<VersionedResponse<Vec<types::Item>>, ReadError> {
         let rv = self
             .call(RequestClass::get(), |r| async move {
@@ -520,10 +507,8 @@ where
     /// It supports query text, search mode, collection/tag/item-type filters,
     /// sort, and offset-based pagination.
     ///
-    /// If `collection_keys` is non-empty, the search routes through
-    /// `/collections/<key>/items` using the first key to apply the collection
-    /// filter server-side. Multiple collection keys are not supported in v1 —
-    /// the handler adds a warning if more than one key is provided.
+    /// With a `collection_key`, the search routes through `/collections/<key>/items`, which takes
+    /// no `includeTrashed`.
     pub(crate) async fn search_items_advanced(
         &self,
         params: &SearchParams<'_>,
@@ -543,7 +528,7 @@ where
         } = *params;
 
         // Route through collection-scoped endpoint if at least one collection key is given.
-        if let Some(ck) = params.collection_keys.first() {
+        if let Some(ck) = params.collection_key {
             let ck = key::<types::ListCollectionItemsCollectionKey>(ck)?;
             let rv = self
                 .call(RequestClass::get(), |r| {
@@ -570,7 +555,6 @@ where
                         if !tag_query.is_empty() {
                             builder = builder.tag(tag_query);
                         }
-                        // include_trashed is not supported on the collection-scoped endpoint.
                         if let Some(field) = sort_field {
                             builder = builder.sort(field);
                         }
@@ -626,23 +610,8 @@ where
         Self::versioned_items(rv)
     }
 
-    /// Lists all collections in the library.
-    ///
-    /// Uses the active library identity stored in the service.
-    pub async fn list_collections(&self) -> Result<VersionedResponse<Vec<types::Collection>>, ReadError> {
-        let rv = self
-            .call(RequestClass::get(), |r| async move {
-                r.sdk.list_collections().library_type(r.lt).library_id(r.id).zotero_api_version(3).send().await
-            })
-            .await?;
-        Self::versioned_collections(rv)
-    }
-
-    /// Lists the items in a collection.
-    ///
-    /// Uses the active library identity stored in the service.
-    ///
-    /// Used by `zotero_list_collections` with scope expansion (group 2).
+    /// Lists the items in a collection (tests only).
+    #[cfg(test)]
     pub async fn get_collection_items(
         &self,
         collection_key: &str,
@@ -666,9 +635,8 @@ where
         Ok(Self::versioned(rv))
     }
 
-    /// Lists all tags in the library.
-    ///
-    /// Uses the active library identity stored in the service.
+    /// Lists all tags in the library (tests only; the tools use [`Self::list_tags_paged`]).
+    #[cfg(test)]
     pub async fn list_tags(&self) -> Result<VersionedResponse<Vec<types::Tag>>, ReadError> {
         let rv = self
             .call(RequestClass::get(), |r| async move {
@@ -689,9 +657,7 @@ where
     ) -> Result<VersionedResponse<Vec<types::Tag>>, ReadError> {
         let (page_limit, start) = (page_size(params.limit), params.offset);
 
-        // Route through collection-scoped endpoint if a collection key is given.
-        // Note: ListCollectionTags does not support q/prefix filtering; prefix
-        // filtering is applied client-side by the caller if needed.
+        // The collection-scoped endpoint takes no `q`: the handler rejects a prefix with a collection.
         if let Some(ck) = params.collection_key {
             let ck = key::<types::ListCollectionTagsCollectionKey>(ck)?;
             let rv = self

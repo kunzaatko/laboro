@@ -46,7 +46,6 @@ use crate::semantic::progress::{Change, Lane, Level as LogLevel, Progress, Row, 
 use crate::semantic::qdrant::{IndexedAttachment, IndexedState, Point, QdrantStore, VectorSchema, VectorValue};
 use crate::semantic::usage::{self, EnrichmentUsage, Key, Kind, Ledger, Tally, VectorUsage};
 use crate::text::safe_text;
-use crate::zotero::indexing::IndexingSource;
 use crate::zotero::indexing_source::LibraryIdentity;
 
 /// A deletion set larger than this and larger than half of the indexed attachments needs `--force`.
@@ -962,8 +961,8 @@ pub(crate) async fn index_state(store: &QdrantStore) -> anyhow::Result<IndexedSt
 
 /// Runs a sync (or its dry run) and reports each target through `progress`. `store` is the Qdrant
 /// connection; each index uses its own collection on it.
-pub(crate) async fn run<S: IndexingSource>(
-    service: &ExtractService<S>,
+pub(crate) async fn run(
+    service: &ExtractService,
     store: &QdrantStore,
     settings: &Settings<'_>,
     selectors: &SelectorUnion,
@@ -1281,8 +1280,8 @@ fn endpoint_key(endpoint: &str, model: &str, index: Option<&str>, vector: Option
 
 /// The targets' weights: pages for the ones to embed, one unit for metadata updates. `enrich`
 /// tells whether embedded targets are enriched first.
-async fn weigh<S: IndexingSource>(
-    service: &ExtractService<S>,
+async fn weigh(
+    service: &ExtractService,
     targets: &[(TargetId, &Planned<'_>)],
     enrich: bool,
     progress: &dyn Progress,
@@ -1769,8 +1768,8 @@ impl Valued {
 }
 
 /// The services and plan one write run shares between its targets.
-struct Run<'a, S> {
-    service: &'a ExtractService<S>,
+struct Run<'a> {
+    service: &'a ExtractService,
     /// One per index, aligned with [`Settings::indexes`].
     stores: &'a [QdrantStore],
     composer: Composer<'a>,
@@ -1800,7 +1799,7 @@ impl TargetContext<'_> {
     }
 }
 
-impl<S: IndexingSource> Run<'_, S> {
+impl Run<'_> {
     fn failed(&self, id: TargetId, started: Instant, error: anyhow::Error) -> Finished {
         Finished {
             id,

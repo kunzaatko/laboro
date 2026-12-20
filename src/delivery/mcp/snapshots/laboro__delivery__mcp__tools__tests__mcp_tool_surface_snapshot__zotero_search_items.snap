@@ -11,25 +11,17 @@ expression: definition
         "additionalProperties": false,
         "description": "Filters for item search.",
         "properties": {
-          "collection_keys": {
-            "default": [],
-            "description": "Restrict to items in these collections.",
-            "items": {
-              "type": "string"
-            },
-            "type": "array"
-          },
-          "has_attachments": {
+          "collection_key": {
             "default": null,
-            "description": "Only items with attachments. Not yet implemented in v1.",
+            "description": "Only items in this collection (collection key).",
             "type": [
-              "boolean",
+              "string",
               "null"
             ]
           },
           "include_trashed": {
             "default": false,
-            "description": "Include trashed items.",
+            "description": "Include trashed items; not with `collection_key`.",
             "type": "boolean"
           },
           "item_types": {

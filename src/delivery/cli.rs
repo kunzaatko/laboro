@@ -1051,7 +1051,7 @@ async fn zotero_driver(resolved: &ResolvedConfig) -> anyhow::Result<ZoteroDriver
 pub(super) async fn extract_service(
     resolved: &ResolvedConfig,
     with_mineru_key: bool,
-) -> anyhow::Result<ExtractService<ZoteroDriver>> {
+) -> anyhow::Result<ExtractService> {
     let source = zotero_driver(resolved).await?;
     // Dry runs never contact MinerU, so they do not require its key.
     let mineru_key = if with_mineru_key {

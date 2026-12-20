@@ -12,7 +12,7 @@ expression: definition
         "description": "Filters for tag listing.",
         "properties": {
           "collection_key": {
-            "description": "Only tags used in this collection (collection key).",
+            "description": "Only tags used in this collection (collection key); not with `prefix`.",
             "type": [
               "string",
               "null"
