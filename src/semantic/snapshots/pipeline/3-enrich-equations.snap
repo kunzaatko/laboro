@@ -7,7 +7,7 @@ expression: text
 system prompt:
 You describe the equations, figures and tables of scientific documents for a search index. Answer in plain sentences: no preamble, no list, no Markdown and no LaTeX.
 
-=== Equation (1) (element 0) · chunk 9 · model gemma4:e2b ===
+=== Equation (1) (element 0) · chunk 8 · model gemma4:e2b ===
 Document title: An LED-Based structured illumination microscope using a digital micromirror device and GPU accelerated image reconstruction
 Section: 2 Theory of structured illumination microscopy
 Element: Equation (1)
@@ -34,7 +34,7 @@ D (\boldsymbol {r}) = [ E _ {m} (\boldsymbol {r}) \otimes P S F (\boldsymbol {r}
 
 State in plain sentences what these equations express: the quantity each one defines, computes or constrains and what it depends on, and what each symbol means, as the context defines it. Write formulas in words, without LaTeX. At most four sentences.
 
-=== Equation (2) (element 1) · chunk 9 · model gemma4:e2b ===
+=== Equation (2) (element 1) · chunk 8 · model gemma4:e2b ===
 Document title: An LED-Based structured illumination microscope using a digital micromirror device and GPU accelerated image reconstruction
 Section: 2 Theory of structured illumination microscopy
 Element: Equation (2)
@@ -69,7 +69,7 @@ $$\tilde {E} _ {m} (\boldsymbol {k})
 
 State in plain sentences what these equations express: the quantity each one defines, computes or constrains and what it depends on, and what each symbol means, as the context defines it. Write formulas in words, without LaTeX. At most four sentences.
 
-=== Equation (3) (element 2) · chunk 9 · model gemma4:e2b ===
+=== Equation (3) (element 2) · chunk 8 · model gemma4:e2b ===
 Document title: An LED-Based structured illumination microscope using a digital micromirror device and GPU accelerated image reconstruction
 Section: 2 Theory of structured illumination microscopy
 Element: Equation (3)
@@ -108,7 +108,7 @@ E _ {m} (\boldsymbol {r}) = I (\boldsymbol {r}) \cdot S (\boldsymbol {r}),\tag{3
 
 State in plain sentences what these equations express: the quantity each one defines, computes or constrains and what it depends on, and what each symbol means, as the context defines it. Write formulas in words, without LaTeX. At most four sentences.
 
-=== Equation (4) (element 3) · chunk 10 · model gemma4:e2b ===
+=== Equation (4) (element 3) · chunk 9 · model gemma4:e2b ===
 Document title: An LED-Based structured illumination microscope using a digital micromirror device and GPU accelerated image reconstruction
 Section: 2 Theory of structured illumination microscopy
 Element: Equation (4)
@@ -147,7 +147,7 @@ According to Eq 6, all spatial frequency components of the image detected by the
 
 State in plain sentences what these equations express: the quantity each one defines, computes or constrains and what it depends on, and what each symbol means, as the context defines it. Write formulas in words, without LaTeX. At most four sentences.
 
-=== Equation (5) (element 4) · chunk 10 · model gemma4:e2b ===
+=== Equation (5) (element 4) · chunk 9 · model gemma4:e2b ===
 Document title: An LED-Based structured illumination microscope using a digital micromirror device and GPU accelerated image reconstruction
 Section: 2 Theory of structured illumination microscopy
 Element: Equation (5)
@@ -184,7 +184,7 @@ According to Eq 6, all spatial frequency components of the image detected by the
 
 State in plain sentences what these equations express: the quantity each one defines, computes or constrains and what it depends on, and what each symbol means, as the context defines it. Write formulas in words, without LaTeX. At most four sentences.
 
-=== Equation (6) (element 5) · chunk 10 · model gemma4:e2b ===
+=== Equation (6) (element 5) · chunk 9 · model gemma4:e2b ===
 Document title: An LED-Based structured illumination microscope using a digital micromirror device and GPU accelerated image reconstruction
 Section: 2 Theory of structured illumination microscopy
 Element: Equation (6)
@@ -221,7 +221,7 @@ where $k_{\theta}$ and φ are the magnitude of the frequency vector and initial 
 
 State in plain sentences what these equations express: the quantity each one defines, computes or constrains and what it depends on, and what each symbol means, as the context defines it. Write formulas in words, without LaTeX. At most four sentences.
 
-=== Equation (7) (element 6) · chunk 10 · model gemma4:e2b ===
+=== Equation (7) (element 6) · chunk 9 · model gemma4:e2b ===
 Document title: An LED-Based structured illumination microscope using a digital micromirror device and GPU accelerated image reconstruction
 Section: 2 Theory of structured illumination microscopy
 Element: Equation (7)
@@ -250,7 +250,7 @@ I (\boldsymbol {r}) = I _ {0} \left[ 1 + m \cos \left(2 \pi \boldsymbol {k} _ {\
 
 State in plain sentences what these equations express: the quantity each one defines, computes or constrains and what it depends on, and what each symbol means, as the context defines it. Write formulas in words, without LaTeX. At most four sentences.
 
-=== Equation (8) (element 8) · chunk 12 · model gemma4:e2b ===
+=== Equation (8) (element 8) · chunk 11 · model gemma4:e2b ===
 Document title: An LED-Based structured illumination microscope using a digital micromirror device and GPU accelerated image reconstruction
 Section: 2 Theory of structured illumination microscopy
 Element: Equation (8)
@@ -277,7 +277,7 @@ $$\tilde {D} (\boldsymbol {k}) = I _ {0} \Big [ \tilde {S} (\boldsymbol {k}) + \
 
 State in plain sentences what these equations express: the quantity each one defines, computes or constrains and what it depends on, and what each symbol means, as the context defines it. Write formulas in words, without LaTeX. At most four sentences.
 
-=== Equation (9) (element 9) · chunk 12 · model gemma4:e2b ===
+=== Equation (9) (element 9) · chunk 11 · model gemma4:e2b ===
 Document title: An LED-Based structured illumination microscope using a digital micromirror device and GPU accelerated image reconstruction
 Section: 2 Theory of structured illumination microscopy
 Element: Equation (9)
@@ -302,7 +302,7 @@ Here, the first term, $I_0\tilde{S} (\pmb {k})$ , corresponds to the frequency s
 
 State in plain sentences what these equations express: the quantity each one defines, computes or constrains and what it depends on, and what each symbol means, as the context defines it. Write formulas in words, without LaTeX. At most four sentences.
 
-=== Equations (10a), (10b) (element 10) · chunk 14 · model gemma4:e2b ===
+=== Equations (10a), (10b) (element 10) · chunk 13 · model gemma4:e2b ===
 Document title: An LED-Based structured illumination microscope using a digital micromirror device and GPU accelerated image reconstruction
 Section: 2 Theory of structured illumination microscopy
 Element: Equations (10a), (10b)
@@ -324,7 +324,7 @@ M = \left[ \begin{array}{c c c} 1 & \frac {m}{2} e ^ {i \varphi_ {1}} & \frac {m
 
 State in plain sentences what these equations express: the quantity each one defines, computes or constrains and what it depends on, and what each symbol means, as the context defines it. Write formulas in words, without LaTeX. At most four sentences.
 
-=== Equation (11) (element 11) · chunk 15 · model gemma4:e2b ===
+=== Equation (11) (element 11) · chunk 14 · model gemma4:e2b ===
 Document title: An LED-Based structured illumination microscope using a digital micromirror device and GPU accelerated image reconstruction
 Section: 2 Theory of structured illumination microscopy
 Element: Equation (11)
@@ -345,7 +345,7 @@ When the modulated raw images are multiplied by the inverse of the M matrix, the
 
 State in plain sentences what these equations express: the quantity each one defines, computes or constrains and what it depends on, and what each symbol means, as the context defines it. Write formulas in words, without LaTeX. At most four sentences.
 
-=== Equation (element 13) · chunk 21 · model gemma4:e2b ===
+=== Equation (element 13) · chunk 20 · model gemma4:e2b ===
 Document title: An LED-Based structured illumination microscope using a digital micromirror device and GPU accelerated image reconstruction
 Section: 4 Estimation of the experimental parameters and SIM reconstruction > 4.1 Estimation of experimental phase shift
 Element: Equation
@@ -370,7 +370,7 @@ Fig 3. Generating SIM illumination patterns with the DMD chip. (a) Representatio
 
 State in plain sentences what these equations express: the quantity each one defines, computes or constrains and what it depends on, and what each symbol means, as the context defines it. Write formulas in words, without LaTeX. At most four sentences.
 
-=== Equation (element 14) · chunk 21 · model gemma4:e2b ===
+=== Equation (element 14) · chunk 20 · model gemma4:e2b ===
 Document title: An LED-Based structured illumination microscope using a digital micromirror device and GPU accelerated image reconstruction
 Section: 4 Estimation of the experimental parameters and SIM reconstruction > 4.1 Estimation of experimental phase shift
 Element: Equation
@@ -395,7 +395,7 @@ Fig 3. Generating SIM illumination patterns with the DMD chip. (a) Representatio
 
 State in plain sentences what these equations express: the quantity each one defines, computes or constrains and what it depends on, and what each symbol means, as the context defines it. Write formulas in words, without LaTeX. At most four sentences.
 
-=== Equation (12) (element 16) · chunk 23 · model gemma4:e2b ===
+=== Equation (12) (element 16) · chunk 22 · model gemma4:e2b ===
 Document title: An LED-Based structured illumination microscope using a digital micromirror device and GPU accelerated image reconstruction
 Section: 4 Estimation of the experimental parameters and SIM reconstruction > 4.1 Estimation of experimental phase shift
 Element: Equation (12)
@@ -422,7 +422,7 @@ The fluorescence images that reveal these 2D spatial frequency spectra following
 
 State in plain sentences what these equations express: the quantity each one defines, computes or constrains and what it depends on, and what each symbol means, as the context defines it. Write formulas in words, without LaTeX. At most four sentences.
 
-=== Equations (13a), (13b) (element 18) · chunk 26 · model gemma4:e2b ===
+=== Equations (13a), (13b) (element 18) · chunk 25 · model gemma4:e2b ===
 Document title: An LED-Based structured illumination microscope using a digital micromirror device and GPU accelerated image reconstruction
 Section: 4 Estimation of the experimental parameters and SIM reconstruction > 4.2 Estimation of experimental spatial frequency vector of an illumination pattern
 Element: Equations (13a), (13b)
@@ -448,7 +448,7 @@ $$\tilde {D} _ {n - f i l t e r e d} (\boldsymbol {k}) = \frac {\left(O T F (\bo
 
 State in plain sentences what these equations express: the quantity each one defines, computes or constrains and what it depends on, and what each symbol means, as the context defines it. Write formulas in words, without LaTeX. At most four sentences.
 
-=== Equation (14) (element 19) · chunk 27 · model gemma4:e2b ===
+=== Equation (14) (element 19) · chunk 26 · model gemma4:e2b ===
 Document title: An LED-Based structured illumination microscope using a digital micromirror device and GPU accelerated image reconstruction
 Section: 4 Estimation of the experimental parameters and SIM reconstruction > 4.2 Estimation of experimental spatial frequency vector of an illumination pattern
 Element: Equation (14)
@@ -473,7 +473,7 @@ where σ is a small positive constant that prevents division by zero error. Afte
 
 State in plain sentences what these equations express: the quantity each one defines, computes or constrains and what it depends on, and what each symbol means, as the context defines it. Write formulas in words, without LaTeX. At most four sentences.
 
-=== Equation (15) (element 20) · chunk 28 · model gemma4:e2b ===
+=== Equation (15) (element 20) · chunk 27 · model gemma4:e2b ===
 Document title: An LED-Based structured illumination microscope using a digital micromirror device and GPU accelerated image reconstruction
 Section: 4 Estimation of the experimental parameters and SIM reconstruction > 4.3 SIM reconstruction
 Element: Equation (15)
@@ -496,7 +496,7 @@ $$S _ {s} (\boldsymbol {r}) = \mathcal {F} ^ {
 
 State in plain sentences what these equations express: the quantity each one defines, computes or constrains and what it depends on, and what each symbol means, as the context defines it. Write formulas in words, without LaTeX. At most four sentences.
 
-=== Equation (16) (element 21) · chunk 28 · model gemma4:e2b ===
+=== Equation (16) (element 21) · chunk 27 · model gemma4:e2b ===
 Document title: An LED-Based structured illumination microscope using a digital micromirror device and GPU accelerated image reconstruction
 Section: 4 Estimation of the experimental parameters and SIM reconstruction > 4.3 SIM reconstruction
 Element: Equation (16)

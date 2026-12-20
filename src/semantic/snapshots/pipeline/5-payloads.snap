@@ -3,7 +3,7 @@ source: src/semantic/pipeline_snapshots.rs
 expression: "render_payloads(&points, &chunks)"
 ---
 
-=== chunk 11 · point 02db4f2c-440b-5c2b-93bc-523ac8819633 ===
+=== chunk 10 · point 4b866784-f11e-5800-9990-e6b782d8a17e ===
 vectors: body, keywords
 {
   "chunk": {
@@ -30,18 +30,18 @@ vectors: body, keywords
         "page": 3
       }
     ],
-    "count": 59,
+    "count": 58,
     "element_descriptions": [
       "Figure 1: [stub description of Figure 1 (element 7)]"
     ],
-    "enrichment": "[stub context note for chunk 11]",
+    "enrichment": "[stub context note for chunk 10]",
     "heading_path": [
       "2 Theory of structured illumination microscopy"
     ],
     "images": [
       "images/page_2_image_8.jpg"
     ],
-    "ordinal": 11,
+    "ordinal": 10,
     "pages": [
       3
     ],
@@ -49,7 +49,7 @@ vectors: body, keywords
     "text": "Fig 1. Exemplary illumination patterns created in 3 different orientations $\\theta_{1}=0^{\\circ},\\theta_{2}=120^{\\circ},\\theta_{3}=60^{\\circ}$ with the same phase value of $\\varphi = 120^{\\circ}$ [https://doi.org/10.1371/journal.pone.0273990.g001](https://doi.org/10.1371/journal.pone.0273990.g001)"
   },
   "index": {
-    "chunk_id": "02db4f2c-440b-5c2b-93bc-523ac8819633",
+    "chunk_id": "4b866784-f11e-5800-9990-e6b782d8a17e",
     "chunker_version": "6",
     "fingerprint": "<fingerprint>",
     "indexed_at": "<indexed_at>",
@@ -108,7 +108,7 @@ vectors: body, keywords
   }
 }
 
-=== Figure 1 (element 7) · chunk 11 · point 892b79ad-c4fd-5c58-b590-29ff41e4d993 ===
+=== Figure 1 (element 7) · chunk 10 · point 892b79ad-c4fd-5c58-b590-29ff41e4d993 ===
 vectors: figure_images, figures
 {
   "element": {
@@ -132,7 +132,7 @@ vectors: figure_images, figures
     "page": 3
   },
   "index": {
-    "chunk_id": "02db4f2c-440b-5c2b-93bc-523ac8819633",
+    "chunk_id": "4b866784-f11e-5800-9990-e6b782d8a17e",
     "chunker_version": "6",
     "fingerprint": "<fingerprint>",
     "indexed_at": "<indexed_at>",

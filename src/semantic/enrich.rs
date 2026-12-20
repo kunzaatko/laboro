@@ -4,7 +4,8 @@
 //! writes one note per chunk that situates it in its document ([`Chunk::enrichment`]); the
 //! `equations`, `figures` and `tables` targets write one description per element of their kind
 //! ([`Element::description`]), which the element's point and its chunk (`element_descriptions`)
-//! both use. Bibliography chunks and their elements are never enriched.
+//! both use. Bibliography chunks and their elements are never enriched, and front-matter chunks get
+//! no context note.
 //!
 //! One `POST {base_url}/chat/completions` per output (temperature 0, the model's
 //! `reasoning_effort` when set, bearer key only when configured). A figure described by a `vision`
@@ -314,8 +315,9 @@ impl Enricher {
         self.clients.values().map(|client| client.model.concurrency.max(1)).sum()
     }
 
-    /// Sets `enrichment` on every non-bibliography chunk with the `context` target and
-    /// `description` on every element of a non-bibliography chunk whose kind has a target.
+    /// Sets `enrichment` on every chunk outside the bibliography and the front matter with the
+    /// `context` target and `description` on every element of a non-bibliography chunk whose kind
+    /// has a target.
     /// `images` holds the result ZIP's images by entry name; a figure whose image is missing is
     /// described from its caption. Requests run concurrently within each model's shared limit.
     /// `progress` sees one [`Lane::Enrich`] unit per output: [`Progress::working`] and
@@ -334,7 +336,7 @@ impl Enricher {
             .enumerate()
             .filter(|(_, chunk)| !chunk.bibliography)
             .flat_map(|(index, chunk)| {
-                let context = enabled(Target::Context).then_some(Item::Chunk(index));
+                let context = (enabled(Target::Context) && !chunk.front_matter).then_some(Item::Chunk(index));
                 let elements = chunk.elements.iter().enumerate().filter_map(move |(element, value)| {
                     let target = Target::of(value.kind);
                     enabled(target).then_some(Item::Element {
@@ -784,6 +786,7 @@ mod tests {
             images: Vec::new(),
             ordinal: 0,
             bibliography: false,
+            front_matter: false,
             references: Vec::new(),
             enrichment: None,
             units: Vec::new(),
@@ -945,6 +948,10 @@ mod tests {
                 bibliography: true,
                 ..chunk("[1] Ref", &["ref_text"], &["References"])
             },
+            Chunk {
+                front_matter: true,
+                ..chunk("A Paper\n\nAuthors.", &["doc_title", "text"], &[])
+            },
         ];
         let enriched = enricher(&server, &[Target::Context], dir.path(), Some("secret"))
             .enrich("Paper", &mut chunks, &no_images(), 0, &NoProgress)
@@ -953,6 +960,7 @@ mod tests {
         mock.assert_calls(1);
         assert_eq!(chunks[0].enrichment.as_deref(), Some("It defines x."));
         assert_eq!(chunks[1].enrichment, None, "bibliography is not enriched");
+        assert_eq!(chunks[2].enrichment, None, "front matter gets no context note");
         assert_eq!(enriched.spent[&Target::Context].priced.unreported, 1, "the mock reports no usage");
         assert_eq!(enriched.usage[0].get(&Target::Context), Some(&EnrichmentUsage::default()), "known to be unknown");
         assert!(enriched.usage[1].is_empty());

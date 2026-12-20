@@ -306,6 +306,9 @@ fn render_chunks(chunks: &[Chunk], index: &IndexConfig) -> String {
         if chunk.bibliography {
             let _ = writeln!(out, "bibliography: yes");
         }
+        if chunk.front_matter {
+            let _ = writeln!(out, "front matter: yes");
+        }
         let elements: Vec<String> = chunk
             .elements
             .iter()

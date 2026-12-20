@@ -356,6 +356,8 @@ fn assemble<'a>(prefix: &'a str, sep: &str, parts: impl Iterator<Item = &'a str>
 pub(super) struct Section {
     pub(super) path: Vec<String>,
     pub(super) bibliography: bool,
+    /// The front matter: what precedes the body of a document that opens with its title.
+    pub(super) front_matter: bool,
     pub(super) units: Vec<Unit>,
 }
 
@@ -433,6 +435,7 @@ fn equation_number(text: &str) -> Option<String> {
 
 /// Builds the sections of a document: the element policy applied to every block.
 pub(super) fn build_sections(document: &Document, config: &ChunkingConfig) -> Vec<Section> {
+    let body = front_matter_end(document, config);
     let mut builder = Builder {
         config,
         sections: Vec::new(),
@@ -440,14 +443,54 @@ pub(super) fn build_sections(document: &Document, config: &ChunkingConfig) -> Ve
         units: Vec::new(),
         open_statement: false,
         after_equation: false,
+        front_matter: body.is_some(),
     };
-    for page in &document.pages {
-        for block in &page.blocks {
+    for (page_index, page) in document.pages.iter().enumerate() {
+        for (block_index, block) in page.blocks.iter().enumerate() {
+            if builder.front_matter && body == Some((page_index, block_index)) {
+                builder.flush();
+                builder.front_matter = false;
+            }
             builder.push(page.page_idx + 1, block);
         }
     }
     builder.flush();
     builder.sections
+}
+
+/// Where the body starts when the document opens with its title (no heading before its first
+/// `doc_title`): `(page, block)` of the first heading of the title's page, of an abstract heading
+/// after it on that page, or of the first block after that page; `(pages, 0)` when nothing follows.
+/// What precedes it is the front matter. `None` when the document does not open with a title.
+fn front_matter_end(document: &Document, config: &ChunkingConfig) -> Option<(usize, usize)> {
+    let kept = document.pages.iter().enumerate().flat_map(|(page_index, page)| {
+        page.blocks.iter().enumerate().map(move |(block_index, block)| (page_index, block_index, block))
+    });
+    let mut title_page = None;
+    let mut first_heading = None;
+    for (page_index, block_index, block) in kept {
+        if config.drop.contains(&block.block_type) {
+            continue;
+        }
+        let heading = (block.block_type == "paragraph_title").then(|| clean_heading(&block.content));
+        let heading = heading.filter(|title| !title.is_empty());
+        match (title_page, heading) {
+            (None, Some(_)) => return None,
+            (None, None) => {
+                if block.block_type == "doc_title" {
+                    title_page = Some(page_index);
+                }
+            }
+            (Some(title), _) if title != page_index => return Some(first_heading.unwrap_or((page_index, block_index))),
+            (Some(_), Some(heading)) => match first_heading {
+                None => first_heading = Some((page_index, block_index)),
+                Some(_) if is_abstract_heading(&heading) => return Some((page_index, block_index)),
+                Some(_) => {}
+            },
+            (Some(_), None) => {}
+        }
+    }
+    title_page.map(|_| first_heading.unwrap_or((document.pages.len(), 0)))
 }
 
 struct Builder<'a> {
@@ -461,6 +504,8 @@ struct Builder<'a> {
     open_statement: bool,
     /// The last kept block was a display equation with LaTeX: a next one continues its run.
     after_equation: bool,
+    /// Blocks are front matter: titles in it are text and open no section.
+    front_matter: bool,
 }
 
 impl Builder<'_> {
@@ -470,6 +515,17 @@ impl Builder<'_> {
             return;
         }
         let after_equation = std::mem::take(&mut self.after_equation);
+        if self.front_matter && matches!(block_type, "doc_title" | "paragraph_title") {
+            let title = clean_heading(&block.content);
+            if !title.is_empty() {
+                let line = Block {
+                    content: title,
+                    ..block.clone()
+                };
+                self.text(page, &line, false);
+            }
+            return;
+        }
         match block_type {
             "doc_title" => {
                 self.flush();
@@ -520,6 +576,7 @@ impl Builder<'_> {
         self.sections.push(Section {
             path,
             bibliography,
+            front_matter: self.front_matter,
             units: join_proofs(units, self.config.max_chars),
         });
     }
@@ -994,6 +1051,11 @@ const BIBLIOGRAPHY_HEADINGS: &[&str] =
 
 pub(super) fn is_bibliography_heading(heading: &str) -> bool {
     BIBLIOGRAPHY_HEADINGS.contains(&normalized_heading(heading).as_str())
+}
+
+/// Whether a heading (lowercase, numbering removed) is `abstract` or `summary`.
+fn is_abstract_heading(heading: &str) -> bool {
+    matches!(normalized_heading(heading).as_str(), "abstract" | "summary")
 }
 
 /// Lowercased heading without leading arabic (`7.`, `2.1`) or roman (`VII.`) numbering.

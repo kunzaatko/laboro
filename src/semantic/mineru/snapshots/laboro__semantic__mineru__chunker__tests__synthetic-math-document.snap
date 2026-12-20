@@ -6,10 +6,11 @@ expression: "summary(&chunk_document(&synthetic, &ChunkingConfig::default()), 40
   {
     "bibliography": false,
     "block_types": [
+      "doc_title",
       "text"
     ],
     "boxes": 0,
-    "chars": 33,
+    "chars": 48,
     "elements": [],
     "heading_path": [],
     "images": [],
@@ -18,7 +19,7 @@ expression: "summary(&chunk_document(&synthetic, &ChunkingConfig::default()), 40
       1
     ],
     "references": [],
-    "text": "A. Author. Institute of Examples."
+    "text": "On Estimators\n\nA. Author. Institute of Examples."
   },
   {
     "bibliography": false,

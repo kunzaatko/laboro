@@ -170,6 +170,8 @@ pub(crate) struct Chunk {
     pub(crate) ordinal: usize,
     /// The chunk belongs to a bibliography: a `ref_text` block, or a bibliography heading.
     pub(crate) bibliography: bool,
+    /// The chunk is front matter (title, authors, affiliations, journal notes before the body).
+    pub(crate) front_matter: bool,
     /// Equations, figures and tables the text refers to, resolved within the document.
     pub(crate) references: Vec<Reference>,
     /// LLM-written situating text; set by enrichment, never by the chunker.
@@ -232,6 +234,7 @@ pub(crate) fn chunk_document(document: &Document, config: &ChunkingConfig) -> Ve
                 images: packed.meta.images,
                 ordinal: chunks.len(),
                 bibliography,
+                front_matter: section.front_matter,
                 references,
                 enrichment: None,
                 units: packed.units,
@@ -567,15 +570,51 @@ mod tests {
     }
 
     #[test]
-    fn doc_title_resets_the_stack_and_is_not_in_any_path() {
+    fn a_later_doc_title_resets_the_stack_and_is_not_in_any_path() {
         let title = Block {
             level: Some(1),
             ..block("doc_title", "**A Paper**")
         };
-        let chunks = chunks(vec![title.clone(), text("Authors."), heading("1 Intro"), text("a"), title, text("b")]);
+        let chunks = chunks(vec![heading("1 Intro"), text("A."), title, text("B.")]);
         let paths: Vec<_> = chunks.iter().map(|chunk| chunk.heading_path.clone()).collect();
-        assert_eq!(paths, vec![Vec::<String>::new(), vec!["1 Intro".to_owned()], Vec::new()]);
-        assert_eq!(chunks[0].text, "Authors.");
+        assert_eq!(paths, vec![vec!["1 Intro".to_owned()], Vec::new()]);
+        assert_eq!(texts(&chunks), ["A.", "B."]);
+        assert!(chunks.iter().all(|chunk| !chunk.front_matter), "the document does not open with its title");
+    }
+
+    #[test]
+    fn front_matter_runs_from_the_title_to_the_first_heading_of_its_page_or_its_abstract() {
+        let title = || block("doc_title", "**A Paper**");
+        let front = |chunks: &[Chunk]| -> Vec<String> {
+            chunks.iter().filter(|chunk| chunk.front_matter).map(|chunk| chunk.text.clone()).collect()
+        };
+        let with_abstract = chunks(vec![
+            text("RESEARCH ARTICLE"),
+            title(),
+            text("Authors."),
+            heading("OPEN ACCESS"),
+            text("Citation."),
+            heading("Abstract"),
+            text("We study."),
+            heading("1 Intro"),
+            text("Body."),
+        ]);
+        assert_eq!(front(&with_abstract), ["RESEARCH ARTICLE\n\nA Paper\n\nAuthors.\n\nOPEN ACCESS\n\nCitation."]);
+        assert!(with_abstract[0].heading_path.is_empty());
+        let body: Vec<&[String]> = with_abstract[1..].iter().map(|chunk| chunk.heading_path.as_slice()).collect();
+        assert_eq!(body, [&["Abstract".to_owned()][..], &["1 Intro".to_owned()][..]]);
+
+        let first_heading = chunks(vec![title(), text("Authors."), heading("Notes"), text("Remark.")]);
+        assert_eq!(front(&first_heading), ["A Paper\n\nAuthors."]);
+        let title_page = chunk_document(
+            &document(vec![
+                page(0, vec![title(), text("Authors.")]),
+                page(1, vec![text("Body text."), heading("2 More"), text("More.")]),
+            ]),
+            &ChunkingConfig::default(),
+        );
+        assert_eq!(front(&title_page), ["A Paper\n\nAuthors."], "never past the title's page");
+        assert!(front(&chunks(vec![heading("Preface"), text("Words."), title(), text("Authors.")])).is_empty());
     }
 
     #[test]

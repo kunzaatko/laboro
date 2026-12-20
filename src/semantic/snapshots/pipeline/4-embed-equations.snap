@@ -4,7 +4,7 @@ expression: text
 ---
 equation level, dense, embedded by [embeddings.qwen3] (model qwen3-embedding:0.6b, document prefix ""); 18 points
 
-=== Equation (1) (element 0) · chunk 9 ===
+=== Equation (1) (element 0) · chunk 8 ===
 2 Theory of structured illumination microscopy
 The basic mathematical formulation of image formation in an optical imaging system is given as [22]:
 
@@ -12,7 +12,7 @@ D (\boldsymbol {r}) = [ E _ {m} (\boldsymbol {r}) \otimes P S F (\boldsymbol {r}
 
 [stub description of Equation (1) (element 0)]
 
-=== Equation (2) (element 1) · chunk 9 ===
+=== Equation (2) (element 1) · chunk 8 ===
 2 Theory of structured illumination microscopy
 Fourier transform of Eq 1 reveals:
 
@@ -20,7 +20,7 @@ Fourier transform of Eq 1 reveals:
 
 [stub description of Equation (2) (element 1)]
 
-=== Equation (3) (element 2) · chunk 9 ===
+=== Equation (3) (element 2) · chunk 8 ===
 2 Theory of structured illumination microscopy
 In a conventional fluorescence microscope, the fluorescence intensity detected at the image plane is directly proportional to the illumination light intensity, I(r), and is calculated as:
 
@@ -28,7 +28,7 @@ E _ {m} (\boldsymbol {r}) = I (\boldsymbol {r}) \cdot S (\boldsymbol {r}),\tag{3
 
 [stub description of Equation (3) (element 2)]
 
-=== Equation (4) (element 3) · chunk 10 ===
+=== Equation (4) (element 3) · chunk 9 ===
 2 Theory of structured illumination microscopy
 Fourier transform of Eq 3 reveals:
 
@@ -36,7 +36,7 @@ Fourier transform of Eq 3 reveals:
 
 [stub description of Equation (4) (element 3)]
 
-=== Equation (5) (element 4) · chunk 10 ===
+=== Equation (5) (element 4) · chunk 9 ===
 2 Theory of structured illumination microscopy
 Substitution of Eq 4 in Eq 2 reveals:
 
@@ -44,7 +44,7 @@ Substitution of Eq 4 in Eq 2 reveals:
 
 [stub description of Equation (5) (element 4)]
 
-=== Equation (6) (element 5) · chunk 10 ===
+=== Equation (6) (element 5) · chunk 9 ===
 2 Theory of structured illumination microscopy
 Hence, for uniform illumination, namely the wide-field illumination, I(r) will take a constant value, and the resulting image will be the product of the sample and the OTF(k), revealing:
 
@@ -52,7 +52,7 @@ Hence, for uniform illumination, namely the wide-field illumination, I(r) will t
 
 [stub description of Equation (6) (element 5)]
 
-=== Equation (7) (element 6) · chunk 10 ===
+=== Equation (7) (element 6) · chunk 9 ===
 2 Theory of structured illumination microscopy
 A sinusoidally modulated illumination distribution can be expressed as:
 
@@ -60,7 +60,7 @@ I (\boldsymbol {r}) = I _ {0} \left[ 1 + m \cos \left(2 \pi \boldsymbol {k} _ {\
 
 [stub description of Equation (7) (element 6)]
 
-=== Equation (8) (element 8) · chunk 12 ===
+=== Equation (8) (element 8) · chunk 11 ===
 2 Theory of structured illumination microscopy
 Fourier transform of Eq 7 then reveals:
 
@@ -68,7 +68,7 @@ Fourier transform of Eq 7 then reveals:
 
 [stub description of Equation (8) (element 8)]
 
-=== Equation (9) (element 9) · chunk 12 ===
+=== Equation (9) (element 9) · chunk 11 ===
 2 Theory of structured illumination microscopy
 Substituting Eq 8 into Eq 5, the frequency spectrum of the obtained image, which is modulated with sinusoidal illumination pattern, is obtained as:
 
@@ -76,7 +76,7 @@ Substituting Eq 8 into Eq 5, the frequency spectrum of the obtained image, which
 
 [stub description of Equation (9) (element 9)]
 
-=== Equations (10a), (10b) (element 10) · chunk 14 ===
+=== Equations (10a), (10b) (element 10) · chunk 13 ===
 2 Theory of structured illumination microscopy
 This reveals the following linear set of equations which can be solved for $\tilde{D} (\pmb {k})$
 
@@ -85,7 +85,7 @@ M = \left[ \begin{array}{c c c} 1 & \frac {m}{2} e ^ {i \varphi_ {1}} & \frac {m
 
 [stub description of Equations (10a), (10b) (element 10)]
 
-=== Equation (11) (element 11) · chunk 15 ===
+=== Equation (11) (element 11) · chunk 14 ===
 2 Theory of structured illumination microscopy
 $\tilde{S}(\boldsymbol{k})$ $\tilde{S} (\pmb {k} - \pmb{k}_{\theta}),\tilde{S} (\pmb {k} + \pmb{k}_{\theta})$ functions are obtained separately when the equation system below is solved:
 
@@ -93,7 +93,7 @@ $\tilde{S}(\boldsymbol{k})$ $\tilde{S} (\pmb {k} - \pmb{k}_{\theta}),\tilde{S} (
 
 [stub description of Equation (11) (element 11)]
 
-=== Equation (element 13) · chunk 21 ===
+=== Equation (element 13) · chunk 20 ===
 4 Estimation of the experimental parameters and SIM reconstruction > 4.1 Estimation of experimental phase shift
 The developed method is known as “phase of peak” in the literature, and has been used in different studies
 
@@ -101,7 +101,7 @@ The developed method is known as “phase of peak” in the literature, and has 
 
 [stub description of Equation (element 13)]
 
-=== Equation (element 14) · chunk 21 ===
+=== Equation (element 14) · chunk 20 ===
 4 Estimation of the experimental parameters and SIM reconstruction > 4.1 Estimation of experimental phase shift
 $$\varphi = \frac {2 \pi}{3}$$
 
@@ -109,7 +109,7 @@ $$\varphi = \frac {2 \pi}{3}$$
 
 [stub description of Equation (element 14)]
 
-=== Equation (12) (element 16) · chunk 23 ===
+=== Equation (12) (element 16) · chunk 22 ===
 4 Estimation of the experimental parameters and SIM reconstruction > 4.1 Estimation of experimental phase shift
 After this step, peak positions, $k_{n - peak}$ were found in the limited search and the corresponding phase values, $\varphi_{n}$ were calculated as:
 
@@ -117,7 +117,7 @@ After this step, peak positions, $k_{n - peak}$ were found in the limited search
 
 [stub description of Equation (12) (element 16)]
 
-=== Equations (13a), (13b) (element 18) · chunk 26 ===
+=== Equations (13a), (13b) (element 18) · chunk 25 ===
 4 Estimation of the experimental parameters and SIM reconstruction > 4.2 Estimation of experimental spatial frequency vector of an illumination pattern
 Using the Fourier shift theorem given below, the separated frequency components obtained from the solution of Eq 11 are shifted by an amount of the spatial frequency vector $k_{\theta}$ of the illumination pattern [30].
 
@@ -126,7 +126,7 @@ Using the Fourier shift theorem given below, the separated frequency components 
 
 [stub description of Equations (13a), (13b) (element 18)]
 
-=== Equation (14) (element 19) · chunk 27 ===
+=== Equation (14) (element 19) · chunk 26 ===
 4 Estimation of the experimental parameters and SIM reconstruction > 4.2 Estimation of experimental spatial frequency vector of an illumination pattern
 In order to calculate the spatial frequency of the illumination pattern, a low-pass filter is applied to each acquired image to suppress the high frequency components outside the OTF cutoff frequency, $k_{c}$ using:
 
@@ -134,7 +134,7 @@ In order to calculate the spatial frequency of the illumination pattern, a low-p
 
 [stub description of Equation (14) (element 19)]
 
-=== Equation (15) (element 20) · chunk 28 ===
+=== Equation (15) (element 20) · chunk 27 ===
 4 Estimation of the experimental parameters and SIM reconstruction > 4.3 SIM reconstruction
 Equations below are used to combine nine images using the Wiener filter:
 
@@ -142,7 +142,7 @@ Equations below are used to combine nine images using the Wiener filter:
 
 [stub description of Equation (15) (element 20)]
 
-=== Equation (16) (element 21) · chunk 28 ===
+=== Equation (16) (element 21) · chunk 27 ===
 4 Estimation of the experimental parameters and SIM reconstruction > 4.3 SIM reconstruction
 The high resolution image in real space $S_{s}(\boldsymbol{r})$ is then obtained by inverse Fourier transform of $S_{SIM}(\boldsymbol{k})$ as:
 
