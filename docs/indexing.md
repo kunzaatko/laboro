@@ -363,8 +363,9 @@ yet`.
   `[embeddings.NAME].concurrency`. Each embedding endpoint is measured on its
   own, at its own rate and limit, and the embedding time left is the sum over
   the endpoints. Time spent waiting in the queue, for example for the next attachment to be
-  extracted, is not work. A batch's time is divided over its chunks, and cache
-  hits count as done in no time.
+  extracted, is not work. A batch's time is divided over its chunks. Cache
+  hits count as done but not in the mean, so the estimate assumes the rest
+  needs requests.
 - **Overall:** the stages form a pipeline. Extraction ends when its time left
   is up. Enrichment ends at the later of two times: when extraction ends plus
   the enrichment of the last attachment it extracts, and when all its work

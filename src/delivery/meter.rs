@@ -113,9 +113,10 @@ struct Queue {
 }
 
 impl Queue {
-    /// Mean seconds per unit, once some unit has been worked on.
+    /// Mean seconds per unit done by work, once some unit has been: cache hits take no time and
+    /// would make the rest of the run look faster than its requests are.
     fn mean(&self) -> Option<f64> {
-        (self.worked_units > 0).then(|| self.worked.as_secs_f64() / (self.worked_units + self.reused) as f64)
+        (self.worked_units > 0).then(|| self.worked.as_secs_f64() / self.worked_units as f64)
     }
 
     const fn left(&self) -> u64 {
@@ -1256,7 +1257,7 @@ mod tests {
     }
 
     #[test]
-    fn a_batch_divides_its_time_over_its_chunks_and_cache_hits_take_none() {
+    fn a_batch_divides_its_time_over_its_chunks_and_cache_hits_do_not_count() {
         let t0 = Instant::now();
         let mut meter = Meter::new(concurrency(1, 2));
         meter.planned(&[document(0, 10, false, false)], t0);
@@ -1268,9 +1269,10 @@ mod tests {
         meter.reused(0, Lane::Embed, 32);
         assert_eq!(stage(&meter.view(t0), Track::Lane(Lane::Embed)).left, None, "a cache hit measures nothing");
         meter.advance(0, Lane::Embed, 32, t0 + secs(16));
-        // 16 s over 64 chunks done is 0.25 s a chunk; 36 left, two batches at once.
+        // 16 s over the 32 chunks embedded is 0.5 s a chunk; the 32 cache hits do not lower it. 36
+        // left, two batches at once.
         let left = stage(&meter.view(t0 + secs(16)), Track::Lane(Lane::Embed)).left;
-        assert_eq!(left, Some(Duration::from_millis(4500)));
+        assert_eq!(left, Some(secs(9)));
     }
 
     #[test]
