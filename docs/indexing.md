@@ -289,10 +289,15 @@ overall [==>                     ]     9%  54.6s elapsed, ≈ 9m 11s left
   paper. A page count is read from the local PDF, from the cached MinerU
   result, or estimated from the file size (about 100 KB per page, `≈` marks
   it) until MinerU reports the real one.
-- **enrich** counts the enrichment requests done of those queued so far, and
-  **embed** the chunks embedded of those queued so far; an attachment queues
-  its requests and chunks once it is chunked. A request or chunk answered from
-  a cache counts as done.
+- **enrich** counts the enrichment requests done and **embed** the chunks
+  embedded, of all the run will need: those queued, plus those expected from
+  attachments not chunked yet (their pages times the requests or chunks per
+  page so far, marked `≈`). A request or chunk answered from a cache counts as
+  done.
+- After its counts, each bar shows its average rate (`12.3/s`, `6.5/min`):
+  the units its service did, from its first start to its latest answer.
+  Cache hits and idle time do not count. Then the cost of the stage's model
+  requests so far (`$0.013`; `≥` when some have no price).
 - Writing to Qdrant has no bar: an attachment's upsert and the deletion of its
   stale points take milliseconds.
 - **overall** shows the elapsed time as a share of the estimated total time
@@ -354,7 +359,7 @@ yet`.
   document, so a document's pages count when its result arrives.
 - **Enrichment and embedding:** the working time per request or chunk, from the
   moment a request gets its slot of the service's limit to its answer, times
-  the requests or chunks left, divided by the chat models' `concurrency` or
+  the requests or chunks left in the run, divided by the chat models' `concurrency` or
   `[embeddings.NAME].concurrency`. Each embedding endpoint is measured on its
   own, at its own rate and limit, and the embedding time left is the sum over
   the endpoints. Time spent waiting in the queue, for example for the next attachment to be

@@ -721,6 +721,9 @@ pub(crate) async fn run(
                 element: element_found(query, &hits),
                 latency_ms,
             });
+            for (key, tally) in &searched.spent.entries {
+                progress.spent(key, tally);
+            }
             spent.merge(&searched.spent);
             progress.finished(id, true, None);
         }

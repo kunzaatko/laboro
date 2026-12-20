@@ -15,6 +15,8 @@
 use std::fmt;
 use std::time::Duration;
 
+use crate::semantic::usage::{Key, Tally};
+
 /// A target's position in the run's plan; tells concurrent targets apart.
 pub(crate) type TargetId = usize;
 
@@ -285,6 +287,8 @@ pub(crate) trait Progress: Sync {
     fn advance(&self, _id: TargetId, _lane: Lane, _units: u64) {}
     /// `units` of the target's work in `lane` were answered from a cache, without a request.
     fn reused(&self, _id: TargetId, _lane: Lane, _units: u64) {}
+    /// Model requests spent `tally` under `key` (enrichment, embedding, rerank).
+    fn spent(&self, _key: &Key, _tally: &Tally) {}
     /// The target is done, `ok` unless it failed; `row` is its result row, when it has one.
     fn finished(&self, _id: TargetId, _ok: bool, _row: Option<&Row>) {}
     /// A row that is no target result: a plan row, a skipped attachment.

@@ -27,11 +27,12 @@ use reqwest::Url;
 use serde::Serialize;
 
 pub(crate) use super::meter::Concurrency;
-use super::meter::{ExtractPhase, Meter, StageState, StageView, Target, Track, View};
+use super::meter::{ExtractPhase, Meter, Spend, StageState, StageView, Target, Track, View};
 use crate::config::ResolvedConfig;
 use crate::format::{count, duration};
 use crate::semantic::profiles::{Composition, ContextPart, VectorConfig, VectorKind};
 use crate::semantic::progress::{Change, Lane, Level, MineruEvent, Progress, Row, Stage, Step, TargetId, TargetWeight};
+use crate::semantic::usage::{Key, PriceBook, Tally};
 use crate::text::safe_text;
 
 /// The live display log lines must suspend, while one is shown.
@@ -665,22 +666,32 @@ pub(crate) fn summary_table(rows: &[(&str, usize)], elapsed: Duration) -> String
     table.to_string()
 }
 
-/// What a live display counts besides the pipeline stages: the services' concurrency, and how
-/// targets without stages are named.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// What a live display counts besides the pipeline stages: the services' concurrency, the prices
+/// of model requests, and how targets without stages are named.
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Work {
     pub(crate) concurrency: Concurrency,
+    pub(crate) prices: PriceBook,
     /// The bar label and the unit of targets without stages: `search` and `queries`.
     pub(crate) label: &'static str,
     pub(crate) unit: &'static str,
 }
 
 impl Work {
-    pub(crate) const fn new(concurrency: Concurrency) -> Self {
+    pub(crate) fn new(concurrency: Concurrency) -> Self {
         Self {
             concurrency,
+            prices: PriceBook::default(),
             label: "targets",
             unit: "targets",
+        }
+    }
+
+    /// Prices the stages' model requests for their cost column.
+    pub(crate) fn priced(self, prices: PriceBook) -> Self {
+        Self {
+            prices,
+            ..self
         }
     }
 
@@ -967,12 +978,48 @@ fn stage_head(stage: &StageView, work: &Work, phase: usize, look: Look) -> Strin
         Track::Lane(lane) => (lane.label(), lane.unit(), lane_colour(lane)),
         Track::Targets => (work.label, work.unit, Color::Cyan),
     };
-    let counts = format!("{}/{}", count(stage.done), count(stage.total));
+    // An estimated total reads `20/≈1.8K`; the padding counts what the terminal shows.
+    let (done, total) = (count(stage.done), count(stage.total));
+    let approx = if stage.estimated {
+        look.paint("≈", Style::new().dim())
+    } else {
+        String::new()
+    };
+    let width = done.chars().count() + 1 + usize::from(stage.estimated) + total.chars().count();
+    let counts = format!("{:pad$}{done}/{approx}{total}", "", pad = 11usize.saturating_sub(width));
     let shown = match known_left(stage) {
         Some(_) => bar(stage.done as f64 / stage.total as f64, colour, look),
         None => wave(phase, colour, look),
     };
-    format!("{label:>7} {shown} {counts:>11} {unit:<8}")
+    let rate = stage.rate.map(throughput).unwrap_or_default();
+    let spend = stage.spend.map_or_else(|| " ".repeat(COST_WIDTH), |spend| spent(spend, look));
+    format!("{label:>7} {shown} {counts} {unit:<8} {rate:>8} {spend}")
+}
+
+/// A stage's cost so far, padded to a column: `$0.013`; `≥ $0.013` when some requests had no
+/// price, `unpriced` when none had one.
+fn spent(spend: Spend, look: Look) -> String {
+    let text = match (spend.priced, spend.unpriced) {
+        (priced, false) => crate::format::usd(Some(priced)),
+        (0.0, true) => "unpriced".to_owned(),
+        (priced, true) => format!("{} {}", look.paint("≥", Style::new().dim()), crate::format::usd(Some(priced))),
+    };
+    let width = console::measure_text_width(&text);
+    format!("{:pad$}{text}", "", pad = COST_WIDTH.saturating_sub(width))
+}
+
+/// The width of the cost column: `≥ $0.0013`.
+const COST_WIDTH: usize = 9;
+
+/// An average rate in units per second, per minute or per hour, whichever reads above one:
+/// `12.3/s`, `6.5/min`, `2.2/h`.
+fn throughput(per_second: f64) -> String {
+    let (value, per) = match per_second {
+        rate if rate >= 1.0 => (rate, "s"),
+        rate if rate * 60.0 >= 1.0 => (rate * 60.0, "min"),
+        rate => (rate * 3600.0, "h"),
+    };
+    format!("{}/{per}", crate::format::rate(value))
 }
 
 /// One stage bar: `extract [====>   ]  120/400 pages     ≈ 4m 05s left`; a wave and no time left
@@ -996,7 +1043,7 @@ fn single_stage_row(stage: &StageView, view: &View, work: &Work, phase: usize, l
         Some(left) => format!("{elapsed} elapsed, {} left", approx_in(&duration(left), look)),
         None => format!("{elapsed} elapsed, no estimate yet"),
     };
-    format!("{}  {time}", stage_head(&stage, work, phase, look))
+    format!("{}  {time}", stage_head(&stage, work, phase, look).trim_end())
 }
 
 /// The overall row: `overall [===>    ]  23.4%  1m 12s elapsed, ≈ 4m 05s left`, or a wave and no
@@ -1374,6 +1421,13 @@ impl Progress for Reporter {
         self.update(|live, _| live.meter.reused(id, lane, units));
     }
 
+    fn spent(&self, key: &Key, tally: &Tally) {
+        self.update(|live, _| {
+            let cost = live.work.prices.cost(key, tally);
+            live.meter.spent(key.kind, cost);
+        });
+    }
+
     fn finished(&self, id: TargetId, ok: bool, row: Option<&Row>) {
         if let Some(row) = row {
             self.row(row);
@@ -1403,6 +1457,7 @@ impl Drop for Reporter {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::semantic::usage::Kind;
 
     /// A writer the test can read back.
     #[derive(Clone, Default)]
@@ -1788,7 +1843,53 @@ mod tests {
         let frame = live.frame_at(t0 + secs(20), 40, 100);
         assert_eq!(frame.rows.len(), 1, "{:#?}", frame.rows);
         assert!(frame.rows[0].starts_with("extract [======>"), "{:#?}", frame.rows);
-        assert!(frame.rows[0].ends_with("10/40 pages     20.0s elapsed, ≈ 1m 00s left"), "{:#?}", frame.rows);
+        assert!(frame.rows[0].ends_with("10/40 pages      30/min  20.0s elapsed, ≈ 1m 00s left"), "{:#?}", frame.rows);
+    }
+
+    #[test]
+    fn a_stage_bar_counts_and_times_the_documents_still_to_come() {
+        let t0 = Instant::now();
+        let mut live = hidden(Look::PLAIN, Work::default());
+        live.planned(&[weight(0, 10, false, false), weight(1, 10, false, false)], t0);
+        live.meter.started(0, "First".into(), t0);
+        live.meter.stage(0, Stage::Embed);
+        live.meter.embedding(0, "e");
+        live.meter.queued(0, Lane::Embed, 8);
+        live.meter.working(0, Lane::Embed, 8, t0);
+        live.meter.advance(0, Lane::Embed, 8, t0 + secs(8));
+        live.meter.stage(0, Stage::Write);
+        live.meter.finished(0, true, t0 + secs(8));
+        let frame = live.frame_at(t0 + secs(8), 40, 100);
+        assert!(frame.rows[0].contains("8/≈16") && frame.rows[0].ends_with("≈ 8.0s left"), "{:#?}", frame.rows);
+    }
+
+    #[test]
+    fn a_stage_shows_what_its_requests_cost() {
+        let t0 = Instant::now();
+        let mut live = hidden(Look::PLAIN, Work::default());
+        live.planned(&[weight(0, 10, false, true), weight(1, 10, false, true)], t0);
+        live.meter.started(0, "First".into(), t0);
+        live.meter.stage(0, Stage::Enrich);
+        live.meter.queued(0, Lane::Enrich, 4);
+        live.meter.working(0, Lane::Enrich, 4, t0);
+        live.meter.advance(0, Lane::Enrich, 4, t0 + secs(2));
+        live.meter.spent(Kind::Enrichment, Some(0.0125));
+        let row = |live: &mut Live| live.frame_at(t0 + secs(2), 40, 120).rows[0].clone();
+        let priced = row(&mut live);
+        assert!(priced.contains("2/s") && priced.contains(" $0.013"), "{priced}");
+        // A request without a price makes the sum a lower bound.
+        live.meter.spent(Kind::Enrichment, None);
+        assert!(row(&mut live).contains("≥ $0.013"), "{}", row(&mut live));
+        // Embedding has spent nothing yet: no cost on its row.
+        let embed = live.frame_at(t0 + secs(2), 40, 120).rows[1].clone();
+        assert!(!embed.contains('$'), "{embed}");
+    }
+
+    #[test]
+    fn rates_read_per_second_minute_or_hour() {
+        assert_eq!(throughput(12.3), "12.3/s");
+        assert_eq!(throughput(0.108), "6.5/min");
+        assert_eq!(throughput(0.000_6), "2.2/h");
     }
 
     #[test]

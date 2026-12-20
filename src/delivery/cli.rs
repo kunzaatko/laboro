@@ -690,7 +690,7 @@ async fn run_index_eval(source: ConfigSource, args: EvalArgs) -> anyhow::Result<
     }
     let concurrency = print_header("laboro index eval", file.as_deref(), &resolved, profiles.clone(), args.json);
     // Queries run one after another.
-    let reporter = Reporter::stderr(Work::new(concurrency).targets("search", "queries"));
+    let reporter = Reporter::stderr(Work::new(concurrency).priced(resolved.price_book()).targets("search", "queries"));
     let reports = eval::run(&searcher, &queries, args.limit, &profiles, &reporter).await;
     reporter.finish();
     let reports = reports?;
@@ -900,7 +900,7 @@ async fn sync_collection(
     let reporter = match (dry_run, json) {
         (true, false) => Reporter::stdout(),
         (true, true) => Reporter::stderr(Work::default()),
-        (false, _) => Reporter::stderr(Work::new(concurrency)),
+        (false, _) => Reporter::stderr(Work::new(concurrency).priced(resolved.price_book())),
     };
     reporter.step(Step::ConnectingZotero);
     let service = extract_service(&resolved, !dry_run).await?;
