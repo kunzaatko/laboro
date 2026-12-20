@@ -114,9 +114,14 @@ struct Queue {
 
 impl Queue {
     /// Mean seconds per unit done by work, once some unit has been: cache hits take no time and
-    /// would make the rest of the run look faster than its requests are.
+    /// would make the rest of the run look faster than its requests are. While every unit came
+    /// from a cache and no request was sent, the rest is taken to as well (no time).
     fn mean(&self) -> Option<f64> {
-        (self.worked_units > 0).then(|| self.worked.as_secs_f64() / self.worked_units as f64)
+        if self.worked_units > 0 {
+            Some(self.worked.as_secs_f64() / self.worked_units as f64)
+        } else {
+            (self.reused > 0 && self.since.is_none()).then_some(0.0)
+        }
     }
 
     const fn left(&self) -> u64 {
@@ -559,9 +564,15 @@ impl Meter {
 
     /// A request for `units` of the target's work in `lane` was sent.
     pub(super) fn working(&mut self, id: TargetId, lane: Lane, units: u64, now: Instant) {
-        if let Some(target) = self.live(id) {
-            target.working[slot(lane)].push_back((now, units));
-            self.queues[slot(lane)].began(now);
+        let Some(target) = self.targets.get_mut(&id).filter(|target| target.finished.is_none()) else {
+            return;
+        };
+        target.working[slot(lane)].push_back((now, units));
+        self.queues[slot(lane)].began(now);
+        if let (Lane::Embed, Some(name)) = (lane, &target.endpoint)
+            && let Some(queue) = self.endpoints.get_mut(name)
+        {
+            queue.began(now);
         }
     }
 
@@ -853,16 +864,13 @@ impl Meter {
         };
 
         // Parsing: the pages MinerU has not parsed, less the work done on the ones it parses. A
-        // document parsing longer than its pages measure has no estimate left.
+        // document parsing longer than its pages measure is due now.
         let unparsed: Vec<&&Target> = waiting.iter().filter(|target| target.mineru.parsed.is_none()).collect();
         let mut parsing = 0.0;
         for target in &unparsed {
             let work = timed(f64::from(target.pages), rates.page)?;
             let done = target.mineru.parsing.map_or(0.0, |start| since(start) / rates.parallel);
-            if done > work {
-                return None;
-            }
-            parsing += work - done;
+            parsing += (work - done).max(0.0);
         }
         let last_parse = timed(mean(to_send_pages, to_send), rates.page)? * rates.parallel;
 
@@ -916,7 +924,9 @@ impl Meter {
                 .iter()
                 .map(|(name, queue)| {
                     let units = |target: &Target| target.embedded.get(name).copied().unwrap_or_default();
-                    self.work(at, units, queue.mean(), self.concurrency.endpoint(name) as f64)
+                    // An endpoint not measured yet (its first request failed) takes the stage's mean.
+                    let mean = queue.mean().or_else(|| self.queues[at].mean());
+                    self.work(at, units, mean, self.concurrency.endpoint(name) as f64)
                 })
                 .collect();
         }
@@ -1206,6 +1216,45 @@ mod tests {
     }
 
     #[test]
+    fn every_stage_keeps_an_estimate_when_its_work_is_cached_overdue_or_failed() {
+        let t0 = Instant::now();
+        // Enrichment answered from the cache: the rest is taken as cached too.
+        let mut meter = Meter::new(concurrency(1, 1));
+        meter.planned(&[document(0, 10, false, true), document(1, 10, false, true)], t0);
+        meter.started(0, "first".into(), t0);
+        meter.stage(0, Stage::Enrich);
+        meter.queued(0, Lane::Enrich, 4);
+        meter.reused(0, Lane::Enrich, 4);
+        embed(&mut meter, 0, 8, t0, secs(8));
+        assert_eq!(meter.view(t0 + secs(8)).left, Some(secs(8)), "the second document's chunks");
+
+        // An endpoint whose first request failed takes the stage's mean.
+        let mut meter = Meter::new(concurrency(1, 1));
+        meter.planned(
+            &[document(0, 10, false, false), document(1, 10, false, false), document(2, 10, false, false)],
+            t0,
+        );
+        meter.started(0, "first".into(), t0);
+        embed(&mut meter, 0, 8, t0, secs(8));
+        meter.started(1, "second".into(), t0 + secs(8));
+        meter.stage(1, Stage::Embed);
+        meter.embedding(1, "images");
+        meter.queued(1, Lane::Embed, 2);
+        meter.working(1, Lane::Embed, 2, t0 + secs(8));
+        meter.finished(1, false, t0 + secs(9));
+        assert!(meter.view(t0 + secs(9)).left.is_some());
+
+        // A parse running past its pages' measure is due now.
+        let mut meter = Meter::new(concurrency(1, 1));
+        meter.planned(&[document(0, 10, true, false), document(1, 10, true, false)], t0);
+        extract(&mut meter, 0, 10, t0, secs(20));
+        upload(&mut meter, 1, t0 + secs(20));
+        meter.mineru(1, MineruEvent::Parsing, t0 + secs(20));
+        let late = stage(&meter.view(t0 + secs(200)), Track::Lane(Lane::Extract));
+        assert_eq!(late.left, Some(secs(0)), "only its instant download is left");
+    }
+
+    #[test]
     fn a_server_that_parses_one_document_at_a_time_is_measured_per_page() {
         let t0 = Instant::now();
         let mut meter = Meter::new(concurrency(1, 1));
@@ -1230,8 +1279,8 @@ mod tests {
         // The 10-page one has been parsing for 10 s: half of its work is done.
         meter.mineru(2, MineruEvent::Parsing, t0 + secs(40));
         assert_eq!(stage(&meter.view(t0 + secs(50)), Track::Lane(Lane::Extract)).left, Some(secs(50)));
-        // Parsing it for longer than its 20 s leaves nothing measured to say how long it takes.
-        assert_eq!(stage(&meter.view(t0 + secs(61)), Track::Lane(Lane::Extract)).left, None);
+        // Parsing it for longer than its 20 s makes it due now: the 20-page one's 40 s are left.
+        assert_eq!(stage(&meter.view(t0 + secs(61)), Track::Lane(Lane::Extract)).left, Some(secs(40)));
     }
 
     #[test]

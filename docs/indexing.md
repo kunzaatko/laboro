@@ -343,7 +343,10 @@ Only what the run has measured is used; nothing is assumed from benchmarks or
 defaults. Until a stage has completed some work, its bar is a moving wave and
 it has no time left; likewise a queue that has received nothing yet. Until
 every running stage is measured, the overall row shows a wave and `no estimate
-yet`.
+yet`. Every run gets there: a stage that has only been answered from the caches,
+with no request sent, is taken to need no time; an embedding endpoint whose
+first request failed takes the stage's time per chunk; and a finished or failed
+attachment leaves the estimate.
 
 - **Extraction:** each attachment's three phases at MinerU are measured: the
   upload (bytes per second), the parse (pages, with MinerU's own parse time)
@@ -358,8 +361,8 @@ yet`.
   the last download follows. When the uploads or downloads are slower than
   parsing, they set the time instead. Until each phase that still has work has
   been measured once (in practice: until the first result has been
-  downloaded), there is no estimate, and neither while an attachment parses
-  for longer than its pages measure. MinerU reports no progress within a
+  downloaded), there is no estimate. An attachment parsing for longer than its
+  pages measure counts as due now. MinerU reports no progress within a
   document, so a document's pages count when its result arrives.
 - **Enrichment and embedding:** the working time per request or chunk, from the
   moment a request gets its slot of the service's limit to its answer, times
