@@ -9,8 +9,8 @@ cargo-dist-version = "0.34.0"
 ci = "github"
 # The installers to generate for each app
 installers = ["shell", "powershell", "homebrew"]
-# Publish jobs to run in CI
-publish-jobs = ["homebrew", "./publish-crates"]
+# Publish jobs to run in CI. The Homebrew formula is pushed by ./patch-release, once normalized.
+publish-jobs = ["./publish-crates"]
 # The crates.io job only needs to read the repository (the token is a secret)
 github-custom-job-permissions = { "publish-crates" = { contents = "read" } }
 # Post-announce jobs to run in CI

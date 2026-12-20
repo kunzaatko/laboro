@@ -11,16 +11,21 @@ on:
         required: true
         type: string
 
+# Publishes the Homebrew formula dist generated (a release asset) to the tap as one commit,
+# normalized and checked first, so the tap never holds a formula that fails `brew style`.
 jobs:
   patch-release:
     runs-on: ubuntu-22.04
+    if: ${{ !fromJson(inputs.plan).announcement_is_prerelease || fromJson(inputs.plan).publish_prereleases }}
     env:
       TAP_REPO: kunzaatko/homebrew-tap
       APP_NAME: laboro
+      PLAN: ${{ inputs.plan }}
     steps:
-      - name: Clone Homebrew tap
+      - name: Clone Homebrew tap and fetch the formula
         env:
           HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           # Clone the tap repo (do NOT use --depth; we need full history for clean commits)
           git clone "https://${HOMEBREW_TAP_TOKEN}@github.com/${TAP_REPO}.git" tap
@@ -30,22 +35,15 @@ jobs:
           git config user.name "cargo-dist bot"
           git config user.email "dist@example.com"
 
+          tag=$(echo "$PLAN" | jq --raw-output .announcement_tag)
+          gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern "${APP_NAME}.rb" --dir Formula --clobber
+
           # Remove redundant version declaration (brew audit rejects it)
-          for formula in Formula/*.rb; do
-            if [ -f "$formula" ]; then
-              sed -i "/^[[:space:]]*version[[:space:]]\+\"/d" "$formula"
-              echo "Removed redundant version stanza in $formula"
-            fi
-          done
+          sed -i "/^[[:space:]]*version[[:space:]]\+\"/d" "Formula/${APP_NAME}.rb"
 
       - name: Normalize formula for Homebrew style compliance
         run: |
           cd tap
-
-          if [ ! -f "$FORMULA_FILE" ]; then
-            echo "Formula file not found: $FORMULA_FILE"
-            exit 0
-          fi
 
           python3 << 'SCRIPT'
           import os
@@ -56,10 +54,6 @@ jobs:
 
           with open(formula_file, "r") as f:
               content = f.read()
-
-          if "test do" in content:
-              print(f"Formula already normalized: {formula_file}")
-              exit(0)
 
           # Canonical formula body. The cargo-dist template ships a
           # BINARY_ALIASES/target_triple/install_binary_aliases! block that is
@@ -93,8 +87,7 @@ jobs:
           if span is None:
               span = re.search(r"  def install\b.*\Z", content, re.DOTALL)
           if span is None:
-              print(f"WARNING: could not find formula body to normalize in {formula_file}")
-              exit(0)
+              raise SystemExit(f"could not find the formula body to normalize in {formula_file}")
 
           with open(formula_file, "w") as f:
               f.write(content[:span.start()] + canonical)
@@ -107,11 +100,6 @@ jobs:
         run: |
           cd tap
 
-          if [ ! -f "$FORMULA_FILE" ]; then
-            echo "Formula file not found: $FORMULA_FILE, skipping validation"
-            exit 0
-          fi
-
           export PATH="/home/linuxbrew/.linuxbrew/bin:$PATH"
           brew update
           # Same gate the tap's brew test-bot runs in --only-tap-syntax.
@@ -123,13 +111,8 @@ jobs:
         run: |
           cd tap
 
-          # Stage all changes (version stanza removal + formula normalization)
-          git add Formula/
-
-          if ! git diff --cached --quiet; then
-            git commit -m "chore: normalize formula for Homebrew style compliance"
-            # Normal push — do NOT force-push. Force-push corrupts brew clients.
-            git push
-          else
-            echo "No tap changes to push"
-          fi
+          git add "Formula/${APP_NAME}.rb"
+          version=$(echo "$PLAN" | jq --raw-output '.releases[] | select(.app_name == env.APP_NAME) | .app_version')
+          git commit -m "${APP_NAME} ${version}"
+          # Normal push — do NOT force-push. Force-push corrupts brew clients.
+          git push
