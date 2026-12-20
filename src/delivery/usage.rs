@@ -26,7 +26,7 @@ pub(crate) struct Row {
     pub(crate) cost: String,
 }
 
-/// The tokens (and searches) of one endpoint's usage: `1234`, `800 in, 52 out`,
+/// The tokens (and searches) of one endpoint's usage: `1234`, `1234 + 700 image`, `800 in, 52 out`,
 /// `800 in (600 cached), 52 out`, `3 searches, 1200 tokens`; counts some responses did not report are marked `+ unknown`.
 pub(crate) fn tokens_text(kind: Kind, total: &Quantities) -> String {
     let all_unknown = total.requests > 0 && total.unreported >= total.requests;
@@ -40,6 +40,12 @@ pub(crate) fn tokens_text(kind: Kind, total: &Quantities) -> String {
         }
     };
     match kind {
+        Kind::Embedding if total.image_tokens > 0 && total.input_tokens == 0 => {
+            format!("{} image", count(total.image_tokens))
+        }
+        Kind::Embedding if total.image_tokens > 0 => {
+            format!("{} + {} image", count(total.input_tokens), crate::format::count(total.image_tokens))
+        }
         Kind::Embedding => count(total.input_tokens),
         Kind::Enrichment => format!(
             "{}{}, {} out",
@@ -143,7 +149,8 @@ pub(crate) fn indexing_rows(ledger: &Ledger, prices: &PriceBook) -> Vec<Row> {
         prices,
         |key| key.index.clone().unwrap_or_else(|| "other".to_owned()),
         |key| match (key.kind, &key.vector) {
-            (Kind::Enrichment, _) => format!("enrichment › {}", safe_text(&key.model)),
+            (Kind::Enrichment, Some(target)) => format!("enrichment {target} › {}", safe_text(&key.model)),
+            (Kind::Enrichment, None) => format!("enrichment › {}", safe_text(&key.model)),
             (_, Some(vector)) => format!("{vector} › {}", key.endpoint),
             (_, None) => key.endpoint.clone(),
         },
@@ -178,14 +185,9 @@ pub(crate) fn by_endpoint(ledger: &Ledger) -> Ledger {
     endpoints
 }
 
-/// `embedding › qwen3 (qwen3-embedding:0.6b)`; the enrichment endpoint has no name of its own.
+/// `embedding › qwen3 (qwen3-embedding:0.6b)`; enrichment endpoints are `[models.NAME]`.
 fn endpoint_label(key: &Key) -> String {
-    match key.kind {
-        Kind::Enrichment => format!("enrichment ({})", safe_text(&key.model)),
-        Kind::Embedding | Kind::Rerank => {
-            format!("{} › {} ({})", key.kind.as_str(), key.endpoint, safe_text(&key.model))
-        }
-    }
+    format!("{} › {} ({})", key.kind.as_str(), key.endpoint, safe_text(&key.model))
 }
 
 /// Endpoint totals: one row per endpoint and model.
@@ -386,8 +388,9 @@ mod tests {
         ledger.record(
             Key {
                 index: Some("main".into()),
+                vector: Some("context".into()),
                 kind: Kind::Enrichment,
-                endpoint: "enrichment".into(),
+                endpoint: "local".into(),
                 model: "gemma4:e2b".into(),
                 ..Key::default()
             },
@@ -407,7 +410,7 @@ mod tests {
     fn indexing_is_grouped_by_index_then_vector_and_endpoint() {
         let rows = indexing_rows(&indexing(), &prices());
         let labels: Vec<&str> = rows.iter().map(|row| row.label.as_str()).collect();
-        assert_eq!(labels, ["main", "body › qwen3", "paper › qwen3", "enrichment › gemma4:e2b"]);
+        assert_eq!(labels, ["main", "body › qwen3", "paper › qwen3", "enrichment context › gemma4:e2b"]);
         assert_eq!(rows[0].cost, "unknown", "enrichment has no price");
         assert_eq!(rows[1].cost, "$0.0024");
         assert_eq!(rows[3].tokens, "900 in, 40 out");
@@ -416,7 +419,7 @@ mod tests {
         let table = table("spent", &rows);
         assert!(table.contains("  body › qwen3"), "{table}");
         let endpoints: Vec<String> = endpoint_rows(&indexing(), &prices()).into_iter().map(|row| row.label).collect();
-        assert!(endpoints.contains(&"enrichment (gemma4:e2b)".to_owned()), "{endpoints:?}");
+        assert!(endpoints.contains(&"enrichment › local (gemma4:e2b)".to_owned()), "{endpoints:?}");
     }
 
     #[test]
@@ -457,12 +460,26 @@ mod tests {
     }
 
     #[test]
-    fn unknown_tokens_are_marked() {
+    fn unknown_and_image_tokens_are_marked() {
         let mut tally = tokens(10);
         tally.add(&Tally::of(Kind::Embedding, &Reported::default()));
         assert_eq!(tokens_text(Kind::Embedding, &tally.total()), "10 + unknown");
         let unknown = Tally::of(Kind::Embedding, &Reported::default());
         assert_eq!(tokens_text(Kind::Embedding, &unknown.total()), "unknown");
+        let images = || {
+            Tally::of(
+                Kind::Embedding,
+                &Reported {
+                    input_tokens: Some(700),
+                    ..Reported::default()
+                }
+                .as_images(),
+            )
+        };
+        assert_eq!(tokens_text(Kind::Embedding, &images().total()), "700 image");
+        let mut both = tokens(10);
+        both.add(&images());
+        assert_eq!(tokens_text(Kind::Embedding, &both.total()), "10 + 700 image");
     }
 
     #[test]

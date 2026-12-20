@@ -94,7 +94,7 @@ Equation, figure and table points only. The element is also part of the chunk wh
 | `kind` | string | no | `equation` (a run of consecutive display equations), `figure` (MinerU `image` and `chart` blocks) or `table`. |
 | `labels` | string[] | no | The equation tags of the run, or the figure or table number, as `chunk.references` give them; empty when unnumbered. |
 | `content` | string | no | A run's LaTeX (one equation per line), a figure's captions (panels joined), or a table's caption, Markdown rows and footnotes. |
-| `description` | string | no | LLM-written description (enrichment target `elements`); absent otherwise. |
+| `description` | string | no | LLM-written description (enrichment targets `equations`, `figures`, `tables`); absent otherwise. |
 | `image` | string | no | Result-ZIP entry of a figure's or table's image, such as `images/x.jpg`; absent when none. |
 | `page` | integer | yes (integer) | 1-based PDF page. |
 | `bbox` | number[] | no | `[x0, y0, x1, y1]` normalised to 0..1; absent when unknown. |
@@ -114,7 +114,7 @@ Bookkeeping for sync; not useful for search.
 | `chunker_version` | string | no | Chunker version that produced the point; attachment points only. |
 | `payload_version` | string | no | Payload layout version. |
 | `indexed_at` | string | no | RFC 3339 timestamp of indexing. |
-| `usage` | object | no | Model usage that produced the point, as `{vectors: {name: {tokens, cost}}, enrichment: {input_tokens, cached_input_tokens, cache_write_tokens, output_tokens, cost}}`; batch usage is split over its inputs, unreported values are absent and absent cached or cache-write tokens are zero (parts of `input_tokens`). |
+| `usage` | object | no | Model usage that produced the point, as `{vectors: {name: {tokens, cost}}, enrichment: {target: {input_tokens, cached_input_tokens, cache_write_tokens, output_tokens, cost}}}` (a chunk's element descriptions count for it); batch usage is split over its inputs, unreported values are absent and absent cached or cache-write tokens are zero (parts of `input_tokens`). |
 
 ## `links`
 

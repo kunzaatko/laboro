@@ -124,7 +124,9 @@ fn encode(entry: &Entry) -> Vec<u8> {
     bytes.extend_from_slice(&(width as u32).to_le_bytes());
     for position in 0..vectors.len() {
         let usage = entry.usage.get(position).copied().unwrap_or_default();
-        bytes.extend_from_slice(&usage.tokens.unwrap_or(UNKNOWN_TOKENS).to_le_bytes());
+        // An image vector's tokens are image tokens; its caller tells them apart.
+        let tokens = usage.tokens.or(usage.image_tokens);
+        bytes.extend_from_slice(&tokens.unwrap_or(UNKNOWN_TOKENS).to_le_bytes());
         bytes.extend_from_slice(&usage.cost.unwrap_or(f64::NAN).to_le_bytes());
     }
     for vector in vectors {
@@ -158,6 +160,7 @@ fn decode(bytes: &[u8]) -> Option<Entry> {
             let cost = f64::from_le_bytes(cost.try_into().ok()?);
             Some(VectorUsage {
                 tokens: (tokens != UNKNOWN_TOKENS).then_some(tokens),
+                image_tokens: None,
                 cost: (!cost.is_nan()).then_some(cost),
             })
         })
@@ -185,6 +188,7 @@ mod tests {
                 VectorUsage {
                     tokens: Some(12),
                     cost: Some(0.25),
+                    ..VectorUsage::default()
                 },
                 VectorUsage::default(),
             ],

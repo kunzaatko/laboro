@@ -46,15 +46,17 @@ flowchart LR
    builds atomic units (equation groups, theorem-like statements, lists,
    tables as Markdown, figure captions, code), packs them inside one section,
    and resolves in-text references to equations, figures and tables.
-4. **Enrichment** (optional, `[enrichment]`) asks an OpenAI-compatible chat
-   endpoint for situating context and equation/table/figure explanations per
-   chunk, or a description per element (target `elements`), cached on disk by
-   content hash.
+4. **Enrichment** (optional, `[enrichment.TARGET]`) asks the OpenAI-compatible
+   chat model each target names (`[models.NAME]`) for a situating note per
+   chunk (`context`) and a description per equation run, figure (from its
+   image, for a `vision` model) and table, cached on disk by target, model,
+   prompt version and input.
 5. **Vectors** (`[vectors.NAME]`) compose their own text per chunk (context
    lines, then the chunk's parts of the selected block types), per element
    (a run of display equations, a figure or a table of a chunk: its content
    and description, after context lines such as the text just before it) or
-   per Zotero item (labelled fields). A dense vector's text
+   per Zotero item (labelled fields); an image vector takes a figure's image
+   from the result ZIP. A dense vector's text or image
    goes to its `[embeddings.NAME]` OpenAI-compatible `/embeddings` endpoint,
    through an on-disk cache keyed by endpoint identity and text; a BM25
    vector's text goes to Qdrant, which computes the sparse vector
@@ -71,7 +73,7 @@ flowchart LR
    request with a prefetch per vector (each restricted to its vector's level),
    RRF or DBSF fusion, optional grouping by item, an optional first query over
    document points that restricts the chunk prefetches to the best items, and
-   an optional rerank through a Cohere-style `/rerank` endpoint. A profile
+   an optional rerank through a `/rerank` endpoint (Cohere or TEI shape). A profile
    that prefetches element vectors takes every fused point, groups them by
    `index.chunk_id` in fused order (Laboro groups them: Qdrant's query groups
    re-fuse per group), fetches chunks missing from their group by ID in one
@@ -93,12 +95,12 @@ flowchart LR
 | `delivery::mcp` | MCP tool surface (`tools`, `models`, `resources`), `summary` (item summaries, the collection tree), `reading` (attachment parts from the extraction cache, shared by `zotero_read_document` and the resources; the response limit and its continuation) and `server`: one `LaboroServer` built at startup, served over stdio or Streamable HTTP (axum, every session a clone of it) | semantic internals beyond the `Searcher` and the outline |
 | `zotero` | bounded Zotero capability: generated SDK, local-first reads and writes, the write-service selection (`driver::ZoteroDriver::write_service`), `indexing_service` (attachment listing for indexing), `local_write` (local API keys, the authorization prompt and the local write transport) | semantic internals, MCP presentation |
 | `zotero::translation` | metadata translation: identifiers, conversion and merge (synchronous), the translation-server client and its answer cache, open-access PDFs, and the `lookup`/`enrich` operations shared by MCP and `laboro item` | MCP presentation, CLI output, the write backend choice |
-| `config` | strict TOML grammar (`[zotero]`, `[storage]`, `[mcp]`, `[mineru]`, `[chunking]`, `[embeddings.*]`, `[vectors.*]`, `[indexes.*]`, `[enrichment]`, `[qdrant]`, `[rerankers.*]`, `[retrieval]`, `[translator]`, `[usage]`), source precedence, secret resolution; `config::profiles` resolves and cross-checks the named tables | secret values in diagnostics |
+| `config` | strict TOML grammar (`[zotero]`, `[storage]`, `[mcp]`, `[mineru]`, `[chunking]`, `[embeddings.*]`, `[vectors.*]`, `[indexes.*]`, `[models.*]`, `[enrichment.*]`, `[qdrant]`, `[rerankers.*]`, `[retrieval]`, `[translator]`, `[usage]`), source precedence, secret resolution; `config::profiles` resolves and cross-checks the named tables | secret values in diagnostics |
 | `semantic::mineru::client` | the MinerU `/v1/tasks` client generated from `openapi/mineru-api.json`, a hand-written fallback for upload and result URLs on other origins, origin-scoped bearer auth, poll back-off, the phase events, health check | caching, chunking |
 | `semantic::mineru::document` | hand-written, unknown-tolerant serde types for `structured_content.json` | MinerU transport |
 | `semantic::mineru::outline` | the section tree and page spans of an extraction as slices of MinerU's `markdown.md`, nested like chunk heading paths | I/O, Zotero |
 | `semantic::mineru::chunker` | `ChunkingConfig`, packing units into chunks, the elements (equations, figures, tables) each chunk holds, `CHUNKER_VERSION`; `units` (element policy, unit building), `table` (HTML to Markdown), `references` (cross-reference labels) | Zotero metadata, Qdrant, I/O |
-| `semantic::enrich` | optional chat-endpoint enrichment of chunks and elements, its disk cache, the shared `[enrichment].concurrency` request limit and `ENRICHMENT_PROMPT_VERSION` | chunking, Qdrant |
+| `semantic::enrich` | optional enrichment per target through named chat models: prompts per element kind and their versions, figure images as data URLs, the disk cache, a request limit per model | chunking, Qdrant |
 | `semantic::eval` | `index eval`: query file (graded passages, elements, splits), hit matching, recall@k, MRR, graded nDCG@10, the element share and latency per profile, the side-by-side table | writes of any kind |
 | `semantic::cache` | result-ZIP cache: key, validation, atomic publication | MinerU transport |
 | `semantic::payload` | Zotero parent/attachment projection through a constant field allowlist | chunking |
@@ -106,7 +108,7 @@ flowchart LR
 | `semantic::profiles` | the resolved profile types (endpoints, vectors and their text composition, indexes, rerankers, retrieval profiles) and vector definitions for fingerprints | I/O |
 | `semantic::embedding` | OpenAI-compatible embeddings client: batching, configured dimensions, bounded retry, one request limit per endpoint | Qdrant |
 | `semantic::embedding_cache` | on-disk vectors keyed by endpoint identity and composed texts | endpoints, Qdrant |
-| `semantic::rerank` | Cohere-style `/rerank` client with bounded retry and a per-endpoint request limit | Qdrant |
+| `semantic::rerank` | `/rerank` client (`cohere` and `tei` response shapes) with bounded retry and a per-endpoint request limit | Qdrant |
 | `semantic::qdrant` | the only `qdrant-client` user: collection schema (named dense and BM25 vectors) and mismatch detection, the one `PAYLOAD_INDEXES` list, state scroll, upsert, delete/set-payload by filter, profile queries (prefetch, fusion, groups), retrieval by ID, facet counts, the server version and collection sizes from the REST telemetry | embedding, Zotero |
 | `semantic::extract` | resolves selectors to targets (concurrent lookups), weighs them and runs extraction into the cache | embedding, Qdrant |
 | `semantic::pipeline` | the two lanes: extraction ahead (`[mineru].concurrency`), processing (`DOCUMENTS_IN_FLIGHT`); `PLANNING_CONCURRENCY` | services, Zotero, Qdrant |
@@ -143,7 +145,7 @@ flowchart TD
 2. **Sync converges idempotently.** Per attachment and index, the content
    fingerprint (SHA-256 over attachment key, `md5`, `mtime`, MinerU tier and
    OCR mode, chunker version, the index's effective chunking, payload version,
-   the enrichment endpoint, model, targets, window and prompt version, and the
+   each enabled enrichment target's model, window and prompt version, and the
    definitions of the index's chunk- and element-level vectors with their
    endpoints' identity and document prefix) decides the action. Point IDs are
    UUIDv5 over `library:chunk:attachment:fingerprint:ordinal` (element points:

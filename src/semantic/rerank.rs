@@ -2,7 +2,9 @@
 //!
 //! The `cohere` adapter sends `POST {base_url}/rerank` with `{"model","query","documents","top_n"}`
 //! and reads `{"results":[{"index","relevance_score"}]}`: the shape Cohere, Jina, Voyage, vLLM,
-//! llama.cpp (`--reranking`) and Infinity accept. Rate limits (429), server errors (5xx) and
+//! llama.cpp (`--reranking`), Infinity and OpenRouter accept. The `tei` adapter sends
+//! `{"query","texts","truncate":true}` and reads a bare `[{"index","score"}]`: Text Embeddings
+//! Inference, and llama.cpp when it is sent `texts`. Rate limits (429), server errors (5xx) and
 //! connection failures are retried like embedding requests; at most `concurrency` requests are in
 //! flight per reranker. The response's usage (search units or tokens) is returned with the ranking.
 
@@ -24,9 +26,12 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(120);
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum RerankApi {
-    /// `POST {base_url}/rerank` with `{model, query, documents, top_n}`.
+    /// `POST {base_url}/rerank` with `{model, query, documents, top_n}`, answered with
+    /// `{results: [{index, relevance_score}]}`.
     #[default]
     Cohere,
+    /// `POST {base_url}/rerank` with `{query, texts, truncate}`, answered with `[{index, score}]`.
+    Tei,
 }
 
 /// Resolved `[rerankers.NAME]` settings.
@@ -57,21 +62,44 @@ pub(crate) enum RerankError {
     Response(String),
 }
 
+/// The `cohere` response.
 #[derive(Deserialize)]
-struct RerankResponse {
-    results: Vec<RerankItem>,
+struct CohereResponse {
+    results: Vec<CohereItem>,
 }
 
 #[derive(Deserialize)]
-struct RerankItem {
+struct CohereItem {
     index: usize,
     relevance_score: f32,
+}
+
+/// One entry of the `tei` response, a bare array.
+#[derive(Deserialize)]
+struct TeiItem {
+    index: usize,
+    score: f32,
+}
+
+/// The `(index, score)` pairs of a response in the shape of `api`.
+fn parse(api: RerankApi, value: serde_json::Value) -> Result<Vec<(usize, f32)>, serde_json::Error> {
+    Ok(match api {
+        RerankApi::Cohere => serde_json::from_value::<CohereResponse>(value)?
+            .results
+            .into_iter()
+            .map(|item| (item.index, item.relevance_score))
+            .collect(),
+        RerankApi::Tei => {
+            serde_json::from_value::<Vec<TeiItem>>(value)?.into_iter().map(|item| (item.index, item.score)).collect()
+        }
+    })
 }
 
 #[derive(Debug)]
 pub(crate) struct RerankClient {
     http: reqwest::Client,
     endpoint: String,
+    api: RerankApi,
     model: String,
     api_key: Option<SecretString>,
     retry_delays: [Duration; 2],
@@ -87,6 +115,7 @@ impl RerankClient {
         Ok(Self {
             http,
             endpoint: format!("{}/rerank", config.base_url.as_str().trim_end_matches('/')),
+            api: config.api,
             model: config.model.clone(),
             api_key,
             retry_delays: RETRY_DELAYS,
@@ -110,7 +139,10 @@ impl RerankClient {
             .acquire()
             .await
             .map_err(|error| RerankError::Transport(format!("request limit closed: {error}")))?;
-        let body = json!({"model": self.model, "query": query, "documents": documents, "top_n": top_n});
+        let body = match self.api {
+            RerankApi::Cohere => json!({"model": self.model, "query": query, "documents": documents, "top_n": top_n}),
+            RerankApi::Tei => json!({"query": query, "texts": documents, "truncate": true}),
+        };
         let mut attempt = 0;
         let (response, reported) = loop {
             match self.post(&body).await {
@@ -124,7 +156,7 @@ impl RerankClient {
         Ok((ranked(response, documents.len(), top_n)?, Tally::of(Kind::Rerank, &reported)))
     }
 
-    async fn post(&self, body: &serde_json::Value) -> Result<(RerankResponse, Reported), RerankError> {
+    async fn post(&self, body: &serde_json::Value) -> Result<(Vec<(usize, f32)>, Reported), RerankError> {
         let mut request = self.http.post(&self.endpoint).json(body);
         if let Some(key) = &self.api_key {
             request = request.bearer_auth(key.expose_secret());
@@ -141,23 +173,21 @@ impl RerankClient {
         let value: serde_json::Value =
             response.json().await.map_err(|error| RerankError::Response(error.without_url().to_string()))?;
         let reported = Reported::rerank(&value);
-        let parsed = serde_json::from_value(value).map_err(|error| RerankError::Response(error.to_string()))?;
+        let parsed = parse(self.api, value).map_err(|error| RerankError::Response(error.to_string()))?;
         Ok((parsed, reported))
     }
 }
 
 /// The results sorted by score, best first, checked for range and duplicates, at most `top_n`.
-fn ranked(response: RerankResponse, documents: usize, top_n: usize) -> Result<Vec<(usize, f32)>, RerankError> {
+fn ranked(response: Vec<(usize, f32)>, documents: usize, top_n: usize) -> Result<Vec<(usize, f32)>, RerankError> {
     let mut seen = vec![false; documents];
-    let mut results = Vec::with_capacity(response.results.len());
-    for item in response.results {
-        let slot = seen
-            .get_mut(item.index)
-            .ok_or_else(|| RerankError::Response(format!("index {} out of range", item.index)))?;
+    let mut results = Vec::with_capacity(response.len());
+    for (index, score) in response {
+        let slot = seen.get_mut(index).ok_or_else(|| RerankError::Response(format!("index {index} out of range")))?;
         if std::mem::replace(slot, true) {
-            return Err(RerankError::Response(format!("duplicate index {}", item.index)));
+            return Err(RerankError::Response(format!("duplicate index {index}")));
         }
-        results.push((item.index, item.relevance_score));
+        results.push((index, score));
     }
     results.sort_by(|left, right| right.1.total_cmp(&left.1).then(left.0.cmp(&right.0)));
     results.truncate(top_n);
@@ -182,8 +212,12 @@ mod tests {
     use super::*;
 
     fn client(server: &MockServer, key: Option<&str>) -> RerankClient {
+        client_for(RerankApi::Cohere, server, key)
+    }
+
+    fn client_for(api: RerankApi, server: &MockServer, key: Option<&str>) -> RerankClient {
         let config = RerankerConfig {
-            api: RerankApi::Cohere,
+            api,
             base_url: server.url("/v1/").parse().expect("url"),
             model: "bge".into(),
             api_key_env: None,
@@ -216,6 +250,44 @@ mod tests {
         assert_eq!(spent.priced.searches, 1, "one search when no units are reported");
         assert_eq!(spent.priced.unreported, 1);
         mock.assert();
+    }
+
+    #[tokio::test]
+    async fn sends_the_tei_shape_and_reads_a_bare_ranking() {
+        let server = MockServer::start();
+        let mut mock = server.mock(|when, then| {
+            when.method(POST)
+                .path("/v1/rerank")
+                .json_body(json!({"query": "q", "texts": ["a", "b", "c"], "truncate": true}));
+            then.status(200).json_body(json!([
+                {"index": 1, "score": 0.9}, {"index": 0, "score": 0.2}, {"index": 2, "score": -3.5}]));
+        });
+        let tei = client_for(RerankApi::Tei, &server, None);
+        let (ranked, spent) = tei.rerank("q", &documents(), 2).await.expect("reranks");
+        assert_eq!(ranked, vec![(1, 0.9), (0, 0.2)], "capped at top_n, which TEI is not sent");
+        assert_eq!(spent.priced.searches, 1);
+        mock.assert();
+        mock.delete();
+        server.mock(|when, then| {
+            when.method(POST).path("/v1/rerank");
+            then.status(200).json_body(json!([{"index": 0, "score": 0.9}]));
+        });
+        let error = client(&server, None).rerank("q", &documents(), 2).await.expect_err("shape of the other api");
+        assert!(matches!(error, RerankError::Response(_)), "{error}");
+    }
+
+    #[tokio::test]
+    async fn openrouter_usage_is_read() {
+        let server = MockServer::start();
+        server.mock(|when, then| {
+            when.method(POST).path("/v1/rerank");
+            then.status(200).json_body(json!({"id": "gen-rerank-1", "model": "cohere/rerank-5-fast",
+                "provider": "Cohere", "results": [{"index": 0, "relevance_score": 0.7, "document": {"text": "a"}}],
+                "usage": {"search_units": 1, "total_tokens": 150, "cost": 0.000003}}));
+        });
+        let (_, spent) = client(&server, None).rerank("q", &documents(), 1).await.expect("reranks");
+        assert_eq!((spent.charged.input_tokens, spent.charged.searches), (150, 1));
+        assert_eq!(spent.charged_cost, 0.000003);
     }
 
     #[tokio::test]

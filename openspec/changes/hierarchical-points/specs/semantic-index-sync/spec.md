@@ -23,6 +23,13 @@
 - **WHEN** eval runs with `--profile hybrid --profile hybrid-rerank`
 - **THEN** one report shows both profiles' metrics side by side for the same queries
 
+### Requirement: Remote requests SHALL share per-service limits
+Enrichment chat requests and embedding requests from all attachments SHALL share limits of `[models.NAME].concurrency` requests in flight per chat model and `[embeddings.NAME].concurrency` per embedding endpoint. Retries SHALL count against the same limit.
+
+#### Scenario: Many small attachments
+- **WHEN** twenty attachments are ready to embed and `[embeddings.qwen3].concurrency = 4`
+- **THEN** at most four embedding requests are in flight at any time
+
 ## ADDED Requirements
 
 ### Requirement: Eval SHALL grade passages, check elements and split queries
@@ -35,3 +42,18 @@ A relevant passage SHALL have `grade` 1–3 (default 1); nDCG@10 SHALL credit ea
 #### Scenario: Test split
 - **WHEN** eval runs with `--split test`
 - **THEN** only queries with `split = "test"` run, keeping their positions in the file
+
+### Requirement: Enrichment SHALL describe each element once per target
+Sync SHALL send each chunk to the `context` target's model and each equation run, figure and table outside bibliography chunks to its kind's target model, with a built-in, versioned prompt per kind; a `vision = true` model SHALL get a figure's image crop from the result ZIP as an `image_url` data URL. Answers SHALL be cached by target, model, prompt version, window and input (with image bytes). The fingerprint SHALL cover each enabled target's model, prompt version, window and image input.
+
+#### Scenario: Model change of one target
+- **WHEN** `[enrichment.figures]` moves to another model
+- **THEN** only figure descriptions are requested again; context, equation and table descriptions come from the cache
+
+#### Scenario: Figure image
+- **WHEN** a figure with an image is enriched by a vision model
+- **THEN** the request carries the image as a `data:image/...;base64,` URL
+
+#### Scenario: One description, two uses
+- **WHEN** an equation of chunk 4 is described
+- **THEN** the equation point embeds it as its `description` part and chunk 4's vectors with `element_descriptions` embed it as a context line
