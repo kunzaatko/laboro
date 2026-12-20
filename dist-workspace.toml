@@ -28,5 +28,8 @@ targets = ["aarch64-apple-darwin", "aarch64-unknown-linux-gnu", "aarch64-unknown
 pr-run-mode = "plan"
 # Whether to install an updater program
 install-updater = true
+# Build only the distributed package (`-p laboro`), not the whole workspace: `--workspace`
+# also built the laboro-tests helper and enabled laboro's `test-support` feature in releases
+precise-builds = true
 # Path that installers should place binaries in
 install-path = "CARGO_HOME"
