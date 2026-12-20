@@ -308,7 +308,8 @@ overall [==>                     ]     9%  54.6s elapsed, ≈ 9m 11s left
   `uploading` while it does, `queued` again while MinerU holds it in its
   queue, `extracting` while MinerU parses it, `downloading` while the result
   arrives, then `extracted ✓`, followed by `enriching 20/66` and
-  `embedding 5/100`, each ending with ✓. When the attachment is written, the
+  `embedding 5/100`, each ending with ✓; their totals are final when the stage
+  starts (every vector of every index). When the attachment is written, the
   spinner becomes ✓ (✗ when it failed), its clock stops, and the line fades
   and leaves the list. When the list is longer than the terminal, it ends
   with `+N more`.

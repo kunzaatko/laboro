@@ -262,8 +262,8 @@ pub(super) struct Target {
     endpoint: Option<String>,
     /// Its embedding units queued and done, by endpoint.
     embedded: BTreeMap<String, (u64, u64)>,
-    /// Its units in the lane are final, by [`slot`]: enrichment queues all of them at once,
-    /// embedding's are final when the target reaches writing.
+    /// Its units in the lane are final, by [`slot`]: enrichment queues all of them at once, and
+    /// so does embedding, before the target reaches it.
     settled: [bool; 3],
 }
 
@@ -435,8 +435,10 @@ impl Meter {
         if let Some(lane) = stage.lane() {
             target.entered[slot(lane)] = true;
         }
-        if stage == Stage::Write {
-            target.settled = [true; 3];
+        match stage {
+            Stage::Embed => target.settled[slot(Lane::Embed)] = true,
+            Stage::Write => target.settled = [true; 3],
+            _ => {}
         }
         if stage != Stage::Extract {
             let pages = target.queued[slot(Lane::Extract)];
@@ -1298,8 +1300,9 @@ mod tests {
         meter.embedding(1, "e");
         meter.queued(1, Lane::Embed, 2000);
         let view = meter.view(t0 + secs(210));
-        // 2000 chunks plus two documents of 20 at 0.5 s.
-        assert_eq!(view.left, Some(secs(1020)));
+        // Its 2000 chunks are final once it embeds, so they count in the chunks per page: 2020 over
+        // 20 pages, 1010 for each of the last two documents. 4020 chunks at 0.5 s.
+        assert_eq!(view.left, Some(secs(2010)));
     }
 
     #[test]

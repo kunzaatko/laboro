@@ -14,3 +14,22 @@ Extraction's time left SHALL be the end of its timeline from measured phases. En
 #### Scenario: Cache hits are not work
 - **WHEN** 32 chunks come from the cache and 32 are embedded in 16 s
 - **THEN** the embedding time left is computed from 0.5 s per chunk
+
+### Requirement: Items in flight SHALL be listed with their stages
+Below the bars, the terminal display SHALL list the documents in flight in queue order, each with a spinner, a clock since queued, its title in italics fitted to the width, its pages and each stage's state: extraction as `queued`, `uploading`, `extracting`, `downloading`, then `extracted ✓`; others as `enriching 10/30`, with a total final when the stage starts. A finished document SHALL show a check mark, stop its clock, fade and leave the list; the list SHALL fit the terminal height.
+
+#### Scenario: A document moves to embedding
+- **WHEN** a document has been extracted, 10 of its 30 enrichment requests are done and 5 of 100 chunks are embedded
+- **THEN** its line reads `extracted ✓, enriching 10/30, embedding 5/100`
+
+#### Scenario: A document finishes
+- **WHEN** a document's points are written
+- **THEN** its spinner becomes a check mark, its clock stops and its line fades and is removed
+
+#### Scenario: A document waits at MinerU
+- **WHEN** a document's PDF has been uploaded and MinerU reports its file `pending` while it parses another
+- **THEN** the document's line shows `queued`, and `extracting` once MinerU reports it `running`
+
+#### Scenario: Several vectors and indexes
+- **WHEN** a document starts embedding `body` and an equation vector in two indexes
+- **THEN** its embedding total already counts every input of all of them
