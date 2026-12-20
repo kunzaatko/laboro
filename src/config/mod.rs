@@ -576,6 +576,12 @@ pub(crate) fn sample_profiles() -> Profiles {
     load_from_sources(Some((Path::new("sample.toml"), SAMPLE_TOML)), &[]).expect("the sample resolves").profiles
 }
 
+/// Resolves one TOML source without the environment, for tests outside this module.
+#[cfg(test)]
+pub(crate) fn load_text(text: &str) -> Result<ResolvedConfig, ConfigError> {
+    load_from_sources(Some((Path::new("<test>"), text)), &[])
+}
+
 /// Loads and resolves configuration from the given source. Called once per
 /// process at startup; configuration is immutable afterwards.
 pub(crate) fn load(source: ConfigSource) -> Result<ResolvedConfig, ConfigError> {

@@ -35,7 +35,7 @@ expression: "serde_json::to_string_pretty(&compose(&chunk())).expect(\"json\")"
   },
   "index": {
     "chunk_id": "0b5d2f8e-6a8f-5f8e-9d43-2c1a7e3b9f10",
-    "chunker_version": "5",
+    "chunker_version": "7",
     "fingerprint": "deadbeef",
     "indexed_at": "2026-01-02T03:04:05Z",
     "level": "chunk",

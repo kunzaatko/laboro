@@ -14,24 +14,40 @@ PDF, tier and settings always give the same chunks.
 
 - **Page furniture is dropped.** Running headers, footers, page numbers, margin
   notes and book indexes are discarded (`[chunking].drop`). Footnotes are
-  attached to the text of their page. Paragraphs continued on the next page are
-  joined.
+  attached to the text of their page. Paragraphs continued on the next page or
+  after a figure are joined, and text drawn inside a figure (panel letters,
+  axis labels) is left out.
+- **Front matter stays together.** When a document opens with its title, what
+  comes before the first heading of the title's page (or before an `Abstract`
+  heading on that page) is front matter: the title, authors, affiliations and
+  journal notes form chunks without a heading path and get no context note.
 - **Sections never share a chunk.** Heading depth comes from the numbering:
   `2.1` is under `2`, and `Chapter 6`, `Part II` and `Appendix A` are top-level.
   Each chunk records its heading path, such as
   `3 Methods > 3.2 Phase estimation`.
 - **Equations keep their context.** Display equations are kept as LaTeX,
   together with the sentence that introduces them and the "where …" sentence
-  that defines their symbols. Consecutive equations stay together.
+  that defines their symbols. Consecutive equations stay together, and an
+  equation number MinerU returned as separate text, such as `(13a)`, becomes
+  the equation's tag.
 - **Statements stay whole.** Theorems, lemmas, propositions, corollaries,
   definitions, remarks, examples and their proofs, as well as lists and code,
   stay in one chunk when they fit.
-- **Tables and figures are floats.** Tables become Markdown with their caption;
-  figures become caption chunks. Neither is packed with other text, and neither
+- **Tables and figures are floats.** Tables become Markdown with their caption
+  (a spanned cell's text once; when group rows such as `Variance` over several
+  columns come first, the column names are the header and the group rows
+  follow it); figures become caption chunks. Neither is packed with other text, and neither
   splits the paragraph around it, wherever MinerU placed it on the page.
-- **References are resolved.** In-text references such as "Eq. (3)",
-  "Figure 2" or "Table 1" are resolved within the document and returned on hits
-  as `references`, with the equation's LaTeX or the caption and its page.
+- **References are resolved.** In-text references such as "Eq. (3)", "Eq 3",
+  "Fig 2", "Figure 2", "Table 1" or "Tables 1 and 2" are resolved within the
+  document and returned on hits as `references`, with the equation's LaTeX or
+  the caption and its page.
+- **Figures and tables go where they are discussed.** A figure or table that
+  the text mentions in exactly one chunk belongs to that chunk, wherever the
+  layout put it: its point groups under that chunk and its description joins
+  that chunk's `element_descriptions`. The chunk of its caption or table moves
+  right after that chunk, under its headings. Mentions in captions and tables
+  do not count, and equations stay where they stand.
 - **Bibliographies are flagged.** Reference lists are kept but marked, and
   search excludes them unless `include_bibliography` is set.
   `bibliography = "drop"` discards them instead.
@@ -120,7 +136,8 @@ must include the `description`; LaTeX alone embeds poorly (see
 [Benchmarks](benchmarks.md#element-points)), but a BM25 vector may index it.
 
 Every element point records the point ID of the chunk that holds it
-(`index.chunk_id`; the first chunk, for a table split across chunks), so a
+(`index.chunk_id`; the first chunk, for a table split across chunks; the
+mentioning chunk, for a figure or table mentioned in one chunk), so a
 search that matches it returns that chunk. Blocks without text (an equation
 MinerU returned only as an image, a captionless panel) make no element.
 
@@ -151,7 +168,11 @@ another a hosted vision model:
 | `tables` | per table: what it compares and its main finding | the table's `description` part; chunk vectors with `element_descriptions` |
 
 The element targets get the title, the heading path, up to `window_chars`
-(default 1,500) of the text around the element, and the element itself. Each
+(default 1,500) of the section text around the element, in which the element
+and the other figures and tables are marked as `[Equation (3)]` or
+`[Table 2]`, the sentences that mention the element elsewhere (at most three,
+400 characters each, those not already in the window), and the element itself.
+Windows end between paragraphs, table rows or sentences. Each
 element is described once, and the description serves both its own point and
 the chunk that holds it. Enrichment is off without any `[enrichment.TARGET]`
 table. It works with any OpenAI-compatible `/chat/completions` endpoint, for

@@ -1,0 +1,61 @@
+---
+source: src/semantic/pipeline_snapshots.rs
+expression: text
+---
+equation level, BM25, computed by Qdrant from the text (language english); 18 points
+
+=== Equation (1) (element 1) · chunk 9 ===
+D (\boldsymbol {r}) = [ E _ {m} (\boldsymbol {r}) \otimes P S F (\boldsymbol {r}) ],\tag{1}
+
+=== Equation (2) (element 2) · chunk 9 ===
+\tilde {D} (\boldsymbol {k}) = \left[ \tilde {E} _ {m} (\boldsymbol {k}) \cdot O T F (\boldsymbol {k}) \right],\tag{2}
+
+=== Equation (3) (element 3) · chunk 9 ===
+E _ {m} (\boldsymbol {r}) = I (\boldsymbol {r}) \cdot S (\boldsymbol {r}),\tag{3}
+
+=== Equation (4) (element 4) · chunk 10 ===
+\tilde {E} _ {m} (\boldsymbol {k}) = \tilde {I} (\boldsymbol {k}) \otimes \tilde {S} (\boldsymbol {k}).\tag{4}
+
+=== Equation (5) (element 5) · chunk 10 ===
+\tilde {D} (\boldsymbol {k}) = [ \tilde {I} (\boldsymbol {k}) \otimes \tilde {S} (\boldsymbol {k}) ] \cdot O T F (\boldsymbol {k}).\tag{5}
+
+=== Equation (6) (element 6) · chunk 10 ===
+\tilde {D} (\boldsymbol {k}) = \tilde {S} (\boldsymbol {k}) \cdot O T F (\boldsymbol {k}).\tag{6}
+
+=== Equation (7) (element 7) · chunk 10 ===
+I (\boldsymbol {r}) = I _ {0} \left[ 1 + m \cos \left(2 \pi \boldsymbol {k} _ {\boldsymbol {\theta}} \cdot \boldsymbol {r} + \boldsymbol {+} \right. \right],\tag{7}
+
+=== Equation (8) (element 8) · chunk 11 ===
+\tilde {I} (\boldsymbol {k}) = I _ {0} \Big [ \delta (\boldsymbol {k}) + \frac {m}{2} \cdot e ^ {i \varphi} \delta (\boldsymbol {k} - \boldsymbol {k} _ {\boldsymbol {\theta}}) + \frac {m}{2} \cdot e ^ {- i \varphi} \delta (\boldsymbol {k} + \boldsymbol {k} _ {\boldsymbol {\theta}}) \Big ].\tag{8}
+
+=== Equation (9) (element 9) · chunk 11 ===
+\tilde {D} (\boldsymbol {k}) = I _ {0} \Big [ \tilde {S} (\boldsymbol {k}) + \frac {m}{2} e ^ {i \varphi} \tilde {S} (\boldsymbol {k} - \boldsymbol {k} _ {\boldsymbol {\theta}}) + \frac {m}{2} e ^ {- i \varphi} \tilde {S} (\boldsymbol {k} + \boldsymbol {k} _ {\boldsymbol {\theta}}) \Big ] \cdot O T F (\boldsymbol {k}).\tag{9}
+
+=== Equations (10a), (10b) (element 10) · chunk 13 ===
+\left[ \begin{array}{c} \tilde {D} _ {\varphi_ {1}} (\boldsymbol {k}) \\ \tilde {D} _ {\varphi_ {2}} (\boldsymbol {k}) \\ \tilde {D} _ {\varphi_ {3}} (\boldsymbol {k}) \end{array} \right] = I _ {0} M \cdot \left[ \begin{array}{c} \tilde {S} (\boldsymbol {k}) \cdot O T F (k) \\ \tilde {S} (\boldsymbol {k} - \boldsymbol {k} _ {\boldsymbol {\theta}}) \cdot O T F (k) \\ \tilde {S} (\boldsymbol {k} + \boldsymbol {k} _ {\boldsymbol {\theta}}) \cdot O T F (k) \end{array} \right],\tag{10a}
+M = \left[ \begin{array}{c c c} 1 & \frac {m}{2} e ^ {i \varphi_ {1}} & \frac {m}{2} e ^ {- i \varphi_ {1}} \\ 1 & \frac {m}{2} e ^ {i \varphi_ {2}} & \frac {m}{2} e ^ {- i \varphi_ {2}} \\ 1 & \frac {m}{2} e ^ {i \varphi_ {3}} & \frac {m}{2} e ^ {- i \varphi_ {3}} \end{array} \right].\tag{10b}
+
+=== Equation (11) (element 11) · chunk 14 ===
+\left[ \begin{array}{c} \tilde {S} (\boldsymbol {k}) \cdot O T F (\boldsymbol {k}) \\ \tilde {S} (\boldsymbol {k} - \boldsymbol {k} _ {\boldsymbol {\theta}}) \cdot O T F (\boldsymbol {k}) \\ \tilde {S} (\boldsymbol {k} + \boldsymbol {k} _ {\boldsymbol {\theta}}) \cdot O T F (\boldsymbol {k}) \end{array} \right] = M ^ {- 1} \left[ \begin{array}{c} \tilde {D} _ {\varphi_ {1}} (\boldsymbol {k}) \\ \tilde {D} _ {\varphi_ {2}} (\boldsymbol {k}) \\ \tilde {D} _ {\varphi_ {3}} (\boldsymbol {k}) \end{array} \right].\tag{11}
+
+=== Equation (element 13) · chunk 20 ===
+\varphi = \frac {2 \pi}{3}
+
+=== Equation (element 14) · chunk 20 ===
+\varphi = \frac {4 \pi}{3}
+
+=== Equation (12) (element 16) · chunk 22 ===
+\varphi_ {n} = t a n ^ {- 1} \left\{\frac {I m [ \tilde {D} _ {n} (\boldsymbol {k} _ {n - p e a k}) ]}{R e [ \tilde {D} _ {n} (\boldsymbol {k} _ {n - p e a k}) ]} \right\}.\tag{12}
+
+=== Equations (13a), (13b) (element 18) · chunk 25 ===
+\mathcal {F} [ \mathcal {F} ^ {- 1} \{\tilde {S} (\boldsymbol {k} - \boldsymbol {k} _ {\theta}) \} \times e ^ {- i 2 \pi (\boldsymbol {k} _ {\theta} \cdot \boldsymbol {r})} ] = \tilde {S} _ {s} (\boldsymbol {k} - \boldsymbol {k} _ {\theta}), \tag{13a}
+\mathcal {F} [ \mathcal {F} ^ {- 1} \{\tilde {S} (\boldsymbol {k} + \boldsymbol {k} _ {\theta}) \} \times e ^ {+ i 2 \pi (\boldsymbol {k} _ {\theta} \cdot \boldsymbol {r})} ] = \tilde {S} _ {s} (\boldsymbol {k} + \boldsymbol {k} _ {\theta}).\tag{13b}
+
+=== Equation (14) (element 19) · chunk 26 ===
+\tilde {D} _ {n - f i l t e r e d} (\boldsymbol {k}) = \frac {\left(O T F (\boldsymbol {k})\right) ^ {*} \cdot \tilde {D} _ {n} (\boldsymbol {k})}{| O T F (\boldsymbol {k}) | + \sigma},\tag{14}
+
+=== Equation (15) (element 21) · chunk 28 ===
+\begin{array}{c} R _ {1} (\boldsymbol {k}) = \tilde {S} _ {1} (\boldsymbol {k}), \\ R _ {2} (\boldsymbol {k}) = \tilde {S} _ {2} (\boldsymbol {k} - \boldsymbol {k} _ {\boldsymbol {\theta}}), \\ R _ {3} (\boldsymbol {k}) = \tilde {S} _ {3} (\boldsymbol {k} + \boldsymbol {k} _ {\boldsymbol {\theta}}), \\ S _ {S I M} (\boldsymbol {k}) = \frac {\sum_ {n = 1} ^ {N} O T F _ {n} (\boldsymbol {k}) ^ {*} R _ {n} (\boldsymbol {k})}{\sum_ {n = 1} ^ {N} | O T F _ {n} (\boldsymbol {k}) | ^ {2} + w}, \end{array}\tag{15}
+
+=== Equation (16) (element 22) · chunk 28 ===
+S _ {s} (\boldsymbol {r}) = \mathcal {F} ^ {- 1} \left[ S _ {\text {SIM}} (\boldsymbol {k}) \right].\tag{16}

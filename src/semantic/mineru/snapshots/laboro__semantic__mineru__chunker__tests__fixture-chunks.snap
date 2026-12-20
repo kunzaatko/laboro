@@ -6,10 +6,11 @@ expression: "summary(&fixture_chunks(), 80)"
   {
     "bibliography": false,
     "block_types": [
+      "doc_title",
       "text"
     ],
-    "boxes": 1,
-    "chars": 42,
+    "boxes": 2,
+    "chars": 61,
     "elements": [],
     "heading_path": [],
     "images": [],
@@ -18,7 +19,7 @@ expression: "summary(&fixture_chunks(), 80)"
       1
     ],
     "references": [],
-    "text": "Jane Doe, John Roe. Institute of Examples."
+    "text": "A Study of Things\n\nJane Doe, John Roe. Institute of Examples."
   },
   {
     "bibliography": false,

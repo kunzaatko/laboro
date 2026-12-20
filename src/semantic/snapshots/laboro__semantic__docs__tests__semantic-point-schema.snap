@@ -24,6 +24,8 @@ Metadata of the parent Zotero item. Native Zotero field names are copied verbati
 | `conferenceName` | string | no | Zotero field `conferenceName`. |
 | `proceedingsTitle` | string | yes (full-text) | Zotero field `proceedingsTitle`. |
 | `university` | string | no | Zotero field `university`. |
+| `repository` | string | yes (full-text) | Zotero field `repository`. |
+| `archiveID` | string | no | Zotero field `archiveID`. |
 | `publisher` | string | no | Zotero field `publisher`. |
 | `place` | string | no | Zotero field `place`. |
 | `language` | string | no | Zotero field `language`. |
@@ -147,6 +149,7 @@ Only these paths are indexed, so only these can be filtered efficiently:
 - `zotero.parent_item.publicationTitle`: full-text
 - `zotero.parent_item.proceedingsTitle`: full-text
 - `zotero.parent_item.bookTitle`: full-text
+- `zotero.parent_item.repository`: full-text
 - `chunk.heading_path`: full-text
 - `element.heading_path`: full-text
 - `chunk.bibliography`: bool

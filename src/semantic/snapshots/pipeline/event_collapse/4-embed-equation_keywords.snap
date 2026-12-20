@@ -1,0 +1,92 @@
+---
+source: src/semantic/pipeline_snapshots.rs
+expression: text
+---
+equation level, BM25, computed by Qdrant from the text (language english); 29 points
+
+=== Equation (1) (element 1) · chunk 11 ===
+\boldsymbol {\theta} ^ {*} = \underset {\boldsymbol {\theta}} {\operatorname{argmin}} \left(- G (\boldsymbol {\theta}) + \lambda \mathcal {R} (\boldsymbol {\theta})\right).\tag{1}
+
+=== Equation (2) (element 2) · chunk 12 ===
+e _ {k} \doteq (\mathbf {x} _ {k}, t _ {k}, p _ {k}) \quad \stackrel {{\mathbf {W}}} {{\mapsto}} \quad e _ {k} ^ {\prime} \doteq (\mathbf {x} _ {k} ^ {\prime}, t _ {\mathrm{ref}}, p _ {k}).\tag{2}
+
+=== Equation (3) (element 3) · chunk 12 ===
+I (\mathbf {x}; \boldsymbol {\theta}) \doteq \sum_ {k = 1} ^ {N _ {e}} b _ {k} \delta (\mathbf {x} - \mathbf {x} _ {k} ^ {\prime} (\boldsymbol {\theta})).\tag{3}
+
+=== Equation (4) (element 4) · chunk 13 ===
+G (\boldsymbol {\theta}) \equiv \mathrm{Var} \big (I (\mathbf {x}; \boldsymbol {\theta}) \big) \doteq \frac {1}{| \Omega |} \int_ {\Omega} (I (\mathbf {x}; \boldsymbol {\theta}) - \mu_ {I}) ^ {2} d \mathbf {x},\tag{4}
+
+=== Equation (5) (element 5) · chunk 14 ===
+\begin{array}{l} \mathcal {D} (\boldsymbol {\mathcal {E}}, \boldsymbol {\theta}) \doteq \{\nabla \cdot \mathbf {f} _ {k} \} _ {k = 1} ^ {N _ {e}}, \\ \mathcal {A} (\boldsymbol {\mathcal {E}}, \boldsymbol {\theta}) \doteq \big \{| \det (\mathrm{J} (e _ {k})) | \big \} _ {k = 1} ^ {N _ {e}}, \end{array}\tag{5}
+
+=== Equation (6) (element 7) · chunk 17 ===
+\mathbf {x} _ {k} ^ {\prime} = \left(1 - t _ {k} h _ {z}\right) \mathbf {x} _ {k},\tag{6}
+
+=== Equation (7) (element 8) · chunk 17 ===
+\left| \mathrm{J} _ {t, t + \Delta t} \right| \doteq \left| \det \left(\frac {d \mathbf {x} (t + \Delta t)}{d \mathbf {x} (t)}\right) \right| = \left(\frac {1 - t h _ {z}}{1 - (t + \Delta t) h _ {z}}\right) ^ {2}.\tag{7}
+
+=== Equation (8) (element 9) · chunk 17 ===
+\left| \mathrm{J} _ {t, t + \Delta t} \right| = 1 + \left. \frac {d \left| \mathrm{J} _ {t , t + \Delta t} \right|}{d \Delta t} \right| _ {\Delta t = 0} \Delta t + \dots\tag{8}
+
+=== Equation (9) (element 10) · chunk 17 ===
+\frac {d | \mathsf {J} _ {t , t + \Delta t} |}{d \Delta t} \bigg | _ {\Delta t = 0} = \frac {2 h _ {z}}{1 - t h _ {z}}.\tag{9}
+
+=== Equation (10) (element 11) · chunk 18 ===
+\mathcal {R} \doteq \int_ {0} ^ {1} \frac {d | \mathrm{J} _ {t , t + \Delta t} |}{d \Delta t} \bigg | _ {\Delta t = 0} d t \stackrel {(9)} {=} - 2 \log | 1 - h _ {z} |.\tag{10}
+
+=== Equation (11) (element 13) · chunk 21 ===
+\mathbf {x} ^ {h} (t) \sim \mathrm{R} (\boldsymbol {\omega} t)   \mathbf {x} ^ {h} (0),\tag{11}
+
+=== Equation (12) (element 14) · chunk 21 ===
+\mathbf {x} ^ {h} (t + \Delta t) \sim \mathrm{R} (\omega \Delta t) \mathbf {x} ^ {h} (t).\tag{12}
+
+=== Equation (13) (element 15) · chunk 21 ===
+\det \bigg (\frac {d \mathbf {x} (t + \Delta t)}{d \mathbf {x} (t)} \bigg) = \left(\mathbf {r} _ {3} ^ {\top} (\boldsymbol {\omega} \Delta t) \mathbf {x} ^ {h} (t)\right) ^ {- 3},\tag{13}
+
+=== Equation (14) (element 16) · chunk 21 ===
+\frac {d | \mathsf {J} _ {t , t + \Delta t} |}{d \Delta t} \bigg | _ {\Delta t = 0} = 3 \mathbf {x} ^ {h ^ {\top}} (t) \boldsymbol {\omega} ^ {\wedge} \mathbf {e} _ {3}.\tag{14}
+
+=== Equation (15) (element 17) · chunk 22 ===
+\begin{array}{l} \mathcal {R} _ {\mathbf {x} (0)} = \int_ {0} ^ {1} \frac {d | \mathrm{J} _ {t , t + \Delta t} |}{d \Delta t} \bigg | _ {\Delta t = 0} d t \\ \qquad = 3 \omega_ {x} \int_ {0} ^ {1} y (t) d t - 3 \omega_ {y} \int_ {0} ^ {1} x (t) d t. \end{array}\tag{15}
+
+=== Equation (element 24) · chunk 38 ===
+\mathbf {v} (\mathbf {x}) = \left( \begin{array}{c c c c c c} \frac {- 1}{Z (\mathbf {x})} & 0 & \frac {x}{Z (\mathbf {x})} & x y & - (1 + x ^ {2}) & y \\ 0 & \frac {- 1}{Z (\mathbf {x})} & \frac {y}{Z (\mathbf {x})} & 1 + y ^ {2} & - x y & x \end{array} \right) \left( \begin{array}{c} \mathbf {V} \\ \boldsymbol {\omega} \end{array} \right),
+
+=== Equation (17) (element 25) · chunk 38 ===
+\mathbf {x} _ {k} ^ {\prime} = \mathbf {x} _ {k} - \mathbf {v} (\mathbf {x}) t _ {k}.\tag{17}
+
+=== Equation (18) (element 26) · chunk 39 ===
+h _ {z} = \frac {v _ {z}}{Z},\tag{18}
+
+=== Equation (19) (element 28) · chunk 44 ===
+\mathbf {x} _ {k} ^ {h \prime} \sim \mathrm{H} ^ {- 1} (t _ {k}; \boldsymbol {\theta}) \mathbf {x} _ {k} ^ {h},\tag{19}
+
+=== Equation (20) (element 29) · chunk 44 ===
+\mathbf {x} ^ {h} (t) \sim \mathrm{H} (t; \boldsymbol {\theta}) \mathbf {x} ^ {h} (0).\tag{20}
+
+=== Equation (21) (element 30) · chunk 44 ===
+\mathbf {x} ^ {h} (t + \Delta t) \sim \underbrace {\mathrm{H} (t + \Delta t ; \boldsymbol {\theta})   \mathrm{H} ^ {- 1} (t ; \boldsymbol {\theta})} _ {\mathrm{H} _ {t, t + \Delta t}} \mathbf {x} ^ {h} (t).\tag{21}
+
+=== Equation (22) (element 31) · chunk 44 ===
+\det \big (\mathsf {J} _ {t, t + \Delta t} \big) = \frac {\det (\mathsf {H} _ {t , t + \Delta t})}{(\mathbf {e} _ {3} ^ {\top} \mathsf {H} _ {t , t + \Delta t} \mathbf {x} ^ {h} (t)) ^ {3}},\tag{22}
+
+=== Equation (23) (element 32) · chunk 45 ===
+\det \bigl (\mathrm{J} _ {t, t + \Delta t} \bigr) = \frac {1}{(\mathbf {e} _ {3} ^ {\top} \mathsf {R} (\boldsymbol {\omega} \Delta t) \mathbf {x} ^ {h}) ^ {3}},\tag{23}
+
+=== Equation (24) (element 33) · chunk 46 ===
+\begin{array}{l} \frac {d \left| \mathrm{J} _ {t , t + \Delta t} \right|}{d \Delta t} \Bigg | _ {\Delta t = 0} = \frac {- 3 \mathbf {x} ^ {h ^ {\top}} (t)}{\left(\mathbf {r} _ {3} ^ {\top} (\boldsymbol {\omega} \Delta t) \mathbf {x} ^ {h} (t)\right) ^ {4}} \frac {d}{d \Delta t} \mathbf {r} _ {3} (\boldsymbol {\omega} \Delta t) \Bigg | _ {\Delta t = 0} \\ = 3 \mathbf {x} ^ {h ^ {\top}} (t) \boldsymbol {\omega} ^ {\wedge} \mathbf {e} _ {3}, \end{array} \tag {24}\tag{24}
+
+=== Equation (25) (element 34) · chunk 46 ===
+\begin{array}{r l} \frac {d}{d \Delta t} \mathbf {r} _ {3} (\boldsymbol {\omega} \Delta t) & = \frac {d}{d \Delta t} \mathbb {R} ^ {\top} (\boldsymbol {\omega} \Delta t) \mathbf {e} _ {3} \\ & \approx \frac {d}{d \Delta t} \big (\mathrm{Id} - (\boldsymbol {\omega} \Delta t) ^ {\wedge} \big) \mathbf {e} _ {3} \\ & = - \boldsymbol {\omega} ^ {\wedge} \mathbf {e} _ {3} \\ & = (- \omega_ {y}, \omega_ {x}, 0) ^ {\top}. \end{array}\tag{25}
+
+=== Equation (26) (element 35) · chunk 47 ===
+\mathbb {H} ^ {S} (t; \boldsymbol {\theta}) \doteq \left( \begin{array}{c c} \beta (t; s) \mathbb {R} (t \omega_ {z}) & t \mathbf {v} \\ \mathbf {0} ^ {\top} & 1 \end{array} \right).\tag{26}
+
+=== Equation (27) (element 36) · chunk 47 ===
+\begin{array}{l} | \mathrm{J} _ {t, t + \Delta t} | = \left| \det \big (\mathrm{H} ^ {S} (t + \Delta t; \boldsymbol {\theta})   (\mathrm{H} ^ {S}) ^ {- 1} (t; \boldsymbol {\theta}) \big) \right| \\ = \left| \frac {\det \big (\mathrm{H} ^ {S} (t + \Delta t ; \boldsymbol {\theta}) \big)}{\det \big (\mathrm{H} ^ {S} (t ; \boldsymbol {\theta}) \big)} \right| \\ = \left(\frac {\beta (t + \Delta t ; s)}{\beta (t ; s)}\right) ^ {2}. \end{array}\tag{27}
+
+=== Equation (28) (element 37) · chunk 49 ===
+\mathrm{H} ^ {A} (t; \boldsymbol {\theta}) \doteq \left( \begin{array}{c c} \mathsf {A} (t; \boldsymbol {\theta}) & t \mathbf {b} \\ \mathbf {0} ^ {\top} & 1 \end{array} \right),\tag{28}
+
+=== Equation (29) (element 38) · chunk 49 ===
+\begin{array}{c} | \mathrm{J} _ {t, t + \Delta t} | = \left| \det \bigl (\mathrm{H} ^ {A} (t + \Delta t; \boldsymbol {\theta})   (\mathrm{H} ^ {A}) ^ {- 1} (t; \boldsymbol {\theta}) \bigr) \right| \\ = \left| \frac {\det \bigl (\mathrm{A} (t + \Delta t ; \boldsymbol {\theta}) \bigr)}{\det \bigl (\mathrm{A} (t ; \boldsymbol {\theta}) \bigr)} \right|. \end{array}\tag{29}

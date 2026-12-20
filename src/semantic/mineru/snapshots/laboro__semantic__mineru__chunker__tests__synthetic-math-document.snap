@@ -6,10 +6,11 @@ expression: "summary(&chunk_document(&synthetic, &ChunkingConfig::default()), 40
   {
     "bibliography": false,
     "block_types": [
+      "doc_title",
       "text"
     ],
     "boxes": 0,
-    "chars": 33,
+    "chars": 48,
     "elements": [],
     "heading_path": [],
     "images": [],
@@ -18,7 +19,7 @@ expression: "summary(&chunk_document(&synthetic, &ChunkingConfig::default()), 40
       1
     ],
     "references": [],
-    "text": "A. Author. Institute of Examples."
+    "text": "On Estimators\n\nA. Author. Institute of Examples."
   },
   {
     "bibliography": false,
@@ -59,7 +60,28 @@ expression: "summary(&chunk_document(&synthetic, &ChunkingConfig::default()), 40
     ],
     "boxes": 0,
     "chars": 259,
-    "elements": [],
+    "elements": [
+      {
+        "content": "(a) Bias\nFigure 1. Bias of the sample mean.",
+        "image": "images/page_2_chart_0.jpg",
+        "kind": "figure",
+        "labels": [
+          "1"
+        ],
+        "ordinal": 1,
+        "page": 3
+      },
+      {
+        "content": "Table 1. Simulation error.\n| n | mean | sd |\n| --- | --- | --- |\n|  | Error |  |\n| 10 | 0.1 | 0.2 |",
+        "image": null,
+        "kind": "table",
+        "labels": [
+          "1"
+        ],
+        "ordinal": 2,
+        "page": 3
+      }
+    ],
     "heading_path": [
       "2. Results",
       "2.1. Unbiasedness"
@@ -99,18 +121,7 @@ expression: "summary(&chunk_document(&synthetic, &ChunkingConfig::default()), 40
     ],
     "boxes": 0,
     "chars": 43,
-    "elements": [
-      {
-        "content": "(a) Bias\nFigure 1. Bias of the sample mean.",
-        "image": "images/page_2_chart_0.jpg",
-        "kind": "figure",
-        "labels": [
-          "1"
-        ],
-        "ordinal": 1,
-        "page": 3
-      }
-    ],
+    "elements": [],
     "heading_path": [
       "2. Results",
       "2.1. Unbiasedness"
@@ -131,19 +142,8 @@ expression: "summary(&chunk_document(&synthetic, &ChunkingConfig::default()), 40
       "table"
     ],
     "boxes": 0,
-    "chars": 105,
-    "elements": [
-      {
-        "content": "Table 1. Simulation error.\n| n | Error | Error |\n| --- | --- | --- |\n| n | mean | sd |\n| 10 | 0.1 | 0.2 |",
-        "image": null,
-        "kind": "table",
-        "labels": [
-          "1"
-        ],
-        "ordinal": 2,
-        "page": 3
-      }
-    ],
+    "chars": 99,
+    "elements": [],
     "heading_path": [
       "2. Results",
       "2.1. Unbiasedness"
@@ -154,7 +154,7 @@ expression: "summary(&chunk_document(&synthetic, &ChunkingConfig::default()), 40
       3
     ],
     "references": [],
-    "text": "Table 1. Simulation error.\n| n | Error | Error |\n| --- | --- | --- |\n| n | mean | sd |\n| 10 | 0.1 | 0.2 |"
+    "text": "Table 1. Simulation error.\n| n | mean | sd |\n| --- | --- | --- |\n|  | Error |  |\n| 10 | 0.1 | 0.2 |"
   },
   {
     "bibliography": true,

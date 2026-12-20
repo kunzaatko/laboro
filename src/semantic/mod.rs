@@ -27,6 +27,8 @@ pub(crate) mod mineru;
 pub(crate) mod pages;
 pub(crate) mod payload;
 pub(crate) mod pipeline;
+#[cfg(test)]
+mod pipeline_snapshots;
 pub(crate) mod profiles;
 pub(crate) mod progress;
 pub(crate) mod qdrant;

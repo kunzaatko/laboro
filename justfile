@@ -137,6 +137,11 @@ test-snapshots:
         echo "{{ ok }} Snapshot tests passed." >&2
     end
 
+[doc("Run the pipeline snapshots (how two papers are chunked, enriched and embedded) and review changes")]
+[group("test")]
+snapshots:
+    cargo insta test --review --package laboro --lib -- semantic::pipeline_snapshots
+
 [doc("Run unit, snapshot, read and local write integration tests (needs Zotero on the test profile); no web API writes")]
 [group("test")]
 [script("fish")]

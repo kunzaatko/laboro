@@ -648,6 +648,7 @@ mod tests {
             images: Vec::new(),
             ordinal: 1,
             bibliography: false,
+            front_matter: false,
             references: Vec::new(),
             enrichment: None,
             units: vec![ChunkUnit {
@@ -722,6 +723,7 @@ mod tests {
             bbox: None,
             ordinal: 0,
             chunk_ordinal: 1,
+            mentions: Vec::new(),
             description: description.map(str::to_owned),
         }
     }

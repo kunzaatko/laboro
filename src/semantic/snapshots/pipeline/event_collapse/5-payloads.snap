@@ -1,0 +1,257 @@
+---
+source: src/semantic/pipeline_snapshots.rs
+expression: "render_payloads(&points, &chunks, paper.payloads)"
+---
+
+=== chunk 30 · point 3f4be2de-2b28-5fed-b494-ad817b1c7a5a ===
+vectors: body, keywords
+{
+  "chunk": {
+    "block_types": [
+      "text"
+    ],
+    "boxes": [
+      {
+        "bbox": [
+          0.503,
+          0.811,
+          0.926,
+          0.945
+        ],
+        "page": 6
+      },
+      {
+        "bbox": [
+          0.072,
+          0.217,
+          0.494,
+          0.305
+        ],
+        "page": 7
+      },
+      {
+        "bbox": [
+          0.072,
+          0.305,
+          0.495,
+          0.468
+        ],
+        "page": 7
+      }
+    ],
+    "count": 58,
+    "element_descriptions": [
+      "Table 1: [stub description of Table 1 (element 19)]",
+      "Table 2: [stub description of Table 2 (element 20)]"
+    ],
+    "enrichment": "[stub context note for chunk 30]",
+    "heading_path": [
+      "4 EXPERIMENTS",
+      "4.2 Results on Collapse-Enabled Warps"
+    ],
+    "ordinal": 30,
+    "pages": [
+      6,
+      7
+    ],
+    "producer_version": "4.4.6",
+    "references": [
+      {
+        "kind": "table",
+        "label": "1",
+        "page": 5,
+        "text": "TABLE 1: Results on the MVSEC dataset [41]. The best values per column per group are in bold, and the second best are underlined. An asterisk in FWL indicates that event collapse occurred."
+      },
+      {
+        "kind": "table",
+        "label": "2",
+        "page": 5,
+        "text": "TABLE 2: Results on the DSEC dataset [42]. Same notation as Table 1."
+      },
+      {
+        "kind": "figure",
+        "label": "5",
+        "page": 6,
+        "text": "Fig. 5: Qualitative results. (a) Original events. (b)-(d) Results without regularization: 1-DOF motion results (MVSEC [43] and DSEC [42]) are trapped in global optima of event collapse, as shown in the IWEs (b). The regularizers in such collapse cases (c)-(d) are very large compared with the well-posed warp cases (boxes rot and dynamic rot rows). (e) Results with the proposed regularizer: it mitigates collapse for MVSEC and DSEC scenes while it does not harm the ECD scenes. Best viewed in the el"
+      },
+      {
+        "kind": "equation",
+        "label": "10",
+        "page": 4,
+        "text": "\\mathcal {R} \\doteq \\int_ {0} ^ {1} \\frac {d | \\mathrm{J} _ {t , t + \\Delta t} |}{d \\Delta t} \\bigg | _ {\\Delta t = 0} d t \\stackrel {(9)} {=} - 2 \\log | 1 - h _ {z} |.\\tag{10}"
+      }
+    ],
+    "text": "Tables 1 and 2 report the results of collapse-enabled warp experiments (1 and 4 DOFs) on MVSEC and DSEC, respectively. They report the flow AEE, NPE, and FWL for the two data terms: image variance and the squared magnitude of the IWE gradient (“Gradient Magnitude”). Throughout the experiments, both metrics are considerably high in the results of the original CMax (“No regularizer”) and whitening [24] methods. This indicates that the warp overfits to events (event collapse). On the other hand, our regularizer produces better AEE values and moderately higher FWL than 1. These results clearly show that our regularizer successfully discourages event overfitting while producing sharper IWEs than the identity warp. Our results are competitive with those by [23], and we do not find significant accuracy differences between them.\n\nQualitative results are shown in Figure 5 (MVSEC and DSEC rows). Our regularizer (last column) provides the best IWEs, which reveal the sharp edges of the scene, while the IWEs without regularizer produce event collapse (second column). Although R in (10) is a scalar, we visualize it as an image to compare it with the area deformation map from [23]. Notice that the area deformation map [23] shows collapse only at pixels with warped events, while our regularizer provides dense maps (even in pixels with no events, corresponding to homogeneous brightness regions) because it is purely geometric, based on the motion parameters."
+  },
+  "index": {
+    "chunk_id": "3f4be2de-2b28-5fed-b494-ad817b1c7a5a",
+    "chunker_version": "7",
+    "fingerprint": "<fingerprint>",
+    "indexed_at": "<indexed_at>",
+    "level": "chunk",
+    "parent_hash": "c63944a51015a57e04e1b929f43a7790bc5e9118edbc04a4e1b599a9d0207f8d",
+    "payload_version": "7",
+    "usage": {
+      "vectors": {}
+    }
+  },
+  "links": {
+    "item": "zotero://select/library/items/EVCOLL22",
+    "pages": [
+      "zotero://open-pdf/library/items/EVCPDF22?page=6",
+      "zotero://open-pdf/library/items/EVCPDF22?page=7"
+    ],
+    "pdf": "zotero://open-pdf/library/items/EVCPDF22"
+  },
+  "zotero": {
+    "attachment": {
+      "content_type": "application/pdf",
+      "filename": "2212.07350v1.pdf",
+      "key": "EVCPDF22",
+      "parent_item": "EVCOLL22",
+      "title": "Preprint PDF",
+      "version": 1
+    },
+    "parent_item": {
+      "DOI": "10.48550/arXiv.2212.07350",
+      "abstractNote": "Event cameras are emerging vision sensors and their advantages are suitable for various applications such as autonomous robots. Contrast maximization (CMax), which provides state-of-the-art accuracy on motion estimation using events, may suffer from an overfitting problem called event collapse. Prior works are computationally expensive or cannot alleviate the overfitting, which undermines the benefits of the CMax framework. We propose a novel, computationally efficient regularizer based on geometric principles to mitigate event collapse. The experiments show that the proposed regularizer achieves state-of-the-art accuracy results, while its reduced computational complexity makes it two to four times faster than previous approaches. To the best of our knowledge, our regularizer is the only effective solution for event collapse without trading off runtime. We hope our work opens the door for future applications that unlocks the advantages of event cameras.",
+      "archiveID": "arXiv:2212.07350",
+      "creators": [
+        "Shiba, Shintaro",
+        "Aoki, Yoshimitsu",
+        "Gallego, Guillermo"
+      ],
+      "date": "2022-12-14",
+      "itemType": "preprint",
+      "key": "EVCOLL22",
+      "repository": "arXiv",
+      "rights": "CC BY 4.0",
+      "tags": [
+        "event cameras",
+        "contrast maximization"
+      ],
+      "title": "A Fast Geometric Regularizer to Mitigate Event Collapse in the Contrast Maximization Framework",
+      "version": 1,
+      "year": 2022
+    }
+  }
+}
+
+=== Table 1 (element 19) · chunk 30 · point b697dfab-d663-5c2f-b5b0-8688fa202e59 ===
+vectors: tables
+{
+  "element": {
+    "bbox": [
+      0.185,
+      0.089,
+      0.809,
+      0.282
+    ],
+    "content": "TABLE 1: Results on the MVSEC dataset [41]. The best values per column per group are in bold, and the second best are underlined. An asterisk in FWL indicates that event collapse occurred.\n|  |  | AEE ↓ | 3PE ↓ | 10PE ↓ | 20PE ↓ | FWL ↑ | AEE ↓ | 3PE ↓ | 10PE ↓ | 20PE ↓ | FWL ↑ |\n| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |\n|  |  | Variance |  |  |  |  | Gradient Magnitude |  |  |  |  |\n| 1 DOF | Ground truth flow | - | - | - | - | 1.05 | - | - | - | - | 1.05 |\n|  | Identity warp | 4.85 | 60.59 | 10.38 | 0.31 | 1.00 | 4.85 | 60.59 | 10.38 | 0.31 | 1.00 |\n|  | No regularizer | 89.34 | 97.30 | 95.42 | 92.39 | *1.90 | 85.77 | 93.96 | 86.24 | 83.45 | *1.87 |\n|  | Whitening [24] | 89.58 | 97.18 | 96.77 | 93.76 | *1.90 | 81.10 | 90.86 | 89.04 | 86.20 | *1.85 |\n|  | Deformation [23] | 4.47 | 52.60 | 5.16 | 0.13 | 1.08 | 3.97 | 48.79 | 3.21 | 0.07 | 1.09 |\n|  | Div. + Def. [23] | 3.30 | 33.09 | 2.61 | 0.48 | 1.20 | 2.85 | 32.34 | 2.44 | 0.03 | 1.17 |\n|  | Ours | 3.17 | 36.65 | 4.01 | 0.10 | 1.16 | 3.02 | 34.47 | 3.40 | 0.07 | 1.17 |\n| 4 DOF | No regularizer | 90.22 | 90.22 | 96.94 | 93.86 | *2.05 | 91.26 | 99.49 | 95.06 | 91.46 | *2.01 |\n|  | Whitening [24] | 90.82 | 99.11 | 98.04 | 95.04 | *2.04 | 88.38 | 98.87 | 92.41 | 88.66 | *2.00 |\n|  | Deformation [23] | 8.13 | 87.46 | 18.53 | 1.09 | 1.03 | 5.25 | 64.79 | 13.18 | 0.37 | 1.15 |\n|  | Div. + Def. [23] | 5.14 | 65.61 | 10.75 | 0.38 | 1.16 | 5.41 | 66.01 | 13.19 | 0.54 | 1.14 |\n|  | Ours | 4.36 | 58.63 | 6.56 | 0.16 | 1.15 | 4.30 | 54.27 | 5.61 | 0.31 | 1.17 |",
+    "description": "[stub description of Table 1 (element 19)]",
+    "heading_path": [
+      "4 EXPERIMENTS",
+      "4.2 Results on Collapse-Enabled Warps"
+    ],
+    "image": "images/page_4_table_2.webp",
+    "kind": "table",
+    "labels": [
+      "1"
+    ],
+    "ordinal": 19,
+    "page": 5
+  },
+  "index": {
+    "chunk_id": "3f4be2de-2b28-5fed-b494-ad817b1c7a5a",
+    "chunker_version": "7",
+    "fingerprint": "<fingerprint>",
+    "indexed_at": "<indexed_at>",
+    "level": "table",
+    "parent_hash": "c63944a51015a57e04e1b929f43a7790bc5e9118edbc04a4e1b599a9d0207f8d",
+    "payload_version": "7",
+    "usage": {
+      "vectors": {}
+    }
+  },
+  "links": {
+    "item": "zotero://select/library/items/EVCOLL22",
+    "pages": [
+      "zotero://open-pdf/library/items/EVCPDF22?page=5"
+    ],
+    "pdf": "zotero://open-pdf/library/items/EVCPDF22"
+  },
+  "zotero": {
+    "attachment": {
+      "content_type": "application/pdf",
+      "filename": "2212.07350v1.pdf",
+      "key": "EVCPDF22",
+      "parent_item": "EVCOLL22",
+      "title": "Preprint PDF",
+      "version": 1
+    },
+    "parent_item": {
+      "DOI": "10.48550/arXiv.2212.07350",
+      "abstractNote": "Event cameras are emerging vision sensors and their advantages are suitable for various applications such as autonomous robots. Contrast maximization (CMax), which provides state-of-the-art accuracy on motion estimation using events, may suffer from an overfitting problem called event collapse. Prior works are computationally expensive or cannot alleviate the overfitting, which undermines the benefits of the CMax framework. We propose a novel, computationally efficient regularizer based on geometric principles to mitigate event collapse. The experiments show that the proposed regularizer achieves state-of-the-art accuracy results, while its reduced computational complexity makes it two to four times faster than previous approaches. To the best of our knowledge, our regularizer is the only effective solution for event collapse without trading off runtime. We hope our work opens the door for future applications that unlocks the advantages of event cameras.",
+      "archiveID": "arXiv:2212.07350",
+      "creators": [
+        "Shiba, Shintaro",
+        "Aoki, Yoshimitsu",
+        "Gallego, Guillermo"
+      ],
+      "date": "2022-12-14",
+      "itemType": "preprint",
+      "key": "EVCOLL22",
+      "repository": "arXiv",
+      "rights": "CC BY 4.0",
+      "tags": [
+        "event cameras",
+        "contrast maximization"
+      ],
+      "title": "A Fast Geometric Regularizer to Mitigate Event Collapse in the Contrast Maximization Framework",
+      "version": 1,
+      "year": 2022
+    }
+  }
+}
+
+=== document EVCOLL22 · point f46f1737-81db-55cc-98a6-03bae12e343b ===
+vectors: paper
+{
+  "index": {
+    "fingerprint": "<fingerprint>",
+    "indexed_at": "<indexed_at>",
+    "level": "document",
+    "parent_hash": "f4bc1f80598c4aad7ea77dc55021b489dfbfd1317ad053f05c867475ded4a42d",
+    "payload_version": "7",
+    "usage": {
+      "vectors": {}
+    }
+  },
+  "links": {
+    "item": "zotero://select/library/items/EVCOLL22"
+  },
+  "zotero": {
+    "parent_item": {
+      "DOI": "10.48550/arXiv.2212.07350",
+      "abstractNote": "Event cameras are emerging vision sensors and their advantages are suitable for various applications such as autonomous robots. Contrast maximization (CMax), which provides state-of-the-art accuracy on motion estimation using events, may suffer from an overfitting problem called event collapse. Prior works are computationally expensive or cannot alleviate the overfitting, which undermines the benefits of the CMax framework. We propose a novel, computationally efficient regularizer based on geometric principles to mitigate event collapse. The experiments show that the proposed regularizer achieves state-of-the-art accuracy results, while its reduced computational complexity makes it two to four times faster than previous approaches. To the best of our knowledge, our regularizer is the only effective solution for event collapse without trading off runtime. We hope our work opens the door for future applications that unlocks the advantages of event cameras.",
+      "archiveID": "arXiv:2212.07350",
+      "creators": [
+        "Shiba, Shintaro",
+        "Aoki, Yoshimitsu",
+        "Gallego, Guillermo"
+      ],
+      "date": "2022-12-14",
+      "itemType": "preprint",
+      "key": "EVCOLL22",
+      "repository": "arXiv",
+      "rights": "CC BY 4.0",
+      "tags": [
+        "event cameras",
+        "contrast maximization"
+      ],
+      "title": "A Fast Geometric Regularizer to Mitigate Event Collapse in the Contrast Maximization Framework",
+      "version": 1,
+      "year": 2022
+    }
+  }
+}

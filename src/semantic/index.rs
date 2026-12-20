@@ -434,6 +434,7 @@ mod tests {
             images: vec!["images/eq.png".into()],
             ordinal: 1,
             bibliography: false,
+            front_matter: false,
             references: Vec::new(),
             enrichment: None,
             units: Vec::new(),
@@ -501,6 +502,7 @@ mod tests {
             bbox: Some([0.1, 0.2, 0.9, 0.6]),
             ordinal: 2,
             chunk_ordinal: 1,
+            mentions: Vec::new(),
             description: Some("Plots the error of each method.".into()),
         };
         let element = compose_element_payload(&parent, &attachment, &links(), &chunk(), &figure, &stamp());

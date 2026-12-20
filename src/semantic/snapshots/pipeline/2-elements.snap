@@ -1,0 +1,250 @@
+---
+source: src/semantic/pipeline_snapshots.rs
+expression: render_elements(&chunks)
+---
+30 elements
+
+=== element 0 · Figure 1 · chunk 7 · page 3 ===
+headings: 2 Theory of structured illumination microscopy
+image: images/page_2_image_8.jpg
+preceding: 
+mention: As an example, Fig 1 shows illumination patterns created in 3 different orientations with the same phase value (the illumination patterns created for all 9 images can be found in S4 Fig in S1 File).
+---
+Fig 1. Exemplary illumination patterns created in 3 different orientations $\theta_{1}=0^{\circ},\theta_{2}=120^{\circ},\theta_{3}=60^{\circ}$ with the same phase value of $\varphi = 120^{\circ}$ [https://doi.org/10.1371/journal.pone.0273990.g001](https://doi.org/10.1371/journal.pone.0273990.g001)
+
+=== element 1 · Equation (1) · chunk 9 · page 3 ===
+headings: 2 Theory of structured illumination microscopy
+preceding: The basic mathematical formulation of image formation in an optical imaging system is given as [22]:
+mention: Fourier transform of Eq 1 reveals:
+---
+D (\boldsymbol {r}) = [ E _ {m} (\boldsymbol {r}) \otimes P S F (\boldsymbol {r}) ],\tag{1}
+
+=== element 2 · Equation (2) · chunk 9 · page 4 ===
+headings: 2 Theory of structured illumination microscopy
+preceding: Fourier transform of Eq 1 reveals:
+mention: Substitution of Eq 4 in Eq 2 reveals:
+---
+\tilde {D} (\boldsymbol {k}) = \left[ \tilde {E} _ {m} (\boldsymbol {k}) \cdot O T F (\boldsymbol {k}) \right],\tag{2}
+
+=== element 3 · Equation (3) · chunk 9 · page 4 ===
+headings: 2 Theory of structured illumination microscopy
+preceding: In a conventional fluorescence microscope, the fluorescence intensity detected at the image plane is directly proportional to the illumination light intensity, I(r), and is calculated as:
+mention: Fourier transform of Eq 3 reveals:
+---
+E _ {m} (\boldsymbol {r}) = I (\boldsymbol {r}) \cdot S (\boldsymbol {r}),\tag{3}
+
+=== element 4 · Equation (4) · chunk 10 · page 4 ===
+headings: 2 Theory of structured illumination microscopy
+preceding: Fourier transform of Eq 3 reveals:
+mention: Substitution of Eq 4 in Eq 2 reveals:
+---
+\tilde {E} _ {m} (\boldsymbol {k}) = \tilde {I} (\boldsymbol {k}) \otimes \tilde {S} (\boldsymbol {k}).\tag{4}
+
+=== element 5 · Equation (5) · chunk 10 · page 4 ===
+headings: 2 Theory of structured illumination microscopy
+preceding: Substitution of Eq 4 in Eq 2 reveals:
+mention: Substituting Eq 8 into Eq 5, the frequency spectrum of the obtained image, which is modulated with sinusoidal illumination pattern, is obtained as:
+---
+\tilde {D} (\boldsymbol {k}) = [ \tilde {I} (\boldsymbol {k}) \otimes \tilde {S} (\boldsymbol {k}) ] \cdot O T F (\boldsymbol {k}).\tag{5}
+
+=== element 6 · Equation (6) · chunk 10 · page 4 ===
+headings: 2 Theory of structured illumination microscopy
+preceding: Hence, for uniform illumination, namely the wide-field illumination, I(r) will take a constant value, and the resulting image will be the product of the sample and the OTF(k), revealing:
+mention: According to Eq 6, all spatial frequency components of the image detected by the microscope will be limited by the spatial frequency bandwidth of the OTF(k). In SIM however, the sample is illuminated with patterns modulated in the form of sinusoidally distributed stripes.
+---
+\tilde {D} (\boldsymbol {k}) = \tilde {S} (\boldsymbol {k}) \cdot O T F (\boldsymbol {k}).\tag{6}
+
+=== element 7 · Equation (7) · chunk 10 · page 4 ===
+headings: 2 Theory of structured illumination microscopy
+preceding: A sinusoidally modulated illumination distribution can be expressed as:
+mention: Fourier transform of Eq 7 then reveals:
+mention: Eq 7 is used to create the illumination patterns and there is a $\varphi_{n} = 120^{\circ}$ phase difference between each illumination pattern. Each of the mirrors on the DMD correspond to a pixel in an illumination pattern image.
+mention: During SIM image acquisition, the sample is sequentially illuminated with periodic illumination patterns with different phase values and orientation angles as specified in Eq 7. For image reconstruction, each spectral component corresponding to unique $k_{\theta}$ values must then be separated.
+---
+I (\boldsymbol {r}) = I _ {0} \left[ 1 + m \cos \left(2 \pi \boldsymbol {k} _ {\boldsymbol {\theta}} \cdot \boldsymbol {r} + \boldsymbol {+} \right. \right],\tag{7}
+
+=== element 8 · Equation (8) · chunk 11 · page 4 ===
+headings: 2 Theory of structured illumination microscopy
+preceding: Fourier transform of Eq 7 then reveals:
+mention: Substituting Eq 8 into Eq 5, the frequency spectrum of the obtained image, which is modulated with sinusoidal illumination pattern, is obtained as:
+---
+\tilde {I} (\boldsymbol {k}) = I _ {0} \Big [ \delta (\boldsymbol {k}) + \frac {m}{2} \cdot e ^ {i \varphi} \delta (\boldsymbol {k} - \boldsymbol {k} _ {\boldsymbol {\theta}}) + \frac {m}{2} \cdot e ^ {- i \varphi} \delta (\boldsymbol {k} + \boldsymbol {k} _ {\boldsymbol {\theta}}) \Big ].\tag{8}
+
+=== element 9 · Equation (9) · chunk 11 · page 4 ===
+headings: 2 Theory of structured illumination microscopy
+preceding: Substituting Eq 8 into Eq 5, the frequency spectrum of the obtained image, which is modulated with sinusoidal illumination pattern, is obtained as:
+mention: As a result of modulation, the center point of the image $\tilde{S} (\pmb {k} - \pmb{k}_{\theta})$ is shifted by $k_{\theta}$ These raw images are then shifted back to their original positions in frequency space as specified in Eq 9. This reveals the following linear set of equations which can be solved for $\tilde{D} (\pmb {k})$
+---
+\tilde {D} (\boldsymbol {k}) = I _ {0} \Big [ \tilde {S} (\boldsymbol {k}) + \frac {m}{2} e ^ {i \varphi} \tilde {S} (\boldsymbol {k} - \boldsymbol {k} _ {\boldsymbol {\theta}}) + \frac {m}{2} e ^ {- i \varphi} \tilde {S} (\boldsymbol {k} + \boldsymbol {k} _ {\boldsymbol {\theta}}) \Big ] \cdot O T F (\boldsymbol {k}).\tag{9}
+
+=== element 10 · Equations (10a), (10b) · chunk 13 · page 5 ===
+headings: 2 Theory of structured illumination microscopy
+preceding: This reveals the following linear set of equations which can be solved for $\tilde{D} (\pmb {k})$
+mention: The raw images $\tilde{D}_{\varphi_1}(\boldsymbol{k})$ $\tilde{D}_{\varphi_2}(\boldsymbol {k}),\tilde{D}_{\varphi_3}(\boldsymbol {k})$ obtained for three different phase values $\left(\varphi_{1} = 0^{\circ},\varphi_{2} = 120^{\circ},\varphi_{3} = 240^{\circ}\right)$ are given in Eq 10.
+---
+\left[ \begin{array}{c} \tilde {D} _ {\varphi_ {1}} (\boldsymbol {k}) \\ \tilde {D} _ {\varphi_ {2}} (\boldsymbol {k}) \\ \tilde {D} _ {\varphi_ {3}} (\boldsymbol {k}) \end{array} \right] = I _ {0} M \cdot \left[ \begin{array}{c} \tilde {S} (\boldsymbol {k}) \cdot O T F (k) \\ \tilde {S} (\boldsymbol {k} - \boldsymbol {k} _ {\boldsymbol {\theta}}) \cdot O T F (k) \\ \tilde {S} (\boldsymbol {k} + \boldsymbol {k} _ {\boldsymbol {\theta}}) \cdot O T F (k) \end{array} \right],\tag{10a}
+M = \left[ \begin{array}{c c c} 1 & \frac {m}{2} e ^ {i \varphi_ {1}} & \frac {m}{2} e ^ {- i \varphi_ {1}} \\ 1 & \frac {m}{2} e ^ {i \varphi_ {2}} & \frac {m}{2} e ^ {- i \varphi_ {2}} \\ 1 & \frac {m}{2} e ^ {i \varphi_ {3}} & \frac {m}{2} e ^ {- i \varphi_ {3}} \end{array} \right].\tag{10b}
+
+=== element 11 · Equation (11) · chunk 14 · page 5 ===
+headings: 2 Theory of structured illumination microscopy
+preceding: $\tilde{S}(\boldsymbol{k})$ $\tilde{S} (\pmb {k} - \pmb{k}_{\theta}),\tilde{S} (\pmb {k} + \pmb{k}_{\theta})$ functions are obtained separately when the equation system below is solved:
+mention: When the modulated raw images are multiplied by the inverse of the M matrix, the spectral components are correctly separated according to Eq 11 revealing the solutions for $\tilde{S} (\pmb {k})$ $\tilde{S} (\pmb {k} - \pmb{k}_{\theta}),\tilde{S} (\pmb {k} + \pmb{k}_{\theta})$ .
+mention: After each spectral component in Eq 11 is solved using the phase information of the illumination patterns that modulate the raw images, the center points of the images $\tilde{S}(\boldsymbol{k})$
+mention: During the execution of the SIM image reconstruction algorithm, each frequency component should be shifted to their correct positions after the separation of frequency components with the solution of Eq 11.
+---
+\left[ \begin{array}{c} \tilde {S} (\boldsymbol {k}) \cdot O T F (\boldsymbol {k}) \\ \tilde {S} (\boldsymbol {k} - \boldsymbol {k} _ {\boldsymbol {\theta}}) \cdot O T F (\boldsymbol {k}) \\ \tilde {S} (\boldsymbol {k} + \boldsymbol {k} _ {\boldsymbol {\theta}}) \cdot O T F (\boldsymbol {k}) \end{array} \right] = M ^ {- 1} \left[ \begin{array}{c} \tilde {D} _ {\varphi_ {1}} (\boldsymbol {k}) \\ \tilde {D} _ {\varphi_ {2}} (\boldsymbol {k}) \\ \tilde {D} _ {\varphi_ {3}} (\boldsymbol {k}) \end{array} \right].\tag{11}
+
+=== element 12 · Figure 2 · chunk 15 · page 6 ===
+headings: 3 Experimental setup
+image: images/page_5_image_3.jpg
+preceding: 
+mention: A home-built, LED-based, compact, low-cost SIM setup employing a DMD was used in the experiments (Fig 2) (see S16 Fig in S1 File for a picture of the setup).
+---
+Fig 2. Schematic of the home-built LED-based SIM setup.
+[https://doi.org/10.1371/journal.pone.0273990.g002](https://doi.org/10.1371/journal.pone.0273990.g002)
+
+=== element 13 · Equation · chunk 20 · page 8 ===
+headings: 4 Estimation of the experimental parameters and SIM reconstruction > 4.1 Estimation of experimental phase shift
+preceding: The developed method is known as “phase of peak” in the literature, and has been used in different studies
+---
+\varphi = \frac {2 \pi}{3}
+
+=== element 14 · Equation · chunk 20 · page 8 ===
+headings: 4 Estimation of the experimental parameters and SIM reconstruction > 4.1 Estimation of experimental phase shift
+preceding: $$\varphi = \frac {2 \pi}{3}$$
+---
+\varphi = \frac {4 \pi}{3}
+
+=== element 15 · Figure 3 · chunk 21 · page 8 ===
+headings: 4 Estimation of the experimental parameters and SIM reconstruction > 4.1 Estimation of experimental phase shift
+image: images/page_7_chart_20.jpg
+preceding: 
+mention: Fig 3 illustrates how illumination patterns are created by programming DMD mirrors.
+mention: As shown in Fig 3(b), all pixels are shifted horizontally by 2 positions to create a $\varphi_{n}=120^{\circ}$ phase difference between the three illumination patterns. Fig 3(c) shows three illumination patterns with the same angular orientation and a phase difference of $\varphi_{n}=120^{\circ}$ between them.
+mention: The phase shift of illumination patterns in a specific region of raw images obtained in a $\theta = 0^{\circ}$ orientation and modulated with three separate phase values is schematically shown in Fig 3. The region marked with a yellow line on the images in Fig 3 shows the beginning of the period of the illumination pattern that modulates the image.
+---
+φ=0
+(b)
+(c)
+(e)
+Fig 3. Generating SIM illumination patterns with the DMD chip. (a) Representation of six consecutive DMD mirrors that used for creating illumination patterns. (b) Binary patterns loaded on the DMD in one period of six pixels at three different phases of $\varphi = 0,\frac{2\pi}{3}\frac{4\pi}{3}$ respectively. (c) Corresponding illumination patterns with the same angular orientation and phase values o $f\varphi=0,\frac{2\pi}{3}\cdot\frac{4\pi}{3},$ respectively. Cos7 cells were labeled with Alexa-488 (alpha-tubulin, microtubule marker). Microtubule images acquired using three different illumination patterns with the phase values of (d) $\varphi=0,\left(e\right)\varphi=\frac{2\pi}{3},\left(f\right)\varphi=\frac{4\pi}{3}$ are shown. The graphs and sketches below the images show the corresponding sinusoidal illumination patterns.
+
+=== element 16 · Equation (12) · chunk 22 · page 9 ===
+headings: 4 Estimation of the experimental parameters and SIM reconstruction > 4.1 Estimation of experimental phase shift
+preceding: After this step, peak positions, $k_{n - peak}$ were found in the limited search and the corresponding phase values, $\varphi_{n}$ were calculated as:
+mention: The phase shifts can be obtained through Eq 12. The process of finding phase shifts and peak positions is repeated for all images in each angular orientation, thus a total of nine phase values and peak positions are obtained for three different angular orientations.
+---
+\varphi_ {n} = t a n ^ {- 1} \left\{\frac {I m [ \tilde {D} _ {n} (\boldsymbol {k} _ {n - p e a k}) ]}{R e [ \tilde {D} _ {n} (\boldsymbol {k} _ {n - p e a k}) ]} \right\}.\tag{12}
+
+=== element 17 · Figure 4 · chunk 23 · page 9 ===
+headings: 4 Estimation of the experimental parameters and SIM reconstruction > 4.1 Estimation of experimental phase shift
+image: images/page_8_image_8.jpg
+preceding: 
+mention: Exemplary two-dimensional (2D) spatial frequency spectra analyzed for extraction of the phase shifts and angular orientations from peak positions are shown in Fig 4.
+mention: The DMD patterns used to obtain Fig 4(a)-4(c) had the same phase shift of $\varphi = 120^{\circ}$ , and three different angular orientations of $\theta = 0^{\circ},60^{\circ}$ , and 120˚, respectively. 2D spatial frequency spectra in the second row in Fig 4 show the peak positions, $k_{n - peak}$ with respect to the origin after band-pass filtering operation.
+mention: For the specific case shown in Fig 4 our peak finding algorithm reveals experimental $(\theta ,\varphi)$ values of (−2.04˚, −21.6˚), (57.09˚, 144.19˚), and (−120.06˚, 75.3˚) corresponding to those numerically defined in DMD patterns of (0˚, 120˚), (60˚, 120˚), and (120˚, 120˚) in (a), (b), and (c), respectively. The first pixel of the DMD doesn’t correspond to the first pixel of the camera.
+---
+Fig 4. 2D spatial frequency spectra of raw images obtained with DMD patterns generated with $\varphi = 120^{\circ}$ and different θ values of $0^{\circ},60^{\circ}$ , and $120^{\circ}$ are shown in (a), (b), and (c), respectively. Second row shows the same 2D spatial frequency spectra after band-pass filtering. Peak finder algorithm reveals experimental φ and θ values of $(\theta = -2.04^{\circ},\varphi = -21.6^{\circ}),(\theta = 57.09^{\circ},\varphi = 144.19^{\circ}),(\theta = -120.06^{\circ},\varphi = 75.3^{\circ})$ for (a), (b), and (c), respectively.
+
+=== element 18 · Equations (13a), (13b) · chunk 25 · page 10 ===
+headings: 4 Estimation of the experimental parameters and SIM reconstruction > 4.2 Estimation of experimental spatial frequency vector of an illumination pattern
+preceding: Using the Fourier shift theorem given below, the separated frequency components obtained from the solution of Eq 11 are shifted by an amount of the spatial frequency vector $k_{\theta}$ of the illumination pattern [30].
+mention: Eq 13 is applied to the separated spectral components in each angular direction (except the DC component), so that the center points of all spectral components are shifted to the origin.
+mention: The extended frequency spectra of the nine images with $\theta = 0^{\circ},60^{\circ},120^{\circ}$ orientations are calculated using Eq 13, and the center points of the spectral components separated in each angular direction are shifted to the origin by an amount of $k_{\theta}$ This process is illustrated in Fig 5.
+---
+\mathcal {F} [ \mathcal {F} ^ {- 1} \{\tilde {S} (\boldsymbol {k} - \boldsymbol {k} _ {\theta}) \} \times e ^ {- i 2 \pi (\boldsymbol {k} _ {\theta} \cdot \boldsymbol {r})} ] = \tilde {S} _ {s} (\boldsymbol {k} - \boldsymbol {k} _ {\theta}), \tag{13a}
+\mathcal {F} [ \mathcal {F} ^ {- 1} \{\tilde {S} (\boldsymbol {k} + \boldsymbol {k} _ {\theta}) \} \times e ^ {+ i 2 \pi (\boldsymbol {k} _ {\theta} \cdot \boldsymbol {r})} ] = \tilde {S} _ {s} (\boldsymbol {k} + \boldsymbol {k} _ {\theta}).\tag{13b}
+
+=== element 19 · Equation (14) · chunk 26 · page 10 ===
+headings: 4 Estimation of the experimental parameters and SIM reconstruction > 4.2 Estimation of experimental spatial frequency vector of an illumination pattern
+preceding: In order to calculate the spatial frequency of the illumination pattern, a low-pass filter is applied to each acquired image to suppress the high frequency components outside the OTF cutoff frequency, $k_{c}$ using:
+---
+\tilde {D} _ {n - f i l t e r e d} (\boldsymbol {k}) = \frac {\left(O T F (\boldsymbol {k})\right) ^ {*} \cdot \tilde {D} _ {n} (\boldsymbol {k})}{| O T F (\boldsymbol {k}) | + \sigma},\tag{14}
+
+=== element 20 · Figure 5 · chunk 26 · page 11 ===
+headings: 4 Estimation of the experimental parameters and SIM reconstruction > 4.2 Estimation of experimental spatial frequency vector of an illumination pattern
+image: images/page_10_image_2.jpg
+preceding: 
+mention: The extended frequency spectra of the nine images with $\theta = 0^{\circ},60^{\circ},120^{\circ}$ orientations are calculated using Eq 13, and the center points of the spectral components separated in each angular direction are shifted to the origin by an amount of $k_{\theta}$ This process is illustrated in Fig 5.
+---
+Fig 5. Combined frequency spectrum of images shifted by the k<sub>θ</sub> in the angular direction of $\theta = 0^{\circ},60^{\circ}$ , 120˚, respectively. [https://doi.org/10.1371/journal.pone.0273990.g005](https://doi.org/10.1371/journal.pone.0273990.g005)
+
+=== element 21 · Equation (15) · chunk 28 · page 11 ===
+headings: 4 Estimation of the experimental parameters and SIM reconstruction > 4.3 SIM reconstruction
+preceding: Equations below are used to combine nine images using the Wiener filter:
+---
+\begin{array}{c} R _ {1} (\boldsymbol {k}) = \tilde {S} _ {1} (\boldsymbol {k}), \\ R _ {2} (\boldsymbol {k}) = \tilde {S} _ {2} (\boldsymbol {k} - \boldsymbol {k} _ {\boldsymbol {\theta}}), \\ R _ {3} (\boldsymbol {k}) = \tilde {S} _ {3} (\boldsymbol {k} + \boldsymbol {k} _ {\boldsymbol {\theta}}), \\ S _ {S I M} (\boldsymbol {k}) = \frac {\sum_ {n = 1} ^ {N} O T F _ {n} (\boldsymbol {k}) ^ {*} R _ {n} (\boldsymbol {k})}{\sum_ {n = 1} ^ {N} | O T F _ {n} (\boldsymbol {k}) | ^ {2} + w}, \end{array}\tag{15}
+
+=== element 22 · Equation (16) · chunk 28 · page 11 ===
+headings: 4 Estimation of the experimental parameters and SIM reconstruction > 4.3 SIM reconstruction
+preceding: The high resolution image in real space $S_{s}(\boldsymbol{r})$ is then obtained by inverse Fourier transform of $S_{SIM}(\boldsymbol{k})$ as:
+---
+S _ {s} (\boldsymbol {r}) = \mathcal {F} ^ {- 1} \left[ S _ {\text {SIM}} (\boldsymbol {k}) \right].\tag{16}
+
+=== element 23 · Figure 6 · chunk 31 · page 12 ===
+headings: 5 GPU acceleration
+image: images/page_11_image_2.jpg
+preceding: 
+mention: Fig 6 shows the organisation of CUDA threads and block sizes designed for a two-dimensional matrix.
+mention: In Fig 6, the matrix consists of a total of 12 blocks and each block consists of a total of 16 threads. The thread in each block has a unique block number.
+mention: Fig 6 shows the calculation of a matrix element’s global index value for Block (1,2). In this structure, there are a total of 192 threads that operate simultaneously with the Matrix items.
+---
+Fig 6. CUDA threading and block organisation of two-dimensional matrix.
+[https://doi.org/10.1371/journal.pone.0273990.g006](https://doi.org/10.1371/journal.pone.0273990.g006)
+
+=== element 24 · Figure 7 · chunk 33 · page 13 ===
+headings: 5 GPU acceleration
+image: images/page_12_image_2.jpg
+preceding: 
+mention: The schematic diagram of the parameters passing between the developed CUDA parallel kernel functions and MATLAB variables is shown in Fig 7 together with the flowchart.
+---
+Fig 7. The diagram of parameter passing and communication architecture between MATLAB-CUDA.
+[https://doi.org/10.1371/journal.pone.0273990.g007](https://doi.org/10.1371/journal.pone.0273990.g007)
+
+=== element 25 · Figure 8 · chunk 35 · page 14 ===
+headings: 5 GPU acceleration
+image: images/page_13_image_2.jpg
+preceding: 
+mention: The fluorescence images that reveal these 2D spatial frequency spectra following Fourier transform are discussed later in Fig 8. The DMD patterns used to obtain Fig 4(a)-4(c) had the same phase shift of $\varphi = 120^{\circ}$ , and three different angular orientations of $\theta = 0^{\circ},60^{\circ}$ , and 120˚, respectively.
+mention: Fig 8 shows exemplary raw images illuminated by sinusoidal illumination patterns at 6 px/period spatial frequency with the same phase shift value of $\varphi = 120^{\circ}$ , and three different orientations corresponding to θ values of 0˚, 60˚, and 120˚).
+---
+Fig 8. Cos7 cells were labelled with anti-tubulin and secondary Alexa-488. Raw fluorescence images of microtubules modulated with sinusoidal illumination patterns with the same phase angle of φ = 120˚, and three different orientation angles of θ = 0˚, 60˚, are shown in (a), (b), and (c), respectively. Bottom row shows the frequency spectra of the corresponding raw images at the top row. Scale bar indicates 5 μm.
+[https://doi.org/10.1371/journal.pone.0273990.g008](https://doi.org/10.1371/journal.pone.0273990.g008)
+
+=== element 26 · Figure 10 · chunk 37 · page 16 ===
+headings: 6 Results
+image: images/page_15_chart_2.jpg
+preceding: 
+mention: Line profiles of intensity changes along the yellow lines inside regions indicated with the red boxes in Fig 9(a) and 9(b) are shown in Fig 10.
+mention: Line profile obtained from the SIM image reveals clearer details with a higher feature contrast as compared to the line profile obtained from the image obtained using wide-field illumination where the details are lost and the image becomes blurred (see Fig 10).
+---
+Fig 10. Line profiles of intensity values in areas indicated with red boxes in Fig 9. Insets show the zoomed wide-field and SIM images of microtubules. Line profiles were plotted along yellow lines presented in the figures.
+[https://doi.org/10.1371/journal.pone.0273990.g010](https://doi.org/10.1371/journal.pone.0273990.g010)
+
+=== element 27 · Figure 11 · chunk 37 · page 17 ===
+headings: 6 Results
+image: images/page_16_chart_4.jpg
+preceding: 
+mention: Another pair of images obtained by wide-field illumination and SIM reconstruction is shown in Fig 11.
+---
+Fig 11. Cos7 cells were labelled for tubulin (Alexa Fluor 488). Microtubule images obtained with (a) wide-field illumination and (b) SIM reconstruction together with line profiles in selected regions. Line profiles were plotted along yellow lines presented in the insets. Scale bar indicates 10 μm.
+
+=== element 28 · Figure 9 · chunk 40 · page 15 ===
+headings: 6 Results
+image: images/page_14_image_0.jpg
+preceding: 
+mention: 2D spatial frequency spectra of these raw images are also shown in Fig 9. Peaks corresponding to illumination pattern modulations are clearly visible in 2D spatial frequency spectra.
+mention: Fig 9 shows an exemplary pair of images obtained with wide-field illumination and SIM reconstruction, together with the corresponding 2D spatial frequency spectra.
+mention: For the image obtained using wide-field illumination (Fig 9(a)), it is seen that the 2D spatial frequency spectrum is dominated by relatively low spatial frequency components.
+---
+Fig 9. Cos7 cells were labelled for tubulin (Alexa Fluor 488). Microtubule images obtained with (a) wide-field illumination and (b) SIM reconstruction are shown together with their Fourier transforms. Scale bar indicates 10 μm. Yellow circles indicates the limits of assumed OTF.
+[https://doi.org/10.1371/journal.pone.0273990.g009](https://doi.org/10.1371/journal.pone.0273990.g009)
+
+=== element 29 · Figure 12 · chunk 43 · page 18 ===
+headings: 6 Results
+image: images/page_17_chart_2.jpg
+preceding: 
+mention: Total computation times elapsed for different cases are shown in Fig 12.
+mention: Fig 12 shows the total execution times of all steps in the SIM reconstruction algorithm including reading images, data transfers between CPU and GPU, performing all calculations, and plotting of the results. For CPU and GPU algorithms execution times given in Fig 12, all algorithms were run 10 times on both CPU and GPU, and the average of these times determines the execution time.
+---
+Fig 12. Total GPU and CPU computation times of SIM reconstruction algorithms executed using images with different sizes. [https://doi.org/10.1371/journal.pone.0273990.g012](https://doi.org/10.1371/journal.pone.0273990.g012)

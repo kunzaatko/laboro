@@ -178,9 +178,10 @@ pub(crate) const FIELDS: &[FilterField] = &[
             "zotero.parent_item.publicationTitle",
             "zotero.parent_item.proceedingsTitle",
             "zotero.parent_item.bookTitle",
+            "zotero.parent_item.repository",
         ],
         levels: Levels::All,
-        values: "Words of the journal, proceedings or book title.",
+        values: "Words of the journal, proceedings or book title, or of a preprint's repository.",
     },
     FilterField {
         name: "section",
@@ -762,6 +763,7 @@ mod tests {
             Condition::matches_text("zotero.parent_item.publicationTitle", "vision"),
             Condition::matches_text("zotero.parent_item.proceedingsTitle", "vision"),
             Condition::matches_text("zotero.parent_item.bookTitle", "vision"),
+            Condition::matches_text("zotero.parent_item.repository", "vision"),
         ]);
         assert_eq!(publication.must, vec![Condition::from(any)]);
         let empty = checked(json!({"must_not": [{"is_empty": {"key": "page"}}]}));

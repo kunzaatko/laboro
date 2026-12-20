@@ -1,0 +1,177 @@
+---
+source: src/semantic/pipeline_snapshots.rs
+expression: text
+---
+6 requests; body besides model and messages: {"stream":false,"temperature":0}
+
+system prompt:
+You describe the equations, figures and tables of scientific documents for a search index. Answer in plain sentences: no preamble, no list, no Markdown and no LaTeX.
+
+=== Figure 2 (element 0) · chunk 5 · model vision-model ===
+Document title: A Fast Geometric Regularizer to Mitigate Event Collapse in the Contrast Maximization Framework
+Section: 1 INTRODUCTION
+Element: Figure 2
+
+<context>
+This paper proposes a novel, computationally efficient regularizer to mitigate event collapse in the CMax framework (Figure 1). From a theoretical point of view, the regularizer is designed based on geometric principles of motion field deformation (measuring area rate of change along point trajectories). In contrast to previous methods, the regularizer does not depend on the event data; it only depends on the motion hypothesis (i.e., the warp). This is desirable because events may not be equally distributed on the space-time image domain, and motion hypotheses provide information even in homogeneous brightness regions (where events are scarce). From a practical point of view, the proposed regularizer drastically reduces computational complexity, being two to four times faster than previous solutions, while achieving state-of-the-art results to mitigate event collapse.
+
+1 Department of Electronics and Electrical Engineering, Faculty of Science and Technology, Keio University, Kanagawa, Japan. <sup>2</sup> Department of Electrical Engineering and Computer Science, Technische Universität Berlin, Berlin, Germany. <sup>3</sup> Einstein Center Digital Future and Science of Intelligence Excellence Cluster, Berlin, Germany.
+
+The above contributions open the door to efficient and interpretable regularizers for motion estimation problems with geometrically-meaningful parametrizations.
+
+[Figure 2]
+</context>
+
+<mentions>
+Figure 2 shows the input events (red and blue dots $(\mathbf{x}_k,t_k)$ in spacetime, with color representing polarity).
+
+The overall steps of the framework are described in Figure 2, where black lines indicate the previous approaches, and blue lines indicate our proposal.
+
+The term $G(\pmb {\theta})$ measures the alignment of the events with respect to the candidate motion θ (Figure 2, black solid line). The original events $\mathcal{E} = \{e_k\}_{k = 1}^{N_e}$ are transformed according to the motion hypothesis into a set of warped events $\mathcal{E}^{\prime} =$ $\{e_k'\}_{k=1}^{N_e}$
+</mentions>
+
+<caption>
+Fig. 2: Method overview. The proposed regularizer (blue line) is based on geometric principles and solely relies on motion parameters θ, while previous approaches (dashed line) are built from warped events [23]. Adapted with permission from Ref. [25], 2019, Gallego et al.
+</caption>
+
+The figure's image is attached. Describe it for someone searching for it: what kind of chart or picture it is; for a chart, its axes and units, the key values and trends; and the questions the figure answers. Take names and units from the caption and the context. At most four sentences.
+[image_url] <image images/page_1_image_1.webp>
+
+=== Figure 3 (element 6) · chunk 15 · model vision-model ===
+Document title: A Fast Geometric Regularizer to Mitigate Event Collapse in the Contrast Maximization Framework
+Section: 3 METHODOLOGY > 3.2 Regularized Contrast Maximization > 3.2.2 Previous regularizers
+Element: Figure 3
+
+<context>
+The regularizer term R in (1) penalizes event collapse in certain types of warps. When event collapse happens, the warped events are accumulated into too few pixels or lines, resulting in an undesired global optimum G (overfitting). Two regularizers are proposed in [23] by averaging some collapse quantities attached to each event (Figure 2, dashed line). Specifically, they use the divergence of the flow $\mathcal{D}(\mathcal{E},\boldsymbol{\theta})$ and the area-based deformation of the warp $\mathcal{A}(\mathcal{E},\boldsymbol{\theta})$ , which are given by:
+
+$$\begin{array}{l} \mathcal {D} (\boldsymbol {\mathcal {E}}, \boldsymbol {\theta}) \doteq \{\nabla \cdot \mathbf {f} _ {k} \} _ {k = 1} ^ {N _ {e}}, \\ \mathcal {A} (\boldsymbol {\mathcal {E}}, \boldsymbol {\theta}) \doteq \big \{| \det (\mathrm{J} (e _ {k})) | \big \} _ {k = 1} ^ {N _ {e}}, \end{array}\tag{5}$$
+
+where the flow $\mathbf{d} \doteq \partial \mathbf{W}(\mathbf{x}, t; \boldsymbol{\theta}) / \partial t,$ and Jacobian of warp $J(x,t;\boldsymbol{\theta})\doteq\partial\mathbf{W}(x,t;\boldsymbol{\theta})/\partial x,$ are the space-time derivatives of W. Just like (3), D and A are used to create images of average divergence and area deformation per pixel. Finally, [23] computes R as the trimmed mean of such images.
+
+[Figure 3]
+</context>
+
+<mentions>
+Figure 3 shows the geometric interpretation: R is obtained as the integral of the rate-of-change of the area element deformation along the space-time point trajectories $(\mathbf{x}(t), t)$ defined by the motion.
+
+Assuming an area element attached to each point of the motion trajectory $\pmb{\gamma}(t) = (\mathbf{x}(t), t)$ (Figure 3), the change of area (i.e., area deformation) from t to $t + \Delta t$ is given by:
+</mentions>
+
+<caption>
+Fig. 3: Rate of change of area deformation. The warp W defines point trajectories $\boldsymbol{\gamma}(t) = (\mathbf{x}(t), t)$ in the space-time image domain. We define the regularizer R based on differential area deformation along γ(t) . The rate of change of area is given by the derivative of the Jacobian $\mathrm{J}_{t,t + \Delta t}$
+</caption>
+
+The figure's image is attached. Describe it for someone searching for it: what kind of chart or picture it is; for a chart, its axes and units, the key values and trends; and the questions the figure answers. Take names and units from the caption and the context. At most four sentences.
+[image_url] <image images/page_2_image_18.webp>
+
+=== Figure 4 (element 12) · chunk 18 · model vision-model ===
+Document title: A Fast Geometric Regularizer to Mitigate Event Collapse in the Contrast Maximization Framework
+Section: 3 METHODOLOGY > 3.3 Proposed Motion-based Regularizer > 3.3.1 Collapse-enabled warp with 1 DOF
+Element: Figure 4
+
+<context>
+$$\left| \mathrm{J} _ {t, t + \Delta t} \right| = 1 + \left. \frac {d \left| \mathrm{J} _ {t , t + \Delta t} \right|}{d \Delta t} \right| _ {\Delta t = 0} \Delta t + \dots\tag{8}$$
+
+Since the first term is always 1 (i.e., is trivial), we focus on the second term, which conveys the meaning of "speed" of area deformation. The derivative of (7) at $\Delta t = 0$ conveys the rate of change or differential amplification factor of the area:
+
+$$\frac {d | \mathsf {J} _ {t , t + \Delta t} |}{d \Delta t} \bigg | _ {\Delta t = 0} = \frac {2 h _ {z}}{1 - t h _ {z}}.\tag{9}$$
+
+Finally, the total rate of change of the deformation along the observation time window is
+
+$$\mathcal {R} \doteq \int_ {0} ^ {1} \frac {d | \mathrm{J} _ {t , t + \Delta t} |}{d \Delta t} \bigg | _ {\Delta t = 0} d t \stackrel {(9)} {=} - 2 \log | 1 - h _ {z} |.\tag{10}$$
+
+The regularizer (10) is plotted in Figure 4. It solely depends on $\theta \equiv h_z$ and has computational complexity $O(1)$ In addition, it is developed from geometric principles, and it is interpretable: $h_{z} = 0$ (identity warp) gives $\mathcal{R} = 0;$ $h_{z}\in(0,1)$ (contraction; collapsing warp) gives large $\mathcal{R} > 0;$ and $h_{z}<0$ (expansion warp) gives $\mathcal{R}<0.$ Moreover, notice that R behaves like a barrier function, approaching infinity (i.e., large penalty) for values close to $\bar{h_{z}} = 1$ (maximum allowed contraction before events flip side with respect to the image center).
+
+[Figure 4]
+</context>
+
+<caption>
+Fig. 4: Regularizer R for the 1-DOF warp, (10).
+</caption>
+
+The figure's image is attached. Describe it for someone searching for it: what kind of chart or picture it is; for a chart, its axes and units, the key values and trends; and the questions the figure answers. Take names and units from the caption and the context. At most four sentences.
+[image_url] <image images/page_3_chart_1.webp>
+
+=== Figure 5 (element 18) · chunk 27 · model vision-model ===
+Document title: A Fast Geometric Regularizer to Mitigate Event Collapse in the Contrast Maximization Framework
+Section: 4 EXPERIMENTS > 4.1 Setup: Datasets and Evaluation Metrics > 4.1.1 Datasets
+Element: Figure 5
+
+<context>
+The DSEC dataset [42] is another recent dataset of driving sequences. It includes more complex scenes (e.g., moving objects, higher dynamic range) with a higher resolution event camera (Prophesee Gen3, 640 × 480 pixels). Ground truth optical flow is computed as the motion field, using the scene depth from a LiDAR [44]. In total, we evaluate on 380 million events spanning 40 s from the zurich city 11 sequence.
+
+The ECD dataset [46] is widely used to assess camera ego-motion [8]–[11], [23], [27], [28], [47]. Each sequence provides events, frames, calibration information, and IMU data from a DAVIS240C camera (240 × 180 pixels [48]), as well as ground truth camera poses from a motion capture sys- tem (at 200Hz). We use boxes rotation and dynamic rotation sequences for 3-DOF rotational motion estimation, to consistently compare with previous work. In total, we evaluate on 43 million events (10 s) of the box sequence, and on 15 million events (11 s) of the dynamic sequence.
+
+[Figure 5]
+</context>
+
+<mentions>
+Qualitative results are shown in Figure 5 (MVSEC and DSEC rows). Our regularizer (last column) provides the best IWEs, which reveal the sharp edges of the scene, while the IWEs without regularizer produce event collapse (second column).
+
+As qualitatively shown in Figure 5, for the 3 DOF experiments the absolute values of $\mathcal{R}_{\mathbf{x}(0)}$ are approximately less than 0.1, while for the collapse-enabled warps they are larger than 10 (i.e., two orders of magnitude difference).
+</mentions>
+
+<caption>
+(a) Input events
+(b) Best IWE
+(c) Deformation [23]
+(d) Ours
+(e) Best IWE
+Fig. 5: Qualitative results. (a) Original events. (b)-(d) Results without regularization: 1-DOF motion results (MVSEC [43] and DSEC [42]) are trapped in global optima of event collapse, as shown in the IWEs (b). The regularizers in such collapse cases (c)-(d) are very large compared with the well-posed warp cases (boxes rot and dynamic rot rows). (e) Results with the proposed regularizer: it mitigates collapse for MVSEC and DSEC scenes while it does not harm the ECD scenes. Best viewed in the electronic version.
+</caption>
+
+The figure's image is attached. Describe it for someone searching for it: what kind of chart or picture it is; for a chart, its axes and units, the key values and trends; and the questions the figure answers. Take names and units from the caption and the context. At most four sentences.
+[image_url] <image images/page_5_image_4.webp>
+
+=== Figure 6 (element 22) · chunk 33 · model vision-model ===
+Document title: A Fast Geometric Regularizer to Mitigate Event Collapse in the Contrast Maximization Framework
+Section: 4 EXPERIMENTS > 4.3 Runtime Comparison
+Element: Figure 6
+
+<context>
+Table 3 reports the runtime comparison of the methods, notably with respect to the original CMax (“No regularizer”). We use Python (3.9.12) on a CPU (Mac M1 2020, 8 Cores), and average the runtime over 400 trials. The whitening technique [24] is slower than the original CMax (“No regularizer”). The runtime difference is due to an extra SVD step on the events, which is more noticeable (2× slower) in the DSEC dataset than in MVSEC because it uses more events. The “Deformation” regularizer in [23] is also two to three times slower than the original CMax. When both regularizers in [23] are combined (“Div. + Def.”), the runtime becomes even larger. Finally, our regularized approach has almost the same runtime as the original CMax, since its complexity is O(1), thus it is two to four times faster than competing methods.
+
+Figure 6 visualizes the accuracy and runtime of the methods (on DSEC data). Runtime is reported relative to the “No regularizer” case. It clearly shows that the proposed regularizer is the only effective approach against event collapse that does not compromise the speed of the CMax framework.
+
+[Table 3]
+
+[Figure 6]
+</context>
+
+<caption>
+Fig. 6: Runtime comparison for the DSEC experiment. Runtime is relative to that of the original CMax (“No regularizer”). Our method has desirable properties: small AEE and runtime.
+</caption>
+
+The figure's image is attached. Describe it for someone searching for it: what kind of chart or picture it is; for a chart, its axes and units, the key values and trends; and the questions the figure answers. Take names and units from the caption and the context. At most four sentences.
+[image_url] <image images/page_6_chart_10.webp>
+
+=== Figure 7 (element 27) · chunk 39 · model vision-model ===
+Document title: A Fast Geometric Regularizer to Mitigate Event Collapse in the Contrast Maximization Framework
+Section: 4 EXPERIMENTS > 4.5 Application: Time-to-contact
+Element: Figure 7
+
+<context>
+which can be used to warp events:
+
+(16)
+
+$$\mathbf {x} _ {k} ^ {\prime} = \mathbf {x} _ {k} - \mathbf {v} (\mathbf {x}) t _ {k}.\tag{17}$$
+
+Assuming a vehicle with body-frame velocity $v_{z}$ i.e., $\mathbf{V}\equiv(0,0,\stackrel{\circ}{v_{z}})^{\top},\boldsymbol{\omega}\equiv(0,0,0)^{\top}$ , the motion field (16) becomes $\mathbf{v}(\mathbf{x}) = (v_{z} / Z(\mathbf{x}))\mathbf{x},$ and substituting in (17) gives $\mathbf{x}_{k}^{\prime} = (1 - v_{z} / Z(\mathbf{x}))t_{k}$ . Comparing this expression to (6), and assuming $Z(\mathbf{x})$ is spatially invariant, we identify
+
+$$h _ {z} = \frac {v _ {z}}{Z},\tag{18}$$
+
+i.e., the parameter $h_{z}$ is inverse of the time-to-contact or time-to-collision (TTC) [52].
+
+Figure 7 shows two examples of TTC from the MVSEC dataset. It is remarkable that this 1-DOF warp model can be related to the popular concept in ADAS, and our regularizer plays an important role toward real-time computation of TTC given its runtime. Also note that (18) establishes a relation between TTC, vehicle speed and scene depth, and that the TTC can be used to estimate the scene depth given the vehicle speed, or vice versa, the vehicle speed given the scene depth. We hope this connection helps future implementation of event-camera application in collision avoidance systems.
+
+[Figure 7]
+</context>
+
+<caption>
+Fig. 7: Time to Contact application example. The parametrization with $h_{z}$ in the 1-DOF warp can be used to approximate the TTC for the dominant depth of the scene represented by the events (e.g., the trees).
+</caption>
+
+The figure's image is attached. Describe it for someone searching for it: what kind of chart or picture it is; for a chart, its axes and units, the key values and trends; and the questions the figure answers. Take names and units from the caption and the context. At most four sentences.
+[image_url] <image images/page_7_image_1.webp>

@@ -1,0 +1,5 @@
+---
+source: src/semantic/pipeline_snapshots.rs
+expression: text
+---
+table level, dense, embedded by [embeddings.qwen3] (model qwen3-embedding:0.6b, document prefix ""); 0 points
