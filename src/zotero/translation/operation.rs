@@ -31,7 +31,6 @@ use super::writer::{PdfFile, Writer};
 use crate::zotero::contracts::{ReadError, SearchParams, WriteError};
 use crate::zotero::driver::{DriverError, SelectedReadService, ZoteroDriver};
 use crate::zotero::generated::zotero_web::types;
-use crate::zotero::indexing::IndexingSource as _;
 use crate::zotero::indexing_service::IndexingSourceError;
 use crate::zotero::indexing_source::{ItemSelector, ResolvedParentItem};
 use crate::zotero::item_schema::ItemTypeCatalog;
@@ -452,7 +451,7 @@ impl LibraryItem {
     fn from_parent(parent: ResolvedParentItem) -> Self {
         Self {
             key: parent.key,
-            version: parent.version.0,
+            version: parent.version,
             data: parent.data,
         }
     }

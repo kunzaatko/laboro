@@ -57,10 +57,21 @@ pub struct VersionedResponse<T> {
     pub library_version: Option<i64>,
     /// The `Total-Results` header value, when present (list endpoints only).
     pub total_results: Option<u64>,
-    /// The `Zotero-Server-ID` header value, when present (local API only).
-    /// Observation/cursor identity for local reads; never compared with web
-    /// library versions.
+    /// The `Zotero-Server-ID` header value, when present (local API only); the pages of one
+    /// listing must agree on it.
     pub server_id: Option<ServerId>,
+}
+
+impl<T> VersionedResponse<T> {
+    /// The same response with its payload converted.
+    pub(crate) fn map<U>(self, convert: impl FnOnce(T) -> U) -> VersionedResponse<U> {
+        VersionedResponse {
+            data: convert(self.data),
+            library_version: self.library_version,
+            total_results: self.total_results,
+            server_id: self.server_id,
+        }
+    }
 }
 
 /// Errors from Zotero read operations.

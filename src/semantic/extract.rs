@@ -27,7 +27,7 @@ use crate::semantic::pipeline::{self, PLANNING_CONCURRENCY};
 use crate::semantic::progress::{Change, Lane, MineruEvent, Progress, Row, Stage, Step, TargetId, TargetWeight};
 use crate::text::safe_text;
 use crate::zotero::contracts::ReadError;
-use crate::zotero::indexing::IndexingSource;
+use crate::zotero::driver::ZoteroDriver;
 use crate::zotero::indexing_service::IndexingSourceError;
 use crate::zotero::indexing_source::{
     AttachmentSource, ItemSelector, ResolvedAttachmentMetadata, ResolvedParentItem, SourceOutcome,
@@ -261,17 +261,17 @@ impl TargetOutcome {
     }
 }
 
-pub(crate) struct ExtractService<S> {
-    source: S,
+pub(crate) struct ExtractService {
+    source: ZoteroDriver,
     cache: Arc<MineruCache>,
     client: MineruClient,
     config: MineruConfig,
     chunking: ChunkingConfig,
 }
 
-impl<S: IndexingSource> ExtractService<S> {
+impl ExtractService {
     pub(crate) fn new(
-        source: S,
+        source: ZoteroDriver,
         cache_dir: PathBuf,
         config: MineruConfig,
         chunking: ChunkingConfig,
@@ -481,7 +481,6 @@ impl<S: IndexingSource> ExtractService<S> {
             Ok((status, key, local_path)) => {
                 row.attachment_title = metadata.title().map(str::to_owned);
                 row.filename = Some(metadata.freshness.filename.clone());
-                row.byte_length = metadata.freshness.byte_length;
                 row.status = status;
                 row.prepared = Some(Prepared {
                     parent: parent.clone(),
@@ -525,9 +524,7 @@ impl<S: IndexingSource> ExtractService<S> {
             AttachmentSource::LocalStored {
                 path,
             } => ("local-file", Some(path)),
-            AttachmentSource::WebBinary {
-                ..
-            } => ("web-binary", None),
+            AttachmentSource::WebBinary => ("web-binary", None),
         };
         Ok((TargetStatus::NeedsExtraction(source), key, local_path))
     }
@@ -752,9 +749,7 @@ impl<S: IndexingSource> ExtractService<S> {
             AttachmentSource::LocalStored {
                 path,
             } => tokio::fs::read(path).await.map_err(|error| ExtractError::Bytes(error.to_string()))?.into(),
-            AttachmentSource::WebBinary {
-                ..
-            } => {
+            AttachmentSource::WebBinary => {
                 use futures::TryStreamExt;
                 let stream = self.source.open_web_stream(&resolved).await.map_err(|outcome| {
                     IndexingSourceError::SourceUnavailable {

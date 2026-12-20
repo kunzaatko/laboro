@@ -38,7 +38,7 @@ use crate::zotero::TransportEnablement;
 use crate::zotero::ZoteroDriver;
 use crate::zotero::client::ClientPolicies;
 use crate::zotero::config::ZoteroConfig;
-use crate::zotero::indexing_source::{ItemSelector, is_canonical_attachment_key};
+use crate::zotero::indexing_source::{ItemSelector, is_item_key};
 use crate::zotero::translation::client::TranslatorClient;
 use crate::zotero::translation::operation::{self, EnrichRequest, EnrichTarget, LookupRequest, OperationError, Report};
 use crate::zotero::transport::ZoteroApiError;
@@ -271,7 +271,7 @@ impl ZoteroLibraryTools {
         warnings: &mut Vec<String>,
     ) -> Vec<super::summary::ItemSummary> {
         use futures::StreamExt as _;
-        let library = crate::zotero::indexing::IndexingSource::library(&self.driver);
+        let library = self.driver.library();
         let parents: Vec<String> =
             items.iter().filter(|item| super::summary::has_children(item)).map(|item| item.key.clone()).collect();
         let children: std::collections::HashMap<String, Vec<crate::zotero::Item>> = futures::stream::iter(parents)
@@ -513,7 +513,7 @@ impl ZoteroLibraryTools {
             .map_err(map_read_error)?;
 
         let context = self.library_context(source, library_version);
-        let library = crate::zotero::indexing::IndexingSource::library(&self.driver);
+        let library = self.driver.library();
         let mut items: Vec<_> = bundles
             .into_iter()
             .map(|bundle| {
@@ -861,7 +861,7 @@ impl ZoteroLibraryTools {
         let mut targets = Vec::with_capacity(params.items.len());
         for target in params.items {
             let item = match target.key {
-                Some(key) if is_canonical_attachment_key(&key) => Some(ItemSelector::Key(key)),
+                Some(key) if is_item_key(&key) => Some(ItemSelector::Key(key)),
                 Some(key) => {
                     return Err(McpError::invalid_params(
                         format!("{key:?} is not an item key (8 upper-case letters or digits)"),
