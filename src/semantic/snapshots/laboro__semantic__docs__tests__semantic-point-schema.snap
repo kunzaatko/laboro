@@ -4,7 +4,7 @@ expression: point_schema_markdown()
 ---
 # Semantic index point schema
 
-Each configured index is one Qdrant collection. A point is one chunk of a PDF attachment (`index.level = "chunk"`, five payload roots), one display equation, figure or table of it (`index.level` `equation`, `figure` or `table`: an `element` root instead of `chunk`), one page of it (`index.level = "page"`: a `page` root instead of `chunk`) or one Zotero item (`index.level = "document"`, only the `zotero.parent_item`, `index` and `links` roots). Points carry the named vectors of their index (dense or BM25) that apply to their level; `laboro://docs/semantic/retrieval-profiles` lists them. The payload is nested JSON (payload version `6`). Dotted names such as `zotero.parent_item.year` are payload paths. Empty values are omitted, so any field may be absent.
+Each configured index is one Qdrant collection. A point is one chunk of a PDF attachment (`index.level = "chunk"`, five payload roots), one display equation, figure or table of it (`index.level` `equation`, `figure` or `table`: an `element` root instead of `chunk`) or one Zotero item (`index.level = "document"`, only the `zotero.parent_item`, `index` and `links` roots). Points carry the named vectors of their index (dense or BM25) that apply to their level; `laboro://docs/semantic/retrieval-profiles` lists them. The payload is nested JSON (payload version `6`). Dotted names such as `zotero.parent_item.year` are payload paths. Empty values are omitted, so any field may be absent.
 
 ## `zotero.parent_item`
 
@@ -52,7 +52,7 @@ Metadata of the parent Zotero item. Native Zotero field names are copied verbati
 
 ## `zotero.attachment`
 
-The PDF attachment the point comes from (chunk, element and page points); payload names differ from the Zotero field they copy.
+The PDF attachment the point comes from (chunk and element points); payload names differ from the Zotero field they copy.
 
 | Field | Type | Indexed | Meaning |
 |---|---|---|---|
@@ -101,22 +101,13 @@ Equation, figure and table points only. The element is also part of the chunk `c
 | `chunk_ordinal` | integer | no | `chunk.ordinal` of the chunk holding the element. |
 | `ordinal` | integer | no | 0-based position of the element in its document. |
 
-## `page`
-
-Page points only.
-
-| Field | Type | Indexed | Meaning |
-|---|---|---|---|
-| `number` | integer | no | 1-based PDF page number. |
-| `markdown` | string | no | The page's Markdown, as `laboro://attachments/{key}/pages/{number}` serves it. |
-
 ## `index`
 
 Bookkeeping for sync; not useful for search.
 
 | Field | Type | Indexed | Meaning |
 |---|---|---|---|
-| `level` | string | yes (keyword) | `chunk` (a passage of a PDF), `equation`, `figure`, `table` (an element of a PDF), `page` (a PDF page) or `document` (an item, from its metadata). |
+| `level` | string | yes (keyword) | `chunk` (a passage of a PDF), `equation`, `figure`, `table` (an element of a PDF) or `document` (an item, from its metadata). |
 | `fingerprint` | string | yes (keyword) | Hash of everything that makes the attachment's (or item's) points stale; groups its points. |
 | `parent_hash` | string | no | Hash of the `zotero.parent_item` root and `links.item`/`links.pdf`; detects metadata edits. |
 | `chunker_version` | string | no | Chunker version that produced the point; attachment points only. |
@@ -132,7 +123,7 @@ Zotero desktop links. They open Zotero on the user's machine (they are not MCP r
 |---|---|---|---|
 | `item` | string | no | `zotero://select/{library}/items/{key}`: selects the parent item. |
 | `pdf` | string | no | `zotero://open-pdf/{library}/items/{attachment}`: opens the PDF; attachment points only. |
-| `pages` | string[] | no | `zotero://open-pdf/...?page=N` for each entry of `chunk.pages` in order, or for `element.page` or `page.number` (N is the physical page); attachment points only. |
+| `pages` | string[] | no | `zotero://open-pdf/...?page=N` for each entry of `chunk.pages` in order, or for `element.page` (N is the physical page); attachment points only. |
 
 ## Payload indexes
 

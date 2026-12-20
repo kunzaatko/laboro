@@ -83,8 +83,7 @@ pub(crate) fn build_filter(filters: &SemanticFilters) -> Option<Filter> {
 }
 
 /// One matching point with the facts needed to cite it: a chunk (a passage of a PDF), an element
-/// (a display equation, figure or table of a PDF), a page of a PDF, or a document (an item's
-/// metadata).
+/// (a display equation, figure or table of a PDF), or a document (an item's metadata).
 #[derive(Debug, Clone, PartialEq, Serialize, schemars::JsonSchema)]
 pub(crate) struct SearchHit {
     /// Relevance to the query; higher is better. It is the score of the profile's last stage:
@@ -92,8 +91,7 @@ pub(crate) struct SearchHit {
     /// (several prefetches) or the reranker's score. Scores compare only within one response.
     pub score: f32,
     /// `chunk` (a passage, with pages and text), `equation`, `figure` or `table` (an element, with
-    /// `element` and its page), `page` (a PDF page, with its Markdown as text) or `document` (an
-    /// item, with its abstract).
+    /// `element` and its page) or `document` (an item, with its abstract).
     pub level: Level,
     /// Zotero key of the parent item; pass it to `zotero_get_items`.
     pub item_key: String,
@@ -108,16 +106,16 @@ pub(crate) struct SearchHit {
     /// Document hits: the item's abstract, when it has one.
     #[serde(rename = "abstract", skip_serializing_if = "Option::is_none")]
     pub abstract_note: Option<String>,
-    /// Chunk, element and page hits: the Zotero key of the PDF attachment the point comes from.
+    /// Chunk and element hits: the Zotero key of the PDF attachment the point comes from.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub attachment_key: Option<String>,
     /// Chunk and element hits: headings above the chunk or element, outermost first.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub heading_path: Vec<String>,
-    /// Chunk, element and page hits: PDF page numbers the point spans.
+    /// Chunk and element hits: PDF page numbers the point spans.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub pages: Vec<u64>,
-    /// Chunk hits: the chunk text; page hits: the page's Markdown.
+    /// Chunk hits: the chunk text.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
     /// Element hits: the equation, figure or table.
@@ -239,7 +237,7 @@ pub(crate) fn hit_from_payload(score: f32, payload: &Value) -> Option<SearchHit>
         attachment_key,
         heading_path,
         pages,
-        text: text_at("/chunk/text").or_else(|| text_at("/page/markdown")),
+        text: text_at("/chunk/text"),
         element,
         resources,
         section: None,
@@ -269,16 +267,13 @@ pub(crate) fn rerank_text(payload: &Value, parts: &[RerankText]) -> String {
         .filter_map(Value::as_str)
         .collect();
     let joined = headings.join(" > ");
-    // An element's text is its content and description; a page's, its Markdown.
+    // An element's text is its content and description.
     let element = [text_at("/element/content"), text_at("/element/description")]
         .into_iter()
         .filter(|text| !text.is_empty())
         .collect::<Vec<_>>()
         .join("\n\n");
-    let text = [text_at("/chunk/text"), text_at("/page/markdown"), element.as_str()]
-        .into_iter()
-        .find(|text| !text.is_empty())
-        .unwrap_or_default();
+    let text = [text_at("/chunk/text"), element.as_str()].into_iter().find(|text| !text.is_empty()).unwrap_or_default();
     parts
         .iter()
         .map(|part| match part {
@@ -807,7 +802,7 @@ mod tests {
     }
 
     #[test]
-    fn element_and_page_hits_carry_their_element_page_and_image() {
+    fn element_hits_carry_their_element_page_and_image() {
         let parent = json!({"parent_item": {"key": "ABCD2345", "title": "A Paper"}, "attachment": {"key": "ATT12345"}});
         let figure = json!({
             "zotero": parent,
@@ -835,14 +830,6 @@ mod tests {
             (&[4][..], &["3 Results".to_owned()][..], None)
         );
         assert_eq!(rerank_text(&figure, &[RerankText::Headings, RerankText::Text]), "3 Results\n\nFigure 5. Errors.");
-        let page = json!({"zotero": parent, "page": {"number": 7, "markdown": "# Results\n\nText."},
-                          "index": {"level": "page"}});
-        let hit = hit_from_payload(0.5, &page).expect("hit");
-        assert_eq!(
-            (hit.level, hit.pages.as_slice(), hit.text.as_deref()),
-            (Level::Page, &[7][..], Some("# Results\n\nText."))
-        );
-        assert_eq!(hit.element, None);
     }
 
     mod profiles {

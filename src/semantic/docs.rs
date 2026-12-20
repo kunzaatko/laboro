@@ -70,19 +70,13 @@ const ELEMENT_FIELDS: &[(&str, &str, &str)] = &[
     ("ordinal", "integer", "0-based position of the element in its document."),
 ];
 
-/// `page` members: `(name, type, meaning)`.
-const PAGE_FIELDS: &[(&str, &str, &str)] = &[
-    ("number", "integer", "1-based PDF page number."),
-    ("markdown", "string", "The page's Markdown, as `laboro://attachments/{key}/pages/{number}` serves it."),
-];
-
 /// `index` members: `(name, type, meaning)`.
 const INDEX_FIELDS: &[(&str, &str, &str)] = &[
     (
         "level",
         "string",
-        "`chunk` (a passage of a PDF), `equation`, `figure`, `table` (an element of a PDF), `page` (a PDF page) or \
-         `document` (an item, from its metadata).",
+        "`chunk` (a passage of a PDF), `equation`, `figure`, `table` (an element of a PDF) or `document` (an item, \
+         from its metadata).",
     ),
     (
         "fingerprint",
@@ -113,8 +107,8 @@ const LINK_FIELDS: &[(&str, &str, &str)] = &[
     (
         "pages",
         "string[]",
-        "`zotero://open-pdf/...?page=N` for each entry of `chunk.pages` in order, or for `element.page` or \
-         `page.number` (N is the physical page); attachment points only.",
+        "`zotero://open-pdf/...?page=N` for each entry of `chunk.pages` in order, or for `element.page` (N is \
+         the physical page); attachment points only.",
     ),
 ];
 
@@ -151,8 +145,7 @@ pub(crate) fn point_schema_markdown() -> String {
         "# Semantic index point schema\n\n\
          Each configured index is one Qdrant collection. A point is one chunk of a PDF attachment \
          (`index.level = \"chunk\"`, five payload roots), one display equation, figure or table of it \
-         (`index.level` `equation`, `figure` or `table`: an `element` root instead of `chunk`), one page of it \
-         (`index.level = \"page\"`: a `page` root instead of `chunk`) or one Zotero item \
+         (`index.level` `equation`, `figure` or `table`: an `element` root instead of `chunk`) or one Zotero item \
          (`index.level = \"document\"`, only the `zotero.parent_item`, `index` and `links` roots). Points carry the named vectors of their \
          index (dense or BM25) that apply to their level; `laboro://docs/semantic/retrieval-profiles` lists \
          them. The payload is nested JSON (payload version `{PAYLOAD_VERSION}`). Dotted names such as \
@@ -175,7 +168,7 @@ pub(crate) fn point_schema_markdown() -> String {
         row(&mut out, "zotero.parent_item", name, kind, meaning);
     }
     out.push_str(
-        "\n## `zotero.attachment`\n\nThe PDF attachment the point comes from (chunk, element and page points); \
+        "\n## `zotero.attachment`\n\nThe PDF attachment the point comes from (chunk and element points); \
          payload names differ from the Zotero field they copy.\n\n",
     );
     table_header(&mut out);
@@ -199,11 +192,6 @@ pub(crate) fn point_schema_markdown() -> String {
     table_header(&mut out);
     for (name, kind, meaning) in ELEMENT_FIELDS {
         row(&mut out, "element", name, kind, meaning);
-    }
-    out.push_str("\n## `page`\n\nPage points only.\n\n");
-    table_header(&mut out);
-    for (name, kind, meaning) in PAGE_FIELDS {
-        row(&mut out, "page", name, kind, meaning);
     }
     out.push_str("\n## `index`\n\nBookkeeping for sync; not useful for search.\n\n");
     table_header(&mut out);
@@ -334,9 +322,6 @@ fn composition(profiles: &Profiles, vector: &str) -> String {
             let parts: Vec<&str> = parts.iter().map(|part| part.as_str()).collect();
             with_lines(format!("the {} of each {}", parts.join(" and "), level.as_str()), context)
         }
-        Composition::Page {
-            context,
-        } => with_lines("the Markdown of each PDF page".to_owned(), context),
     };
     format!("`{vector}` ({}-level, {kind}): {what}", config.level().as_str())
 }
@@ -366,7 +351,6 @@ fn hit_fields(profile: &RetrievalProfile) -> String {
                 "tables: `level = \"table\"` hits with `element` (caption and rows as `content`), the page and its \
                  link, and the table's image resource in `resources` when it has one"
             }
-            Level::Page => "pages: `level = \"page\"` hits with the page's Markdown as `text`, its number and link",
         })
         .collect();
     match described.as_slice() {

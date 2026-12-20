@@ -582,7 +582,7 @@ impl PriceBook {
 /// What an index's points record in `index.usage`, summed: what the index cost to make.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct Recorded {
-    /// Shares of attachment-level vectors (chunk, element and page levels), by vector name; one
+    /// Shares of attachment-level vectors (chunk and element levels), by vector name; one
     /// entry per point.
     pub(crate) chunk_vectors: BTreeMap<String, Tally>,
     /// Shares of document-level vectors, by vector name; one entry per point.

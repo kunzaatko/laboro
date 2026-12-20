@@ -1091,18 +1091,14 @@ mod tests {
             ("type = \"bm25\"\nlevel = \"section\"", &["section"]),
             ("type = \"bm25\"\nlevel = \"figure\"\nblocks = [\"image\"]", &["vectors.v.blocks", "figure"]),
             ("type = \"bm25\"\nlevel = \"chunk\"\nparts = [\"content\"]", &["vectors.v.parts", "chunk"]),
-            ("type = \"bm25\"\nlevel = \"page\"\nparts = [\"content\"]", &["vectors.v.parts", "page"]),
             ("type = \"bm25\"\nlevel = \"table\"\nparts = []", &["vectors.v.parts"]),
             ("type = \"bm25\"\nlevel = \"equation\"\ncontext = [\"enrichment\"]", &["vectors.v.context", "enrichment"]),
-            ("type = \"bm25\"\nlevel = \"page\"\ncontext = [\"headings\"]", &["vectors.v.context", "headings"]),
         ] {
             rejected(&vector(body), needles);
         }
-        let elements = with_base(
-            "[vectors.eqs]\ntype = \"bm25\"\nlevel = \"equation\"\ncontext = [\"headings\", \"title\"]\n\
-             [vectors.pages]\ntype = \"bm25\"\nlevel = \"page\"\ncontext = [\"title\"]\n",
-        )
-        .expect("element and page vectors");
+        let elements =
+            with_base("[vectors.eqs]\ntype = \"bm25\"\nlevel = \"equation\"\ncontext = [\"headings\", \"title\"]\n")
+                .expect("element vectors");
         assert_eq!(
             elements.profiles().vectors["eqs"].composition,
             Composition::Element {
@@ -1112,7 +1108,6 @@ mod tests {
             },
             "every part unless configured"
         );
-        assert_eq!(elements.profiles().vectors["pages"].level(), Level::Page);
     }
 
     #[test]

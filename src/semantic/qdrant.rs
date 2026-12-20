@@ -40,7 +40,7 @@ const FINGERPRINT: &str = "index.fingerprint";
 const PARENT_HASH: &str = "index.parent_hash";
 const CHUNK_PAGES: &str = "chunk.pages";
 /// Where a point's pages are ([`crate::semantic::index::point_pages`]).
-const POINT_PAGES: [&str; 3] = [CHUNK_PAGES, "element.page", "page.number"];
+const POINT_PAGES: [&str; 2] = [CHUNK_PAGES, "element.page"];
 const INDEX_USAGE: &str = "index.usage";
 const INDEX_ROOT: &str = "index";
 const BIBLIOGRAPHY: &str = "chunk.bibliography";

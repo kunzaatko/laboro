@@ -477,8 +477,7 @@ impl ZoteroLibraryTools {
         })
         .await
         .unwrap_or_default();
-        // A page hit is no section's; its page resource is in `resources`.
-        for hit in hits.iter_mut().filter(|hit| hit.level != Level::Page) {
+        for hit in hits.iter_mut() {
             let Some(key) = hit.attachment_key.as_deref() else {
                 continue;
             };

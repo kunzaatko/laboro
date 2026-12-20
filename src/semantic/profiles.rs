@@ -3,9 +3,8 @@
 //!
 //! A vector is a composition: chunk-level vectors embed context lines and the chunk parts of
 //! selected MinerU block types; element-level vectors (`equation`, `figure`, `table`) embed context
-//! lines and an element's content and description; page-level vectors embed context lines and a
-//! page's Markdown; document-level vectors embed labelled Zotero fields. Everything here is pure;
-//! sync and search do the I/O.
+//! lines and an element's content and description; document-level vectors embed labelled Zotero
+//! fields. Everything here is pure; sync and search do the I/O.
 
 use std::collections::BTreeMap;
 
@@ -33,8 +32,6 @@ pub(crate) enum Level {
     Figure,
     /// One point per table of an attachment.
     Table,
-    /// One point per PDF page of an attachment.
-    Page,
 }
 
 impl Level {
@@ -45,7 +42,6 @@ impl Level {
             Self::Equation => "equation",
             Self::Figure => "figure",
             Self::Table => "table",
-            Self::Page => "page",
         }
     }
 
@@ -246,10 +242,6 @@ pub(crate) enum Composition {
         /// Context lines (title, abstract, headings), sorted and distinct.
         context: Vec<ContextPart>,
     },
-    Page {
-        /// Context lines (title, abstract), sorted and distinct.
-        context: Vec<ContextPart>,
-    },
 }
 
 /// One `[vectors.NAME]`.
@@ -273,9 +265,6 @@ impl VectorConfig {
                 level,
                 ..
             } => level,
-            Composition::Page {
-                ..
-            } => Level::Page,
         }
     }
 
@@ -325,31 +314,6 @@ impl VectorConfig {
             .collect();
         (!selected.is_empty())
             .then(|| with_context(context_lines(context, title, abstract_note, chunk), selected.join("\n\n")))
-    }
-
-    /// The text of a page vector for a page's Markdown: its context lines (title, abstract), then a
-    /// blank line and the Markdown. `None` when the vector is not a page vector or the page is
-    /// blank.
-    pub(crate) fn page_text(&self, title: &str, abstract_note: &str, markdown: &str) -> Option<String> {
-        let Composition::Page {
-            context,
-        } = &self.composition
-        else {
-            return None;
-        };
-        let markdown = markdown.trim();
-        if markdown.is_empty() {
-            return None;
-        }
-        let mut lines: Vec<String> = Vec::new();
-        for part in context {
-            match part {
-                ContextPart::Title => lines.extend(non_empty(title)),
-                ContextPart::Abstract => lines.extend(non_empty(abstract_note)),
-                _ => {}
-            }
-        }
-        Some(with_context(lines, markdown.to_owned()))
     }
 
     /// The text of a document vector for an item's `zotero.parent_item` payload: one line per
@@ -561,13 +525,6 @@ impl Profiles {
                 "parts": parts.iter().map(|part| part.as_str()).collect::<Vec<_>>(),
                 "context": context.iter().map(|part| part.as_str()).collect::<Vec<_>>(),
             }),
-            Composition::Page {
-                context,
-            } => json!({
-                "name": vector.name,
-                "level": "page",
-                "context": context.iter().map(|part| part.as_str()).collect::<Vec<_>>(),
-            }),
         };
         let kind = match &vector.kind {
             VectorKind::Dense {
@@ -741,23 +698,6 @@ mod tests {
         let figures = element_vector(Level::Figure, &[Content], &[]);
         assert_eq!(figures.element_text("T", "", &chunk(), &described), None, "levels do not mix");
         assert_eq!(both.chunk_text("T", "", &chunk()), None);
-    }
-
-    #[test]
-    fn page_text_puts_context_before_the_markdown_and_skips_blank_pages() {
-        let page = VectorConfig {
-            name: "pages".into(),
-            kind: VectorKind::Bm25(Bm25Config::default()),
-            composition: Composition::Page {
-                context: vec![ContextPart::Title],
-            },
-        };
-        assert_eq!(
-            page.page_text("A Paper", "", "# Results\n\nText.\n\n").as_deref(),
-            Some("A Paper\n\n# Results\n\nText.")
-        );
-        assert_eq!(page.page_text("A Paper", "", " \n"), None);
-        assert_eq!(chunk_vector(None, &[]).page_text("A Paper", "", "Text."), None);
     }
 
     #[test]

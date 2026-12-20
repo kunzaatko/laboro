@@ -146,12 +146,11 @@ pub(crate) fn parse_queries(text: &str) -> Result<Vec<Query>, EvalError> {
         .collect()
 }
 
-/// Whether `hit` is a correct answer; nothing is for an unanswerable query. A chunk, element or page
-/// hit needs the expected item or attachment (every key the query names), a page in `pages`, and
-/// `contains` in its text when given: a chunk's text, a page's Markdown, or for an element its
-/// content, its description and the text of the chunk holding it (`text`, which [`run`] fills in
-/// from the index). A document hit needs the expected item, or the parent item of the expected
-/// attachment.
+/// Whether `hit` is a correct answer; nothing is for an unanswerable query. A chunk or element hit
+/// needs the expected item or attachment (every key the query names), a page in `pages`, and
+/// `contains` in its text when given: a chunk's text, or for an element its content, its
+/// description and the text of the chunk holding it (`text`, which [`run`] fills in from the
+/// index). A document hit needs the expected item, or the parent item of the expected attachment.
 pub(crate) fn is_match(query: &Query, hit: &SearchHit) -> bool {
     if !query.answerable {
         return false;

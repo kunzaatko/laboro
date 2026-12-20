@@ -57,7 +57,7 @@ dimensions = 1024                      # required: the vector size, sent to the 
 # Vectors, by name: what is embedded, at which level, and how.
 [vectors.body]                         # the chunk text with context lines, embedded densely
 type = "dense"                         # dense | bm25
-level = "chunk"                        # chunk | document | equation | figure | table | page
+level = "chunk"                        # chunk | document | equation | figure | table
 embedding = "qwen3"                    # dense only: an [embeddings.NAME]
 context = ["title", "headings", "enrichment"]  # also: "abstract", "references", "element_descriptions"; default: none
 # blocks = ["text", "list", "equation"]  # MinerU block types whose content is embedded; default: all kept
@@ -75,19 +75,13 @@ level = "document"
 embedding = "qwen3"
 fields = ["title", "abstractNote", "tags"]  # Zotero fields, plus "creators" and "year"; default: title, abstractNote
 
-# Optional: one point per display equation, figure or table, and per PDF page.
+# Optional: one point per display equation, figure or table.
 # [vectors.equations]                  # figures and tables take the same keys
 # type = "dense"
 # level = "equation"                   # equation | figure | table
 # embedding = "qwen3"
 # parts = ["content", "description"]   # the LaTeX, caption or table, and its description (enrichment target "elements"); default: both
 # context = ["title", "headings"]      # also: "abstract"; default: none
-#
-# [vectors.pages]                      # one point per PDF page, from its Markdown
-# type = "dense"
-# level = "page"
-# embedding = "qwen3"
-# context = ["title"]                  # also: "abstract"; default: none
 
 # Indexes, by name: one Qdrant collection each, with a fixed set of vectors.
 # Changing an index's vectors needs `laboro index rebuild --index NAME`.

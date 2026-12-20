@@ -238,7 +238,7 @@ pub(crate) struct VectorRaw {
     /// Chunk level: MinerU block types whose content is embedded; default all kept.
     #[serde(default)]
     pub(crate) blocks: Option<Vec<String>>,
-    /// Chunk, element and page levels: context lines before the content.
+    /// Chunk and element levels: context lines before the content.
     #[serde(default)]
     pub(crate) context: Option<Vec<ContextPart>>,
     /// Element levels: what of the element is embedded; default content and description.

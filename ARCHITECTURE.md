@@ -53,17 +53,17 @@ flowchart LR
 5. **Vectors** (`[vectors.NAME]`) compose their own text per chunk (context
    lines, then the chunk's parts of the selected block types), per element
    (a display equation, figure or table of a chunk: its content and
-   description), per PDF page (its Markdown, as the page resource serves it)
-   or per Zotero item (labelled fields). A dense vector's text goes to its
-   `[embeddings.NAME]` OpenAI-compatible `/embeddings` endpoint, through an
-   on-disk cache keyed by endpoint identity and text; a BM25 vector's text goes
-   to Qdrant, which computes the sparse vector (`qdrant/bm25`, IDF modifier).
+   description) or per Zotero item (labelled fields). A dense vector's text
+   goes to its `[embeddings.NAME]` OpenAI-compatible `/embeddings` endpoint,
+   through an on-disk cache keyed by endpoint identity and text; a BM25
+   vector's text goes to Qdrant, which computes the sparse vector
+   (`qdrant/bm25`, IDF modifier).
 6. **Qdrant** holds one collection per `[indexes.NAME]`, with that index's
    named dense and sparse vectors. Chunk points (`index.level = "chunk"`),
-   element points (`equation`, `figure`, `table`), page points (`page`) and
-   item-level document points (`index.level = "document"`) have deterministic
-   UUIDv5 IDs. One sync fans out: each PDF is extracted once, chunked and
-   enriched once per distinct chunking, and written to every index.
+   element points (`equation`, `figure`, `table`) and item-level document
+   points (`index.level = "document"`) have deterministic UUIDv5 IDs. One
+   sync fans out: each PDF is extracted once, chunked and enriched once per
+   distinct chunking, and written to every index.
 7. **Search** runs a retrieval profile (`[retrieval.NAME]`): one Query API
    request with a prefetch per vector (each restricted to its vector's level),
    RRF or DBSF fusion, optional grouping by item, an optional first query over
@@ -87,13 +87,13 @@ flowchart LR
 | `config` | strict TOML grammar (`[zotero]`, `[storage]`, `[mcp]`, `[mineru]`, `[chunking]`, `[embeddings.*]`, `[vectors.*]`, `[indexes.*]`, `[enrichment]`, `[qdrant]`, `[rerankers.*]`, `[retrieval]`, `[translator]`, `[usage]`), source precedence, secret resolution; `config::profiles` resolves and cross-checks the named tables | secret values in diagnostics |
 | `semantic::mineru::client` | the MinerU `/v1/tasks` client generated from `openapi/mineru-api.json`, a hand-written fallback for upload and result URLs on other origins, origin-scoped bearer auth, poll back-off, the phase events, health check | caching, chunking |
 | `semantic::mineru::document` | hand-written, unknown-tolerant serde types for `structured_content.json` | MinerU transport |
-| `semantic::mineru::outline` | the section tree and page spans of an extraction as slices of MinerU's `markdown.md`, nested like chunk heading paths; the page Markdown that page resources and page points share | I/O, Zotero |
+| `semantic::mineru::outline` | the section tree and page spans of an extraction as slices of MinerU's `markdown.md`, nested like chunk heading paths | I/O, Zotero |
 | `semantic::mineru::chunker` | `ChunkingConfig`, packing units into chunks, the elements (equations, figures, tables) each chunk holds, `CHUNKER_VERSION`; `units` (element policy, unit building), `table` (HTML to Markdown), `references` (cross-reference labels) | Zotero metadata, Qdrant, I/O |
 | `semantic::enrich` | optional chat-endpoint enrichment of chunks and elements, its disk cache, the shared `[enrichment].concurrency` request limit and `ENRICHMENT_PROMPT_VERSION` | chunking, Qdrant |
 | `semantic::eval` | `index eval`: query file, hit matching, recall@k, MRR, nDCG@10 and latency per profile, the side-by-side table | writes of any kind |
 | `semantic::cache` | result-ZIP cache: key, validation, atomic publication | MinerU transport |
 | `semantic::payload` | Zotero parent/attachment projection through a constant field allowlist | chunking |
-| `semantic::index` | pure functions: chunk and document fingerprints, `parent_hash`, UUIDv5 point IDs, chunk, element, page and document payload composition, `PAYLOAD_VERSION` | I/O |
+| `semantic::index` | pure functions: chunk and document fingerprints, `parent_hash`, UUIDv5 point IDs, chunk, element and document payload composition, `PAYLOAD_VERSION` | I/O |
 | `semantic::profiles` | the resolved profile types (endpoints, vectors and their text composition, indexes, rerankers, retrieval profiles) and vector definitions for fingerprints | I/O |
 | `semantic::embedding` | OpenAI-compatible embeddings client: batching, configured dimensions, bounded retry, one request limit per endpoint | Qdrant |
 | `semantic::embedding_cache` | on-disk vectors keyed by endpoint identity and composed texts | endpoints, Qdrant |
@@ -134,11 +134,11 @@ flowchart TD
    fingerprint (SHA-256 over attachment key, `md5`, `mtime`, MinerU tier and
    OCR mode, chunker version, the index's effective chunking, payload version,
    the enrichment endpoint, model, targets, window and prompt version, and the
-   definitions of the index's chunk-, element- and page-level vectors with
-   their endpoints' identity and document prefix) decides the action. Point IDs
-   are UUIDv5 over `library:chunk:attachment:fingerprint:ordinal` (element
-   points: `library:element:…:ordinal`, page points: `library:page:…:number`,
-   document points: `library:document:item:fingerprint`), so a rerun after any interruption
+   definitions of the index's chunk- and element-level vectors with their
+   endpoints' identity and document prefix) decides the action. Point IDs are
+   UUIDv5 over `library:chunk:attachment:fingerprint:ordinal` (element points:
+   `library:element:…:ordinal`, document points:
+   `library:document:item:fingerprint`), so a rerun after any interruption
    rewrites the same IDs and then deletes stale points. Parent-item metadata is
    not in the chunk fingerprint; `index.parent_hash` drives metadata-only
    updates without re-embedding. Document fingerprints cover the item's parent
@@ -156,9 +156,8 @@ flowchart TD
    printed, and the MinerU key is sent only to the configured server's origin.
 7. **Providers own payload roots.** The `zotero` roots come from
    `semantic::payload`; the `chunk` and `element` roots come from the chunker;
-   the `page` root comes from the outline; the `index` root comes from
-   `semantic::index`; the `links` root (Zotero desktop links)
-   comes from `semantic::links`. There is no global chunk model. MCP resources
+   the `index` root comes from `semantic::index`; the `links` root (Zotero
+   desktop links) comes from `semantic::links`. There is no global chunk model. MCP resources
    use the `laboro://` scheme; `zotero://` is only for links that open Zotero.
 8. **Zotero reads and writes are local-first**. Reads fall back to the
    authenticated web API. Every write (the write tools, the translation
@@ -340,8 +339,8 @@ Eleven tools over the configured Zotero library.
   chunks the attachment key, heading path, pages, text, resolved
   `references` (equations, figures, tables cited in the chunk) and the URI of
   the section holding them, for equations, figures and tables the `element`
-  (with a figure's or table's image URI), for pages their Markdown, for documents the abstract and the PDF attachments
-  with their outline URIs.
+  (with a figure's or table's image URI), for documents the abstract and the
+  PDF attachments with their outline URIs.
 
 ### Write tools (local API first, web fallback)
 - `zotero_write_items`, `zotero_write_collections`, `zotero_write_attachments`

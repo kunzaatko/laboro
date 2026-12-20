@@ -155,13 +155,12 @@ fn vector(
         (raw.blocks.is_some(), "blocks", "chunk"),
         (raw.fields.is_some(), "fields", "document"),
         (raw.parts.is_some(), "parts", "equation, figure and table"),
-        (raw.context.is_some() && raw.level == Level::Document, "context", "chunk, element and page"),
+        (raw.context.is_some() && raw.level == Level::Document, "context", "chunk and element"),
     ];
     let allowed = |key: &str| match raw.level {
         Level::Chunk => key == "blocks",
         Level::Document => key == "fields",
         Level::Equation | Level::Figure | Level::Table => key == "parts",
-        Level::Page => false,
     };
     if let Some((_, field, levels)) =
         level_keys.iter().find(|(present, field, _)| *present && (*field == "context" || !allowed(field)))
@@ -178,7 +177,6 @@ fn vector(
         Level::Equation | Level::Figure | Level::Table => {
             &[ContextPart::Title, ContextPart::Abstract, ContextPart::Headings]
         }
-        Level::Page => &[ContextPart::Title, ContextPart::Abstract],
     };
     if raw.level != Level::Chunk
         && let Some(part) = context.iter().find(|part| !context_parts.contains(part))
@@ -237,9 +235,6 @@ fn vector(
                 context,
             }
         }
-        Level::Page => Composition::Page {
-            context,
-        },
     };
     let kind = match raw.r#type {
         VectorTypeRaw::Dense => {
@@ -568,8 +563,7 @@ fn profile(name: &str, raw: ProfileRaw, profiles: &Profiles) -> Result<Retrieval
     let levels: BTreeSet<Level> = prefetch.iter().map(|branch| branch.level).collect();
     if documents.is_some() && !levels.iter().any(|level| level.is_attachment()) {
         return Err(invalid(format!(
-            "{}: the documents stage restricts passage prefetches (chunk, element or page), and this profile has \
-             none",
+            "{}: the documents stage restricts passage prefetches (chunk or element), and this profile has none",
             key("documents")
         )));
     }

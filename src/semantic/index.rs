@@ -21,7 +21,7 @@ pub(crate) const PAYLOAD_VERSION: &str = "6";
 /// Fixed application namespace for UUIDv5 point IDs. Never change it.
 const POINT_NAMESPACE: Uuid = Uuid::from_u128(0x6f1b_5c2e_8a4d_4f3b_9c71_2d5e_0a7b_4c19);
 
-/// Everything that makes an attachment's points (chunk, element and page points) in one index stale
+/// Everything that makes an attachment's points (chunk and element points) in one index stale
 /// when it changes.
 /// Parent-item metadata is deliberately absent. Field order is the canonical JSON order and must
 /// not change.
@@ -38,7 +38,7 @@ pub(crate) struct FingerprintInputs<'a> {
     pub(crate) payload_version: &'a str,
     /// The enrichment settings, or null while enrichment is disabled.
     pub(crate) enrichment: Option<Value>,
-    /// The definitions of the index's attachment-level vectors (chunk, element and page levels) with
+    /// The definitions of the index's attachment-level vectors (chunk and element levels) with
     /// their endpoints ([`crate::semantic::profiles::Profiles::definition`]).
     pub(crate) vectors: Vec<Value>,
 }
@@ -109,16 +109,6 @@ pub(crate) fn element_point_id(
 ) -> String {
     let name = format!(
         "{}:{}:element:{attachment_key}:{fingerprint}:{ordinal}",
-        library.library_type.as_str(),
-        library.library_id
-    );
-    Uuid::new_v5(&POINT_NAMESPACE, name.as_bytes()).to_string()
-}
-
-/// Deterministic point ID for page `number` (1-based) of an attachment at a fingerprint.
-pub(crate) fn page_point_id(library: LibraryIdentity, attachment_key: &str, fingerprint: &str, number: u32) -> String {
-    let name = format!(
-        "{}:{}:page:{attachment_key}:{fingerprint}:{number}",
         library.library_type.as_str(),
         library.library_id
     );
@@ -238,27 +228,9 @@ pub(crate) fn compose_element_payload(
     })
 }
 
-/// Composes the five-root payload (`zotero.parent_item`, `zotero.attachment`, `page`, `index`,
-/// `links`) of one PDF page; `markdown` is the page as the page resource serves it.
-pub(crate) fn compose_page_payload(
-    parent_item: &Value,
-    attachment: &Value,
-    links: &AttachmentLinks,
-    number: u32,
-    markdown: &str,
-    stamp: &IndexStamp<'_>,
-) -> Value {
-    json!({
-        "zotero": {"parent_item": parent_item, "attachment": attachment},
-        "page": {"number": number, "markdown": markdown},
-        "index": attachment_index_root(Level::Page, parent_item, links, stamp),
-        "links": links.root(&[number]),
-    })
-}
-
-/// The 1-based pages a point's payload covers: `chunk.pages`, `element.page` or `page.number`.
+/// The 1-based pages a point's payload covers: `chunk.pages` or `element.page`.
 pub(crate) fn point_pages(payload: &Value) -> Vec<u32> {
-    let single = payload.pointer("/element/page").or_else(|| payload.pointer("/page/number"));
+    let single = payload.pointer("/element/page");
     let pages: Box<dyn Iterator<Item = &Value>> = match single {
         Some(page) => Box::new(std::iter::once(page)),
         None => Box::new(payload.pointer("/chunk/pages").and_then(Value::as_array).into_iter().flatten()),
@@ -438,8 +410,6 @@ mod tests {
         assert_ne!(document, document_point_id(library, "ITEM0001", "other"));
         let element = element_point_id(library, "ABCD2345", "deadbeef", 0);
         assert_eq!(element, Uuid::new_v5(&POINT_NAMESPACE, b"users:42:element:ABCD2345:deadbeef:0").to_string());
-        let page = page_point_id(library, "ABCD2345", "deadbeef", 1);
-        assert_eq!(page, Uuid::new_v5(&POINT_NAMESPACE, b"users:42:page:ABCD2345:deadbeef:1").to_string());
         assert_ne!(element, id, "levels never share an ID");
     }
 
@@ -505,7 +475,7 @@ mod tests {
     }
 
     #[test]
-    fn element_and_page_payloads_match_snapshots() {
+    fn element_payload_matches_its_snapshot() {
         let parent = json!({"key": "PARENT01", "title": "A Paper"});
         let attachment = json!({"key": "ABCD2345", "content_type": "application/pdf"});
         let figure = Element {
@@ -522,10 +492,7 @@ mod tests {
         let element = compose_element_payload(&parent, &attachment, &links(), &chunk(), &figure, &stamp());
         assert_eq!(point_pages(&element), [4]);
         insta::assert_snapshot!("element-point-payload", serde_json::to_string_pretty(&element).expect("json"));
-        let page = compose_page_payload(&parent, &attachment, &links(), 7, "# Results\n\nText.", &stamp());
-        assert_eq!(point_pages(&page), [7]);
         assert_eq!(point_pages(&compose(&chunk())), [3]);
-        insta::assert_snapshot!("page-point-payload", serde_json::to_string_pretty(&page).expect("json"));
     }
 
     #[test]

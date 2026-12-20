@@ -89,7 +89,7 @@ A document-level vector (`level = "document"`) composes one text per Zotero
 item from its `fields`, one `field: value` line each (fields without a value are
 left out), for example the title and abstract.
 
-### Equations, figures, tables and pages
+### Equations, figures and tables
 
 Element-level vectors (`level = "equation"`, `"figure"` or `"table"`) give one
 point per element of a PDF, built from the same blocks as the chunks, so an
@@ -108,11 +108,6 @@ blank line, then its `parts`: the `content`, then the `description`, separated
 by a blank line. The point keeps the ordinal of the chunk holding the element,
 so a hit leads back to its passage. Blocks without text (an equation MinerU
 returned only as an image, a captionless panel) make no element.
-
-A page-level vector (`level = "page"`) composes one text per PDF page: its
-`context` lines (`title`, `abstract`), a blank line, then the page's Markdown
-exactly as `laboro://attachments/{key}/pages/{page}` serves it. Pages are text
-only; rendered page images are left to a later change.
 
 For Qwen3 embedding models, leave `document_prefix` empty and keep the default
 `query_prefix`, an instruction for the query side only:

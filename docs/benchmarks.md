@@ -161,13 +161,12 @@ headings and chunk text of each candidate.
   by one rank (recall@1 0.667, MRR 0.805), which is the size of most
   differences above.
 
-### Element and page points
+### Element points
 
-*Source: `hierarchical-points` change, phase 1, and `page-points` change, task
-1.1 (both then `multimodal-vectors`), 2026-12-19. One
-index (`standard` tier, default chunking) holding chunk, element and page
-vectors of the 7 papers: 372 chunks, 57 equations, 57 figures, 12 tables and
-106 pages. Every dense vector uses `qwen3-embedding:0.6b`, with title and
+*Source: `hierarchical-points` change (then `multimodal-vectors`), phase 1,
+2026-12-19. One index (`standard` tier, default chunking) holding chunk and
+element vectors of the 7 papers: 372 chunks, 57 equations, 57 figures and 12
+tables. Every dense vector uses `qwen3-embedding:0.6b`, with title and
 headings as context; element descriptions come from the `elements` enrichment
 target with `gemma4:e2b` (126 requests, about 15 minutes on a laptop CPU).
 Profiles were scored in one `index eval --all-profiles` run; latency is
@@ -175,21 +174,18 @@ Profiles were scored in one `index eval --all-profiles` run; latency is
 
 An element hit counts when it is on one of the query's pages and the query's
 `contains` text occurs in the chunk that holds the element, its content or its
-description; a page hit when the page is one of the query's pages and holds
-the `contains` text.
+description.
 
 All 48 queries:
 
 | Profile | recall@1 | recall@5 | recall@10 | MRR | nDCG@10 |
 |---|---|---|---|---|---|
-| chunks, dense + BM25 (baseline, step 3 above) | 0.667 | 0.979 | 0.979 | 0.805 | 0.848 |
+| chunks, dense + BM25 (baseline, step 3 above) | 0.667 | **0.979** | 0.979 | 0.805 | 0.848 |
 | chunks, dense | 0.646 | 0.896 | 0.896 | 0.760 | 0.790 |
-| chunks with element descriptions, dense + BM25 | **0.750** | 0.979 | **1.000** | **0.858** | **0.894** |
+| chunks with element descriptions, dense + BM25 | **0.750** | **0.979** | **1.000** | **0.858** | **0.894** |
 | chunks with element descriptions, dense | 0.583 | 0.896 | 0.958 | 0.739 | 0.793 |
 | baseline + equation, figure and table vectors (RRF) | 0.688 | 0.958 | **1.000** | 0.809 | 0.856 |
 | chunks with descriptions + element vectors (RRF) | 0.729 | 0.958 | **1.000** | 0.839 | 0.879 |
-| baseline + page vector (RRF) | 0.667 | **1.000** | **1.000** | 0.806 | 0.855 |
-| pages, dense | 0.604 | 0.750 | 0.875 | 0.691 | 0.731 |
 
 Element points alone, each on the queries of its kind, against the baseline
 on the same queries:
@@ -224,8 +220,6 @@ on the same queries:
   one query. RRF over the equation, figure and table vectors together ties the
   first hit of each list, so their order changes from run to run (recall@1
   between 0.17 and 0.31 over three runs); search one element kind per profile.
-- **Page points did not help** as text: alone they rank below chunks, and
-  fused with the baseline they changed nothing at rank 1.
 - **Run-to-run variation:** the baseline moved by one query at rank 1 over
   three runs (0.667 to 0.688), as before.
 
