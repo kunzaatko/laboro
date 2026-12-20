@@ -256,7 +256,7 @@ pub mod test_support {
             refresh: true,
             ..Default::default()
         };
-        let report = operation::enrich(driver, &translator, &catalog, &request, &|_| {}).await?;
+        let report = operation::enrich(driver, &translator, &catalog, &request, None, &|_| {}).await?;
         Ok(serde_json::json!({"results": report.results, "source": report.source, "warnings": report.warnings}))
     }
 }

@@ -15,6 +15,7 @@ use clap::{CommandFactory as _, Parser, Subcommand};
 
 use super::mcp;
 use super::output::{self, Concurrency, ConfigSummary, Reporter, Stream, Work, summary_table};
+use super::review;
 use super::status;
 use super::usage as spend;
 use crate::config::{ConfigSource, McpTransport, ResolvedConfig};
@@ -212,6 +213,9 @@ pub(crate) struct ItemEnrichArgs {
     /// Write the fields and attach open-access PDFs; else only preview.
     #[arg(long)]
     pub(crate) apply: bool,
+    /// Review each item before writing it (needs a terminal).
+    #[arg(short, long, requires = "apply", conflicts_with = "json")]
+    pub(crate) interactive: bool,
     /// Ignore cached translation server answers.
     #[arg(long)]
     pub(crate) refresh: bool,
@@ -1302,13 +1306,14 @@ const fn enrich_status(status: EnrichStatus) -> (Change, &'static str) {
         EnrichStatus::NotInLibrary => (Change::Fail, "not_in_library"),
         EnrichStatus::Conflict => (Change::Fail, "conflict"),
         EnrichStatus::Failed => (Change::Fail, "failed"),
+        EnrichStatus::Declined => (Change::Same, "declined"),
     }
 }
 
 /// Field values are shown up to this many characters in conflict lines.
 const VALUE_CHARS: usize = 60;
 
-fn short_value(value: &serde_json::Value) -> String {
+pub(super) fn short_value(value: &serde_json::Value) -> String {
     let text = match value {
         serde_json::Value::String(text) => text.clone(),
         serde_json::Value::Array(items) => format!("{} entries", items.len()),
@@ -1322,7 +1327,7 @@ fn short_value(value: &serde_json::Value) -> String {
 }
 
 /// The result row of an enriched item, then a `+` row per filled field, a `~` row per kept
-/// conflict, its PDF row and its warnings.
+/// conflict, its PDF row and its warnings; a declined item's row alone.
 fn enrich_line(result: &EnrichResult) -> String {
     use std::fmt::Write;
     let (change, status) = enrich_status(result.status);
@@ -1365,6 +1370,9 @@ fn enrich_line(result: &EnrichResult) -> String {
         )),
         tail: String::new(),
     });
+    if result.status == EnrichStatus::Declined {
+        return item_rows(&row, &[], &[]);
+    }
     let details: Vec<Row> = fills.chain(conflicts).chain(pdf_row(result.pdf.as_ref())).collect();
     item_rows(&row, &details, &result.warnings)
 }
@@ -1445,6 +1453,13 @@ async fn run_item_list(source: ConfigSource, args: ItemListArgs) -> anyhow::Resu
 }
 
 async fn run_item_enrich(source: ConfigSource, args: ItemEnrichArgs) -> anyhow::Result<std::process::ExitCode> {
+    use std::io::IsTerminal as _;
+
+    if args.interactive && !(std::io::stdin().is_terminal() && std::io::stdout().is_terminal()) {
+        let message = "--interactive needs a terminal on stdin and stdout";
+        eprintln!("{}", output::log(Level::Error, message, Stream::Stderr));
+        return Ok(std::process::ExitCode::from(2));
+    }
     let selectors = args.scope.union();
     if args.identifiers.is_empty() {
         selectors
@@ -1476,9 +1491,39 @@ async fn run_item_enrich(source: ConfigSource, args: ItemEnrichArgs) -> anyhow::
         refresh: args.refresh,
     };
     let context = ItemContext::new(source, args.json, &args.write_backend).await?;
-    let report = operation::enrich(&context.zotero, &context.translator, &context.catalog, &request, &|phase| {
-        context.progress(phase)
-    })
+    // The reviewed items' lines are printed as they are written; the rest with the report.
+    let printed = std::sync::Mutex::new(Vec::<String>::new());
+    let prompt = review::Prompt::new();
+    let decide = |result: &EnrichResult| {
+        context.finish();
+        tokio::task::block_in_place(|| prompt.decide(result)).unwrap_or_else(|error| {
+            eprintln!(
+                "{}",
+                output::log(Level::Error, &format!("reading the terminal failed: {error}"), Stream::Stderr)
+            );
+            operation::Decision::Stop
+        })
+    };
+    let done = |result: &EnrichResult| {
+        let _ = prompt.written();
+        print!("{}", enrich_line(result));
+        let _ = std::io::Write::flush(&mut std::io::stdout());
+        if let Some(key) = &result.key {
+            printed.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(key.clone());
+        }
+    };
+    let review = operation::Review {
+        decide: &decide,
+        done: &done,
+    };
+    let report = operation::enrich(
+        &context.zotero,
+        &context.translator,
+        &context.catalog,
+        &request,
+        args.interactive.then_some(&review),
+        &|phase| context.progress(phase),
+    )
     .await;
     context.finish();
     let report = report?;
@@ -1490,7 +1535,11 @@ async fn run_item_enrich(source: ConfigSource, args: ItemEnrichArgs) -> anyhow::
         " (preview: nothing written; --apply fills the fields and attaches the PDFs)"
     };
     let summary = format!("item enrich: {counts} total={}{pdfs}{preview}", report.results.len());
-    print_item_report(&report, &summary, args.json, enrich_line)?;
+    let printed = printed.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner);
+    print_item_report(&report, &summary, args.json, |result| match &result.key {
+        Some(key) if printed.contains(key) => String::new(),
+        _ => enrich_line(result),
+    })?;
     Ok(exit_code(report.results.iter().any(EnrichResult::is_failure)))
 }
 

@@ -119,7 +119,7 @@ impl Stream {
     }
 
     /// How lines on this stream are styled: colours as `console` decides them for the stream.
-    fn look(self) -> Look {
+    pub(crate) fn look(self) -> Look {
         match self {
             Self::Stdout => Look {
                 colors: console::colors_enabled(),
@@ -130,7 +130,7 @@ impl Stream {
     }
 
     /// The stream's width when it is a terminal: rows are fitted to it.
-    fn width(self) -> Option<usize> {
+    pub(crate) fn width(self) -> Option<usize> {
         match self {
             Self::Stdout => console::Term::stdout().size_checked().map(|(_, columns)| usize::from(columns)),
             Self::Stderr => stderr_is_terminal().then(|| terminal_size().1),
@@ -172,7 +172,7 @@ pub(crate) fn changed(text: &str, change: Change, stream: Stream) -> String {
 
 /// A plan or result row: its change symbol coloured, an unchanged row dim as a whole, outcomes
 /// highlighted (`ok` green, `FAILED` red), and the title shortened so that the row fits `width`.
-fn render_row(row: &Row, look: Look, width: Option<usize>) -> String {
+pub(crate) fn render_row(row: &Row, look: Look, width: Option<usize>) -> String {
     let title = match (&row.title, width) {
         (Some(title), Some(width)) => {
             let without = Row {
@@ -903,13 +903,13 @@ fn terminal_size() -> (usize, usize) {
 /// How lines are styled: colours (off with `NO_COLOR` or off a terminal) and the 256-colour greys
 /// a finished line fades through.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Look {
+pub(crate) struct Look {
     colors: bool,
     greys: bool,
 }
 
 impl Look {
-    const PLAIN: Self = Self {
+    pub(crate) const PLAIN: Self = Self {
         colors: false,
         greys: false,
     };
@@ -924,7 +924,7 @@ impl Look {
         }
     }
 
-    fn paint(self, text: &str, style: Style) -> String {
+    pub(crate) fn paint(self, text: &str, style: Style) -> String {
         if self.colors {
             style.force_styling(true).apply_to(text).to_string()
         } else {

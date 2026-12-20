@@ -889,7 +889,7 @@ impl ZoteroLibraryTools {
             refresh: params.refresh,
             ..EnrichRequest::default()
         };
-        let report = operation::enrich(&self.driver, translator, catalog, &request, &|_| {})
+        let report = operation::enrich(&self.driver, translator, catalog, &request, None, &|_| {})
             .await
             .map_err(map_operation_error)?;
         let counts = status_counts(report.results.iter().map(|result| status_name(&result.status)));
@@ -2428,6 +2428,9 @@ mod tests {
         use crate::zotero::translation::TranslatorConfig;
         use crate::zotero::translation::cache::TranslationCache;
         use crate::zotero::translation::convert::tests::{SCHEMA, fixture};
+        use crate::zotero::translation::operation::{
+            Decision, EnrichRequest, EnrichResult, EnrichStatus, EnrichTarget, Review, Selection,
+        };
 
         const API_KEY: &str = "test-key";
 
@@ -2581,17 +2584,150 @@ mod tests {
         }
 
         fn thin_article(zotero: &httpmock::MockServer) {
-            let item = library_item(json!({"key": "ABCD2345", "version": 7, "itemType": "journalArticle",
-                                           "title": "Can History Be Open Source? Wikipedia and the Future of the Past",
-                                           "DOI": "10.2307/4486062", "date": "2006",
-                                           "creators": [{"creatorType": "author", "firstName": "R.", "lastName": "Rosenzweig"}]}));
+            thin(zotero, "ABCD2345", 7, json!({}));
+        }
+
+        /// A `journalArticle` with the DOI of the `doi` fixture, a date and one creator, plus
+        /// `fields`.
+        fn thin(zotero: &httpmock::MockServer, key: &str, version: i64, fields: Value) {
+            let mut data = json!({"key": key, "version": version, "itemType": "journalArticle",
+                                  "title": "Can History Be Open Source? Wikipedia and the Future of the Past",
+                                  "DOI": "10.2307/4486062", "date": "2006",
+                                  "creators": [{"creatorType": "author", "firstName": "R.", "lastName": "Rosenzweig"}]});
+            data.as_object_mut().expect("object").extend(fields.as_object().expect("object").clone());
+            let item = library_item(data);
             zotero.get_item(|when, then| {
                 when.library_type(types::LibraryType::Users)
                     .library_id(0)
-                    .item_key(&"ABCD2345".parse().expect("valid key"))
+                    .item_key(&key.parse().expect("valid key"))
                     .zotero_api_version(3);
-                then.ok(&item).into_inner().header(LAST_MODIFIED_VERSION_HEADER, "7");
+                then.ok(&item).into_inner().header(LAST_MODIFIED_VERSION_HEADER, version.to_string());
             });
+        }
+
+        /// A patch of `key` at `version` with exactly `body`.
+        fn patches_with<'a>(
+            zotero: &'a httpmock::MockServer,
+            key: &str,
+            version: i64,
+            body: Value,
+        ) -> httpmock::Mock<'a> {
+            let path = format!("/users/0/items/{key}");
+            zotero.mock(move |when, then| {
+                when.method(httpmock::Method::PATCH)
+                    .path(path)
+                    .header("if-unmodified-since-version", version.to_string())
+                    .json_body(body);
+                then.status(204).header(LAST_MODIFIED_VERSION_HEADER, (version + 1).to_string());
+            })
+        }
+
+        /// Enriches `keys` with `--apply` and a review that answers with `decide`; the results and
+        /// the keys the review was told were done.
+        async fn reviewed(
+            server: &LaboroServer,
+            keys: &[&str],
+            decide: &(dyn Fn(&EnrichResult) -> Decision + Sync),
+        ) -> (Vec<EnrichResult>, Vec<Option<String>>) {
+            let request = EnrichRequest {
+                targets: keys
+                    .iter()
+                    .map(|key| EnrichTarget {
+                        item: Some(ItemSelector::Key((*key).to_owned())),
+                        identifier: None,
+                        label: (*key).to_owned(),
+                    })
+                    .collect(),
+                apply: true,
+                ..EnrichRequest::default()
+            };
+            let reviewed = std::sync::Mutex::new(Vec::new());
+            let done = |result: &EnrichResult| reviewed.lock().expect("lock").push(result.key.clone());
+            let review = Review {
+                decide,
+                done: &done,
+            };
+            let translator = server.translator().expect("translator");
+            let catalog = server.item_types().await.expect("schema");
+            let report = operation::enrich(&server.driver, translator, catalog, &request, Some(&review), &|_| {})
+                .await
+                .expect("enrich");
+            (report.results, reviewed.into_inner().expect("lock"))
+        }
+
+        fn selection(fills: &[&str], overwrites: &[&str]) -> Decision {
+            Decision::Apply(Selection {
+                fills: fills.iter().map(|field| (*field).to_owned()).collect(),
+                overwrites: overwrites.iter().map(|field| (*field).to_owned()).collect(),
+                pdf: false,
+            })
+        }
+
+        #[tokio::test]
+        async fn a_review_writes_only_the_selected_fills_and_overwrites_the_selected_conflict() {
+            let (zotero, translator) = (httpmock::MockServer::start(), httpmock::MockServer::start());
+            let cache = tempfile::tempdir().expect("dir");
+            let server = translation_server(&zotero, &translator, cache.path()).await;
+            translates(&translator, "10.2307/4486062", "doi");
+            thin_article(&zotero);
+            let patch = patches_with(&zotero, "ABCD2345", 7, json!({"pages": "117-146", "date": "2006-06-01"}));
+
+            let (results, _) = reviewed(&server, &["ABCD2345"], &|_| selection(&["pages"], &["date"])).await;
+            assert_eq!(patch.calls(), 1);
+            assert_eq!(results[0].status, EnrichStatus::Filled);
+            assert_eq!(results[0].filled.keys().collect::<Vec<_>>(), ["date", "pages"]);
+            assert!(results[0].conflicts.iter().all(|conflict| conflict.field != "date"), "date was overwritten");
+        }
+
+        #[tokio::test]
+        async fn a_skipped_item_is_declined_and_a_stop_declines_the_rest() {
+            let (zotero, translator) = (httpmock::MockServer::start(), httpmock::MockServer::start());
+            let cache = tempfile::tempdir().expect("dir");
+            let server = translation_server(&zotero, &translator, cache.path()).await;
+            translates(&translator, "10.2307/4486062", "doi");
+            let keys = ["ABCD2345", "BCDE3456", "CDEF4567", "DEFG5678"];
+            for key in keys {
+                thin(&zotero, key, 7, json!({}));
+            }
+            let any_patch = zotero.mock(|when, then| {
+                when.method(httpmock::Method::PATCH);
+                then.status(204).header(LAST_MODIFIED_VERSION_HEADER, "8");
+            });
+
+            // Apply the first, skip the second, stop at the third.
+            let asked = std::sync::atomic::AtomicUsize::new(0);
+            let decide = |_: &EnrichResult| match asked.fetch_add(1, std::sync::atomic::Ordering::Relaxed) {
+                0 => selection(&["pages"], &[]),
+                1 => Decision::Skip,
+                _ => Decision::Stop,
+            };
+            let (results, done) = reviewed(&server, &keys, &decide).await;
+            let statuses: Vec<_> = results.iter().map(|result| result.status).collect();
+            assert_eq!(
+                statuses,
+                [EnrichStatus::Filled, EnrichStatus::Declined, EnrichStatus::Declined, EnrichStatus::Declined]
+            );
+            assert_eq!(asked.into_inner(), 3, "nothing is asked after a stop");
+            assert_eq!(done, [Some("ABCD2345".to_owned()), Some("BCDE3456".to_owned())], "applied and skipped");
+            assert_eq!(any_patch.calls(), 1, "only the applied item is written");
+            assert!(results.iter().all(|result| !result.is_failure()));
+        }
+
+        #[tokio::test]
+        async fn a_web_writers_replan_keeps_the_selection() {
+            let (local, web, translator) =
+                (httpmock::MockServer::start(), httpmock::MockServer::start(), httpmock::MockServer::start());
+            let cache = tempfile::tempdir().expect("dir");
+            let server = local_and_web_server(&local, &web, &translator, cache.path(), None).await;
+            translates(&translator, "10.2307/4486062", "doi");
+            thin_article(&local);
+            // Since the local read, the web copy got pages and the translated date.
+            thin(&web, "ABCD2345", 2200, json!({"pages": "1-2", "date": "2006-06-01"}));
+            let patch = patches_with(&web, "ABCD2345", 2200, json!({"volume": "93"}));
+
+            let (results, _) = reviewed(&server, &["ABCD2345"], &|_| selection(&["volume", "pages"], &["date"])).await;
+            assert_eq!(patch.calls(), 1, "only the selected fill that is still empty is written");
+            assert_eq!(results[0].status, EnrichStatus::Filled);
         }
 
         #[tokio::test]
