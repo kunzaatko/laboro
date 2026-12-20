@@ -1,10 +1,11 @@
 //! Disk cache of dense vectors: `<cache_dir>/embeddings/v2/<vector-id>/<content-id>.vec`.
 //!
-//! The vector ID hashes the vector's definition with its endpoint's identity
-//! ([`crate::semantic::profiles::Profiles::definition`]); the content ID hashes the texts sent
+//! The vector ID hashes the endpoint's identity (model or its `cache_as` name, and dimensions:
+//! [`crate::semantic::embedding::EmbeddingConfig::identity`]); the content ID hashes the texts sent
 //! for one attachment or item, in order. The texts already carry everything they were composed
 //! from (MinerU result, chunking, enrichment, metadata context, document prefix), so a hit can
-//! never be stale. One file holds the vectors of one attachment (or item), in text order, each with
+//! never be stale. Entries under the identity of earlier versions, which also hashed the adapter and
+//! base URL, are read once and moved ([`EmbeddingCache::get_or_adopt`]). One file holds the vectors of one attachment (or item), in text order, each with
 //! the usage share of the request that produced it ([`VectorUsage`]), so a hit still tells what
 //! the vector cost to make. Version 1 entries (`<cache_dir>/embeddings/<vector-id>/`, without
 //! usage) are not read. The cache only saves endpoint calls: deleting it changes nothing but the
@@ -68,6 +69,23 @@ impl EmbeddingCache {
     pub(crate) fn get(&self, vector_id: &str, content_id: &str, count: usize) -> Option<Entry> {
         let bytes = std::fs::read(self.path(vector_id, content_id)).ok()?;
         decode(&bytes).filter(|entry| entry.vectors.len() == count)
+    }
+
+    /// [`Self::get`], else the entry under `legacy`, moved to `vector_id`. Blocking.
+    pub(crate) fn get_or_adopt(&self, vector_id: &str, legacy: &str, content_id: &str, count: usize) -> Option<Entry> {
+        if let Some(entry) = self.get(vector_id, content_id, count) {
+            return Some(entry);
+        }
+        let entry = self.get(legacy, content_id, count)?;
+        let to = self.path(vector_id, content_id);
+        let moved = to
+            .parent()
+            .map_or(Ok(()), std::fs::create_dir_all)
+            .and_then(|()| std::fs::rename(self.path(legacy, content_id), &to));
+        if let Err(error) = moved {
+            tracing::warn!(%error, "an embedding cache entry could not be moved to its new key");
+        }
+        Some(entry)
     }
 
     /// Publishes the entry atomically (temporary file, then rename). Blocking.
@@ -205,6 +223,21 @@ mod tests {
         std::fs::write(cache.path("v", "c"), b"LBV2garbage").expect("corrupts");
         assert_eq!(cache.get("v", "c", 2), None, "a malformed entry is a miss");
         assert_eq!(decode(&encode(&Entry::default())), Some(Entry::default()));
+    }
+
+    #[test]
+    fn an_entry_under_its_legacy_key_is_adopted() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let cache = EmbeddingCache::new(dir.path());
+        let entry = Entry {
+            vectors: vec![vec![1.0]],
+            usage: vec![VectorUsage::default()],
+        };
+        cache.put("old", "c", &entry).expect("writes");
+        assert_eq!(cache.get_or_adopt("new", "old", "c", 1), Some(entry.clone()));
+        assert_eq!(cache.get("new", "c", 1), Some(entry), "moved to the new key");
+        assert_eq!(cache.get("old", "c", 1), None);
+        assert_eq!(cache.get_or_adopt("new", "old", "d", 1), None);
     }
 
     #[test]

@@ -98,6 +98,8 @@ pub(crate) struct ChatModel {
     pub(crate) name: String,
     pub(crate) base_url: Url,
     pub(crate) model: String,
+    /// `model.cache_as`: the model's name in the cache key and fingerprint when set.
+    pub(crate) cache_as: Option<String>,
     pub(crate) api_key_env: Option<String>,
     /// Whether the model reads images.
     pub(crate) vision: bool,
@@ -108,6 +110,14 @@ pub(crate) struct ChatModel {
     pub(crate) timeout: Duration,
     /// `price` (reporting only).
     pub(crate) prices: Prices,
+}
+
+impl ChatModel {
+    /// The name that identifies the model in cache keys and fingerprints: `cache_as`, else the
+    /// model ID. The provider is not part of it, so the same model elsewhere shares the cache.
+    pub(crate) fn cache_model(&self) -> &str {
+        self.cache_as.as_deref().unwrap_or(&self.model)
+    }
 }
 
 /// Resolved `[enrichment.TARGET]`.
@@ -133,7 +143,7 @@ pub(crate) struct EnrichmentConfig {
 
 impl EnrichmentConfig {
     /// The part of the attachment fingerprint that depends on enrichment: per enabled target its
-    /// endpoint, model, reasoning effort, window, prompt version and, for figures, whether the
+    /// model's cache name, reasoning effort, window, prompt version and, for figures, whether the
     /// image is sent.
     pub(crate) fn fingerprint_value(&self) -> Value {
         let targets: serde_json::Map<String, Value> = self
@@ -141,8 +151,7 @@ impl EnrichmentConfig {
             .iter()
             .map(|(target, config)| {
                 let mut value = json!({
-                    "base_url": config.model.base_url.as_str(),
-                    "model": config.model.model,
+                    "model": config.model.cache_model(),
                     "prompt_version": target.prompt_version(),
                     "window_chars": config.window_chars,
                 });
@@ -380,7 +389,8 @@ impl Enricher {
                     }
                 };
                 let key = cache_key(target, config, &input, image.as_ref());
-                let result = match self.cache.get(&key).await? {
+                let legacy = legacy_cache_key(target, config, &input, image.as_ref());
+                let result = match self.cache.get_or_adopt(&key, &legacy).await? {
                     Some(cached) => {
                         progress.reused(id, Lane::Enrich, 1);
                         (item, cached, None)
@@ -441,14 +451,32 @@ impl Enricher {
 /// optional fields are absent when unset, so a `context` key without them is the key earlier
 /// versions wrote.
 fn cache_key(target: Target, config: &TargetConfig, input: &str, image: Option<&Image<'_>>) -> String {
+    keyed(target, config, input, image, None)
+}
+
+/// The key of an entry written before 0.16.0, which also hashed the base URL; read once and moved
+/// to [`cache_key`].
+fn legacy_cache_key(target: Target, config: &TargetConfig, input: &str, image: Option<&Image<'_>>) -> String {
+    keyed(target, config, input, image, Some(config.model.base_url.as_str()))
+}
+
+fn keyed(
+    target: Target,
+    config: &TargetConfig,
+    input: &str,
+    image: Option<&Image<'_>>,
+    base_url: Option<&str>,
+) -> String {
     let mut canonical = json!({
-        "base_url": config.model.base_url.as_str(),
         "input": input,
-        "model": config.model.model,
+        "model": config.model.cache_model(),
         "prompt_version": target.prompt_version(),
         "target": target.as_str(),
         "window_chars": config.window_chars,
     });
+    if let Some(base_url) = base_url {
+        canonical["base_url"] = json!(base_url);
+    }
     if let Some(image) = image {
         canonical["image"] = json!(hex::encode(Sha256::digest(image.bytes)));
     }
@@ -875,6 +903,25 @@ impl EnrichmentCache {
         .map_err(|error| EnrichError::Task(error.to_string()))
     }
 
+    /// [`Self::get`], else the entry at `legacy`, moved to `key`.
+    async fn get_or_adopt(&self, key: &str, legacy: &str) -> Result<Option<Cached>, EnrichError> {
+        if let Some(cached) = self.get(key).await? {
+            return Ok(Some(cached));
+        }
+        let Some(cached) = self.get(legacy).await? else {
+            return Ok(None);
+        };
+        let (from, to) = (self.path_for(legacy), self.path_for(key));
+        tokio::task::spawn_blocking(move || {
+            if let Err(error) = std::fs::rename(from, to) {
+                tracing::warn!(%error, "an enrichment cache entry could not be moved to its new key");
+            }
+        })
+        .await
+        .map_err(|error| EnrichError::Task(error.to_string()))?;
+        Ok(Some(cached))
+    }
+
     /// Publishes an output atomically (temporary file, then rename). The cache only saves work, so
     /// a failed write is logged, not an error.
     async fn put(&self, key: &str, cached: &Cached) -> Result<(), EnrichError> {
@@ -942,6 +989,7 @@ mod tests {
             name: name.into(),
             base_url: Url::parse(&server.url(format!("/{name}/v1/"))).expect("url"),
             model: "gemma".into(),
+            cache_as: None,
             api_key_env: None,
             vision: false,
             reasoning_effort: None,
@@ -1133,6 +1181,22 @@ mod tests {
         );
         assert!(prompt.contains("<mentions>\nElsewhere, Table 2 is cited.\n</mentions>"), "{prompt}");
         assert_eq!(prompt.matches("| b |").count(), 1, "{prompt}");
+    }
+
+    #[tokio::test]
+    async fn an_output_under_its_legacy_key_is_adopted() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let cache = EnrichmentCache::new(dir.path());
+        let cached = Cached {
+            output: "described".into(),
+            usage: EnrichmentUsage::default(),
+        };
+        cache.put("old", &cached).await.expect("writes");
+        let adopted = cache.get_or_adopt("new", "old").await.expect("reads").expect("hit");
+        assert_eq!(adopted, cached);
+        assert_eq!(cache.get("new").await.expect("reads"), Some(cached), "moved to the new key");
+        assert_eq!(cache.get("old").await.expect("reads"), None);
+        assert_eq!(cache.get_or_adopt("other", "missing").await.expect("reads"), None);
     }
 
     #[tokio::test]
@@ -1401,6 +1465,28 @@ mod tests {
         changed.window_chars = context.window_chars;
         changed.model.model = "other".into();
         assert_ne!(key, cache_key(Target::Context, &changed, "input", None));
+        // The provider is no input: the same model elsewhere shares the key, the legacy key is the old one.
+        let mut moved = context.clone();
+        moved.model.base_url = Url::parse("http://localhost:11434/v1/").expect("url");
+        assert_eq!(key, cache_key(Target::Context, &moved, "input", None));
+        assert_ne!(key, legacy_cache_key(Target::Context, context, "input", None));
+        assert_ne!(
+            legacy_cache_key(Target::Context, context, "input", None),
+            legacy_cache_key(Target::Context, &moved, "input", None)
+        );
+        // Another name of the same model, cached as `m`.
+        changed.model.cache_as = Some("m".into());
+        let mut local = context.clone();
+        local.model.cache_as = Some("m".into());
+        local.model.base_url = Url::parse("http://localhost:11434/v1/").expect("url");
+        let shared = cache_key(Target::Context, &local, "input", None);
+        assert_ne!(key, shared);
+        assert_eq!(shared, cache_key(Target::Context, &changed, "input", None));
+        assert_eq!(
+            config_with(&[(Target::Context, &changed.model)]).fingerprint_value(),
+            config_with(&[(Target::Context, &local.model)]).fingerprint_value()
+        );
+        changed.model.cache_as = None;
         changed.model.model = context.model.model.clone();
         changed.model.reasoning_effort = Some("low".into());
         assert_ne!(key, cache_key(Target::Context, &changed, "input", None));

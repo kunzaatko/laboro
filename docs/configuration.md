@@ -201,8 +201,8 @@ points there. Changing any of these changes the fingerprints, so the next
 - any `[chunking]` option, or the index's `chunking` overrides;
 - the definition of a chunk- or element-level vector of the index: its
   type, `context`, `blocks`, `parts`, BM25 `language` and `stopwords`, or its
-  endpoint's `api`, `base_url`, `model`, `dimensions` or `document_prefix`;
-- an enabled enrichment target, or its model's `base_url`, `model` or
+  endpoint's `model`, `dimensions` or `document_prefix`;
+- an enabled enrichment target, or its model's `model` or
   `reasoning_effort`, or its `window_chars`; for `figures`, whether the model
   has `vision`;
 - a new Laboro version that changes the chunker or the payload.
@@ -217,6 +217,20 @@ vector, or changing a dense vector's size, changes the collection's schema:
 `index sync` then fails with a message to run `laboro index rebuild --all
 --index NAME`, which recreates the collection and fills it, mostly from the
 caches.
+
+The provider and the model name are part of the caches and fingerprints. To
+switch between names of the same model (a cheaper `:flex` tier, a local copy)
+without re-indexing, give it a cache name:
+`model = { id = "deepseek-v4.1-flash:flex", cache_as = "deepseek-v4.1-flash" }`
+in `[models.NAME]` or `[embeddings.NAME]`. Every endpoint with the same
+`cache_as` (and, for embeddings, `dimensions`) shares the caches. The provider
+(`base_url`) is never part of a cache key, so moving a model to another host
+keeps its caches.
+
+`cache_as` also keeps old results when you replace a model: name the new one
+`{ id = "new-model", cache_as = "old-model" }` and its cached outputs are
+reused; only new requests use the new model. A quantized local copy gives
+close but not identical vectors.
 
 Settings that do **not** re-index: `[retrieval]` (including `rrf_weights`),
 `[rerankers]` (including `min_relevance` thresholds), `[usage]`, prices (every

@@ -244,7 +244,7 @@ pub(crate) struct EmbeddingRaw {
     pub(crate) api: EmbeddingApi,
     #[serde(default, deserialize_with = "optional_absolute_url")]
     pub(crate) base_url: Option<Url>,
-    pub(crate) model: String,
+    pub(crate) model: ModelIdRaw,
     #[serde(default)]
     pub(crate) api_key_env: Option<String>,
     pub(crate) dimensions: u32,
@@ -353,7 +353,7 @@ pub(crate) struct RerankerRaw {
     pub(crate) api: RerankApi,
     #[serde(deserialize_with = "absolute_url")]
     pub(crate) base_url: Url,
-    pub(crate) model: String,
+    pub(crate) model: ModelIdRaw,
     #[serde(default)]
     pub(crate) api_key_env: Option<String>,
     /// Requests in flight.
@@ -375,6 +375,47 @@ pub(crate) struct RerankerPriceRaw {
     pub(crate) searches: Option<f64>,
     #[serde(default)]
     pub(crate) input: Option<f64>,
+}
+
+/// A `model` key: `"ID"`, or `{ id = "ID", cache_as = "NAME" }` where `cache_as` names the model
+/// for the caches and fingerprints instead of the endpoint and `id`, so another name or provider
+/// of the same model keeps what was cached.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ModelIdRaw {
+    pub(crate) id: String,
+    pub(crate) cache_as: Option<String>,
+}
+
+/// The table form of a `model` key.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ModelTableRaw {
+    id: String,
+    #[serde(default)]
+    cache_as: Option<String>,
+}
+
+impl<'de> Deserialize<'de> for ModelIdRaw {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        use serde::de::Error;
+        match toml::Value::deserialize(deserializer)? {
+            toml::Value::String(id) => Ok(Self {
+                id,
+                cache_as: None,
+            }),
+            value @ toml::Value::Table(_) => {
+                let table = ModelTableRaw::deserialize(value).map_err(|error| Error::custom(error.message()))?;
+                Ok(Self {
+                    id: table.id,
+                    cache_as: table.cache_as,
+                })
+            }
+            _ => Err(Error::custom("model must be a model ID or { id = \"ID\", cache_as = \"NAME\" }")),
+        }
+    }
 }
 
 /// `[retrieval]`: `default` and one table per profile. Profile names are table keys, so the
@@ -484,7 +525,7 @@ pub(crate) struct DocumentsRaw {
 pub(crate) struct ModelRaw {
     #[serde(default, deserialize_with = "optional_absolute_url")]
     pub(crate) base_url: Option<Url>,
-    pub(crate) model: String,
+    pub(crate) model: ModelIdRaw,
     #[serde(default)]
     pub(crate) api_key_env: Option<String>,
     /// Whether the model reads images.

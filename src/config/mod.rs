@@ -720,8 +720,11 @@ fn validate_model(name: String, raw: grammar::ModelRaw) -> Result<ChatModel, Con
     if !matches!(base_url.scheme(), "http" | "https") {
         return Err(field("base_url", "must be http(s)"));
     }
-    if raw.model.is_empty() {
+    if raw.model.id.is_empty() {
         return Err(field("model", "must be non-empty"));
+    }
+    if raw.model.cache_as.as_deref().is_some_and(str::is_empty) {
+        return Err(field("model.cache_as", "must be non-empty when set"));
     }
     if raw.api_key_env.as_deref().is_some_and(str::is_empty) {
         return Err(field("api_key_env", "must be non-empty when set"));
@@ -747,7 +750,8 @@ fn validate_model(name: String, raw: grammar::ModelRaw) -> Result<ChatModel, Con
         },
         name,
         base_url,
-        model: raw.model,
+        model: raw.model.id,
+        cache_as: raw.model.cache_as,
         api_key_env: raw.api_key_env,
         vision: raw.vision,
         reasoning_effort: raw.reasoning_effort,
@@ -1033,6 +1037,24 @@ mod tests {
         for needle in needles {
             assert!(message.contains(needle), "{extra}: {message:?} should name {needle:?}");
         }
+    }
+
+    #[test]
+    fn a_model_is_an_id_or_an_id_with_a_cache_name() {
+        let config = with_base(
+            "[embeddings.hosted]\nmodel = { id = \"m:flex\", cache_as = \"m\" }\ndimensions = 4\n\
+             [models.chat]\nbase_url = \"http://x\"\nmodel = { id = \"c\" }\n",
+        )
+        .expect("table forms");
+        let hosted = &config.profiles().embeddings["hosted"];
+        assert_eq!((hosted.model.as_str(), hosted.cache_as.as_deref()), ("m:flex", Some("m")));
+        rejected("[embeddings.x]\nmodel = { id = \"m\", cache = \"m\" }\ndimensions = 4\n", &["cache"]);
+        rejected("[embeddings.x]\nmodel = { id = \"m\", cache_as = \"\" }\ndimensions = 4\n", &["model.cache_as"]);
+        rejected("[embeddings.x]\nmodel = 3\ndimensions = 4\n", &["model"]);
+        rejected(
+            "[rerankers.r]\nbase_url = \"http://x\"\nmodel = { id = \"r\", cache_as = \"r\" }\n",
+            &["rerankers.r.model.cache_as", "not cached"],
+        );
     }
 
     #[test]

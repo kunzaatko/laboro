@@ -22,6 +22,7 @@ EmbeddingConfig {
         fragment: None,
     },
     model: "m",
+    cache_as: None,
     api_key_env: None,
     dimensions: 4,
     batch_size: 32,

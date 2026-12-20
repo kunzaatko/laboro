@@ -29,7 +29,6 @@ const POINT_NAMESPACE: Uuid = Uuid::from_u128(0x6f1b_5c2e_8a4d_4f3b_9c71_2d5e_0a
 pub(crate) struct FingerprintInputs<'a> {
     pub(crate) attachment_key: &'a str,
     pub(crate) md5: Option<&'a str>,
-    pub(crate) mtime: Option<u64>,
     pub(crate) tier: &'a str,
     pub(crate) ocr_mode: &'a str,
     pub(crate) chunker_version: &'a str,
@@ -278,7 +277,6 @@ mod tests {
         FingerprintInputs {
             attachment_key: "ABCD2345",
             md5: Some("0123456789abcdef0123456789abcdef"),
-            mtime: Some(1_700_000_000_000),
             tier: "flash",
             ocr_mode: "auto",
             chunker_version: "1",
@@ -295,7 +293,7 @@ mod tests {
         assert_eq!(base, fingerprint(&inputs()));
         assert_eq!(base.len(), 64);
         // Golden value: changing it re-indexes every user's library.
-        assert_eq!(base, "57f19c7f10d9c59b3831dce4a21803b35b5dd3817e6f3984876766ba25e33333");
+        assert_eq!(base, "eaf761351b389a6a7e3cbb5fd3563918cd081d1afbc6a10b47bd38ccf8a1ae3c");
         let larger = ChunkingConfig {
             target_chars: 2400,
             ..ChunkingConfig::default()
@@ -315,10 +313,6 @@ mod tests {
             },
             FingerprintInputs {
                 md5: None,
-                ..inputs()
-            },
-            FingerprintInputs {
-                mtime: Some(1),
                 ..inputs()
             },
             FingerprintInputs {
