@@ -135,7 +135,10 @@ letters, digits, `-` and `_`.
   `document_prefix`, `api_key_env`, `image` (`true` when the endpoint also
   embeds images, for `type = "image"` vectors; default `false`),
   `max_image_pixels` (an image with more pixels gets no image vector and the
-  run notes it, for providers with a size limit; default none) and
+  run notes it, for providers with a size limit; default none),
+  `max_input_tokens` (a chunk text over it, estimated at 2 characters per
+  token, leaves out element descriptions, then its context note; default
+  none) and
   `price = { input = …, image = … }` (per million text and image tokens; see
   [Costs](indexing.md#costs)). Several vectors can share one endpoint; each
   endpoint has one request limit, however many vectors and indexes use it.
@@ -256,7 +259,7 @@ one index) and compare retrieval profiles over them with
 | `[embeddings.NAME]` | embedding endpoints: URL, model, prefixes, request limit | [above](#embedding-endpoints-vectors-and-indexes) |
 | `[vectors.NAME]` | dense or BM25 vectors of chunks, equations, figures, tables or items, and what text each embeds | [above](#embedding-endpoints-vectors-and-indexes), [Chunking](chunking.md#what-is-embedded) |
 | `[indexes.NAME]` | Qdrant collections, their vectors and chunking overrides | [above](#embedding-endpoints-vectors-and-indexes) |
-| `[models.NAME]` | chat models: URL, model, `vision`, `reasoning_effort`, request limit, timeout, prices of input, output, cached and cache-write tokens | [Enrichment](chunking.md#enrichment), [Costs](indexing.md#costs) |
+| `[models.NAME]` | chat models: URL, model, `vision`, `reasoning_effort`, `max_output_tokens`, request limit, timeout, prices of input, output, cached and cache-write tokens | [Enrichment](chunking.md#enrichment), [Costs](indexing.md#costs) |
 | `[enrichment.TARGET]` | optional LLM annotations per target (`context`, `equations`, `figures`, `tables`): the model and the text window; off without any | [Enrichment](chunking.md#enrichment) |
 | `[qdrant]` | the Qdrant gRPC URL, the REST URL `index status` reads collection sizes from (default: the gRPC host on port 6333) and the API key variable | [Indexing](indexing.md#index-status) |
 | `[rerankers.NAME]` | rerank endpoints (`/rerank`, `api = "cohere"` or `"tei"`) and their default relevance threshold | [Search](search.md#rerank) |

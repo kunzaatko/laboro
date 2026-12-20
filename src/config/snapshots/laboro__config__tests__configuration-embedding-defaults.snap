@@ -31,6 +31,7 @@ EmbeddingConfig {
     document_prefix: "",
     image: false,
     max_image_pixels: None,
+    max_input_tokens: None,
     prices: Prices {
         per_million_input_tokens: None,
         per_million_image_tokens: None,

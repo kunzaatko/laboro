@@ -2,7 +2,7 @@
 source: src/semantic/pipeline_snapshots.rs
 expression: text
 ---
-29 requests; body besides model and messages: {"stream":false,"temperature":0}
+29 requests; body besides model and messages: {"max_tokens":4096,"stream":false,"temperature":0}
 
 system prompt:
 You describe the equations, figures and tables of scientific documents for a search index. Answer in plain sentences: no preamble, no list, no Markdown and no LaTeX.

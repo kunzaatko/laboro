@@ -941,6 +941,7 @@ mod tests {
             api_key_env: None,
             vision: false,
             reasoning_effort: None,
+            max_output_tokens: 4096,
             concurrency: 4,
             timeout: std::time::Duration::from_secs(120),
             prices: Prices::default(),

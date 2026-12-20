@@ -105,6 +105,9 @@ pub(crate) struct ChatModel {
     pub(crate) vision: bool,
     /// Sent as `reasoning_effort` when set.
     pub(crate) reasoning_effort: Option<String>,
+    /// Sent as `max_tokens`. An answer that reaches it (a model repeating itself) is dropped, its
+    /// cache entry too; not a cache key or fingerprint input, since answers below it don't change.
+    pub(crate) max_output_tokens: u64,
     /// Requests in flight (scheduling only; not a fingerprint input).
     pub(crate) concurrency: usize,
     pub(crate) timeout: Duration,
@@ -209,6 +212,9 @@ pub(crate) struct Enriched {
     /// Aligned with the chunks; empty for a chunk without outputs.
     pub(crate) usage: Vec<BTreeMap<Target, EnrichmentUsage>>,
     pub(crate) spent: BTreeMap<Target, Tally>,
+    /// What lost its output to `max_output_tokens`: `context note of chunk N` or the element's
+    /// heading.
+    pub(crate) dropped: Vec<String>,
 }
 
 #[derive(Debug)]
@@ -238,6 +244,8 @@ struct ChatResponse {
 #[derive(Deserialize)]
 struct Choice {
     message: Message,
+    #[serde(default)]
+    finish_reason: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -360,8 +368,9 @@ impl Enricher {
             .collect();
         progress.queued(id, Lane::Enrich, items.len() as u64);
         let view: &[Chunk] = chunks;
-        // `Some` when the output was requested: what the request reported.
-        let results: Vec<(Item, Cached, Option<Reported>)> = stream::iter(items)
+        // `Some` when the output was requested: what the request reported; and whether the answer
+        // reached `max_output_tokens`.
+        let results: Vec<(Item, Cached, Option<Reported>, bool)> = stream::iter(items)
             .map(|item| async move {
                 let target = item.target();
                 let config = self
@@ -390,25 +399,28 @@ impl Enricher {
                 };
                 let key = cache_key(target, config, &input, image.as_ref());
                 let legacy = legacy_cache_key(target, config, &input, image.as_ref());
-                let result = match self.cache.get_or_adopt(&key, &legacy).await? {
+                let (cached, reported) = match self.cache.get_or_adopt(&key, &legacy).await? {
                     Some(cached) => {
                         progress.reused(id, Lane::Enrich, 1);
-                        (item, cached, None)
+                        (cached, None)
                     }
                     None => {
-                        let (output, reported) = client
+                        let (output, reported, cut) = client
                             .complete(target, &input, image.as_ref(), &|| progress.working(id, Lane::Enrich, 1))
                             .await?;
                         let cached = Cached {
                             output,
                             usage: EnrichmentUsage::of(&reported),
+                            cut,
                         };
                         self.cache.put(&key, &cached).await?;
                         progress.advance(id, Lane::Enrich, 1);
-                        (item, cached, Some(reported))
+                        (cached, Some(reported))
                     }
                 };
-                Ok::<_, EnrichError>(result)
+                let runaway = cached.cut
+                    || cached.usage.output_tokens.is_some_and(|tokens| tokens >= config.model.max_output_tokens);
+                Ok::<_, EnrichError>((item, cached, reported, runaway))
             })
             .buffered(self.in_flight())
             .try_collect()
@@ -417,7 +429,7 @@ impl Enricher {
             usage: vec![BTreeMap::new(); chunks.len()],
             ..Enriched::default()
         };
-        for (item, cached, reported) in results {
+        for (item, cached, reported, runaway) in results {
             let target = item.target();
             match reported {
                 Some(reported) => {
@@ -427,6 +439,7 @@ impl Enricher {
                 None => enriched.stats.cache_hits += 1,
             }
             match item {
+                Item::Chunk(index) if runaway => enriched.dropped.push(format!("context note of chunk {index}")),
                 Item::Chunk(index) => chunks[index].enrichment = Some(cached.output),
                 Item::Element {
                     chunk,
@@ -434,7 +447,11 @@ impl Enricher {
                     ..
                 } => {
                     if let Some(element) = chunks[chunk].elements.get_mut(element) {
-                        element.description = Some(cached.output);
+                        if runaway {
+                            enriched.dropped.push(element.heading());
+                        } else {
+                            element.description = Some(cached.output);
+                        }
                     }
                 }
             }
@@ -505,7 +522,7 @@ impl ChatClient {
         input: &str,
         image: Option<&Image<'_>>,
         sent: &(dyn Fn() + Sync),
-    ) -> Result<(String, Reported), EnrichError> {
+    ) -> Result<(String, Reported, bool), EnrichError> {
         let _slot = self
             .requests
             .acquire()
@@ -540,6 +557,7 @@ impl ChatClient {
         let mut body = json!({
             "model": self.model.model,
             "temperature": 0,
+            "max_tokens": self.model.max_output_tokens,
             "stream": false,
             "messages": [
                 {"role": "system", "content": system},
@@ -564,7 +582,9 @@ impl ChatClient {
         }
     }
 
-    async fn request(&self, body: &Value) -> Result<(String, Reported), EnrichError> {
+    /// One request: the cleaned answer, what it reported, and whether it stopped at `max_tokens`
+    /// (then possibly without text).
+    async fn request(&self, body: &Value) -> Result<(String, Reported, bool), EnrichError> {
         let mut request = self.http.post(&self.endpoint).json(body);
         if let Some(key) = &self.api_key {
             request = request.bearer_auth(key.expose_secret());
@@ -588,12 +608,14 @@ impl ChatClient {
         let reported = Reported::chat(&value);
         let parsed: ChatResponse =
             serde_json::from_value(value).map_err(|error| EnrichError::Response(error.to_string()))?;
-        let content = parsed.choices.into_iter().next().and_then(|choice| choice.message.content).unwrap_or_default();
+        let choice = parsed.choices.into_iter().next();
+        let cut = choice.as_ref().and_then(|choice| choice.finish_reason.as_deref()) == Some("length");
+        let content = choice.and_then(|choice| choice.message.content).unwrap_or_default();
         let cleaned = clean_output(&content);
-        if cleaned.is_empty() {
+        if cleaned.is_empty() && !cut {
             return Err(EnrichError::Response("the model returned no text".into()));
         }
-        Ok((cleaned, reported))
+        Ok((cleaned, reported, cut))
     }
 }
 
@@ -873,6 +895,9 @@ struct Cached {
     output: String,
     /// Required: entries written before usage was recorded are misses.
     usage: EnrichmentUsage,
+    /// Whether the answer stopped at `max_tokens`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    cut: bool,
 }
 
 /// Disk cache of enrichment outputs, one JSON file per key.
@@ -897,7 +922,7 @@ impl EnrichmentCache {
         let path = self.path_for(key);
         tokio::task::spawn_blocking(move || {
             let bytes = std::fs::read(path).ok()?;
-            serde_json::from_slice::<Cached>(&bytes).ok().filter(|cached| !cached.output.is_empty())
+            serde_json::from_slice::<Cached>(&bytes).ok().filter(|cached| cached.cut || !cached.output.is_empty())
         })
         .await
         .map_err(|error| EnrichError::Task(error.to_string()))
@@ -993,6 +1018,7 @@ mod tests {
             api_key_env: None,
             vision: false,
             reasoning_effort: None,
+            max_output_tokens: 4096,
             concurrency: 4,
             timeout: Duration::from_secs(5),
             prices: Prices::default(),
@@ -1190,6 +1216,7 @@ mod tests {
         let cached = Cached {
             output: "described".into(),
             usage: EnrichmentUsage::default(),
+            cut: false,
         };
         cache.put("old", &cached).await.expect("writes");
         let adopted = cache.get_or_adopt("new", "old").await.expect("reads").expect("hit");
@@ -1197,6 +1224,54 @@ mod tests {
         assert_eq!(cache.get("new").await.expect("reads"), Some(cached), "moved to the new key");
         assert_eq!(cache.get("old").await.expect("reads"), None);
         assert_eq!(cache.get_or_adopt("other", "missing").await.expect("reads"), None);
+    }
+
+    #[tokio::test]
+    async fn an_answer_that_hits_max_output_tokens_is_dropped_and_not_requested_again() {
+        let server = MockServer::start();
+        let looping = server.mock(|when, then| {
+            when.method(POST).path("/local/v1/chat/completions").body_includes(r#""max_tokens":4096"#);
+            then.status(200).json_body(json!({
+                "choices": [{"message": {"content": "<think>again and again"}, "finish_reason": "length"}],
+                "usage": {"prompt_tokens": 900, "completion_tokens": 4096},
+            }));
+        });
+        let dir = tempfile::tempdir().expect("dir");
+        let config = config(&server, &[Target::Context]);
+        for _ in 0..2 {
+            let mut chunks = vec![chunk("Prose", &["text"], &["1 Intro"])];
+            let enriched = build(&config, dir.path(), None)
+                .enrich("Paper", &mut chunks, &no_images(), 0, &NoProgress)
+                .await
+                .expect("a cut answer fails nothing");
+            assert_eq!(chunks[0].enrichment, None);
+            assert_eq!(enriched.dropped, ["context note of chunk 0"]);
+        }
+        looping.assert_calls(1);
+
+        // An answer cached before the limit was lowered under its length is dropped too.
+        let mut lower = config.clone();
+        for target in lower.targets.values_mut() {
+            target.model.max_output_tokens = 1000;
+        }
+        let normal = Cached {
+            output: "Long but fine.".into(),
+            usage: EnrichmentUsage {
+                output_tokens: Some(1200),
+                ..EnrichmentUsage::default()
+            },
+            cut: false,
+        };
+        let mut chunks = vec![chunk("Other prose", &["text"], &["1 Intro"])];
+        let input = context_prompt("Paper", &chunks, 0, lower.targets[&Target::Context].window_chars);
+        let key = cache_key(Target::Context, &lower.targets[&Target::Context], &input, None);
+        EnrichmentCache::new(dir.path()).put(&key, &normal).await.expect("writes");
+        let enriched = build(&lower, dir.path(), None)
+            .enrich("Paper", &mut chunks, &no_images(), 0, &NoProgress)
+            .await
+            .expect("enriches");
+        assert_eq!((chunks[0].enrichment.as_deref(), enriched.stats.cache_hits), (None, 1));
+        looping.assert_calls(1);
     }
 
     #[tokio::test]

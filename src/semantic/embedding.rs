@@ -72,6 +72,8 @@ pub(crate) struct EmbeddingConfig {
     pub(crate) image: bool,
     /// Images with more pixels get no image vector.
     pub(crate) max_image_pixels: Option<u64>,
+    /// A chunk text estimated over it leaves out context lines (not a fingerprint input).
+    pub(crate) max_input_tokens: Option<u64>,
     /// `price` (reporting only; not a fingerprint or cache input).
     pub(crate) prices: Prices,
 }
@@ -117,6 +119,7 @@ impl EmbeddingConfig {
             document_prefix: String::new(),
             image: false,
             max_image_pixels: None,
+            max_input_tokens: None,
             prices: Prices::default(),
         }
     }

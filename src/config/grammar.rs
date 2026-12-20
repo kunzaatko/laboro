@@ -265,6 +265,9 @@ pub(crate) struct EmbeddingRaw {
     /// Images with more pixels get no image vector (a provider's limit).
     #[serde(default)]
     pub(crate) max_image_pixels: Option<u64>,
+    /// A chunk text over it (estimated) leaves out context lines (a provider's limit).
+    #[serde(default)]
+    pub(crate) max_input_tokens: Option<u64>,
     /// Reporting only.
     #[serde(default)]
     pub(crate) price: Option<EmbeddingPriceRaw>,
@@ -542,6 +545,9 @@ pub(crate) struct ModelRaw {
     pub(crate) concurrency: usize,
     #[serde(default = "default_model_timeout_seconds")]
     pub(crate) timeout_seconds: u64,
+    /// Sent as `max_tokens`; an answer that reaches it is dropped.
+    #[serde(default = "default_max_output_tokens")]
+    pub(crate) max_output_tokens: u64,
     /// Reporting only.
     #[serde(default)]
     pub(crate) price: Option<ModelPriceRaw>,
@@ -723,6 +729,10 @@ fn default_embedding_batch_size() -> usize {
 
 fn default_model_timeout_seconds() -> u64 {
     120
+}
+
+const fn default_max_output_tokens() -> u64 {
+    4096
 }
 
 fn default_chunking_drop() -> Vec<String> {

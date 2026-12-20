@@ -738,6 +738,9 @@ fn validate_model(name: String, raw: grammar::ModelRaw) -> Result<ChatModel, Con
     if raw.timeout_seconds == 0 {
         return Err(field("timeout_seconds", "must be positive"));
     }
+    if raw.max_output_tokens == 0 {
+        return Err(field("max_output_tokens", "must be positive"));
+    }
     let prices = raw.price.unwrap_or_default();
     let key = |part: &str| format!("models.{name}.price.{part}");
     Ok(ChatModel {
@@ -755,6 +758,7 @@ fn validate_model(name: String, raw: grammar::ModelRaw) -> Result<ChatModel, Con
         api_key_env: raw.api_key_env,
         vision: raw.vision,
         reasoning_effort: raw.reasoning_effort,
+        max_output_tokens: raw.max_output_tokens,
         concurrency: raw.concurrency,
         timeout: std::time::Duration::from_secs(raw.timeout_seconds),
     })

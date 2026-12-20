@@ -2,7 +2,7 @@
 source: src/semantic/pipeline_snapshots.rs
 expression: text
 ---
-47 requests; body besides model and messages: {"stream":false,"temperature":0}
+47 requests; body besides model and messages: {"max_tokens":4096,"stream":false,"temperature":0}
 
 system prompt:
 You write short retrieval annotations for passages of scientific documents. Answer with at most three plain sentences: no preamble, no list, no Markdown and no LaTeX.

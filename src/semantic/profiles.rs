@@ -317,6 +317,41 @@ impl VectorConfig {
         Some(with_context(context_lines(context, title, abstract_note, chunk, None), content))
     }
 
+    /// [`Self::chunk_text`] within `max_tokens`, estimated at [`CHARS_PER_TOKEN`]: over it, the
+    /// element descriptions leave from the last, then the context note, until it fits. Also how many
+    /// lines left.
+    pub(crate) fn chunk_text_within(
+        &self,
+        title: &str,
+        abstract_note: &str,
+        chunk: &Chunk,
+        max_tokens: Option<u64>,
+    ) -> (Option<String>, usize) {
+        let text = self.chunk_text(title, abstract_note, chunk);
+        let Some(max_chars) = max_tokens.map(|tokens| tokens.saturating_mul(CHARS_PER_TOKEN)) else {
+            return (text, 0);
+        };
+        let fits = |text: &Option<String>| text.as_ref().is_none_or(|text| text.chars().count() as u64 <= max_chars);
+        if fits(&text) {
+            return (text, 0);
+        }
+        let mut trimmed = chunk.clone();
+        let mut left = 0;
+        loop {
+            let described = trimmed.elements.iter_mut().rev().find(|element| element.description.is_some());
+            match described {
+                Some(element) => element.description = None,
+                None if trimmed.enrichment.is_some() => trimmed.enrichment = None,
+                None => return (self.chunk_text(title, abstract_note, &trimmed), left),
+            }
+            left += 1;
+            let text = self.chunk_text(title, abstract_note, &trimmed);
+            if fits(&text) {
+                return (text, left);
+            }
+        }
+    }
+
     /// The text of an element vector for `element` of `chunk` (the chunk holding it): its context
     /// lines (title, abstract, headings, preceding), then a blank line and the selected parts in the
     /// configured order, separated by blank lines. `None` when the vector is not of the element's level
@@ -383,6 +418,10 @@ impl VectorConfig {
         (!lines.is_empty()).then(|| lines.join("\n"))
     }
 }
+
+/// Characters per token when estimating a text's tokens: low, so the estimate errs high (math and
+/// LaTeX take fewer characters per token than prose).
+const CHARS_PER_TOKEN: u64 = 2;
 
 /// The context lines of `chunk` (or of `element`, which it holds), in fixed order, each when
 /// non-empty.
@@ -789,6 +828,36 @@ mod tests {
             Some("A Paper\nEquation (3): Sets x to y.\n\nBody text.\n\n$$x = y$$"),
             "one line per described element"
         );
+    }
+
+    #[test]
+    fn a_chunk_over_max_input_tokens_leaves_out_descriptions_then_its_note() {
+        let long = "word ".repeat(40);
+        let chunk = Chunk {
+            enrichment: Some(long.clone()),
+            elements: vec![
+                element(RefKind::Equation, "x = y", Some(&long)),
+                Element {
+                    labels: vec!["4".into()],
+                    ..element(RefKind::Equation, "a = b", Some(&long))
+                },
+            ],
+            ..chunk()
+        };
+        let vector = chunk_vector(None, &[ContextPart::Enrichment, ContextPart::ElementDescriptions]);
+        let text = |limit| vector.chunk_text_within("", "", &chunk, limit);
+        let full = vector.chunk_text("", "", &chunk);
+        assert_eq!(text(None), (full.clone(), 0));
+        let tokens = |text: &Option<String>| (text.as_ref().expect("text").chars().count() as u64).div_ceil(2);
+        let full_tokens = tokens(&full);
+        assert_eq!(text(Some(full_tokens)), (full, 0), "fits exactly");
+        let (one_out, left) = text(Some(full_tokens - 1));
+        assert_eq!(left, 1);
+        let one_out = one_out.expect("text");
+        assert!(one_out.contains("Equation (3):") && !one_out.contains("Equation (4):"), "{one_out}");
+        let (bare, left) = text(Some(1));
+        assert_eq!(bare.as_deref(), Some("Body text.\n\n$$x = y$$"), "the chunk's own text stays");
+        assert_eq!(left, 3);
     }
 
     #[test]

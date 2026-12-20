@@ -1597,6 +1597,12 @@ impl Composer<'_> {
                     .enrich(target.title, &mut chunks, images, id, progress)
                     .await
                     .context("enrichment failed")?;
+                for dropped in &enriched.dropped {
+                    progress.log(
+                        LogLevel::Note,
+                        &format!("[{}] {dropped}: answer hit max_output_tokens; dropped", target.attachment_key),
+                    );
+                }
                 let total = enrichment.get_or_insert_default();
                 total.requests += enriched.stats.requests;
                 total.cache_hits += enriched.stats.cache_hits;
@@ -1641,6 +1647,23 @@ impl Composer<'_> {
             }
         }
         Ok((results, enrichment))
+    }
+
+    /// A chunk vector's text for `chunk`, within the endpoint's `max_input_tokens`; the run notes
+    /// context lines left out to fit.
+    fn chunk_input(&self, vector: &VectorConfig, chunk: &Chunk, target: &TargetContext<'_>) -> Option<String> {
+        let limit = self.settings.profiles.endpoint(vector).and_then(|endpoint| endpoint.max_input_tokens);
+        let (text, left) = vector.chunk_text_within(target.title, target.abstract_note(), chunk, limit);
+        if left > 0 {
+            self.progress.log(
+                LogLevel::Note,
+                &format!(
+                    "[{}] chunk {}: {left} context lines left out of its {} vector to fit max_input_tokens",
+                    target.attachment_key, chunk.ordinal, vector.name
+                ),
+            );
+        }
+        text
     }
 
     /// An image vector's input for `element`, unless its image has more pixels than the endpoint's
@@ -1701,7 +1724,7 @@ impl Composer<'_> {
                 let texts = sources
                     .iter()
                     .map(|source| match source {
-                        Source::Chunk(chunk) => vector.chunk_text(title, abstract_note, chunk),
+                        Source::Chunk(chunk) => self.chunk_input(vector, chunk, target),
                         Source::Element(_, element) if vector.is_image() => {
                             self.image_input(vector, element, images, target)
                         }

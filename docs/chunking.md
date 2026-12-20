@@ -195,7 +195,10 @@ part with a data URL) only to a model with `vision = true`;
 `[enrichment.figures]` on a model without it fails at load. `reasoning_effort`
 is sent as is: hosted reasoning models think by default, which multiplies the
 output tokens and the time of a three-sentence description, so set it to the
-lowest value the model accepts (`"none"` where allowed). A hosted model
+lowest value the model accepts (`"none"` where allowed). An answer that
+reaches `max_output_tokens` (default 4096, reasoning included), usually a model
+repeating itself, is dropped and noted; it stays cached, so it isn't paid for
+again. A hosted model
 receives your papers' text, and for figures their images.
 
 Requests use temperature 0 and are cached in `<cache_dir>/enrichment`, keyed by
