@@ -180,8 +180,9 @@ MinerU results, enrichment outputs and embeddings are cached by their own
 inputs, so only what changed is recomputed: a new embedding model re-embeds but
 does not re-parse, and adding a BM25 vector embeds nothing. Adding or removing a
 vector, or changing a dense vector's size, changes the collection's schema:
-`index sync` then fails with a message to run `laboro index rebuild --index
-NAME`, which recreates the collection and fills it, mostly from the caches.
+`index sync` then fails with a message to run `laboro index rebuild --all
+--index NAME`, which recreates the collection and fills it, mostly from the
+caches.
 
 Settings that do **not** re-index: `[retrieval]` (including `rrf_weights`),
 `[rerankers]` (including `min_relevance` thresholds), `[usage]`, prices (every

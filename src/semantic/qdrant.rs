@@ -35,6 +35,7 @@ pub(crate) const UPSERT_BATCH: usize = 256;
 
 const ATTACHMENT_KEY: &str = "zotero.attachment.key";
 pub(crate) const ITEM_KEY: &str = "zotero.parent_item.key";
+const ITEM_TITLE: &str = "zotero.parent_item.title";
 pub(crate) const LEVEL: &str = "index.level";
 const FINGERPRINT: &str = "index.fingerprint";
 const PARENT_HASH: &str = "index.parent_hash";
@@ -156,7 +157,7 @@ pub(crate) enum QdrantError {
     },
     #[error(
         "collection {collection:?} of index {index:?} does not hold the configured vectors ({differences}); Qdrant \
-         cannot change the vectors of a collection, so run `laboro index rebuild --index {index}`"
+         cannot change the vectors of a collection, so run `laboro index rebuild --all --index {index}`"
     )]
     SchemaMismatch {
         collection: String,
@@ -278,6 +279,8 @@ pub(crate) struct IndexedAttachment {
     pub(crate) fingerprints: BTreeSet<String>,
     /// `index.parent_hash` values on its points (empty when absent).
     pub(crate) parent_hashes: BTreeSet<String>,
+    /// The parent item's title on one of its points, when present.
+    pub(crate) title: Option<String>,
 }
 
 /// Everything a collection holds, read back by scrolling it.
@@ -564,8 +567,8 @@ impl QdrantStore {
         self.ensure_collection(desired, index).await
     }
 
-    /// Reads every indexed attachment's and item's fingerprints and parent hashes by scrolling the
-    /// collection with a payload selector and no vectors.
+    /// Reads every indexed attachment's and item's fingerprints, parent hashes and title by
+    /// scrolling the collection with a payload selector and no vectors.
     pub(crate) async fn indexed_state(&self) -> Result<IndexedState, QdrantError> {
         let mut state = IndexedState::default();
         let mut offset = None;
@@ -573,7 +576,7 @@ impl QdrantStore {
             let mut request = ScrollPointsBuilder::new(&self.collection)
                 .limit(SCROLL_PAGE_SIZE)
                 .with_payload(PayloadIncludeSelector::from(
-                    [ATTACHMENT_KEY, ITEM_KEY, LEVEL, FINGERPRINT, PARENT_HASH].map(str::to_owned).to_vec(),
+                    [ATTACHMENT_KEY, ITEM_KEY, ITEM_TITLE, LEVEL, FINGERPRINT, PARENT_HASH].map(str::to_owned).to_vec(),
                 ))
                 .with_vectors(false);
             if let Some(next) = offset.take() {
@@ -599,6 +602,10 @@ impl QdrantStore {
                 entry.parent_hashes.insert(
                     payload.pointer("/index/parent_hash").and_then(Value::as_str).unwrap_or_default().to_owned(),
                 );
+                if entry.title.is_none() {
+                    entry.title =
+                        payload.pointer("/zotero/parent_item/title").and_then(Value::as_str).map(str::to_owned);
+                }
             }
             match page.next_page_offset {
                 Some(next) => offset = Some(next),
@@ -1153,7 +1160,7 @@ mod tests {
         assert!(created.differences.is_empty());
         let mismatch = store.ensure_collection(&schema(&[("body", 4)], &["keywords"]), "main").await;
         let mismatch = mismatch.expect_err("size mismatch").to_string();
-        assert!(mismatch.contains("index rebuild --index main"), "{mismatch}");
+        assert!(mismatch.contains("index rebuild --all --index main"), "{mismatch}");
         let added = store.ensure_collection(&schema(&[("body", 3)], &["keywords", "more"]), "main").await;
         assert!(added.expect_err("added vector").to_string().contains("`more` is missing"));
 

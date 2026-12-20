@@ -76,7 +76,7 @@ embedding = "qwen3"
 fields = ["title", "abstractNote", "tags"]  # Zotero fields, plus "creators" and "year"; default: title, abstractNote
 
 # Indexes, by name: one Qdrant collection each, with a fixed set of vectors.
-# Changing an index's vectors needs `laboro index rebuild --index NAME`.
+# Changing an index's vectors needs `laboro index rebuild --all --index NAME`.
 [indexes.main]
 collection = "laboro_main"
 vectors = ["body", "keywords", "paper"]

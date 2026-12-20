@@ -98,7 +98,7 @@ flowchart LR
 | `semantic::extract` | resolves selectors to targets (concurrent lookups), weighs them and runs extraction into the cache | embedding, Qdrant |
 | `semantic::pipeline` | the two lanes: extraction ahead (`[mineru].concurrency`), processing (`DOCUMENTS_IN_FLIGHT`); `PLANNING_CONCURRENCY` | services, Zotero, Qdrant |
 | `semantic::pages` | page counts of local PDFs (`lopdf` metadata) and MinerU results, size-based estimates | everything else |
-| `semantic::sync` | per-index classification, deletion planning, coverage counts, document points, the fan-out sync/dry-run/rebuild work run through the pipeline | transport details |
+| `semantic::sync` | per-index classification, deletion planning, rebuild planning (in place or recreated, the removal guard), coverage counts, document points, the fan-out sync/dry-run/rebuild work run through the pipeline | transport details |
 | `semantic::progress` | the display-only `Progress` hook (planning steps, target weights and the stages each target runs, stages, the phases at MinerU, lane units queued, sent, done or reused from a cache, target outcomes), plan and result `Row`s with their `Change`, log lines with their `Level`, and `NoProgress` | rendering |
 | `semantic::search` | the `Searcher`: profile compilation, the documents stage, rerank, filter mapping and hit mapping | MCP presentation |
 | `semantic::lock` | advisory file lock for writing index commands | everything else |
@@ -140,9 +140,12 @@ flowchart TD
    hash and the document-level vectors.
 3. **Only unscoped sync deletes**, and only against a complete, non-empty
    listing. Large deletions (over half of the indexed attachments and more than
-   10) need `--force`. A failed attachment listing skips deletion.
+   10) need `--force`. A failed attachment listing skips deletion. `rebuild`
+   replaces the points of its selection; it recreates a collection only when
+   its layout differs, and removing what is outside the selection then needs
+   `--force` (with `--all`, only past the same guard).
 4. **One advisory lock** (`<cache_dir>/index.lock`, `File::try_lock`) serialises
-   writing index commands (`extract`, non-dry-run `sync`, `rebuild`). Dry runs
+   writing index commands (non-dry-run `extract`, `sync` and `rebuild`). Dry runs
    and the MCP server take no lock.
 5. **MinerU is an external server.** Laboro is an HTTP client of a
    separately operated MinerU 4.x API server and never starts or supervises it.

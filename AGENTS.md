@@ -112,6 +112,8 @@ edits:
   (`PAYLOAD_VERSION` and `CHUNKER_VERSION` are part of the fingerprint, so bump them
   when payload or chunk output changes). Only unscoped `sync --all` deletes, and
   never on an incomplete or empty listing; large deletions need `--force`.
+  `rebuild` replaces its selection in place and recreates a collection only when
+  its layout differs; removing points outside the selection then needs `--force`.
 - MinerU is an external 4.x API server (`just services-up` runs it with Qdrant
   in a Podman pod, `just mineru-serve` natively); Laboro is an HTTP client of
   `/v1/tasks` and never starts it. Result ZIPs are cached
