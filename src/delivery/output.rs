@@ -980,7 +980,19 @@ fn stage_head(stage: &StageView, work: &Work, phase: usize, look: Look) -> Strin
         Some(_) => bar(stage.done as f64 / stage.total as f64, colour, look),
         None => wave(phase, colour, look),
     };
-    format!("{label:>7} {shown} {counts} {unit:<8}")
+    let rate = stage.rate.map(throughput).unwrap_or_default();
+    format!("{label:>7} {shown} {counts} {unit:<8} {rate:>8}")
+}
+
+/// An average rate in units per second, per minute or per hour, whichever reads above one:
+/// `12.3/s`, `6.5/min`, `2.2/h`.
+fn throughput(per_second: f64) -> String {
+    let (value, per) = match per_second {
+        rate if rate >= 1.0 => (rate, "s"),
+        rate if rate * 60.0 >= 1.0 => (rate * 60.0, "min"),
+        rate => (rate * 3600.0, "h"),
+    };
+    format!("{}/{per}", crate::format::rate(value))
 }
 
 /// One stage bar: `extract [====>   ]  120/400 pages     ≈ 4m 05s left`; a wave and no time left
@@ -1796,7 +1808,7 @@ mod tests {
         let frame = live.frame_at(t0 + secs(20), 40, 100);
         assert_eq!(frame.rows.len(), 1, "{:#?}", frame.rows);
         assert!(frame.rows[0].starts_with("extract [======>"), "{:#?}", frame.rows);
-        assert!(frame.rows[0].ends_with("10/40 pages     20.0s elapsed, ≈ 1m 00s left"), "{:#?}", frame.rows);
+        assert!(frame.rows[0].ends_with("10/40 pages      30/min  20.0s elapsed, ≈ 1m 00s left"), "{:#?}", frame.rows);
     }
 
     #[test]
@@ -1814,6 +1826,13 @@ mod tests {
         live.meter.finished(0, true, t0 + secs(8));
         let frame = live.frame_at(t0 + secs(8), 40, 100);
         assert!(frame.rows[0].contains("8/≈16") && frame.rows[0].ends_with("≈ 8.0s left"), "{:#?}", frame.rows);
+    }
+
+    #[test]
+    fn rates_read_per_second_minute_or_hour() {
+        assert_eq!(throughput(12.3), "12.3/s");
+        assert_eq!(throughput(0.108), "6.5/min");
+        assert_eq!(throughput(0.000_6), "2.2/h");
     }
 
     #[test]

@@ -106,6 +106,9 @@ struct Queue {
     worked_units: u64,
     /// Units answered from a cache, in no time.
     reused: u64,
+    /// When the stage's first unit started and its latest finished: the span of its rate.
+    since: Option<Instant>,
+    last: Option<Instant>,
 }
 
 impl Queue {
@@ -116,6 +119,18 @@ impl Queue {
 
     const fn left(&self) -> u64 {
         self.queued.saturating_sub(self.done)
+    }
+
+    /// Units done by work per second, from the first unit's start to the latest one's end: idle
+    /// time after the latest unit does not lower it.
+    fn rate(&self) -> Option<f64> {
+        let units = self.done.saturating_sub(self.reused);
+        let span = self.last?.saturating_duration_since(self.since?).as_secs_f64();
+        (units > 0 && span > 0.0).then(|| units as f64 / span)
+    }
+
+    fn began(&mut self, now: Instant) {
+        self.since.get_or_insert(now);
     }
 }
 
@@ -293,6 +308,8 @@ pub(super) struct StageView {
     pub(super) estimated: bool,
     /// Units the stage has completed: until one has, nothing is measured.
     pub(super) measured: bool,
+    /// Units done by work per second.
+    pub(super) rate: Option<f64>,
     /// `None` until a unit has been worked.
     pub(super) left: Option<Duration>,
 }
@@ -388,7 +405,11 @@ impl Meter {
         target.label = label;
         if target.started.is_none() {
             target.started = Some(now);
+            let document = target.is_document();
             self.order.push(id);
+            if !document {
+                self.whole.began(now);
+            }
         }
     }
 
@@ -412,9 +433,10 @@ impl Meter {
 
     /// The target's PDF moved on at MinerU.
     pub(super) fn mineru(&mut self, id: TargetId, event: MineruEvent, now: Instant) {
-        let Some(target) = self.live(id) else {
+        let Some(target) = self.targets.get_mut(&id).filter(|target| target.finished.is_none()) else {
             return;
         };
+        self.queues[slot(Lane::Extract)].began(now);
         let extraction = &mut target.mineru;
         match event {
             MineruEvent::Uploading {
@@ -512,6 +534,7 @@ impl Meter {
     pub(super) fn working(&mut self, id: TargetId, lane: Lane, units: u64, now: Instant) {
         if let Some(target) = self.live(id) {
             target.working[slot(lane)].push_back((now, units));
+            self.queues[slot(lane)].began(now);
         }
     }
 
@@ -521,6 +544,7 @@ impl Meter {
     pub(super) fn advance(&mut self, id: TargetId, lane: Lane, units: u64, now: Instant) {
         if lane == Lane::Extract {
             self.extracted(id, units);
+            self.queues[slot(lane)].last = Some(now);
             return;
         }
         let at = slot(lane);
@@ -541,6 +565,7 @@ impl Meter {
                 queue.worked_units += units;
             }
         }
+        self.queues[at].last = Some(now);
     }
 
     /// `units` of the target's work in `lane` came from a cache.
@@ -595,6 +620,7 @@ impl Meter {
         }
         if !target.is_document() {
             self.whole.done += 1;
+            self.whole.last = Some(now);
             if let Some(started) = target.started {
                 self.whole.worked += now.saturating_duration_since(started);
                 self.whole.worked_units += 1;
@@ -932,6 +958,7 @@ impl Meter {
                     total,
                     estimated,
                     measured: queue.done > 0,
+                    rate: queue.rate(),
                     left: self.stage_left(track, now).and_then(seconds),
                 }
             })
@@ -1291,6 +1318,23 @@ mod tests {
         assert_eq!((embed.done, embed.total), (8, 80));
         assert_eq!(embed.left, Some(secs(72)));
         assert_eq!(view.left, Some(secs(368)));
+    }
+
+    #[test]
+    fn a_stage_rate_spans_its_work_and_ignores_cache_hits_and_idle_time() {
+        let t0 = Instant::now();
+        let mut meter = Meter::new(concurrency(1, 1));
+        meter.planned(&[document(0, 10, false, false), document(1, 10, false, false)], t0);
+        meter.started(0, "first".into(), t0);
+        meter.stage(0, Stage::Embed);
+        meter.embedding(0, "e");
+        meter.queued(0, Lane::Embed, 30);
+        meter.reused(0, Lane::Embed, 10);
+        assert_eq!(stage(&meter.view(t0), Track::Lane(Lane::Embed)).rate, None, "a cache hit is no work");
+        meter.working(0, Lane::Embed, 20, t0 + secs(2));
+        meter.advance(0, Lane::Embed, 20, t0 + secs(6));
+        // 20 chunks from the request's start at 2 s to its answer at 6 s, however long the run idles.
+        assert_eq!(stage(&meter.view(t0 + secs(60)), Track::Lane(Lane::Embed)).rate, Some(5.0));
     }
 
     #[test]
