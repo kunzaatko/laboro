@@ -88,12 +88,13 @@ impl Reported {
         }
     }
 
-    /// A `/rerank` response: `meta.billed_units.search_units` (Cohere) or `usage.total_tokens`
-    /// (Jina, Voyage, llama.cpp), and `usage.cost`.
+    /// A `/rerank` response: `meta.billed_units.search_units` (Cohere) or `usage.search_units`
+    /// (OpenRouter), `usage.total_tokens` (Jina, Voyage, llama.cpp, OpenRouter), and `usage.cost`.
     pub(crate) fn rerank(response: &Value) -> Self {
         Self {
             input_tokens: count_at(response, "/usage/total_tokens"),
-            searches: count_at(response, "/meta/billed_units/search_units"),
+            searches: count_at(response, "/meta/billed_units/search_units")
+                .or_else(|| count_at(response, "/usage/search_units")),
             cost: cost_at(response, "/usage/cost"),
             ..Self::default()
         }
