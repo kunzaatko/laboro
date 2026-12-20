@@ -42,7 +42,8 @@ flowchart LR
    result ZIP is cached unchanged, keyed by attachment key, Zotero `md5`, tier
    and OCR mode.
 3. **Chunking** parses `structured_content.json`, applies the element policy
-   (drop list, footnotes, cross-page joins, heading depth from numbering),
+   (drop list, footnotes, cross-page joins, text inside figures, front matter,
+   heading depth from numbering),
    builds atomic units (equation groups, theorem-like statements, lists,
    tables as Markdown, figure captions, code), packs them inside one section,
    and resolves in-text references to equations, figures and tables.
