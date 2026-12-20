@@ -123,9 +123,9 @@ To confirm that the proposed regularizer does not harm well-posed warps (e.g., 3
 [Figure 6]
 
 TABLE 4: Results on ECD dataset [46].
-|  | boxes rot | boxes rot | dynamic rot | dynamic rot |
-| --- | --- | --- | --- | --- |
 |  | RMS ↓ | FWL ↑ | RMS ↓ | FWL ↑ |
+| --- | --- | --- | --- | --- |
+|  | boxes rot |  | dynamic rot |  |
 | Ground truth pose | - | 1.559 | - | 1.414 |
 | No regularizer | 8.858 | 1.562 | 4.823 | 1.420 |
 | Deformation [23] | 8.664 | 1.561 | 4.822 | 1.420 |

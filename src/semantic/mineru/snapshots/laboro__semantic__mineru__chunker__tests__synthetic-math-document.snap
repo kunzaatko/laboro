@@ -132,10 +132,10 @@ expression: "summary(&chunk_document(&synthetic, &ChunkingConfig::default()), 40
       "table"
     ],
     "boxes": 0,
-    "chars": 105,
+    "chars": 99,
     "elements": [
       {
-        "content": "Table 1. Simulation error.\n| n | Error | Error |\n| --- | --- | --- |\n| n | mean | sd |\n| 10 | 0.1 | 0.2 |",
+        "content": "Table 1. Simulation error.\n| n | mean | sd |\n| --- | --- | --- |\n|  | Error |  |\n| 10 | 0.1 | 0.2 |",
         "image": null,
         "kind": "table",
         "labels": [
@@ -155,7 +155,7 @@ expression: "summary(&chunk_document(&synthetic, &ChunkingConfig::default()), 40
       3
     ],
     "references": [],
-    "text": "Table 1. Simulation error.\n| n | Error | Error |\n| --- | --- | --- |\n| n | mean | sd |\n| 10 | 0.1 | 0.2 |"
+    "text": "Table 1. Simulation error.\n| n | mean | sd |\n| --- | --- | --- |\n|  | Error |  |\n| 10 | 0.1 | 0.2 |"
   },
   {
     "bibliography": true,

@@ -1,9 +1,11 @@
 //! Table content to Markdown.
 //!
 //! MinerU returns tables as Markdown pipe tables (passed through unchanged) or as HTML with
-//! `rowspan`/`colspan`. A small scanner expands the HTML into a grid, repeating a spanned cell's
-//! text in every grid cell it covers, and renders it as a pipe table whose first row is the header.
-//! Content that is not a parseable table is kept as text with its tags stripped.
+//! `rowspan`/`colspan`. A small scanner expands the HTML into a grid, giving a spanned cell's text
+//! once and leaving the other grid cells it covers empty, and renders it as a pipe table whose
+//! first row is the column header: the first row, or the row after leading group rows (rows with
+//! a cell spanning several columns), which then follow it. Content that is not a parseable table
+//! is kept as text with its tags stripped.
 
 /// Spans beyond these are clamped so hostile or corrupt markup cannot allocate without bound.
 const MAX_SPAN: usize = 64;
@@ -114,39 +116,51 @@ fn span(tag: &str, attribute: &str) -> usize {
     value.parse::<usize>().ok().filter(|span| *span >= 1).map_or(1, |span| span.min(MAX_SPAN))
 }
 
-/// Expands spans into a rectangular grid; a spanned cell repeats its text in every cell it covers.
+/// Expands spans into a rectangular grid. A spanned cell's text stands once, in the first grid
+/// cell it covers; the others stay empty. When the table opens with group rows (rows with a cell
+/// spanning several columns), the row after them is the column header: it is rendered first, and
+/// a cell spanning down from the group rows into it shows its text there.
 fn expand(rows: &[Vec<Cell>]) -> Vec<Vec<String>> {
     let height = rows.len().min(MAX_ROWS);
-    let mut grid: Vec<Vec<Option<String>>> = vec![Vec::new(); height];
+    // Per grid cell, whether it is covered yet; per cell, its origin row and column.
+    let mut covered: Vec<Vec<bool>> = vec![Vec::new(); height];
+    let mut placed: Vec<(usize, usize, &Cell)> = Vec::new();
     for (row_index, row) in rows.iter().take(height).enumerate() {
         let mut column = 0;
         for cell in row {
-            while grid[row_index].get(column).is_some_and(Option::is_some) {
+            while covered[row_index].get(column).copied().unwrap_or(false) {
                 column += 1;
             }
-            let text = collapse(&cell.text);
-            for target in grid.iter_mut().skip(row_index).take(cell.rowspan) {
+            for target in covered.iter_mut().skip(row_index).take(cell.rowspan) {
                 if target.len() < column + cell.colspan {
-                    target.resize(column + cell.colspan, None);
+                    target.resize(column + cell.colspan, false);
                 }
-                for slot in &mut target[column..column + cell.colspan] {
-                    *slot = Some(text.clone());
-                }
+                target[column..column + cell.colspan].fill(true);
             }
+            placed.push((row_index, column, cell));
             column += cell.colspan;
         }
     }
-    let width = grid.iter().map(Vec::len).max().unwrap_or(0);
+    let width = covered.iter().map(Vec::len).max().unwrap_or(0);
     if width == 0 {
         return Vec::new();
     }
-    grid.into_iter()
-        .map(|row| {
-            let mut cells: Vec<String> = row.into_iter().map(Option::unwrap_or_default).collect();
-            cells.resize(width, String::new());
-            cells
-        })
-        .collect()
+    let groups =
+        (0..height).take_while(|row| placed.iter().any(|(origin, _, cell)| origin == row && cell.colspan > 1)).count();
+    let header = (groups > 0 && groups < height).then_some(groups);
+    let mut grid = vec![vec![String::new(); width]; height];
+    for (origin, column, cell) in placed {
+        let row = match header {
+            Some(header) if origin < header && origin + cell.rowspan > header => header,
+            _ => origin,
+        };
+        grid[row][column] = collapse(&cell.text);
+    }
+    if let Some(header) = header {
+        let header_row = grid.remove(header);
+        grid.insert(0, header_row);
+    }
+    grid
 }
 
 fn render(grid: &[Vec<String>]) -> String {
@@ -209,20 +223,27 @@ mod tests {
     }
 
     #[test]
-    fn colspan_and_rowspan_repeat_their_text() {
-        let html = "<table><tr><td rowspan=\"2\">Method</td><td colspan=\"2\">Mean</td></tr>\
-                    <tr><td>a</td><td>b</td></tr><tr><td>X</td><td>1</td><td>2</td></tr></table>";
+    fn a_spanned_cell_stands_once_and_group_rows_follow_the_column_header() {
+        // A group row over the column header, with a corner spanning both, and row labels
+        // spanning their rows.
+        let html = "<table><tr><td rowspan=\"2\">Method</td><td colspan=\"2\">Error</td></tr>\
+                    <tr><td>mean</td><td>sd</td></tr>\
+                    <tr><td rowspan=\"2\">A</td><td>1</td><td>2</td></tr><tr><td>3</td><td>4</td></tr></table>";
         assert_eq!(
             to_markdown(html),
-            "| Method | Mean | Mean |\n| --- | --- | --- |\n| Method | a | b |\n| X | 1 | 2 |"
+            "| Method | mean | sd |\n| --- | --- | --- |\n|  | Error |  |\n| A | 1 | 2 |\n|  | 3 | 4 |"
         );
+        // Without a group row the first row is the header; a spanned body cell stands once.
+        let plain =
+            "<table><tr><td>k</td><td>v</td><td>w</td></tr><tr><td colspan=\"2\">both</td><td>x</td></tr></table>";
+        assert_eq!(to_markdown(plain), "| k | v | w |\n| --- | --- | --- |\n| both |  | x |");
     }
 
     #[test]
     fn attribute_forms_entities_inline_tags_and_pipes() {
         let html = "<TABLE><TR><TH colspan=2>A &amp; B</TH></TR>\
                     <tr><td>x<br>y</td><td><b>p|q</b></td></tr></TABLE>";
-        assert_eq!(to_markdown(html), "| A & B | A & B |\n| --- | --- |\n| x y | p\\|q |");
+        assert_eq!(to_markdown(html), "| x y | p\\|q |\n| --- | --- |\n| A & B |  |");
     }
 
     #[test]

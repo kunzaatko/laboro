@@ -33,8 +33,10 @@ PDF, tier and settings always give the same chunks.
 - **Statements stay whole.** Theorems, lemmas, propositions, corollaries,
   definitions, remarks, examples and their proofs, as well as lists and code,
   stay in one chunk when they fit.
-- **Tables and figures are floats.** Tables become Markdown with their caption;
-  figures become caption chunks. Neither is packed with other text, and neither
+- **Tables and figures are floats.** Tables become Markdown with their caption
+  (a spanned cell's text once; when group rows such as `Variance` over several
+  columns come first, the column names are the header and the group rows
+  follow it); figures become caption chunks. Neither is packed with other text, and neither
   splits the paragraph around it, wherever MinerU placed it on the page.
 - **References are resolved.** In-text references such as "Eq. (3)",
   "Figure 2" or "Table 1" are resolved within the document and returned on hits

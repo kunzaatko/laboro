@@ -15,7 +15,7 @@ use super::references::{Labels, RefKind, Reference};
 use super::units::{self, Kind, Meta, Section, UNIT_SEPARATOR};
 
 /// Bumped whenever chunk boundaries or chunk contents change.
-pub(crate) const CHUNKER_VERSION: &str = "6";
+pub(crate) const CHUNKER_VERSION: &str = "7";
 
 /// What to do with bibliography blocks (`ref_text` and sections under a bibliography heading).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -986,10 +986,7 @@ mod tests {
         let packed = chunks(vec![text("Before."), table, text("After.")]);
         assert_eq!(
             texts(&packed),
-            [
-                "Before.\n\nAfter.",
-                "Table 1. Results\n| Method | Mean | Mean |\n| --- | --- | --- |\n| Method | a | b |"
-            ]
+            ["Before.\n\nAfter.", "Table 1. Results\n| Method | a | b |\n| --- | --- | --- |\n|  | Mean |  |"]
         );
     }
 

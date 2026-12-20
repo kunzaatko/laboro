@@ -9,21 +9,21 @@ A Fast Geometric Regularizer to Mitigate Event Collapse in the Contrast Maximiza
 3 METHODOLOGY > 3.3 Proposed Motion-based Regularizer > 3.3.3 Well-posed warp with 3 DOFs
 
 TABLE 1: Results on the MVSEC dataset [41]. The best values per column per group are in bold, and the second best are underlined. An asterisk in FWL indicates that event collapse occurred.
-|  |  | Variance | Variance | Variance | Variance | Variance | Gradient Magnitude | Gradient Magnitude | Gradient Magnitude | Gradient Magnitude | Gradient Magnitude |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 |  |  | AEE ↓ | 3PE ↓ | 10PE ↓ | 20PE ↓ | FWL ↑ | AEE ↓ | 3PE ↓ | 10PE ↓ | 20PE ↓ | FWL ↑ |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+|  |  | Variance |  |  |  |  | Gradient Magnitude |  |  |  |  |
 | 1 DOF | Ground truth flow | - | - | - | - | 1.05 | - | - | - | - | 1.05 |
-| 1 DOF | Identity warp | 4.85 | 60.59 | 10.38 | 0.31 | 1.00 | 4.85 | 60.59 | 10.38 | 0.31 | 1.00 |
-| 1 DOF | No regularizer | 89.34 | 97.30 | 95.42 | 92.39 | *1.90 | 85.77 | 93.96 | 86.24 | 83.45 | *1.87 |
-| 1 DOF | Whitening [24] | 89.58 | 97.18 | 96.77 | 93.76 | *1.90 | 81.10 | 90.86 | 89.04 | 86.20 | *1.85 |
-| 1 DOF | Deformation [23] | 4.47 | 52.60 | 5.16 | 0.13 | 1.08 | 3.97 | 48.79 | 3.21 | 0.07 | 1.09 |
-| 1 DOF | Div. + Def. [23] | 3.30 | 33.09 | 2.61 | 0.48 | 1.20 | 2.85 | 32.34 | 2.44 | 0.03 | 1.17 |
-| 1 DOF | Ours | 3.17 | 36.65 | 4.01 | 0.10 | 1.16 | 3.02 | 34.47 | 3.40 | 0.07 | 1.17 |
+|  | Identity warp | 4.85 | 60.59 | 10.38 | 0.31 | 1.00 | 4.85 | 60.59 | 10.38 | 0.31 | 1.00 |
+|  | No regularizer | 89.34 | 97.30 | 95.42 | 92.39 | *1.90 | 85.77 | 93.96 | 86.24 | 83.45 | *1.87 |
+|  | Whitening [24] | 89.58 | 97.18 | 96.77 | 93.76 | *1.90 | 81.10 | 90.86 | 89.04 | 86.20 | *1.85 |
+|  | Deformation [23] | 4.47 | 52.60 | 5.16 | 0.13 | 1.08 | 3.97 | 48.79 | 3.21 | 0.07 | 1.09 |
+|  | Div. + Def. [23] | 3.30 | 33.09 | 2.61 | 0.48 | 1.20 | 2.85 | 32.34 | 2.44 | 0.03 | 1.17 |
+|  | Ours | 3.17 | 36.65 | 4.01 | 0.10 | 1.16 | 3.02 | 34.47 | 3.40 | 0.07 | 1.17 |
 | 4 DOF | No regularizer | 90.22 | 90.22 | 96.94 | 93.86 | *2.05 | 91.26 | 99.49 | 95.06 | 91.46 | *2.01 |
-| 4 DOF | Whitening [24] | 90.82 | 99.11 | 98.04 | 95.04 | *2.04 | 88.38 | 98.87 | 92.41 | 88.66 | *2.00 |
-| 4 DOF | Deformation [23] | 8.13 | 87.46 | 18.53 | 1.09 | 1.03 | 5.25 | 64.79 | 13.18 | 0.37 | 1.15 |
-| 4 DOF | Div. + Def. [23] | 5.14 | 65.61 | 10.75 | 0.38 | 1.16 | 5.41 | 66.01 | 13.19 | 0.54 | 1.14 |
-| 4 DOF | Ours | 4.36 | 58.63 | 6.56 | 0.16 | 1.15 | 4.30 | 54.27 | 5.61 | 0.31 | 1.17 |
+|  | Whitening [24] | 90.82 | 99.11 | 98.04 | 95.04 | *2.04 | 88.38 | 98.87 | 92.41 | 88.66 | *2.00 |
+|  | Deformation [23] | 8.13 | 87.46 | 18.53 | 1.09 | 1.03 | 5.25 | 64.79 | 13.18 | 0.37 | 1.15 |
+|  | Div. + Def. [23] | 5.14 | 65.61 | 10.75 | 0.38 | 1.16 | 5.41 | 66.01 | 13.19 | 0.54 | 1.14 |
+|  | Ours | 4.36 | 58.63 | 6.56 | 0.16 | 1.15 | 4.30 | 54.27 | 5.61 | 0.31 | 1.17 |
 
 [stub description of Table 1 (element 18)]
 
@@ -32,21 +32,21 @@ A Fast Geometric Regularizer to Mitigate Event Collapse in the Contrast Maximiza
 3 METHODOLOGY > 3.3 Proposed Motion-based Regularizer > 3.3.3 Well-posed warp with 3 DOFs
 
 TABLE 2: Results on the DSEC dataset [42]. Same notation as Table 1.
-|  |  | Variance | Variance | Variance | Variance | Variance | Gradient Magnitude | Gradient Magnitude | Gradient Magnitude | Gradient Magnitude | Gradient Magnitude |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 |  |  | AEE ↓ | 3PE ↓ | 10PE ↓ | 20PE ↓ | FWL ↑ | AEE ↓ | 3PE ↓ | 10PE ↓ | 20PE ↓ | FWL ↑ |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+|  |  | Variance |  |  |  |  | Gradient Magnitude |  |  |  |  |
 | 1 DOF | Ground truth flow | - | - | - | - | 1.09 | - | - | - | - | 1.09 |
-| 1 DOF | Identity warp | 5.84 | 60.45 | 16.65 | 3.40 | 1.00 | 5.84 | 60.45 | 16.65 | 3.40 | 1.00 |
-| 1 DOF | No regularizer | 156.13 | 99.88 | 99.33 | 98.18 | *2.58 | 156.08 | 99.93 | 99.40 | 98.11 | *2.58 |
-| 1 DOF | Whitening [24] | 156.18 | 99.95 | 99.51 | 98.26 | *2.58 | 156.82 | 99.88 | 99.38 | 98.33 | *2.58 |
-| 1 DOF | Deformation [23] | 9.01 | 68.96 | 18.86 | 4.77 | 1.40 | 5.79 | 64.02 | 16.11 | 2.75 | 1.36 |
-| 1 DOF | Div. + Def. [23] | 6.06 | 68.48 | 17.08 | 2.27 | 1.36 | 5.53 | 64.09 | 15.06 | 1.37 | 1.35 |
-| 1 DOF | Ours | 5.81 | 57.19 | 14.73 | 3.05 | 1.34 | 5.31 | 54.85 | 14.17 | 3.10 | 1.20 |
+|  | Identity warp | 5.84 | 60.45 | 16.65 | 3.40 | 1.00 | 5.84 | 60.45 | 16.65 | 3.40 | 1.00 |
+|  | No regularizer | 156.13 | 99.88 | 99.33 | 98.18 | *2.58 | 156.08 | 99.93 | 99.40 | 98.11 | *2.58 |
+|  | Whitening [24] | 156.18 | 99.95 | 99.51 | 98.26 | *2.58 | 156.82 | 99.88 | 99.38 | 98.33 | *2.58 |
+|  | Deformation [23] | 9.01 | 68.96 | 18.86 | 4.77 | 1.40 | 5.79 | 64.02 | 16.11 | 2.75 | 1.36 |
+|  | Div. + Def. [23] | 6.06 | 68.48 | 17.08 | 2.27 | 1.36 | 5.53 | 64.09 | 15.06 | 1.37 | 1.35 |
+|  | Ours | 5.81 | 57.19 | 14.73 | 3.05 | 1.34 | 5.31 | 54.85 | 14.17 | 3.10 | 1.20 |
 | 4 DOF | No regularizer | 157.54 | 99.97 | 99.64 | 98.67 | *2.64 | 157.34 | 99.94 | 99.53 | 98.44 | *2.62 |
-| 4 DOF | Whitening [24] | 157.73 | 99.97 | 99.66 | 98.71 | *2.60 | 156.12 | 99.91 | 99.26 | 97.93 | *2.61 |
-| 4 DOF | Deformation [23] | 15.12 | 94.96 | 62.59 | 22.62 | 1.25 | 10.01 | 90.15 | 39.45 | 8.67 | 1.25 |
-| 4 DOF | Div. + Def. [23] | 10.06 | 90.65 | 40.61 | 8.58 | 1.26 | 10.39 | 91.02 | 41.81 | 9.40 | 1.23 |
-| 4 DOF | Ours | 11.51 | 91.50 | 42.29 | 11.05 | 1.30 | 9.55 | 88.94 | 35.96 | 7.74 | 1.31 |
+|  | Whitening [24] | 157.73 | 99.97 | 99.66 | 98.71 | *2.60 | 156.12 | 99.91 | 99.26 | 97.93 | *2.61 |
+|  | Deformation [23] | 15.12 | 94.96 | 62.59 | 22.62 | 1.25 | 10.01 | 90.15 | 39.45 | 8.67 | 1.25 |
+|  | Div. + Def. [23] | 10.06 | 90.65 | 40.61 | 8.58 | 1.26 | 10.39 | 91.02 | 41.81 | 9.40 | 1.23 |
+|  | Ours | 11.51 | 91.50 | 42.29 | 11.05 | 1.30 | 9.55 | 88.94 | 35.96 | 7.74 | 1.31 |
 
 [stub description of Table 2 (element 19)]
 
@@ -55,9 +55,9 @@ A Fast Geometric Regularizer to Mitigate Event Collapse in the Contrast Maximiza
 4 EXPERIMENTS > 4.2 Results on Collapse-Enabled Warps
 
 TABLE 3: Comparison of runtime (in milliseconds), averaged over 400 trials. MVSEC: 30k events. DSEC: 500k events.
-|  | MVSEC | MVSEC | DSEC | DSEC |
-| --- | --- | --- | --- | --- |
 |  | Var. | Grad. | Var. | Grad. |
+| --- | --- | --- | --- | --- |
+|  | MVSEC |  | DSEC |  |
 | No regularizer | 7.3 | 7.9 | 111.3 | 112.9 |
 | Whitening [24] | 8.2 | 8.4 | 205.5 | 206.9 |
 | Deformation [23] | 20.2 | 21.1 | 304.4 | 307.6 |
@@ -71,9 +71,9 @@ A Fast Geometric Regularizer to Mitigate Event Collapse in the Contrast Maximiza
 4 EXPERIMENTS > 4.4 Results on Well-Posed Warps
 
 TABLE 4: Results on ECD dataset [46].
-|  | boxes rot | boxes rot | dynamic rot | dynamic rot |
-| --- | --- | --- | --- | --- |
 |  | RMS ↓ | FWL ↑ | RMS ↓ | FWL ↑ |
+| --- | --- | --- | --- | --- |
+|  | boxes rot |  | dynamic rot |  |
 | Ground truth pose | - | 1.559 | - | 1.414 |
 | No regularizer | 8.858 | 1.562 | 4.823 | 1.420 |
 | Deformation [23] | 8.664 | 1.561 | 4.822 | 1.420 |
