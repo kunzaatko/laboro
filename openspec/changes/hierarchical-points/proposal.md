@@ -13,21 +13,22 @@ Assumption, from the user: any model reachable over an API through some provider
 
 ## What Changes
 
-- **Element points** (built in phase 1). New levels `equation`, `figure` and `table`: one point per display equation, figure or table, with its label, LaTeX or caption, image entry, page, box, heading path and the ordinal of its parent chunk, the chunk that holds it.
-- **Element descriptions** (built in phase 1). Enrichment gains per-element descriptions (target `elements`), cached like chunk enrichment. Element vectors embed them as their `description` part; chunk vectors may fold them in with the context line `element_descriptions`.
-- **Figure image vectors.** `type = "image"` embeds the crop of a figure (MinerU `image` and `chart` blocks) from the MinerU result ZIP with a multimodal embedding endpoint. The query is embedded as text by the same model.
-- **Rerank over parent chunks.** Element matches are resolved to their parent chunks, and the reranker scores the chunk text, so a passage found through its equation, figure or table is ranked as a passage. The design is under discussion.
-- **Adapters.** `api` gains `vllm`, `jina`, `voyage` and `cohere` (image input) and `tei`, and the reranker reads each adapter's response shape. Each adapter declares which vector types and inputs it supports, and the configuration rejects combinations it cannot serve.
-- **Element hits.** Element hits carry the element, the page link and, for figures and tables with an image, the image resource URI.
+- **Element points** (built in phase 1): one point per display-equation run, figure and table, with labels, LaTeX, caption or table text, image entry, page and box.
+- **A group key.** Every chunk and element point carries `index.chunk_id`, the ID of the chunk that holds it (its own, for a chunk).
+- **Grouped search.** A profile that prefetches element vectors fuses one prefetch per kind, groups the result by `index.chunk_id` in the same Qdrant request, and returns chunks with the elements that matched; the reranker reads chunk text.
+- **One description per element**, used in the element's point and folded into its chunk, with prompts per kind and a vision model for figures; the chunk-level `equations`, `tables` and `figures` targets go.
+- **Named chat models** (`[models.*]`) and one enrichment table per target, so each target picks its model. **BREAKING** for `[enrichment]`.
+- **Figure image vectors** through embedding endpoints that accept images, and reranker response shapes `cohere` and `tei`.
+- **A larger evaluation set**: several graded relevant passages per query, an element check and dev/test splits, with a guide in the documentation.
 
 Split off: page points are the change `page-points`; multivector rescoring and learned sparse vectors are the change `multivector-rescoring`.
 
 ## Capabilities
 
 ### Modified Capabilities
-- `semantic-index-configuration`: levels `equation`, `figure`, `table`; vector type `image`; element `parts`; the chunk context line `element_descriptions`; adapter capabilities.
+- `semantic-index-configuration`: levels `equation`, `figure`, `table`; vector type `image`; element `parts` and `preceding`; `element_descriptions`; `[models.*]` and `[enrichment.TARGET]`; `image` and `vision` capabilities; reranker `api`.
 - `semantic-point-payload`: element points.
-- `semantic-search`: element hits; parent-chunk grouping and rerank, specified once the design settles.
+- `semantic-search`: grouped search with matched elements; rerank over chunk text; evaluation format.
 
 ## Impact
 

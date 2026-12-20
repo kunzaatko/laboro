@@ -1,74 +1,117 @@
-> **Design under discussion with the user: parent-chunk grouping, shared prefetch, equation treatment and configuration grammar will be rewritten.**
+## Context
+
+The main retrieval unit stays the enriched chunk of about 1,600 characters, which measured best. Equations, figures and tables get their own points so that a query can match them sharply, but a match always leads back to the chunk that holds the element: the model receives passages, and the reranker reads passages. This follows the design session of 2026-12-19 (small-to-big retrieval with a group key on every point, one prefetch per point kind, fusion by rank, grouping by chunk, a cross-encoder over the grouped chunks) and the phase 1 measurement below.
+
+Out of scope: page points (`page-points`), multivectors and learned sparse vectors (`multivector-rescoring`), and new retrieval profiles. Element vectors only feed the main chunk profile.
 
 ## Phases
 
-Each phase is scored with `index eval --all-profiles` on queries of the matching `kind`. A phase that does not improve its query kind is documented and not made a default.
+Each phase is measured with `index eval` on the evaluation set before the next one starts (D11). A phase that does not improve its query kinds without hurting the others is documented and not made a default.
 
-1. **Element points, text only.** Equation, figure and table points, with `content`, `description` and `context` vectors. This needs only the existing `openai` adapter and per-element enrichment.
-2. **Image vectors** on figure points (multimodal endpoint).
+1. **Evaluation set and guide** (D11). First, so that the larger query set can be written while the rest is built.
+2. **Hierarchy** (D4–D7): `index.chunk_id`, equation runs, grouped search with matched elements, rerank over parent chunks. Measured with the existing descriptions.
+3. **Enrichment per target** (D8–D9): named chat models, one table per target, one description per element with prompts per kind, a vision model for figures. Replaces the chunk-level `equations`, `tables` and `figures` targets.
+4. **Figure image vectors and rerankers** (D10, D3): image input for embedding endpoints, the reranker response shapes; measured with a local reranker and with Cohere through OpenRouter.
 
 ## Decisions
 
 ### D1. Elements come from the chunker's units
 
-The chunker already keeps each display equation, figure and table as an atomic unit, with its label, LaTeX or caption, image entry, page and box (see `science-aware-chunking`), and resolves cross-references to them. Element points reuse those units, so an element point and the chunk that contains it agree. The chunk's ordinal goes in the element payload for parent-child lookup.
+The chunker keeps each display equation, figure and table as an atomic unit with its label, LaTeX or caption, image entry, page and box (`science-aware-chunking`), and resolves cross-references to them. Element points reuse those units, so an element point and the chunk that holds it agree.
 
-### D2. Descriptions are enrichment
+### D2. One description per element, used twice
 
-A new enrichment target `elements` asks the chat model to describe each equation (variables and what it expresses), figure (what is plotted and the takeaway) and table (what it compares). The answer is cached per element, keyed like chunk enrichment.
-- **Where descriptions go:** in an element vector's `description` part.
-- **Optionally also in the chunk:** `context = ["element_descriptions"]` folds them into chunk vectors too, so the eval can compare a separate point with the folded variant. The research input names that comparison.
-- **Keyword search keeps the symbols:** the raw LaTeX stays in `content` and in `bm25` vectors.
+A description is generated once per element and cached (D9). It is used in two places:
+- **In the element's own point**, as the `description` part of its vectors.
+- **In the chunk that holds it**, through the chunk context line `element_descriptions`: the enriched chunk of the user's measured setup.
 
-### D3. Adapters declare capabilities
+The chunk-level targets `equations`, `tables` and `figures`, which explained a chunk's elements in one answer, are removed: they paid for the same work a second time. The chunk-level `context` target stays. The enriched chunk text changes, so the baseline is measured again in phase 3.
 
-Checked against each provider's API reference on 2026-12-19 (task 2.1; sources in the research notes of that date). Only image input and the rerank response shape belong to this change; the multivector and sparse columns of that check are in `multivector-rescoring`.
+### D3. Adapters and capabilities
 
-| Adapter | Dense text | Dense image | Rerank response |
-|---|---|---|---|
-| `openai` | yes | no (OpenAI takes text only) | `results[].relevance_score` |
-| `vllm` | yes | `messages` on `/v1/embeddings` (model chat template) | `results[].relevance_score` |
-| `jina` | yes | `{"image": …}` (v4, v5, clip-v2) | `results[].relevance_score` |
-| `voyage` | yes | `/v1/multimodalembeddings`, data URLs | `data[].relevance_score` |
-| `cohere` | yes | `/v2/embed` `images`, data URIs | `results[].relevance_score` |
-| `tei` | yes | no | bare array of `{index, score}` |
+Only what this change uses is built. Hosted models are reached through OpenAI-compatible endpoints (OpenRouter serves Cohere, Gemini and Nemotron embeddings, and Cohere rerank); the other adapters checked on 2026-12-19 stay in `multivector-rescoring`.
+- **Image input** is a capability of an embedding endpoint, declared with `image = true` on `[embeddings.NAME]`, since an OpenAI-compatible URL says nothing about the model behind it. The request shape follows OpenRouter's embeddings API, verified against its reference when phase 4 starts.
+- **Vision** is a capability of a chat model, declared with `vision = true` on `[models.NAME]` (D8). Images are sent as `image_url` content parts with a data URL.
+- **Rerank response shapes.** `[rerankers.NAME].api` is `cohere` (`results[].relevance_score`: Cohere, Jina, vLLM, llama.cpp in Jina mode, and OpenRouter's rerank, to be verified) or `tei` (a bare array of `{index, score}`: TEI, Infinity, llama.cpp in TEI mode).
 
-- **Query side:** image models embed the text query with the same model and endpoint; only the query flag differs (`task` for Jina, `input_type` for Voyage and Cohere, the checkpoint's own prompt for vLLM).
-- **Rerank shapes:** the reranker reads three response shapes by adapter. Today it reads only `results[]` with `relevance_score`, which Voyage and TEI do not return.
-- **Not adapters:** Ollama serves text embeddings only. Infinity v3 and llama.cpp mirror the `tei` and `vllm` shapes, and their licences or model support are left to the user.
+Validation: an `image` vector on an endpoint without `image = true`, or a `figures` target on a model without `vision = true`, fails at load, naming both.
 
-Configuration validation uses the table: an `image` vector on an adapter without image support fails at load, naming both.
+### D4. The group key: `index.chunk_id`
 
-### D6. Element profiles withdrawn
+Every attachment-level point carries `index.chunk_id`: on a chunk point its own point ID, on an element point the ID of the chunk that holds it. Grouping and filtering use one key with no special cases.
+- **Name.** `chunk_id` rather than `parent_id`: the payload already uses "parent" for the Zotero parent item (`zotero.parent_item`, `index.parent_hash`), and the field names what a group resolves to.
+- **Computable.** Point IDs are UUIDv5 over library, attachment, fingerprint and ordinal, so an element computes its chunk's ID without a lookup.
+- **Indexed** as a keyword payload index, declared with the others in `PAYLOAD_INDEXES`.
+- **Replaces `element.chunk_ordinal`.** An element split across chunks (a long table) belongs to its first chunk.
+- **Document points** (one per Zotero item) carry no `chunk_id`; they are outside the hierarchy.
 
-The former D6 suggested profiles for the model (`equations`, `figures`, `tables`). The user withdrew them: no new profiles before the main chunk profile is tuned, and element vectors will only feed it as extra prefetches. `config init` keeps the element vector examples and no element profile examples.
+### D5. Element units
 
-### D7. What phase 1 settled
+- **Equations: one point per run.** A run is a sequence of consecutive display-equation blocks in one chunk with no other block between them: MinerU often splits an aligned system into several blocks. `content` is the LaTeX of the run, one block per line, and `labels` lists the run's equation numbers.
+- **Figures:** an `image` or `chart` block with a caption; captionless panels before it join it (labels and image from the captioned block, the box is the union).
+- **Tables:** a `table` block with any text; `content` is the table text and caption.
+- **Not elements:** inline math, captionless images no caption follows, and anything in bibliography chunks.
+- **Labels** are a list (`labels`) for every kind, numbers without parentheses, as the cross-reference resolver writes them.
 
-Implementing phase 1 decided details that D1 and D2 left open:
-- **One element per block with text.** An element is one MinerU block: an `equation` block (a display equation) with LaTeX, an `image` or `chart` with a caption, or a `table` with any text. Captionless image blocks before a captioned figure are its panels: they join it (the label and image come from the captioned block, the box is their union). A captionless image no caption follows is no element, since it has nothing to embed in phase 1.
-- **Equations have no `image`.** MinerU crops display equations too, but the crop of LaTeX adds nothing to a text point; the field stays for figures and tables, and phase 2 embeds figure crops.
-- **Labels without parentheses.** `label` is the number the cross-reference resolver uses (`3`, not `(3)`), so an element and a `chunk.references` entry match by label.
-- **Extra fields.** `heading_path` (the holding chunk's, so a hit shows where it is without a lookup) and `ordinal` (the element's position in the attachment, part of its point ID). An element split across chunks (a long table) is one point, held by its first chunk.
-- **`parts`.** Element vectors choose `parts = ["content", "description"]` (the default, both) and `context = ["title", "headings"]`. An unenriched element's `description` part is empty, so the same vector works with or without enrichment.
-- **Description usage.** A description's tokens count toward the enrichment usage of the chunk that holds the element (`index.usage.enrichment` of the chunk point), since enrichment runs per chunk and is cached per element. An index with element vectors but no chunk vectors therefore records no enrichment usage on its points; the usage log still records the requests.
-- **Fingerprint.** The fingerprint covers every attachment-level vector definition (chunk and element) in configuration order. An index of chunk vectors only keeps its fingerprint, so neither `PAYLOAD_VERSION` nor `CHUNKER_VERSION` changes: existing chunk and document payloads are unchanged.
-- **Two-step search** (`documents`) restricts any attachment-level prefetch (chunk or element), not only chunk prefetches.
-- **One element kind per profile.** An element point has only its own kind's vector, so RRF over two element kinds interleaves unrelated lists and ties their first hits, and the measurement saw the order of those ties change from run to run.
-- **Eval matching.** A query names an item or attachment, pages and an optional `contains` substring of the answer. An element hit matches when its item or attachment matches, its `element.page` is one of the query's pages, and `contains` (when set) occurs in the text of the chunk that holds the element, its content or its description; the chunk text is fetched by `(attachment, chunk_ordinal)`. Matching against the holding chunk keeps queries written for passages valid for elements: the element is the answer when its chunk is.
+### D6. Element vectors
 
-### Phase 1 results
+An element vector composes its text from `parts` and `context`:
+- `parts`: `description` and `content` (LaTeX run, caption or table text), in the configured order.
+- `context`: `title`, `abstract`, `headings` and the new `preceding`: the text just before the element in its chunk, from the last sentence boundary, at most 300 characters.
 
-Measured on the 48 evaluation queries (`docs/benchmarks.md`, section on element points), against the hybrid chunk profile (dense with title and headings, plus BM25):
-- Figure and table points alone, on figure and table queries, raised recall@1 from 0.500 to 0.875 (8 queries) and from 0.600 to 1.000 (5 queries), with captions and table text alone; descriptions changed nothing there.
-- Equation points alone did not beat chunks on equation queries (MRR 0.746 against 0.761, recall@10 0.842 against 0.947), and needed descriptions to get there (LaTeX alone: MRR 0.573).
-- Folding element descriptions into the chunk vector gave the best hybrid result (recall@1 0.750 against 0.667, MRR 0.858 against 0.805), but the same vector alone was worse than the plain dense one; one query moves recall by 0.021.
-- Fusing element vectors into the hybrid profile changed results by about one query.
+The equation text of the design session, `{description}. Equation: {LaTeX}. Context: {headings} — {sentence before}`, is `parts = ["description", "content"]` with `context = ["headings", "preceding"]`. Its variant with LaTeX only in the keyword vector is a second vector definition, not new code. A dense element vector never embeds bare LaTeX alone: `parts = ["content"]` on an equation vector without a `description` part fails at load. A BM25 vector may.
 
-Nothing becomes a default: the element vectors stay commented examples in `config init` (D6: no element profiles), and the `elements` target stays opt-in. Caption-only figure and table vectors need no enrichment, which makes them the cheapest element vectors to keep.
+### D7. Grouped search
+
+A profile that prefetches any element vector returns chunks:
+1. **One request.** The prefetches (one per vector, each with its own `candidates`, which gives each point kind a quota) are fused by weighted RRF, and the fused list is grouped by `index.chunk_id` with Qdrant's query groups (`/points/query/groups`): `limit` groups of up to three hits each. Checked on Qdrant 1.20: grouping applies after nested, weighted prefetches.
+2. **Parents.** Chunks whose own point is not among their group's hits are fetched by ID in one call.
+3. **Rerank** (when configured) scores the chunk text composed from the rerank `text` parts, which gain `element_descriptions`; bare elements never reach the reranker.
+4. **Hit.** A chunk hit as today, plus `matched`: the elements among its group's hits (kind, labels, content, description, page) with, for figures and tables, the image resource URI. The model sees why a chunk was returned and can open the figure.
+
+A group's score is its best member's fused score, or the reranker's score after reranking. `group_by_item` still applies, after the chunk grouping. Profiles without element prefetches are unchanged and their hits have no `matched`.
+
+### D8. Named chat models
+
+Chat endpoints become named like embedding endpoints:
+- `[models.NAME]`: `base_url`, `model` (required), `api_key_env`, `vision` (default false), `concurrency` (1–64, default 4), `timeout_seconds` (default 120) and `price` (`input`, `output`, `cached`, `cache_write`).
+- `[enrichment.TARGET]`, one table per target, `TARGET` from `context`, `equations`, `figures`, `tables`: `model` (required, a `[models.*]` name) and `window_chars` (the surrounding text given to the model; default 6,000 for `context`, 1,500 for the element targets). A target is enabled by its table; with no tables, enrichment is disabled.
+- The former flat `[enrichment]` keys fail loading. The configuration of this tool may break; no migration hint is given.
+
+### D9. Prompts and the description cache
+
+Prompts are built in and versioned, as now: there is little prompt engineering to expect, and a configurable prompt would key the cache by its text.
+- **Equations:** the LaTeX run, the surrounding text and the heading path; the answer states what the equations express and what each symbol means, in plain sentences without LaTeX.
+- **Figures:** the image crop (a vision model), the caption and the surrounding text; the answer gives the chart type, axes and units, key values and trends, and questions the figure answers.
+- **Tables:** the table text and caption; the answer says what the table compares and its main finding.
+- **Context:** unchanged.
+
+The cache key is the target, model, prompt version and a hash of the inputs (including the image bytes), so indexes share descriptions and a model change regenerates only its target. The fingerprint covers each enabled target's model and prompt version.
+
+### D10. Figure image vectors
+
+`type = "image"` on a `figure`-level vector embeds the figure's crop from the MinerU result ZIP through an endpoint with `image = true`; the query is embedded as text by the same endpoint and model. A figure point holds both its text vector and its image vector, so the profile prefetches each. Image tokens and their cost are recorded in `index.usage` like text tokens.
+
+### D11. The evaluation set
+
+The answer unit is the chunk, since grouped search returns chunks: the query fields `item_key` or `attachment_key`, `pages` and `contains` keep their meaning, and phase 1's element-level matching goes away. The format gains:
+- **Several relevant passages** per query, each optionally graded (`grade` 1–3, default 1), for nDCG with graded relevance; a query's first relevant hit gives its MRR.
+- **`element`** (optional, e.g. `"equation 3"`, `"figure 2"`): reported separately as the share of queries whose element is in a relevant hit's `matched`.
+- **`split`** (`dev` or `test`, default `dev`) and `index eval --split`: tune on `dev`, confirm on `test`.
+
+A guide in the advanced documentation (`docs/evaluation.md`) covers writing queries from reading the papers rather than from the index, LLM-drafted queries and their bias toward the text's own wording, query kinds and plain-text queries that guard against element prefetches pushing good chunks down, graded labels, the run-to-run noise measured so far (about one query at rank 1), how many queries a difference needs before it means something, ablating one change at a time, and keeping the query file private.
+
+## Phase 1 record
+
+Element points were built before this design and measured on the 48 evaluation queries against the hybrid chunk profile:
+- Figure and table points alone, on figure and table queries, raised recall@1 from 0.500 to 0.875 (8 queries) and from 0.600 to 1.000 (5 queries), from captions and table text alone.
+- Equation points alone did not beat chunks (MRR 0.746 against 0.761) and needed descriptions to get there (LaTeX alone: 0.573).
+- Folding element descriptions into the chunk vector gave the best hybrid result (recall@1 0.750 against 0.667, MRR 0.858 against 0.805).
+- Fusing element vectors into the hybrid profile without grouping changed results by about one query: element hits competed with the chunks that hold them, which D7 removes.
 
 ## Risks
 
-- **Cost:** per-element enrichment multiplies LLM calls by the number of elements. The `elements` target is opt-in, and its eval decides whether it stays.
-- **Provider drift:** provider APIs change, and adapters are small and tested with httpmock plus one live smoke test each.
-- **Storage:** an image vector adds one dense vector per figure, small next to the chunk vectors.
+- **Cost:** element descriptions multiply chat requests by the number of elements (about 125 for 8 papers in phase 1); figure descriptions send images. Targets are opt-in per kind, and each phase's measurement decides what stays.
+- **Crowding:** element prefetches can push good chunks down on plain-text queries. Per-kind quotas, rank fusion and the plain-text queries of the evaluation set guard against it.
+- **Small evaluation set:** the phase 1 differences are a few queries; decisions wait for the larger set.
+- **Provider drift:** request shapes are tested with httpmock; one live smoke test per provider shape when a key is available.
