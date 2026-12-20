@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.16.0](https://github.com/kunzaatko/laboro/compare/v0.15.0...v0.16.0) - 2026-12-20
+
+### Features
+- *(cache)* Key caches and fingerprints by model, not provider by [@kunzaatko](https://github.com/kunzaatko)
+- *(config)* Model = { id, cache_as } shares caches across names and providers by [@kunzaatko](https://github.com/kunzaatko)
+
 ## [0.15.0](https://github.com/kunzaatko/laboro/compare/v0.14.0...v0.15.0) - 2026-12-20
 
 ### Features
