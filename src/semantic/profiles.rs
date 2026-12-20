@@ -348,7 +348,6 @@ pub(crate) struct RetrievalProfile {
     /// Present exactly when there are several prefetches.
     pub(crate) fusion: Option<Fusion>,
     pub(crate) rerank: Option<RerankStage>,
-    pub(crate) group_by_item: bool,
     pub(crate) documents: Option<DocumentsStage>,
 }
 

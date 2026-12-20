@@ -337,7 +337,6 @@ pub(crate) fn compile_documents(
         fusion: None,
         filter: None,
         limit: stage.candidates,
-        group_by: None,
     }))
 }
 
@@ -361,7 +360,6 @@ pub(crate) fn compile(
         fusion: profile.fusion.clone(),
         filter: None,
         limit: wanted,
-        group_by: profile.group_by_item.then(|| ITEM_KEY.to_owned()),
     })
 }
 
@@ -760,7 +758,7 @@ mod tests {
         use crate::semantic::profiles::{
             Bm25Config, Composition, DocumentsStage, IndexConfig, Prefetch, RerankStage, VectorConfig,
         };
-        use crate::semantic::qdrant::{Fusion, query_groups, query_points};
+        use crate::semantic::qdrant::{Fusion, query_points};
 
         fn profiles() -> Profiles {
             let vector = |name: &str, kind: VectorKind, composition: Composition| {
@@ -824,7 +822,6 @@ mod tests {
                     .collect(),
                 fusion: (prefetch.len() > 1).then_some(Fusion::RRF),
                 rerank: None,
-                group_by_item: false,
                 documents: None,
             }
         }
@@ -877,7 +874,7 @@ mod tests {
         }
 
         #[test]
-        fn single_prefetch_queries_its_vector_directly_and_groups_by_item() {
+        fn single_prefetch_queries_its_vector_directly() {
             let profiles = profiles();
             let embedded = embedded();
             let inputs = QueryInputs {
@@ -886,22 +883,17 @@ mod tests {
                 filter: None,
                 items: None,
             };
-            let papers = RetrievalProfile {
-                group_by_item: true,
-                ..profile(&[("paper", 50, Level::Document)])
-            };
+            let papers = profile(&[("paper", 50, Level::Document)]);
             let query = compile(&profiles, &papers, &inputs, 5).expect("compiles");
             assert_eq!(query.fusion, None);
-            assert_eq!(query.group_by.as_deref(), Some("zotero.parent_item.key"));
             assert_eq!(query.branches[0].input, VectorValue::Dense(vec![0.0, 1.0]), "the other endpoint");
             assert_eq!(
                 query.branches[0].filter.as_ref().map(|filter| filter.must.clone()),
                 Some(vec![level_condition(Level::Document)])
             );
-            let request = query_groups("c", &query, "zotero.parent_item.key");
+            let request = query_points("c", &query);
             assert_eq!(request.using.as_deref(), Some("paper"));
-            assert_eq!(request.group_by, "zotero.parent_item.key");
-            assert_eq!((request.group_size, request.limit), (Some(1), Some(5)));
+            assert_eq!(request.limit, Some(5));
             assert!(request.prefetch.is_empty());
         }
 
