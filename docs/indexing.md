@@ -386,7 +386,7 @@ numbers to readable units (`1.3K tokens`, `19.5 MiB`, `80%`, `$0.0016`); the
 rows carry the change symbols of [dry runs](#dry-runs). Titles, labels,
 outcomes and symbols are styled on a terminal only; `NO_COLOR` turns colours
 off and `CLICOLOR_FORCE=1` keeps them when piped. `--color never` and
-`--color always` override both, for every command.
+`--color always` override both.
 
 Warnings, errors and notes share one form, a level marker and the message,
 each on its own line; during a live display they print above the bars:
@@ -396,17 +396,10 @@ warning: main: refused to delete 14 attachments; rerun with --force if intended
 error: no Zotero item matches 'Missing title'
 ```
 
-Only errors are logged by default. Each `-v` raises the level of Laboro's own
-logs: `-v` warnings, `-vv` info, `-vvv` debug, `-vvvv` trace; other crates log
-warnings at most. `RUST_LOG`, when set, decides alone (for example
-`RUST_LOG=laboro=debug,reqwest=debug`). Log lines take the same form
-(`debug: …`).
+Only errors are logged by default. `-v` adds warnings, `-vv` info, `-vvv`
+debug, `-vvvv` trace (other crates stay at warnings); `RUST_LOG` overrides.
 
-`-q` (`--quiet`) leaves only problems and results, for scripts and scheduled
-runs: no configuration header, live display, notes, unchanged or successful
-rows, summary or spend lines. Errors, warnings, failed rows and everything a
-command writes to stdout (dry-run plans, `--json` output, search hits) stay,
-and the exit status is the same:
+`-q` keeps only errors, warnings, failed rows and stdout, for scripts:
 
 ```bash
 laboro -q index sync --all || echo "some attachments failed"
