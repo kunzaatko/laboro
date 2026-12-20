@@ -7,16 +7,16 @@
 
 ## 2. Evaluation set and guide (D11)
 
-- [ ] 2.1 Query format: several relevant passages with optional `grade`, `element`, `split`; `index eval --split`; metrics with graded relevance and the element share.
-- [ ] 2.2 `docs/evaluation.md` in the advanced documentation (D11 topics); benchmarks page links it.
+- [x] 2.1 Query format: several relevant passages with optional `grade`, `element`, `split`; `index eval --split`; metrics with graded relevance and the element share.
+- [x] 2.2 `docs/evaluation.md` in the advanced documentation (D11 topics); benchmarks page links it.
 
 ## 3. Hierarchy (D4–D7)
 
-- [ ] 3.1 `index.chunk_id` on chunk and element points with a keyword payload index; drop `element.chunk_ordinal`.
-- [ ] 3.2 Equation runs and `labels` (D5); context part `preceding`; dense equation vectors require a `description` part (D6).
-- [ ] 3.3 Grouped search: query groups by `index.chunk_id`, parent fetch, `matched` on chunk hits, `group_by_item` after grouping; remove standalone element hits.
-- [ ] 3.4 Rerank text part `element_descriptions`.
-- [ ] 3.5 Measure: hybrid chunk profile against the same plus equation, figure and table prefetches, grouped, with and without rerank.
+- [x] 3.1 `index.chunk_id` on chunk and element points with a keyword payload index; drop `element.chunk_ordinal`.
+- [x] 3.2 Equation runs and `labels` (D5); context part `preceding`; dense equation vectors require a `description` part (D6).
+- [x] 3.3 Grouped search: groups by `index.chunk_id` (in Laboro, see D7 as built), parent fetch, `matched` on chunk hits, `group_by_item` after grouping; remove standalone element hits.
+- [x] 3.4 Rerank text part `element_descriptions`.
+- [ ] 3.5 Measure: hybrid chunk profile against the same plus equation, figure and table prefetches, grouped, with and without rerank. Without rerank measured (Phase 3 results); rerank open: no local reranker was available.
 
 ## 4. Enrichment per target (D8–D9)
 

@@ -10,7 +10,6 @@ expression: "serde_json::to_string_pretty(&element).expect(\"json\")"
       0.9,
       0.6
     ],
-    "chunk_ordinal": 1,
     "content": "Figure 5. Error by method.",
     "description": "Plots the error of each method.",
     "heading_path": [
@@ -18,17 +17,20 @@ expression: "serde_json::to_string_pretty(&element).expect(\"json\")"
     ],
     "image": "images/fig5.jpg",
     "kind": "figure",
-    "label": "5",
+    "labels": [
+      "5"
+    ],
     "ordinal": 2,
     "page": 4
   },
   "index": {
-    "chunker_version": "4",
+    "chunk_id": "0b5d2f8e-6a8f-5f8e-9d43-2c1a7e3b9f10",
+    "chunker_version": "5",
     "fingerprint": "deadbeef",
     "indexed_at": "2026-01-02T03:04:05Z",
     "level": "figure",
     "parent_hash": "4793c070a3c97b9ace38205e9ea2457a1d10d33f2fcdf9472543d386ec78dcbb",
-    "payload_version": "6",
+    "payload_version": "7",
     "usage": {
       "enrichment": {
         "input_tokens": 2100,

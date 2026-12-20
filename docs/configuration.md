@@ -146,15 +146,21 @@ letters, digits, `-` and `_`.
       chunk (default all kept types). `element_descriptions` adds one line per
       described equation, figure and table of the chunk (enrichment target
       `elements`).
-    - `level = "equation"`, `"figure"` or `"table"` gives one point per display
-      equation, figure (MinerU `image` and `chart` blocks, panels joined with
-      their labelled caption) or table of a PDF: `parts` lists what of the
-      element is embedded (`content`: the LaTeX, the captions, or the table
-      with its caption; `description`: its LLM description from the
-      enrichment target `elements`; default both, in this order), and
-      `context` the lines before it (`title`, `abstract`, `headings`; default
-      none). An element without text (an image-only equation, a figure without
-      a caption) gets no point.
+    - `level = "equation"`, `"figure"` or `"table"` gives one point per run of
+      consecutive display equations, figure (MinerU `image` and `chart`
+      blocks, panels joined with their labelled caption) or table of a PDF,
+      linked to the chunk that holds it: `parts` lists what of the element is
+      embedded, in the given order (`content`: the LaTeX, the captions, or the
+      table with its caption; `description`: its LLM description from the
+      enrichment target `elements`; default `["content", "description"]`), and
+      `context` the lines before it (`title`, `abstract`, `headings`, and
+      `preceding`, the sentence before the element in its chunk, at most 300
+      characters; default none). A dense equation vector must include
+      `description`, since LaTeX alone embeds poorly; a BM25 vector may index
+      the LaTeX alone. An element without text (an image-only equation, a
+      figure without a caption) gets no point. A profile that searches element
+      vectors returns their chunks (see
+      [Search](search.md#equations-figures-and-tables)).
     - `level = "document"` gives one point per Zotero item, composed from
       `fields`: Zotero fields of the item (default `title` and `abstractNote`),
       plus `creators`, `year` and `tags`.

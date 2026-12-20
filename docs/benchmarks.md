@@ -9,7 +9,9 @@ of the OpenSpec changes in
 [`openspec/changes/archive/`](https://github.com/kunzaatko/laboro/tree/trunk/openspec/changes/archive),
 and each table names its source. They are small, single-machine measurements:
 read them as evidence for the defaults, not as guarantees for your library, and
-measure your own with [`index eval`](indexing.md#index-eval).
+measure your own with [`index eval`](indexing.md#index-eval);
+[Evaluation](evaluation.md) explains how to write a query set for it and how
+large a difference has to be to mean something.
 
 ## MinerU tiers
 
@@ -97,7 +99,8 @@ rank is the rank of the first hit from the right item and pages.
   counting 0 (since the retrieval profiles).
 
 With 48 queries, **one query moves recall@k by 0.021**, so differences of one
-or two queries are noise.
+or two queries are noise (see [how many queries a difference
+needs](evaluation.md#how-many-queries-a-difference-needs)).
 
 !!! note "The query set is private"
 
@@ -222,6 +225,45 @@ on the same queries:
   between 0.17 and 0.31 over three runs); search one element kind per profile.
 - **Run-to-run variation:** the baseline moved by one query at rank 1 over
   three runs (0.667 to 0.688), as before.
+
+### Grouped element search
+
+*Source: `hierarchical-points` change, phase 3, 2026-12-20. The papers and
+queries of the element points above, re-indexed with equation runs (52 runs
+where there were 57 single equations) and `index.chunk_id`. Element
+descriptions as above. Element vectors: equations dense over description and
+LaTeX with headings and the preceding sentence as context, plus BM25 over the
+LaTeX; figures and tables dense over description and content. Each element
+prefetch takes 20 candidates next to the baseline's two chunk prefetches of 50.
+No rerank: no local reranker was available. Two runs.*
+
+A profile with element prefetches now returns the chunk that holds a matched
+element (see [Search](search.md#equations-figures-and-tables)), so a hit counts
+as for chunks.
+
+| Profile | recall@1 | recall@5 | recall@10 | recall@20 | MRR | nDCG@10 | latency (mean) |
+|---|---|---|---|---|---|---|---|
+| baseline (chunks, dense + BM25) | 0.646 / 0.667 | 0.979 | 0.979 | 1.000 | 0.794 / 0.805 | 0.840 / 0.848 | 39–42 ms |
+| + equation prefetches | 0.646 / 0.625 | 0.979 | **1.000** | 1.000 | 0.790 / 0.778 | 0.843 / 0.834 | 50–52 ms |
+| + figure and table prefetches | 0.646 / 0.667 | 0.958 | 0.979 | 1.000 | 0.787 / 0.795 | 0.834 / 0.840 | 49–51 ms |
+| + all four | 0.583 / 0.646 | 0.958 | 0.979 | 1.000 | 0.756 / 0.784 | 0.811 / 0.832 | 57 ms |
+
+Values are run 1 / run 2 where they differ.
+
+- **No element prefetch beats the baseline.** Every difference is within the
+  run-to-run variation, which moved the baseline itself by one query at rank 1.
+- **Equation prefetches recover the hardest equation query** (rank 11 to 4)
+  and bring equation recall@10 from 0.947 to 1.000, but move some rank-1 hits
+  to rank 2.
+- **Figure and table prefetches add nothing** on these queries: the baseline
+  already finds every figure and table query in its top 10, and a group is
+  scored by its best point, so an element first in its one list fuses to 0.5,
+  below a chunk that both chunk lists rank high.
+- **Scoring a group by the sum of its points** (tried once, not built) lifted
+  table queries to recall@1 1.000 and figure queries to 0.625, but pushed
+  notation queries down to 0.333 and the overall recall@1 to 0.583.
+- Element prefetches stay commented out in the sample configuration until a
+  larger query set (see [Evaluation](evaluation.md)) shows a difference.
 
 ### Chunking
 

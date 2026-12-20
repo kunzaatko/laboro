@@ -16,7 +16,7 @@ use crate::semantic::profiles::Level;
 use crate::zotero::indexing_source::LibraryIdentity;
 
 /// Bumped whenever the payload layout changes in a way that needs a re-index.
-pub(crate) const PAYLOAD_VERSION: &str = "6";
+pub(crate) const PAYLOAD_VERSION: &str = "7";
 
 /// Fixed application namespace for UUIDv5 point IDs. Never change it.
 const POINT_NAMESPACE: Uuid = Uuid::from_u128(0x6f1b_5c2e_8a4d_4f3b_9c71_2d5e_0a7b_4c19);
@@ -128,6 +128,9 @@ pub(crate) struct IndexStamp<'a> {
     pub(crate) indexed_at: &'a str,
     /// What the point cost to make ([`crate::semantic::usage::point_usage`]).
     pub(crate) usage: &'a Value,
+    /// The point ID of the chunk an attachment's point belongs to (its own, for a chunk); `None`
+    /// for document points.
+    pub(crate) chunk_id: Option<&'a str>,
 }
 
 /// Composes the five-root payload (`zotero.parent_item`, `zotero.attachment`,
@@ -161,6 +164,10 @@ pub(crate) fn compose_payload(
         if !chunk.references.is_empty() {
             object.insert("references".into(), json!(chunk.references));
         }
+        let descriptions = crate::semantic::profiles::element_descriptions(chunk);
+        if !descriptions.is_empty() {
+            object.insert("element_descriptions".into(), json!(descriptions));
+        }
         if let Some(enrichment) = chunk.enrichment.as_deref().filter(|text| !text.is_empty()) {
             object.insert("enrichment".into(), json!(enrichment));
         }
@@ -180,6 +187,7 @@ pub(crate) fn compose_payload(
 fn attachment_index_root(level: Level, parent_item: &Value, links: &AttachmentLinks, stamp: &IndexStamp<'_>) -> Value {
     json!({
         "level": level.as_str(),
+        "chunk_id": stamp.chunk_id,
         "fingerprint": stamp.fingerprint,
         "parent_hash": parent_hash(parent_item, &links.shared()),
         "chunker_version": crate::semantic::mineru::chunker::CHUNKER_VERSION,
@@ -190,7 +198,8 @@ fn attachment_index_root(level: Level, parent_item: &Value, links: &AttachmentLi
 }
 
 /// Composes the five-root payload (`zotero.parent_item`, `zotero.attachment`, `element`, `index`,
-/// `links`) of one element; `chunk` is the chunk holding it, whose heading path it shares.
+/// `links`) of one element; `chunk` is the chunk holding it, whose heading path it shares and whose
+/// point ID is the stamp's `chunk_id`.
 pub(crate) fn compose_element_payload(
     parent_item: &Value,
     attachment: &Value,
@@ -204,12 +213,11 @@ pub(crate) fn compose_element_payload(
         "content": element.content,
         "page": element.page,
         "heading_path": chunk.heading_path,
-        "chunk_ordinal": element.chunk_ordinal,
+        "labels": element.labels,
         "ordinal": element.ordinal,
     });
     if let Some(object) = root.as_object_mut() {
         for (key, value) in [
-            ("label", element.label.as_deref().map(|label| json!(label))),
             ("image", element.image.as_deref().map(|image| json!(image))),
             ("bbox", element.bbox.map(|bbox| json!(bbox))),
             ("description", element.description.as_deref().filter(|text| !text.is_empty()).map(|text| json!(text))),
@@ -442,6 +450,7 @@ mod tests {
             fingerprint: "deadbeef",
             indexed_at: "2026-01-02T03:04:05Z",
             usage: &USAGE,
+            chunk_id: Some("0b5d2f8e-6a8f-5f8e-9d43-2c1a7e3b9f10"),
         }
     }
 
@@ -468,7 +477,10 @@ mod tests {
         let payload = compose_document_payload(
             &json!({"key": "PARENT01", "title": "A Paper", "abstractNote": "Means."}),
             &links,
-            &stamp(),
+            &IndexStamp {
+                chunk_id: None,
+                ..stamp()
+            },
         );
         assert!(payload["zotero"].get("attachment").is_none() && payload.get("chunk").is_none());
         insta::assert_snapshot!("document-point-payload", serde_json::to_string_pretty(&payload).expect("json"));
@@ -480,8 +492,10 @@ mod tests {
         let attachment = json!({"key": "ABCD2345", "content_type": "application/pdf"});
         let figure = Element {
             kind: RefKind::Figure,
-            label: Some("5".into()),
+            labels: vec!["5".into()],
             content: "Figure 5. Error by method.".into(),
+            anchor: "Figure 5. Error by method.".into(),
+            preceding: "Figure 5 compares the methods.".into(),
             image: Some("images/fig5.jpg".into()),
             page: 4,
             bbox: Some([0.1, 0.2, 0.9, 0.6]),

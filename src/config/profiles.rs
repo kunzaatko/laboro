@@ -173,16 +173,22 @@ fn vector(
     let context = distinct(&key("context"), raw.context.as_deref().unwrap_or_default())?;
     // Context lines each level can compose.
     let context_parts: &[ContextPart] = match raw.level {
-        Level::Chunk | Level::Document => &[],
+        Level::Chunk => &[
+            ContextPart::Title,
+            ContextPart::Abstract,
+            ContextPart::Headings,
+            ContextPart::Enrichment,
+            ContextPart::ElementDescriptions,
+            ContextPart::References,
+        ],
+        Level::Document => &[],
         Level::Equation | Level::Figure | Level::Table => {
-            &[ContextPart::Title, ContextPart::Abstract, ContextPart::Headings]
+            &[ContextPart::Title, ContextPart::Abstract, ContextPart::Headings, ContextPart::Preceding]
         }
     };
-    if raw.level != Level::Chunk
-        && let Some(part) = context.iter().find(|part| !context_parts.contains(part))
-    {
+    if let Some(part) = context.iter().find(|part| !context_parts.contains(part)) {
         return Err(invalid(format!(
-            "{}: {:?} is a chunk context line; {level} vectors take {}",
+            "{}: {:?} is not a context line of {level} vectors, which take {}",
             key("context"),
             part.as_str(),
             context_parts.iter().map(|part| part.as_str()).collect::<Vec<_>>().join(", ")
@@ -229,9 +235,21 @@ fn vector(
             if parts.is_empty() {
                 return Err(invalid(format!("{} must list content, description or both", key("parts"))));
             }
+            distinct(&key("parts"), &parts)?;
+            // LaTeX alone embeds poorly; keyword vectors may still index it.
+            if raw.level == Level::Equation
+                && raw.r#type == VectorTypeRaw::Dense
+                && !parts.contains(&ElementPart::Description)
+            {
+                return Err(invalid(format!(
+                    "{}: a dense equation vector must embed the description (add \"description\"); only a bm25 \
+                     vector may index the LaTeX alone",
+                    key("parts")
+                )));
+            }
             Composition::Element {
                 level: raw.level,
-                parts: distinct(&key("parts"), &parts)?,
+                parts,
                 context,
             }
         }

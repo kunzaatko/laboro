@@ -33,7 +33,9 @@ expression: "summary(&chunk_document(&synthetic, &ChunkingConfig::default()), 40
         "content": "\\bar{x} = \\frac{1}{n} \\sum_{i=1}^{n} x_i \\tag{1}",
         "image": null,
         "kind": "equation",
-        "label": "1",
+        "labels": [
+          "1"
+        ],
         "ordinal": 0,
         "page": 1
       }
@@ -102,7 +104,9 @@ expression: "summary(&chunk_document(&synthetic, &ChunkingConfig::default()), 40
         "content": "(a) Bias\nFigure 1. Bias of the sample mean.",
         "image": "images/page_2_chart_0.jpg",
         "kind": "figure",
-        "label": "1",
+        "labels": [
+          "1"
+        ],
         "ordinal": 1,
         "page": 3
       }
@@ -133,7 +137,9 @@ expression: "summary(&chunk_document(&synthetic, &ChunkingConfig::default()), 40
         "content": "Table 1. Simulation error.\n| n | Error | Error |\n| --- | --- | --- |\n| n | mean | sd |\n| 10 | 0.1 | 0.2 |",
         "image": null,
         "kind": "table",
-        "label": "1",
+        "labels": [
+          "1"
+        ],
         "ordinal": 2,
         "page": 3
       }

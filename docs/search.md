@@ -39,11 +39,11 @@ A profile has these keys:
 |---|---|
 | `description` | Required. Tells a model when to pick the profile; it goes into the server instructions. |
 | `index` | Required. The `[indexes.NAME]` to search. |
-| `prefetch` | Required. One or more `{ vector = "NAME", candidates = 50 }`: each vector of the index is searched for up to `candidates` points (1–1000, at least the requested limit). A vector's level decides which points are searched: chunk, equation, figure, table or document. |
+| `prefetch` | Required. One or more `{ vector = "NAME", candidates = 50 }`: each vector of the index is searched for up to `candidates` points (1–1000, at least the requested limit). A vector's level decides which points are searched: chunk, equation, figure, table or document. With an equation, figure or table vector, the profile returns [chunks grouped with their elements](#equations-figures-and-tables). |
 | `fusion` | `rrf` or `dbsf`; required with several prefetches, not allowed with one. |
 | `rrf_k` | The RRF constant; Qdrant's default when unset. |
 | `rrf_weights` | With `fusion = "rrf"`: one positive weight per prefetch, in prefetch order; equal weights when unset. |
-| `group_by_item` | `true` returns at most one hit per Zotero item. |
+| `group_by_item` | `true` returns at most one hit per Zotero item (after the grouping by chunk, in a profile that searches elements). |
 | `documents` | `{ vector = "NAME", candidates = 10 }`: a [two-step search](#two-step-search). |
 | `rerank` | `{ reranker = "NAME", candidates = 50, text = [...], min_relevance = 0.3 }`: [rerank](#rerank) the fused candidates, dropping those below the [threshold](#relevance-threshold). |
 
@@ -67,6 +67,37 @@ lists:
 On the evaluation set, DBSF and `candidates = 100` differed from RRF with 50 by
 one query's rank, and `rrf_k = 60` was worse (see
 [Benchmarks](benchmarks.md#hybrid-search)).
+
+### Equations, figures and tables
+
+Element vectors (`level = "equation"`, `"figure"` or `"table"`, see
+[Chunking](chunking.md#equations-figures-and-tables)) let a question match an
+equation by its description, a figure by its caption or a table by its rows.
+A profile that prefetches one still returns passages: every element point
+carries the ID of the chunk that holds it (`index.chunk_id`). Laboro asks for
+every fused point (the sum of the prefetches' `candidates`) and groups them by
+that ID in fused order, up to three points per chunk. Each
+group becomes the hit of its chunk, scored by its best point, and the elements
+among its points are listed in the hit's `matched`; a chunk whose own point was
+not among them is fetched by ID. So an equation that matches leads to the
+passage that introduces and explains it, and the reranker reads that passage.
+
+```toml
+[retrieval.hybrid]
+description = "General questions about the content of papers, including equations, figures and tables."
+index = "main"
+prefetch = [
+  { vector = "body", candidates = 50 },
+  { vector = "keywords", candidates = 50 },
+  { vector = "equations", candidates = 20 },   # a quota per point kind
+  { vector = "figures", candidates = 20 },
+]
+fusion = "rrf"
+```
+
+Each prefetch's `candidates` is its quota: a small one keeps element matches
+from crowding out passages on questions about prose. Profiles without element
+vectors are unchanged and their hits have no `matched`.
 
 ### Two-step search
 
@@ -95,8 +126,11 @@ concurrency = 1            # requests in flight
 A profile's `rerank = { reranker = "bge", candidates = 50 }` fetches
 `candidates` hits, sends their text to the reranker and returns the best by its
 relevance score. `text` chooses what the reranker reads, in order, from
-`title`, `abstract`, `headings` and `text` (default `title`, `headings`,
-`text`). A reranker reads every candidate in full, so it adds latency in
+`title`, `abstract`, `headings`, `element_descriptions` (the descriptions of
+the chunk's equations, figures and tables, when enriched with the `elements`
+target) and `text` (default `title`, `headings`, `text`). It always reads
+passages or papers: in a profile that searches elements, the chunks they
+belong to. A reranker reads every candidate in full, so it adds latency in
 proportion to `candidates`: with `bge-reranker-v2-m3` (4-bit) in
 `llama-server` on a laptop, 50 candidates took about 8 seconds per query. On
 the evaluation set it raised recall@1 from 0.69 to 0.81 (see
@@ -181,24 +215,23 @@ Each hit has:
 - `score`: from the profile's last stage: cosine similarity (one dense
   prefetch), BM25 score (one BM25 prefetch), fused score, or the reranker's
   relevance score. Compare scores only within one response;
-- `level`: `chunk` (a passage), `equation`, `figure` or `table` (an element of
-  a PDF) or `document` (a paper);
+- `level`: `chunk` (a passage) or `document` (a paper);
 - `item_key`, `title`, `creators`, `year`, `item_type`: the parent item, ready
   to cite, and to fetch in full with `zotero_get_items`;
 - `abstract`: the item's abstract, on document hits;
-- `attachment_key`, `heading_path` and `pages`: where the passage or element
-  is;
+- `attachment_key`, `heading_path` and `pages`: where the passage is;
 - `text`: the chunk text (chunk hits);
-- `element`: `kind`, `label`, `content` (the LaTeX, the caption, or the table),
-  `description` (when enriched with the `elements` target), `page` and
-  `chunk_ordinal` (element hits);
+- `matched`: in a profile that searches equations, figures or tables, those of
+  the chunk that matched the query: `kind`, `labels`, `content` (the LaTeX, one
+  equation per line, the caption, or the table), `description` (when enriched
+  with the `elements` target), `page`, and for figures and tables the `image`
+  resource URI;
 - `references`: equations, figures and tables elsewhere in the document that the
   text cites ("Eq. (3)", "Figure 2"), with their LaTeX or caption and page;
-- `resources`: `laboro://` URIs of the hit's pages (as Markdown) and images (a
-  figure's or table's own image on element hits), readable through MCP
-  `resources/read`;
-- `section`: the `laboro://` URI of the section that holds the passage or
-  element, when its extraction is cached (chunk and element hits);
+- `resources`: `laboro://` URIs of the hit's pages (as Markdown) and images,
+  readable through MCP `resources/read`;
+- `section`: the `laboro://` URI of the section that holds the passage, when
+  its extraction is cached (chunk hits);
 - `attachments`: the item's PDF attachments with the URI of their outline
   (document hits). Sections and outlines are explained in
   [Reading documents](mcp-clients.md#reading-documents);

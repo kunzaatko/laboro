@@ -95,19 +95,34 @@ Element-level vectors (`level = "equation"`, `"figure"` or `"table"`) give one
 point per element of a PDF, built from the same blocks as the chunks, so an
 element and the chunk holding it agree:
 
-- an **equation** is one display equation (MinerU `equation` block) with
-  LaTeX; its `content` is the LaTeX and its `label` the `\tag`;
+- an **equation** is a run of consecutive display equations (MinerU
+  `equation` blocks with LaTeX and no other block between them, as MinerU
+  often splits an aligned system): its `content` is the LaTeX, one block per
+  line, and its `labels` the `\tag`s;
 - a **figure** is an `image` or `chart` block with a caption; panels captioned
   `(a)`, `(b)` before the block whose caption names the figure are joined with
   it, and its `image` is that block's image;
 - a **table** is a `table` block with text; its `content` is the caption, the
   table as Markdown and its footnotes.
 
-A vector composes its `context` lines (`title`, `abstract`, `headings`), a
-blank line, then its `parts`: the `content`, then the `description`, separated
-by a blank line. The point keeps the ordinal of the chunk holding the element,
-so a hit leads back to its passage. Blocks without text (an equation MinerU
-returned only as an image, a captionless panel) make no element.
+`labels` is a list for every kind, numbers without parentheses. Bibliography
+chunks hold no elements.
+
+A vector composes its `context` lines (`title`, `abstract`, `headings`,
+`preceding`), a blank line, then its `parts` in the configured order, separated
+by a blank line. `preceding` is the text just before the element in its chunk,
+from the last sentence boundary and at most 300 characters: for an equation,
+usually the sentence that introduces it ("The loss is defined as"). For
+example, `parts = ["description", "content"]` with
+`context = ["headings", "preceding"]` embeds an equation as its section, the
+sentence before it, its description and its LaTeX. A dense equation vector
+must include the `description`; LaTeX alone embeds poorly (see
+[Benchmarks](benchmarks.md#element-points)), but a BM25 vector may index it.
+
+Every element point records the point ID of the chunk that holds it
+(`index.chunk_id`; the first chunk, for a table split across chunks), so a
+search that matches it returns that chunk. Blocks without text (an equation
+MinerU returned only as an image, a captionless panel) make no element.
 
 For Qwen3 embedding models, leave `document_prefix` empty and keep the default
 `query_prefix`, an instruction for the query side only:

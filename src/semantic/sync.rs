@@ -1399,15 +1399,19 @@ impl Composer<'_> {
                     Source::Element(..) => None,
                 };
                 let usage = usage::point_usage(&valued.usage, spent);
+                let (Source::Chunk(chunk) | Source::Element(chunk, _)) = source;
+                // An element belongs to the chunk holding it: one group key for both.
+                let chunk_id = index::point_id(library, target.attachment_key, fingerprint, chunk.ordinal);
                 let stamp = IndexStamp {
                     fingerprint,
                     indexed_at: &indexed_at,
                     usage: &usage,
+                    chunk_id: Some(&chunk_id),
                 };
                 let (parent, attachment, links) = (target.parent_item, &target.attachment, target.links);
                 let (id, payload) = match source {
                     Source::Chunk(chunk) => (
-                        index::point_id(library, target.attachment_key, fingerprint, chunk.ordinal),
+                        chunk_id.clone(),
                         index::compose_payload(
                             parent,
                             attachment,
@@ -1630,6 +1634,7 @@ impl<S: IndexingSource> Run<'_, S> {
                             fingerprint: &target.fingerprint,
                             indexed_at: &indexed_at,
                             usage: &usage,
+                            chunk_id: None,
                         },
                     ),
                     vectors: valued.vectors,
@@ -2089,14 +2094,22 @@ mod tests {
             let points = results.into_iter().next().expect("one index").expect("points");
             let level = |point: &Point| point.payload["index"]["level"].as_str().unwrap_or_default().to_owned();
             let count = |wanted: &str| points.iter().filter(|point| level(point) == wanted).count();
-            assert_eq!((count("equation"), count("figure")), (12, 2));
+            assert_eq!((count("equation"), count("figure")), (11, 2), "two adjoining equations are one run");
             let chunks = chunk_document(&document::parse(STANDARD).expect("parses"), &ChunkingConfig::default());
             assert_eq!(count("chunk"), chunks.len());
+            let by_id: BTreeMap<&str, &Point> = points.iter().map(|point| (point.id.as_str(), point)).collect();
+            for point in points.iter().filter(|point| level(point) == "chunk") {
+                assert_eq!(point.payload["index"]["chunk_id"].as_str(), Some(point.id.as_str()), "its own ID");
+            }
             for point in points.iter().filter(|point| level(point) == "equation") {
                 let element = &point.payload["element"];
-                let holder = element["chunk_ordinal"].as_u64().and_then(|ordinal| chunks.get(ordinal as usize));
-                let latex = element["content"].as_str().expect("content");
-                assert!(holder.is_some_and(|chunk| chunk.text.contains(latex)), "the chunk holds {latex}");
+                let chunk_id = point.payload["index"]["chunk_id"].as_str().expect("a chunk ID");
+                let holder = by_id.get(chunk_id).map(|chunk| &chunk.payload["chunk"]["text"]);
+                let first = element["content"].as_str().and_then(|latex| latex.lines().next()).expect("content");
+                assert!(
+                    holder.and_then(Value::as_str).is_some_and(|text| text.contains(first)),
+                    "the chunk point holds {first}"
+                );
                 assert_eq!(point.vectors.keys().collect::<Vec<_>>(), ["equations"], "only its level's vectors");
             }
             let ids: BTreeSet<&str> = points.iter().map(|point| point.id.as_str()).collect();

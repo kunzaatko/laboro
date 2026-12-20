@@ -760,8 +760,10 @@ mod tests {
         });
         let element = |kind: RefKind, content: &str| Element {
             kind,
-            label: None,
+            labels: Vec::new(),
             content: content.into(),
+            anchor: String::new(),
+            preceding: String::new(),
             image: None,
             page: 1,
             bbox: None,

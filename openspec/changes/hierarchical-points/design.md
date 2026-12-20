@@ -71,6 +71,15 @@ A profile that prefetches any element vector returns chunks:
 
 A group's score is its best member's fused score, or the reranker's score after reranking. `group_by_item` still applies, after the chunk grouping. Profiles without element prefetches are unchanged and their hits have no `matched`.
 
+**As built: grouping is Laboro's, not Qdrant's** (step 1 could not work). On Qdrant 1.20.3, `/points/query/groups` over a fusion query does not group the fused list: it fuses again for each group it adds, with the points of the groups already taken filtered out of the prefetches, so later groups are ranked by a different fusion. Observed: a point at rank 25 of one prefetch scored 0.522 above a fused 0.5; results changed with `limit`; recall@1 fell from 0.646 to 0.500 and recall@20 from 1.000 to 0.958. Laboro therefore runs the fused query once with `limit` equal to the sum of the prefetches' `candidates` (every point fusion can return), groups the points by `index.chunk_id` in fused order (up to three per group), keeps the first `limit` groups (all of them under `group_by_item`), and then fetches missing parents in one call. It costs one query plus one retrieve, as planned. The existing `group_by_item` on a fusion profile goes through the same Qdrant groups and has the same defect; it is out of this change's scope and filed separately.
+
+Other as-built details:
+- The chunk payload gains `chunk.element_descriptions` (the descriptions of the chunk's elements), so that the rerank `text` part `element_descriptions` reads the point it scores without another lookup.
+- `matched` lists the elements of the group in fused order; `labels` is omitted when an element has none (an unnumbered table).
+- Element `parts` keep their configured order (D6); `context` lines come first in their fixed order (title, abstract, headings, preceding), then the parts, as for chunk vectors, so the design session's text reads `{headings}\n{sentence before}\n\n{description}\n\n{LaTeX}` rather than ending in the context. Chunk vectors reject `preceding`; element vectors reject `enrichment`, `element_descriptions` and `references`.
+- Equation runs join only blocks that follow each other directly in one chunk; a run's box is the union of its blocks.
+- `CHUNKER_VERSION` is bumped with `PAYLOAD_VERSION`, since runs and bibliography change the element output.
+
 ### D8. Named chat models
 
 Chat endpoints become named like embedding endpoints:
@@ -102,7 +111,9 @@ The cache key is the target, model, prompt version and a hash of the inputs (inc
 The answer unit is the chunk, since grouped search returns chunks: the query fields `item_key` or `attachment_key`, `pages` and `contains` keep their meaning, and phase 1's element-level matching goes away. The format gains:
 - **Several relevant passages** per query, each optionally graded (`grade` 1–3, default 1), for nDCG with graded relevance; a query's first relevant hit gives its MRR.
 - **`element`** (optional, e.g. `"equation 3"`, `"figure 2"`): reported separately as the share of queries whose element is in a relevant hit's `matched`.
-- **`split`** (`dev` or `test`, default `dev`) and `index eval --split`: tune on `dev`, confirm on `test`.
+- **`split`** (`dev` or `test`, default `dev`) and `index eval --split` (`dev`, `test` or `all`, default `dev`, so the test queries run only when asked for): tune on `dev`, confirm on `test`.
+
+As built: the first passage stays inline (the former single-target fields), more come as `[[query.relevant]]`; nDCG@10 uses linear gains (the grade) and credits each passage once, at its first hit, so a one-passage query scores `1 / log2(1 + rank)` as before; `element@10` counts relevant hits in the first 10.
 
 A guide in the advanced documentation (`docs/evaluation.md`) covers writing queries from reading the papers rather than from the index, LLM-drafted queries and their bias toward the text's own wording, query kinds and plain-text queries that guard against element prefetches pushing good chunks down, graded labels, the run-to-run noise measured so far (about one query at rank 1), how many queries a difference needs before it means something, ablating one change at a time, and keeping the query file private.
 
@@ -113,6 +124,43 @@ Element points were built before this design and measured on the 48 evaluation q
 - Equation points alone did not beat chunks (MRR 0.746 against 0.761) and needed descriptions to get there (LaTeX alone: 0.573).
 - Folding element descriptions into the chunk vector gave the best hybrid result (recall@1 0.750 against 0.667, MRR 0.858 against 0.805).
 - Fusing element vectors into the hybrid profile without grouping changed results by about one query: element hits competed with the chunks that hold them, which D7 removes.
+
+## Phase 3 results
+
+Measured on 2026-12-20 with the 48 evaluation queries (all `dev`, none with `element`), limit 20, on the phase 1 papers (collection `eval_hier`, 8 attachments: 372 chunks, 52 equation runs where phase 1 had 57 single equations, 57 figures, 12 tables). Chunk vectors: dense `qwen3-embedding:0.6b` (Ollama) over the enriched chunk and BM25 over the text. Element descriptions: the phase 1 `elements` target with `gemma4:e2b`. Element vectors: equation dense (`parts = ["description", "content"]`, `context = ["headings", "preceding"]`) and BM25 over the LaTeX; figure and table dense (`description`, `content`; `title`, `headings`). Profiles: `hybrid` (chunk dense and BM25, 50 each, RRF); `hy-eq` adds the two equation prefetches, `hy-figtab` the figure and table prefetches, `hy-all` all four, 20 candidates each. No rerank: no local reranker was available (none installed, nothing serving), so rerank is measured with phase 5.
+
+| Run | Profile | R@1 | R@5 | R@10 | R@20 | MRR | nDCG@10 | ms (mean / p95) |
+|---|---|---|---|---|---|---|---|---|
+| 1 | hybrid | 0.646 | 0.979 | 0.979 | 1.000 | 0.794 | 0.840 | 39 / 47 |
+| 1 | hy-eq | 0.646 | 0.979 | 1.000 | 1.000 | 0.790 | 0.843 | 50 / 56 |
+| 1 | hy-figtab | 0.646 | 0.958 | 0.979 | 1.000 | 0.787 | 0.834 | 51 / 62 |
+| 1 | hy-all | 0.583 | 0.958 | 0.979 | 1.000 | 0.756 | 0.811 | 57 / 61 |
+| 2 | hybrid | 0.667 | 0.979 | 0.979 | 1.000 | 0.805 | 0.848 | 42 / 47 |
+| 2 | hy-eq | 0.625 | 0.979 | 1.000 | 1.000 | 0.778 | 0.834 | 52 / 59 |
+| 2 | hy-figtab | 0.667 | 0.958 | 0.979 | 1.000 | 0.795 | 0.840 | 49 / 57 |
+| 2 | hy-all | 0.646 | 0.958 | 0.979 | 1.000 | 0.784 | 0.832 | 57 / 62 |
+
+Recall@1 by kind (run 1 / run 2):
+
+| Kind (queries) | hybrid | hy-eq | hy-figtab | hy-all |
+|---|---|---|---|---|
+| equation (19) | 0.632 / 0.632 | 0.632 / 0.579 | 0.632 / 0.632 | 0.526 / 0.632 |
+| notation (9) | 0.667 / 0.778 | 0.667 / 0.667 | 0.667 / 0.778 | 0.556 / 0.667 |
+| figure (8) | 0.500 / 0.500 | 0.500 / 0.500 | 0.500 / 0.500 | 0.500 / 0.500 |
+| table (5) | 0.600 / 0.600 | 0.600 / 0.600 | 0.600 / 0.600 | 0.600 / 0.600 |
+| method (4) | 0.750 / 0.750 | 0.750 / 0.750 | 0.750 / 0.750 | 0.750 / 0.750 |
+| concept (3) | 1.000 / 1.000 | 1.000 / 1.000 | 1.000 / 1.000 | 1.000 / 1.000 |
+
+Equation recall@10 is 0.947 for `hybrid` and `hy-figtab`, 1.000 for `hy-eq`; every other kind is at 1.000 in every profile.
+
+What it says:
+- **No profile beats the baseline.** Every difference is within the run-to-run noise (the baseline itself moved by one query at rank 1 between the two runs). Against `hybrid` per query, `hy-eq` was better on 2–3 queries and worse on 5–7, `hy-figtab` better on none and worse on 4–5.
+- **Equation prefetches recover the hardest equation query** (rank 11 to 4) and lift equation recall@10 to 1.000, but move some rank-1 hits to rank 2, so MRR does not rise.
+- **Figure and table prefetches add nothing here**: the baseline already finds every figure and table query in its top 10, and with the group scored by its best member an element alone in one prefetch fuses to at most 0.5, below a chunk ranked high by both chunk prefetches.
+- **Scoring a group by the sum of its members** (an unbuilt variant, tried once) helped the element kinds (table recall@1 1.000, figure 0.625, equation 0.684) but crowded out notation queries (0.333) and lowered recall@1 overall to 0.583: the crowding risk below, measured.
+- The element-level matching of phase 1 (figure recall@1 0.875) is not comparable: there an element hit counted, here only the chunk it leads to.
+
+Proposed reading, for the user to decide: element prefetches stay opt-in (commented out in the sample), and tasks 4 (descriptions folded into chunks) are measured against `hybrid`. The larger query set, with `element` fields, should repeat this before anything becomes a default.
 
 ## Risks
 

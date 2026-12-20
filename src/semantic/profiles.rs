@@ -82,6 +82,9 @@ pub(crate) enum ContextPart {
     ElementDescriptions,
     /// Resolved cross-references, one line each.
     References,
+    /// Element vectors: the text just before the element in its chunk, from the last sentence
+    /// boundary, at most 300 characters.
+    Preceding,
 }
 
 impl ContextPart {
@@ -93,11 +96,12 @@ impl ContextPart {
             Self::Enrichment => "enrichment",
             Self::ElementDescriptions => "element_descriptions",
             Self::References => "references",
+            Self::Preceding => "preceding",
         }
     }
 }
 
-/// What an element vector embeds of the element, in this order after its context lines.
+/// What an element vector embeds of the element, after its context lines in the configured order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum ElementPart {
@@ -237,9 +241,9 @@ pub(crate) enum Composition {
     Element {
         /// `equation`, `figure` or `table`.
         level: Level,
-        /// Sorted and distinct.
+        /// Distinct, in the configured order.
         parts: Vec<ElementPart>,
-        /// Context lines (title, abstract, headings), sorted and distinct.
+        /// Context lines (title, abstract, headings, preceding), sorted and distinct.
         context: Vec<ContextPart>,
     },
 }
@@ -280,12 +284,12 @@ impl VectorConfig {
             return None;
         };
         let content = chunk.selected_text(blocks.as_deref())?;
-        Some(with_context(context_lines(context, title, abstract_note, chunk), content))
+        Some(with_context(context_lines(context, title, abstract_note, chunk, None), content))
     }
 
     /// The text of an element vector for `element` of `chunk` (the chunk holding it): its context
-    /// lines (title, abstract, headings), then a blank line and the selected parts (content, then
-    /// description), separated by blank lines. `None` when the vector is not of the element's level
+    /// lines (title, abstract, headings, preceding), then a blank line and the selected parts in the
+    /// configured order, separated by blank lines. `None` when the vector is not of the element's level
     /// or selects nothing.
     pub(crate) fn element_text(
         &self,
@@ -312,8 +316,9 @@ impl VectorConfig {
                 ElementPart::Description => element.description.as_deref().and_then(non_empty),
             })
             .collect();
-        (!selected.is_empty())
-            .then(|| with_context(context_lines(context, title, abstract_note, chunk), selected.join("\n\n")))
+        (!selected.is_empty()).then(|| {
+            with_context(context_lines(context, title, abstract_note, chunk, Some(element)), selected.join("\n\n"))
+        })
     }
 
     /// The text of a document vector for an item's `zotero.parent_item` payload: one line per
@@ -349,8 +354,15 @@ impl VectorConfig {
     }
 }
 
-/// The context lines of `chunk` (or of an element it holds), in fixed order, each when non-empty.
-fn context_lines(context: &[ContextPart], title: &str, abstract_note: &str, chunk: &Chunk) -> Vec<String> {
+/// The context lines of `chunk` (or of `element`, which it holds), in fixed order, each when
+/// non-empty.
+fn context_lines(
+    context: &[ContextPart],
+    title: &str,
+    abstract_note: &str,
+    chunk: &Chunk,
+    element: Option<&Element>,
+) -> Vec<String> {
     let mut lines: Vec<String> = Vec::new();
     for part in context {
         match part {
@@ -361,14 +373,24 @@ fn context_lines(context: &[ContextPart], title: &str, abstract_note: &str, chun
             }
             ContextPart::Headings => {}
             ContextPart::Enrichment => lines.extend(chunk.enrichment.as_deref().and_then(non_empty)),
-            ContextPart::ElementDescriptions => lines.extend(chunk.elements.iter().filter_map(|element| {
-                let description = element.description.as_deref().and_then(non_empty)?;
-                Some(format!("{}: {description}", element.heading()))
-            })),
+            ContextPart::ElementDescriptions => lines.extend(element_descriptions(chunk)),
             ContextPart::References => lines.extend(chunk.references.iter().map(|reference| reference.line())),
+            ContextPart::Preceding => lines.extend(element.and_then(|element| non_empty(&element.preceding))),
         }
     }
     lines
+}
+
+/// One line per described element of `chunk`: `Equation (3): description`.
+pub(crate) fn element_descriptions(chunk: &Chunk) -> Vec<String> {
+    chunk
+        .elements
+        .iter()
+        .filter_map(|element| {
+            let description = element.description.as_deref().and_then(non_empty)?;
+            Some(format!("{}: {description}", element.heading()))
+        })
+        .collect()
 }
 
 /// `lines`, a blank line and `content`; `content` alone without lines.
@@ -408,6 +430,9 @@ pub(crate) enum RerankText {
     Title,
     Abstract,
     Headings,
+    /// The descriptions of the chunk's equations, figures and tables, one line each.
+    #[serde(rename = "element_descriptions")]
+    ElementDescriptions,
     Text,
 }
 
@@ -417,6 +442,7 @@ impl RerankText {
             Self::Title => "title",
             Self::Abstract => "abstract",
             Self::Headings => "headings",
+            Self::ElementDescriptions => "element_descriptions",
             Self::Text => "text",
         }
     }
@@ -655,8 +681,10 @@ mod tests {
     fn element(kind: RefKind, content: &str, description: Option<&str>) -> Element {
         Element {
             kind,
-            label: Some("3".into()),
+            labels: vec!["3".into()],
             content: content.into(),
+            anchor: String::new(),
+            preceding: "We minimise the squared error".into(),
             image: None,
             page: 3,
             bbox: None,
@@ -695,6 +723,13 @@ mod tests {
         );
         let descriptions = element_vector(Level::Equation, &[Description], &[]);
         assert_eq!(descriptions.element_text("T", "", &chunk(), &plain), None, "nothing selected, no value");
+        let described_first =
+            element_vector(Level::Equation, &[Description, Content], &[ContextPart::Headings, ContextPart::Preceding]);
+        assert_eq!(
+            described_first.element_text("A Paper", "", &chunk(), &described).as_deref(),
+            Some("2 Methods > 2.1 Data\nWe minimise the squared error\n\nSets x to y.\n\nx = y"),
+            "parts in the configured order, after the preceding text"
+        );
         let figures = element_vector(Level::Figure, &[Content], &[]);
         assert_eq!(figures.element_text("T", "", &chunk(), &described), None, "levels do not mix");
         assert_eq!(both.chunk_text("T", "", &chunk()), None);

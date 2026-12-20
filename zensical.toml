@@ -25,6 +25,9 @@ nav = [
     { "Adding and enriching items" = "items.md" },
     { "MCP clients" = "mcp-clients.md" },
   ] },
+  { "Advanced" = [
+    { "Evaluation" = "evaluation.md" },
+  ] },
   { "Benchmarks" = "benchmarks.md" },
   { "Development" = "https://github.com/kunzaatko/laboro/blob/trunk/CONTRIBUTING.md" },
 ]
