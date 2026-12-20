@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.18.0](https://github.com/kunzaatko/laboro/compare/v0.17.0...v0.18.0) - 2026-12-20
+
+### Features
+- *(progress)* Mark whether each stage has work in hand by [@kunzaatko](https://github.com/kunzaatko)
+
+### Bug Fixes
+- *(enrichment)* Bound answers and chunk texts by [@kunzaatko](https://github.com/kunzaatko)
+- *(progress)* Queue a document's embedding total before its first request by [@kunzaatko](https://github.com/kunzaatko)
+- *(progress)* Leave cache hits out of the time per request by [@kunzaatko](https://github.com/kunzaatko)
+
 ## [0.17.0](https://github.com/kunzaatko/laboro/compare/v0.16.0...v0.17.0) - 2026-12-20
 
 ### Features
