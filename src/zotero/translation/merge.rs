@@ -1,7 +1,8 @@
 //! The enrichment merge (`design.md` D6): fill empty fields, report differing ones.
 //!
 //! A field is filled when the item's type has it, the item's value is empty and the translated
-//! value is not. A differing non-empty value is a conflict and is left alone; values that differ
+//! value is not. A translated field of another type fills the item's field with the same base
+//! field (`proceedingsTitle` → `publicationTitle`), unless the translation has that field itself. A differing non-empty value is a conflict and is left alone; values that differ
 //! only in case, whitespace or (for ISBN) hyphens and order are equal. The item's type never
 //! changes, creators are filled only when the item has none, and bookkeeping, `extra`, tags,
 //! notes, relations and collections are never written.
@@ -94,8 +95,14 @@ fn creator_key(creator: &Value) -> (String, String, String) {
 }
 
 /// Plans the enrichment of `current` (an item's `data` JSON) from `translated` (converted library
-/// item data, possibly of another type); `fields` describes the item's own type.
-pub(crate) fn plan(current: &Value, translated: &Map<String, Value>, fields: ItemTypeFields<'_>) -> MergePlan {
+/// item data, possibly of another type); `fields` describes the item's own type and `source` the
+/// translation's, when the schema knows it.
+pub(crate) fn plan(
+    current: &Value,
+    translated: &Map<String, Value>,
+    fields: ItemTypeFields<'_>,
+    source: Option<ItemTypeFields<'_>>,
+) -> MergePlan {
     let mut plan = MergePlan::default();
     let translated_type = translated.get("itemType").and_then(Value::as_str).unwrap_or_default();
     let mut foreign = Vec::new();
@@ -103,22 +110,30 @@ pub(crate) fn plan(current: &Value, translated: &Map<String, Value>, fields: Ite
         if NEVER_WRITTEN.contains(&field.as_str()) || field == "creators" || is_empty(Some(value)) {
             continue;
         }
-        if !fields.has_field(field) {
+        let target = if fields.has_field(field) {
+            Some(field.as_str())
+        } else {
+            source.and_then(|source| source.base_of(field)).and_then(|base| fields.field_for_base(base))
+        };
+        let Some(target) = target else {
             foreign.push(field.as_str());
+            continue;
+        };
+        if target != field && !is_empty(translated.get(target)) {
             continue;
         }
         let Some(translated_text) = text(value) else {
             continue;
         };
-        match current.get(field) {
+        match current.get(target) {
             existing if is_empty(existing) => {
-                plan.fills.insert(field.clone(), Value::String(translated_text));
+                plan.fills.insert(target.to_owned(), Value::String(translated_text));
             }
             Some(existing) => {
-                let differs = text(existing).is_none_or(|current| !same_value(field, &current, &translated_text));
+                let differs = text(existing).is_none_or(|current| !same_value(target, &current, &translated_text));
                 if differs {
                     plan.conflicts.push(FieldConflict {
-                        field: field.clone(),
+                        field: target.to_owned(),
                         current: existing.clone(),
                         translated: value.clone(),
                     });
@@ -178,7 +193,9 @@ mod tests {
     fn plan_for(current: Value, name: &str) -> MergePlan {
         let catalog = catalog();
         let item_type = current["itemType"].as_str().expect("itemType").to_owned();
-        plan(&current, &translation(name).item, catalog.item_type(&item_type).expect("known type"))
+        let translation = translation(name);
+        let source = translation.item.get("itemType").and_then(Value::as_str).and_then(|name| catalog.item_type(name));
+        plan(&current, &translation.item, catalog.item_type(&item_type).expect("known type"), source)
     }
 
     fn snapshot(plan: &MergePlan) -> String {
@@ -225,6 +242,14 @@ mod tests {
     }
 
     #[test]
+    fn fields_of_another_type_fill_the_items_field_with_the_same_base_field() {
+        let plan = plan_for(json!({"itemType": "journalArticle", "title": "Deep Residual Learning"}), "conference");
+        let proceedings = translation("conference").item["proceedingsTitle"].clone();
+        assert_eq!(plan.fills.get("publicationTitle"), Some(&proceedings));
+        assert!(!plan.fills.contains_key("proceedingsTitle"));
+    }
+
+    #[test]
     fn excluded_fields_are_never_written() {
         let plan = plan_for(json!({"itemType": "preprint", "title": "Attention Is All You Need"}), "arxiv");
         for field in ["extra", "accessDate", "libraryCatalog", "tags", "itemType"] {
@@ -254,6 +279,7 @@ mod tests {
             &json!({"itemType": "preprint", "creators": []}),
             translated.as_object().expect("object"),
             catalog.item_type("preprint").expect("known"),
+            catalog.item_type("book"),
         );
         assert_eq!(plan.fills["creators"], json!([{"creatorType": "author", "lastName": "C"}]));
     }

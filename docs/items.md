@@ -199,7 +199,10 @@ summary line keeps its `key=value` counts.
 
 When an identifier translates to another item type (an arXiv preprint for a
 journal article, say), the item keeps its type, only its own fields are filled,
-and a warning names the rest. A preprint's DataCite DOI and date can then fill
+and a warning names the rest. A field of the other type fills the item's field
+that Zotero maps to the same base field, as Zotero does when you change an item's
+type: a conference paper's `proceedingsTitle` fills a journal article's
+`publicationTitle`. A preprint's DataCite DOI and date can then fill
 an empty `DOI` or `date` of the article; check the preview.
 
 ## PDFs

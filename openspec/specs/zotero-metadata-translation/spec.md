@@ -43,7 +43,7 @@ For each selected library item, the system SHALL use the identifier the caller g
 - **THEN** its result has status `skipped` with the reason `no identifier`
 
 ### Requirement: Enrichment SHALL fill empty fields only
-Enrichment SHALL fill only fields that the item's type has and that are empty. It SHALL NOT change the item type, `extra`, `accessDate`, `libraryCatalog`, tags, notes, relations or collections, and SHALL fill creators only when the item has none. Non-empty values that differ from the translation (ignoring case, whitespace and ISBN formatting) SHALL be reported as conflicts and left unchanged.
+Enrichment SHALL fill only fields that the item's type has and that are empty; a translated field the type lacks SHALL fill the item's field with the same Zotero base field, if any. It SHALL NOT change the item type, `extra`, `accessDate`, `libraryCatalog`, tags, notes, relations or collections, and SHALL fill creators only when the item has none. Non-empty values that differ from the translation (ignoring case, whitespace and ISBN formatting) SHALL be reported as conflicts and left unchanged.
 
 #### Scenario: Missing abstract and pages
 - **WHEN** a `journalArticle` with a DOI has no abstract and no pages and the translation has both
@@ -56,6 +56,10 @@ Enrichment SHALL fill only fields that the item's type has and that are empty. I
 #### Scenario: The translation has another item type
 - **WHEN** the item is a `journalArticle` and its identifier translates to a `preprint`
 - **THEN** the item stays a `journalArticle`, only fields valid for it are filled, and the type difference is a warning
+
+#### Scenario: A field of another type with the same base field
+- **WHEN** the item is a `journalArticle` without a `publicationTitle` and its DOI translates to a `conferencePaper` with a `proceedingsTitle`
+- **THEN** the plan fills `publicationTitle` with the proceedings title
 
 ### Requirement: Enrichment SHALL preview by default and write safely
 `zotero_enrich_items` SHALL write only with `apply: true`, and `laboro item enrich` only with `--apply`; otherwise they SHALL report the planned fills and conflicts. Writes SHALL patch only the filled fields with the item's version as `If-Unmodified-Since-Version`; a version conflict SHALL be reported per item and not retried with force.
