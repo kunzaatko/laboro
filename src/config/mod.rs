@@ -67,17 +67,17 @@ pub(crate) enum ConfigSource {
 /// environment-variable names but never secret values.
 #[derive(Debug, Error)]
 pub(crate) enum ConfigError {
-    #[error("failed to read configuration file {path:?}: {source}")]
+    #[error("failed to read configuration file {path:?}: {error}")]
     SourceRead {
         path: PathBuf,
-        #[source]
-        source: std::io::Error,
+        /// Shown in the message, not chained, so the cause prints once.
+        error: std::io::Error,
     },
-    #[error("failed to parse configuration file {path:?}: {source}")]
+    #[error("failed to parse configuration file {path:?}: {error}")]
     TomlParse {
         path: PathBuf,
-        #[source]
-        source: toml::de::Error,
+        /// Shown in the message, not chained, so the cause prints once.
+        error: toml::de::Error,
     },
     #[error("unknown or invalid configuration field: {message}")]
     InvalidField {
@@ -108,7 +108,7 @@ impl ConfigError {
         } else {
             ConfigError::TomlParse {
                 path: path.to_path_buf(),
-                source: error,
+                error,
             }
         }
     }
@@ -583,7 +583,7 @@ pub(crate) fn load(source: ConfigSource) -> Result<ResolvedConfig, ConfigError> 
         ConfigSource::Explicit(path) => {
             let text = std::fs::read_to_string(&path).map_err(|err| ConfigError::SourceRead {
                 path: path.clone(),
-                source: err,
+                error: err,
             })?;
             load_from_sources(Some((path.as_path(), text.as_str())), &current_env())
         }
@@ -593,7 +593,7 @@ pub(crate) fn load(source: ConfigSource) -> Result<ResolvedConfig, ConfigError> 
             let default_text = match &default_path {
                 Some(path) => Some(std::fs::read_to_string(path).map_err(|err| ConfigError::SourceRead {
                     path: path.clone(),
-                    source: err,
+                    error: err,
                 })?),
                 None => None,
             };
