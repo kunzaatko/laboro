@@ -65,6 +65,58 @@ pub(crate) struct RootRaw {
     pub(crate) usage: Option<UsageRaw>,
 }
 
+/// Keys earlier releases accepted, as `(path, release that removed it, what to do)`; `*` matches
+/// any table name. None of them is valid now, so a match is reported instead of the unknown key.
+const REMOVED_KEYS: &[(&str, &str, &str)] = &[
+    ("embedding", "0.7.0", "use [embeddings.NAME], [vectors.NAME] and [indexes.NAME]"),
+    ("search", "0.7.0", "use [retrieval.NAME] profiles"),
+    ("qdrant.collection", "0.7.0", "use [indexes.NAME].collection"),
+    ("mineru.timeout_seconds", "0.11.0", "use parse_timeout"),
+    ("embeddings.*.price_per_million_tokens", "0.11.0", "use price.input"),
+    ("rerankers.*.price_per_million_tokens", "0.11.0", "use price.input"),
+    ("rerankers.*.price_per_thousand_searches", "0.11.0", "use price.searches"),
+    ("enrichment.price_per_million_input_tokens", "0.11.0", "use [models.NAME].price"),
+    ("enrichment.price_per_million_output_tokens", "0.11.0", "use [models.NAME].price"),
+    ("enrichment.price_per_million_cached_input_tokens", "0.11.0", "use [models.NAME].price"),
+    ("enrichment.price_per_million_cache_write_tokens", "0.11.0", "use [models.NAME].price"),
+    ("enrichment.model", "0.12.0", "define [models.NAME] and name it in [enrichment.TARGET].model"),
+    ("enrichment.base_url", "0.12.0", "move it to [models.NAME]"),
+    ("enrichment.api_key_env", "0.12.0", "move it to [models.NAME]"),
+    ("enrichment.timeout_seconds", "0.12.0", "move it to [models.NAME]"),
+    ("enrichment.concurrency", "0.12.0", "move it to [models.NAME]"),
+    ("enrichment.price", "0.12.0", "move it to [models.NAME]"),
+    ("enrichment.targets", "0.12.0", "use one [enrichment.TARGET] table per target"),
+    ("enrichment.window_chars", "0.12.0", "move it to [enrichment.TARGET]"),
+    ("retrieval.*.group_by_item", "0.12.0", "delete it"),
+];
+
+/// The first removed key the configuration sets, as `(its path, release, what to do)`.
+pub(crate) fn removed_key(root: &toml::Value) -> Option<(String, &'static str, &'static str)> {
+    REMOVED_KEYS.iter().find_map(|&(pattern, version, action)| {
+        find_path(root, &pattern.split('.').collect::<Vec<_>>(), String::new()).map(|key| (key, version, action))
+    })
+}
+
+/// The concrete path of the first key matching `pattern` below `value`.
+fn find_path(value: &toml::Value, pattern: &[&str], prefix: String) -> Option<String> {
+    let Some((&segment, rest)) = pattern.split_first() else {
+        return Some(prefix);
+    };
+    let table = value.as_table()?;
+    let join = |key: &str| {
+        if prefix.is_empty() {
+            key.to_owned()
+        } else {
+            format!("{prefix}.{key}")
+        }
+    };
+    if segment == "*" {
+        table.iter().find_map(|(key, child)| find_path(child, rest, join(key)))
+    } else {
+        find_path(table.get(segment)?, rest, join(segment))
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ZoteroRaw {

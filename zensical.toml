@@ -24,6 +24,7 @@ nav = [
     { "Chunking and enrichment" = "chunking.md" },
     { "Adding and enriching items" = "items.md" },
     { "MCP clients" = "mcp-clients.md" },
+    { "Troubleshooting" = "troubleshooting.md" },
   ] },
   { "Advanced" = [
     { "Evaluation" = "evaluation.md" },
