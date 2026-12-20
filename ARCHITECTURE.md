@@ -87,7 +87,7 @@ flowchart LR
 
 | Module | Owns | Must not know about |
 |---|---|---|
-| `delivery::cli` | `index`, `item` and `mcp` argument parsing, exit codes | Zotero/MinerU/Qdrant internals |
+| `delivery::cli` | argument parsing, `--json` outputs, exit codes (0 success, 1 failure, 2 usage error), the generated reference in `docs/cli.md` | Zotero/MinerU/Qdrant internals |
 | `delivery::output` | configuration header (indexes and endpoints as trees), planning spinner, stage bars, the overall row and the item lines with their fade, redrawn by a ticker thread, or plain lines; plan and result rows (change symbols, titles fitted to the width), log lines with level markers, `≈` for estimates; summary table; the `tracing` format and writer that suspends the display | the domain's control flow |
 | `delivery::meter` | the live display's arithmetic, synchronous with the clock injected: stage counts, working time per unit measured from request start to answer (queue waits excluded), each stage's time left divided by the service's concurrency, the extraction timeline from measured upload, parse (the server's busy time) and download rates, the run's time left composed through the pipeline, the never-decreasing share, each item's stage states | rendering, the domain's control flow |
 | `delivery::status` | `index status`: sections gathered independently (Qdrant, Zotero listing, coverage, index cost and estimate, caches), text and JSON | writes of any kind |

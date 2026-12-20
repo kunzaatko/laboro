@@ -28,7 +28,8 @@ The MCP server alone (the native Zotero tools) needs only Zotero.
     brew install kunzaatko/tap/laboro
     ```
 
-    The formula also installs shell completions.
+    The formula also installs shell completions; for other installs see
+    [Shell completions](cli.md#shell-completions).
 
 === "Shell installer (macOS, Linux)"
 

@@ -180,7 +180,10 @@ just docs-build    # build into site/ (git-ignored); --strict fails on broken li
 
 `docs/configuration.md` includes `src/config/sample.toml` with a snippet
 (`--8<--`), so the annotated sample cannot drift from `laboro config init`;
-a missing file fails the build. Benchmark figures on `docs/benchmarks.md` come
+a missing file fails the build. The reference part of `docs/cli.md` is
+generated from the clap parser; after changing an argument or help text, run
+`UPDATE_CLI_DOCS=1 cargo nextest run cli_reference` (the test fails until the
+file matches). Benchmark figures on `docs/benchmarks.md` come
 from the design records under `openspec/changes/archive/`; name the source of
 any figure you add.
 

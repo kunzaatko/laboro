@@ -25,6 +25,7 @@ loaded (or, when none exists, every path it looked at) and the cache directory:
 ```bash
 laboro config path
 laboro --config ./test.toml config path
+laboro config path --json   # {config_file, exists, candidates, cache_dir}
 ```
 
 The configuration is strict: an unknown key or a value of the wrong type is an
