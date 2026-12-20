@@ -71,6 +71,7 @@ test execution:
 just test                       # unit, snapshot, read and local write integration tests
 just test-gate                  # everything, including live web API writes
 just test-unit                  # unit tests only (main crate, fast)
+just snapshots                  # review how one paper is chunked, enriched and embedded
 just test-integration-read      # read integration tests
 just test-integration-write     # write integration tests through the local API
 just test-integration-write-web # the web write subset (gate profile)

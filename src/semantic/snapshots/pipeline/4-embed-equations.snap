@@ -1,0 +1,155 @@
+---
+source: src/semantic/pipeline_snapshots.rs
+expression: text
+---
+equation level, dense, embedded by [embeddings.qwen3] (model qwen3-embedding:0.6b, document prefix ""); 19 points
+
+=== Equation (1) (element 0) · chunk 9 ===
+2 Theory of structured illumination microscopy
+The basic mathematical formulation of image formation in an optical imaging system is given as [22]:
+
+D (\boldsymbol {r}) = [ E _ {m} (\boldsymbol {r}) \otimes P S F (\boldsymbol {r}) ],\tag{1}
+
+[stub description of Equation (1) (element 0)]
+
+=== Equation (2) (element 1) · chunk 9 ===
+2 Theory of structured illumination microscopy
+Fourier transform of Eq 1 reveals:
+
+\tilde {D} (\boldsymbol {k}) = \left[ \tilde {E} _ {m} (\boldsymbol {k}) \cdot O T F (\boldsymbol {k}) \right],\tag{2}
+
+[stub description of Equation (2) (element 1)]
+
+=== Equation (3) (element 2) · chunk 9 ===
+2 Theory of structured illumination microscopy
+In a conventional fluorescence microscope, the fluorescence intensity detected at the image plane is directly proportional to the illumination light intensity, I(r), and is calculated as:
+
+E _ {m} (\boldsymbol {r}) = I (\boldsymbol {r}) \cdot S (\boldsymbol {r}),\tag{3}
+
+[stub description of Equation (3) (element 2)]
+
+=== Equation (4) (element 4) · chunk 11 ===
+2 Theory of structured illumination microscopy
+
+\tilde {E} _ {m} (\boldsymbol {k}) = \tilde {I} (\boldsymbol {k}) \otimes \tilde {S} (\boldsymbol {k}).\tag{4}
+
+[stub description of Equation (4) (element 4)]
+
+=== Equation (5) (element 5) · chunk 11 ===
+2 Theory of structured illumination microscopy
+Substitution of Eq 4 in Eq 2 reveals:
+
+\tilde {D} (\boldsymbol {k}) = [ \tilde {I} (\boldsymbol {k}) \otimes \tilde {S} (\boldsymbol {k}) ] \cdot O T F (\boldsymbol {k}).\tag{5}
+
+[stub description of Equation (5) (element 5)]
+
+=== Equation (6) (element 6) · chunk 11 ===
+2 Theory of structured illumination microscopy
+Hence, for uniform illumination, namely the wide-field illumination, I(r) will take a constant value, and the resulting image will be the product of the sample and the OTF(k), revealing:
+
+\tilde {D} (\boldsymbol {k}) = \tilde {S} (\boldsymbol {k}) \cdot O T F (\boldsymbol {k}).\tag{6}
+
+[stub description of Equation (6) (element 6)]
+
+=== Equation (7) (element 7) · chunk 11 ===
+2 Theory of structured illumination microscopy
+A sinusoidally modulated illumination distribution can be expressed as:
+
+I (\boldsymbol {r}) = I _ {0} \left[ 1 + m \cos \left(2 \pi \boldsymbol {k} _ {\boldsymbol {\theta}} \cdot \boldsymbol {r} + \boldsymbol {+} \right. \right],\tag{7}
+
+[stub description of Equation (7) (element 7)]
+
+=== Equation (8) (element 8) · chunk 12 ===
+2 Theory of structured illumination microscopy
+
+\tilde {I} (\boldsymbol {k}) = I _ {0} \Big [ \delta (\boldsymbol {k}) + \frac {m}{2} \cdot e ^ {i \varphi} \delta (\boldsymbol {k} - \boldsymbol {k} _ {\boldsymbol {\theta}}) + \frac {m}{2} \cdot e ^ {- i \varphi} \delta (\boldsymbol {k} + \boldsymbol {k} _ {\boldsymbol {\theta}}) \Big ].\tag{8}
+
+[stub description of Equation (8) (element 8)]
+
+=== Equation (9) (element 9) · chunk 12 ===
+2 Theory of structured illumination microscopy
+Substituting Eq 8 into Eq 5, the frequency spectrum of the obtained image, which is modulated with sinusoidal illumination pattern, is obtained as:
+
+\tilde {D} (\boldsymbol {k}) = I _ {0} \Big [ \tilde {S} (\boldsymbol {k}) + \frac {m}{2} e ^ {i \varphi} \tilde {S} (\boldsymbol {k} - \boldsymbol {k} _ {\boldsymbol {\theta}}) + \frac {m}{2} e ^ {- i \varphi} \tilde {S} (\boldsymbol {k} + \boldsymbol {k} _ {\boldsymbol {\theta}}) \Big ] \cdot O T F (\boldsymbol {k}).\tag{9}
+
+[stub description of Equation (9) (element 9)]
+
+=== Equations (10a), (10b) (element 10) · chunk 14 ===
+2 Theory of structured illumination microscopy
+This reveals the following linear set of equations which can be solved for $\tilde{D} (\pmb {k})$
+
+\left[ \begin{array}{c} \tilde {D} _ {\varphi_ {1}} (\boldsymbol {k}) \\ \tilde {D} _ {\varphi_ {2}} (\boldsymbol {k}) \\ \tilde {D} _ {\varphi_ {3}} (\boldsymbol {k}) \end{array} \right] = I _ {0} M \cdot \left[ \begin{array}{c} \tilde {S} (\boldsymbol {k}) \cdot O T F (k) \\ \tilde {S} (\boldsymbol {k} - \boldsymbol {k} _ {\boldsymbol {\theta}}) \cdot O T F (k) \\ \tilde {S} (\boldsymbol {k} + \boldsymbol {k} _ {\boldsymbol {\theta}}) \cdot O T F (k) \end{array} \right],\tag{10a}
+M = \left[ \begin{array}{c c c} 1 & \frac {m}{2} e ^ {i \varphi_ {1}} & \frac {m}{2} e ^ {- i \varphi_ {1}} \\ 1 & \frac {m}{2} e ^ {i \varphi_ {2}} & \frac {m}{2} e ^ {- i \varphi_ {2}} \\ 1 & \frac {m}{2} e ^ {i \varphi_ {3}} & \frac {m}{2} e ^ {- i \varphi_ {3}} \end{array} \right].\tag{10b}
+
+[stub description of Equations (10a), (10b) (element 10)]
+
+=== Equation (11) (element 11) · chunk 15 ===
+2 Theory of structured illumination microscopy
+
+\left[ \begin{array}{c} \tilde {S} (\boldsymbol {k}) \cdot O T F (\boldsymbol {k}) \\ \tilde {S} (\boldsymbol {k} - \boldsymbol {k} _ {\boldsymbol {\theta}}) \cdot O T F (\boldsymbol {k}) \\ \tilde {S} (\boldsymbol {k} + \boldsymbol {k} _ {\boldsymbol {\theta}}) \cdot O T F (\boldsymbol {k}) \end{array} \right] = M ^ {- 1} \left[ \begin{array}{c} \tilde {D} _ {\varphi_ {1}} (\boldsymbol {k}) \\ \tilde {D} _ {\varphi_ {2}} (\boldsymbol {k}) \\ \tilde {D} _ {\varphi_ {3}} (\boldsymbol {k}) \end{array} \right].\tag{11}
+
+[stub description of Equation (11) (element 11)]
+
+=== Equation (element 13) · chunk 21 ===
+4 Estimation of the experimental parameters and SIM reconstruction > 4.1 Estimation of experimental phase shift
+The developed method is known as “phase of peak” in the literature, and has been used in different studies
+
+\varphi = \frac {2 \pi}{3}
+
+[stub description of Equation (element 13)]
+
+=== Equation (element 14) · chunk 21 ===
+4 Estimation of the experimental parameters and SIM reconstruction > 4.1 Estimation of experimental phase shift
+$$\varphi = \frac {2 \pi}{3}$$
+
+\varphi = \frac {4 \pi}{3}
+
+[stub description of Equation (element 14)]
+
+=== Equation (12) (element 16) · chunk 23 ===
+4 Estimation of the experimental parameters and SIM reconstruction > 4.1 Estimation of experimental phase shift
+After this step, peak positions, $k_{n - peak}$ were found in the limited search and the corresponding phase values, $\varphi_{n}$ were calculated as:
+
+\varphi_ {n} = t a n ^ {- 1} \left\{\frac {I m [ \tilde {D} _ {n} (\boldsymbol {k} _ {n - p e a k}) ]}{R e [ \tilde {D} _ {n} (\boldsymbol {k} _ {n - p e a k}) ]} \right\}.\tag{12}
+
+[stub description of Equation (12) (element 16)]
+
+=== Equation (element 18) · chunk 26 ===
+4 Estimation of the experimental parameters and SIM reconstruction > 4.2 Estimation of experimental spatial frequency vector of an illumination pattern
+Using the Fourier shift theorem given below, the separated frequency components obtained from the solution of Eq 11 are shifted by an amount of the spatial frequency vector $k_{\theta}$ of the illumination pattern [30].
+
+\mathcal {F} [ \mathcal {F} ^ {- 1} \{\tilde {S} (\boldsymbol {k} - \boldsymbol {k} _ {\theta}) \} \times e ^ {- i 2 \pi (\boldsymbol {k} _ {\theta} \cdot \boldsymbol {r})} ] = \tilde {S} _ {s} (\boldsymbol {k} - \boldsymbol {k} _ {\theta}),
+
+[stub description of Equation (element 18)]
+
+=== Equation (13b) (element 19) · chunk 26 ===
+4 Estimation of the experimental parameters and SIM reconstruction > 4.2 Estimation of experimental spatial frequency vector of an illumination pattern
+(13a)
+
+\mathcal {F} [ \mathcal {F} ^ {- 1} \{\tilde {S} (\boldsymbol {k} + \boldsymbol {k} _ {\theta}) \} \times e ^ {+ i 2 \pi (\boldsymbol {k} _ {\theta} \cdot \boldsymbol {r})} ] = \tilde {S} _ {s} (\boldsymbol {k} + \boldsymbol {k} _ {\theta}).\tag{13b}
+
+[stub description of Equation (13b) (element 19)]
+
+=== Equation (14) (element 20) · chunk 27 ===
+4 Estimation of the experimental parameters and SIM reconstruction > 4.2 Estimation of experimental spatial frequency vector of an illumination pattern
+In order to calculate the spatial frequency of the illumination pattern, a low-pass filter is applied to each acquired image to suppress the high frequency components outside the OTF cutoff frequency, $k_{c}$ using:
+
+\tilde {D} _ {n - f i l t e r e d} (\boldsymbol {k}) = \frac {\left(O T F (\boldsymbol {k})\right) ^ {*} \cdot \tilde {D} _ {n} (\boldsymbol {k})}{| O T F (\boldsymbol {k}) | + \sigma},\tag{14}
+
+[stub description of Equation (14) (element 20)]
+
+=== Equation (15) (element 21) · chunk 28 ===
+4 Estimation of the experimental parameters and SIM reconstruction > 4.3 SIM reconstruction
+combine nine images using the Wiener filter:
+
+\begin{array}{c} R _ {1} (\boldsymbol {k}) = \tilde {S} _ {1} (\boldsymbol {k}), \\ R _ {2} (\boldsymbol {k}) = \tilde {S} _ {2} (\boldsymbol {k} - \boldsymbol {k} _ {\boldsymbol {\theta}}), \\ R _ {3} (\boldsymbol {k}) = \tilde {S} _ {3} (\boldsymbol {k} + \boldsymbol {k} _ {\boldsymbol {\theta}}), \\ S _ {S I M} (\boldsymbol {k}) = \frac {\sum_ {n = 1} ^ {N} O T F _ {n} (\boldsymbol {k}) ^ {*} R _ {n} (\boldsymbol {k})}{\sum_ {n = 1} ^ {N} | O T F _ {n} (\boldsymbol {k}) | ^ {2} + w}, \end{array}\tag{15}
+
+[stub description of Equation (15) (element 21)]
+
+=== Equation (16) (element 22) · chunk 28 ===
+4 Estimation of the experimental parameters and SIM reconstruction > 4.3 SIM reconstruction
+The high resolution image in real space $S_{s}(\boldsymbol{r})$ is then obtained by inverse Fourier transform of $S_{SIM}(\boldsymbol{k})$ as:
+
+S _ {s} (\boldsymbol {r}) = \mathcal {F} ^ {- 1} \left[ S _ {\text {SIM}} (\boldsymbol {k}) \right].\tag{16}
+
+[stub description of Equation (16) (element 22)]

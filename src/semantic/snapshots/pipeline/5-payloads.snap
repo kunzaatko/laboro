@@ -1,0 +1,241 @@
+---
+source: src/semantic/pipeline_snapshots.rs
+expression: "render_payloads(&points, &chunks)"
+---
+
+=== chunk 10 · point 4b866784-f11e-5800-9990-e6b782d8a17e ===
+vectors: body, keywords
+{
+  "chunk": {
+    "block_types": [
+      "image"
+    ],
+    "boxes": [
+      {
+        "bbox": [
+          0.155,
+          0.599,
+          0.935,
+          0.856
+        ],
+        "page": 3
+      },
+      {
+        "bbox": [
+          0.151,
+          0.865,
+          0.907,
+          0.898
+        ],
+        "page": 3
+      }
+    ],
+    "count": 59,
+    "element_descriptions": [
+      "Figure 1: [stub description of Figure 1 (element 3)]"
+    ],
+    "enrichment": "[stub context note for chunk 10]",
+    "heading_path": [
+      "2 Theory of structured illumination microscopy"
+    ],
+    "images": [
+      "images/page_2_image_8.jpg"
+    ],
+    "ordinal": 10,
+    "pages": [
+      3
+    ],
+    "producer_version": "4.4.6",
+    "text": "Fig 1. Exemplary illumination patterns created in 3 different orientations $\\theta_{1}=0^{\\circ},\\theta_{2}=120^{\\circ},\\theta_{3}=60^{\\circ}$ with the same phase value of $\\varphi = 120^{\\circ}$ [https://doi.org/10.1371/journal.pone.0273990.g001](https://doi.org/10.1371/journal.pone.0273990.g001)"
+  },
+  "index": {
+    "chunk_id": "4b866784-f11e-5800-9990-e6b782d8a17e",
+    "chunker_version": "5",
+    "fingerprint": "<fingerprint>",
+    "indexed_at": "<indexed_at>",
+    "level": "chunk",
+    "parent_hash": "450732aba5a735bcfd107233dc157a4cb5512db706c49f9f39645d75e7b41d54",
+    "payload_version": "7",
+    "usage": {
+      "vectors": {}
+    }
+  },
+  "links": {
+    "item": "zotero://select/library/items/SIMLED22",
+    "pages": [
+      "zotero://open-pdf/library/items/SIMPDF22?page=3"
+    ],
+    "pdf": "zotero://open-pdf/library/items/SIMPDF22"
+  },
+  "zotero": {
+    "attachment": {
+      "content_type": "application/pdf",
+      "filename": "journal.pone.0273990.pdf",
+      "key": "SIMPDF22",
+      "parent_item": "SIMLED22",
+      "title": "Full Text PDF",
+      "version": 1
+    },
+    "parent_item": {
+      "DOI": "10.1371/journal.pone.0273990",
+      "abstractNote": "When combined with computational approaches, fluorescence imaging becomes one of the most powerful tools in biomedical research. It is possible to achieve resolution figures beyond the diffraction limit, and improve the performance and flexibility of high-resolution imaging systems with techniques such as structured illumination microscopy (SIM) reconstruction. In this study, the hardware and software implementation of an LED-based superresolution imaging system using SIM employing GPU accelerated parallel image reconstruction is presented. The sample is illuminated with two-dimensional sinusoidal patterns with various orientations and lateral phase shifts generated using a digital micromirror device (DMD). SIM reconstruction is carried out in frequency space using parallel CUDA kernel functions. Furthermore, a general purpose toolbox for the parallel image reconstruction algorithm and an infrastructure that allows all users to perform parallel operations on images without developing any CUDA kernel code is presented. The developed image reconstruction algorithm was run separately on a CPU and a GPU. Two different SIM reconstruction algorithms have been developed for the CPU as mono-thread CPU algorithm and multi-thread OpenMP CPU algorithm. SIM reconstruction of 1024 × 1024 px images was achieved in 1.49 s using GPU computation, indicating an enhancement by ∼28 and ∼20 in computation time when compared with mono-thread CPU computation and multi-thread OpenMP CPU computation, respectively.",
+      "creators": [
+        "Aydın, Musa",
+        "Uysallı, Yiğit",
+        "Özgönül, Ekin",
+        "Morova, Berna",
+        "Tiryaki, Fatmanur",
+        "Firat-Karalar, Elif Nur",
+        "Doğan, Buket",
+        "Kiraz, Alper"
+      ],
+      "date": "2022-09-09",
+      "issue": "9",
+      "itemType": "journalArticle",
+      "key": "SIMLED22",
+      "pages": "e0273990",
+      "publicationTitle": "PLOS ONE",
+      "rights": "CC BY 4.0",
+      "tags": [
+        "structured illumination microscopy",
+        "GPU computing"
+      ],
+      "title": "An LED-Based structured illumination microscope using a digital micromirror device and GPU accelerated image reconstruction",
+      "version": 1,
+      "volume": "17",
+      "year": 2022
+    }
+  }
+}
+
+=== Figure 1 (element 3) · chunk 10 · point 84669ed4-78d8-52ff-bb9b-3c178140bd71 ===
+vectors: figure_images, figures
+{
+  "element": {
+    "bbox": [
+      0.155,
+      0.599,
+      0.935,
+      0.856
+    ],
+    "content": "Fig 1. Exemplary illumination patterns created in 3 different orientations $\\theta_{1}=0^{\\circ},\\theta_{2}=120^{\\circ},\\theta_{3}=60^{\\circ}$ with the same phase value of $\\varphi = 120^{\\circ}$ [https://doi.org/10.1371/journal.pone.0273990.g001](https://doi.org/10.1371/journal.pone.0273990.g001)",
+    "description": "[stub description of Figure 1 (element 3)]",
+    "heading_path": [
+      "2 Theory of structured illumination microscopy"
+    ],
+    "image": "images/page_2_image_8.jpg",
+    "kind": "figure",
+    "labels": [
+      "1"
+    ],
+    "ordinal": 3,
+    "page": 3
+  },
+  "index": {
+    "chunk_id": "4b866784-f11e-5800-9990-e6b782d8a17e",
+    "chunker_version": "5",
+    "fingerprint": "<fingerprint>",
+    "indexed_at": "<indexed_at>",
+    "level": "figure",
+    "parent_hash": "450732aba5a735bcfd107233dc157a4cb5512db706c49f9f39645d75e7b41d54",
+    "payload_version": "7",
+    "usage": {
+      "vectors": {}
+    }
+  },
+  "links": {
+    "item": "zotero://select/library/items/SIMLED22",
+    "pages": [
+      "zotero://open-pdf/library/items/SIMPDF22?page=3"
+    ],
+    "pdf": "zotero://open-pdf/library/items/SIMPDF22"
+  },
+  "zotero": {
+    "attachment": {
+      "content_type": "application/pdf",
+      "filename": "journal.pone.0273990.pdf",
+      "key": "SIMPDF22",
+      "parent_item": "SIMLED22",
+      "title": "Full Text PDF",
+      "version": 1
+    },
+    "parent_item": {
+      "DOI": "10.1371/journal.pone.0273990",
+      "abstractNote": "When combined with computational approaches, fluorescence imaging becomes one of the most powerful tools in biomedical research. It is possible to achieve resolution figures beyond the diffraction limit, and improve the performance and flexibility of high-resolution imaging systems with techniques such as structured illumination microscopy (SIM) reconstruction. In this study, the hardware and software implementation of an LED-based superresolution imaging system using SIM employing GPU accelerated parallel image reconstruction is presented. The sample is illuminated with two-dimensional sinusoidal patterns with various orientations and lateral phase shifts generated using a digital micromirror device (DMD). SIM reconstruction is carried out in frequency space using parallel CUDA kernel functions. Furthermore, a general purpose toolbox for the parallel image reconstruction algorithm and an infrastructure that allows all users to perform parallel operations on images without developing any CUDA kernel code is presented. The developed image reconstruction algorithm was run separately on a CPU and a GPU. Two different SIM reconstruction algorithms have been developed for the CPU as mono-thread CPU algorithm and multi-thread OpenMP CPU algorithm. SIM reconstruction of 1024 × 1024 px images was achieved in 1.49 s using GPU computation, indicating an enhancement by ∼28 and ∼20 in computation time when compared with mono-thread CPU computation and multi-thread OpenMP CPU computation, respectively.",
+      "creators": [
+        "Aydın, Musa",
+        "Uysallı, Yiğit",
+        "Özgönül, Ekin",
+        "Morova, Berna",
+        "Tiryaki, Fatmanur",
+        "Firat-Karalar, Elif Nur",
+        "Doğan, Buket",
+        "Kiraz, Alper"
+      ],
+      "date": "2022-09-09",
+      "issue": "9",
+      "itemType": "journalArticle",
+      "key": "SIMLED22",
+      "pages": "e0273990",
+      "publicationTitle": "PLOS ONE",
+      "rights": "CC BY 4.0",
+      "tags": [
+        "structured illumination microscopy",
+        "GPU computing"
+      ],
+      "title": "An LED-Based structured illumination microscope using a digital micromirror device and GPU accelerated image reconstruction",
+      "version": 1,
+      "volume": "17",
+      "year": 2022
+    }
+  }
+}
+
+=== document SIMLED22 · point 92a764ad-bb4e-5ba6-99e4-1b60cd673582 ===
+vectors: paper
+{
+  "index": {
+    "fingerprint": "<fingerprint>",
+    "indexed_at": "<indexed_at>",
+    "level": "document",
+    "parent_hash": "926df6d111125fe85b296e556c8b992e8b47ceaab61246d9d293bbafd9cf8cac",
+    "payload_version": "7",
+    "usage": {
+      "vectors": {}
+    }
+  },
+  "links": {
+    "item": "zotero://select/library/items/SIMLED22"
+  },
+  "zotero": {
+    "parent_item": {
+      "DOI": "10.1371/journal.pone.0273990",
+      "abstractNote": "When combined with computational approaches, fluorescence imaging becomes one of the most powerful tools in biomedical research. It is possible to achieve resolution figures beyond the diffraction limit, and improve the performance and flexibility of high-resolution imaging systems with techniques such as structured illumination microscopy (SIM) reconstruction. In this study, the hardware and software implementation of an LED-based superresolution imaging system using SIM employing GPU accelerated parallel image reconstruction is presented. The sample is illuminated with two-dimensional sinusoidal patterns with various orientations and lateral phase shifts generated using a digital micromirror device (DMD). SIM reconstruction is carried out in frequency space using parallel CUDA kernel functions. Furthermore, a general purpose toolbox for the parallel image reconstruction algorithm and an infrastructure that allows all users to perform parallel operations on images without developing any CUDA kernel code is presented. The developed image reconstruction algorithm was run separately on a CPU and a GPU. Two different SIM reconstruction algorithms have been developed for the CPU as mono-thread CPU algorithm and multi-thread OpenMP CPU algorithm. SIM reconstruction of 1024 × 1024 px images was achieved in 1.49 s using GPU computation, indicating an enhancement by ∼28 and ∼20 in computation time when compared with mono-thread CPU computation and multi-thread OpenMP CPU computation, respectively.",
+      "creators": [
+        "Aydın, Musa",
+        "Uysallı, Yiğit",
+        "Özgönül, Ekin",
+        "Morova, Berna",
+        "Tiryaki, Fatmanur",
+        "Firat-Karalar, Elif Nur",
+        "Doğan, Buket",
+        "Kiraz, Alper"
+      ],
+      "date": "2022-09-09",
+      "issue": "9",
+      "itemType": "journalArticle",
+      "key": "SIMLED22",
+      "pages": "e0273990",
+      "publicationTitle": "PLOS ONE",
+      "rights": "CC BY 4.0",
+      "tags": [
+        "structured illumination microscopy",
+        "GPU computing"
+      ],
+      "title": "An LED-Based structured illumination microscope using a digital micromirror device and GPU accelerated image reconstruction",
+      "version": 1,
+      "volume": "17",
+      "year": 2022
+    }
+  }
+}

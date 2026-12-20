@@ -1742,6 +1742,101 @@ impl Composer<'_> {
             })
             .collect())
     }
+
+    /// One index's document points for `targets`: one per item that one of the index's document
+    /// vectors embeds.
+    async fn document_points(&self, config: &IndexConfig, targets: &[DocumentTarget]) -> anyhow::Result<Vec<Point>> {
+        let mut values: Vec<Valued> = vec![Valued::default(); targets.len()];
+        for vector in self.settings.vectors_at(config, Level::Document) {
+            let groups: Vec<Vec<Option<String>>> =
+                targets.iter().map(|target| vec![vector.document_text(&target.parent_item)]).collect();
+            let computed = self
+                .values(config, vector, groups, &|_| {})
+                .await
+                .with_context(|| format!("vector {}", vector.name))?;
+            for (slot, value) in values.iter_mut().zip(computed.into_iter().flatten()) {
+                slot.insert(&vector.name, value);
+            }
+        }
+        let indexed_at = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+        Ok(targets
+            .iter()
+            .zip(values)
+            .filter(|(_, valued)| !valued.vectors.is_empty())
+            .map(|(target, valued)| {
+                let usage = usage::point_usage(&valued.usage, &BTreeMap::new());
+                Point {
+                    id: index::document_point_id(self.settings.library, &target.key, &target.fingerprint),
+                    payload: index::compose_document_payload(
+                        &target.parent_item,
+                        &target.links,
+                        &IndexStamp {
+                            fingerprint: &target.fingerprint,
+                            indexed_at: &indexed_at,
+                            usage: &usage,
+                            chunk_id: None,
+                        },
+                    ),
+                    vectors: valued.vectors,
+                }
+            })
+            .collect())
+    }
+}
+
+/// One attachment's points and its parent item's document point in the first of
+/// `settings.indexes`, composed as a sync run composes them (chunking, enrichment, embedding), all
+/// with `fingerprint`. `parent` and `attachment` are Zotero item data. For the pipeline snapshots.
+#[cfg(test)]
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn compose_points(
+    settings: &Settings<'_>,
+    embedders: &BTreeMap<String, EmbeddingClient>,
+    cache: &EmbeddingCache,
+    enricher: Option<&Enricher>,
+    structured: &[u8],
+    images: &BTreeMap<String, Vec<u8>>,
+    parent: &Value,
+    attachment: &Value,
+    fingerprint: &str,
+) -> anyhow::Result<Vec<Point>> {
+    let composer = Composer {
+        settings,
+        vectors: Vectors {
+            settings,
+            embedders,
+            cache,
+        },
+        enricher,
+        progress: &crate::semantic::progress::NoProgress,
+        spent: Mutex::default(),
+    };
+    let key = |data: &Value| data.get("key").and_then(Value::as_str).unwrap_or_default().to_owned();
+    let (parent_key, attachment_key) = (key(parent), key(attachment));
+    let parent_item = parent_item_payload(parent);
+    let links = AttachmentLinks::new(settings.library, &parent_key, &attachment_key);
+    let target = TargetContext {
+        attachment_key: &attachment_key,
+        title: parent.get("title").and_then(Value::as_str).unwrap_or_default(),
+        parent_item: &parent_item,
+        attachment: attachment_payload(attachment),
+        links: &links,
+    };
+    let action = IndexAction {
+        index: 0,
+        fingerprint: fingerprint.to_owned(),
+        action: Action::Index,
+    };
+    let (results, _) = composer.embed(0, structured.to_vec(), images, &target, &[&action]).await?;
+    let mut points = results.into_iter().next().context("one index")?.1?;
+    let document = DocumentTarget {
+        links: item_links(settings.library, &parent_key),
+        key: parent_key,
+        parent_item: parent_item.clone(),
+        fingerprint: fingerprint.to_owned(),
+    };
+    points.extend(composer.document_points(&settings.indexes[0], &[document]).await?);
+    Ok(points)
 }
 
 /// What one attachment-level point is made from.
@@ -1921,43 +2016,7 @@ impl Run<'_> {
     /// the number written.
     async fn write_documents(&self, plan: &DocumentPlan, store: &QdrantStore) -> anyhow::Result<usize> {
         let config = &self.settings.indexes[plan.index];
-        let mut values: Vec<Valued> = vec![Valued::default(); plan.write.len()];
-        for vector in self.settings.vectors_at(config, Level::Document) {
-            let groups: Vec<Vec<Option<String>>> =
-                plan.write.iter().map(|target| vec![vector.document_text(&target.parent_item)]).collect();
-            let computed = self
-                .composer
-                .values(config, vector, groups, &|_| {})
-                .await
-                .with_context(|| format!("vector {}", vector.name))?;
-            for (slot, value) in values.iter_mut().zip(computed.into_iter().flatten()) {
-                slot.insert(&vector.name, value);
-            }
-        }
-        let indexed_at = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
-        let points: Vec<Point> = plan
-            .write
-            .iter()
-            .zip(values)
-            .filter(|(_, valued)| !valued.vectors.is_empty())
-            .map(|(target, valued)| {
-                let usage = usage::point_usage(&valued.usage, &BTreeMap::new());
-                Point {
-                    id: index::document_point_id(self.settings.library, &target.key, &target.fingerprint),
-                    payload: index::compose_document_payload(
-                        &target.parent_item,
-                        &target.links,
-                        &IndexStamp {
-                            fingerprint: &target.fingerprint,
-                            indexed_at: &indexed_at,
-                            usage: &usage,
-                            chunk_id: None,
-                        },
-                    ),
-                    vectors: valued.vectors,
-                }
-            })
-            .collect();
+        let points = self.composer.document_points(config, &plan.write).await?;
         let written = points.len();
         if !points.is_empty() {
             store.upsert(points).await?;
