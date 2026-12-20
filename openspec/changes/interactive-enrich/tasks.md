@@ -11,6 +11,7 @@
 - [x] 2.2 Per-item prompt: y, n, e, a, q, ?
 - [x] 2.3 Checkbox list: j/k, arrows, g/G, space, a, Enter, Esc/q
 - [x] 2.4 Tests for the key handling and the rendered item and list
+- [x] 2.5 Tally above each item: applied, partly applied, declined and left
 
 ## 3. Docs
 

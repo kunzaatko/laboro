@@ -2673,7 +2673,7 @@ mod tests {
         async fn reviewed(
             server: &LaboroServer,
             keys: &[&str],
-            decide: &(dyn Fn(&EnrichResult) -> Decision + Sync),
+            decide: &(dyn Fn(&EnrichResult, usize) -> Decision + Sync),
         ) -> (Vec<EnrichResult>, Vec<Option<String>>) {
             let request = EnrichRequest {
                 targets: keys
@@ -2718,7 +2718,7 @@ mod tests {
             thin_article(&zotero);
             let patch = patches_with(&zotero, "ABCD2345", 7, json!({"pages": "117-146", "date": "2006-06-01"}));
 
-            let (results, _) = reviewed(&server, &["ABCD2345"], &|_| selection(&["pages"], &["date"])).await;
+            let (results, _) = reviewed(&server, &["ABCD2345"], &|_, _| selection(&["pages"], &["date"])).await;
             assert_eq!(patch.calls(), 1);
             assert_eq!(results[0].status, EnrichStatus::Filled);
             assert_eq!(results[0].filled.keys().collect::<Vec<_>>(), ["date", "pages"]);
@@ -2742,10 +2742,14 @@ mod tests {
 
             // Apply the first, skip the second, stop at the third.
             let asked = std::sync::atomic::AtomicUsize::new(0);
-            let decide = |_: &EnrichResult| match asked.fetch_add(1, std::sync::atomic::Ordering::Relaxed) {
-                0 => selection(&["pages"], &[]),
-                1 => Decision::Skip,
-                _ => Decision::Stop,
+            let left = std::sync::Mutex::new(Vec::new());
+            let decide = |_: &EnrichResult, items_left: usize| {
+                left.lock().expect("lock").push(items_left);
+                match asked.fetch_add(1, std::sync::atomic::Ordering::Relaxed) {
+                    0 => selection(&["pages"], &[]),
+                    1 => Decision::Skip,
+                    _ => Decision::Stop,
+                }
             };
             let (results, done) = reviewed(&server, &keys, &decide).await;
             let statuses: Vec<_> = results.iter().map(|result| result.status).collect();
@@ -2754,6 +2758,7 @@ mod tests {
                 [EnrichStatus::Filled, EnrichStatus::Declined, EnrichStatus::Declined, EnrichStatus::Declined]
             );
             assert_eq!(asked.into_inner(), 3, "nothing is asked after a stop");
+            assert_eq!(left.into_inner().expect("lock"), [4, 3, 2], "each item is told how many are left");
             assert_eq!(done, [Some("ABCD2345".to_owned()), Some("BCDE3456".to_owned())], "applied and skipped");
             assert_eq!(any_patch.calls(), 1, "only the applied item is written");
             assert!(results.iter().all(|result| !result.is_failure()));
@@ -2771,7 +2776,8 @@ mod tests {
             thin(&web, "ABCD2345", 2200, json!({"pages": "1-2", "date": "2006-06-01"}));
             let patch = patches_with(&web, "ABCD2345", 2200, json!({"volume": "93"}));
 
-            let (results, _) = reviewed(&server, &["ABCD2345"], &|_| selection(&["volume", "pages"], &["date"])).await;
+            let (results, _) =
+                reviewed(&server, &["ABCD2345"], &|_, _| selection(&["volume", "pages"], &["date"])).await;
             assert_eq!(patch.calls(), 1, "only the selected fill that is still empty is written");
             assert_eq!(results[0].status, EnrichStatus::Filled);
         }

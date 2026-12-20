@@ -32,6 +32,13 @@ Enrichment SHALL fill only fields that the item's type has and that are empty; a
 - **WHEN** a review applies one of five items and then stops
 - **THEN** that item is written and the other four are `declined`
 
+### Requirement: The review SHALL count its progress
+Above each item, the review SHALL count the items applied, partly applied (some planned changes left out), declined and left, the shown one included.
+
+#### Scenario: Counting the review
+- **WHEN** of twelve items two were applied, one with its PDF unchecked, and one skipped
+- **THEN** the fifth item shows `+2 applied  ~1 partial  -1 declined  8 left`
+
 ### Requirement: The review SHALL let fields be chosen
 Choosing fields SHALL open a checkbox list of the item's fills (checked), conflicts with both values (unchecked) and PDF (checked). `j`/`k` or the arrows SHALL move, `g`/`G` go to the first or last line, space toggle, `a` toggle all, Enter confirm and Esc or `q` return. Only the checked lines SHALL be written; a checked conflict SHALL overwrite the item's value, which nothing else does.
 

@@ -992,8 +992,9 @@ pub(crate) enum Decision {
 
 /// A review of each item before `apply` writes it (the CLI's `item enrich --interactive`).
 pub(crate) struct Review<'a> {
-    /// Decides what to write of an item, given its plan.
-    pub(crate) decide: &'a (dyn Fn(&EnrichResult) -> Decision + Sync),
+    /// Decides what to write of an item, given its plan and how many items are left to review,
+    /// itself included.
+    pub(crate) decide: &'a (dyn Fn(&EnrichResult, usize) -> Decision + Sync),
     /// Called with an item's result once it is written or skipped.
     pub(crate) done: &'a (dyn Fn(&EnrichResult) + Sync),
 }
@@ -1461,7 +1462,7 @@ async fn apply(
             result.status = EnrichStatus::Declined;
             continue;
         }
-        let selection = match review.map(|review| (review.decide)(result)) {
+        let selection = match review.map(|review| (review.decide)(result, total - done)) {
             None => None,
             Some(Decision::Apply(selection)) if !selection.is_empty() => Some(selection),
             Some(Decision::Apply(_) | Decision::Skip) => {

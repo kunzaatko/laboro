@@ -155,7 +155,7 @@ fn approx_in(value: &str, look: Look) -> String {
 }
 
 /// The colour of a change: `+` green, `~` yellow, `-` and `!` red, `=` dim.
-fn change_style(change: Change) -> Style {
+pub(super) fn change_style(change: Change) -> Style {
     match change {
         Change::Add => Style::new().green(),
         Change::Modify => Style::new().yellow(),

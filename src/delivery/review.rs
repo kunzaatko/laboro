@@ -4,13 +4,13 @@
 //! The key handling is pure ([`answer`], [`Checklist::press`]) and the screens are rendered for a
 //! [`Look`] and a width; [`Prompt`] draws them on stdout and reads the keys.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use console::{Key, Style, Term};
 use serde_json::Value;
 
 use super::cli::short_value;
-use super::output::{Look, Stream, render_row};
+use super::output::{Look, Stream, change_style, render_row};
 use crate::semantic::progress::{Change, Row};
 use crate::text::safe_text;
 use crate::zotero::translation::operation::{Decision, EnrichResult, PdfStatus, Selection};
@@ -132,6 +132,54 @@ pub(super) fn item_lines(result: &EnrichResult, look: Look, width: Option<usize>
     lines
 }
 
+/// What the review made of an item.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Outcome {
+    /// Everything planned is written (and perhaps chosen overwrites).
+    Applied,
+    /// Some planned changes are left out.
+    Partial,
+    /// Nothing is written.
+    Declined,
+}
+
+impl Outcome {
+    pub(super) fn of(result: &EnrichResult, decision: &Decision) -> Self {
+        match decision {
+            Decision::Apply(selection) if selection.is_empty() => Self::Declined,
+            Decision::Apply(selection) => {
+                let planned = Selection::planned(result);
+                let all = planned.fills.iter().all(|field| selection.fills.contains(field));
+                if all && (selection.pdf || !planned.pdf) {
+                    Self::Applied
+                } else {
+                    Self::Partial
+                }
+            }
+            Decision::Skip | Decision::Stop => Self::Declined,
+        }
+    }
+}
+
+/// `+2 applied  ~1 partial  -1 declined  8 left`, the signs coloured.
+pub(super) fn tally_line(applied: usize, partial: usize, declined: usize, left: usize, look: Look) -> String {
+    let dim = Style::new().dim();
+    let count = |change, sign: &str, count: usize, word: &str| {
+        format!(
+            "{}{}",
+            look.paint(&format!("{sign}{count}"), change_style(change)),
+            look.paint(&format!(" {word}"), dim.clone())
+        )
+    };
+    [
+        count(Change::Add, "+", applied, "applied"),
+        count(Change::Modify, "~", partial, "partial"),
+        count(Change::Delete, "-", declined, "declined"),
+        look.paint(&format!("{left} left"), dim),
+    ]
+    .join("  ")
+}
+
 /// What a key did in the checkbox list.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Pressed {
@@ -237,6 +285,8 @@ pub(super) struct Prompt {
     all: AtomicBool,
     /// The `writing…` line is shown.
     writing: AtomicBool,
+    /// Items applied, partly applied and declined so far.
+    tally: [AtomicUsize; 3],
 }
 
 impl Prompt {
@@ -246,6 +296,7 @@ impl Prompt {
             look: Stream::Stdout.look(),
             all: AtomicBool::new(false),
             writing: AtomicBool::new(false),
+            tally: Default::default(),
         }
     }
 
@@ -269,10 +320,12 @@ impl Prompt {
         self.term.clear_last_lines(rows)
     }
 
-    /// Shows the item and asks what to do with it; a `writing…` line stays after an apply until
-    /// [`Prompt::written`].
-    pub(super) fn decide(&self, result: &EnrichResult) -> std::io::Result<Decision> {
-        let decision = self.ask(result)?;
+    /// Shows the tally and the item and asks what to do with it; `left` counts the items still to
+    /// review, this one included. A `writing…` line stays after an apply until [`Prompt::written`].
+    pub(super) fn decide(&self, result: &EnrichResult, left: usize) -> std::io::Result<Decision> {
+        let decision = self.ask(result, left)?;
+        let outcome = Outcome::of(result, &decision) as usize;
+        self.tally[outcome].fetch_add(1, Ordering::Relaxed);
         if matches!(decision, Decision::Apply(_)) {
             self.term.write_str(&self.look.paint("writing…", Style::new().dim()))?;
             self.term.flush()?;
@@ -289,11 +342,13 @@ impl Prompt {
         Ok(())
     }
 
-    fn ask(&self, result: &EnrichResult) -> std::io::Result<Decision> {
+    fn ask(&self, result: &EnrichResult, left: usize) -> std::io::Result<Decision> {
         if self.all.load(Ordering::Relaxed) {
             return Ok(Decision::Apply(Selection::planned(result)));
         }
-        let mut lines = item_lines(result, self.look, self.width());
+        let [applied, partial, declined] = self.tally.each_ref().map(|count| count.load(Ordering::Relaxed));
+        let mut lines = vec![fit(&tally_line(applied, partial, declined, left, self.look), self.width())];
+        lines.extend(item_lines(result, self.look, self.width()));
         let mut rows = self.draw(&lines, PROMPT)?;
         loop {
             let decision = match answer(&self.term.read_key()?) {
@@ -449,6 +504,41 @@ mod tests {
 
         assert_eq!(list.press(&Key::Escape), Pressed::Back);
         assert_eq!(list.press(&Key::Char('q')), Pressed::Back);
+    }
+
+    #[test]
+    fn the_tally_counts_full_partial_and_declined_reviews() {
+        let result = planned();
+        let all = Selection::planned(&result);
+        let with_overwrite = Selection {
+            overwrites: vec!["date".into()],
+            ..all.clone()
+        };
+        let without_pdf = Selection {
+            pdf: false,
+            ..all.clone()
+        };
+        let outcomes = [
+            Decision::Apply(all),
+            Decision::Apply(with_overwrite),
+            Decision::Apply(without_pdf),
+            Decision::Apply(Selection::default()),
+            Decision::Skip,
+            Decision::Stop,
+        ]
+        .map(|decision| Outcome::of(&result, &decision));
+        assert_eq!(
+            outcomes,
+            [
+                Outcome::Applied,
+                Outcome::Applied,
+                Outcome::Partial,
+                Outcome::Declined,
+                Outcome::Declined,
+                Outcome::Declined
+            ]
+        );
+        assert_eq!(tally_line(2, 1, 1, 8, Look::PLAIN), "+2 applied  ~1 partial  -1 declined  8 left");
     }
 
     #[test]

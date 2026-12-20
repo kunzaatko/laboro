@@ -215,6 +215,7 @@ laboro item enrich --collection Thesis --apply --interactive
 `--interactive` (`-i`) shows each item with changes and asks before writing it:
 
 ```text
++2 applied  ~1 partial  -1 declined  8 left
 ABCD2345 "Can History Be Open Source?" doi:10.2307/4486062
   + pages: 117-146
   ~ date: 2006 → 2006-06-01
@@ -225,7 +226,8 @@ apply? [y,n,e,a,q,?]
 `y` applies it, `n` skips it, `e` chooses its fields, `a` applies it and all
 remaining items, `q` stops (the rest are skipped) and `?` lists the keys. Each
 accepted item is written before the next one is shown; skipped items are
-`declined`.
+`declined`. The first line counts the items applied, partly applied (some
+changes left out with `e`) and declined so far, and those left.
 
 `e` opens a checkbox list: fills and the PDF are checked, conflicts are not.
 Checking a conflict overwrites the item's value, which nothing else does.

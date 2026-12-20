@@ -1494,9 +1494,9 @@ async fn run_item_enrich(source: ConfigSource, args: ItemEnrichArgs) -> anyhow::
     // The reviewed items' lines are printed as they are written; the rest with the report.
     let printed = std::sync::Mutex::new(Vec::<String>::new());
     let prompt = review::Prompt::new();
-    let decide = |result: &EnrichResult| {
+    let decide = |result: &EnrichResult, left: usize| {
         context.finish();
-        tokio::task::block_in_place(|| prompt.decide(result)).unwrap_or_else(|error| {
+        tokio::task::block_in_place(|| prompt.decide(result, left)).unwrap_or_else(|error| {
             eprintln!(
                 "{}",
                 output::log(Level::Error, &format!("reading the terminal failed: {error}"), Stream::Stderr)
