@@ -1628,9 +1628,14 @@ impl Composer<'_> {
                     continue;
                 }
             };
-            for index in members {
+            let inputs: Vec<Inputs<'_>> = members
+                .iter()
+                .map(|index| self.inputs(&self.settings.indexes[index.index], &chunks, images, target))
+                .collect();
+            queue_embedding(id, &inputs, progress);
+            for (index, inputs) in members.into_iter().zip(inputs) {
                 let points = self
-                    .points(id, index, &chunks, images, &enrichment_usage, producer_version.as_deref(), target)
+                    .points(id, index, &chunks, inputs, &enrichment_usage, producer_version.as_deref(), target)
                     .await;
                 results.push((index, points));
             }
@@ -1669,26 +1674,19 @@ impl Composer<'_> {
         vector.image_input(element, images)
     }
 
-    /// One index's points for a target: a point per chunk and per element (equation, figure,
-    /// table) that one of the index's vectors embeds; one whose every vector selects nothing gets
-    /// no point. `images` are the result's images, for image vectors. `enrichment` is what each
-    /// chunk's enrichment cost (empty without enrichment); a chunk's element descriptions count
-    /// for it.
-    #[allow(clippy::too_many_arguments)]
-    async fn points(
-        &self,
-        id: TargetId,
-        index: &IndexAction,
-        chunks: &[Chunk],
+    /// An index's point sources for a target, a source per chunk and, when one of its vectors
+    /// embeds elements, per element; and per vector what each source embeds (an image data URL,
+    /// for image vectors; nothing when the vector selects nothing). `images` are the result's
+    /// images.
+    fn inputs<'s>(
+        &'s self,
+        config: &'s IndexConfig,
+        chunks: &'s [Chunk],
         images: &BTreeMap<String, Vec<u8>>,
-        enrichment: &[BTreeMap<Target, EnrichmentUsage>],
-        producer_version: Option<&str>,
         target: &TargetContext<'_>,
-    ) -> anyhow::Result<Vec<Point>> {
-        let progress = self.progress;
-        let config = &self.settings.indexes[index.index];
+    ) -> Inputs<'s> {
         let vectors = self.settings.attachment_vectors(config);
-        let mut sources: Vec<Source<'_>> = chunks.iter().map(Source::Chunk).collect();
+        let mut sources: Vec<Source<'s>> = chunks.iter().map(Source::Chunk).collect();
         if vectors.iter().any(|vector| vector.level().is_element()) {
             sources.extend(
                 chunks
@@ -1696,26 +1694,58 @@ impl Composer<'_> {
                     .flat_map(|chunk| chunk.elements.iter().map(move |element| Source::Element(chunk, element))),
             );
         }
+        let (title, abstract_note) = (target.title, target.abstract_note());
+        let vectors = vectors
+            .into_iter()
+            .map(|vector| {
+                let texts = sources
+                    .iter()
+                    .map(|source| match source {
+                        Source::Chunk(chunk) => vector.chunk_text(title, abstract_note, chunk),
+                        Source::Element(_, element) if vector.is_image() => {
+                            self.image_input(vector, element, images, target)
+                        }
+                        Source::Element(chunk, element) => vector.element_text(title, abstract_note, chunk, element),
+                    })
+                    .collect();
+                (vector, texts)
+            })
+            .collect();
+        Inputs {
+            sources,
+            vectors,
+        }
+    }
+
+    /// One index's points for a target from its [`Inputs`]: a point per source that one of the
+    /// index's vectors embeds; one whose every vector selects nothing gets no point. `enrichment`
+    /// is what each chunk's enrichment cost (empty without enrichment); a chunk's element
+    /// descriptions count for it.
+    #[allow(clippy::too_many_arguments)]
+    async fn points(
+        &self,
+        id: TargetId,
+        index: &IndexAction,
+        chunks: &[Chunk],
+        inputs: Inputs<'_>,
+        enrichment: &[BTreeMap<Target, EnrichmentUsage>],
+        producer_version: Option<&str>,
+        target: &TargetContext<'_>,
+    ) -> anyhow::Result<Vec<Point>> {
+        let progress = self.progress;
+        let config = &self.settings.indexes[index.index];
+        let Inputs {
+            sources,
+            vectors,
+        } = inputs;
         let mut values: Vec<Valued> = vec![Valued::default(); sources.len()];
         progress.stage(id, Stage::Embed);
-        for vector in vectors {
-            let (title, abstract_note) = (target.title, target.abstract_note());
-            let texts: Vec<Option<String>> = sources
-                .iter()
-                .map(|source| match source {
-                    Source::Chunk(chunk) => vector.chunk_text(title, abstract_note, chunk),
-                    Source::Element(_, element) if vector.is_image() => {
-                        self.image_input(vector, element, images, target)
-                    }
-                    Source::Element(chunk, element) => vector.element_text(title, abstract_note, chunk, element),
-                })
-                .collect();
+        for (vector, texts) in vectors {
             if let VectorKind::Dense {
                 embedding,
             } = &vector.kind
             {
                 progress.embedding(id, embedding);
-                progress.queued(id, Lane::Embed, texts.iter().flatten().count() as u64);
             }
             let report = |batch: Batch| match batch {
                 Batch::Cached(count) => progress.reused(id, Lane::Embed, count as u64),
@@ -1881,6 +1911,30 @@ enum Source<'a> {
     Chunk(&'a Chunk),
     /// An element and the chunk holding it.
     Element(&'a Chunk, &'a Element),
+}
+
+/// What one index embeds for a target: its point sources and, per vector, each source's input.
+struct Inputs<'a> {
+    sources: Vec<Source<'a>>,
+    vectors: Vec<(&'a VectorConfig, Vec<Option<String>>)>,
+}
+
+/// Queues a target's embedding inputs in every index at once, per endpoint, so that its total is
+/// known before the first request.
+fn queue_embedding(id: TargetId, inputs: &[Inputs<'_>], progress: &dyn Progress) {
+    let mut by_endpoint: BTreeMap<&str, u64> = BTreeMap::new();
+    for (vector, texts) in inputs.iter().flat_map(|inputs| &inputs.vectors) {
+        if let VectorKind::Dense {
+            embedding,
+        } = &vector.kind
+        {
+            *by_endpoint.entry(embedding.as_str()).or_default() += texts.iter().flatten().count() as u64;
+        }
+    }
+    for (endpoint, units) in by_endpoint {
+        progress.embedding(id, endpoint);
+        progress.queued(id, Lane::Embed, units);
+    }
 }
 
 /// One point's vector values and their usage, by vector name.
@@ -2749,6 +2803,32 @@ mod tests {
             let notes = notes.0.into_inner().expect("lock");
             assert_eq!(notes.len(), 1, "{notes:?}");
             assert!(notes[0].contains("[ABCD2345] figure 3"), "{notes:?}");
+        }
+
+        #[tokio::test]
+        async fn a_documents_embedding_total_is_queued_before_its_first_request() {
+            let server = MockServer::start();
+            let fixture = Fixture::new(&server);
+            server.mock(|when, then| {
+                when.method(POST).path("/v1/embeddings");
+                then.status(200).json_body(json!({"data": [{"index": 0, "embedding": [0.5, 0.5]}]}));
+            });
+            let recorder = Recorder::default();
+            embed(&fixture, &recorder).await;
+            let events: Vec<(&str, u64)> = recorder
+                .0
+                .into_inner()
+                .expect("lock")
+                .into_iter()
+                .filter(|(lane, ..)| *lane == Lane::Embed)
+                .map(|(_, event, units)| (event, units))
+                .collect();
+            let first_work = events.iter().position(|(event, _)| *event != "queued").expect("embedded");
+            let queued: u64 = events.iter().filter(|(event, _)| *event == "queued").map(|(_, units)| units).sum();
+            let queued_first: u64 = events[..first_work].iter().map(|(_, units)| units).sum();
+            // `body` in both indexes, one endpoint: one queue event with every chunk of both.
+            assert_eq!(queued_first, 2 * fixture.texts().len() as u64);
+            assert_eq!(queued, queued_first, "nothing is queued once embedding started");
         }
 
         #[tokio::test]

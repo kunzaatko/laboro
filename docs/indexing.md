@@ -308,7 +308,8 @@ overall [==>                     ]     9%  54.6s elapsed, ≈ 9m 11s left
   `uploading` while it does, `queued` again while MinerU holds it in its
   queue, `extracting` while MinerU parses it, `downloading` while the result
   arrives, then `extracted ✓`, followed by `enriching 20/66` and
-  `embedding 5/100`, each ending with ✓. When the attachment is written, the
+  `embedding 5/100`, each ending with ✓; their totals are final when the stage
+  starts (every vector of every index). When the attachment is written, the
   spinner becomes ✓ (✗ when it failed), its clock stops, and the line fades
   and leaves the list. When the list is longer than the terminal, it ends
   with `+N more`.
@@ -363,8 +364,9 @@ yet`.
   `[embeddings.NAME].concurrency`. Each embedding endpoint is measured on its
   own, at its own rate and limit, and the embedding time left is the sum over
   the endpoints. Time spent waiting in the queue, for example for the next attachment to be
-  extracted, is not work. A batch's time is divided over its chunks, and cache
-  hits count as done in no time.
+  extracted, is not work. A batch's time is divided over its chunks. Cache
+  hits count as done but not in the mean, so the estimate assumes the rest
+  needs requests.
 - **Overall:** the stages form a pipeline. Extraction ends when its time left
   is up. Enrichment ends at the later of two times: when extraction ends plus
   the enrichment of the last attachment it extracts, and when all its work
