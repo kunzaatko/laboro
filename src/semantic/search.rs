@@ -333,8 +333,10 @@ pub(crate) struct Facets {
     pub(crate) counted: Level,
     /// What the counts mean, in words.
     pub(crate) note: String,
-    /// Most frequent first.
+    /// Most frequent first, at most [`FACET_LIMIT`].
     pub(crate) values: Vec<FacetCount>,
+    /// True when the field has more values than [`FACET_LIMIT`].
+    pub(crate) truncated: bool,
 }
 
 /// One value of a facet.
@@ -727,7 +729,9 @@ impl Searcher {
             (Level::Chunk, "counts are passages (chunk points): the index has no document points".to_owned())
         };
         let key = field.paths.first().copied().unwrap_or_default();
-        let found = store.facet(key, Filter::must([level_condition(counted)]), FACET_LIMIT).await?;
+        let mut found = store.facet(key, Filter::must([level_condition(counted)]), FACET_LIMIT + 1).await?;
+        let truncated = found.len() as u64 > FACET_LIMIT;
+        found.truncate(FACET_LIMIT as usize);
         Ok(Facets {
             field: name.to_owned(),
             profile: profile.name.clone(),
@@ -741,6 +745,7 @@ impl Searcher {
                     count,
                 })
                 .collect(),
+            truncated,
         })
     }
 

@@ -291,7 +291,7 @@ pub(crate) fn filtering_markdown() -> String {
          - `{{\"key\": FIELD, \"match\": {{\"except\": [V, ...]}}}}`: equals none of them;\n\
          - `{{\"key\": FIELD, \"match\": {{\"text\": \"words\"}}}}`: contains every word, in any order and case;\n\
          - `{{\"key\": FIELD, \"range\": {{\"gte\": A, \"lt\": B}}}}`: with `gt`, `gte`, `lt`, `lte`; numbers, or \
-         RFC 3339 date-times such as `2026-12-01T00:00:00Z`;\n\
+         RFC 3339 date-times such as `2026-12-01T00:00:00Z` or dates such as `2026-12-01` (midnight UTC);\n\
          - `{{\"is_empty\": {{\"key\": FIELD}}}}`: the field is absent or empty;\n\
          - a nested filter, such as `{{\"should\": [...]}}`.\n\n\
          Filters nest at most {MAX_DEPTH} levels deep (the outer filter is the first) and hold at most \
@@ -323,11 +323,13 @@ pub(crate) fn filtering_markdown() -> String {
             field.values
         );
     }
-    out.push_str(
+    out.push_str(&format!(
         "\nA field with several paths matches when any of them matches, and is empty when all of them are. \
-         `laboro://search/facets/{field}` lists the values of a keyword, keyword-list or integer field in the \
-         index with their counts.\n\n## Examples\n\n",
-    );
+         `laboro://search/facets/{{field}}` lists the values of a keyword, keyword-list or integer field in the \
+         index with their counts, at most {FACET_LIMIT} values, most frequent first; `truncated` is true when there \
+         are more.\n\n## Examples\n\n",
+        FACET_LIMIT = crate::semantic::search::FACET_LIMIT,
+    ));
     for (what, filter) in FILTER_EXAMPLES {
         let _ = writeln!(out, "- {what}: `{filter}`");
     }

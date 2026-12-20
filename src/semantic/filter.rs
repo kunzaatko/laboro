@@ -491,8 +491,11 @@ fn range_condition(field: &'static FilterField, value: &Value, path: &str) -> Re
             object
                 .get(bound)
                 .map(|value| {
-                    value.as_str().and_then(|text| Timestamp::from_str(text).ok()).ok_or_else(|| {
-                        error(&bound_path(bound), "expected an RFC 3339 date-time such as 2026-12-01T00:00:00Z")
+                    value.as_str().and_then(timestamp).ok_or_else(|| {
+                        error(
+                            &bound_path(bound),
+                            "expected an RFC 3339 date-time such as 2026-12-01T00:00:00Z, or a date such as 2026-12-01",
+                        )
                     })
                 })
                 .transpose()
@@ -518,6 +521,21 @@ fn range_condition(field: &'static FilterField, value: &Value, path: &str) -> Re
         lte: number("lte")?,
     };
     Ok(on_paths(field, false, |path| Condition::range(path, range)))
+}
+
+/// An RFC 3339 date-time, or a bare `YYYY-MM-DD` date read as midnight UTC, as Qdrant's own API accepts.
+fn timestamp(text: &str) -> Option<Timestamp> {
+    Timestamp::from_str(text).ok().or_else(|| {
+        let is_date = text.len() == 10
+            && text.bytes().enumerate().all(|(i, b)| {
+                if i == 4 || i == 7 {
+                    b == b'-'
+                } else {
+                    b.is_ascii_digit()
+                }
+            });
+        is_date.then(|| Timestamp::from_str(&format!("{text}T00:00:00Z")).ok()).flatten()
+    })
 }
 
 // --- The grammar as JSON Schema, for MCP clients ---
@@ -705,7 +723,7 @@ mod tests {
                 {"key": "year", "range": {"gte": 2020, "lt": 2025}},
                 {"key": "creators", "match": {"text": "Lovelace"}},
                 {"key": "item_type", "match": {"any": ["book", "journalArticle"]}},
-                {"key": "date_added", "range": {"gte": "2026-12-01T00:00:00Z"}}
+                {"key": "date_added", "range": {"gte": "2026-12-01", "lt": "2027-01-01T00:00:00Z"}}
             ],
             "must_not": [{"key": "tags", "match": {"value": "survey"}}]
         }));
@@ -726,6 +744,7 @@ mod tests {
                     "zotero.parent_item.dateAdded",
                     DatetimeRange {
                         gte: Some(Timestamp::date_time(2026, 12, 1, 0, 0, 0).expect("date")),
+                        lt: Some(Timestamp::date_time(2027, 1, 1, 0, 0, 0).expect("date")),
                         ..DatetimeRange::default()
                     },
                 ),
@@ -801,6 +820,8 @@ mod tests {
         assert!(payload_path.message.contains("year, date_added"), "{payload_path}");
         let bad_date = rejected(json!({"must": [{"key": "date_added", "range": {"gte": "last week"}}]}));
         assert_eq!(bad_date.path, "filter.must[0].range.gte");
+        let impossible_date = rejected(json!({"must": [{"key": "date_added", "range": {"gte": "2026-13-01"}}]}));
+        assert_eq!(impossible_date.path, "filter.must[0].range.gte");
         let range_on_text = rejected(json!({"must": [{"key": "title", "range": {"gte": 1}}]}));
         assert!(range_on_text.message.contains("match.text"), "{range_on_text}");
         let wrong_scalar = rejected(json!({"must": [{"key": "page", "match": {"any": [1, "2"]}}]}));

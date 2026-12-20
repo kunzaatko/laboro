@@ -8,7 +8,7 @@ Decided with the user on 2026-12-20: short field names, `filter` replaces the fi
 
 The `filter` object has Qdrant's shape so that a model can write it from what it knows of Qdrant: `must`, `should`, `must_not` (arrays of conditions) and `min_should` (`{conditions, min_count}`). A condition is a field condition `{key, match | range | is_empty}` or a nested filter.
 - `match`: `{value}` (string, integer or boolean), `{any: [..]}`, `{except: [..]}`, `{text}` (full-text fields only).
-- `range`: `gt`, `gte`, `lt`, `lte`: numbers for integer fields, RFC 3339 date-times for datetime fields.
+- `range`: `gt`, `gte`, `lt`, `lte`: numbers for integer fields, RFC 3339 date-times or bare `YYYY-MM-DD` dates (midnight UTC, as Qdrant accepts) for datetime fields. Facets return at most 1,000 values and a `truncated` flag.
 - `is_empty`: `{key}`.
 - Not offered: geo, `has_id`, `values_count`, nested-array (`nested`) conditions and payload paths. Keys are the short names of D2; a payload path is an unknown field.
 

@@ -268,7 +268,7 @@ condition is `{"key": FIELD, "match": ...}` with `value`, `any`, `except` or
 | `tags`, `collections` | keyword list | all points | as above; matches when any element does |
 | `year` | integer | all points | `range`, `match.value`, `match.any`, `match.except`, `is_empty` |
 | `page` | integer | passages | as above |
-| `date_added` | datetime | all points | `range` with RFC 3339 date-times, `is_empty` |
+| `date_added` | datetime | all points | `range` with RFC 3339 date-times or dates (`2026-12-01`, midnight UTC), `is_empty` |
 | `creators`, `title`, `publication` | full text | all points | `match.text` (every word, any case), `is_empty` |
 | `section` | full text | passages | as above; the headings above the passage |
 
@@ -305,7 +305,8 @@ mind:
 `laboro://docs/semantic/filtering` gives the model the same description, and
 `laboro://search/facets/{field}` lists the values of a keyword or integer field
 in the index with their counts (papers when the index has document points,
-passages otherwise), for example the tags to filter on.
+passages otherwise), for example the tags to filter on. It lists at most 1,000
+values, most frequent first, and says `truncated: true` when there are more.
 
 ### Hits
 

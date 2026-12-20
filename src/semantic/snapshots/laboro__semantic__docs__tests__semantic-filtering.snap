@@ -17,7 +17,7 @@ The parts that are present must all hold. A condition is one of:
 - `{"key": FIELD, "match": {"any": [V, ...]}}`: equals any of the values;
 - `{"key": FIELD, "match": {"except": [V, ...]}}`: equals none of them;
 - `{"key": FIELD, "match": {"text": "words"}}`: contains every word, in any order and case;
-- `{"key": FIELD, "range": {"gte": A, "lt": B}}`: with `gt`, `gte`, `lt`, `lte`; numbers, or RFC 3339 date-times such as `2026-12-01T00:00:00Z`;
+- `{"key": FIELD, "range": {"gte": A, "lt": B}}`: with `gt`, `gte`, `lt`, `lte`; numbers, or RFC 3339 date-times such as `2026-12-01T00:00:00Z` or dates such as `2026-12-01` (midnight UTC);
 - `{"is_empty": {"key": FIELD}}`: the field is absent or empty;
 - a nested filter, such as `{"should": [...]}`.
 
@@ -52,7 +52,7 @@ Levels say which points carry the field: `all` (passages, their equations, figur
 | `section` | full-text | chunk, element | `chunk.heading_path`, `element.heading_path` | Words of the headings above the passage, such as `Results`. |
 | `page` | integer | chunk, element | `chunk.pages`, `element.page` | 1-based PDF pages; a passage matches through any page it spans. |
 
-A field with several paths matches when any of them matches, and is empty when all of them are. `laboro://search/facets/{field}` lists the values of a keyword, keyword-list or integer field in the index with their counts.
+A field with several paths matches when any of them matches, and is empty when all of them are. `laboro://search/facets/{field}` lists the values of a keyword, keyword-list or integer field in the index with their counts, at most 1000 values, most frequent first; `truncated` is true when there are more.
 
 ## Examples
 

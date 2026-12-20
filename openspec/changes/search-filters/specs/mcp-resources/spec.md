@@ -14,7 +14,7 @@
 ## ADDED Requirements
 
 ### Requirement: Facets SHALL list indexed values
-`laboro://search/facets/{field}{?profile}` SHALL return, for a keyword or integer filter field of the profile's index (the default profile when omitted), each value present with its count: over document points when the index holds them, otherwise over chunks, saying which. Other fields SHALL be rejected with the list of facetable fields.
+`laboro://search/facets/{field}{?profile}` SHALL return, for a keyword or integer filter field of the profile's index (the default profile when omitted), at most 1,000 values with their counts, most frequent first, and whether more exist: over document points when the index holds them, otherwise over chunks, saying which. Other fields SHALL be rejected with the list of facetable fields.
 
 #### Scenario: Tags in the index
 - **WHEN** `laboro://search/facets/tags` is read and the index holds document points
