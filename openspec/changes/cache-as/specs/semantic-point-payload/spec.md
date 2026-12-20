@@ -5,7 +5,7 @@ When `[enrichment]` is configured, sync SHALL generate text for each configured 
 
 #### Scenario: Cache key
 - **WHEN** an output is generated
-- **THEN** it is stored at `<cache_dir>/enrichment/<sha256>.json`, keyed by base URL and model (or only the model's `cache_as` name), prompt version, target, input text and context window
+- **THEN** it is stored at `<cache_dir>/enrichment/<sha256>.json`, keyed by the model's `cache_as` name (else its ID), reasoning effort, prompt version, target, input text and context window
 
 #### Scenario: Re-sync after a fingerprint change
 - **WHEN** an attachment is re-indexed with unchanged chunks and enrichment settings
@@ -16,5 +16,9 @@ When `[enrichment]` is configured, sync SHALL generate text for each configured 
 - **THEN** the attachment fails, its existing points are unchanged and other attachments continue
 
 #### Scenario: Another name of the same model
-- **WHEN** `[models.fast].model` changes from `{ id = "m", cache_as = "m" }` at one provider to `{ id = "m:flex", cache_as = "m" }` at another
+- **WHEN** `[models.fast].model` changes from `{ id = "m", cache_as = "m" }` to `{ id = "m:flex", cache_as = "m" }`, or the model's `base_url` changes
 - **THEN** no cached output is requested again and no attachment is re-indexed
+
+#### Scenario: Output under the old key
+- **WHEN** an output exists only under the key that included the base URL
+- **THEN** sync uses it and moves it to the new key

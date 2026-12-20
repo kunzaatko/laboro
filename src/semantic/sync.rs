@@ -1312,7 +1312,6 @@ fn fingerprint_for(prepared: &Prepared, settings: &Settings<'_>, index: &IndexCo
     index::fingerprint(&FingerprintInputs {
         attachment_key: &freshness.attachment_key,
         md5: md5.as_deref(),
-        mtime: freshness.mtime_ms,
         tier: settings.mineru.tier.as_str(),
         ocr_mode: settings.mineru.ocr_mode.as_str(),
         chunker_version: CHUNKER_VERSION,
@@ -1410,8 +1409,9 @@ impl Vectors<'_> {
                     .collect()
             })
             .collect();
-        let vector_id = embedding_cache::vector_id(&endpoint.identity());
-        let (entries, spent) = embed_cached(self.cache, &vector_id, client, texts, images, progress).await?;
+        let ids =
+            [endpoint.identity(), endpoint.legacy_identity()].map(|identity| embedding_cache::vector_id(&identity));
+        let (entries, spent) = embed_cached(self.cache, &ids, client, texts, images, progress).await?;
         let values = groups
             .into_iter()
             .zip(entries)
@@ -1445,7 +1445,7 @@ impl Vectors<'_> {
 /// what the call spent. A cache write failure only costs a later call.
 async fn embed_cached(
     cache: &EmbeddingCache,
-    vector_id: &str,
+    [vector_id, legacy]: &[String; 2],
     client: &EmbeddingClient,
     groups: Vec<Vec<String>>,
     images: bool,
@@ -1453,7 +1453,7 @@ async fn embed_cached(
 ) -> anyhow::Result<(Vec<Entry>, Tally)> {
     let ids: Vec<String> = groups.iter().map(|group| embedding_cache::content_id(group)).collect();
     let lookup = {
-        let (cache, vector_id, ids) = (cache.clone(), vector_id.to_owned(), ids.clone());
+        let (cache, vector_id, legacy, ids) = (cache.clone(), vector_id.clone(), legacy.clone(), ids.clone());
         let counts: Vec<usize> = groups.iter().map(Vec::len).collect();
         tokio::task::spawn_blocking(move || {
             ids.iter()
@@ -1462,7 +1462,7 @@ async fn embed_cached(
                     if count == 0 {
                         Some(Entry::default())
                     } else {
-                        cache.get(&vector_id, id, count)
+                        cache.get_or_adopt(&vector_id, &legacy, id, count)
                     }
                 })
                 .collect::<Vec<_>>()
@@ -1496,7 +1496,7 @@ async fn embed_cached(
         written.push((ids[at].clone(), entry.clone()));
         results[at] = Some(entry);
     }
-    let (cache, vector_id) = (cache.clone(), vector_id.to_owned());
+    let (cache, vector_id) = (cache.clone(), vector_id.clone());
     let stored = tokio::task::spawn_blocking(move || {
         written.iter().try_for_each(|(id, entry)| cache.put(&vector_id, id, entry))
     })
