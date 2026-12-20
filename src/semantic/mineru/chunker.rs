@@ -1223,6 +1223,21 @@ mod tests {
     }
 
     #[test]
+    fn the_last_sentence_after_an_equation_group_introduces_the_next_equation() {
+        let blocks = |after: &str| {
+            vec![text("The model reads:"), block("equation", "a = b"), text(after), block("equation", "c = d")]
+        };
+        let split = chunks_with(blocks("where a is the size. Transforming it gives:"), &small(40, 400));
+        assert_eq!(
+            texts(&split),
+            ["The model reads:\n\n$$a = b$$\n\nwhere a is the size.", "Transforming it gives:\n\n$$c = d$$"]
+        );
+        assert_eq!(split[1].elements[0].preceding, "Transforming it gives:");
+        let one = chunks_with(blocks("where a is the size, and"), &small(40, 400));
+        assert_eq!(texts(&one), ["The model reads:\n\n$$a = b$$\n\nwhere a is the size, and\n\n$$c = d$$"]);
+    }
+
+    #[test]
     fn an_equation_number_in_its_own_text_block_tags_the_equation_before_it() {
         let chunks = chunks(vec![
             text("The shifted spectra read"),

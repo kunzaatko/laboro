@@ -641,11 +641,15 @@ impl Builder<'_> {
             format!("$${latex}$$")
         };
         let part = Part::math(text, &block.block_type);
-        if self.open_statement
-            || self
-                .last_flow()
-                .is_some_and(|unit| unit.kind == Kind::Equation && unit.parts.last().is_some_and(|p| p.math))
-        {
+        // After an equation, or after one sentence that both continues it and leads into this one.
+        let continues_group = self.last_flow().is_some_and(|unit| {
+            unit.kind == Kind::Equation
+                && unit
+                    .parts
+                    .last()
+                    .is_some_and(|last| last.math || (sentences(&last.text).len() == 1 && absorbs_whole(&last.text)))
+        });
+        if self.open_statement || continues_group {
             let mut meta = meta;
             // Right after another display equation, with no block between: the same run.
             if let Some(unit) = self.last_flow_mut().filter(|_| after_equation)
@@ -672,11 +676,27 @@ impl Builder<'_> {
     }
 
     /// The text that introduces a following equation: the preceding paragraph when it ends with a
-    /// colon or without terminal punctuation, otherwise its last sentence (the rest stays a unit).
-    /// Also returns the position where the equation group belongs.
+    /// colon or without terminal punctuation, otherwise its last sentence (the rest stays a unit);
+    /// after an equation group, the last sentence of the text that continues it. Also returns the
+    /// position where the equation group belongs.
     fn take_intro(&mut self) -> Option<(String, String, Meta, usize)> {
         let index = self.flow_index()?;
         let last = self.units.get(index)?;
+        if last.kind == Kind::Equation && last.notes.is_empty() {
+            let part = last.parts.last().filter(|part| !part.math)?;
+            let all = sentences(&part.text);
+            let sentence = all.last().filter(|_| all.len() > 1)?;
+            let cut = part.text.len() - sentence.len();
+            let meta = Meta {
+                pages: last.meta.pages.last().copied().into_iter().collect(),
+                block_types: vec![part.block_type.clone()],
+                ..Meta::default()
+            };
+            let (intro, block_type) = (part.text[cut..].trim().to_owned(), part.block_type.clone());
+            let part = self.units.get_mut(index)?.parts.last_mut()?;
+            part.text = part.text[..cut].trim_end().to_owned();
+            return Some((intro, block_type, meta, index + 1));
+        }
         if last.kind != Kind::Text || last.bibliography || !last.notes.is_empty() || last.parts.len() != 1 {
             return None;
         }

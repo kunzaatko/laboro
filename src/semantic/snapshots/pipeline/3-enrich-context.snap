@@ -228,17 +228,21 @@ In order to create the characteristic formulation of a microscopic system, the o
 
 $$D (\boldsymbol {r}) = [ E _ {m} (\boldsymbol {r}) \otimes P S F (\boldsymbol {r}) ],\tag{1}$$
 
-where, D(r) is the optical intensity information detected by the detector (e.g. CMOS camera), $E_{m}(r)$ is the distribution of the sample fluorescence emission, PSF(r) is the point spread function of the microscope, $r\equiv (x,y)$ is two dimensional spatial position vector at the image plane and ⊗ denotes the convolution operation. Fourier transform of Eq 1 reveals:
+where, D(r) is the optical intensity information detected by the detector (e.g. CMOS camera), $E_{m}(r)$ is the distribution of the sample fluorescence emission, PSF(r) is the point spread function of the microscope, $r\equiv (x,y)$ is two dimensional spatial position vector at the image plane and ⊗ denotes the convolution operation.
+
+Fourier transform of Eq 1 reveals:
 
 $$\tilde {D} (\boldsymbol {k}) = \left[ \tilde {E} _ {m} (\boldsymbol {k}) \cdot O T F (\boldsymbol {k}) \right],\tag{2}$$
 
-where, the optical transfer function OTF(k) is the Fourier transform of PSF(r) and k is the spatial frequency vector. OTF(k) indicates the the spatial frequencies accessible by the microscope. In a conventional fluorescence microscope, the fluorescence intensity detected at the image plane is directly proportional to the illumination light intensity, I(r), and is calculated as:
+where, the optical transfer function OTF(k) is the Fourier transform of PSF(r) and k is the spatial frequency vector. OTF(k) indicates the the spatial frequencies accessible by the microscope.
+
+In a conventional fluorescence microscope, the fluorescence intensity detected at the image plane is directly proportional to the illumination light intensity, I(r), and is calculated as:
 
 $$E _ {m} (\boldsymbol {r}) = I (\boldsymbol {r}) \cdot S (\boldsymbol {r}),\tag{3}$$
 
-where $S(\pmb{r})$ indicates the fluorescence emission distribution of the sample. Fourier transform of Eq 3 reveals:
+where $S(\pmb{r})$ indicates the fluorescence emission distribution of the sample.
 
-Fig 1. Exemplary illumination patterns created in 3 different orientations $\theta_{1}=0^{\circ},\theta_{2}=120^{\circ},\theta_{3}=60^{\circ}$ with the same phase value of $\varphi = 120^{\circ}$ [https://doi.org/10.1371/journal.pone.0273990.g001](https://doi.org/10.1371/journal.pone.0273990.g001)
+Fourier transform of Eq 3 reveals:
 
 $$\tilde {E} _ {m} (\boldsymbol {k}) = \tilde {I} (\boldsymbol {k}) \otimes \tilde {S} (\boldsymbol {k}).\tag{4}$$
 
@@ -254,7 +258,11 @@ According to Eq 6, all spatial frequency components of the image detected by the
 
 $$I (\boldsymbol {r}) = I _ {0} \left[ 1 + m \cos \left(2 \pi \boldsymbol {k} _ {\boldsymbol {\theta}} \cdot \boldsymbol {r} + \boldsymbol {+} \right. \right],\tag{7}$$
 
-where $k_{\theta}$ and φ are the magnitude of the frequency vector and initial phase angle value of the sinusoidal illumination pattern, respectively. $I_{0}$ and m are constants that specify the average light intensity and the modulation depth. Fourier transform of Eq 7 then reveals:
+where $k_{\theta}$ and φ are the magnitude of the frequency vector and initial phase angle value of the sinusoidal illumination pattern, respectively. $I_{0}$ and m are constants that specify the average light intensity and the modulation depth.
+
+Fig 1. Exemplary illumination patterns created in 3 different orientations $\theta_{1}=0^{\circ},\theta_{2}=120^{\circ},\theta_{3}=60^{\circ}$ with the same phase value of $\varphi = 120^{\circ}$ [https://doi.org/10.1371/journal.pone.0273990.g001](https://doi.org/10.1371/journal.pone.0273990.g001)
+
+Fourier transform of Eq 7 then reveals:
 
 $$\tilde {I} (\boldsymbol {k}) = I _ {0} \Big [ \delta (\boldsymbol {k}) + \frac {m}{2} \cdot e ^ {i \varphi} \delta (\boldsymbol {k} - \boldsymbol {k} _ {\boldsymbol {\theta}}) + \frac {m}{2} \cdot e ^ {- i \varphi} \delta (\boldsymbol {k} + \boldsymbol {k} _ {\boldsymbol {\theta}}) \Big ].\tag{8}$$
 
@@ -264,7 +272,7 @@ $$\tilde {D} (\boldsymbol {k}) = I _ {0} \Big [ \tilde {S} (\boldsymbol {k}) + \
 
 Here, the first term, $I_0\tilde{S} (\pmb {k})$ , corresponds to the frequency spectrum obtained by conventional wide-field illumination microscopy. OTF imposes a cutoff spatial frequency $k_{c}=2\pi\frac{2NA}{\lambda}$ (NA numerical aperture, λ wavelength) such that $k\leq k_{c}$ is satisfied in the frequency spectrum of the obtained image due to the Abbe diffraction limit [23]. The actual experimental cutoff frequency is generally lower due to additional optical elements and vibrations coupling into the system. Hence, the microscope objective works as a low pass filter in frequency domain, and images can be obtained between $\pm k_{c}$ cutoff bands.
 
-The $2^{nd}$ and $3^{rd}$ terms in Eq $9(I_{0}\frac{m}{2}e^{i\phi}\tilde{S}(\boldsymbol{k}-\boldsymbol{k}_{\theta}),I_{0}\frac{m}{2}e^{-i\phi}\tilde{S}(\boldsymbol{k}+\boldsymbol{k}_{\theta})$ respectively) indicate the additional frequen
+The $2^{nd}$ and $3^{rd}$ terms in Eq $9(I_{0}\frac{m}{2}e^{i\phi}\tilde{S}(\boldsymbol{k}-\boldsymbol{k}_{\theta}),I_{0}\frac{m}{2}e^{-i\phi}\tilde{S}(\boldsymbol{k}+\boldsymbol{k}_{\theta})$ respectively) indicate the additional fre
 </section>
 
 <passage>
@@ -288,17 +296,21 @@ In order to create the characteristic formulation of a microscopic system, the o
 
 $$D (\boldsymbol {r}) = [ E _ {m} (\boldsymbol {r}) \otimes P S F (\boldsymbol {r}) ],\tag{1}$$
 
-where, D(r) is the optical intensity information detected by the detector (e.g. CMOS camera), $E_{m}(r)$ is the distribution of the sample fluorescence emission, PSF(r) is the point spread function of the microscope, $r\equiv (x,y)$ is two dimensional spatial position vector at the image plane and ⊗ denotes the convolution operation. Fourier transform of Eq 1 reveals:
+where, D(r) is the optical intensity information detected by the detector (e.g. CMOS camera), $E_{m}(r)$ is the distribution of the sample fluorescence emission, PSF(r) is the point spread function of the microscope, $r\equiv (x,y)$ is two dimensional spatial position vector at the image plane and ⊗ denotes the convolution operation.
+
+Fourier transform of Eq 1 reveals:
 
 $$\tilde {D} (\boldsymbol {k}) = \left[ \tilde {E} _ {m} (\boldsymbol {k}) \cdot O T F (\boldsymbol {k}) \right],\tag{2}$$
 
-where, the optical transfer function OTF(k) is the Fourier transform of PSF(r) and k is the spatial frequency vector. OTF(k) indicates the the spatial frequencies accessible by the microscope. In a conventional fluorescence microscope, the fluorescence intensity detected at the image plane is directly proportional to the illumination light intensity, I(r), and is calculated as:
+where, the optical transfer function OTF(k) is the Fourier transform of PSF(r) and k is the spatial frequency vector. OTF(k) indicates the the spatial frequencies accessible by the microscope.
+
+In a conventional fluorescence microscope, the fluorescence intensity detected at the image plane is directly proportional to the illumination light intensity, I(r), and is calculated as:
 
 $$E _ {m} (\boldsymbol {r}) = I (\boldsymbol {r}) \cdot S (\boldsymbol {r}),\tag{3}$$
 
-where $S(\pmb{r})$ indicates the fluorescence emission distribution of the sample. Fourier transform of Eq 3 reveals:
+where $S(\pmb{r})$ indicates the fluorescence emission distribution of the sample.
 
-Fig 1. Exemplary illumination patterns created in 3 different orientations $\theta_{1}=0^{\circ},\theta_{2}=120^{\circ},\theta_{3}=60^{\circ}$ with the same phase value of $\varphi = 120^{\circ}$ [https://doi.org/10.1371/journal.pone.0273990.g001](https://doi.org/10.1371/journal.pone.0273990.g001)
+Fourier transform of Eq 3 reveals:
 
 $$\tilde {E} _ {m} (\boldsymbol {k}) = \tilde {I} (\boldsymbol {k}) \otimes \tilde {S} (\boldsymbol {k}).\tag{4}$$
 
@@ -314,7 +326,11 @@ According to Eq 6, all spatial frequency components of the image detected by the
 
 $$I (\boldsymbol {r}) = I _ {0} \left[ 1 + m \cos \left(2 \pi \boldsymbol {k} _ {\boldsymbol {\theta}} \cdot \boldsymbol {r} + \boldsymbol {+} \right. \right],\tag{7}$$
 
-where $k_{\theta}$ and φ are the magnitude of the frequency vector and initial phase angle value of the sinusoidal illumination pattern, respectively. $I_{0}$ and m are constants that specify the average light intensity and the modulation depth. Fourier transform of Eq 7 then reveals:
+where $k_{\theta}$ and φ are the magnitude of the frequency vector and initial phase angle value of the sinusoidal illumination pattern, respectively. $I_{0}$ and m are constants that specify the average light intensity and the modulation depth.
+
+Fig 1. Exemplary illumination patterns created in 3 different orientations $\theta_{1}=0^{\circ},\theta_{2}=120^{\circ},\theta_{3}=60^{\circ}$ with the same phase value of $\varphi = 120^{\circ}$ [https://doi.org/10.1371/journal.pone.0273990.g001](https://doi.org/10.1371/journal.pone.0273990.g001)
+
+Fourier transform of Eq 7 then reveals:
 
 $$\tilde {I} (\boldsymbol {k}) = I _ {0} \Big [ \delta (\boldsymbol {k}) + \frac {m}{2} \cdot e ^ {i \varphi} \delta (\boldsymbol {k} - \boldsymbol {k} _ {\boldsymbol {\theta}}) + \frac {m}{2} \cdot e ^ {- i \varphi} \delta (\boldsymbol {k} + \boldsymbol {k} _ {\boldsymbol {\theta}}) \Big ].\tag{8}$$
 
@@ -324,7 +340,7 @@ $$\tilde {D} (\boldsymbol {k}) = I _ {0} \Big [ \tilde {S} (\boldsymbol {k}) + \
 
 Here, the first term, $I_0\tilde{S} (\pmb {k})$ , corresponds to the frequency spectrum obtained by conventional wide-field illumination microscopy. OTF imposes a cutoff spatial frequency $k_{c}=2\pi\frac{2NA}{\lambda}$ (NA numerical aperture, λ wavelength) such that $k\leq k_{c}$ is satisfied in the frequency spectrum of the obtained image due to the Abbe diffraction limit [23]. The actual experimental cutoff frequency is generally lower due to additional optical elements and vibrations coupling into the system. Hence, the microscope objective works as a low pass filter in frequency domain, and images can be obtained between $\pm k_{c}$ cutoff bands.
 
-The $2^{nd}$ and $3^{rd}$ terms in Eq $9(I_{0}\frac{m}{2}e^{i\phi}\tilde{S}(\boldsymbol{k}-\boldsymbol{k}_{\theta}),I_{0}\frac{m}{2}e^{-i\phi}\tilde{S}(\boldsymbol{k}+\boldsymbol{k}_{\theta})$ respectively) indicate the additional frequen
+The $2^{nd}$ and $3^{rd}$ terms in Eq $9(I_{0}\frac{m}{2}e^{i\phi}\tilde{S}(\boldsymbol{k}-\boldsymbol{k}_{\theta}),I_{0}\frac{m}{2}e^{-i\phi}\tilde{S}(\boldsymbol{k}+\boldsymbol{k}_{\theta})$ respectively) indicate the additional fre
 </section>
 
 <passage>
@@ -332,15 +348,19 @@ In order to create the characteristic formulation of a microscopic system, the o
 
 $$D (\boldsymbol {r}) = [ E _ {m} (\boldsymbol {r}) \otimes P S F (\boldsymbol {r}) ],\tag{1}$$
 
-where, D(r) is the optical intensity information detected by the detector (e.g. CMOS camera), $E_{m}(r)$ is the distribution of the sample fluorescence emission, PSF(r) is the point spread function of the microscope, $r\equiv (x,y)$ is two dimensional spatial position vector at the image plane and ⊗ denotes the convolution operation. Fourier transform of Eq 1 reveals:
+where, D(r) is the optical intensity information detected by the detector (e.g. CMOS camera), $E_{m}(r)$ is the distribution of the sample fluorescence emission, PSF(r) is the point spread function of the microscope, $r\equiv (x,y)$ is two dimensional spatial position vector at the image plane and ⊗ denotes the convolution operation.
+
+Fourier transform of Eq 1 reveals:
 
 $$\tilde {D} (\boldsymbol {k}) = \left[ \tilde {E} _ {m} (\boldsymbol {k}) \cdot O T F (\boldsymbol {k}) \right],\tag{2}$$
 
-where, the optical transfer function OTF(k) is the Fourier transform of PSF(r) and k is the spatial frequency vector. OTF(k) indicates the the spatial frequencies accessible by the microscope. In a conventional fluorescence microscope, the fluorescence intensity detected at the image plane is directly proportional to the illumination light intensity, I(r), and is calculated as:
+where, the optical transfer function OTF(k) is the Fourier transform of PSF(r) and k is the spatial frequency vector. OTF(k) indicates the the spatial frequencies accessible by the microscope.
+
+In a conventional fluorescence microscope, the fluorescence intensity detected at the image plane is directly proportional to the illumination light intensity, I(r), and is calculated as:
 
 $$E _ {m} (\boldsymbol {r}) = I (\boldsymbol {r}) \cdot S (\boldsymbol {r}),\tag{3}$$
 
-where $S(\pmb{r})$ indicates the fluorescence emission distribution of the sample. Fourier transform of Eq 3 reveals:
+where $S(\pmb{r})$ indicates the fluorescence emission distribution of the sample.
 </passage>
 
 Write one or two plain sentences that situate the passage within the document, so that a search for its topic finds it. Do not restate the passage.
@@ -350,7 +370,7 @@ Document title: An LED-Based structured illumination microscope using a digital 
 Section: 2 Theory of structured illumination microscopy
 
 <section>
-SIM is a microscopic super-resolution imaging modality employing spatially modulated illumination patterns and post-processing for obtaining images with a resolution exceeding the diffraction limit. In conventional SIM, the illumination pattern at the focal plane of the sample consists of a sinusoidal stripe pattern with a high spatial frequency, a well-defined phase and orientation. As an example, Fig 1 shows illumination patterns created in 3 different orientations with the same phase value (the illumination patterns created for all 9 images can be found in S4 Fig in S1 File).
+sts of a sinusoidal stripe pattern with a high spatial frequency, a well-defined phase and orientation. As an example, Fig 1 shows illumination patterns created in 3 different orientations with the same phase value (the illumination patterns created for all 9 images can be found in S4 Fig in S1 File).
 
 Spatial modulation of the illumination pattern results in shift in the overall frequency spectrum of the image obtained from the sample. This shift enables the detection of high spatial frequency components which are otherwise undetectable due to the diffraction limit set forth by the microscope objective. In SIM, a single high resolution image is created by running the image reconstruction algorithm with the obtained raw images under all illumination patterns.
 
@@ -358,17 +378,21 @@ In order to create the characteristic formulation of a microscopic system, the o
 
 $$D (\boldsymbol {r}) = [ E _ {m} (\boldsymbol {r}) \otimes P S F (\boldsymbol {r}) ],\tag{1}$$
 
-where, D(r) is the optical intensity information detected by the detector (e.g. CMOS camera), $E_{m}(r)$ is the distribution of the sample fluorescence emission, PSF(r) is the point spread function of the microscope, $r\equiv (x,y)$ is two dimensional spatial position vector at the image plane and ⊗ denotes the convolution operation. Fourier transform of Eq 1 reveals:
+where, D(r) is the optical intensity information detected by the detector (e.g. CMOS camera), $E_{m}(r)$ is the distribution of the sample fluorescence emission, PSF(r) is the point spread function of the microscope, $r\equiv (x,y)$ is two dimensional spatial position vector at the image plane and ⊗ denotes the convolution operation.
+
+Fourier transform of Eq 1 reveals:
 
 $$\tilde {D} (\boldsymbol {k}) = \left[ \tilde {E} _ {m} (\boldsymbol {k}) \cdot O T F (\boldsymbol {k}) \right],\tag{2}$$
 
-where, the optical transfer function OTF(k) is the Fourier transform of PSF(r) and k is the spatial frequency vector. OTF(k) indicates the the spatial frequencies accessible by the microscope. In a conventional fluorescence microscope, the fluorescence intensity detected at the image plane is directly proportional to the illumination light intensity, I(r), and is calculated as:
+where, the optical transfer function OTF(k) is the Fourier transform of PSF(r) and k is the spatial frequency vector. OTF(k) indicates the the spatial frequencies accessible by the microscope.
+
+In a conventional fluorescence microscope, the fluorescence intensity detected at the image plane is directly proportional to the illumination light intensity, I(r), and is calculated as:
 
 $$E _ {m} (\boldsymbol {r}) = I (\boldsymbol {r}) \cdot S (\boldsymbol {r}),\tag{3}$$
 
-where $S(\pmb{r})$ indicates the fluorescence emission distribution of the sample. Fourier transform of Eq 3 reveals:
+where $S(\pmb{r})$ indicates the fluorescence emission distribution of the sample.
 
-Fig 1. Exemplary illumination patterns created in 3 different orientations $\theta_{1}=0^{\circ},\theta_{2}=120^{\circ},\theta_{3}=60^{\circ}$ with the same phase value of $\varphi = 120^{\circ}$ [https://doi.org/10.1371/journal.pone.0273990.g001](https://doi.org/10.1371/journal.pone.0273990.g001)
+Fourier transform of Eq 3 reveals:
 
 $$\tilde {E} _ {m} (\boldsymbol {k}) = \tilde {I} (\boldsymbol {k}) \otimes \tilde {S} (\boldsymbol {k}).\tag{4}$$
 
@@ -384,7 +408,11 @@ According to Eq 6, all spatial frequency components of the image detected by the
 
 $$I (\boldsymbol {r}) = I _ {0} \left[ 1 + m \cos \left(2 \pi \boldsymbol {k} _ {\boldsymbol {\theta}} \cdot \boldsymbol {r} + \boldsymbol {+} \right. \right],\tag{7}$$
 
-where $k_{\theta}$ and φ are the magnitude of the frequency vector and initial phase angle value of the sinusoidal illumination pattern, respectively. $I_{0}$ and m are constants that specify the average light intensity and the modulation depth. Fourier transform of Eq 7 then reveals:
+where $k_{\theta}$ and φ are the magnitude of the frequency vector and initial phase angle value of the sinusoidal illumination pattern, respectively. $I_{0}$ and m are constants that specify the average light intensity and the modulation depth.
+
+Fig 1. Exemplary illumination patterns created in 3 different orientations $\theta_{1}=0^{\circ},\theta_{2}=120^{\circ},\theta_{3}=60^{\circ}$ with the same phase value of $\varphi = 120^{\circ}$ [https://doi.org/10.1371/journal.pone.0273990.g001](https://doi.org/10.1371/journal.pone.0273990.g001)
+
+Fourier transform of Eq 7 then reveals:
 
 $$\tilde {I} (\boldsymbol {k}) = I _ {0} \Big [ \delta (\boldsymbol {k}) + \frac {m}{2} \cdot e ^ {i \varphi} \delta (\boldsymbol {k} - \boldsymbol {k} _ {\boldsymbol {\theta}}) + \frac {m}{2} \cdot e ^ {- i \varphi} \delta (\boldsymbol {k} + \boldsymbol {k} _ {\boldsymbol {\theta}}) \Big ].\tag{8}$$
 
@@ -394,37 +422,11 @@ $$\tilde {D} (\boldsymbol {k}) = I _ {0} \Big [ \tilde {S} (\boldsymbol {k}) + \
 
 Here, the first term, $I_0\tilde{S} (\pmb {k})$ , corresponds to the frequency spectrum obtained by conventional wide-field illumination microscopy. OTF imposes a cutoff spatial frequency $k_{c}=2\pi\frac{2NA}{\lambda}$ (NA numerical aperture, λ wavelength) such that $k\leq k_{c}$ is satisfied in the frequency spectrum of the obtained image due to the Abbe diffraction limit [23]. The actual experimental cutoff frequency is generally lower due to additional optical elements and vibrations coupling into the system. Hence, the microscope objective works as a low pass filter in frequency domain, and images can be obtained between $\pm k_{c}$ cutoff bands.
 
-The $2^{nd}$ and $3^{rd}$ terms in Eq $9(I_{0}\frac{m}{2}e^{i\phi}\tilde{S}(\boldsymbol{k}-\boldsymbol{k}_{\theta}),I_{0}\frac{m}{2}e^{-i\phi}\tilde{S}(\boldsymbol{k}+\boldsymbol{k}_{\theta})$ respectively) indicate the additional frequen
+The $2^{nd}$ and $3^{rd}$ terms in Eq $9(I_{0}\frac{m}{2}e^{i\phi}\tilde{S}(\boldsymbol{k}-\boldsymbol{k}_{\theta}),I_{0}\frac{m}{2}e^{-i\phi}\tilde{S}(\boldsymbol{k}+\boldsymbol{k}_{\theta})$ respectively) indicate the additional frequency content of the detector image that fall within the cutoff frequency range of $k\leq k_{c}$ thanks to the sinusoidal modulation of the illumination pattern. This additional information resides outside the OTF cutoff frequency and thus can be employed to obtain image resolution
 </section>
 
 <passage>
-Fig 1. Exemplary illumination patterns created in 3 different orientations $\theta_{1}=0^{\circ},\theta_{2}=120^{\circ},\theta_{3}=60^{\circ}$ with the same phase value of $\varphi = 120^{\circ}$ [https://doi.org/10.1371/journal.pone.0273990.g001](https://doi.org/10.1371/journal.pone.0273990.g001)
-</passage>
-
-Write one or two plain sentences that situate the passage within the document, so that a search for its topic finds it. Do not restate the passage.
-
-=== chunk 11 · model gemma4:e2b ===
-Document title: An LED-Based structured illumination microscope using a digital micromirror device and GPU accelerated image reconstruction
-Section: 2 Theory of structured illumination microscopy
-
-<section>
-ination pattern results in shift in the overall frequency spectrum of the image obtained from the sample. This shift enables the detection of high spatial frequency components which are otherwise undetectable due to the diffraction limit set forth by the microscope objective. In SIM, a single high resolution image is created by running the image reconstruction algorithm with the obtained raw images under all illumination patterns.
-
-In order to create the characteristic formulation of a microscopic system, the optical system characteristics can be determined by an impulse response. When an input impulse function is given, the output of the system is calculated by the convolution of the input and the impulse [21]. The basic mathematical formulation of image formation in an optical imaging system is given as [22]:
-
-$$D (\boldsymbol {r}) = [ E _ {m} (\boldsymbol {r}) \otimes P S F (\boldsymbol {r}) ],\tag{1}$$
-
-where, D(r) is the optical intensity information detected by the detector (e.g. CMOS camera), $E_{m}(r)$ is the distribution of the sample fluorescence emission, PSF(r) is the point spread function of the microscope, $r\equiv (x,y)$ is two dimensional spatial position vector at the image plane and ⊗ denotes the convolution operation. Fourier transform of Eq 1 reveals:
-
-$$\tilde {D} (\boldsymbol {k}) = \left[ \tilde {E} _ {m} (\boldsymbol {k}) \cdot O T F (\boldsymbol {k}) \right],\tag{2}$$
-
-where, the optical transfer function OTF(k) is the Fourier transform of PSF(r) and k is the spatial frequency vector. OTF(k) indicates the the spatial frequencies accessible by the microscope. In a conventional fluorescence microscope, the fluorescence intensity detected at the image plane is directly proportional to the illumination light intensity, I(r), and is calculated as:
-
-$$E _ {m} (\boldsymbol {r}) = I (\boldsymbol {r}) \cdot S (\boldsymbol {r}),\tag{3}$$
-
-where $S(\pmb{r})$ indicates the fluorescence emission distribution of the sample. Fourier transform of Eq 3 reveals:
-
-Fig 1. Exemplary illumination patterns created in 3 different orientations $\theta_{1}=0^{\circ},\theta_{2}=120^{\circ},\theta_{3}=60^{\circ}$ with the same phase value of $\varphi = 120^{\circ}$ [https://doi.org/10.1371/journal.pone.0273990.g001](https://doi.org/10.1371/journal.pone.0273990.g001)
+Fourier transform of Eq 3 reveals:
 
 $$\tilde {E} _ {m} (\boldsymbol {k}) = \tilde {I} (\boldsymbol {k}) \otimes \tilde {S} (\boldsymbol {k}).\tag{4}$$
 
@@ -440,7 +442,55 @@ According to Eq 6, all spatial frequency components of the image detected by the
 
 $$I (\boldsymbol {r}) = I _ {0} \left[ 1 + m \cos \left(2 \pi \boldsymbol {k} _ {\boldsymbol {\theta}} \cdot \boldsymbol {r} + \boldsymbol {+} \right. \right],\tag{7}$$
 
-where $k_{\theta}$ and φ are the magnitude of the frequency vector and initial phase angle value of the sinusoidal illumination pattern, respectively. $I_{0}$ and m are constants that specify the average light intensity and the modulation depth. Fourier transform of Eq 7 then reveals:
+where $k_{\theta}$ and φ are the magnitude of the frequency vector and initial phase angle value of the sinusoidal illumination pattern, respectively. $I_{0}$ and m are constants that specify the average light intensity and the modulation depth.
+</passage>
+
+Write one or two plain sentences that situate the passage within the document, so that a search for its topic finds it. Do not restate the passage.
+
+=== chunk 11 · model gemma4:e2b ===
+Document title: An LED-Based structured illumination microscope using a digital micromirror device and GPU accelerated image reconstruction
+Section: 2 Theory of structured illumination microscopy
+
+<section>
+ the optical system characteristics can be determined by an impulse response. When an input impulse function is given, the output of the system is calculated by the convolution of the input and the impulse [21]. The basic mathematical formulation of image formation in an optical imaging system is given as [22]:
+
+$$D (\boldsymbol {r}) = [ E _ {m} (\boldsymbol {r}) \otimes P S F (\boldsymbol {r}) ],\tag{1}$$
+
+where, D(r) is the optical intensity information detected by the detector (e.g. CMOS camera), $E_{m}(r)$ is the distribution of the sample fluorescence emission, PSF(r) is the point spread function of the microscope, $r\equiv (x,y)$ is two dimensional spatial position vector at the image plane and ⊗ denotes the convolution operation.
+
+Fourier transform of Eq 1 reveals:
+
+$$\tilde {D} (\boldsymbol {k}) = \left[ \tilde {E} _ {m} (\boldsymbol {k}) \cdot O T F (\boldsymbol {k}) \right],\tag{2}$$
+
+where, the optical transfer function OTF(k) is the Fourier transform of PSF(r) and k is the spatial frequency vector. OTF(k) indicates the the spatial frequencies accessible by the microscope.
+
+In a conventional fluorescence microscope, the fluorescence intensity detected at the image plane is directly proportional to the illumination light intensity, I(r), and is calculated as:
+
+$$E _ {m} (\boldsymbol {r}) = I (\boldsymbol {r}) \cdot S (\boldsymbol {r}),\tag{3}$$
+
+where $S(\pmb{r})$ indicates the fluorescence emission distribution of the sample.
+
+Fourier transform of Eq 3 reveals:
+
+$$\tilde {E} _ {m} (\boldsymbol {k}) = \tilde {I} (\boldsymbol {k}) \otimes \tilde {S} (\boldsymbol {k}).\tag{4}$$
+
+Substitution of Eq 4 in Eq 2 reveals:
+
+$$\tilde {D} (\boldsymbol {k}) = [ \tilde {I} (\boldsymbol {k}) \otimes \tilde {S} (\boldsymbol {k}) ] \cdot O T F (\boldsymbol {k}).\tag{5}$$
+
+Hence, for uniform illumination, namely the wide-field illumination, I(r) will take a constant value, and the resulting image will be the product of the sample and the OTF(k), revealing:
+
+$$\tilde {D} (\boldsymbol {k}) = \tilde {S} (\boldsymbol {k}) \cdot O T F (\boldsymbol {k}).\tag{6}$$
+
+According to Eq 6, all spatial frequency components of the image detected by the microscope will be limited by the spatial frequency bandwidth of the OTF(k). In SIM however, the sample is illuminated with patterns modulated in the form of sinusoidally distributed stripes. A sinusoidally modulated illumination distribution can be expressed as:
+
+$$I (\boldsymbol {r}) = I _ {0} \left[ 1 + m \cos \left(2 \pi \boldsymbol {k} _ {\boldsymbol {\theta}} \cdot \boldsymbol {r} + \boldsymbol {+} \right. \right],\tag{7}$$
+
+where $k_{\theta}$ and φ are the magnitude of the frequency vector and initial phase angle value of the sinusoidal illumination pattern, respectively. $I_{0}$ and m are constants that specify the average light intensity and the modulation depth.
+
+Fig 1. Exemplary illumination patterns created in 3 different orientations $\theta_{1}=0^{\circ},\theta_{2}=120^{\circ},\theta_{3}=60^{\circ}$ with the same phase value of $\varphi = 120^{\circ}$ [https://doi.org/10.1371/journal.pone.0273990.g001](https://doi.org/10.1371/journal.pone.0273990.g001)
+
+Fourier transform of Eq 7 then reveals:
 
 $$\tilde {I} (\boldsymbol {k}) = I _ {0} \Big [ \delta (\boldsymbol {k}) + \frac {m}{2} \cdot e ^ {i \varphi} \delta (\boldsymbol {k} - \boldsymbol {k} _ {\boldsymbol {\theta}}) + \frac {m}{2} \cdot e ^ {- i \varphi} \delta (\boldsymbol {k} + \boldsymbol {k} _ {\boldsymbol {\theta}}) \Big ].\tag{8}$$
 
@@ -452,25 +502,11 @@ Here, the first term, $I_0\tilde{S} (\pmb {k})$ , corresponds to the frequency s
 
 The $2^{nd}$ and $3^{rd}$ terms in Eq $9(I_{0}\frac{m}{2}e^{i\phi}\tilde{S}(\boldsymbol{k}-\boldsymbol{k}_{\theta}),I_{0}\frac{m}{2}e^{-i\phi}\tilde{S}(\boldsymbol{k}+\boldsymbol{k}_{\theta})$ respectively) indicate the additional frequency content of the detector image that fall within the cutoff frequency range of $k\leq k_{c}$ thanks to the sinusoidal modulation of the illumination pattern. This additional information resides outside the OTF cutoff frequency and thus can be employed to obtain image resolution beyond the diffraction limit by combining images obtained using sinusoidal illumination patterns with different phases, $k_{\theta}$ represents the spatial frequency vector of the sinusoidal illumination pattern where θ indicates the orientation of the sinusoidal illumination pattern.
 
-In conventional stripe SIM, a total of 9 raw images
+In conventional stripe SIM, a total of 9 raw images are obtained. These images are modulated by illumination patterns with three different θ values $(0,\frac{\pi}{3},\frac{2\pi}{3})$ each generated with three different φ values $\left(0,\frac{2\pi}{3},\frac{4\pi}{3}\right)$ at each orientation. As a result of modulation, the center point of the image $\tilde{S} (\pmb {k} - \pmb{k}_{\theta})$ is shifted by $k_{\theta}$ These raw images are then shifted back to their original positions in frequency space as specified in Eq 9. This reveals the following 
 </section>
 
 <passage>
-$$\tilde {E} _ {m} (\boldsymbol {k}) = \tilde {I} (\boldsymbol {k}) \otimes \tilde {S} (\boldsymbol {k}).\tag{4}$$
-
-Substitution of Eq 4 in Eq 2 reveals:
-
-$$\tilde {D} (\boldsymbol {k}) = [ \tilde {I} (\boldsymbol {k}) \otimes \tilde {S} (\boldsymbol {k}) ] \cdot O T F (\boldsymbol {k}).\tag{5}$$
-
-Hence, for uniform illumination, namely the wide-field illumination, I(r) will take a constant value, and the resulting image will be the product of the sample and the OTF(k), revealing:
-
-$$\tilde {D} (\boldsymbol {k}) = \tilde {S} (\boldsymbol {k}) \cdot O T F (\boldsymbol {k}).\tag{6}$$
-
-According to Eq 6, all spatial frequency components of the image detected by the microscope will be limited by the spatial frequency bandwidth of the OTF(k). In SIM however, the sample is illuminated with patterns modulated in the form of sinusoidally distributed stripes. A sinusoidally modulated illumination distribution can be expressed as:
-
-$$I (\boldsymbol {r}) = I _ {0} \left[ 1 + m \cos \left(2 \pi \boldsymbol {k} _ {\boldsymbol {\theta}} \cdot \boldsymbol {r} + \boldsymbol {+} \right. \right],\tag{7}$$
-
-where $k_{\theta}$ and φ are the magnitude of the frequency vector and initial phase angle value of the sinusoidal illumination pattern, respectively. $I_{0}$ and m are constants that specify the average light intensity and the modulation depth. Fourier transform of Eq 7 then reveals:
+Fig 1. Exemplary illumination patterns created in 3 different orientations $\theta_{1}=0^{\circ},\theta_{2}=120^{\circ},\theta_{3}=60^{\circ}$ with the same phase value of $\varphi = 120^{\circ}$ [https://doi.org/10.1371/journal.pone.0273990.g001](https://doi.org/10.1371/journal.pone.0273990.g001)
 </passage>
 
 Write one or two plain sentences that situate the passage within the document, so that a search for its topic finds it. Do not restate the passage.
@@ -480,13 +516,17 @@ Document title: An LED-Based structured illumination microscope using a digital 
 Section: 2 Theory of structured illumination microscopy
 
 <section>
-re, the optical transfer function OTF(k) is the Fourier transform of PSF(r) and k is the spatial frequency vector. OTF(k) indicates the the spatial frequencies accessible by the microscope. In a conventional fluorescence microscope, the fluorescence intensity detected at the image plane is directly proportional to the illumination light intensity, I(r), and is calculated as:
+ht],\tag{2}$$
+
+where, the optical transfer function OTF(k) is the Fourier transform of PSF(r) and k is the spatial frequency vector. OTF(k) indicates the the spatial frequencies accessible by the microscope.
+
+In a conventional fluorescence microscope, the fluorescence intensity detected at the image plane is directly proportional to the illumination light intensity, I(r), and is calculated as:
 
 $$E _ {m} (\boldsymbol {r}) = I (\boldsymbol {r}) \cdot S (\boldsymbol {r}),\tag{3}$$
 
-where $S(\pmb{r})$ indicates the fluorescence emission distribution of the sample. Fourier transform of Eq 3 reveals:
+where $S(\pmb{r})$ indicates the fluorescence emission distribution of the sample.
 
-Fig 1. Exemplary illumination patterns created in 3 different orientations $\theta_{1}=0^{\circ},\theta_{2}=120^{\circ},\theta_{3}=60^{\circ}$ with the same phase value of $\varphi = 120^{\circ}$ [https://doi.org/10.1371/journal.pone.0273990.g001](https://doi.org/10.1371/journal.pone.0273990.g001)
+Fourier transform of Eq 3 reveals:
 
 $$\tilde {E} _ {m} (\boldsymbol {k}) = \tilde {I} (\boldsymbol {k}) \otimes \tilde {S} (\boldsymbol {k}).\tag{4}$$
 
@@ -502,7 +542,11 @@ According to Eq 6, all spatial frequency components of the image detected by the
 
 $$I (\boldsymbol {r}) = I _ {0} \left[ 1 + m \cos \left(2 \pi \boldsymbol {k} _ {\boldsymbol {\theta}} \cdot \boldsymbol {r} + \boldsymbol {+} \right. \right],\tag{7}$$
 
-where $k_{\theta}$ and φ are the magnitude of the frequency vector and initial phase angle value of the sinusoidal illumination pattern, respectively. $I_{0}$ and m are constants that specify the average light intensity and the modulation depth. Fourier transform of Eq 7 then reveals:
+where $k_{\theta}$ and φ are the magnitude of the frequency vector and initial phase angle value of the sinusoidal illumination pattern, respectively. $I_{0}$ and m are constants that specify the average light intensity and the modulation depth.
+
+Fig 1. Exemplary illumination patterns created in 3 different orientations $\theta_{1}=0^{\circ},\theta_{2}=120^{\circ},\theta_{3}=60^{\circ}$ with the same phase value of $\varphi = 120^{\circ}$ [https://doi.org/10.1371/journal.pone.0273990.g001](https://doi.org/10.1371/journal.pone.0273990.g001)
+
+Fourier transform of Eq 7 then reveals:
 
 $$\tilde {I} (\boldsymbol {k}) = I _ {0} \Big [ \delta (\boldsymbol {k}) + \frac {m}{2} \cdot e ^ {i \varphi} \delta (\boldsymbol {k} - \boldsymbol {k} _ {\boldsymbol {\theta}}) + \frac {m}{2} \cdot e ^ {- i \varphi} \delta (\boldsymbol {k} + \boldsymbol {k} _ {\boldsymbol {\theta}}) \Big ].\tag{8}$$
 
@@ -520,10 +564,12 @@ $$\left[ \begin{array}{c} \tilde {D} _ {\varphi_ {1}} (\boldsymbol {k}) \\ \tild
 
 $$M = \left[ \begin{array}{c c c} 1 & \frac {m}{2} e ^ {i \varphi_ {1}} & \frac {m}{2} e ^ {- i \varphi_ {1}} \\ 1 & \frac {m}{2} e ^ {i \varphi_ {2}} & \frac {m}{2} e ^ {- i \varphi_ {2}} \\ 1 & \frac {m}{2} e ^ {i \varphi_ {3}} & \frac {m}{2} e ^ {- i \varphi_ {3}} \end{array} \right].\tag{10b}$$
 
-Here, the OTF emerges as the most critical parame
+Here, the OTF emerges as the
 </section>
 
 <passage>
+Fourier transform of Eq 7 then reveals:
+
 $$\tilde {I} (\boldsymbol {k}) = I _ {0} \Big [ \delta (\boldsymbol {k}) + \frac {m}{2} \cdot e ^ {i \varphi} \delta (\boldsymbol {k} - \boldsymbol {k} _ {\boldsymbol {\theta}}) + \frac {m}{2} \cdot e ^ {- i \varphi} \delta (\boldsymbol {k} + \boldsymbol {k} _ {\boldsymbol {\theta}}) \Big ].\tag{8}$$
 
 Substituting Eq 8 into Eq 5, the frequency spectrum of the obtained image, which is modulated with sinusoidal illumination pattern, is obtained as:
@@ -540,17 +586,17 @@ Document title: An LED-Based structured illumination microscope using a digital 
 Section: 2 Theory of structured illumination microscopy
 
 <section>
-boldsymbol {k}) ] \cdot O T F (\boldsymbol {k}).\tag{5}$$
-
-Hence, for uniform illumination, namely the wide-field illumination, I(r) will take a constant value, and the resulting image will be the product of the sample and the OTF(k), revealing:
-
-$$\tilde {D} (\boldsymbol {k}) = \tilde {S} (\boldsymbol {k}) \cdot O T F (\boldsymbol {k}).\tag{6}$$
+ol {k}) \cdot O T F (\boldsymbol {k}).\tag{6}$$
 
 According to Eq 6, all spatial frequency components of the image detected by the microscope will be limited by the spatial frequency bandwidth of the OTF(k). In SIM however, the sample is illuminated with patterns modulated in the form of sinusoidally distributed stripes. A sinusoidally modulated illumination distribution can be expressed as:
 
 $$I (\boldsymbol {r}) = I _ {0} \left[ 1 + m \cos \left(2 \pi \boldsymbol {k} _ {\boldsymbol {\theta}} \cdot \boldsymbol {r} + \boldsymbol {+} \right. \right],\tag{7}$$
 
-where $k_{\theta}$ and φ are the magnitude of the frequency vector and initial phase angle value of the sinusoidal illumination pattern, respectively. $I_{0}$ and m are constants that specify the average light intensity and the modulation depth. Fourier transform of Eq 7 then reveals:
+where $k_{\theta}$ and φ are the magnitude of the frequency vector and initial phase angle value of the sinusoidal illumination pattern, respectively. $I_{0}$ and m are constants that specify the average light intensity and the modulation depth.
+
+Fig 1. Exemplary illumination patterns created in 3 different orientations $\theta_{1}=0^{\circ},\theta_{2}=120^{\circ},\theta_{3}=60^{\circ}$ with the same phase value of $\varphi = 120^{\circ}$ [https://doi.org/10.1371/journal.pone.0273990.g001](https://doi.org/10.1371/journal.pone.0273990.g001)
+
+Fourier transform of Eq 7 then reveals:
 
 $$\tilde {I} (\boldsymbol {k}) = I _ {0} \Big [ \delta (\boldsymbol {k}) + \frac {m}{2} \cdot e ^ {i \varphi} \delta (\boldsymbol {k} - \boldsymbol {k} _ {\boldsymbol {\theta}}) + \frac {m}{2} \cdot e ^ {- i \varphi} \delta (\boldsymbol {k} + \boldsymbol {k} _ {\boldsymbol {\theta}}) \Big ].\tag{8}$$
 
@@ -568,9 +614,11 @@ $$\left[ \begin{array}{c} \tilde {D} _ {\varphi_ {1}} (\boldsymbol {k}) \\ \tild
 
 $$M = \left[ \begin{array}{c c c} 1 & \frac {m}{2} e ^ {i \varphi_ {1}} & \frac {m}{2} e ^ {- i \varphi_ {1}} \\ 1 & \frac {m}{2} e ^ {i \varphi_ {2}} & \frac {m}{2} e ^ {- i \varphi_ {2}} \\ 1 & \frac {m}{2} e ^ {i \varphi_ {3}} & \frac {m}{2} e ^ {- i \varphi_ {3}} \end{array} \right].\tag{10b}$$
 
-Here, the OTF emerges as the most critical parameter needed for solving the set of equations, which is experimentally determined for a given SIM setup. The raw images $\tilde{D}_{\varphi_1}(\boldsymbol{k})$ $\tilde{D}_{\varphi_2}(\boldsymbol {k}),\tilde{D}_{\varphi_3}(\boldsymbol {k})$ obtained for three different phase values $\left(\varphi_{1} = 0^{\circ},\varphi_{2} = 120^{\circ},\varphi_{3} = 240^{\circ}\right)$ are given in Eq 10. Images encoded by illumination patterns with different phase values are obtained when the separated frequency components for the raw images are calculated. $\tilde{S}(\boldsymbol{k})$ $\tilde{S} (\pmb {k} - \pmb{k}_{\theta}),\tilde{S} (\pmb {k} + \pmb{k}_{\theta})$ functions are obtained separately when the equation system below is solved:
+Here, the OTF emerges as the most critical parameter needed for solving the set of equations, which is experimentally determined for a given SIM setup. The raw images $\tilde{D}_{\varphi_1}(\boldsymbol{k})$ $\tilde{D}_{\varphi_2}(\boldsymbol {k}),\tilde{D}_{\varphi_3}(\boldsymbol {k})$ obtained for three different phase values $\left(\varphi_{1} = 0^{\circ},\varphi_{2} = 120^{\circ},\varphi_{3} = 240^{\circ}\right)$ are given in Eq 10. Images encoded by illumination patterns with different phase values are obtained when the separated frequency components for the raw images are calculated.
 
-$$\left[ \begin{array}{c} \tilde {S} (\boldsymbol {k}) \cdot O T F (\boldsymbol {k}) \\ \tilde {S} (\boldsymbol {k} - \boldsymbol {k} _ {\boldsymbol {\theta}}) \cdot O T F (\boldsymbol {k}) \\ \tilde {S} (\boldsymbol {k} + \boldsymbol {k} _ {\boldsymbol {\theta}}) \cdot O T F (\boldsymbol {k}) \end{array} \right] = M ^ {- 1} \left[ \begin{array}{c} \tilde {D} _ {\varphi_ {1}} (\boldsymbol
+$\tilde{S}(\boldsymbol{k})$ $\tilde{S} (\pmb {k} - \pmb{k}_{\theta}),\tilde{S} (\pmb {k} + \pmb{k}_{\theta})$ functions are obtained separately when the equation system below is solved:
+
+$$\left[ \begin{array}{c} \tilde {S} (\boldsymbol {k}) \cdot O T F (\boldsymbol {k}) \\ \tilde {S} (\boldsymbol {k} - \boldsymbol {k} _ {\boldsymbol {\theta}}) \cdot O T F (\boldsymbol {k}) \\ \tilde {S} (\boldsymbol {k} + \boldsymbol {k} _ {\boldsymbol {\theta}}) \cdot O T F (\boldsymbol {k}) \end{array} \right] = M ^ {- 1} \left[ \begin{array}{c} \tilde {D} _ {\varphi_ {1}} (\boldsymbo
 </section>
 
 <passage>
@@ -584,9 +632,11 @@ Document title: An LED-Based structured illumination microscope using a digital 
 Section: 2 Theory of structured illumination microscopy
 
 <section>
-oldsymbol {\theta}} \cdot \boldsymbol {r} + \boldsymbol {+} \right. \right],\tag{7}$$
+sity and the modulation depth.
 
-where $k_{\theta}$ and φ are the magnitude of the frequency vector and initial phase angle value of the sinusoidal illumination pattern, respectively. $I_{0}$ and m are constants that specify the average light intensity and the modulation depth. Fourier transform of Eq 7 then reveals:
+Fig 1. Exemplary illumination patterns created in 3 different orientations $\theta_{1}=0^{\circ},\theta_{2}=120^{\circ},\theta_{3}=60^{\circ}$ with the same phase value of $\varphi = 120^{\circ}$ [https://doi.org/10.1371/journal.pone.0273990.g001](https://doi.org/10.1371/journal.pone.0273990.g001)
+
+Fourier transform of Eq 7 then reveals:
 
 $$\tilde {I} (\boldsymbol {k}) = I _ {0} \Big [ \delta (\boldsymbol {k}) + \frac {m}{2} \cdot e ^ {i \varphi} \delta (\boldsymbol {k} - \boldsymbol {k} _ {\boldsymbol {\theta}}) + \frac {m}{2} \cdot e ^ {- i \varphi} \delta (\boldsymbol {k} + \boldsymbol {k} _ {\boldsymbol {\theta}}) \Big ].\tag{8}$$
 
@@ -604,7 +654,9 @@ $$\left[ \begin{array}{c} \tilde {D} _ {\varphi_ {1}} (\boldsymbol {k}) \\ \tild
 
 $$M = \left[ \begin{array}{c c c} 1 & \frac {m}{2} e ^ {i \varphi_ {1}} & \frac {m}{2} e ^ {- i \varphi_ {1}} \\ 1 & \frac {m}{2} e ^ {i \varphi_ {2}} & \frac {m}{2} e ^ {- i \varphi_ {2}} \\ 1 & \frac {m}{2} e ^ {i \varphi_ {3}} & \frac {m}{2} e ^ {- i \varphi_ {3}} \end{array} \right].\tag{10b}$$
 
-Here, the OTF emerges as the most critical parameter needed for solving the set of equations, which is experimentally determined for a given SIM setup. The raw images $\tilde{D}_{\varphi_1}(\boldsymbol{k})$ $\tilde{D}_{\varphi_2}(\boldsymbol {k}),\tilde{D}_{\varphi_3}(\boldsymbol {k})$ obtained for three different phase values $\left(\varphi_{1} = 0^{\circ},\varphi_{2} = 120^{\circ},\varphi_{3} = 240^{\circ}\right)$ are given in Eq 10. Images encoded by illumination patterns with different phase values are obtained when the separated frequency components for the raw images are calculated. $\tilde{S}(\boldsymbol{k})$ $\tilde{S} (\pmb {k} - \pmb{k}_{\theta}),\tilde{S} (\pmb {k} + \pmb{k}_{\theta})$ functions are obtained separately when the equation system below is solved:
+Here, the OTF emerges as the most critical parameter needed for solving the set of equations, which is experimentally determined for a given SIM setup. The raw images $\tilde{D}_{\varphi_1}(\boldsymbol{k})$ $\tilde{D}_{\varphi_2}(\boldsymbol {k}),\tilde{D}_{\varphi_3}(\boldsymbol {k})$ obtained for three different phase values $\left(\varphi_{1} = 0^{\circ},\varphi_{2} = 120^{\circ},\varphi_{3} = 240^{\circ}\right)$ are given in Eq 10. Images encoded by illumination patterns with different phase values are obtained when the separated frequency components for the raw images are calculated.
+
+$\tilde{S}(\boldsymbol{k})$ $\tilde{S} (\pmb {k} - \pmb{k}_{\theta}),\tilde{S} (\pmb {k} + \pmb{k}_{\theta})$ functions are obtained separately when the equation system below is solved:
 
 $$\left[ \begin{array}{c} \tilde {S} (\boldsymbol {k}) \cdot O T F (\boldsymbol {k}) \\ \tilde {S} (\boldsymbol {k} - \boldsymbol {k} _ {\boldsymbol {\theta}}) \cdot O T F (\boldsymbol {k}) \\ \tilde {S} (\boldsymbol {k} + \boldsymbol {k} _ {\boldsymbol {\theta}}) \cdot O T F (\boldsymbol {k}) \end{array} \right] = M ^ {- 1} \left[ \begin{array}{c} \tilde {D} _ {\varphi_ {1}} (\boldsymbol {k}) \\ \tilde {D} _ {\varphi_ {2}} (\boldsymbol {k}) \\ \tilde {D} _ {\varphi_ {3}} (\boldsymbol {k}) \end{array} \right].\tag{11}$$
 
@@ -621,7 +673,7 @@ $$\left[ \begin{array}{c} \tilde {D} _ {\varphi_ {1}} (\boldsymbol {k}) \\ \tild
 
 $$M = \left[ \begin{array}{c c c} 1 & \frac {m}{2} e ^ {i \varphi_ {1}} & \frac {m}{2} e ^ {- i \varphi_ {1}} \\ 1 & \frac {m}{2} e ^ {i \varphi_ {2}} & \frac {m}{2} e ^ {- i \varphi_ {2}} \\ 1 & \frac {m}{2} e ^ {i \varphi_ {3}} & \frac {m}{2} e ^ {- i \varphi_ {3}} \end{array} \right].\tag{10b}$$
 
-Here, the OTF emerges as the most critical parameter needed for solving the set of equations, which is experimentally determined for a given SIM setup. The raw images $\tilde{D}_{\varphi_1}(\boldsymbol{k})$ $\tilde{D}_{\varphi_2}(\boldsymbol {k}),\tilde{D}_{\varphi_3}(\boldsymbol {k})$ obtained for three different phase values $\left(\varphi_{1} = 0^{\circ},\varphi_{2} = 120^{\circ},\varphi_{3} = 240^{\circ}\right)$ are given in Eq 10. Images encoded by illumination patterns with different phase values are obtained when the separated frequency components for the raw images are calculated. $\tilde{S}(\boldsymbol{k})$ $\tilde{S} (\pmb {k} - \pmb{k}_{\theta}),\tilde{S} (\pmb {k} + \pmb{k}_{\theta})$ functions are obtained separately when the equation system below is solved:
+Here, the OTF emerges as the most critical parameter needed for solving the set of equations, which is experimentally determined for a given SIM setup. The raw images $\tilde{D}_{\varphi_1}(\boldsymbol{k})$ $\tilde{D}_{\varphi_2}(\boldsymbol {k}),\tilde{D}_{\varphi_3}(\boldsymbol {k})$ obtained for three different phase values $\left(\varphi_{1} = 0^{\circ},\varphi_{2} = 120^{\circ},\varphi_{3} = 240^{\circ}\right)$ are given in Eq 10. Images encoded by illumination patterns with different phase values are obtained when the separated frequency components for the raw images are calculated.
 </passage>
 
 Write one or two plain sentences that situate the passage within the document, so that a search for its topic finds it. Do not restate the passage.
@@ -631,9 +683,11 @@ Document title: An LED-Based structured illumination microscope using a digital 
 Section: 2 Theory of structured illumination microscopy
 
 <section>
-oldsymbol {\theta}} \cdot \boldsymbol {r} + \boldsymbol {+} \right. \right],\tag{7}$$
+sity and the modulation depth.
 
-where $k_{\theta}$ and φ are the magnitude of the frequency vector and initial phase angle value of the sinusoidal illumination pattern, respectively. $I_{0}$ and m are constants that specify the average light intensity and the modulation depth. Fourier transform of Eq 7 then reveals:
+Fig 1. Exemplary illumination patterns created in 3 different orientations $\theta_{1}=0^{\circ},\theta_{2}=120^{\circ},\theta_{3}=60^{\circ}$ with the same phase value of $\varphi = 120^{\circ}$ [https://doi.org/10.1371/journal.pone.0273990.g001](https://doi.org/10.1371/journal.pone.0273990.g001)
+
+Fourier transform of Eq 7 then reveals:
 
 $$\tilde {I} (\boldsymbol {k}) = I _ {0} \Big [ \delta (\boldsymbol {k}) + \frac {m}{2} \cdot e ^ {i \varphi} \delta (\boldsymbol {k} - \boldsymbol {k} _ {\boldsymbol {\theta}}) + \frac {m}{2} \cdot e ^ {- i \varphi} \delta (\boldsymbol {k} + \boldsymbol {k} _ {\boldsymbol {\theta}}) \Big ].\tag{8}$$
 
@@ -651,7 +705,9 @@ $$\left[ \begin{array}{c} \tilde {D} _ {\varphi_ {1}} (\boldsymbol {k}) \\ \tild
 
 $$M = \left[ \begin{array}{c c c} 1 & \frac {m}{2} e ^ {i \varphi_ {1}} & \frac {m}{2} e ^ {- i \varphi_ {1}} \\ 1 & \frac {m}{2} e ^ {i \varphi_ {2}} & \frac {m}{2} e ^ {- i \varphi_ {2}} \\ 1 & \frac {m}{2} e ^ {i \varphi_ {3}} & \frac {m}{2} e ^ {- i \varphi_ {3}} \end{array} \right].\tag{10b}$$
 
-Here, the OTF emerges as the most critical parameter needed for solving the set of equations, which is experimentally determined for a given SIM setup. The raw images $\tilde{D}_{\varphi_1}(\boldsymbol{k})$ $\tilde{D}_{\varphi_2}(\boldsymbol {k}),\tilde{D}_{\varphi_3}(\boldsymbol {k})$ obtained for three different phase values $\left(\varphi_{1} = 0^{\circ},\varphi_{2} = 120^{\circ},\varphi_{3} = 240^{\circ}\right)$ are given in Eq 10. Images encoded by illumination patterns with different phase values are obtained when the separated frequency components for the raw images are calculated. $\tilde{S}(\boldsymbol{k})$ $\tilde{S} (\pmb {k} - \pmb{k}_{\theta}),\tilde{S} (\pmb {k} + \pmb{k}_{\theta})$ functions are obtained separately when the equation system below is solved:
+Here, the OTF emerges as the most critical parameter needed for solving the set of equations, which is experimentally determined for a given SIM setup. The raw images $\tilde{D}_{\varphi_1}(\boldsymbol{k})$ $\tilde{D}_{\varphi_2}(\boldsymbol {k}),\tilde{D}_{\varphi_3}(\boldsymbol {k})$ obtained for three different phase values $\left(\varphi_{1} = 0^{\circ},\varphi_{2} = 120^{\circ},\varphi_{3} = 240^{\circ}\right)$ are given in Eq 10. Images encoded by illumination patterns with different phase values are obtained when the separated frequency components for the raw images are calculated.
+
+$\tilde{S}(\boldsymbol{k})$ $\tilde{S} (\pmb {k} - \pmb{k}_{\theta}),\tilde{S} (\pmb {k} + \pmb{k}_{\theta})$ functions are obtained separately when the equation system below is solved:
 
 $$\left[ \begin{array}{c} \tilde {S} (\boldsymbol {k}) \cdot O T F (\boldsymbol {k}) \\ \tilde {S} (\boldsymbol {k} - \boldsymbol {k} _ {\boldsymbol {\theta}}) \cdot O T F (\boldsymbol {k}) \\ \tilde {S} (\boldsymbol {k} + \boldsymbol {k} _ {\boldsymbol {\theta}}) \cdot O T F (\boldsymbol {k}) \end{array} \right] = M ^ {- 1} \left[ \begin{array}{c} \tilde {D} _ {\varphi_ {1}} (\boldsymbol {k}) \\ \tilde {D} _ {\varphi_ {2}} (\boldsymbol {k}) \\ \tilde {D} _ {\varphi_ {3}} (\boldsymbol {k}) \end{array} \right].\tag{11}$$
 
@@ -662,6 +718,8 @@ Fig 2. Schematic of the home-built LED-based SIM setup.
 </section>
 
 <passage>
+$\tilde{S}(\boldsymbol{k})$ $\tilde{S} (\pmb {k} - \pmb{k}_{\theta}),\tilde{S} (\pmb {k} + \pmb{k}_{\theta})$ functions are obtained separately when the equation system below is solved:
+
 $$\left[ \begin{array}{c} \tilde {S} (\boldsymbol {k}) \cdot O T F (\boldsymbol {k}) \\ \tilde {S} (\boldsymbol {k} - \boldsymbol {k} _ {\boldsymbol {\theta}}) \cdot O T F (\boldsymbol {k}) \\ \tilde {S} (\boldsymbol {k} + \boldsymbol {k} _ {\boldsymbol {\theta}}) \cdot O T F (\boldsymbol {k}) \end{array} \right] = M ^ {- 1} \left[ \begin{array}{c} \tilde {D} _ {\varphi_ {1}} (\boldsymbol {k}) \\ \tilde {D} _ {\varphi_ {2}} (\boldsymbol {k}) \\ \tilde {D} _ {\varphi_ {3}} (\boldsymbol {k}) \end{array} \right].\tag{11}$$
 
 When the modulated raw images are multiplied by the inverse of the M matrix, the spectral components are correctly separated according to Eq 11 revealing the solutions for $\tilde{S} (\pmb {k})$ $\tilde{S} (\pmb {k} - \pmb{k}_{\theta}),\tilde{S} (\pmb {k} + \pmb{k}_{\theta})$ . The resulting nine functions are shifted in the spatial frequency domain, combined, and super resolution images are obtained by inverse Fourier transform. These steps are described in detail in Section 4.
@@ -674,9 +732,11 @@ Document title: An LED-Based structured illumination microscope using a digital 
 Section: 2 Theory of structured illumination microscopy
 
 <section>
-oldsymbol {\theta}} \cdot \boldsymbol {r} + \boldsymbol {+} \right. \right],\tag{7}$$
+sity and the modulation depth.
 
-where $k_{\theta}$ and φ are the magnitude of the frequency vector and initial phase angle value of the sinusoidal illumination pattern, respectively. $I_{0}$ and m are constants that specify the average light intensity and the modulation depth. Fourier transform of Eq 7 then reveals:
+Fig 1. Exemplary illumination patterns created in 3 different orientations $\theta_{1}=0^{\circ},\theta_{2}=120^{\circ},\theta_{3}=60^{\circ}$ with the same phase value of $\varphi = 120^{\circ}$ [https://doi.org/10.1371/journal.pone.0273990.g001](https://doi.org/10.1371/journal.pone.0273990.g001)
+
+Fourier transform of Eq 7 then reveals:
 
 $$\tilde {I} (\boldsymbol {k}) = I _ {0} \Big [ \delta (\boldsymbol {k}) + \frac {m}{2} \cdot e ^ {i \varphi} \delta (\boldsymbol {k} - \boldsymbol {k} _ {\boldsymbol {\theta}}) + \frac {m}{2} \cdot e ^ {- i \varphi} \delta (\boldsymbol {k} + \boldsymbol {k} _ {\boldsymbol {\theta}}) \Big ].\tag{8}$$
 
@@ -694,7 +754,9 @@ $$\left[ \begin{array}{c} \tilde {D} _ {\varphi_ {1}} (\boldsymbol {k}) \\ \tild
 
 $$M = \left[ \begin{array}{c c c} 1 & \frac {m}{2} e ^ {i \varphi_ {1}} & \frac {m}{2} e ^ {- i \varphi_ {1}} \\ 1 & \frac {m}{2} e ^ {i \varphi_ {2}} & \frac {m}{2} e ^ {- i \varphi_ {2}} \\ 1 & \frac {m}{2} e ^ {i \varphi_ {3}} & \frac {m}{2} e ^ {- i \varphi_ {3}} \end{array} \right].\tag{10b}$$
 
-Here, the OTF emerges as the most critical parameter needed for solving the set of equations, which is experimentally determined for a given SIM setup. The raw images $\tilde{D}_{\varphi_1}(\boldsymbol{k})$ $\tilde{D}_{\varphi_2}(\boldsymbol {k}),\tilde{D}_{\varphi_3}(\boldsymbol {k})$ obtained for three different phase values $\left(\varphi_{1} = 0^{\circ},\varphi_{2} = 120^{\circ},\varphi_{3} = 240^{\circ}\right)$ are given in Eq 10. Images encoded by illumination patterns with different phase values are obtained when the separated frequency components for the raw images are calculated. $\tilde{S}(\boldsymbol{k})$ $\tilde{S} (\pmb {k} - \pmb{k}_{\theta}),\tilde{S} (\pmb {k} + \pmb{k}_{\theta})$ functions are obtained separately when the equation system below is solved:
+Here, the OTF emerges as the most critical parameter needed for solving the set of equations, which is experimentally determined for a given SIM setup. The raw images $\tilde{D}_{\varphi_1}(\boldsymbol{k})$ $\tilde{D}_{\varphi_2}(\boldsymbol {k}),\tilde{D}_{\varphi_3}(\boldsymbol {k})$ obtained for three different phase values $\left(\varphi_{1} = 0^{\circ},\varphi_{2} = 120^{\circ},\varphi_{3} = 240^{\circ}\right)$ are given in Eq 10. Images encoded by illumination patterns with different phase values are obtained when the separated frequency components for the raw images are calculated.
+
+$\tilde{S}(\boldsymbol{k})$ $\tilde{S} (\pmb {k} - \pmb{k}_{\theta}),\tilde{S} (\pmb {k} + \pmb{k}_{\theta})$ functions are obtained separately when the equation system below is solved:
 
 $$\left[ \begin{array}{c} \tilde {S} (\boldsymbol {k}) \cdot O T F (\boldsymbol {k}) \\ \tilde {S} (\boldsymbol {k} - \boldsymbol {k} _ {\boldsymbol {\theta}}) \cdot O T F (\boldsymbol {k}) \\ \tilde {S} (\boldsymbol {k} + \boldsymbol {k} _ {\boldsymbol {\theta}}) \cdot O T F (\boldsymbol {k}) \end{array} \right] = M ^ {- 1} \left[ \begin{array}{c} \tilde {D} _ {\varphi_ {1}} (\boldsymbol {k}) \\ \tilde {D} _ {\varphi_ {2}} (\boldsymbol {k}) \\ \tilde {D} _ {\varphi_ {3}} (\boldsymbol {k}) \end{array} \right].\tag{11}$$
 
@@ -1138,7 +1200,9 @@ After experimental phase shift and spatial illumination frequency values are obt
 
 $$\begin{array}{c} R _ {1} (\boldsymbol {k}) = \tilde {S} _ {1} (\boldsymbol {k}), \\ R _ {2} (\boldsymbol {k}) = \tilde {S} _ {2} (\boldsymbol {k} - \boldsymbol {k} _ {\boldsymbol {\theta}}), \\ R _ {3} (\boldsymbol {k}) = \tilde {S} _ {3} (\boldsymbol {k} + \boldsymbol {k} _ {\boldsymbol {\theta}}), \\ S _ {S I M} (\boldsymbol {k}) = \frac {\sum_ {n = 1} ^ {N} O T F _ {n} (\boldsymbol {k}) ^ {*} R _ {n} (\boldsymbol {k})}{\sum_ {n = 1} ^ {N} | O T F _ {n} (\boldsymbol {k}) | ^ {2} + w}, \end{array}\tag{15}$$
 
-where, $S_{SIM}(\boldsymbol{k})$ represents the Fourier transform of the final reconstructed high resolution image, $OTF_{n}(\pmb{k})$ represents shifted OTF corresponding to the $n^{th}$ image, “�” indicates the complex conjugate operation, and w is the Wiener filter constant. The high resolution image in real space $S_{s}(\boldsymbol{r})$ is then obtained by inverse Fourier transform of $S_{SIM}(\boldsymbol{k})$ as:
+where, $S_{SIM}(\boldsymbol{k})$ represents the Fourier transform of the final reconstructed high resolution image, $OTF_{n}(\pmb{k})$ represents shifted OTF corresponding to the $n^{th}$ image, “�” indicates the complex conjugate operation, and w is the Wiener filter constant.
+
+The high resolution image in real space $S_{s}(\boldsymbol{r})$ is then obtained by inverse Fourier transform of $S_{SIM}(\boldsymbol{k})$ as:
 
 $$S _ {s} (\boldsymbol {r}) = \mathcal {F} ^ {- 1} \left[ S _ {\text {SIM}} (\boldsymbol {k}) \right].\tag{16}$$
 
@@ -1150,7 +1214,9 @@ After experimental phase shift and spatial illumination frequency values are obt
 
 $$\begin{array}{c} R _ {1} (\boldsymbol {k}) = \tilde {S} _ {1} (\boldsymbol {k}), \\ R _ {2} (\boldsymbol {k}) = \tilde {S} _ {2} (\boldsymbol {k} - \boldsymbol {k} _ {\boldsymbol {\theta}}), \\ R _ {3} (\boldsymbol {k}) = \tilde {S} _ {3} (\boldsymbol {k} + \boldsymbol {k} _ {\boldsymbol {\theta}}), \\ S _ {S I M} (\boldsymbol {k}) = \frac {\sum_ {n = 1} ^ {N} O T F _ {n} (\boldsymbol {k}) ^ {*} R _ {n} (\boldsymbol {k})}{\sum_ {n = 1} ^ {N} | O T F _ {n} (\boldsymbol {k}) | ^ {2} + w}, \end{array}\tag{15}$$
 
-where, $S_{SIM}(\boldsymbol{k})$ represents the Fourier transform of the final reconstructed high resolution image, $OTF_{n}(\pmb{k})$ represents shifted OTF corresponding to the $n^{th}$ image, “�” indicates the complex conjugate operation, and w is the Wiener filter constant. The high resolution image in real space $S_{s}(\boldsymbol{r})$ is then obtained by inverse Fourier transform of $S_{SIM}(\boldsymbol{k})$ as:
+where, $S_{SIM}(\boldsymbol{k})$ represents the Fourier transform of the final reconstructed high resolution image, $OTF_{n}(\pmb{k})$ represents shifted OTF corresponding to the $n^{th}$ image, “�” indicates the complex conjugate operation, and w is the Wiener filter constant.
+
+The high resolution image in real space $S_{s}(\boldsymbol{r})$ is then obtained by inverse Fourier transform of $S_{SIM}(\boldsymbol{k})$ as:
 
 $$S _ {s} (\boldsymbol {r}) = \mathcal {F} ^ {- 1} \left[ S _ {\text {SIM}} (\boldsymbol {k}) \right].\tag{16}$$
 </passage>
@@ -1166,7 +1232,9 @@ After experimental phase shift and spatial illumination frequency values are obt
 
 $$\begin{array}{c} R _ {1} (\boldsymbol {k}) = \tilde {S} _ {1} (\boldsymbol {k}), \\ R _ {2} (\boldsymbol {k}) = \tilde {S} _ {2} (\boldsymbol {k} - \boldsymbol {k} _ {\boldsymbol {\theta}}), \\ R _ {3} (\boldsymbol {k}) = \tilde {S} _ {3} (\boldsymbol {k} + \boldsymbol {k} _ {\boldsymbol {\theta}}), \\ S _ {S I M} (\boldsymbol {k}) = \frac {\sum_ {n = 1} ^ {N} O T F _ {n} (\boldsymbol {k}) ^ {*} R _ {n} (\boldsymbol {k})}{\sum_ {n = 1} ^ {N} | O T F _ {n} (\boldsymbol {k}) | ^ {2} + w}, \end{array}\tag{15}$$
 
-where, $S_{SIM}(\boldsymbol{k})$ represents the Fourier transform of the final reconstructed high resolution image, $OTF_{n}(\pmb{k})$ represents shifted OTF corresponding to the $n^{th}$ image, “�” indicates the complex conjugate operation, and w is the Wiener filter constant. The high resolution image in real space $S_{s}(\boldsymbol{r})$ is then obtained by inverse Fourier transform of $S_{SIM}(\boldsymbol{k})$ as:
+where, $S_{SIM}(\boldsymbol{k})$ represents the Fourier transform of the final reconstructed high resolution image, $OTF_{n}(\pmb{k})$ represents shifted OTF corresponding to the $n^{th}$ image, “�” indicates the complex conjugate operation, and w is the Wiener filter constant.
+
+The high resolution image in real space $S_{s}(\boldsymbol{r})$ is then obtained by inverse Fourier transform of $S_{SIM}(\boldsymbol{k})$ as:
 
 $$S _ {s} (\boldsymbol {r}) = \mathcal {F} ^ {- 1} \left[ S _ {\text {SIM}} (\boldsymbol {k}) \right].\tag{16}$$
 

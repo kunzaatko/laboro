@@ -13,16 +13,16 @@ D (\boldsymbol {r}) = [ E _ {m} (\boldsymbol {r}) \otimes P S F (\boldsymbol {r}
 === Equation (3) (element 2) · chunk 9 ===
 E _ {m} (\boldsymbol {r}) = I (\boldsymbol {r}) \cdot S (\boldsymbol {r}),\tag{3}
 
-=== Equation (4) (element 4) · chunk 11 ===
+=== Equation (4) (element 3) · chunk 10 ===
 \tilde {E} _ {m} (\boldsymbol {k}) = \tilde {I} (\boldsymbol {k}) \otimes \tilde {S} (\boldsymbol {k}).\tag{4}
 
-=== Equation (5) (element 5) · chunk 11 ===
+=== Equation (5) (element 4) · chunk 10 ===
 \tilde {D} (\boldsymbol {k}) = [ \tilde {I} (\boldsymbol {k}) \otimes \tilde {S} (\boldsymbol {k}) ] \cdot O T F (\boldsymbol {k}).\tag{5}
 
-=== Equation (6) (element 6) · chunk 11 ===
+=== Equation (6) (element 5) · chunk 10 ===
 \tilde {D} (\boldsymbol {k}) = \tilde {S} (\boldsymbol {k}) \cdot O T F (\boldsymbol {k}).\tag{6}
 
-=== Equation (7) (element 7) · chunk 11 ===
+=== Equation (7) (element 6) · chunk 10 ===
 I (\boldsymbol {r}) = I _ {0} \left[ 1 + m \cos \left(2 \pi \boldsymbol {k} _ {\boldsymbol {\theta}} \cdot \boldsymbol {r} + \boldsymbol {+} \right. \right],\tag{7}
 
 === Equation (8) (element 8) · chunk 12 ===

@@ -4,13 +4,13 @@ expression: text
 ---
 figure level, dense, embedded by [embeddings.qwen3] (model qwen3-embedding:0.6b, document prefix ""); 12 points
 
-=== Figure 1 (element 3) · chunk 10 ===
+=== Figure 1 (element 7) · chunk 11 ===
 An LED-Based structured illumination microscope using a digital micromirror device and GPU accelerated image reconstruction
 2 Theory of structured illumination microscopy
 
 Fig 1. Exemplary illumination patterns created in 3 different orientations $\theta_{1}=0^{\circ},\theta_{2}=120^{\circ},\theta_{3}=60^{\circ}$ with the same phase value of $\varphi = 120^{\circ}$ [https://doi.org/10.1371/journal.pone.0273990.g001](https://doi.org/10.1371/journal.pone.0273990.g001)
 
-[stub description of Figure 1 (element 3)]
+[stub description of Figure 1 (element 7)]
 
 === Figure 2 (element 12) · chunk 16 ===
 An LED-Based structured illumination microscope using a digital micromirror device and GPU accelerated image reconstruction

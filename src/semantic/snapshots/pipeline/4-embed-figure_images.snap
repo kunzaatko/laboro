@@ -4,7 +4,7 @@ expression: text
 ---
 figure level, image, embedded by [embeddings.images] (model image-embedding, document prefix ""); 12 points
 
-=== Figure 1 (element 3) · chunk 10 ===
+=== Figure 1 (element 7) · chunk 11 ===
 <image images/page_2_image_8.jpg>
 
 === Figure 2 (element 12) · chunk 16 ===
