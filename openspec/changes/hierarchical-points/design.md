@@ -86,11 +86,13 @@ Prompts are built in and versioned, as now: there is little prompt engineering t
 - **Tables:** the table text and caption; the answer says what the table compares and its main finding.
 - **Context:** unchanged.
 
+Measured candidates (user, 2026-12-20): `deepseek-v4.1-flash` on Neuralwatt for every target including figures, and a GLM vision model on OpenRouter for figures if one is reasonably priced; image vectors with `cohere/embed-5-fast` on OpenRouter.
+
 The cache key is the target, model, prompt version and a hash of the inputs (including the image bytes), so indexes share descriptions and a model change regenerates only its target. The fingerprint covers each enabled target's model and prompt version.
 
 ### D10. Figure image vectors
 
-`type = "image"` on a `figure`-level vector embeds the figure's crop from the MinerU result ZIP through an endpoint with `image = true`; the query is embedded as text by the same endpoint and model. A figure point holds both its text vector and its image vector, so the profile prefetches each. Image tokens and their cost are recorded in `index.usage` like text tokens.
+`type = "image"` on a `figure`-level vector embeds the figure's crop from the MinerU result ZIP through an endpoint with `image = true`; the query is embedded as text by the same endpoint and model. A figure point holds both its text vector and its image vector, so the profile prefetches each. Image tokens are recorded in `index.usage` separately from text tokens, and `[embeddings.NAME].price` gains `image` (per million image tokens), since providers price them differently (Cohere Embed 5 Fast on OpenRouter: 0.08 text, 0.40 image).
 
 ### D11. The evaluation set
 
