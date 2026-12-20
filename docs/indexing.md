@@ -273,10 +273,10 @@ Then, in a terminal with several attachments to index, there is a bar per
 working stage, an overall row and a line per attachment in flight:
 
 ```text
-extract [==>                     ]      36/394 pages     ≈ 6m 22s left
- enrich [=============>          ]      60/106 requests  ≈ 22.8s left
-  embed [========================]       60/60 chunks
-overall [==>                     ]     9%  54.6s elapsed, ≈ 9m 11s left
+⠋ extract [==>                     ]      36/394 pages     ≈ 6m 22s left
+⠋  enrich [=============>          ]      60/106 requests  ≈ 22.8s left
+·   embed [========================]       60/60 chunks
+  overall [==>                     ]     9%  54.6s elapsed, ≈ 9m 11s left
 ✓  54.0s  Structured illumination microscopy with unknown patterns…  14 p  extracted ✓, enriched ✓, embedded ✓
 ⠋  54.6s  Neural radiance fields for view synthesis [EFGH5678]  22 p  extracted ✓, enriching 20/66
 ⠋  24.6s  A thesis on phase retrieval [IJKL9012]  ≈ 300 p  extracting
@@ -284,6 +284,9 @@ overall [==>                     ]     9%  54.6s elapsed, ≈ 9m 11s left
 ⠋   2.6s  Diffusion models for inverse problems [MNOP3456]  31 p  uploading
 ```
 
+- The mark before a stage tells whether it has work in hand: a spinner while
+  some of its units are queued or in flight, `·` while it waits for
+  attachments to reach it, `✓` once none has work left for it.
 - **extract** counts the pages extracted of the pages to extract, not
   attachments, because a 300-page thesis is far more work than a 10-page
   paper. A page count is read from the local PDF, from the cached MinerU
