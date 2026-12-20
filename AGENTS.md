@@ -67,7 +67,7 @@ src/zotero/                  # bounded Zotero capability (local-first reads and 
 src/config/                  # strict TOML grammar and resolution
 src/semantic/                # mineru/{client,document,chunker}, cache, payload,
                              # index (fingerprint/point IDs), embedding, qdrant,
-                             # extract, sync, search, lock, usage, usage_log
+                             # extract, sync, filter, search, lock, usage, usage_log
 src/httpmock_client_tests.rs # unit tests with Progenitor-generated httpmock helpers
 build.rs, build_support/     # Progenitor clients (Zotero, MinerU) + httpmock helpers; MinerU spec conversion
 openapi/                     # Zotero web API and MinerU API OpenAPI specs

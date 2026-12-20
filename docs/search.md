@@ -53,7 +53,7 @@ which Qdrant stems with the vector's language.
 
 ### Fusion
 
-With several prefetches, Qdrant runs each with the same filters and fuses the
+With several prefetches, Qdrant runs each with the same filter and fuses the
 lists:
 
 - `fusion = "rrf"`: reciprocal rank fusion. It uses only the ranks, so cosine
@@ -197,16 +197,63 @@ a BM25 vector is composed like a dense one's, so a chunk-level BM25 vector with
 | `query` | string, required | What to find. A sentence or question works best for dense profiles; for keyword-only profiles use the exact terms or symbols. |
 | `limit` | 1-50, default 10 | Number of hits returned. |
 | `profile` | one of the configured profile names | Defaults to `[retrieval].default`. |
-| `item_keys` | list of item keys | Only passages of these parent items. |
-| `item_types` | list of Zotero item types | For example `journalArticle` or `book`. |
-| `tags` | list of tag names | Items carrying at least one of these tags. |
-| `collection_key` | a collection key | Items directly in this collection. Find keys with `zotero_list_collections`. |
-| `creator` | string | Full-text match on creator names, e.g. `Lovelace`. |
-| `year_from`, `year_to` | integers | Publication year range, inclusive. |
+| `filter` | a filter object | Restricts the search; see [Filters](#filters). |
 | `include_bibliography` | boolean, default false | Also return reference lists, which are excluded otherwise because they rarely answer a question. |
 
-Filters are combined with AND, and they apply to every prefetch of the profile
-(and to its documents stage) as well as the fused result.
+### Filters
+
+`filter` has Qdrant's filter structure over Laboro's field names: `must` (all
+conditions hold), `should` (at least one holds), `must_not` (none holds),
+`min_should` (`{"conditions": [...], "min_count": N}`) and nested filters. A
+condition is `{"key": FIELD, "match": ...}` with `value`, `any`, `except` or
+`text`, `{"key": FIELD, "range": ...}` with `gt`, `gte`, `lt`, `lte`, or
+`{"is_empty": {"key": FIELD}}`.
+
+| Field | Type | On | Conditions |
+|---|---|---|---|
+| `item_key`, `item_type` | keyword | all points | `match.value`, `match.any`, `match.except`, `is_empty` |
+| `attachment_key` | keyword | passages | as above |
+| `tags`, `collections` | keyword list | all points | as above; matches when any element does |
+| `year` | integer | all points | `range`, `match.value`, `match.any`, `match.except`, `is_empty` |
+| `page` | integer | passages | as above |
+| `date_added` | datetime | all points | `range` with RFC 3339 date-times, `is_empty` |
+| `creators`, `title`, `publication` | full text | all points | `match.text` (every word, any case), `is_empty` |
+| `section` | full text | passages | as above; the headings above the passage |
+
+`publication` is the journal, proceedings or book title; `section` searches the
+headings of passages and of their equations, figures and tables. For example,
+passages of items tagged `ml` but not `survey`, published since 2020, from a
+Results section:
+
+```json
+{
+  "must": [
+    {"key": "tags", "match": {"value": "ml"}},
+    {"key": "year", "range": {"gte": 2020}},
+    {"key": "section", "match": {"text": "results"}}
+  ],
+  "must_not": [{"key": "tags", "match": {"value": "survey"}}]
+}
+```
+
+The filter applies to every prefetch of the profile (and to its documents
+stage) as well as the fused result. It is checked before anything is searched:
+an unknown field or a condition the field does not accept is an error naming
+its position (`filter.must[1]: "year" is an integer field; use range, ...`),
+and filters nest at most three levels deep with at most 32 conditions. Keep in
+mind:
+
+- a collection does not include its subcollections: list the child keys with
+  `match.any`;
+- filters see the library as of the last `laboro index sync`;
+- `section` and `page` exist only on passages, so on a profile of paper points
+  they match nothing;
+- tags are case-sensitive.
+
+`laboro://docs/semantic/filtering` gives the model the same description, and
+`laboro://search/facets/{field}` lists the values of a keyword or integer field
+in the index with their counts (papers when the index has document points,
+passages otherwise), for example the tags to filter on.
 
 ### Hits
 
@@ -260,7 +307,8 @@ being embedded again.
 
 The server also documents the profiles, the payload and the filters as MCP
 resources (`laboro://docs/semantic/retrieval-profiles`,
-`laboro://docs/semantic/point-schema`, `laboro://docs/semantic/filtering`); see
+`laboro://docs/semantic/point-schema`, `laboro://docs/semantic/filtering`) and
+lists filter values (`laboro://search/facets/{field}`); see
 [MCP clients](mcp-clients.md#resources).
 
 ## `laboro index search`
@@ -275,7 +323,10 @@ link and the start of the text, then what the search spent, or with `--json`
 ```bash
 laboro index search "How is the illumination phase estimated?"
 laboro index search --profile notation "S-system" --limit 5 --json
+laboro index search "loss function" --filter '{"must": [{"key": "year", "range": {"gte": 2020}}]}'
 ```
+
+`--filter` takes the same filter object as the MCP tool.
 
 It takes no lock and writes nothing but its line of the
 [usage log](indexing.md#the-usage-log).

@@ -33,14 +33,14 @@ A constant table lists each filter field with its type, its payload paths and th
 | `section` | full text | `chunk.heading_path`, `element.heading_path` | chunk, element |
 | `page` | integer | `chunk.pages`, `element.page` | chunk, element |
 
-- **Several paths** expand to a nested `should` over the paths: the condition holds when any path matches. Under `must_not` this means no path matches, which is the intended reading.
+- **Several paths** expand to a nested `should` over the paths: the condition holds when any path matches. Under `must_not` this means no path matches, which is the intended reading. `is_empty` is the exception: a field is empty when it is empty on every path, so it expands to a nested `must` (decided while implementing: with `should`, `is_empty` on `page` or `section` would hold on every point, since a chunk never has `element.page` and an element never has `chunk.pages`). `match.except` keeps `should`: Qdrant's `except` does not match a point without the field (checked on Qdrant 1.20.3), so the absent path adds nothing.
 - **Indexes:** every path in the table has a payload index of the field's type, declared in `PAYLOAD_INDEXES`; a test checks that each table path is indexed with the matching kind. `ensure_collection` creates missing indexes, so existing collections gain them at the next sync without re-embedding.
 - **No new payload fields:** `dateAdded`, `title`, the publication fields, `heading_path` and pages are already in the payload. `PAYLOAD_VERSION` does not change.
 - `level` and the `index.*` fields are not filterable: the profile chooses levels.
 
 ### D3. Validation and errors
 
-The filter is deserialised into Laboro's own types, checked against the table and converted into `qdrant_client` conditions. Errors are tool errors with a path into the filter, e.g. `filter.must[1]: "year" is an integer field; use range or match.value`, `filter.should[0].key: unknown field "journal"; fields: …`. Qdrant never receives an unchecked filter. The bibliography exclusion is added as a separate `must_not` and is not part of the model's filter.
+The filter is walked as JSON, checked against the table and converted into `qdrant_client` conditions in one pass (`semantic::filter::check`), so structural mistakes (an unknown member, a misspelt `match` operator) get a position too; the `*Schema` types only describe the grammar to clients, and a test keeps their members equal to the walker's. Keyword values are sent as explicit keyword matches (`qdrant_client` turns a string with a space into a text match). Errors are tool errors with a path into the filter, e.g. `filter.must[1]: "year" is an integer field; use range or match.value`, `filter.should[0].key: unknown field "journal"; fields: …`. Qdrant never receives an unchecked filter. The bibliography exclusion is added as a separate `must_not` and is not part of the model's filter.
 
 ### D4. Input schema
 
@@ -64,3 +64,7 @@ The tool's input schema describes `filter` precisely, with recursive `$defs` for
 
 - **Breaking the MCP input:** clients that pass the old fixed inputs get an unknown-parameter error. The only client is the user's.
 - **Recursive schemas:** some older MCP clients mishandle `$defs`; the user's clients handle them. A flat fallback is not built.
+
+## Live check (2026-12-20)
+
+`index sync` against `eval_hier` created the eleven new payload indexes and wrote nothing (`unchanged=8`, no model requests). The payload shapes are as the table assumes: `chunk.pages` an integer array, `element.page` an integer, `heading_path` a string array on chunks and elements, `dateAdded` an RFC 3339 string on every point. No eval collection carries tags, so the checks ran on `laboro_test_filters`, a copy of `eval_hier` synced from the caches (no requests) with tags set on five items in Qdrant: a collection key returned its items and another none; `year` 2020–2022 only 2020 and 2022 items; `must_not` tag `survey` dropped both items tagged `survey` and kept the one tagged `Survey`; `date_added >= 2025-10-20T14:28:18Z` only the three items added in that second; `section` text `results` only passages (and matched elements) under Results headings. Facets over `tags`, `year` and `item_type` counted chunks there, and papers on `eval_ladder`, which has document points.

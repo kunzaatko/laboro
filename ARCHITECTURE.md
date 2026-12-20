@@ -76,8 +76,10 @@ flowchart LR
    `index.chunk_id` in fused order (Laboro groups them: Qdrant's query groups
    re-fuse per group), fetches chunks missing from their group by ID in one
    request, and returns chunk hits listing the elements that `matched`; item
-   grouping applies after it. Curated filters apply to every prefetch and to
-   the fused query. Hits are built from the payload alone.
+   grouping applies after it. The caller's filter (Qdrant's structure over the
+   named fields of `semantic::filter`, checked before anything is searched)
+   and the bibliography exclusion apply to every prefetch and to the fused
+   query. Hits are built from the payload alone.
 
 ## Module map
 
@@ -105,13 +107,14 @@ flowchart LR
 | `semantic::embedding` | OpenAI-compatible embeddings client: batching, configured dimensions, bounded retry, one request limit per endpoint | Qdrant |
 | `semantic::embedding_cache` | on-disk vectors keyed by endpoint identity and composed texts | endpoints, Qdrant |
 | `semantic::rerank` | Cohere-style `/rerank` client with bounded retry and a per-endpoint request limit | Qdrant |
-| `semantic::qdrant` | the only `qdrant-client` user: collection schema (named dense and BM25 vectors) and mismatch detection, the one `PAYLOAD_INDEXES` list, state scroll, upsert, delete/set-payload by filter, profile queries (prefetch, fusion, groups), retrieval by ID, the server version and collection sizes from the REST telemetry | embedding, Zotero |
+| `semantic::qdrant` | the only `qdrant-client` user: collection schema (named dense and BM25 vectors) and mismatch detection, the one `PAYLOAD_INDEXES` list, state scroll, upsert, delete/set-payload by filter, profile queries (prefetch, fusion, groups), retrieval by ID, facet counts, the server version and collection sizes from the REST telemetry | embedding, Zotero |
 | `semantic::extract` | resolves selectors to targets (concurrent lookups), weighs them and runs extraction into the cache | embedding, Qdrant |
 | `semantic::pipeline` | the two lanes: extraction ahead (`[mineru].concurrency`), processing (`DOCUMENTS_IN_FLIGHT`); `PLANNING_CONCURRENCY` | services, Zotero, Qdrant |
 | `semantic::pages` | page counts of local PDFs (`lopdf` metadata) and MinerU results, size-based estimates | everything else |
 | `semantic::sync` | per-index classification, deletion planning, coverage counts, document points, the fan-out sync/dry-run/rebuild work run through the pipeline | transport details |
 | `semantic::progress` | the display-only `Progress` hook (planning steps, target weights and the stages each target runs, stages, the phases at MinerU, lane units queued, sent, done or reused from a cache, target outcomes), plan and result `Row`s with their `Change`, log lines with their `Level`, and `NoProgress` | rendering |
-| `semantic::search` | the `Searcher`: profile compilation, the documents stage, grouping by chunk and the parent fetch, rerank, filter mapping and hit mapping | MCP presentation |
+| `semantic::filter` | the filter-field table (name, type, payload paths, levels), validation of a caller's filter with positional errors, its conversion to Qdrant conditions, and the filter's JSON Schema | I/O |
+| `semantic::search` | the `Searcher`: profile compilation, the documents stage, grouping by chunk and the parent fetch, rerank, the bibliography exclusion, facets of a filter field, hit mapping | MCP presentation |
 | `semantic::lock` | advisory file lock for writing index commands | everything else |
 | `semantic::usage` | reported usage parsing, tallies and ledgers, batch attribution (largest remainder), `index.usage`, prices and report-time costs, recorded usage for status | I/O |
 | `semantic::usage_log` | the append-only `<cache_dir>/usage.jsonl`: line format, locked appends that only warn on failure, reading | index state |
@@ -288,11 +291,11 @@ Bump `PAYLOAD_VERSION` in `semantic::index`; update the payload snapshot and
 
 ### Add or change a search filter
 
-1. Add the field to `SemanticFilters` and `build_filter` in `semantic::search`.
-2. Add the param to `SemanticSearchParams` (`delivery::mcp::models`) and map it
-   in the handler.
-3. Declare a payload index in `PAYLOAD_INDEXES` if it filters on a new field;
-   update the tool-surface snapshot.
+1. Add the field to `FIELDS` in `semantic::filter` (name, type, payload paths,
+   levels, where its values come from).
+2. Declare a payload index of the field's type in `PAYLOAD_INDEXES` for each
+   path (a test checks it); existing collections gain it at the next sync.
+3. Update the tool-surface and filtering-document snapshots.
 
 ### Add a new MCP tool
 
