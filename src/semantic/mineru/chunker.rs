@@ -616,7 +616,7 @@ mod tests {
     #[test]
     fn footnotes_attach_to_the_most_recent_text_unit_of_their_page() {
         let first = "a".repeat(1000);
-        let second = "b".repeat(1000);
+        let second = "B".repeat(1000);
         let attached = chunks(vec![text(&first), text(&second), block("page_footnote", "Note one.")]);
         assert_eq!(attached.len(), 2);
         assert_eq!(attached[1].text, format!("{second}\n\nNote one."));
@@ -645,6 +645,26 @@ mod tests {
             ..text("alone")
         };
         assert_eq!(texts(&self::chunks(vec![orphan])), ["alone"]);
+    }
+
+    #[test]
+    fn an_unmarked_sentence_broken_by_a_float_or_a_page_is_joined() {
+        let figure = captioned("image", "", &["Figure 6. Threads."], None);
+        let chunks = chunk_document(
+            &document(vec![
+                page(1, vec![text("Earlier. The block and thread sizes")]),
+                page(2, vec![figure, text("must be chosen first."), text("ends here."), text("Then a new one")]),
+            ]),
+            &ChunkingConfig::default(),
+        );
+        assert_eq!(
+            texts(&chunks),
+            [
+                "Earlier. The block and thread sizes must be chosen first.\n\nends here.\n\nThen a new one",
+                "Figure 6. Threads."
+            ],
+            "only a lowercase start after an unfinished sentence joins"
+        );
     }
 
     #[test]
@@ -690,8 +710,8 @@ mod tests {
 
     #[test]
     fn a_unit_between_target_and_max_is_its_own_chunk() {
-        let long = "a".repeat(2000);
-        let outro = "o".repeat(400);
+        let long = "A".repeat(2000);
+        let outro = "O".repeat(400);
         let packed = chunks(vec![text("intro"), text(&long), text(&outro)]);
         assert_eq!(texts(&packed), ["intro", long.as_str(), outro.as_str()]);
     }
@@ -699,10 +719,10 @@ mod tests {
     #[test]
     fn a_short_section_remainder_is_merged_when_it_fits() {
         let body = "a".repeat(1500);
-        let merged = chunks(vec![text(&body), text(&"b".repeat(200))]);
+        let merged = chunks(vec![text(&body), text(&"B".repeat(200))]);
         assert_eq!(merged.len(), 1);
         assert_eq!(merged[0].text.chars().count(), 1702);
-        let kept = chunks(vec![text(&body), text(&"b".repeat(400))]);
+        let kept = chunks(vec![text(&body), text(&"B".repeat(400))]);
         assert_eq!(kept.len(), 2, "a remainder of at least min_chars stays");
         let across = chunks(vec![text(&body), heading("2 Next"), text("tiny")]);
         assert_eq!(across.len(), 2, "never across sections");
@@ -861,12 +881,12 @@ mod tests {
     #[test]
     fn a_long_statement_is_split_at_paragraphs_with_the_label_repeated() {
         let blocks =
-            vec![text(&format!("Theorem 2. {}", "a".repeat(1500))), text(&"b".repeat(1500)), text(&"c".repeat(1500))];
+            vec![text(&format!("Theorem 2. {}", "a".repeat(1500))), text(&"B".repeat(1500)), text(&"C".repeat(1500))];
         let packed = chunks(blocks);
         assert_eq!(packed.len(), 3);
         assert!(packed[0].text.starts_with("Theorem 2. aaa"));
-        assert!(packed[1].text.starts_with("Theorem 2.\n\nbbb"));
-        assert!(packed[2].text.starts_with("Theorem 2.\n\nccc"));
+        assert!(packed[1].text.starts_with("Theorem 2.\n\nBBB"));
+        assert!(packed[2].text.starts_with("Theorem 2.\n\nCCC"));
     }
 
     #[test]

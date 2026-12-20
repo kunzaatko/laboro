@@ -441,15 +441,13 @@ Section: 4 Estimation of the experimental parameters and SIM reconstruction > 4.
 Element: Equation (15)
 
 <context>
-After experimental phase shift and spatial illumination frequency values are obtained, nine images are combined to form a single high resolution image. In the final step of the SIM image reconstruction, the generalized Wiener filter was used to generate the high-resolution image. The Wiener filter is a statistical filter model that aims to minimize the mean square error by removing the added noise in general image reconstruction [31]. Equations below are used to
-
-combine nine images using the Wiener filter:
+After experimental phase shift and spatial illumination frequency values are obtained, nine images are combined to form a single high resolution image. In the final step of the SIM image reconstruction, the generalized Wiener filter was used to generate the high-resolution image. The Wiener filter is a statistical filter model that aims to minimize the mean square error by removing the added noise in general image reconstruction [31]. Equations below are used to combine nine images using the Wiener filter:
 
 $$\begin{array}{c} R _ {1} (\boldsymbol {k}) = \tilde {S} _ {1} (\boldsymbol {k}), \\ R _ {2} (\boldsymbol {k}) = \tilde {S} _ {2} (\boldsymbol {k} - \boldsymbol {k} _ {\boldsymbol {\theta}}), \\ R _ {3} (\boldsymbol {k}) = \tilde {S} _ {3} (\boldsymbol {k} + \boldsymbol {k} _ {\boldsymbol {\theta}}), \\ S _ {S I M} (\boldsymbol {k}) = \frac {\sum_ {n = 1} ^ {N} O T F _ {n} (\boldsymbol {k}) ^ {*} R _ {n} (\boldsymbol {k})}{\sum_ {n = 1} ^ {N} | O T F _ {n} (\boldsymbol {k}) | ^ {2} + w}, \end{array}\tag{15}$$
 
 where, $S_{SIM}(\boldsymbol{k})$ represents the Fourier transform of the final reconstructed high resolution image, $OTF_{n}(\pmb{k})$ represents shifted OTF corresponding to the $n^{th}$ image, “�” indicates the complex conjugate operation, and w is the Wiener filter constant. The high resolution image in real space $S_{s}(\boldsymbol{r})$ is then obtained by inverse Fourier transform of $S_{SIM}(\boldsymbol{k})$ as:
 
-$$S _ {s} (\boldsymbol {r}) = \mathcal {F} ^ {
+$$S _ {s} (\boldsymbol {r}) = \mathcal {F} ^ {-
 </context>
 
 <latex>
@@ -464,9 +462,7 @@ Section: 4 Estimation of the experimental parameters and SIM reconstruction > 4.
 Element: Equation (16)
 
 <context>
-el that aims to minimize the mean square error by removing the added noise in general image reconstruction [31]. Equations below are used to
-
-combine nine images using the Wiener filter:
+del that aims to minimize the mean square error by removing the added noise in general image reconstruction [31]. Equations below are used to combine nine images using the Wiener filter:
 
 $$\begin{array}{c} R _ {1} (\boldsymbol {k}) = \tilde {S} _ {1} (\boldsymbol {k}), \\ R _ {2} (\boldsymbol {k}) = \tilde {S} _ {2} (\boldsymbol {k} - \boldsymbol {k} _ {\boldsymbol {\theta}}), \\ R _ {3} (\boldsymbol {k}) = \tilde {S} _ {3} (\boldsymbol {k} + \boldsymbol {k} _ {\boldsymbol {\theta}}), \\ S _ {S I M} (\boldsymbol {k}) = \frac {\sum_ {n = 1} ^ {N} O T F _ {n} (\boldsymbol {k}) ^ {*} R _ {n} (\boldsymbol {k})}{\sum_ {n = 1} ^ {N} | O T F _ {n} (\boldsymbol {k}) | ^ {2} + w}, \end{array}\tag{15}$$
 

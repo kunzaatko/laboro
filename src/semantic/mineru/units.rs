@@ -533,7 +533,7 @@ impl Builder<'_> {
             }
             return;
         }
-        if block.continues_prev && self.join_previous(&text, &meta) {
+        if (block.continues_prev || self.continues_sentence(&text, bibliography)) && self.join_previous(&text, &meta) {
             return;
         }
         let block_type = block.block_type.as_str();
@@ -570,6 +570,18 @@ impl Builder<'_> {
         unit.meta.absorb(meta);
         self.update_open();
         true
+    }
+
+    /// Whether `text` continues the last paragraph of the flow although MinerU did not mark it (a
+    /// sentence broken by a page or a float): it starts lowercase and the paragraph ends without
+    /// terminal punctuation or a colon.
+    fn continues_sentence(&self, text: &str, bibliography: bool) -> bool {
+        text.chars().next().is_some_and(char::is_lowercase)
+            && self.last_flow().is_some_and(|unit| {
+                unit.bibliography == bibliography
+                    && unit.ends_in_text()
+                    && unit.parts.last().is_some_and(|part| !ends_sentence(&part.text))
+            })
     }
 
     /// The last unit of the text flow. Tables and figures are floats: MinerU places them where
@@ -882,6 +894,11 @@ fn absorbs_whole(text: &str) -> bool {
         return true;
     }
     !trimmed.trim_end_matches(CLOSERS).ends_with(['.', '!', '?', '\u{3002}'])
+}
+
+/// Whether a paragraph ends with terminal punctuation or a colon.
+fn ends_sentence(text: &str) -> bool {
+    text.trim_end().trim_end_matches(CLOSERS).ends_with(['.', '!', '?', ':', '\u{3002}'])
 }
 
 static CONTINUATION: Lazy<Regex> = lazy_regex!(r"(?i)^(?:where|with|here|in which|for|and|such that)\b");

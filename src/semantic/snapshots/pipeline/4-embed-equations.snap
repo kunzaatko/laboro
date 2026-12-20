@@ -133,7 +133,7 @@ In order to calculate the spatial frequency of the illumination pattern, a low-p
 
 === Equation (15) (element 20) · chunk 28 ===
 4 Estimation of the experimental parameters and SIM reconstruction > 4.3 SIM reconstruction
-combine nine images using the Wiener filter:
+Equations below are used to combine nine images using the Wiener filter:
 
 \begin{array}{c} R _ {1} (\boldsymbol {k}) = \tilde {S} _ {1} (\boldsymbol {k}), \\ R _ {2} (\boldsymbol {k}) = \tilde {S} _ {2} (\boldsymbol {k} - \boldsymbol {k} _ {\boldsymbol {\theta}}), \\ R _ {3} (\boldsymbol {k}) = \tilde {S} _ {3} (\boldsymbol {k} + \boldsymbol {k} _ {\boldsymbol {\theta}}), \\ S _ {S I M} (\boldsymbol {k}) = \frac {\sum_ {n = 1} ^ {N} O T F _ {n} (\boldsymbol {k}) ^ {*} R _ {n} (\boldsymbol {k})}{\sum_ {n = 1} ^ {N} | O T F _ {n} (\boldsymbol {k}) | ^ {2} + w}, \end{array}\tag{15}
 
