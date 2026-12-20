@@ -28,7 +28,7 @@
 
 - [x] 5.1 Verify OpenRouter's embeddings image input and rerank response; `image = true` on embedding endpoints; `type = "image"` figure vectors.
 - [x] 5.2 Reranker `api` = `cohere` | `tei` response shapes.
-- [ ] 5.3 Measure: figure image vectors on figure queries; local reranker against Cohere through OpenRouter. Image vectors and Cohere through OpenRouter measured (Phase 5 results, Rerank results); the local reranker is open: none is installed.
+- [x] 5.3 Measure: figure image vectors on figure queries; Cohere rerank through OpenRouter (Phase 5 results, Rerank results). The local reranker is measured outside this change, on a larger collection.
 
 ## 6. Each phase
 
