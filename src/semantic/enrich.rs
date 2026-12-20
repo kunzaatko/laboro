@@ -616,15 +616,8 @@ fn section_window<'a>(
     focus: Option<(usize, usize)>,
     text: &dyn Fn(usize) -> Cow<'a, str>,
 ) -> String {
-    let path = &chunks[index].heading_path;
-    let mut first = index;
-    while first > 0 && chunks[first - 1].heading_path == *path {
-        first -= 1;
-    }
-    let mut last = index;
-    while last + 1 < chunks.len() && chunks[last + 1].heading_path == *path {
-        last += 1;
-    }
+    let section = section_of(chunks, index);
+    let (first, last) = (*section.start(), *section.end());
     let (focus_chunk, focus_byte) = focus.unwrap_or_else(|| {
         let own = text(index);
         let middle = own.chars().count() / 2;
@@ -636,14 +629,29 @@ fn section_window<'a>(
     for (offset, chunk_text) in texts.iter().enumerate() {
         let mut start = 0;
         for paragraph in chunk_text.split(UNIT_SEPARATOR) {
-            if first + offset == focus_chunk && (start..=start + paragraph.len()).contains(&focus_byte) {
-                at = (paragraphs.len(), focus_byte - start);
+            // The last paragraph starting at or before the focus holds it.
+            if first + offset == focus_chunk && start <= focus_byte {
+                at = (paragraphs.len(), (focus_byte - start).min(paragraph.len()));
             }
             paragraphs.push(paragraph);
             start += paragraph.len() + UNIT_SEPARATOR.len();
         }
     }
     window_around(&paragraphs, UNIT_SEPARATOR, at, window_chars)
+}
+
+/// The chunks of chunk `index`'s section: the contiguous chunks sharing its heading path.
+fn section_of(chunks: &[Chunk], index: usize) -> std::ops::RangeInclusive<usize> {
+    let path = &chunks[index].heading_path;
+    let mut first = index;
+    while first > 0 && chunks[first - 1].heading_path == *path {
+        first -= 1;
+    }
+    let mut last = index;
+    while last + 1 < chunks.len() && chunks[last + 1].heading_path == *path {
+        last += 1;
+    }
+    first..=last
 }
 
 /// The contiguous `pieces` around piece `focus.0` (at its byte `focus.1`), joined by `separator`,
@@ -728,14 +736,13 @@ fn context_prompt(title: &str, chunks: &[Chunk], index: usize, window_chars: usi
     prompt
 }
 
-/// `text` with `element` and every figure and table of the document that stands in it replaced by
-/// its heading in brackets (`[Table 2]`); a piece of a split table becomes the marker alone. The
-/// byte where `element`'s marker starts, when it is there.
-fn with_markers(text: &str, chunks: &[Chunk], element: &Element) -> (String, Option<usize>) {
-    let floats = chunks.iter().flat_map(|chunk| &chunk.elements).filter(|other| other.kind != RefKind::Equation);
+/// `text` with `element` and each of `floats` (figures and tables) that stands in it replaced by its
+/// heading in brackets (`[Table 2]`); a piece of a split table becomes the marker alone. The byte
+/// where `element`'s marker starts, when it is there.
+fn with_markers(text: &str, floats: &[&Element], element: &Element) -> (String, Option<usize>) {
     let mut marked = text.to_owned();
     let mut own = None;
-    for other in std::iter::once(element).chain(floats.filter(|other| *other != element)) {
+    for other in std::iter::once(element).chain(floats.iter().copied().filter(|other| *other != element)) {
         let range = element_range(&marked, other).or_else(|| {
             (other.kind == RefKind::Table && !other.anchor.is_empty() && marked.starts_with(&other.anchor))
                 .then_some(0..marked.len())
@@ -767,12 +774,27 @@ fn element_prompt(
         return String::new();
     };
     // The section with the element as a marker, centred on it: the element follows in full.
-    let marked: Vec<Option<(String, Option<usize>)>> = chunks
+    // The figures and tables of the section stand in its chunks: their own, or the chunks that
+    // followed them to the chunk mentioning them.
+    let section = section_of(chunks, index);
+    let floats: Vec<&Element> = chunks[section.clone()]
         .iter()
-        .map(|other| (other.heading_path == chunk.heading_path).then(|| with_markers(&other.text, chunks, element)))
+        .flat_map(|other| &other.elements)
+        .filter(|other| other.kind != RefKind::Equation)
         .collect();
-    let focus = marked.iter().enumerate().find_map(|(other, marked)| Some((other, marked.as_ref()?.1?)));
-    let text = |other: usize| Cow::Owned(marked[other].as_ref().map(|(text, _)| text.clone()).unwrap_or_default());
+    let marked: Vec<(String, Option<usize>)> =
+        chunks[section.clone()].iter().map(|other| with_markers(&other.text, &floats, element)).collect();
+    let first = *section.start();
+    let focus = marked.iter().enumerate().find_map(|(offset, (_, own))| Some((first + offset, (*own)?)));
+    let text = |other: usize| {
+        Cow::Owned(
+            other
+                .checked_sub(first)
+                .and_then(|offset| marked.get(offset))
+                .map(|(text, _)| text.clone())
+                .unwrap_or_default(),
+        )
+    };
     let window = section_window(chunks, index, window_chars, focus, &text);
     let mut prompt = prompt_head(title, chunk);
     prompt.push_str(&format!("Element: {}\n", element.heading()));
@@ -1005,6 +1027,9 @@ mod tests {
         assert_eq!(section_window(&chunks, 2, 100, None, &own), "beta\n\ngamma");
         assert_eq!(section_window(&chunks, 0, 100, None, &own), "alpha");
         assert_eq!(section_window(&chunks, 1, 6, None, &own), "beta", "whole paragraphs only");
+        let between = vec![chunk("xx", &["text"], &["A"]), chunk("aa\n\nbb", &["text"], &["A"])];
+        let own_between = |index: usize| Cow::Borrowed(between[index].text.as_str());
+        assert_eq!(section_window(&between, 1, 2, None, &own_between), "aa", "a middle between paragraphs");
         let words = |word: &str| format!("{word} ").repeat(10).trim_end().to_owned();
         let long = vec![
             chunk(&words("aa"), &["text"], &[]),
