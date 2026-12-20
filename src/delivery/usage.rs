@@ -26,7 +26,7 @@ pub(crate) struct Row {
     pub(crate) cost: String,
 }
 
-/// The tokens (and searches) of one endpoint's usage: `1234`, `800 in, 52 out`,
+/// The tokens (and searches) of one endpoint's usage: `1234`, `1234 + 700 image`, `800 in, 52 out`,
 /// `800 in (600 cached), 52 out`, `3 searches, 1200 tokens`; counts some responses did not report are marked `+ unknown`.
 pub(crate) fn tokens_text(kind: Kind, total: &Quantities) -> String {
     let all_unknown = total.requests > 0 && total.unreported >= total.requests;
@@ -40,6 +40,9 @@ pub(crate) fn tokens_text(kind: Kind, total: &Quantities) -> String {
         }
     };
     match kind {
+        Kind::Embedding if total.image_tokens > 0 && total.input_tokens == 0 => {
+            format!("{} image", count(total.image_tokens))
+        }
         Kind::Embedding if total.image_tokens > 0 => {
             format!("{} + {} image", count(total.input_tokens), crate::format::count(total.image_tokens))
         }
@@ -457,12 +460,26 @@ mod tests {
     }
 
     #[test]
-    fn unknown_tokens_are_marked() {
+    fn unknown_and_image_tokens_are_marked() {
         let mut tally = tokens(10);
         tally.add(&Tally::of(Kind::Embedding, &Reported::default()));
         assert_eq!(tokens_text(Kind::Embedding, &tally.total()), "10 + unknown");
         let unknown = Tally::of(Kind::Embedding, &Reported::default());
         assert_eq!(tokens_text(Kind::Embedding, &unknown.total()), "unknown");
+        let images = || {
+            Tally::of(
+                Kind::Embedding,
+                &Reported {
+                    input_tokens: Some(700),
+                    ..Reported::default()
+                }
+                .as_images(),
+            )
+        };
+        assert_eq!(tokens_text(Kind::Embedding, &images().total()), "700 image");
+        let mut both = tokens(10);
+        both.add(&images());
+        assert_eq!(tokens_text(Kind::Embedding, &both.total()), "10 + 700 image");
     }
 
     #[test]
