@@ -967,12 +967,20 @@ fn stage_head(stage: &StageView, work: &Work, phase: usize, look: Look) -> Strin
         Track::Lane(lane) => (lane.label(), lane.unit(), lane_colour(lane)),
         Track::Targets => (work.label, work.unit, Color::Cyan),
     };
-    let counts = format!("{}/{}", count(stage.done), count(stage.total));
+    // An estimated total reads `20/≈1.8K`; the padding counts what the terminal shows.
+    let (done, total) = (count(stage.done), count(stage.total));
+    let approx = if stage.estimated {
+        look.paint("≈", Style::new().dim())
+    } else {
+        String::new()
+    };
+    let width = done.chars().count() + 1 + usize::from(stage.estimated) + total.chars().count();
+    let counts = format!("{:pad$}{done}/{approx}{total}", "", pad = 11usize.saturating_sub(width));
     let shown = match known_left(stage) {
         Some(_) => bar(stage.done as f64 / stage.total as f64, colour, look),
         None => wave(phase, colour, look),
     };
-    format!("{label:>7} {shown} {counts:>11} {unit:<8}")
+    format!("{label:>7} {shown} {counts} {unit:<8}")
 }
 
 /// One stage bar: `extract [====>   ]  120/400 pages     ≈ 4m 05s left`; a wave and no time left
@@ -1789,6 +1797,23 @@ mod tests {
         assert_eq!(frame.rows.len(), 1, "{:#?}", frame.rows);
         assert!(frame.rows[0].starts_with("extract [======>"), "{:#?}", frame.rows);
         assert!(frame.rows[0].ends_with("10/40 pages     20.0s elapsed, ≈ 1m 00s left"), "{:#?}", frame.rows);
+    }
+
+    #[test]
+    fn a_stage_bar_counts_and_times_the_documents_still_to_come() {
+        let t0 = Instant::now();
+        let mut live = hidden(Look::PLAIN, Work::default());
+        live.planned(&[weight(0, 10, false, false), weight(1, 10, false, false)], t0);
+        live.meter.started(0, "First".into(), t0);
+        live.meter.stage(0, Stage::Embed);
+        live.meter.embedding(0, "e");
+        live.meter.queued(0, Lane::Embed, 8);
+        live.meter.working(0, Lane::Embed, 8, t0);
+        live.meter.advance(0, Lane::Embed, 8, t0 + secs(8));
+        live.meter.stage(0, Stage::Write);
+        live.meter.finished(0, true, t0 + secs(8));
+        let frame = live.frame_at(t0 + secs(8), 40, 100);
+        assert!(frame.rows[0].contains("8/≈16") && frame.rows[0].ends_with("≈ 8.0s left"), "{:#?}", frame.rows);
     }
 
     #[test]
