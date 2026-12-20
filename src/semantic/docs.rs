@@ -110,6 +110,7 @@ const INDEX_FIELDS: &[(&str, &str, &str)] = &[
         "string",
         "Hash of the `zotero.parent_item` root and `links.item`/`links.pdf`; detects metadata edits.",
     ),
+    ("space", "string", "Hash of the index's dense vectors and their embedding models; attachment points only."),
     ("chunker_version", "string", "Chunker version that produced the point; attachment points only."),
     ("payload_version", "string", "Payload layout version."),
     ("indexed_at", "string", "RFC 3339 timestamp of indexing."),

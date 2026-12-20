@@ -206,6 +206,9 @@ pub(crate) enum EnrichError {
     Response(String),
     #[error("enrichment cache task failed: {0}")]
     Task(String),
+    /// A cache-only call missed the cache; no request was sent.
+    #[error("enrichment outputs are not cached")]
+    Deferred,
 }
 
 /// Requests and cache hits of one [`Enricher::enrich`] call.
@@ -343,6 +346,7 @@ impl Enricher {
     /// described from its caption. Requests run concurrently within each model's shared limit.
     /// `progress` sees one [`Lane::Enrich`] unit per output: [`Progress::working`] and
     /// [`Progress::advance`] around a request, [`Progress::reused`] for a cache hit.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) async fn enrich(
         &self,
         title: &str,
@@ -351,6 +355,7 @@ impl Enricher {
         images: &BTreeMap<String, Vec<u8>>,
         id: TargetId,
         progress: &dyn Progress,
+        cache_only: bool,
     ) -> Result<Enriched, EnrichError> {
         let (regions, requests) = self.config.requests(title, chunks, sections, images);
         progress.queued(id, Lane::Enrich, requests.len() as u64);
@@ -379,6 +384,7 @@ impl Enricher {
                         progress.reused(id, Lane::Enrich, 1);
                         (cached, None)
                     }
+                    None if cache_only => return Err(EnrichError::Deferred),
                     None => {
                         let (output, reported, cut) = client
                             .complete(target, &input, image.as_ref(), &|| progress.working(id, Lane::Enrich, 1))
@@ -704,7 +710,8 @@ fn verdict(error: &EnrichError) -> Verdict {
             ..
         }
         | EnrichError::Response(_)
-        | EnrichError::Task(_) => Verdict::Final,
+        | EnrichError::Task(_)
+        | EnrichError::Deferred => Verdict::Final,
     }
 }
 
@@ -1208,7 +1215,7 @@ pub(super) mod tests {
             progress: &dyn Progress,
         ) -> Result<Enriched, EnrichError> {
             let sections = sections_of(chunks);
-            self.enrich(title, chunks, &sections, images, id, progress).await
+            self.enrich(title, chunks, &sections, images, id, progress, false).await
         }
     }
 
@@ -1419,7 +1426,7 @@ pub(super) mod tests {
             sections,
         } = paper(1600, 3200);
         enricher(&server, &targets, dir.path(), None)
-            .enrich("Paper", &mut chunks, &sections, &no_images(), 0, &NoProgress)
+            .enrich("Paper", &mut chunks, &sections, &no_images(), 0, &NoProgress, false)
             .await
             .expect("enriches");
         let requested = mock.calls();
@@ -1746,6 +1753,26 @@ pub(super) mod tests {
         with_image.assert_calls(0);
         mock.assert_calls(1);
         assert_eq!(missing[0].elements[0].description.as_deref(), Some("A plot."), "a cache hit: same caption prompt");
+    }
+
+    #[tokio::test]
+    async fn a_cache_only_call_requests_nothing() {
+        let server = MockServer::start();
+        let mock = reply(&server, "Cached sentence.");
+        let dir = tempfile::tempdir().expect("dir");
+        let make = || vec![chunk("Prose", &["text"], &["1 Intro"])];
+        let enricher = enricher(&server, &[Target::Context], dir.path(), None);
+        let mut missed = make();
+        let sections = sections_of(&mut missed);
+        let result = enricher.enrich("Paper", &mut missed, &sections, &no_images(), 0, &NoProgress, true).await;
+        assert!(matches!(result, Err(EnrichError::Deferred)), "{result:?}");
+        mock.assert_calls(0);
+        enricher.enrich_chunks("Paper", &mut make(), &no_images(), 0, &NoProgress).await.expect("requested");
+        let mut cached = make();
+        let sections = sections_of(&mut cached);
+        enricher.enrich("Paper", &mut cached, &sections, &no_images(), 0, &NoProgress, true).await.expect("cached");
+        assert_eq!(cached[0].enrichment.as_deref(), Some("Cached sentence."));
+        mock.assert_calls(1);
     }
 
     #[tokio::test]

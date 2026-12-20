@@ -16,7 +16,7 @@ use crate::semantic::profiles::Level;
 use crate::zotero::indexing_source::LibraryIdentity;
 
 /// Bumped whenever the payload layout changes in a way that needs a re-index.
-pub(crate) const PAYLOAD_VERSION: &str = "7";
+pub(crate) const PAYLOAD_VERSION: &str = "8";
 
 /// Fixed application namespace for UUIDv5 point IDs. Never change it.
 const POINT_NAMESPACE: Uuid = Uuid::from_u128(0x6f1b_5c2e_8a4d_4f3b_9c71_2d5e_0a7b_4c19);
@@ -55,6 +55,12 @@ pub(crate) struct DocumentFingerprintInputs<'a> {
 fn sha256_json(value: &impl Serialize) -> String {
     // Serializing strings, numbers, options and JSON values cannot fail.
     hex::encode(Sha256::digest(serde_json::to_vec(value).unwrap_or_default()))
+}
+
+/// The embedding space of an index's attachment points: a hash of its dense vectors' names with
+/// their endpoint identities and document prefixes. Points of different spaces are not comparable.
+pub(crate) fn space(vectors: &[Value]) -> String {
+    sha256_json(&vectors)
 }
 
 /// Lowercase-hex SHA-256 over the canonical JSON of the inputs.
@@ -130,6 +136,8 @@ pub(crate) struct IndexStamp<'a> {
     /// The point ID of the chunk an attachment's point belongs to (its own, for a chunk); `None`
     /// for document points.
     pub(crate) chunk_id: Option<&'a str>,
+    /// The index's embedding [`space`]; `None` for document points.
+    pub(crate) space: Option<&'a str>,
 }
 
 /// Composes the five-root payload (`zotero.parent_item`, `zotero.attachment`,
@@ -184,7 +192,7 @@ pub(crate) fn compose_payload(
 
 /// The `index` root of an attachment's point at `level`.
 fn attachment_index_root(level: Level, parent_item: &Value, links: &AttachmentLinks, stamp: &IndexStamp<'_>) -> Value {
-    json!({
+    let mut root = json!({
         "level": level.as_str(),
         "chunk_id": stamp.chunk_id,
         "fingerprint": stamp.fingerprint,
@@ -193,7 +201,11 @@ fn attachment_index_root(level: Level, parent_item: &Value, links: &AttachmentLi
         "payload_version": PAYLOAD_VERSION,
         "indexed_at": stamp.indexed_at,
         "usage": stamp.usage,
-    })
+    });
+    if let (Some(space), Some(root)) = (stamp.space, root.as_object_mut()) {
+        root.insert("space".to_owned(), json!(space));
+    }
+    root
 }
 
 /// Composes the five-root payload (`zotero.parent_item`, `zotero.attachment`, `element`, `index`,
@@ -447,6 +459,7 @@ mod tests {
             indexed_at: "2026-01-02T03:04:05Z",
             usage: &USAGE,
             chunk_id: Some("0b5d2f8e-6a8f-5f8e-9d43-2c1a7e3b9f10"),
+            space: Some("5ace"),
         }
     }
 
@@ -475,6 +488,7 @@ mod tests {
             &links,
             &IndexStamp {
                 chunk_id: None,
+                space: None,
                 ..stamp()
             },
         );

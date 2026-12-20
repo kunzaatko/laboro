@@ -21,11 +21,11 @@ Without `--update`, `index sync` SHALL re-index an outdated attachment only from
 - **THEN** `index sync` extracts nothing for indexed attachments and defers them
 
 ### Requirement: A changed embedding space SHALL need --update
-Sync SHALL compare each indexed attachment's `index.space` with the index's current space. When one differs, `index sync` without `--update` SHALL write no attachment points to that index, report that its embedding models changed, and fail. Points without `index.space` SHALL count as matching.
+Sync SHALL compare each indexed attachment's `index.space` with the index's current space. When one differs, `index sync` without `--update` SHALL fail before writing anything, naming the index and `--update`; a dry run SHALL warn. Points without `index.space` SHALL count as matching.
 
 #### Scenario: Embedding model replaced
 - **WHEN** the model of the `body` vector's endpoint changes without `cache_as`
-- **THEN** `index sync` writes no attachment points to the index and fails naming `--update`
+- **THEN** `index sync` writes nothing and fails naming `--update`
 
 #### Scenario: Same model under another name
 - **WHEN** the endpoint's model changes to `{ id = "m:flex", cache_as = "m" }` from `m`

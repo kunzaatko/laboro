@@ -85,7 +85,8 @@ vectors: body, keywords
     "indexed_at": "<indexed_at>",
     "level": "chunk",
     "parent_hash": "c63944a51015a57e04e1b929f43a7790bc5e9118edbc04a4e1b599a9d0207f8d",
-    "payload_version": "7",
+    "payload_version": "8",
+    "space": "3c54ed23c4a122c19657268e5c394ecb140a2ccd3cef55831f5e2c0a66cebfc6",
     "usage": {
       "vectors": {}
     }
@@ -164,7 +165,8 @@ vectors: tables
     "indexed_at": "<indexed_at>",
     "level": "table",
     "parent_hash": "c63944a51015a57e04e1b929f43a7790bc5e9118edbc04a4e1b599a9d0207f8d",
-    "payload_version": "7",
+    "payload_version": "8",
+    "space": "3c54ed23c4a122c19657268e5c394ecb140a2ccd3cef55831f5e2c0a66cebfc6",
     "usage": {
       "vectors": {}
     }
@@ -218,7 +220,7 @@ vectors: paper
     "indexed_at": "<indexed_at>",
     "level": "document",
     "parent_hash": "f4bc1f80598c4aad7ea77dc55021b489dfbfd1317ad053f05c867475ded4a42d",
-    "payload_version": "7",
+    "payload_version": "8",
     "usage": {
       "vectors": {}
     }

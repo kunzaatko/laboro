@@ -4,7 +4,7 @@ expression: point_schema_markdown()
 ---
 # Semantic index point schema
 
-Each configured index is one Qdrant collection. A point is one chunk of a PDF attachment (`index.level = "chunk"`, five payload roots), one display-equation run, figure or table of it (`index.level` `equation`, `figure` or `table`: an `element` root instead of `chunk`) or one Zotero item (`index.level = "document"`, only the `zotero.parent_item`, `index` and `links` roots). Points carry the named vectors of their index (dense or BM25) that apply to their level; `laboro://docs/semantic/retrieval-profiles` lists them. The payload is nested JSON (payload version `7`). Dotted names such as `zotero.parent_item.year` are payload paths. Empty values are omitted, so any field may be absent.
+Each configured index is one Qdrant collection. A point is one chunk of a PDF attachment (`index.level = "chunk"`, five payload roots), one display-equation run, figure or table of it (`index.level` `equation`, `figure` or `table`: an `element` root instead of `chunk`) or one Zotero item (`index.level = "document"`, only the `zotero.parent_item`, `index` and `links` roots). Points carry the named vectors of their index (dense or BM25) that apply to their level; `laboro://docs/semantic/retrieval-profiles` lists them. The payload is nested JSON (payload version `8`). Dotted names such as `zotero.parent_item.year` are payload paths. Empty values are omitted, so any field may be absent.
 
 ## `zotero.parent_item`
 
@@ -113,6 +113,7 @@ Bookkeeping for sync; not useful for search.
 | `chunk_id` | string | yes (keyword) | The point ID of the chunk the point belongs to: its own on a chunk point, the chunk holding it on an element point (the first, for a split table); absent on document points. Searches that include elements group by it. |
 | `fingerprint` | string | yes (keyword) | Hash of everything that makes the attachment's (or item's) points stale; groups its points. |
 | `parent_hash` | string | no | Hash of the `zotero.parent_item` root and `links.item`/`links.pdf`; detects metadata edits. |
+| `space` | string | no | Hash of the index's dense vectors and their embedding models; attachment points only. |
 | `chunker_version` | string | no | Chunker version that produced the point; attachment points only. |
 | `payload_version` | string | no | Payload layout version. |
 | `indexed_at` | string | no | RFC 3339 timestamp of indexing. |

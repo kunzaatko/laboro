@@ -30,7 +30,8 @@ expression: "serde_json::to_string_pretty(&element).expect(\"json\")"
     "indexed_at": "2026-01-02T03:04:05Z",
     "level": "figure",
     "parent_hash": "4793c070a3c97b9ace38205e9ea2457a1d10d33f2fcdf9472543d386ec78dcbb",
-    "payload_version": "7",
+    "payload_version": "8",
+    "space": "5ace",
     "usage": {
       "enrichment": {
         "input_tokens": 2100,

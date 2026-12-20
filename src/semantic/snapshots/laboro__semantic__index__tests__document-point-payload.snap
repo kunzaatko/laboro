@@ -8,7 +8,7 @@ expression: "serde_json::to_string_pretty(&payload).expect(\"json\")"
     "indexed_at": "2026-01-02T03:04:05Z",
     "level": "document",
     "parent_hash": "923681675429420113bb340a6095afa277e116112b6e5a76f16e876d45b1b32a",
-    "payload_version": "7",
+    "payload_version": "8",
     "usage": {
       "enrichment": {
         "input_tokens": 2100,

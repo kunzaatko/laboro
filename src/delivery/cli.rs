@@ -275,7 +275,7 @@ pub(crate) enum IndexCommand {
     /// Extract PDFs through MinerU into the cache.
     Extract(IndexSelectors),
     /// Index the selection and remove what is in the trash; with `--all`, also what left the library.
-    Sync(SyncArgs),
+    Sync(UpdateArgs),
     /// Re-index the selection, recreating collections whose layout changed.
     Rebuild(SyncArgs),
     /// Measure retrieval quality on a query file.
@@ -365,6 +365,16 @@ pub(crate) struct SyncArgs {
     pub(crate) force: bool,
 }
 
+/// Arguments of `index sync`.
+#[derive(clap::Args, Debug)]
+pub(crate) struct UpdateArgs {
+    #[command(flatten)]
+    pub(crate) sync: SyncArgs,
+    /// Also re-index outdated attachments that need model requests.
+    #[arg(long)]
+    pub(crate) update: bool,
+}
+
 /// Repeatable selector flags shared by the index subcommands, at least one of them, plus
 /// `--dry-run` and `--json`.
 #[derive(clap::Args, Debug)]
@@ -436,8 +446,8 @@ pub(crate) async fn run() -> std::process::ExitCode {
     let result = match cli.command {
         Command::Mcp(args) => run_mcp(source, args).await,
         Command::Index(IndexCommand::Extract(selectors)) => run_index_extract(source, selectors).await,
-        Command::Index(IndexCommand::Sync(args)) => run_index_sync(source, args, false).await,
-        Command::Index(IndexCommand::Rebuild(args)) => run_index_sync(source, args, true).await,
+        Command::Index(IndexCommand::Sync(args)) => run_index_sync(source, args.sync, false, args.update).await,
+        Command::Index(IndexCommand::Rebuild(args)) => run_index_sync(source, args, true, true).await,
         Command::Index(IndexCommand::Eval(args)) => run_index_eval(source, args).await,
         Command::Index(IndexCommand::Search(args)) => run_index_search(source, args).await,
         Command::Index(IndexCommand::Status(args)) => run_index_status(source, args).await,
@@ -760,7 +770,12 @@ fn write_lock(resolved: &ResolvedConfig, dry_run: bool) -> anyhow::Result<Option
 
 /// `index sync`: converge the collections to the selected part of the library; `index rebuild`:
 /// re-index the selection, recreating collections whose layout differs.
-async fn run_index_sync(source: ConfigSource, args: SyncArgs, rebuild: bool) -> anyhow::Result<std::process::ExitCode> {
+async fn run_index_sync(
+    source: ConfigSource,
+    args: SyncArgs,
+    rebuild: bool,
+    update: bool,
+) -> anyhow::Result<std::process::ExitCode> {
     let selectors = args.selectors.union();
     selectors.require_selection()?;
     let run = SyncRun {
@@ -768,6 +783,7 @@ async fn run_index_sync(source: ConfigSource, args: SyncArgs, rebuild: bool) -> 
         json: args.selectors.json,
         force: args.force,
         rebuild,
+        update,
     };
     sync_collection(source, &selectors, &args.indexes.index, run).await
 }
@@ -1014,6 +1030,7 @@ struct SyncRun {
     json: bool,
     force: bool,
     rebuild: bool,
+    update: bool,
 }
 
 async fn sync_collection(
@@ -1027,6 +1044,7 @@ async fn sync_collection(
         json,
         force,
         rebuild,
+        update,
     } = run;
     let file = config_file(&source);
     let resolved = load_config(source)?;
@@ -1089,6 +1107,7 @@ async fn sync_collection(
         sync::Mode::DryRun {
             force,
             rebuild,
+            update,
         }
     } else {
         sync::Mode::Write {
@@ -1097,6 +1116,7 @@ async fn sync_collection(
             enricher: enricher.as_ref(),
             force,
             rebuild,
+            update,
         }
     };
     let started = std::time::Instant::now();
@@ -2029,8 +2049,8 @@ mod delivery_contract_tests {
         else {
             panic!("index sync");
         };
-        assert_eq!(args.selectors.scope.item, ["A", "B", "C"]);
-        assert_eq!(args.selectors.scope.collection, ["X", "Y"]);
+        assert_eq!(args.sync.selectors.scope.item, ["A", "B", "C"]);
+        assert_eq!(args.sync.selectors.scope.collection, ["X", "Y"]);
 
         // One argument holding a newline-separated list, as from a quoted `"$(jq -r …)"`.
         let Command::Item(ItemCommand::List(args)) = parse(&["item", "list", "--item", "K1\nK2\n", "K2"]) else {

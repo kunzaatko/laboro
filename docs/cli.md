@@ -125,6 +125,7 @@ Usage: laboro index sync [OPTIONS] <--collection <NAME_OR_KEY>...|--item <TITLE_
 | `--json` | Print JSON |
 | `--index <NAME>...` | Only these indexes (default: all) |
 | `--force` | Allow large deletions and recreating a collection |
+| `--update` | Also re-index outdated attachments that need model requests |
 
 ### `laboro index rebuild`
 

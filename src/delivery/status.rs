@@ -636,7 +636,7 @@ async fn coverage(
         indexes,
         tags: resolved.tags(),
     };
-    let classification = sync::classify_targets(plan, &states, &settings, selectors.all, true);
+    let classification = sync::classify_targets(plan, &states, &settings, selectors.all, true, true);
     let coverage: BTreeMap<String, Coverage> = indexes
         .iter()
         .enumerate()

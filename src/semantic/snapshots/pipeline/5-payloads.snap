@@ -74,7 +74,8 @@ vectors: body, keywords
     "indexed_at": "<indexed_at>",
     "level": "chunk",
     "parent_hash": "450732aba5a735bcfd107233dc157a4cb5512db706c49f9f39645d75e7b41d54",
-    "payload_version": "7",
+    "payload_version": "8",
+    "space": "3c54ed23c4a122c19657268e5c394ecb140a2ccd3cef55831f5e2c0a66cebfc6",
     "usage": {
       "vectors": {}
     }
@@ -157,7 +158,8 @@ vectors: figure_images, figures
     "indexed_at": "<indexed_at>",
     "level": "figure",
     "parent_hash": "450732aba5a735bcfd107233dc157a4cb5512db706c49f9f39645d75e7b41d54",
-    "payload_version": "7",
+    "payload_version": "8",
+    "space": "3c54ed23c4a122c19657268e5c394ecb140a2ccd3cef55831f5e2c0a66cebfc6",
     "usage": {
       "vectors": {}
     }
@@ -218,7 +220,7 @@ vectors: paper
     "indexed_at": "<indexed_at>",
     "level": "document",
     "parent_hash": "926df6d111125fe85b296e556c8b992e8b47ceaab61246d9d293bbafd9cf8cac",
-    "payload_version": "7",
+    "payload_version": "8",
     "usage": {
       "vectors": {}
     }

@@ -159,11 +159,27 @@ its parent item's metadata hash with what the index's collection holds:
 | Action | Meaning |
 |---|---|
 | `index` | not in the collection yet |
-| `reindex` | in the collection with a different fingerprint, e.g. after a configuration change: re-embed and replace its points |
+| `reindex` | in the collection with a different fingerprint, e.g. after a configuration change: re-embed and replace its points (see [Outdated attachments](#outdated-attachments)) |
 | `update-metadata` | same content, but the parent item's metadata changed (or stale points are left over): the payload is updated without re-embedding |
 | `unchanged` | nothing to do |
 | `skip` | not an indexable PDF, or the file is unavailable |
 | `delete` | indexed, but in Zotero's trash or [excluded](#tags) (any selection), or no longer in the library (`--all` only) |
+
+### Outdated attachments
+
+`sync` re-indexes an outdated attachment only when everything comes from the
+caches: the MinerU result, the enrichment outputs and the embeddings. If it
+would need a request, it is **deferred**: its points stay, metadata edits are
+applied, and the run reports how many were deferred. New attachments and
+document points are always indexed.
+
+`index status` estimates what the deferred attachments cost;
+`sync --update` re-indexes them (within the selection, e.g.
+`--update --collection Thesis`). `rebuild` always re-indexes its selection.
+
+If an index's embedding model changed, old and new points would not be
+comparable, so `sync` stops before writing and asks for `--update`. A
+`cache_as` alias of the same model is not a change.
 
 Document points are planned per index as well: how many items need their point
 written (new, or with a changed fingerprint or metadata), how many are

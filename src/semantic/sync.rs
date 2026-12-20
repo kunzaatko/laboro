@@ -24,13 +24,13 @@ use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use anyhow::Context as _;
-use serde_json::Value;
+use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
 use crate::semantic::cache::image_pixels;
 use crate::semantic::embedding::{Batch, EmbeddingClient};
 use crate::semantic::embedding_cache::{self, EmbeddingCache, Entry};
-use crate::semantic::enrich::{EnrichStats, Enricher, EnrichmentConfig, Target};
+use crate::semantic::enrich::{EnrichError, EnrichStats, Enricher, EnrichmentConfig, Target};
 use crate::semantic::extract::{
     ExtractPlan, ExtractService, ITEM_NOT_FOUND, Prepared, SelectorUnion, TargetRow, TargetStatus, Withdrawn, no_chunks,
 };
@@ -68,6 +68,8 @@ pub(crate) enum Action {
     /// Same content: remove leftover stale points and refresh the parent metadata.
     UpdateMetadata,
     Unchanged,
+    /// Outdated, but re-indexing needs model requests: kept until `--update`. Only a run's outcome.
+    Deferred,
 }
 
 impl Action {
@@ -77,6 +79,7 @@ impl Action {
             Self::Reindex => "reindex",
             Self::UpdateMetadata => "update-metadata",
             Self::Unchanged => "unchanged",
+            Self::Deferred => "deferred",
         }
     }
 
@@ -89,9 +92,18 @@ impl Action {
         match self {
             Self::Index => Change::Add,
             Self::Reindex | Self::UpdateMetadata => Change::Modify,
-            Self::Unchanged => Change::Same,
+            Self::Unchanged | Self::Deferred => Change::Same,
         }
     }
+}
+
+/// A cache miss of a cache-only re-index: nothing was requested.
+#[derive(Debug, thiserror::Error)]
+#[error("re-indexing needs model requests")]
+struct Deferred;
+
+fn is_deferred(error: &anyhow::Error) -> bool {
+    error.chain().any(|cause| cause.is::<Deferred>())
 }
 
 /// The fixed columns of a plan row: the action and the index.
@@ -440,6 +452,19 @@ impl Settings<'_> {
             || self.indexes.iter().any(|index| self.profiles.vectors_of(index).any(VectorConfig::is_image))
     }
 
+    /// The index's embedding space ([`index::space`]): its attachment-level dense vectors.
+    fn space(&self, index: &IndexConfig) -> String {
+        let vectors: Vec<Value> = self
+            .attachment_vectors(index)
+            .into_iter()
+            .filter_map(|vector| {
+                let embedding = self.profiles.definition(vector).get("embedding").cloned()?;
+                Some(json!({"name": vector.name, "embedding": embedding}))
+            })
+            .collect();
+        index::space(&vectors)
+    }
+
     /// The definitions of the index's attachment-level vectors: the attachment fingerprint's input.
     fn attachment_definitions(&self, index: &IndexConfig) -> Vec<Value> {
         self.attachment_vectors(index).into_iter().map(|vector| self.profiles.definition(vector)).collect()
@@ -473,6 +498,7 @@ pub(crate) enum Mode<'a> {
     DryRun {
         force: bool,
         rebuild: bool,
+        update: bool,
     },
     Write {
         /// Clients of the embedding endpoints the selected indexes use, by endpoint name.
@@ -483,6 +509,8 @@ pub(crate) enum Mode<'a> {
         force: bool,
         /// Rebuild the selection: plan each collection with [`plan_rebuild`] first.
         rebuild: bool,
+        /// Re-index outdated attachments even when that needs model requests.
+        update: bool,
     },
 }
 
@@ -515,12 +543,15 @@ impl Outcome {
             .indexes
             .iter()
             .map(|outcome| {
-                let detail = match (&outcome.result, outcome.action.needs_embedding()) {
-                    (Ok(points), true) => crate::format::counted(*points as u64, "point"),
-                    (Ok(_), false) => "ok".to_owned(),
-                    (Err(error), _) => format!("FAILED: {}", safe_text(error)),
+                let detail = match (&outcome.result, outcome.action) {
+                    (Err(error), _) => format!(" FAILED: {}", safe_text(error)),
+                    (Ok(_), Action::Deferred) => String::new(),
+                    (Ok(points), action) if action.needs_embedding() => {
+                        format!(" {}", crate::format::counted(*points as u64, "point"))
+                    }
+                    (Ok(_), _) => " ok".to_owned(),
                 };
-                format!("{}: {} {detail}", outcome.index, outcome.action.label())
+                format!("{}: {}{detail}", outcome.index, outcome.action.label())
             })
             .collect();
         let enrichment = self
@@ -564,6 +595,8 @@ pub(crate) struct Summary {
     #[serde(rename = "updated_metadata")]
     pub(crate) metadata_updated: usize,
     pub(crate) unchanged: usize,
+    /// Outdated attachments left for `--update`.
+    pub(crate) deferred: usize,
     pub(crate) skipped: usize,
     /// Document points written (or, in a dry run, to write).
     pub(crate) documents: usize,
@@ -588,12 +621,13 @@ impl Summary {
             "index: summary"
         };
         format!(
-            "{prefix}: indexed={} reindexed={} updated-metadata={} unchanged={} skipped={} documents={} \
-             deleted={} failed={} refused-deletions={}",
+            "{prefix}: indexed={} reindexed={} updated-metadata={} unchanged={} deferred={} skipped={} \
+             documents={} deleted={} failed={} refused-deletions={}",
             self.indexed,
             self.reindexed,
             self.metadata_updated,
             self.unchanged,
+            self.deferred,
             self.skipped,
             self.documents,
             self.deleted,
@@ -603,12 +637,13 @@ impl Summary {
     }
 
     /// Label and count rows for the summary table, in the order of [`Summary::line`].
-    pub(crate) fn rows(&self) -> [(&'static str, usize); 9] {
+    pub(crate) fn rows(&self) -> [(&'static str, usize); 10] {
         [
             ("indexed", self.indexed),
             ("reindexed", self.reindexed),
             ("updated metadata", self.metadata_updated),
             ("unchanged", self.unchanged),
+            ("deferred", self.deferred),
             ("skipped", self.skipped),
             ("document points", self.documents),
             ("deleted", self.deleted),
@@ -632,6 +667,7 @@ impl Summary {
             Action::Reindex => self.reindexed += 1,
             Action::UpdateMetadata => self.metadata_updated += 1,
             Action::Unchanged => self.unchanged += 1,
+            Action::Deferred => self.deferred += 1,
         }
     }
 
@@ -681,6 +717,10 @@ struct IndexAction {
     index: usize,
     fingerprint: String,
     action: Action,
+    /// Re-index only from the caches: outdated, without `--update`.
+    cache_only: bool,
+    /// The stored parent hash differs.
+    parent_changed: bool,
 }
 
 struct Planned<'a> {
@@ -694,9 +734,14 @@ impl Planned<'_> {
         self.indexes.iter().any(|index| index.action.needs_embedding())
     }
 
-    /// The target is (re-)embedded somewhere and has no cached MinerU result yet.
+    /// Every index the target is (re-)embedded in may only use the caches.
+    fn is_cache_only(&self) -> bool {
+        self.indexes.iter().filter(|index| index.action.needs_embedding()).all(|index| index.cache_only)
+    }
+
+    /// The target is (re-)embedded somewhere, may send requests, and has no cached MinerU result.
     fn needs_extraction(&self) -> bool {
-        self.needs_embedding() && !self.row.is_cached()
+        self.needs_embedding() && !self.row.is_cached() && !self.is_cache_only()
     }
 
     fn is_unchanged(&self) -> bool {
@@ -754,6 +799,14 @@ pub(crate) struct Classification<'a> {
     /// removed by every sync.
     withdrawn: Vec<Vec<String>>,
     documents: Vec<DocumentPlan>,
+    /// Indexes whose embedding space changed; their attachments are not planned without `update`.
+    space_changed: Vec<String>,
+}
+
+/// Whether an indexed attachment's points were embedded in another space; points written before
+/// `index.space` existed count as matching.
+fn space_changed(state: &IndexedState, space: &str) -> bool {
+    state.attachments.values().any(|indexed| !indexed.spaces.is_empty() && !indexed.spaces.contains(space))
 }
 
 /// The indexed keys that are withdrawn, directly or through their parent, and the indexed state
@@ -783,6 +836,7 @@ pub(crate) fn classify_targets<'a>(
     settings: &Settings<'_>,
     all: bool,
     force: bool,
+    update: bool,
 ) -> Classification<'a> {
     let mut classification = Classification {
         planned: Vec::new(),
@@ -792,9 +846,19 @@ pub(crate) fn classify_targets<'a>(
         deletions: Vec::new(),
         withdrawn: Vec::new(),
         documents: Vec::new(),
+        space_changed: Vec::new(),
     };
     let chunk_definitions: Vec<Vec<Value>> =
         settings.indexes.iter().map(|index| settings.attachment_definitions(index)).collect();
+    // An index whose points were embedded in another space is planned only with `update`.
+    let mut planned_indexes = vec![true; settings.indexes.len()];
+    for (position, config) in settings.indexes.iter().enumerate() {
+        let changed = states.get(position).is_some_and(|state| space_changed(state, &settings.space(config)));
+        if changed && !update {
+            planned_indexes[position] = false;
+            classification.space_changed.push(config.name.clone());
+        }
+    }
     for row in &plan.rows {
         let Some(prepared) = &row.prepared else {
             // Rows without a key come from failed listings or lookups; the rest are skipped.
@@ -825,13 +889,17 @@ pub(crate) fn classify_targets<'a>(
             .indexes
             .iter()
             .enumerate()
-            .filter(|(position, _)| !chunk_definitions[*position].is_empty())
+            .filter(|(position, _)| !chunk_definitions[*position].is_empty() && planned_indexes[*position])
             .map(|(position, config)| {
                 let fingerprint = fingerprint_for(prepared, settings, config, chunk_definitions[position].clone());
                 let indexed = states.get(position).and_then(|state| state.attachments.get(&row.attachment_key));
+                let action = classify(&fingerprint, &parent_hash, indexed);
                 IndexAction {
                     index: position,
-                    action: classify(&fingerprint, &parent_hash, indexed),
+                    cache_only: action == Action::Reindex && !update,
+                    parent_changed: indexed
+                        .is_some_and(|indexed| indexed.parent_hashes != BTreeSet::from([parent_hash.clone()])),
+                    action,
                     fingerprint,
                 }
             })
@@ -1067,16 +1135,18 @@ pub(crate) async fn run(
     let stores: Vec<QdrantStore> =
         settings.indexes.iter().map(|index| store.for_collection(&index.collection)).collect();
 
-    let (dry_run, force, rebuild) = match &mode {
+    let (dry_run, force, rebuild, update) = match &mode {
         Mode::DryRun {
             force,
             rebuild,
-        } => (true, *force, *rebuild),
+            update,
+        } => (true, *force, *rebuild, *update),
         Mode::Write {
             force,
             rebuild,
+            update,
             ..
-        } => (false, *force, *rebuild),
+        } => (false, *force, *rebuild, *update),
     };
     let selection = Selection::of(&plan, selectors.all);
 
@@ -1115,7 +1185,18 @@ pub(crate) async fn run(
         deletions,
         withdrawn,
         documents,
-    } = classify_targets(&plan, &states, settings, selectors.all, force);
+        space_changed,
+    } = classify_targets(&plan, &states, settings, selectors.all, force, update || rebuild);
+    if !space_changed.is_empty() {
+        let message = format!(
+            "the embedding models of {} changed: indexed points would not match new ones; --update re-embeds them",
+            space_changed.join(", ")
+        );
+        if !dry_run {
+            anyhow::bail!(message);
+        }
+        progress.log(LogLevel::Warning, &message);
+    }
     let gone = &plan.withdrawn;
     let mut summary = Summary {
         failed,
@@ -1208,6 +1289,7 @@ pub(crate) async fn run(
                 summary.deletion(deletion, "document points", name, true, progress);
             }
         }
+        log_outdated(planned.iter().flat_map(|item| &item.indexes).filter(|index| index.cache_only).count(), progress);
         return Ok(summary);
     };
 
@@ -1301,7 +1383,10 @@ pub(crate) async fn run(
                     .into_iter()
                     .map(|(position, action, result)| {
                         summary.record(action, result.is_ok());
-                        outcomes.insert((item.row.attachment_key.clone(), position), result.is_ok());
+                        // A deferred attachment keeps its planned state: still outdated.
+                        if !(action == Action::Deferred && result.is_ok()) {
+                            outcomes.insert((item.row.attachment_key.clone(), position), result.is_ok());
+                        }
                         IndexOutcome {
                             index: settings.indexes[position].name.clone(),
                             action,
@@ -1384,6 +1469,15 @@ pub(crate) async fn run(
             summary.deletion(deletion, "document points", name, false, progress);
         }
     }
+    if summary.deferred > 0 {
+        progress.log(
+            LogLevel::Note,
+            &format!(
+                "{} deferred: re-indexing needs model requests; `index status` estimates the cost, --update applies it",
+                crate::format::count(summary.deferred as u64)
+            ),
+        );
+    }
     summary.spent = run.composer.spent.into_inner().unwrap_or_else(PoisonError::into_inner);
     if settings.tags.states {
         let items = item_states(&plan, &planned, &documents, &states, settings, &outcomes, &documents_ok);
@@ -1409,6 +1503,7 @@ fn planned_state(action: Action) -> State {
         Action::Reindex => State::Reindex,
         Action::UpdateMetadata => State::StaleMetadata,
         Action::Unchanged => State::Indexed,
+        Action::Deferred => State::Reindex,
     }
 }
 
@@ -1514,6 +1609,29 @@ pub(crate) async fn write_state_tags(
     outcomes.iter().filter(|outcome| outcome.status == WriteOutcomeStatus::Success).count()
 }
 
+/// Rewrites the parent metadata and its hash on an attachment's points.
+async fn refresh_parent(
+    store: &QdrantStore,
+    attachment_key: &str,
+    parent_item: &Value,
+    links: &AttachmentLinks,
+) -> Result<(), crate::semantic::qdrant::QdrantError> {
+    store.set_parent(attachment_key, parent_item, links, &index::parent_hash(parent_item, &links.shared())).await
+}
+
+/// The dry run's note on outdated attachments that re-index only from the caches.
+fn log_outdated(count: usize, progress: &dyn Progress) {
+    if count > 0 {
+        progress.log(
+            LogLevel::Note,
+            &format!(
+                "{} outdated: re-indexed from the caches, or deferred if that needs model requests (--update)",
+                crate::format::count(count as u64)
+            ),
+        );
+    }
+}
+
 /// The ledger key of an embedding request.
 fn endpoint_key(endpoint: &str, model: &str, index: Option<&str>, vector: Option<&str>) -> Key {
     Key {
@@ -1611,6 +1729,7 @@ impl Vectors<'_> {
         vector: &VectorConfig,
         groups: Vec<Vec<Option<String>>>,
         progress: &(dyn Fn(Batch) + Sync),
+        cache_only: bool,
     ) -> anyhow::Result<(Vec<Vec<Computed>>, Tally)> {
         let embedding = match &vector.kind {
             VectorKind::Bm25(config) => {
@@ -1643,7 +1762,8 @@ impl Vectors<'_> {
         let (images, prefix) = (vector.is_image(), endpoint.document_prefix.as_str());
         let texts: Vec<Vec<String>> = groups.iter().map(|group| cache_texts(group, images, prefix)).collect();
         let vector_id = embedding_cache::vector_id(&endpoint.identity());
-        let (entries, spent) = embed_cached(self.cache, &vector_id, client, texts, images, progress).await?;
+        let (entries, spent) =
+            embed_cached(self.cache, &vector_id, client, texts, images, progress, cache_only).await?;
         let values = groups
             .into_iter()
             .zip(entries)
@@ -1792,7 +1912,8 @@ pub(crate) fn pending(
 
 /// Dense vectors and their usage for each group of texts (of image data URLs when `images`): from
 /// the cache, else from the endpoint (one batched call for every missing group), then cached; with
-/// what the call spent. A cache write failure only costs a later call.
+/// what the call spent. A cache write failure only costs a later call. With `cache_only`, a miss is
+/// [`Deferred`] and nothing is requested.
 async fn embed_cached(
     cache: &EmbeddingCache,
     vector_id: &str,
@@ -1800,6 +1921,7 @@ async fn embed_cached(
     groups: Vec<Vec<String>>,
     images: bool,
     progress: &(dyn Fn(Batch) + Sync),
+    cache_only: bool,
 ) -> anyhow::Result<(Vec<Entry>, Tally)> {
     let ids: Vec<String> = groups.iter().map(|group| embedding_cache::content_id(group)).collect();
     let lookup = {
@@ -1827,6 +1949,9 @@ async fn embed_cached(
     }
     if missing.is_empty() {
         return Ok((lookup.into_iter().flatten().collect(), Tally::default()));
+    }
+    if cache_only {
+        return Err(Deferred.into());
     }
     let texts: Vec<String> = missing.iter().flat_map(|at| groups[*at].iter().cloned()).collect();
     let embedded = if images {
@@ -1885,8 +2010,9 @@ impl Composer<'_> {
         vector: &VectorConfig,
         groups: Vec<Vec<Option<String>>>,
         progress: &(dyn Fn(Batch) + Sync),
+        cache_only: bool,
     ) -> anyhow::Result<Vec<Vec<Computed>>> {
-        let (values, spent) = self.vectors.values(vector, groups, progress).await?;
+        let (values, spent) = self.vectors.values(vector, groups, progress, cache_only).await?;
         if let (
             VectorKind::Dense {
                 embedding,
@@ -1946,10 +2072,14 @@ impl Composer<'_> {
                     return Ok(Vec::new());
                 };
                 progress.stage(id, Stage::Enrich);
+                let cache_only = members.iter().all(|index| index.cache_only);
                 let enriched = enricher
-                    .enrich(target.title, &mut chunks, &sections, images, id, progress)
+                    .enrich(target.title, &mut chunks, &sections, images, id, progress, cache_only)
                     .await
-                    .context("enrichment failed")?;
+                    .map_err(|error| match error {
+                        EnrichError::Deferred => anyhow::Error::new(Deferred),
+                        error => anyhow::Error::new(error).context("enrichment failed"),
+                    })?;
                 for dropped in &enriched.dropped {
                     progress.log(
                         LogLevel::Note,
@@ -1982,8 +2112,16 @@ impl Composer<'_> {
             let enrichment_usage = match prepared {
                 Ok(usage) => usage,
                 Err(error) => {
+                    let deferred = is_deferred(&error);
                     let error = format!("{error:#}");
-                    results.extend(members.into_iter().map(|index| (index, Err(anyhow::anyhow!(error.clone())))));
+                    results.extend(members.into_iter().map(|index| {
+                        let error = if deferred {
+                            anyhow::Error::new(Deferred)
+                        } else {
+                            anyhow::anyhow!(error.clone())
+                        };
+                        (index, Err(error))
+                    }));
                     continue;
                 }
             };
@@ -2129,7 +2267,7 @@ impl Composer<'_> {
                 Batch::Embedded(count) => progress.advance(id, Lane::Embed, count as u64),
             };
             let computed = self
-                .values(config, vector, vec![texts], &report)
+                .values(config, vector, vec![texts], &report, index.cache_only)
                 .await
                 .with_context(|| format!("vector {}", vector.name))?;
             for (slot, value) in values.iter_mut().zip(computed.into_iter().flatten()) {
@@ -2139,6 +2277,7 @@ impl Composer<'_> {
         let indexed_at = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
         let library = self.settings.library;
         let fingerprint = index.fingerprint.as_str();
+        let space = self.settings.space(config);
         Ok(sources
             .iter()
             .zip(values)
@@ -2157,6 +2296,7 @@ impl Composer<'_> {
                     indexed_at: &indexed_at,
                     usage: &usage,
                     chunk_id: Some(&chunk_id),
+                    space: Some(&space),
                 };
                 let (parent, attachment, links) = (target.parent_item, &target.attachment, target.links);
                 let (id, payload) = match source {
@@ -2194,7 +2334,7 @@ impl Composer<'_> {
             let groups: Vec<Vec<Option<String>>> =
                 targets.iter().map(|target| vec![vector.document_text(&target.parent_item)]).collect();
             let computed = self
-                .values(config, vector, groups, &|_| {})
+                .values(config, vector, groups, &|_| {}, false)
                 .await
                 .with_context(|| format!("vector {}", vector.name))?;
             for (slot, value) in values.iter_mut().zip(computed.into_iter().flatten()) {
@@ -2218,6 +2358,7 @@ impl Composer<'_> {
                             indexed_at: &indexed_at,
                             usage: &usage,
                             chunk_id: None,
+                            space: None,
                         },
                     ),
                     vectors: valued.vectors,
@@ -2269,6 +2410,8 @@ pub(super) async fn compose_points(
         index: 0,
         fingerprint: fingerprint.to_owned(),
         action: Action::Index,
+        cache_only: false,
+        parent_changed: false,
     };
     let (results, _) = composer.embed(0, structured.to_vec(), images, &target, &[&action]).await?;
     let mut points = results.into_iter().next().context("one index")?.1?;
@@ -2429,6 +2572,9 @@ impl Run<'_> {
         let embedding: Vec<&IndexAction> = item.indexes.iter().filter(|index| index.action.needs_embedding()).collect();
         let (points, enrichment) = if embedding.is_empty() {
             (Vec::new(), None)
+        } else if item.is_cache_only() && !item.row.is_cached() {
+            // Without a cached result, re-indexing needs MinerU.
+            (embedding.iter().map(|index| (*index, Err(Deferred.into()))).collect(), None)
         } else {
             let embedded = async {
                 progress.stage(id, Stage::Read);
@@ -2449,6 +2595,21 @@ impl Run<'_> {
         let mut results = Vec::new();
         for (index, result) in points {
             let store = &self.stores[index.index];
+            if let Err(error) = &result
+                && is_deferred(error)
+            {
+                // The old points stay; only changed parent metadata is refreshed.
+                let refreshed = if index.parent_changed {
+                    refresh_parent(store, attachment_key, &parent_item, &links)
+                        .await
+                        .map(|()| 0)
+                        .map_err(|error| format!("{error:#}"))
+                } else {
+                    Ok(0)
+                };
+                results.push((index.index, Action::Deferred, refreshed));
+                continue;
+            }
             let written = async {
                 let points = result?;
                 let count = points.len();
@@ -2467,8 +2628,7 @@ impl Run<'_> {
             let store = &self.stores[index.index];
             let updated = async {
                 store.delete_stale(attachment_key, &index.fingerprint).await?;
-                let hash = index::parent_hash(&parent_item, &links.shared());
-                store.set_parent(attachment_key, &parent_item, &links, &hash).await?;
+                refresh_parent(store, attachment_key, &parent_item, &links).await?;
                 anyhow::Ok(0)
             };
             results.push((index.index, index.action, updated.await.map_err(|error| format!("{error:#}"))));
@@ -2513,6 +2673,7 @@ mod tests {
             parent_hashes: hashes.iter().map(|value| (*value).to_owned()).collect(),
             title: None,
             parent: None,
+            spaces: BTreeSet::new(),
         }
     }
 
@@ -2595,8 +2756,8 @@ mod tests {
         assert!(!summary.is_failure());
         assert_eq!(
             summary.line(false),
-            "index: summary: indexed=2 reindexed=0 updated-metadata=0 unchanged=1 skipped=0 documents=0 deleted=0 \
-             failed=0 refused-deletions=0"
+            "index: summary: indexed=2 reindexed=0 updated-metadata=0 unchanged=1 deferred=0 skipped=0 documents=0 \
+             deleted=0 failed=0 refused-deletions=0"
         );
         summary.failed = 1;
         assert!(summary.is_failure());
@@ -3048,7 +3209,7 @@ mod tests {
         /// Chunks and embeds the fixture for both indexes; returns each index's points and what the
         /// requests spent.
         async fn embed(fixture: &Fixture, progress: &dyn Progress) -> (Vec<anyhow::Result<Vec<Point>>>, Ledger) {
-            embed_document(fixture, STRUCTURED, progress).await
+            embed_document(fixture, STRUCTURED, progress, false).await
         }
 
         /// Chunks and embeds a document for every index of the fixture.
@@ -3056,6 +3217,7 @@ mod tests {
             fixture: &Fixture,
             structured: &[u8],
             progress: &dyn Progress,
+            cache_only: bool,
         ) -> (Vec<anyhow::Result<Vec<Point>>>, Ledger) {
             let settings = fixture.settings();
             let parent_item = json!({"key": "PARENT01", "version": 1, "title": "A Paper"});
@@ -3072,6 +3234,8 @@ mod tests {
                     index,
                     fingerprint: format!("fp{index}"),
                     action: Action::Index,
+                    cache_only,
+                    parent_changed: false,
                 })
                 .collect();
             let indexes: Vec<&IndexAction> = actions.iter().collect();
@@ -3115,6 +3279,8 @@ mod tests {
                 index,
                 fingerprint: String::new(),
                 action,
+                cache_only: false,
+                parent_changed: false,
             };
             let planned = [Planned {
                 row: &plan.rows[0],
@@ -3161,7 +3327,8 @@ mod tests {
                 ]),
                 excluded: Vec::new(),
             };
-            let classification = classify_targets(&plan, &[state.clone(), state], &fixture.settings(), false, false);
+            let classification =
+                classify_targets(&plan, &[state.clone(), state], &fixture.settings(), false, false, false);
             assert_eq!(
                 classification.withdrawn[0],
                 ["CHILD001", "TRASHED1"],
@@ -3195,7 +3362,7 @@ mod tests {
                 .extend([bm25("equations", element(Level::Equation)), bm25("figures", element(Level::Figure))]);
             fixture.indexes.truncate(1);
             fixture.indexes[0].vectors = ["keywords", "equations", "figures"].map(str::to_owned).to_vec();
-            let (results, spent) = embed_document(&fixture, STANDARD, &NoProgress).await;
+            let (results, spent) = embed_document(&fixture, STANDARD, &NoProgress, false).await;
             assert!(spent.entries.is_empty(), "BM25 only");
             let points = results.into_iter().next().expect("one index").expect("points");
             let level = |point: &Point| point.payload["index"]["level"].as_str().unwrap_or_default().to_owned();
@@ -3314,6 +3481,56 @@ mod tests {
             // `body` in both indexes, one endpoint: one queue event with every chunk of both.
             assert_eq!(queued_first, 2 * fixture.texts().len() as u64);
             assert_eq!(queued, queued_first, "nothing is queued once embedding started");
+        }
+
+        #[test]
+        fn the_space_follows_the_embedding_model_but_not_its_host() {
+            let server = MockServer::start();
+            let mut fixture = Fixture::new(&server);
+            let space = |fixture: &Fixture| fixture.settings().space(&fixture.indexes[0]);
+            let original = space(&fixture);
+            let state = |spaces: &[&str]| IndexedState {
+                attachments: BTreeMap::from([(
+                    "ABCD2345".to_owned(),
+                    IndexedAttachment {
+                        spaces: spaces.iter().map(|space| (*space).to_owned()).collect(),
+                        ..IndexedAttachment::default()
+                    },
+                )]),
+                ..IndexedState::default()
+            };
+            assert!(!space_changed(&state(&[]), &original), "points from before index.space match");
+            assert!(!space_changed(&state(&[&original]), &original));
+            let endpoint = fixture.profiles.embeddings.get_mut("e").expect("endpoint");
+            endpoint.base_url = "https://elsewhere.example/v1/".parse().expect("url");
+            assert_eq!(space(&fixture), original, "another host serves the same model");
+            let endpoint = fixture.profiles.embeddings.get_mut("e").expect("endpoint");
+            endpoint.model = "other".into();
+            let replaced = space(&fixture);
+            assert!(space_changed(&state(&[&original]), &replaced), "another model");
+        }
+
+        #[tokio::test]
+        async fn an_outdated_attachment_is_reindexed_only_from_the_cache() {
+            let server = MockServer::start();
+            let fixture = Fixture::new(&server);
+            let mock = server.mock(|when, then| {
+                when.method(POST).path("/v1/embeddings");
+                then.status(200).json_body(json!({"data": [{"index": 0, "embedding": [0.5, 0.5]}]}));
+            });
+            for result in embed_document(&fixture, STRUCTURED, &NoProgress, true).await.0 {
+                let error = result.expect_err("nothing is cached");
+                assert!(is_deferred(&error), "{error:#}");
+            }
+            mock.assert_calls(0);
+            for result in embed(&fixture, &NoProgress).await.0 {
+                result.expect("embeds");
+            }
+            let calls = mock.calls();
+            for result in embed_document(&fixture, STRUCTURED, &NoProgress, true).await.0 {
+                result.expect("from the cache");
+            }
+            mock.assert_calls(calls);
         }
 
         #[tokio::test]

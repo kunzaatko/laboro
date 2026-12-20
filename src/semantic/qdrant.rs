@@ -41,6 +41,7 @@ pub(crate) const LEVEL: &str = "index.level";
 pub(crate) const CHUNK_ID: &str = "index.chunk_id";
 const FINGERPRINT: &str = "index.fingerprint";
 const PARENT_HASH: &str = "index.parent_hash";
+const SPACE: &str = "index.space";
 const CHUNK_PAGES: &str = "chunk.pages";
 /// Where a point's pages are ([`crate::semantic::index::point_pages`]).
 const POINT_PAGES: [&str; 2] = [CHUNK_PAGES, "element.page"];
@@ -297,6 +298,8 @@ pub(crate) struct IndexedAttachment {
     pub(crate) fingerprints: BTreeSet<String>,
     /// `index.parent_hash` values on its points (empty when absent).
     pub(crate) parent_hashes: BTreeSet<String>,
+    /// `index.space` values on its points; empty for points written before it existed.
+    pub(crate) spaces: BTreeSet<String>,
     /// The parent item's title on one of its points, when present.
     pub(crate) title: Option<String>,
     /// The parent item's key on one of its points, when present.
@@ -570,7 +573,9 @@ impl QdrantStore {
             let mut request = ScrollPointsBuilder::new(&self.collection)
                 .limit(SCROLL_PAGE_SIZE)
                 .with_payload(PayloadIncludeSelector::from(
-                    [ATTACHMENT_KEY, ITEM_KEY, ITEM_TITLE, LEVEL, FINGERPRINT, PARENT_HASH].map(str::to_owned).to_vec(),
+                    [ATTACHMENT_KEY, ITEM_KEY, ITEM_TITLE, LEVEL, FINGERPRINT, PARENT_HASH, SPACE]
+                        .map(str::to_owned)
+                        .to_vec(),
                 ))
                 .with_vectors(false);
             if let Some(next) = offset.take() {
@@ -596,6 +601,9 @@ impl QdrantStore {
                 entry.parent_hashes.insert(
                     payload.pointer("/index/parent_hash").and_then(Value::as_str).unwrap_or_default().to_owned(),
                 );
+                if let Some(space) = payload.pointer("/index/space").and_then(Value::as_str) {
+                    entry.spaces.insert(space.to_owned());
+                }
                 if entry.title.is_none() {
                     entry.title =
                         payload.pointer("/zotero/parent_item/title").and_then(Value::as_str).map(str::to_owned);
