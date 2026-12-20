@@ -76,13 +76,13 @@ The derivative of (7) at $\Delta t = 0$ conveys the rate of change or differenti
 
 [stub description of Equation (9) (element 10)]
 
-=== Equation (10) (element 12) · chunk 19 ===
+=== Equation (10) (element 11) · chunk 18 ===
 3 METHODOLOGY > 3.3 Proposed Motion-based Regularizer > 3.3.1 Collapse-enabled warp with 1 DOF
 Finally, the total rate of change of the deformation along the observation time window is
 
 \mathcal {R} \doteq \int_ {0} ^ {1} \frac {d | \mathrm{J} _ {t , t + \Delta t} |}{d \Delta t} \bigg | _ {\Delta t = 0} d t \stackrel {(9)} {=} - 2 \log | 1 - h _ {z} |.\tag{10}
 
-[stub description of Equation (10) (element 12)]
+[stub description of Equation (10) (element 11)]
 
 === Equation (11) (element 13) · chunk 21 ===
 3 METHODOLOGY > 3.3 Proposed Motion-based Regularizer > 3.3.3 Well-posed warp with 3 DOFs

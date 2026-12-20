@@ -57,12 +57,55 @@ static TAG: Lazy<Regex> = lazy_regex!(r"\\tag\*?\s*\{\s*\(?([^})]+?)\)?\s*\}");
 static FIGURE_CAPTION: Lazy<Regex> = lazy_regex!(r"(?i)^\W*(?:figure|fig\.?)\s*(\d+(?:\.\d+)*)");
 static TABLE_CAPTION: Lazy<Regex> = lazy_regex!(r"(?i)^\W*table\s+(\d+(?:\.\d+)*)");
 
-static EQUATION_WORD: Lazy<Regex> =
-    lazy_regex!(r"(?i)\b(?:eqs?\.|equations?)\s*\(\s*([A-Za-z]?\d+(?:\.\d+)*[a-z]?)\s*\)");
+/// A mention: a word, its first label (an equation's in parentheses or bare), then, for a plural
+/// word, more labels after `,`, `and`, `&` or a range dash.
+static EQUATION_WORD: Lazy<Regex> = lazy_regex!(
+    r"(?i)\b(eqs?\.?|equations?)\s*(?:\(\s*([A-Za-z]?\d+(?:\.\d+)*[a-z]?)\s*\)|([A-Za-z]?\d+(?:\.\d+)*[a-z]?)\b)((?:\s*(?:,\s*(?:and\s+)?|and\s+|&\s*|[-–]\s*)(?:\(\s*[A-Za-z]?\d+(?:\.\d+)*[a-z]?\s*\)|[A-Za-z]?\d+(?:\.\d+)*[a-z]?\b))*)"
+);
 static EQUATION_DOTTED: Lazy<Regex> = lazy_regex!(r"\((\d+\.\d+[a-z]?)\)");
 static EQUATION_PREPOSITION: Lazy<Regex> = lazy_regex!(r"(?i)\b(?:in|by|from|see|of|and)\s+\((\d+[a-z]?)\)");
-static FIGURE_MENTION: Lazy<Regex> = lazy_regex!(r"(?i)\b(?:figures?|figs?\.)\s*(\d+(?:\.\d+)*)");
-static TABLE_MENTION: Lazy<Regex> = lazy_regex!(r"(?i)\btables?\s+(\d+(?:\.\d+)*)");
+static FIGURE_MENTION: Lazy<Regex> = lazy_regex!(
+    r"(?i)\b(figures?|figs?\.?)\s*(\d+(?:\.\d+)*)()((?:\s*(?:,\s*(?:and\s+)?|and\s+|&\s*|[-–]\s*)\d+(?:\.\d+)*\b)*)"
+);
+static TABLE_MENTION: Lazy<Regex> =
+    lazy_regex!(r"(?i)\b(tables?)\s+(\d+(?:\.\d+)*)()((?:\s*(?:,\s*(?:and\s+)?|and\s+|&\s*|[-–]\s*)\d+(?:\.\d+)*\b)*)");
+/// One further label of a list, with the separator before it.
+static LIST_ITEM: Lazy<Regex> =
+    lazy_regex!(r"(?i)\s*(,\s*(?:and\s+)?|and\s+|&\s*|[-–]\s*)\(?\s*([A-Za-z]?\d+(?:\.\d+)*[a-z]?)\s*\)?");
+/// A range `3–5` names at most this many labels.
+const MAX_RANGE: u32 = 20;
+
+/// An in-text mention of a labelled object: where it is in the text and what it names.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Mention {
+    /// The byte range of the whole mention (`Tables 1 and 2` for both of its labels).
+    pub(super) span: std::ops::Range<usize>,
+    pub(super) defined: Defined,
+}
+
+/// The labels one match of a word pattern names: the first, and for a plural word (`Tables`,
+/// `Figs.`, `Eqs.`) the rest of its list, a range of whole numbers expanded.
+fn listed(captures: &regex::Captures<'_>) -> Vec<String> {
+    let first = captures.get(2).or_else(|| captures.get(3)).map(|label| label.as_str().trim().to_owned());
+    let mut labels: Vec<String> = first.into_iter().collect();
+    let plural = captures.get(1).is_some_and(|word| word.as_str().trim_end_matches('.').to_lowercase().ends_with('s'));
+    let Some(tail) = captures.get(4).filter(|_| plural) else {
+        return labels;
+    };
+    for item in LIST_ITEM.captures_iter(tail.as_str()) {
+        let (Some(separator), Some(label)) = (item.get(1), item.get(2)) else {
+            continue;
+        };
+        let label = label.as_str().to_owned();
+        let range = separator.as_str().trim_start().starts_with(['-', '–']);
+        let bounds = labels.last().and_then(|from| Some((from.parse::<u32>().ok()?, label.parse::<u32>().ok()?)));
+        if let Some((from, to)) = bounds.filter(|(from, to)| range && from < to && to - from <= MAX_RANGE) {
+            labels.extend((from + 1..to).map(|number| number.to_string()));
+        }
+        labels.push(label);
+    }
+    labels
+}
 
 fn first_capture(pattern: &Lazy<Regex>, text: &str) -> Option<String> {
     let captures = pattern.captures(text)?;
@@ -113,29 +156,68 @@ impl Labels {
         Self(labels)
     }
 
-    /// The references in `text`, in order of first mention, skipping objects it defines itself.
-    pub(super) fn resolve(&self, text: &str, own: &[Defined]) -> Vec<Reference> {
+    /// The mentions in `text` of labelled objects of the document, in text order, every one.
+    pub(super) fn mentions(&self, text: &str) -> Vec<Mention> {
         if self.0.is_empty() {
             return Vec::new();
         }
-        let patterns = [
-            (RefKind::Equation, &EQUATION_WORD),
-            (RefKind::Equation, &EQUATION_DOTTED),
-            (RefKind::Equation, &EQUATION_PREPOSITION),
-            (RefKind::Figure, &FIGURE_MENTION),
-            (RefKind::Table, &TABLE_MENTION),
-        ];
-        let mut mentions: Vec<(usize, Defined)> = Vec::new();
-        for (kind, pattern) in patterns {
+        let mut mentions: Vec<Mention> = Vec::new();
+        // An equation number without its letter (`Eq. 10` for (10a) and (10b)) names them all.
+        let mut push = |span: std::ops::Range<usize>, kind: RefKind, label: String| {
+            let defined = (kind, label);
+            if self.0.contains_key(&defined) {
+                mentions.push(Mention {
+                    span,
+                    defined,
+                });
+            } else if kind == RefKind::Equation && defined.1.ends_with(|c: char| c.is_ascii_digit()) {
+                let lettered = self.0.keys().filter(|(other, label)| {
+                    *other == kind
+                        && label
+                            .strip_prefix(defined.1.as_str())
+                            .is_some_and(|rest| rest.len() == 1 && rest.chars().all(|c| c.is_ascii_lowercase()))
+                });
+                for (kind, label) in lettered {
+                    mentions.push(Mention {
+                        span: span.clone(),
+                        defined: (*kind, label.clone()),
+                    });
+                }
+            }
+        };
+        for (kind, pattern) in
+            [(RefKind::Equation, &EQUATION_WORD), (RefKind::Figure, &FIGURE_MENTION), (RefKind::Table, &TABLE_MENTION)]
+        {
             for captures in pattern.captures_iter(text) {
-                if let (Some(whole), Some(label)) = (captures.get(0), captures.get(1)) {
-                    mentions.push((whole.start(), (kind, label.as_str().to_owned())));
+                let Some(whole) = captures.get(0) else {
+                    continue;
+                };
+                for label in listed(&captures) {
+                    push(whole.range(), kind, label);
                 }
             }
         }
-        mentions.sort();
+        for pattern in [&EQUATION_DOTTED, &EQUATION_PREPOSITION] {
+            for captures in pattern.captures_iter(text) {
+                if let (Some(whole), Some(label)) = (captures.get(0), captures.get(1)) {
+                    push(whole.range(), RefKind::Equation, label.as_str().to_owned());
+                }
+            }
+        }
+        mentions.sort_by_key(|mention| mention.span.start);
+        // `Eqs. (1) and (2)` names (2) twice: in the list and as `and (2)`.
+        mentions.dedup_by(|later, kept| later.defined == kept.defined && later.span.start < kept.span.end);
+        mentions
+    }
+
+    /// The references in `text`, in order of first mention, skipping objects it defines itself.
+    pub(super) fn resolve(&self, text: &str, own: &[Defined]) -> Vec<Reference> {
         let mut references: Vec<Reference> = Vec::new();
-        for (_, defined) in mentions {
+        for Mention {
+            defined,
+            ..
+        } in self.mentions(text)
+        {
             if own.contains(&defined)
                 || references.iter().any(|seen| (seen.kind, &seen.label) == (defined.0, &defined.1))
             {
@@ -237,6 +319,56 @@ mod tests {
         );
         assert_eq!(resolved("By (2.4) and from (3) we obtain; also in (7)."), ["Equation 2.4 p2", "Equation 3 p2"]);
         assert_eq!(resolved("The value (3) is small and the bare (3) alone is not a reference."), Vec::<String>::new());
+    }
+
+    #[test]
+    fn plural_words_name_every_listed_label_and_ranges() {
+        let document = Document {
+            producer_version: None,
+            pages: vec![Page {
+                page_idx: 0,
+                blocks: (1..=5)
+                    .flat_map(|n| {
+                        [
+                            block("table", "| a |", &[&format!("Table {n}.")]),
+                            block("image", "", &[&format!("Fig {n}.")]),
+                            block("equation", &format!("x \\tag{{{n}}}"), &[]),
+                        ]
+                    })
+                    .collect(),
+            }],
+        };
+        let labels = Labels::collect(&document);
+        let named = |text: &str| -> Vec<String> {
+            labels
+                .mentions(text)
+                .iter()
+                .map(|mention| format!("{:?} {}", mention.defined.0, mention.defined.1))
+                .collect()
+        };
+        assert_eq!(named("Tables 1 and 2 report it."), ["Table 1", "Table 2"]);
+        assert_eq!(
+            named("Figs. 2-4 and Figures 1, 3, and 5."),
+            ["Figure 2", "Figure 3", "Figure 4", "Figure 1", "Figure 3", "Figure 5"]
+        );
+        assert_eq!(named("Table 1 and 2 DOF warps"), ["Table 1"], "a singular word names one label");
+        assert_eq!(
+            named("Fig 3 shows Eq 4; Eqs. (1) and (2) follow."),
+            ["Figure 3", "Equation 4", "Equation 1", "Equation 2"]
+        );
+    }
+
+    #[test]
+    fn an_equation_number_without_its_letter_names_the_lettered_equations() {
+        let document = Document {
+            producer_version: None,
+            pages: vec![Page {
+                page_idx: 0,
+                blocks: vec![block("equation", "a \\tag{10a}", &[]), block("equation", "b \\tag{10b}", &[])],
+            }],
+        };
+        let refs = Labels::collect(&document).resolve("as given in Eq 10", &[]);
+        assert_eq!(refs.iter().map(|r| r.label.as_str()).collect::<Vec<_>>(), ["10a", "10b"]);
     }
 
     #[test]

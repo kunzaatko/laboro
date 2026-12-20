@@ -4,61 +4,61 @@ expression: text
 ---
 equation level, dense, embedded by [embeddings.qwen3] (model qwen3-embedding:0.6b, document prefix ""); 18 points
 
-=== Equation (1) (element 0) · chunk 8 ===
+=== Equation (1) (element 1) · chunk 9 ===
 2 Theory of structured illumination microscopy
 The basic mathematical formulation of image formation in an optical imaging system is given as [22]:
 
 D (\boldsymbol {r}) = [ E _ {m} (\boldsymbol {r}) \otimes P S F (\boldsymbol {r}) ],\tag{1}
 
-[stub description of Equation (1) (element 0)]
+[stub description of Equation (1) (element 1)]
 
-=== Equation (2) (element 1) · chunk 8 ===
+=== Equation (2) (element 2) · chunk 9 ===
 2 Theory of structured illumination microscopy
 Fourier transform of Eq 1 reveals:
 
 \tilde {D} (\boldsymbol {k}) = \left[ \tilde {E} _ {m} (\boldsymbol {k}) \cdot O T F (\boldsymbol {k}) \right],\tag{2}
 
-[stub description of Equation (2) (element 1)]
+[stub description of Equation (2) (element 2)]
 
-=== Equation (3) (element 2) · chunk 8 ===
+=== Equation (3) (element 3) · chunk 9 ===
 2 Theory of structured illumination microscopy
 In a conventional fluorescence microscope, the fluorescence intensity detected at the image plane is directly proportional to the illumination light intensity, I(r), and is calculated as:
 
 E _ {m} (\boldsymbol {r}) = I (\boldsymbol {r}) \cdot S (\boldsymbol {r}),\tag{3}
 
-[stub description of Equation (3) (element 2)]
+[stub description of Equation (3) (element 3)]
 
-=== Equation (4) (element 3) · chunk 9 ===
+=== Equation (4) (element 4) · chunk 10 ===
 2 Theory of structured illumination microscopy
 Fourier transform of Eq 3 reveals:
 
 \tilde {E} _ {m} (\boldsymbol {k}) = \tilde {I} (\boldsymbol {k}) \otimes \tilde {S} (\boldsymbol {k}).\tag{4}
 
-[stub description of Equation (4) (element 3)]
+[stub description of Equation (4) (element 4)]
 
-=== Equation (5) (element 4) · chunk 9 ===
+=== Equation (5) (element 5) · chunk 10 ===
 2 Theory of structured illumination microscopy
 Substitution of Eq 4 in Eq 2 reveals:
 
 \tilde {D} (\boldsymbol {k}) = [ \tilde {I} (\boldsymbol {k}) \otimes \tilde {S} (\boldsymbol {k}) ] \cdot O T F (\boldsymbol {k}).\tag{5}
 
-[stub description of Equation (5) (element 4)]
+[stub description of Equation (5) (element 5)]
 
-=== Equation (6) (element 5) · chunk 9 ===
+=== Equation (6) (element 6) · chunk 10 ===
 2 Theory of structured illumination microscopy
 Hence, for uniform illumination, namely the wide-field illumination, I(r) will take a constant value, and the resulting image will be the product of the sample and the OTF(k), revealing:
 
 \tilde {D} (\boldsymbol {k}) = \tilde {S} (\boldsymbol {k}) \cdot O T F (\boldsymbol {k}).\tag{6}
 
-[stub description of Equation (6) (element 5)]
+[stub description of Equation (6) (element 6)]
 
-=== Equation (7) (element 6) · chunk 9 ===
+=== Equation (7) (element 7) · chunk 10 ===
 2 Theory of structured illumination microscopy
 A sinusoidally modulated illumination distribution can be expressed as:
 
 I (\boldsymbol {r}) = I _ {0} \left[ 1 + m \cos \left(2 \pi \boldsymbol {k} _ {\boldsymbol {\theta}} \cdot \boldsymbol {r} + \boldsymbol {+} \right. \right],\tag{7}
 
-[stub description of Equation (7) (element 6)]
+[stub description of Equation (7) (element 7)]
 
 === Equation (8) (element 8) · chunk 11 ===
 2 Theory of structured illumination microscopy
@@ -134,18 +134,18 @@ In order to calculate the spatial frequency of the illumination pattern, a low-p
 
 [stub description of Equation (14) (element 19)]
 
-=== Equation (15) (element 20) · chunk 27 ===
+=== Equation (15) (element 21) · chunk 28 ===
 4 Estimation of the experimental parameters and SIM reconstruction > 4.3 SIM reconstruction
 Equations below are used to combine nine images using the Wiener filter:
 
 \begin{array}{c} R _ {1} (\boldsymbol {k}) = \tilde {S} _ {1} (\boldsymbol {k}), \\ R _ {2} (\boldsymbol {k}) = \tilde {S} _ {2} (\boldsymbol {k} - \boldsymbol {k} _ {\boldsymbol {\theta}}), \\ R _ {3} (\boldsymbol {k}) = \tilde {S} _ {3} (\boldsymbol {k} + \boldsymbol {k} _ {\boldsymbol {\theta}}), \\ S _ {S I M} (\boldsymbol {k}) = \frac {\sum_ {n = 1} ^ {N} O T F _ {n} (\boldsymbol {k}) ^ {*} R _ {n} (\boldsymbol {k})}{\sum_ {n = 1} ^ {N} | O T F _ {n} (\boldsymbol {k}) | ^ {2} + w}, \end{array}\tag{15}
 
-[stub description of Equation (15) (element 20)]
+[stub description of Equation (15) (element 21)]
 
-=== Equation (16) (element 21) · chunk 27 ===
+=== Equation (16) (element 22) · chunk 28 ===
 4 Estimation of the experimental parameters and SIM reconstruction > 4.3 SIM reconstruction
 The high resolution image in real space $S_{s}(\boldsymbol{r})$ is then obtained by inverse Fourier transform of $S_{SIM}(\boldsymbol{k})$ as:
 
 S _ {s} (\boldsymbol {r}) = \mathcal {F} ^ {- 1} \left[ S _ {\text {SIM}} (\boldsymbol {k}) \right].\tag{16}
 
-[stub description of Equation (16) (element 21)]
+[stub description of Equation (16) (element 22)]

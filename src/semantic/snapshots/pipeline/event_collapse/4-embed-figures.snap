@@ -20,15 +20,15 @@ Fig. 3: Rate of change of area deformation. The warp W defines point trajectorie
 
 [stub description of Figure 3 (element 6)]
 
-=== Figure 4 (element 11) · chunk 18 ===
+=== Figure 4 (element 12) · chunk 18 ===
 A Fast Geometric Regularizer to Mitigate Event Collapse in the Contrast Maximization Framework
 3 METHODOLOGY > 3.3 Proposed Motion-based Regularizer > 3.3.1 Collapse-enabled warp with 1 DOF
 
 Fig. 4: Regularizer R for the 1-DOF warp, (10).
 
-[stub description of Figure 4 (element 11)]
+[stub description of Figure 4 (element 12)]
 
-=== Figure 5 (element 20) · chunk 29 ===
+=== Figure 5 (element 18) · chunk 27 ===
 A Fast Geometric Regularizer to Mitigate Event Collapse in the Contrast Maximization Framework
 4 EXPERIMENTS > 4.1 Setup: Datasets and Evaluation Metrics > 4.1.1 Datasets
 
@@ -39,17 +39,17 @@ A Fast Geometric Regularizer to Mitigate Event Collapse in the Contrast Maximiza
 (e) Best IWE
 Fig. 5: Qualitative results. (a) Original events. (b)-(d) Results without regularization: 1-DOF motion results (MVSEC [43] and DSEC [42]) are trapped in global optima of event collapse, as shown in the IWEs (b). The regularizers in such collapse cases (c)-(d) are very large compared with the well-posed warp cases (boxes rot and dynamic rot rows). (e) Results with the proposed regularizer: it mitigates collapse for MVSEC and DSEC scenes while it does not harm the ECD scenes. Best viewed in the electronic version.
 
-[stub description of Figure 5 (element 20)]
+[stub description of Figure 5 (element 18)]
 
-=== Figure 6 (element 22) · chunk 36 ===
+=== Figure 6 (element 22) · chunk 33 ===
 A Fast Geometric Regularizer to Mitigate Event Collapse in the Contrast Maximization Framework
-4 EXPERIMENTS > 4.4 Results on Well-Posed Warps
+4 EXPERIMENTS > 4.3 Runtime Comparison
 
 Fig. 6: Runtime comparison for the DSEC experiment. Runtime is relative to that of the original CMax (“No regularizer”). Our method has desirable properties: small AEE and runtime.
 
 [stub description of Figure 6 (element 22)]
 
-=== Figure 7 (element 27) · chunk 40 ===
+=== Figure 7 (element 27) · chunk 39 ===
 A Fast Geometric Regularizer to Mitigate Event Collapse in the Contrast Maximization Framework
 4 EXPERIMENTS > 4.5 Application: Time-to-contact
 

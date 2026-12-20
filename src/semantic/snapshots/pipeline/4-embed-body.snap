@@ -83,6 +83,7 @@ This paper is organized as follows. Section 2 describes the theory of SIM. Secti
 An LED-Based structured illumination microscope using a digital micromirror device and GPU accelerated image reconstruction
 2 Theory of structured illumination microscopy
 [stub context note for chunk 7]
+Figure 1: [stub description of Figure 1 (element 0)]
 
 SIM is a microscopic super-resolution imaging modality employing spatially modulated illumination patterns and post-processing for obtaining images with a resolution exceeding the diffraction limit. In conventional SIM, the illumination pattern at the focal plane of the sample consists of a sinusoidal stripe pattern with a high spatial frequency, a well-defined phase and orientation. As an example, Fig 1 shows illumination patterns created in 3 different orientations with the same phase value (the illumination patterns created for all 9 images can be found in S4 Fig in S1 File).
 
@@ -92,9 +93,16 @@ Spatial modulation of the illumination pattern results in shift in the overall f
 An LED-Based structured illumination microscope using a digital micromirror device and GPU accelerated image reconstruction
 2 Theory of structured illumination microscopy
 [stub context note for chunk 8]
-Equation (1): [stub description of Equation (1) (element 0)]
-Equation (2): [stub description of Equation (2) (element 1)]
-Equation (3): [stub description of Equation (3) (element 2)]
+
+Fig 1. Exemplary illumination patterns created in 3 different orientations $\theta_{1}=0^{\circ},\theta_{2}=120^{\circ},\theta_{3}=60^{\circ}$ with the same phase value of $\varphi = 120^{\circ}$ [https://doi.org/10.1371/journal.pone.0273990.g001](https://doi.org/10.1371/journal.pone.0273990.g001)
+
+=== chunk 9 ===
+An LED-Based structured illumination microscope using a digital micromirror device and GPU accelerated image reconstruction
+2 Theory of structured illumination microscopy
+[stub context note for chunk 9]
+Equation (1): [stub description of Equation (1) (element 1)]
+Equation (2): [stub description of Equation (2) (element 2)]
+Equation (3): [stub description of Equation (3) (element 3)]
 
 In order to create the characteristic formulation of a microscopic system, the optical system characteristics can be determined by an impulse response. When an input impulse function is given, the output of the system is calculated by the convolution of the input and the impulse [21]. The basic mathematical formulation of image formation in an optical imaging system is given as [22]:
 
@@ -114,14 +122,14 @@ $$E _ {m} (\boldsymbol {r}) = I (\boldsymbol {r}) \cdot S (\boldsymbol {r}),\tag
 
 where $S(\pmb{r})$ indicates the fluorescence emission distribution of the sample.
 
-=== chunk 9 ===
+=== chunk 10 ===
 An LED-Based structured illumination microscope using a digital micromirror device and GPU accelerated image reconstruction
 2 Theory of structured illumination microscopy
-[stub context note for chunk 9]
-Equation (4): [stub description of Equation (4) (element 3)]
-Equation (5): [stub description of Equation (5) (element 4)]
-Equation (6): [stub description of Equation (6) (element 5)]
-Equation (7): [stub description of Equation (7) (element 6)]
+[stub context note for chunk 10]
+Equation (4): [stub description of Equation (4) (element 4)]
+Equation (5): [stub description of Equation (5) (element 5)]
+Equation (6): [stub description of Equation (6) (element 6)]
+Equation (7): [stub description of Equation (7) (element 7)]
 
 Fourier transform of Eq 3 reveals:
 
@@ -140,14 +148,6 @@ According to Eq 6, all spatial frequency components of the image detected by the
 $$I (\boldsymbol {r}) = I _ {0} \left[ 1 + m \cos \left(2 \pi \boldsymbol {k} _ {\boldsymbol {\theta}} \cdot \boldsymbol {r} + \boldsymbol {+} \right. \right],\tag{7}$$
 
 where $k_{\theta}$ and φ are the magnitude of the frequency vector and initial phase angle value of the sinusoidal illumination pattern, respectively. $I_{0}$ and m are constants that specify the average light intensity and the modulation depth.
-
-=== chunk 10 ===
-An LED-Based structured illumination microscope using a digital micromirror device and GPU accelerated image reconstruction
-2 Theory of structured illumination microscopy
-[stub context note for chunk 10]
-Figure 1: [stub description of Figure 1 (element 7)]
-
-Fig 1. Exemplary illumination patterns created in 3 different orientations $\theta_{1}=0^{\circ},\theta_{2}=120^{\circ},\theta_{3}=60^{\circ}$ with the same phase value of $\varphi = 120^{\circ}$ [https://doi.org/10.1371/journal.pone.0273990.g001](https://doi.org/10.1371/journal.pone.0273990.g001)
 
 === chunk 11 ===
 An LED-Based structured illumination microscope using a digital micromirror device and GPU accelerated image reconstruction
@@ -201,23 +201,23 @@ When the modulated raw images are multiplied by the inverse of the M matrix, the
 
 === chunk 15 ===
 An LED-Based structured illumination microscope using a digital micromirror device and GPU accelerated image reconstruction
-2 Theory of structured illumination microscopy
+3 Experimental setup
 [stub context note for chunk 15]
 Figure 2: [stub description of Figure 2 (element 12)]
-
-Fig 2. Schematic of the home-built LED-based SIM setup.
-[https://doi.org/10.1371/journal.pone.0273990.g002](https://doi.org/10.1371/journal.pone.0273990.g002)
-
-=== chunk 16 ===
-An LED-Based structured illumination microscope using a digital micromirror device and GPU accelerated image reconstruction
-3 Experimental setup
-[stub context note for chunk 16]
 
 A home-built, LED-based, compact, low-cost SIM setup employing a DMD was used in the experiments (Fig 2) (see S16 Fig in S1 File for a picture of the setup).
 
 In the experimental setup, an oil immersion 60x/1.4 N.A. objective and a f = 200 mm tube lens (L2) form an infinity corrected microscope with 60x magnification. The illumination patterns generated by the DLP projection module (Texas Instruments DLP LightCrafter DLP3000 Evaluation Module) are coupled into the microscope via a f = 30 mm lens (L1) and imaged onto the sample in the focal plane of the objective lens.
 
 A dichroic mirror (DC1) and a flip mirror (M1) located in the illumination path are used to reflect the excitation beam onto the sample. The returning signal from the sample is magnified 1.6 times with lenses L2 (f = 30 mm and L3 $(f = 50\mathrm{mm})$ , and filtered using an appropriate emission filter selected from the wheel. The fluorescence image is registered via a 2MP monochrome sCMOS camera (CS2100M-USB, Thorlabs) placed after the emission filter. The computer used for all experimental studies has the following specifications (Intel Core i7–8700k, 16GB DDR4 2666 MHz RAM, Nvidia Geforce GTX 1070 8GB DDR5 2048 CUDA Cores, Memory Bus 256 Bit). A series of image pre-processing steps, i.e. histogram matching and median filtering, are performed before SIM image reconstruction algorithm, for detailed information about the pre-processing steps please see Section 4 in S1 File.
+
+=== chunk 16 ===
+An LED-Based structured illumination microscope using a digital micromirror device and GPU accelerated image reconstruction
+3 Experimental setup
+[stub context note for chunk 16]
+
+Fig 2. Schematic of the home-built LED-based SIM setup.
+[https://doi.org/10.1371/journal.pone.0273990.g002](https://doi.org/10.1371/journal.pone.0273990.g002)
 
 === chunk 17 ===
 An LED-Based structured illumination microscope using a digital micromirror device and GPU accelerated image reconstruction
@@ -323,6 +323,7 @@ An LED-Based structured illumination microscope using a digital micromirror devi
 4 Estimation of the experimental parameters and SIM reconstruction > 4.2 Estimation of experimental spatial frequency vector of an illumination pattern
 [stub context note for chunk 26]
 Equation (14): [stub description of Equation (14) (element 19)]
+Figure 5: [stub description of Figure 5 (element 20)]
 
 In order to calculate the spatial frequency of the illumination pattern, a low-pass filter is applied to each acquired image to suppress the high frequency components outside the OTF cutoff frequency, $k_{c}$ using:
 
@@ -332,10 +333,17 @@ where σ is a small positive constant that prevents division by zero error. Afte
 
 === chunk 27 ===
 An LED-Based structured illumination microscope using a digital micromirror device and GPU accelerated image reconstruction
-4 Estimation of the experimental parameters and SIM reconstruction > 4.3 SIM reconstruction
+4 Estimation of the experimental parameters and SIM reconstruction > 4.2 Estimation of experimental spatial frequency vector of an illumination pattern
 [stub context note for chunk 27]
-Equation (15): [stub description of Equation (15) (element 20)]
-Equation (16): [stub description of Equation (16) (element 21)]
+
+Fig 5. Combined frequency spectrum of images shifted by the k<sub>θ</sub> in the angular direction of $\theta = 0^{\circ},60^{\circ}$ , 120˚, respectively. [https://doi.org/10.1371/journal.pone.0273990.g005](https://doi.org/10.1371/journal.pone.0273990.g005)
+
+=== chunk 28 ===
+An LED-Based structured illumination microscope using a digital micromirror device and GPU accelerated image reconstruction
+4 Estimation of the experimental parameters and SIM reconstruction > 4.3 SIM reconstruction
+[stub context note for chunk 28]
+Equation (15): [stub description of Equation (15) (element 21)]
+Equation (16): [stub description of Equation (16) (element 22)]
 
 After experimental phase shift and spatial illumination frequency values are obtained, nine images are combined to form a single high resolution image. In the final step of the SIM image reconstruction, the generalized Wiener filter was used to generate the high-resolution image. The Wiener filter is a statistical filter model that aims to minimize the mean square error by removing the added noise in general image reconstruction [31]. Equations below are used to combine nine images using the Wiener filter:
 
@@ -346,14 +354,6 @@ where, $S_{SIM}(\boldsymbol{k})$ represents the Fourier transform of the final r
 The high resolution image in real space $S_{s}(\boldsymbol{r})$ is then obtained by inverse Fourier transform of $S_{SIM}(\boldsymbol{k})$ as:
 
 $$S _ {s} (\boldsymbol {r}) = \mathcal {F} ^ {- 1} \left[ S _ {\text {SIM}} (\boldsymbol {k}) \right].\tag{16}$$
-
-=== chunk 28 ===
-An LED-Based structured illumination microscope using a digital micromirror device and GPU accelerated image reconstruction
-4 Estimation of the experimental parameters and SIM reconstruction > 4.3 SIM reconstruction
-[stub context note for chunk 28]
-Figure 5: [stub description of Figure 5 (element 22)]
-
-Fig 5. Combined frequency spectrum of images shifted by the k<sub>θ</sub> in the angular direction of $\theta = 0^{\circ},60^{\circ}$ , 120˚, respectively. [https://doi.org/10.1371/journal.pone.0273990.g005](https://doi.org/10.1371/journal.pone.0273990.g005)
 
 === chunk 29 ===
 An LED-Based structured illumination microscope using a digital micromirror device and GPU accelerated image reconstruction
@@ -391,19 +391,19 @@ An LED-Based structured illumination microscope using a digital micromirror devi
 [stub context note for chunk 33]
 Figure 7: [stub description of Figure 7 (element 24)]
 
-Fig 7. The diagram of parameter passing and communication architecture between MATLAB-CUDA.
-[https://doi.org/10.1371/journal.pone.0273990.g007](https://doi.org/10.1371/journal.pone.0273990.g007)
+In this study, thousands of CUDA hardware threads were used to calculate raw image data in the parallel image reconstruction algorithm developed for SIM, and a general purpose toolbox was created in MATLAB for the developed parallel SIM image reconstruction algorithm. This toolbox enables the user to perform all calculations on the image data in parallel via the GPU cores. An explanation of the developed parallel CUDA kernel functions and the definitions of these functions can be found in the S1 Table in S1 File. All codes are also available in [https://github.com/msaaydin/SIM1](https://github.com/msaaydin/SIM1) repo.
+
+The schematic diagram of the parameters passing between the developed CUDA parallel kernel functions and MATLAB variables is shown in Fig 7 together with the flowchart.
+
+First, a CUDA kernel function is developed to perform calculations with the GPU, and then a MATLAB mex function is designed to pass parameters between MATLAB and the CUDA kernel function. The image data in MATLAB is passed as a parameter using the mex function. After the parameters are sent, space is allocated for this data in the GPU memory and the data is copied from the CPU memory to the GPU memory. The CUDA kernel function designed for GPU computation is compiled with nvcc and the CUDA kernel function is executed in parallel with the GPU cores. The results of the data run with the GPU are copied back to the host memory (CPU memory) and the previously allocated memory areas in the GPU memory are freed. The list of functions optimized with CUDA is provided in Section 2 of the S1 File.
 
 === chunk 34 ===
 An LED-Based structured illumination microscope using a digital micromirror device and GPU accelerated image reconstruction
 5 GPU acceleration
 [stub context note for chunk 34]
 
-In this study, thousands of CUDA hardware threads were used to calculate raw image data in the parallel image reconstruction algorithm developed for SIM, and a general purpose toolbox was created in MATLAB for the developed parallel SIM image reconstruction algorithm. This toolbox enables the user to perform all calculations on the image data in parallel via the GPU cores. An explanation of the developed parallel CUDA kernel functions and the definitions of these functions can be found in the S1 Table in S1 File. All codes are also available in [https://github.com/msaaydin/SIM1](https://github.com/msaaydin/SIM1) repo.
-
-The schematic diagram of the parameters passing between the developed CUDA parallel kernel functions and MATLAB variables is shown in Fig 7 together with the flowchart.
-
-First, a CUDA kernel function is developed to perform calculations with the GPU, and then a MATLAB mex function is designed to pass parameters between MATLAB and the CUDA kernel function. The image data in MATLAB is passed as a parameter using the mex function. After the parameters are sent, space is allocated for this data in the GPU memory and the data is copied from the CPU memory to the GPU memory. The CUDA kernel function designed for GPU computation is compiled with nvcc and the CUDA kernel function is executed in parallel with the GPU cores. The results of the data run with the GPU are copied back to the host memory (CPU memory) and the previously allocated memory areas in the GPU memory are freed. The list of functions optimized with CUDA is provided in Section 2 of the S1 File.
+Fig 7. The diagram of parameter passing and communication architecture between MATLAB-CUDA.
+[https://doi.org/10.1371/journal.pone.0273990.g007](https://doi.org/10.1371/journal.pone.0273990.g007)
 
 === chunk 35 ===
 An LED-Based structured illumination microscope using a digital micromirror device and GPU accelerated image reconstruction
@@ -429,6 +429,8 @@ Fig 9 shows an exemplary pair of images obtained with wide-field illumination an
 An LED-Based structured illumination microscope using a digital micromirror device and GPU accelerated image reconstruction
 6 Results
 [stub context note for chunk 37]
+Figure 10: [stub description of Figure 10 (element 26)]
+Figure 11: [stub description of Figure 11 (element 27)]
 
 The image with wide-field illumination image is recorded by keeping all DMD mirrors in their on state. For the image obtained using wide-field illumination (Fig 9(a)), it is seen that the 2D spatial frequency spectrum is dominated by relatively low spatial frequency components. On the other hand, Fig 9(b) shows that with the usage of SIM, the observable bandwidth in the 2D spatial frequency spectrum has increased considerably, and as such, more information from the high frequency components is included in the image.
 
@@ -440,36 +442,34 @@ Another pair of images obtained by wide-field illumination and SIM reconstructio
 An LED-Based structured illumination microscope using a digital micromirror device and GPU accelerated image reconstruction
 6 Results
 [stub context note for chunk 38]
-Figure 9: [stub description of Figure 9 (element 26)]
 
-Fig 9. Cos7 cells were labelled for tubulin (Alexa Fluor 488). Microtubule images obtained with (a) wide-field illumination and (b) SIM reconstruction are shown together with their Fourier transforms. Scale bar indicates 10 μm. Yellow circles indicates the limits of assumed OTF.
-[https://doi.org/10.1371/journal.pone.0273990.g009](https://doi.org/10.1371/journal.pone.0273990.g009)
+Fig 10. Line profiles of intensity values in areas indicated with red boxes in Fig 9. Insets show the zoomed wide-field and SIM images of microtubules. Line profiles were plotted along yellow lines presented in the figures.
+[https://doi.org/10.1371/journal.pone.0273990.g010](https://doi.org/10.1371/journal.pone.0273990.g010)
 
 === chunk 39 ===
 An LED-Based structured illumination microscope using a digital micromirror device and GPU accelerated image reconstruction
 6 Results
 [stub context note for chunk 39]
-Figure 10: [stub description of Figure 10 (element 27)]
 
-Fig 10. Line profiles of intensity values in areas indicated with red boxes in Fig 9. Insets show the zoomed wide-field and SIM images of microtubules. Line profiles were plotted along yellow lines presented in the figures.
-[https://doi.org/10.1371/journal.pone.0273990.g010](https://doi.org/10.1371/journal.pone.0273990.g010)
+Fig 11. Cos7 cells were labelled for tubulin (Alexa Fluor 488). Microtubule images obtained with (a) wide-field illumination and (b) SIM reconstruction together with line profiles in selected regions. Line profiles were plotted along yellow lines presented in the insets. Scale bar indicates 10 μm.
 
 === chunk 40 ===
 An LED-Based structured illumination microscope using a digital micromirror device and GPU accelerated image reconstruction
 6 Results
 [stub context note for chunk 40]
+Figure 9: [stub description of Figure 9 (element 28)]
 
-As a result, the DMD plane’s spatial frequency is 6 px/cycle. The spatial frequency on the sample plane was measured at 33 px/cycle (The pixel size in the simulated raw image corresponds to 45 nm in sample space, therefore, the resolution in the sample plane is calculated as 1485 nm/cycle). This is the maximum spatial frequency that can be achieved. Line profiles obtained from the regions indicated by blue boxes show minimum feature sizes of microtubules observed in those cases. Line profile obtained from the wide-field illuminated image reveals a FWHM of \*254 nm while a FWHM of \*187 nm is obtained from the SIM reconstructed image.
-
-In order to quantify the improvement in computation time caused by GPU acceleration, SIM reconstruction was performed using GPU computation and CPU computation for different images with different dimensions. Total computation times elapsed for different cases are shown in Fig 12.
+Fig 9. Cos7 cells were labelled for tubulin (Alexa Fluor 488). Microtubule images obtained with (a) wide-field illumination and (b) SIM reconstruction are shown together with their Fourier transforms. Scale bar indicates 10 μm. Yellow circles indicates the limits of assumed OTF.
+[https://doi.org/10.1371/journal.pone.0273990.g009](https://doi.org/10.1371/journal.pone.0273990.g009)
 
 === chunk 41 ===
 An LED-Based structured illumination microscope using a digital micromirror device and GPU accelerated image reconstruction
 6 Results
 [stub context note for chunk 41]
-Figure 11: [stub description of Figure 11 (element 28)]
 
-Fig 11. Cos7 cells were labelled for tubulin (Alexa Fluor 488). Microtubule images obtained with (a) wide-field illumination and (b) SIM reconstruction together with line profiles in selected regions. Line profiles were plotted along yellow lines presented in the insets. Scale bar indicates 10 μm.
+As a result, the DMD plane’s spatial frequency is 6 px/cycle. The spatial frequency on the sample plane was measured at 33 px/cycle (The pixel size in the simulated raw image corresponds to 45 nm in sample space, therefore, the resolution in the sample plane is calculated as 1485 nm/cycle). This is the maximum spatial frequency that can be achieved. Line profiles obtained from the regions indicated by blue boxes show minimum feature sizes of microtubules observed in those cases. Line profile obtained from the wide-field illuminated image reveals a FWHM of \*254 nm while a FWHM of \*187 nm is obtained from the SIM reconstructed image.
+
+In order to quantify the improvement in computation time caused by GPU acceleration, SIM reconstruction was performed using GPU computation and CPU computation for different images with different dimensions. Total computation times elapsed for different cases are shown in Fig 12.
 
 === chunk 42 ===
 An LED-Based structured illumination microscope using a digital micromirror device and GPU accelerated image reconstruction

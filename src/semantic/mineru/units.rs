@@ -15,7 +15,7 @@ use super::references::{Defined, RefKind, defined_by};
 use super::table;
 
 /// Separates units in a chunk and, by default, the parts of a unit.
-pub(super) const UNIT_SEPARATOR: &str = "\n\n";
+pub(crate) const UNIT_SEPARATOR: &str = "\n\n";
 const LINE_SEPARATOR: &str = "\n";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -183,6 +183,7 @@ fn element(page: u32, block: &Block, label: Option<String>, image: Option<&Strin
         bbox: block.bbox,
         ordinal: 0,
         chunk_ordinal: 0,
+        mentions: Vec::new(),
         description: None,
     })
 }

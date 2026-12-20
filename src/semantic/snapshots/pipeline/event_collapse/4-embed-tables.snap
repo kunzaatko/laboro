@@ -4,9 +4,9 @@ expression: text
 ---
 table level, dense, embedded by [embeddings.qwen3] (model qwen3-embedding:0.6b, document prefix ""); 4 points
 
-=== Table 1 (element 18) · chunk 23 ===
+=== Table 1 (element 19) · chunk 30 ===
 A Fast Geometric Regularizer to Mitigate Event Collapse in the Contrast Maximization Framework
-3 METHODOLOGY > 3.3 Proposed Motion-based Regularizer > 3.3.3 Well-posed warp with 3 DOFs
+4 EXPERIMENTS > 4.2 Results on Collapse-Enabled Warps
 
 TABLE 1: Results on the MVSEC dataset [41]. The best values per column per group are in bold, and the second best are underlined. An asterisk in FWL indicates that event collapse occurred.
 |  |  | AEE ↓ | 3PE ↓ | 10PE ↓ | 20PE ↓ | FWL ↑ | AEE ↓ | 3PE ↓ | 10PE ↓ | 20PE ↓ | FWL ↑ |
@@ -25,11 +25,11 @@ TABLE 1: Results on the MVSEC dataset [41]. The best values per column per group
 |  | Div. + Def. [23] | 5.14 | 65.61 | 10.75 | 0.38 | 1.16 | 5.41 | 66.01 | 13.19 | 0.54 | 1.14 |
 |  | Ours | 4.36 | 58.63 | 6.56 | 0.16 | 1.15 | 4.30 | 54.27 | 5.61 | 0.31 | 1.17 |
 
-[stub description of Table 1 (element 18)]
+[stub description of Table 1 (element 19)]
 
-=== Table 2 (element 19) · chunk 24 ===
+=== Table 2 (element 20) · chunk 30 ===
 A Fast Geometric Regularizer to Mitigate Event Collapse in the Contrast Maximization Framework
-3 METHODOLOGY > 3.3 Proposed Motion-based Regularizer > 3.3.3 Well-posed warp with 3 DOFs
+4 EXPERIMENTS > 4.2 Results on Collapse-Enabled Warps
 
 TABLE 2: Results on the DSEC dataset [42]. Same notation as Table 1.
 |  |  | AEE ↓ | 3PE ↓ | 10PE ↓ | 20PE ↓ | FWL ↑ | AEE ↓ | 3PE ↓ | 10PE ↓ | 20PE ↓ | FWL ↑ |
@@ -48,11 +48,11 @@ TABLE 2: Results on the DSEC dataset [42]. Same notation as Table 1.
 |  | Div. + Def. [23] | 10.06 | 90.65 | 40.61 | 8.58 | 1.26 | 10.39 | 91.02 | 41.81 | 9.40 | 1.23 |
 |  | Ours | 11.51 | 91.50 | 42.29 | 11.05 | 1.30 | 9.55 | 88.94 | 35.96 | 7.74 | 1.31 |
 
-[stub description of Table 2 (element 19)]
+[stub description of Table 2 (element 20)]
 
 === Table 3 (element 21) · chunk 33 ===
 A Fast Geometric Regularizer to Mitigate Event Collapse in the Contrast Maximization Framework
-4 EXPERIMENTS > 4.2 Results on Collapse-Enabled Warps
+4 EXPERIMENTS > 4.3 Runtime Comparison
 
 TABLE 3: Comparison of runtime (in milliseconds), averaged over 400 trials. MVSEC: 30k events. DSEC: 500k events.
 |  | Var. | Grad. | Var. | Grad. |
@@ -66,7 +66,7 @@ TABLE 3: Comparison of runtime (in milliseconds), averaged over 400 trials. MVSE
 
 [stub description of Table 3 (element 21)]
 
-=== Table 4 (element 23) · chunk 37 ===
+=== Table 4 (element 23) · chunk 36 ===
 A Fast Geometric Regularizer to Mitigate Event Collapse in the Contrast Maximization Framework
 4 EXPERIMENTS > 4.4 Results on Well-Posed Warps
 

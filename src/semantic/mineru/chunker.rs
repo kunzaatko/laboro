@@ -6,13 +6,15 @@
 //! cross-references. Chunks never span a section boundary and the output is deterministic for a
 //! given input, [`ChunkingConfig`] and [`CHUNKER_VERSION`].
 
+use std::collections::BTreeMap;
 use std::ops::Range;
 
 use serde::{Deserialize, Serialize};
 
 use super::document::Document;
-use super::references::{Labels, RefKind, Reference};
-use super::units::{self, Kind, Meta, Section, UNIT_SEPARATOR};
+use super::references::{Defined, Labels, RefKind, Reference};
+pub(crate) use super::units::UNIT_SEPARATOR;
+use super::units::{self, Kind, Meta, Section};
 
 /// Bumped whenever chunk boundaries or chunk contents change.
 pub(crate) const CHUNKER_VERSION: &str = "7";
@@ -108,14 +110,22 @@ pub(crate) struct Element {
     pub(crate) bbox: Option<[f64; 4]>,
     /// 0-based index among the document's elements.
     pub(crate) ordinal: usize,
-    /// The ordinal of the chunk that holds it (the first one, for a split table).
+    /// The ordinal of the chunk that holds it: the chunk where it stands (the first one, for a
+    /// split table), or, for a figure or table mentioned in exactly one chunk, that chunk.
     pub(crate) chunk_ordinal: usize,
+    /// The text around its in-text mentions: per mention, the sentence that mentions it and the
+    /// next one, at most [`MENTION_CHARS`] characters; at most [`MENTIONS`], in document order.
+    pub(crate) mentions: Vec<String>,
     /// LLM-written description; set by enrichment, never by the chunker.
     pub(crate) description: Option<String>,
 }
 
 /// The longest [`Element::preceding`], in characters.
 pub(crate) const PRECEDING_CHARS: usize = 300;
+/// The most [`Element::mentions`] an element keeps.
+pub(crate) const MENTIONS: usize = 3;
+/// The longest of [`Element::mentions`], in characters.
+pub(crate) const MENTION_CHARS: usize = 400;
 
 impl Element {
     /// The heading of the element: `Equation (3)`, `Equations (3), (4)`, `Figure 2`, `Table 1`, or
@@ -196,36 +206,36 @@ impl Chunk {
         let units: Vec<String> = self.units.iter().filter_map(|unit| unit.text_where(&keep)).collect();
         (!units.is_empty()).then(|| units.join(UNIT_SEPARATOR))
     }
+}
 
-    /// Where `element` is in `text`: its run's `$$…$$` blocks, or its captions or table; `None`
-    /// when the text does not hold all of it (the first piece of a split table).
-    pub(crate) fn element_range(&self, element: &Element) -> Option<Range<usize>> {
-        let start = self.text.find(&element.anchor).filter(|_| !element.anchor.is_empty())?;
-        let rest = &self.text[start..];
-        if element.kind != RefKind::Equation {
-            return rest.starts_with(&element.content).then(|| start..start + element.content.len());
-        }
-        // A run is one `$$…$$` block per equation, separated like units; its content is their
-        // LaTeX, one block per line.
-        let mut latex = String::new();
-        let mut end = start;
-        for block in rest.split(UNIT_SEPARATOR) {
-            let inner = block.strip_prefix("$$").and_then(|block| block.strip_suffix("$$"))?;
-            if !latex.is_empty() {
-                latex.push('\n');
-                end += UNIT_SEPARATOR.len();
-            }
-            latex.push_str(inner);
-            end += block.len();
-            if latex == element.content {
-                return Some(start..end);
-            }
-            if !element.content.starts_with(&latex) {
-                return None;
-            }
-        }
-        None
+/// Where `element` is in `text`: its run's `$$…$$` blocks, or its captions or table; `None` when
+/// the text does not hold all of it (the first piece of a split table).
+pub(crate) fn element_range(text: &str, element: &Element) -> Option<Range<usize>> {
+    let start = text.find(&element.anchor).filter(|_| !element.anchor.is_empty())?;
+    let rest = &text[start..];
+    if element.kind != RefKind::Equation {
+        return rest.starts_with(&element.content).then(|| start..start + element.content.len());
     }
+    // A run is one `$$…$$` block per equation, separated like units; its content is their
+    // LaTeX, one block per line.
+    let mut latex = String::new();
+    let mut end = start;
+    for block in rest.split(UNIT_SEPARATOR) {
+        let inner = block.strip_prefix("$$").and_then(|block| block.strip_suffix("$$"))?;
+        if !latex.is_empty() {
+            latex.push('\n');
+            end += UNIT_SEPARATOR.len();
+        }
+        latex.push_str(inner);
+        end += block.len();
+        if latex == element.content {
+            return Some(start..end);
+        }
+        if !element.content.starts_with(&latex) {
+            return None;
+        }
+    }
+    None
 }
 
 /// Chunks a parsed document.
@@ -233,8 +243,10 @@ pub(crate) fn chunk_document(document: &Document, config: &ChunkingConfig) -> Ve
     let document = units::normalize(document, config);
     let labels = Labels::collect(&document);
     let mut chunks: Vec<Chunk> = Vec::new();
+    // Per chunk, the table or figure it is (a piece of): its section and unit.
+    let mut floats: Vec<Option<(usize, usize)>> = Vec::new();
     let mut seen: Vec<Element> = Vec::new();
-    for section in units::build_sections(&document, config) {
+    for (section_index, section) in units::build_sections(&document, config).into_iter().enumerate() {
         for packed in pack(&section, config) {
             let text = packed
                 .units
@@ -257,6 +269,7 @@ pub(crate) fn chunk_document(document: &Document, config: &ChunkingConfig) -> Ve
                 }
             }
             let references = labels.resolve(&text, &packed.meta.defines);
+            floats.push(packed.float.map(|unit| (section_index, unit)));
             chunks.push(Chunk {
                 text,
                 heading_path: section.path.clone(),
@@ -274,7 +287,177 @@ pub(crate) fn chunk_document(document: &Document, config: &ChunkingConfig) -> Ve
             });
         }
     }
-    chunks
+    follow_mentions(chunks, &floats, &labels)
+}
+
+/// Where each element is mentioned: the prose chunks (not bibliography, not a table or figure)
+/// that mention it, and the windows around the mentions, keyed by the element's chunk and index.
+fn mention_sites(
+    chunks: &[Chunk],
+    floats: &[Option<(usize, usize)>],
+    labels: &Labels,
+) -> BTreeMap<(usize, usize), (Vec<usize>, Vec<String>)> {
+    let mut by_label: BTreeMap<Defined, (usize, usize)> = BTreeMap::new();
+    for (index, chunk) in chunks.iter().enumerate() {
+        for (position, element) in chunk.elements.iter().enumerate() {
+            for label in &element.labels {
+                by_label.entry((element.kind, label.clone())).or_insert((index, position));
+            }
+        }
+    }
+    let mut sites: BTreeMap<(usize, usize), (Vec<usize>, Vec<String>)> = BTreeMap::new();
+    for (index, chunk) in chunks.iter().enumerate() {
+        if chunk.bibliography || floats[index].is_some() {
+            continue;
+        }
+        // Display equations are their own paragraphs; a tag in their LaTeX is no mention.
+        for paragraph in chunk.text.split(UNIT_SEPARATOR).filter(|paragraph| !paragraph.starts_with("$$")) {
+            for mention in labels.mentions(paragraph) {
+                let Some(at) = by_label.get(&mention.defined) else {
+                    continue;
+                };
+                let (mentioning, windows) = sites.entry(*at).or_default();
+                if mentioning.last() != Some(&index) {
+                    mentioning.push(index);
+                }
+                let window = mention_window(paragraph, mention.span);
+                if windows.len() < MENTIONS && !windows.iter().any(|kept| kept.contains(&window)) {
+                    windows.push(window);
+                }
+            }
+        }
+    }
+    sites
+}
+
+/// Sets every element's [`Element::mentions`] and places each figure or table mentioned in exactly
+/// one chunk there. The chunk where it stood (a table's pieces too) keeps its text and moves right
+/// after that chunk, under its heading path, unless it holds elements placed elsewhere. Chunk and
+/// element ordinals then follow the new order.
+fn follow_mentions(mut chunks: Vec<Chunk>, floats: &[Option<(usize, usize)>], labels: &Labels) -> Vec<Chunk> {
+    let sites = mention_sites(&chunks, floats, labels);
+    // The chunk each placed element goes to, and the elements each float chunk sends away.
+    let mut placed: BTreeMap<(usize, usize), usize> = BTreeMap::new();
+    for (&(index, position), (mentioning, windows)) in &sites {
+        chunks[index].elements[position].mentions.clone_from(windows);
+        let floating = floats[index].is_some() && chunks[index].elements[position].kind != RefKind::Equation;
+        if let [target] = mentioning.as_slice()
+            && floating
+            && *target != index
+        {
+            placed.insert((index, position), *target);
+        }
+    }
+    // A float moves with its elements when they all go to one chunk.
+    let mut float_targets: BTreeMap<(usize, usize), usize> = BTreeMap::new();
+    for (index, float) in floats.iter().enumerate() {
+        let Some(float) = float else {
+            continue;
+        };
+        let targets: Vec<Option<&usize>> =
+            (0..chunks[index].elements.len()).map(|position| placed.get(&(index, position))).collect();
+        if let Some(Some(target)) = targets.first()
+            && targets.iter().all(|other| *other == Some(*target))
+        {
+            float_targets.insert(*float, **target);
+        }
+    }
+    let mut incoming: BTreeMap<usize, Vec<Element>> = BTreeMap::new();
+    for (index, chunk) in chunks.iter_mut().enumerate() {
+        let elements = std::mem::take(&mut chunk.elements);
+        for (position, element) in elements.into_iter().enumerate() {
+            match placed.get(&(index, position)) {
+                Some(target) => incoming.entry(*target).or_default().push(element),
+                None => chunk.elements.push(element),
+            }
+        }
+    }
+    let moved = |index: usize| floats[index].and_then(|float| float_targets.get(&float).copied());
+    let mut order: Vec<usize> = Vec::with_capacity(chunks.len());
+    for index in 0..chunks.len() {
+        if moved(index).is_none() {
+            order.push(index);
+            order.extend((0..chunks.len()).filter(|other| moved(*other) == Some(index)));
+        }
+    }
+    for index in 0..chunks.len() {
+        if let Some(target) = moved(index) {
+            let (heading_path, front_matter) = (chunks[target].heading_path.clone(), chunks[target].front_matter);
+            chunks[index].heading_path = heading_path;
+            chunks[index].front_matter = front_matter;
+        }
+    }
+    for (target, elements) in incoming {
+        chunks[target].elements.extend(elements);
+    }
+    let mut slots: Vec<Option<Chunk>> = chunks.into_iter().map(Some).collect();
+    let mut ordered: Vec<Chunk> = order.into_iter().filter_map(|index| slots[index].take()).collect();
+    let mut element_ordinal = 0;
+    for (ordinal, chunk) in ordered.iter_mut().enumerate() {
+        chunk.ordinal = ordinal;
+        for element in &mut chunk.elements {
+            element.ordinal = element_ordinal;
+            element.chunk_ordinal = ordinal;
+            element_ordinal += 1;
+        }
+    }
+    ordered
+}
+
+/// The sentence of `paragraph` that holds the mention at `span` and the next one when both fit
+/// [`MENTION_CHARS`]; a longer sentence is cut at words around the mention.
+fn mention_window(paragraph: &str, span: Range<usize>) -> String {
+    let mut bounds: Vec<Range<usize>> = Vec::new();
+    for sentence in sentences(paragraph) {
+        let start = bounds.last().map_or(0, |last| last.end);
+        bounds.push(start..start + sentence.len());
+    }
+    let first = bounds.iter().position(|bound| bound.contains(&span.start)).unwrap_or(0);
+    let last = bounds.iter().position(|bound| span.end <= bound.end).unwrap_or(first).max(first);
+    let (start, mut end) = (bounds[first].start, bounds[last].end);
+    if let Some(next) = bounds.get(last + 1)
+        && paragraph[start..next.end].trim().chars().count() <= MENTION_CHARS
+    {
+        end = next.end;
+    }
+    let window = paragraph[start..end].trim();
+    if window.chars().count() <= MENTION_CHARS {
+        return window.to_owned();
+    }
+    clip(paragraph, span.start, MENTION_CHARS)
+}
+
+/// At most `limit` characters of `text` around byte `focus`, cut at whitespace, with `…` where
+/// text is left out.
+pub(crate) fn clip(text: &str, focus: usize, limit: usize) -> String {
+    let total = text.chars().count();
+    if total <= limit {
+        return text.trim().to_owned();
+    }
+    let centre = text[..focus.min(text.len())].chars().count();
+    let first = centre.saturating_sub(limit / 2).min(total - limit);
+    let byte = |chars: usize| text.char_indices().nth(chars).map_or(text.len(), |(index, _)| index);
+    let (start, end) = (byte(first), byte(first + limit));
+    let mut kept = &text[start..end];
+    if start > 0 && !text[..start].ends_with(char::is_whitespace) {
+        kept = kept.split_once(char::is_whitespace).map_or("", |(_, rest)| rest);
+    }
+    if end < text.len() && !text[end..].starts_with(char::is_whitespace) {
+        kept = kept.rsplit_once(char::is_whitespace).map_or("", |(head, _)| head);
+    }
+    let (open, close) = (
+        if start > 0 {
+            "… "
+        } else {
+            ""
+        },
+        if end < text.len() {
+            " …"
+        } else {
+            ""
+        },
+    );
+    format!("{open}{}{close}", kept.trim())
 }
 
 /// A chunk under construction.
@@ -287,6 +470,8 @@ struct Packed {
     solo: bool,
     /// A piece of a split unit: never merged with another chunk.
     split: bool,
+    /// The index in its section of the table or figure unit it is (a piece of).
+    float: Option<usize>,
 }
 
 impl Packed {
@@ -298,6 +483,7 @@ impl Packed {
             bibliography,
             solo: kind.is_solo(),
             split: false,
+            float: None,
         }
     }
 
@@ -323,7 +509,7 @@ fn pack(section: &Section, config: &ChunkingConfig) -> Vec<Packed> {
     // Tables and figures are floats: they become chunks of their own, emitted after the text
     // chunk they interrupt, which stays open across them.
     let mut floats: Vec<Packed> = Vec::new();
-    for unit in &section.units {
+    for (index, unit) in section.units.iter().enumerate() {
         let text = unit.whole();
         let chars = unit_chars(&text);
         let whole = |text: ChunkUnit| Packed::new(text, unit.kind, &unit.meta, unit.bibliography);
@@ -335,10 +521,14 @@ fn pack(section: &Section, config: &ChunkingConfig) -> Vec<Packed> {
             })
         };
         if unit.kind.is_solo() {
+            let float = |mut packed: Packed| {
+                packed.float = Some(index);
+                packed
+            };
             if chars > config.max_chars {
-                floats.extend(pieces());
+                floats.extend(pieces().map(float));
             } else {
-                floats.push(whole(text));
+                floats.push(float(whole(text)));
             }
             if current.is_none() {
                 out.append(&mut floats);
@@ -442,7 +632,7 @@ fn split_sentences(text: &str, limit: usize) -> Vec<String> {
 
 /// Sentence slices (terminator and trailing whitespace included). A line break inside a
 /// paragraph is only whitespace.
-pub(super) fn sentences(text: &str) -> Vec<&str> {
+pub(crate) fn sentences(text: &str) -> Vec<&str> {
     let mut out = Vec::new();
     let mut start = 0;
     let mut chars = text.char_indices().peekable();
@@ -1356,7 +1546,7 @@ mod tests {
         let located: Vec<&str> = chunks
             .iter()
             .flat_map(|chunk| chunk.elements.iter().map(move |element| (chunk, element)))
-            .filter_map(|(chunk, element)| chunk.element_range(element).map(|range| &chunk.text[range]))
+            .filter_map(|(chunk, element)| element_range(&chunk.text, element).map(|range| &chunk.text[range]))
             .collect();
         assert_eq!(located, ["$$a = b$$\n\n$$c = d$$", "Figure 1. Plot.\nSource: us."]);
     }
@@ -1393,6 +1583,84 @@ mod tests {
         assert_eq!(chunks.iter().map(|chunk| chunk.elements.len()).collect::<Vec<_>>()[0], 1);
         assert!(chunks[1..].iter().all(|chunk| chunk.elements.is_empty()));
         assert!(chunks[0].elements[0].content.contains("row 39"), "the element is the whole table");
+    }
+
+    // --- mentions ---
+
+    #[test]
+    fn a_float_mentioned_in_one_chunk_is_placed_there_and_its_chunk_follows_it() {
+        let table = captioned("table", "<table><tr><td>a</td></tr></table>", &["Table 1. Numbers."], None);
+        let figure = captioned("image", "", &["Figure 2. A plot."], Some("images/f.jpg"));
+        let later = "Later text. ".repeat(150);
+        let chunks = chunk_document(
+            &document(vec![
+                page(0, vec![heading("2 Method"), text("We measure. Figure 2 shows the setup."), table, figure]),
+                page(
+                    1,
+                    vec![
+                        heading("3 Results"),
+                        text("Table 1 lists the numbers."),
+                        text(&later),
+                        text("As Figure 2 shows, it works."),
+                    ],
+                ),
+            ]),
+            &ChunkingConfig::default(),
+        );
+        let at = |start: &str| chunks.iter().position(|chunk| chunk.text.starts_with(start)).expect(start);
+        let (holder, float) = (at("Table 1 lists"), at("Table 1. Numbers."));
+        assert_eq!(float, holder + 1, "the table's chunk follows the chunk that mentions it");
+        assert_eq!(chunks[float].heading_path, ["3 Results"], "under that chunk's section");
+        assert!(chunks[float].elements.is_empty(), "it keeps its text, not the element");
+        let placed = &chunks[holder].elements;
+        assert_eq!((placed.len(), placed[0].kind, placed[0].chunk_ordinal), (1, RefKind::Table, holder));
+        let figure = at("Figure 2. A plot.");
+        assert_eq!(chunks[figure].elements.len(), 1, "mentioned in two chunks, the figure stays");
+        assert_eq!(chunks[figure].heading_path, ["2 Method"]);
+        let ordinals: Vec<usize> = chunks.iter().map(|chunk| chunk.ordinal).collect();
+        assert_eq!(ordinals, (0..chunks.len()).collect::<Vec<_>>());
+        let elements: Vec<usize> = chunks.iter().flat_map(|chunk| &chunk.elements).map(|e| e.ordinal).collect();
+        assert_eq!(elements, [0, 1], "element ordinals follow the new order");
+    }
+
+    #[test]
+    fn mentions_are_the_mentioning_sentence_and_the_next_from_prose_only() {
+        let chunks = chunks(vec![
+            text("Intro. Table 1 lists the errors. They shrink with n. Unrelated."),
+            captioned("table", "| a |", &["Table 1. Errors."], None),
+            captioned("table", "| b |", &["Table 2. Same notation as Table 1."], None),
+            text("The model reads"),
+            block("equation", "a = b \\tag{1}"),
+            heading("3 Later"),
+            text("By Eq. (1) we conclude. See Table 1 again."),
+        ]);
+        let element = |kind: RefKind, label: &str| {
+            let mut elements = chunks.iter().flat_map(|chunk| &chunk.elements);
+            elements.find(|e| e.kind == kind && e.labels == [label]).expect(label).clone()
+        };
+        let table = element(RefKind::Table, "1");
+        assert_eq!(table.mentions, ["Table 1 lists the errors. They shrink with n.", "See Table 1 again."]);
+        assert!(element(RefKind::Table, "2").mentions.is_empty(), "a caption's mention does not count");
+        let equation = element(RefKind::Equation, "1");
+        assert_eq!(equation.mentions, ["By Eq. (1) we conclude. See Table 1 again."]);
+        assert!(chunks[equation.chunk_ordinal].text.contains("$$a = b"), "an equation stays where it stands");
+        assert!(chunks[table.chunk_ordinal].text.starts_with("Table 1. Errors."), "mentioned in two chunks, it stays");
+    }
+
+    #[test]
+    fn mentions_are_capped_and_long_sentences_cut_around_the_mention() {
+        let long = format!("{} Table 1 is here {}.", "word ".repeat(100), "more ".repeat(100));
+        let mut blocks: Vec<Block> = (0..5).map(|n| text(&format!("Table 1 again, case {n}."))).collect();
+        blocks.push(text(&long));
+        blocks.push(captioned("table", "| a |", &["Table 1. Errors."], None));
+        let chunks = chunks_with(blocks.clone(), &small(40, 4000));
+        let table = chunks.iter().flat_map(|chunk| &chunk.elements).next().expect("table");
+        assert_eq!(table.mentions.len(), MENTIONS);
+        blocks.drain(..5);
+        let chunks = chunks_with(blocks, &small(40, 4000));
+        let mention = &chunks.iter().flat_map(|chunk| &chunk.elements).next().expect("table").mentions[0];
+        assert!(mention.contains("Table 1 is here") && mention.starts_with("… word") && mention.ends_with("more …"));
+        assert!(mention.chars().count() <= MENTION_CHARS + 4, "{mention}");
     }
 
     /// Every block type a chunk's parts carry.

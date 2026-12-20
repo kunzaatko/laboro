@@ -723,6 +723,7 @@ mod tests {
             bbox: None,
             ordinal: 0,
             chunk_ordinal: 1,
+            mentions: Vec::new(),
             description: description.map(str::to_owned),
         }
     }

@@ -22,6 +22,7 @@
 //! of the request that produced it, so a hit still tells what the output cost to make; entries
 //! written without usage are not read.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -35,7 +36,7 @@ use sha2::{Digest, Sha256};
 use tokio::sync::Semaphore;
 
 use crate::semantic::embedding::RETRY_DELAYS;
-use crate::semantic::mineru::chunker::{Chunk, Element};
+use crate::semantic::mineru::chunker::{Chunk, Element, UNIT_SEPARATOR, clip, element_range, sentences};
 use crate::semantic::mineru::references::RefKind;
 use crate::semantic::progress::{Lane, Progress, TargetId};
 use crate::semantic::usage::{EnrichmentUsage, Kind, Prices, Reported, Tally};
@@ -76,7 +77,7 @@ impl Target {
     pub(crate) const fn prompt_version(self) -> &'static str {
         match self {
             Self::Context => "2",
-            Self::Equations | Self::Figures | Self::Tables => "4",
+            Self::Equations | Self::Figures | Self::Tables => "5",
         }
     }
 
@@ -602,15 +603,18 @@ fn clean_output(raw: &str) -> String {
     answer.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// The text of the chunk's section (the contiguous chunks sharing its heading path), at most
-/// `window_chars` characters, centred on character `focus` of the chunk (its middle when `None`)
-/// when the section is longer. `own` stands in for the chunk's text when given.
-fn section_window(
-    chunks: &[Chunk],
+/// The text of chunk `index`'s section (the contiguous chunks sharing its heading path), each chunk
+/// as `text` gives it, at most `window_chars` characters around `focus` (a chunk and a byte of its
+/// text; the middle of chunk `index` when `None`) when the section is longer. The window is cut
+/// between paragraphs, and inside the paragraph at the focus only between lines (table rows) or
+/// sentences, so it never ends inside a row or a sentence; only a single line or sentence longer
+/// than the window is cut at words.
+fn section_window<'a>(
+    chunks: &'a [Chunk],
     index: usize,
     window_chars: usize,
-    focus: Option<usize>,
-    own: Option<&str>,
+    focus: Option<(usize, usize)>,
+    text: &dyn Fn(usize) -> Cow<'a, str>,
 ) -> String {
     let path = &chunks[index].heading_path;
     let mut first = index;
@@ -621,25 +625,83 @@ fn section_window(
     while last + 1 < chunks.len() && chunks[last + 1].heading_path == *path {
         last += 1;
     }
-    let mut text = String::new();
-    let mut centre = 0;
-    for (position, chunk) in chunks[first..=last].iter().enumerate() {
-        if !text.is_empty() {
-            text.push_str("\n\n");
+    let (focus_chunk, focus_byte) = focus.unwrap_or_else(|| {
+        let own = text(index);
+        let middle = own.chars().count() / 2;
+        (index, own.char_indices().nth(middle).map_or(own.len(), |(byte, _)| byte))
+    });
+    let texts: Vec<Cow<'a, str>> = (first..=last).map(text).collect();
+    let mut paragraphs: Vec<&str> = Vec::new();
+    let mut at = (0, 0);
+    for (offset, chunk_text) in texts.iter().enumerate() {
+        let mut start = 0;
+        for paragraph in chunk_text.split(UNIT_SEPARATOR) {
+            if first + offset == focus_chunk && (start..=start + paragraph.len()).contains(&focus_byte) {
+                at = (paragraphs.len(), focus_byte - start);
+            }
+            paragraphs.push(paragraph);
+            start += paragraph.len() + UNIT_SEPARATOR.len();
         }
-        let chunk_text = own.filter(|_| first + position == index).unwrap_or(&chunk.text);
-        if first + position == index {
-            let length = chunk_text.chars().count();
-            centre = text.chars().count() + focus.map_or(length / 2, |focus| focus.min(length));
+    }
+    window_around(&paragraphs, UNIT_SEPARATOR, at, window_chars)
+}
+
+/// The contiguous `pieces` around piece `focus.0` (at its byte `focus.1`), joined by `separator`,
+/// within `limit` characters: they grow on both sides while the next piece fits. A focus piece
+/// longer than the limit is cut the same way into its lines, else its sentences, else at words.
+fn window_around(pieces: &[&str], separator: &str, focus: (usize, usize), limit: usize) -> String {
+    let length = |piece: &str| piece.chars().count();
+    let joined = pieces.join(separator);
+    if length(&joined) <= limit {
+        return joined;
+    }
+    let (index, byte) = focus;
+    let Some(piece) = pieces.get(index) else {
+        return String::new();
+    };
+    if length(piece) > limit {
+        let (finer, separator): (Vec<&str>, &str) = if piece.contains('\n') {
+            (piece.split('\n').collect(), "\n")
+        } else {
+            (sentences(piece), "")
+        };
+        if finer.len() < 2 {
+            return clip(piece, byte, limit);
         }
-        text.push_str(chunk_text);
+        let mut start = 0;
+        let mut at = (finer.len() - 1, 0);
+        for (position, part) in finer.iter().enumerate() {
+            if byte <= start + part.len() {
+                at = (position, byte - start);
+                break;
+            }
+            start += part.len() + separator.len();
+        }
+        return window_around(&finer, separator, at, limit).trim().to_owned();
     }
-    let total = text.chars().count();
-    if total <= window_chars {
-        return text;
+    let gap = length(separator);
+    let (mut low, mut high, mut used) = (index, index, length(piece));
+    loop {
+        let fits = |piece: &str| Some(length(piece) + gap).filter(|size| used + size <= limit);
+        let before = low.checked_sub(1).and_then(|previous| fits(pieces[previous]));
+        let after = pieces.get(high + 1).and_then(|next| fits(next));
+        match (before, after) {
+            (Some(size), Some(_)) if index - low <= high - index => {
+                low -= 1;
+                used += size;
+            }
+            (Some(size), None) => {
+                low -= 1;
+                used += size;
+            }
+            (_, Some(size)) => {
+                high += 1;
+                used += size;
+            }
+            (None, None) => break,
+        }
     }
-    let start = centre.saturating_sub(window_chars / 2).min(total - window_chars);
-    text.chars().skip(start).take(window_chars).collect()
+    pieces[low..=high].join(separator)
 }
 
 /// The title and section lines that start every prompt.
@@ -656,7 +718,8 @@ fn prompt_head(title: &str, chunk: &Chunk) -> String {
 fn context_prompt(title: &str, chunks: &[Chunk], index: usize, window_chars: usize) -> String {
     let chunk = &chunks[index];
     let mut prompt = prompt_head(title, chunk);
-    prompt.push_str(&format!("\n<section>\n{}\n</section>\n", section_window(chunks, index, window_chars, None, None)));
+    let window = section_window(chunks, index, window_chars, None, &|other| Cow::Borrowed(&chunks[other].text));
+    prompt.push_str(&format!("\n<section>\n{window}\n</section>\n"));
     prompt.push_str(&format!("\n<passage>\n{}\n</passage>\n\n", chunk.text));
     prompt.push_str(
         "Write one or two plain sentences that situate the passage within the document, so that a search for \
@@ -665,9 +728,32 @@ fn context_prompt(title: &str, chunks: &[Chunk], index: usize, window_chars: usi
     prompt
 }
 
+/// `text` with `element` and every figure and table of the document that stands in it replaced by
+/// its heading in brackets (`[Table 2]`); a piece of a split table becomes the marker alone. The
+/// byte where `element`'s marker starts, when it is there.
+fn with_markers(text: &str, chunks: &[Chunk], element: &Element) -> (String, Option<usize>) {
+    let floats = chunks.iter().flat_map(|chunk| &chunk.elements).filter(|other| other.kind != RefKind::Equation);
+    let mut marked = text.to_owned();
+    let mut own = None;
+    for other in std::iter::once(element).chain(floats.filter(|other| *other != element)) {
+        let range = element_range(&marked, other).or_else(|| {
+            (other.kind == RefKind::Table && !other.anchor.is_empty() && marked.starts_with(&other.anchor))
+                .then_some(0..marked.len())
+        });
+        if let Some(range) = range {
+            if other == element {
+                own = Some(range.start);
+            }
+            marked.replace_range(range, &format!("[{}]", other.heading()));
+        }
+    }
+    (marked, own)
+}
+
 /// The user message describing element `element` of chunk `index`: the title, the section, the
-/// section text around the element (where the element is marked `[Equation (3)]`, `[Figure 2]`),
-/// the element and the instruction for its kind (D9). It is also the cache input.
+/// section text around the element, where it and every other figure and table are marked
+/// (`[Equation (3)]`, `[Table 2]`), the sentences that mention it elsewhere, the element and the
+/// instruction for its kind (D9). It is also the cache input.
 fn element_prompt(
     title: &str,
     chunks: &[Chunk],
@@ -680,18 +766,22 @@ fn element_prompt(
     let Some(element) = chunk.elements.get(element) else {
         return String::new();
     };
-    // The element's position in its chunk, so that the window holds the text around it, where the
-    // element itself is only a marker: it follows in full.
-    let range = chunk.element_range(element);
-    let own = range
-        .clone()
-        .map(|range| format!("{}[{}]{}", &chunk.text[..range.start], element.heading(), &chunk.text[range.end..]));
-    let start = range.map(|range| range.start).or_else(|| chunk.text.find(&element.anchor));
-    let focus = start.map(|byte| chunk.text[..byte].chars().count());
-    let window = section_window(chunks, index, window_chars, focus, own.as_deref());
+    // The section with the element as a marker, centred on it: the element follows in full.
+    let marked: Vec<Option<(String, Option<usize>)>> = chunks
+        .iter()
+        .map(|other| (other.heading_path == chunk.heading_path).then(|| with_markers(&other.text, chunks, element)))
+        .collect();
+    let focus = marked.iter().enumerate().find_map(|(other, marked)| Some((other, marked.as_ref()?.1?)));
+    let text = |other: usize| Cow::Owned(marked[other].as_ref().map(|(text, _)| text.clone()).unwrap_or_default());
+    let window = section_window(chunks, index, window_chars, focus, &text);
     let mut prompt = prompt_head(title, chunk);
     prompt.push_str(&format!("Element: {}\n", element.heading()));
     prompt.push_str(&format!("\n<context>\n{window}\n</context>\n"));
+    let mentions: Vec<&str> =
+        element.mentions.iter().map(String::as_str).filter(|mention| !window.contains(mention)).collect();
+    if !mentions.is_empty() {
+        prompt.push_str(&format!("\n<mentions>\n{}\n</mentions>\n", mentions.join("\n\n")));
+    }
     let tag = match element.kind {
         RefKind::Equation => "latex",
         RefKind::Figure => "caption",
@@ -820,6 +910,7 @@ mod tests {
             bbox: None,
             ordinal: 0,
             chunk_ordinal: 0,
+            mentions: Vec::new(),
             description: None,
         }
     }
@@ -910,16 +1001,38 @@ mod tests {
             chunk("gamma", &["text"], &["B"]),
             chunk("delta", &["text"], &["C"]),
         ];
-        assert_eq!(section_window(&chunks, 2, 100, None, None), "beta\n\ngamma");
-        assert_eq!(section_window(&chunks, 0, 100, None, None), "alpha");
-        assert_eq!(section_window(&chunks, 1, 6, None, None).chars().count(), 6);
+        let own = |index: usize| Cow::Borrowed(chunks[index].text.as_str());
+        assert_eq!(section_window(&chunks, 2, 100, None, &own), "beta\n\ngamma");
+        assert_eq!(section_window(&chunks, 0, 100, None, &own), "alpha");
+        assert_eq!(section_window(&chunks, 1, 6, None, &own), "beta", "whole paragraphs only");
+        let words = |word: &str| format!("{word} ").repeat(10).trim_end().to_owned();
         let long = vec![
-            chunk(&"a".repeat(50), &["text"], &[]),
-            chunk(&format!("{}{}", "b".repeat(50), "c".repeat(50)), &["text"], &[]),
-            chunk(&"d".repeat(50), &["text"], &[]),
+            chunk(&words("aa"), &["text"], &[]),
+            chunk(&format!("{}\n\n{}", words("bb"), words("cc")), &["text"], &[]),
+            chunk(&words("dd"), &["text"], &[]),
         ];
-        assert_eq!(section_window(&long, 1, 20, None, None), format!("{}{}", "b".repeat(10), "c".repeat(10)), "middle");
-        assert_eq!(section_window(&long, 1, 20, Some(90), None), "c".repeat(20), "centred on the focus");
+        let own = |index: usize| Cow::Borrowed(long[index].text.as_str());
+        assert_eq!(section_window(&long, 1, 70, Some((1, 40)), &own), format!("{}\n\n{}", words("bb"), words("cc")));
+        assert_eq!(section_window(&long, 1, 70, Some((2, 0)), &own), format!("{}\n\n{}", words("cc"), words("dd")));
+    }
+
+    #[test]
+    fn section_windows_end_between_paragraphs_table_rows_or_sentences() {
+        let table = "Table 1. Numbers.\n| a | b |\n| --- | --- |\n| 1 | 2 |\n| 3 | 4 |";
+        let prose = "Earlier prose. ".repeat(10).trim_end().to_owned();
+        let chunks = vec![
+            chunk(&format!("{prose}\n\nThe table follows."), &["text"], &["2 Results"]),
+            chunk(table, &["table"], &["2 Results"]),
+            chunk("Later prose that discusses it.", &["text"], &["2 Results"]),
+        ];
+        let own = |index: usize| Cow::Borrowed(chunks[index].text.as_str());
+        let around = section_window(&chunks, 1, table.len() + 60, Some((1, 0)), &own);
+        assert_eq!(around, format!("The table follows.\n\n{table}\n\nLater prose that discusses it."));
+        let rows = section_window(&chunks, 1, 40, Some((1, 30)), &own);
+        assert!(rows.chars().count() <= 40 && rows.contains("| --- | --- |"), "{rows}");
+        assert!(rows.lines().all(|line| table.lines().any(|row| row == line)), "whole rows: {rows}");
+        let sentences = section_window(&chunks, 0, 50, Some((0, 20)), &own);
+        assert_eq!(sentences, "Earlier prose. Earlier prose. Earlier prose.", "whole sentences");
     }
 
     #[test]
@@ -964,6 +1077,37 @@ mod tests {
         let figure = element_prompt("Paper", &chunks, 1, 0, 200, false);
         assert!(figure.contains("where x is the input.\n\n[Figure]\n</context>"), "{figure}");
         assert_eq!(figure.matches("Figure 1. Error.").count(), 1, "{figure}");
+    }
+
+    #[test]
+    fn a_placed_element_is_marked_where_it_stands_with_other_floats_and_its_mentions_outside_the_window() {
+        let table = |label: &str, rows: &str| Element {
+            labels: vec![label.into()],
+            anchor: format!("Table {label}. Results."),
+            ..element(RefKind::Table, &format!("Table {label}. Results.\n{rows}"))
+        };
+        let placed = Element {
+            mentions: vec!["Table 2 reports the results.".into(), "Elsewhere, Table 2 is cited.".into()],
+            ..table("2", "| b |")
+        };
+        let chunks = vec![
+            Chunk {
+                elements: vec![placed],
+                ..chunk("Table 2 reports the results.", &["text"], &["4 Results"])
+            },
+            Chunk {
+                elements: vec![table("1", "| a |")],
+                ..chunk("Table 1. Results.\n| a |", &["table"], &["4 Results"])
+            },
+            chunk("Table 2. Results.\n| b |", &["table"], &["4 Results"]),
+        ];
+        let prompt = element_prompt("Paper", &chunks, 0, 0, 500, false);
+        assert!(
+            prompt.contains("<context>\nTable 2 reports the results.\n\n[Table 1]\n\n[Table 2]\n</context>"),
+            "{prompt}"
+        );
+        assert!(prompt.contains("<mentions>\nElsewhere, Table 2 is cited.\n</mentions>"), "{prompt}");
+        assert_eq!(prompt.matches("| b |").count(), 1, "{prompt}");
     }
 
     #[tokio::test]

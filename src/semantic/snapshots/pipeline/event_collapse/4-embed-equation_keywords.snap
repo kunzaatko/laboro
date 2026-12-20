@@ -31,7 +31,7 @@ G (\boldsymbol {\theta}) \equiv \mathrm{Var} \big (I (\mathbf {x}; \boldsymbol {
 === Equation (9) (element 10) · chunk 17 ===
 \frac {d | \mathsf {J} _ {t , t + \Delta t} |}{d \Delta t} \bigg | _ {\Delta t = 0} = \frac {2 h _ {z}}{1 - t h _ {z}}.\tag{9}
 
-=== Equation (10) (element 12) · chunk 19 ===
+=== Equation (10) (element 11) · chunk 18 ===
 \mathcal {R} \doteq \int_ {0} ^ {1} \frac {d | \mathrm{J} _ {t , t + \Delta t} |}{d \Delta t} \bigg | _ {\Delta t = 0} d t \stackrel {(9)} {=} - 2 \log | 1 - h _ {z} |.\tag{10}
 
 === Equation (11) (element 13) · chunk 21 ===

@@ -412,13 +412,13 @@ Since the first term is always 1 (i.e., is trivial), we focus on the second term
 
 $$\frac {d | \mathsf {J} _ {t , t + \Delta t} |}{d \Delta t} \bigg | _ {\Delta t = 0} = \frac {2 h _ {z}}{1 - t h _ {z}}.\tag{9}$$
 
-Fig. 4: Regularizer R for the 1-DOF warp, (10).
-
 Finally, the total rate of change of the deformation along the observation time window is
 
 $$\mathcal {R} \doteq \int_ {0} ^ {1} \frac {d | \mathrm{J} _ {t , t + \Delta t} |}{d \Delta t} \bigg | _ {\Delta t = 0} d t \stackrel {(9)} {=} - 2 \log | 1 - h _ {z} |.\tag{10}$$
 
 The regularizer (10) is plotted in Figure 4. It solely depends on $\theta \equiv h_z$ and has computational complexity $O(1)$ In addition, it is developed from geometric principles, and it is interpretable: $h_{z} = 0$ (identity warp) gives $\mathcal{R} = 0;$ $h_{z}\in(0,1)$ (contraction; collapsing warp) gives large $\mathcal{R} > 0;$ and $h_{z}<0$ (expansion warp) gives $\mathcal{R}<0.$ Moreover, notice that R behaves like a barrier function, approaching infinity (i.e., large penalty) for values close to $\bar{h_{z}} = 1$ (maximum allowed contraction before events flip side with respect to the image center).
+
+Fig. 4: Regularizer R for the 1-DOF warp, (10).
 </section>
 
 <passage>
@@ -466,17 +466,21 @@ Since the first term is always 1 (i.e., is trivial), we focus on the second term
 
 $$\frac {d | \mathsf {J} _ {t , t + \Delta t} |}{d \Delta t} \bigg | _ {\Delta t = 0} = \frac {2 h _ {z}}{1 - t h _ {z}}.\tag{9}$$
 
-Fig. 4: Regularizer R for the 1-DOF warp, (10).
-
 Finally, the total rate of change of the deformation along the observation time window is
 
 $$\mathcal {R} \doteq \int_ {0} ^ {1} \frac {d | \mathrm{J} _ {t , t + \Delta t} |}{d \Delta t} \bigg | _ {\Delta t = 0} d t \stackrel {(9)} {=} - 2 \log | 1 - h _ {z} |.\tag{10}$$
 
 The regularizer (10) is plotted in Figure 4. It solely depends on $\theta \equiv h_z$ and has computational complexity $O(1)$ In addition, it is developed from geometric principles, and it is interpretable: $h_{z} = 0$ (identity warp) gives $\mathcal{R} = 0;$ $h_{z}\in(0,1)$ (contraction; collapsing warp) gives large $\mathcal{R} > 0;$ and $h_{z}<0$ (expansion warp) gives $\mathcal{R}<0.$ Moreover, notice that R behaves like a barrier function, approaching infinity (i.e., large penalty) for values close to $\bar{h_{z}} = 1$ (maximum allowed contraction before events flip side with respect to the image center).
+
+Fig. 4: Regularizer R for the 1-DOF warp, (10).
 </section>
 
 <passage>
-Fig. 4: Regularizer R for the 1-DOF warp, (10).
+Finally, the total rate of change of the deformation along the observation time window is
+
+$$\mathcal {R} \doteq \int_ {0} ^ {1} \frac {d | \mathrm{J} _ {t , t + \Delta t} |}{d \Delta t} \bigg | _ {\Delta t = 0} d t \stackrel {(9)} {=} - 2 \log | 1 - h _ {z} |.\tag{10}$$
+
+The regularizer (10) is plotted in Figure 4. It solely depends on $\theta \equiv h_z$ and has computational complexity $O(1)$ In addition, it is developed from geometric principles, and it is interpretable: $h_{z} = 0$ (identity warp) gives $\mathcal{R} = 0;$ $h_{z}\in(0,1)$ (contraction; collapsing warp) gives large $\mathcal{R} > 0;$ and $h_{z}<0$ (expansion warp) gives $\mathcal{R}<0.$ Moreover, notice that R behaves like a barrier function, approaching infinity (i.e., large penalty) for values close to $\bar{h_{z}} = 1$ (maximum allowed contraction before events flip side with respect to the image center).
 </passage>
 
 Write one or two plain sentences that situate the passage within the document, so that a search for its topic finds it. Do not restate the passage.
@@ -504,21 +508,17 @@ Since the first term is always 1 (i.e., is trivial), we focus on the second term
 
 $$\frac {d | \mathsf {J} _ {t , t + \Delta t} |}{d \Delta t} \bigg | _ {\Delta t = 0} = \frac {2 h _ {z}}{1 - t h _ {z}}.\tag{9}$$
 
-Fig. 4: Regularizer R for the 1-DOF warp, (10).
-
 Finally, the total rate of change of the deformation along the observation time window is
 
 $$\mathcal {R} \doteq \int_ {0} ^ {1} \frac {d | \mathrm{J} _ {t , t + \Delta t} |}{d \Delta t} \bigg | _ {\Delta t = 0} d t \stackrel {(9)} {=} - 2 \log | 1 - h _ {z} |.\tag{10}$$
 
 The regularizer (10) is plotted in Figure 4. It solely depends on $\theta \equiv h_z$ and has computational complexity $O(1)$ In addition, it is developed from geometric principles, and it is interpretable: $h_{z} = 0$ (identity warp) gives $\mathcal{R} = 0;$ $h_{z}\in(0,1)$ (contraction; collapsing warp) gives large $\mathcal{R} > 0;$ and $h_{z}<0$ (expansion warp) gives $\mathcal{R}<0.$ Moreover, notice that R behaves like a barrier function, approaching infinity (i.e., large penalty) for values close to $\bar{h_{z}} = 1$ (maximum allowed contraction before events flip side with respect to the image center).
+
+Fig. 4: Regularizer R for the 1-DOF warp, (10).
 </section>
 
 <passage>
-Finally, the total rate of change of the deformation along the observation time window is
-
-$$\mathcal {R} \doteq \int_ {0} ^ {1} \frac {d | \mathrm{J} _ {t , t + \Delta t} |}{d \Delta t} \bigg | _ {\Delta t = 0} d t \stackrel {(9)} {=} - 2 \log | 1 - h _ {z} |.\tag{10}$$
-
-The regularizer (10) is plotted in Figure 4. It solely depends on $\theta \equiv h_z$ and has computational complexity $O(1)$ In addition, it is developed from geometric principles, and it is interpretable: $h_{z} = 0$ (identity warp) gives $\mathcal{R} = 0;$ $h_{z}\in(0,1)$ (contraction; collapsing warp) gives large $\mathcal{R} > 0;$ and $h_{z}<0$ (expansion warp) gives $\mathcal{R}<0.$ Moreover, notice that R behaves like a barrier function, approaching infinity (i.e., large penalty) for values close to $\bar{h_{z}} = 1$ (maximum allowed contraction before events flip side with respect to the image center).
+Fig. 4: Regularizer R for the 1-DOF warp, (10).
 </passage>
 
 Write one or two plain sentences that situate the passage within the document, so that a search for its topic finds it. Do not restate the passage.
@@ -569,40 +569,6 @@ $$\begin{array}{l} \mathcal {R} _ {\mathbf {x} (0)} = \int_ {0} ^ {1} \frac {d |
 The integrals in (15) have units of absement. To obtain the regularizer R, we threshold $\mathcal{R}_{\mathbf{x}(0)}$ at −0.2 and compute its mean, which allows small amounts of natural deformation caused by rotation. Similar to (10), (15) does not depend on the events. However, in contrast to (10), (15) is spatially varying, providing an aggregated deformation map: it is smaller in the center of the image and larger (in absolute value) in the periphery. The computational complexity of R is $O(N_{p})$ , which can be further reduced if only a subset of the pixels is used.
 
 Although 3-DOF rotations involve small deformations, their values (14) are considerably smaller than those of collapse-enabled warps like (6), and R does not affect the accuracy of the angular velocity estimation (as Section 4.4 will show). Also, pure rotations around the Z axis $\omega =$ $(0,0,\omega_{z})^{\top}$ do not change the area, as expected, resulting in $\mathcal{R}=0$
-
-TABLE 1: Results on the MVSEC dataset [41]. The best values per column per group are in bold, and the second best are underlined. An asterisk in FWL indicates that event collapse occurred.
-|  |  | AEE ↓ | 3PE ↓ | 10PE ↓ | 20PE ↓ | FWL ↑ | AEE ↓ | 3PE ↓ | 10PE ↓ | 20PE ↓ | FWL ↑ |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-|  |  | Variance |  |  |  |  | Gradient Magnitude |  |  |  |  |
-| 1 DOF | Ground truth flow | - | - | - | - | 1.05 | - | - | - | - | 1.05 |
-|  | Identity warp | 4.85 | 60.59 | 10.38 | 0.31 | 1.00 | 4.85 | 60.59 | 10.38 | 0.31 | 1.00 |
-|  | No regularizer | 89.34 | 97.30 | 95.42 | 92.39 | *1.90 | 85.77 | 93.96 | 86.24 | 83.45 | *1.87 |
-|  | Whitening [24] | 89.58 | 97.18 | 96.77 | 93.76 | *1.90 | 81.10 | 90.86 | 89.04 | 86.20 | *1.85 |
-|  | Deformation [23] | 4.47 | 52.60 | 5.16 | 0.13 | 1.08 | 3.97 | 48.79 | 3.21 | 0.07 | 1.09 |
-|  | Div. + Def. [23] | 3.30 | 33.09 | 2.61 | 0.48 | 1.20 | 2.85 | 32.34 | 2.44 | 0.03 | 1.17 |
-|  | Ours | 3.17 | 36.65 | 4.01 | 0.10 | 1.16 | 3.02 | 34.47 | 3.40 | 0.07 | 1.17 |
-| 4 DOF | No regularizer | 90.22 | 90.22 | 96.94 | 93.86 | *2.05 | 91.26 | 99.49 | 95.06 | 91.46 | *2.01 |
-|  | Whitening [24] | 90.82 | 99.11 | 98.04 | 95.04 | *2.04 | 88.38 | 98.87 | 92.41 | 88.66 | *2.00 |
-|  | Deformation [23] | 8.13 | 87.46 | 18.53 | 1.09 | 1.03 | 5.25 | 64.79 | 13.18 | 0.37 | 1.15 |
-|  | Div. + Def. [23] | 5.14 | 65.61 | 10.75 | 0.38 | 1.16 | 5.41 | 66.01 | 13.19 | 0.54 | 1.14 |
-|  | Ours | 4.36 | 58.63 | 6.56 | 0.16 | 1.15 | 4.30 | 54.27 | 5.61 | 0.31 | 1.17 |
-
-TABLE 2: Results on the DSEC dataset [42]. Same notation as Table 1.
-|  |  | AEE ↓ | 3PE ↓ | 10PE ↓ | 20PE ↓ | FWL ↑ | AEE ↓ | 3PE ↓ | 10PE ↓ | 20PE ↓ | FWL ↑ |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-|  |  | Variance |  |  |  |  | Gradient Magnitude |  |  |  |  |
-| 1 DOF | Ground truth flow | - | - | - | - | 1.09 | - | - | - | - | 1.09 |
-|  | Identity warp | 5.84 | 60.45 | 16.65 | 3.40 | 1.00 | 5.84 | 60.45 | 16.65 | 3.40 | 1.00 |
-|  | No regularizer | 156.13 | 99.88 | 99.33 | 98.18 | *2.58 | 156.08 | 99.93 | 99.40 | 98.11 | *2.58 |
-|  | Whitening [24] | 156.18 | 99.95 | 99.51 | 98.26 | *2.58 | 156.82 | 99.88 | 99.38 | 98.33 | *2.58 |
-|  | Deformation [23] | 9.01 | 68.96 | 18.86 | 4.77 | 1.40 | 5.79 | 64.02 | 16.11 | 2.75 | 1.36 |
-|  | Div. + Def. [23] | 6.06 | 68.48 | 17.08 | 2.27 | 1.36 | 5.53 | 64.09 | 15.06 | 1.37 | 1.35 |
-|  | Ours | 5.81 | 57.19 | 14.73 | 3.05 | 1.34 | 5.31 | 54.85 | 14.17 | 3.10 | 1.20 |
-| 4 DOF | No regularizer | 157.54 | 99.97 | 99.64 | 98.67 | *2.64 | 157.34 | 99.94 | 99.53 | 98.44 | *2.62 |
-|  | Whitening [24] | 157.73 | 99.97 | 99.66 | 98.71 | *2.60 | 156.12 | 99.91 | 99.26 | 97.93 | *2.61 |
-|  | Deformation [23] | 15.12 | 94.96 | 62.59 | 22.62 | 1.25 | 10.01 | 90.15 | 39.45 | 8.67 | 1.25 |
-|  | Div. + Def. [23] | 10.06 | 90.65 | 40.61 | 8.58 | 1.26 | 10.39 | 91.02 | 41.81 | 9.40 | 1.23 |
-|  | Ours | 11.51 | 91.50 | 42.29 | 11.05 | 1.30 | 9.55 | 88.94 | 35.96 | 7.74 | 1.31 |
 </section>
 
 <passage>
@@ -661,40 +627,6 @@ $$\begin{array}{l} \mathcal {R} _ {\mathbf {x} (0)} = \int_ {0} ^ {1} \frac {d |
 The integrals in (15) have units of absement. To obtain the regularizer R, we threshold $\mathcal{R}_{\mathbf{x}(0)}$ at −0.2 and compute its mean, which allows small amounts of natural deformation caused by rotation. Similar to (10), (15) does not depend on the events. However, in contrast to (10), (15) is spatially varying, providing an aggregated deformation map: it is smaller in the center of the image and larger (in absolute value) in the periphery. The computational complexity of R is $O(N_{p})$ , which can be further reduced if only a subset of the pixels is used.
 
 Although 3-DOF rotations involve small deformations, their values (14) are considerably smaller than those of collapse-enabled warps like (6), and R does not affect the accuracy of the angular velocity estimation (as Section 4.4 will show). Also, pure rotations around the Z axis $\omega =$ $(0,0,\omega_{z})^{\top}$ do not change the area, as expected, resulting in $\mathcal{R}=0$
-
-TABLE 1: Results on the MVSEC dataset [41]. The best values per column per group are in bold, and the second best are underlined. An asterisk in FWL indicates that event collapse occurred.
-|  |  | AEE ↓ | 3PE ↓ | 10PE ↓ | 20PE ↓ | FWL ↑ | AEE ↓ | 3PE ↓ | 10PE ↓ | 20PE ↓ | FWL ↑ |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-|  |  | Variance |  |  |  |  | Gradient Magnitude |  |  |  |  |
-| 1 DOF | Ground truth flow | - | - | - | - | 1.05 | - | - | - | - | 1.05 |
-|  | Identity warp | 4.85 | 60.59 | 10.38 | 0.31 | 1.00 | 4.85 | 60.59 | 10.38 | 0.31 | 1.00 |
-|  | No regularizer | 89.34 | 97.30 | 95.42 | 92.39 | *1.90 | 85.77 | 93.96 | 86.24 | 83.45 | *1.87 |
-|  | Whitening [24] | 89.58 | 97.18 | 96.77 | 93.76 | *1.90 | 81.10 | 90.86 | 89.04 | 86.20 | *1.85 |
-|  | Deformation [23] | 4.47 | 52.60 | 5.16 | 0.13 | 1.08 | 3.97 | 48.79 | 3.21 | 0.07 | 1.09 |
-|  | Div. + Def. [23] | 3.30 | 33.09 | 2.61 | 0.48 | 1.20 | 2.85 | 32.34 | 2.44 | 0.03 | 1.17 |
-|  | Ours | 3.17 | 36.65 | 4.01 | 0.10 | 1.16 | 3.02 | 34.47 | 3.40 | 0.07 | 1.17 |
-| 4 DOF | No regularizer | 90.22 | 90.22 | 96.94 | 93.86 | *2.05 | 91.26 | 99.49 | 95.06 | 91.46 | *2.01 |
-|  | Whitening [24] | 90.82 | 99.11 | 98.04 | 95.04 | *2.04 | 88.38 | 98.87 | 92.41 | 88.66 | *2.00 |
-|  | Deformation [23] | 8.13 | 87.46 | 18.53 | 1.09 | 1.03 | 5.25 | 64.79 | 13.18 | 0.37 | 1.15 |
-|  | Div. + Def. [23] | 5.14 | 65.61 | 10.75 | 0.38 | 1.16 | 5.41 | 66.01 | 13.19 | 0.54 | 1.14 |
-|  | Ours | 4.36 | 58.63 | 6.56 | 0.16 | 1.15 | 4.30 | 54.27 | 5.61 | 0.31 | 1.17 |
-
-TABLE 2: Results on the DSEC dataset [42]. Same notation as Table 1.
-|  |  | AEE ↓ | 3PE ↓ | 10PE ↓ | 20PE ↓ | FWL ↑ | AEE ↓ | 3PE ↓ | 10PE ↓ | 20PE ↓ | FWL ↑ |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-|  |  | Variance |  |  |  |  | Gradient Magnitude |  |  |  |  |
-| 1 DOF | Ground truth flow | - | - | - | - | 1.09 | - | - | - | - | 1.09 |
-|  | Identity warp | 5.84 | 60.45 | 16.65 | 3.40 | 1.00 | 5.84 | 60.45 | 16.65 | 3.40 | 1.00 |
-|  | No regularizer | 156.13 | 99.88 | 99.33 | 98.18 | *2.58 | 156.08 | 99.93 | 99.40 | 98.11 | *2.58 |
-|  | Whitening [24] | 156.18 | 99.95 | 99.51 | 98.26 | *2.58 | 156.82 | 99.88 | 99.38 | 98.33 | *2.58 |
-|  | Deformation [23] | 9.01 | 68.96 | 18.86 | 4.77 | 1.40 | 5.79 | 64.02 | 16.11 | 2.75 | 1.36 |
-|  | Div. + Def. [23] | 6.06 | 68.48 | 17.08 | 2.27 | 1.36 | 5.53 | 64.09 | 15.06 | 1.37 | 1.35 |
-|  | Ours | 5.81 | 57.19 | 14.73 | 3.05 | 1.34 | 5.31 | 54.85 | 14.17 | 3.10 | 1.20 |
-| 4 DOF | No regularizer | 157.54 | 99.97 | 99.64 | 98.67 | *2.64 | 157.34 | 99.94 | 99.53 | 98.44 | *2.62 |
-|  | Whitening [24] | 157.73 | 99.97 | 99.66 | 98.71 | *2.60 | 156.12 | 99.91 | 99.26 | 97.93 | *2.61 |
-|  | Deformation [23] | 15.12 | 94.96 | 62.59 | 22.62 | 1.25 | 10.01 | 90.15 | 39.45 | 8.67 | 1.25 |
-|  | Div. + Def. [23] | 10.06 | 90.65 | 40.61 | 8.58 | 1.26 | 10.39 | 91.02 | 41.81 | 9.40 | 1.23 |
-|  | Ours | 11.51 | 91.50 | 42.29 | 11.05 | 1.30 | 9.55 | 88.94 | 35.96 | 7.74 | 1.31 |
 </section>
 
 <passage>
@@ -711,184 +643,6 @@ Write one or two plain sentences that situate the passage within the document, s
 
 === chunk 23 · model gemma4:e2b ===
 Document title: A Fast Geometric Regularizer to Mitigate Event Collapse in the Contrast Maximization Framework
-Section: 3 METHODOLOGY > 3.3 Proposed Motion-based Regularizer > 3.3.3 Well-posed warp with 3 DOFs
-
-<section>
-Angular velocity estimation of a purely rotating event camera is a common research problem [24], [27], [28], [33]. This 3-DOF motion is another well-posed warp, although it involves small amounts of deformation [23]. Assuming a small time interval, the warp is parametrized by the angular velocity $\boldsymbol{\theta}\equiv\boldsymbol{\omega}=(\omega_{x},\omega_{y},\omega_{z})^{\top}$ . In calibrated homogeneous coordinates $\mathbf{x}^{h}$ , the point trajectories are described by [22]:
-
-$$\mathbf {x} ^ {h} (t) \sim \mathrm{R} (\boldsymbol {\omega} t)   \mathbf {x} ^ {h} (0),\tag{11}$$
-
-where $t\in[0,1]$ is normalized and $\mathrm{R}(\phi) \doteq \exp (\phi^{\wedge})$ is parametrized using exponential coordinates [39], [40].
-
-The incremental rotation between t and $t + \Delta t$ yields
-
-$$\mathbf {x} ^ {h} (t + \Delta t) \sim \mathrm{R} (\omega \Delta t) \mathbf {x} ^ {h} (t).\tag{12}$$
-
-Hence, the area element at x(t) deforms according to:
-
-$$\det \bigg (\frac {d \mathbf {x} (t + \Delta t)}{d \mathbf {x} (t)} \bigg) = \left(\mathbf {r} _ {3} ^ {\top} (\boldsymbol {\omega} \Delta t) \mathbf {x} ^ {h} (t)\right) ^ {- 3},\tag{13}$$
-
-where $\mathbf{r}_{3}^{\top}$ is the third row of $\mathsf{R}(\omega \Delta t)$ (see Section A.1).
-
-The derivative of (13) at $\Delta t = 0$ is given by:
-
-$$\frac {d | \mathsf {J} _ {t , t + \Delta t} |}{d \Delta t} \bigg | _ {\Delta t = 0} = 3 \mathbf {x} ^ {h ^ {\top}} (t) \boldsymbol {\omega} ^ {\wedge} \mathbf {e} _ {3}.\tag{14}$$
-
-Finally, the integral of (14) over the point trajectory (parametrized by the initial point x(0)) is given by:
-
-$$\begin{array}{l} \mathcal {R} _ {\mathbf {x} (0)} = \int_ {0} ^ {1} \frac {d | \mathrm{J} _ {t , t + \Delta t} |}{d \Delta t} \bigg | _ {\Delta t = 0} d t \\ \qquad = 3 \omega_ {x} \int_ {0} ^ {1} y (t) d t - 3 \omega_ {y} \int_ {0} ^ {1} x (t) d t. \end{array}\tag{15}$$
-
-The integrals in (15) have units of absement. To obtain the regularizer R, we threshold $\mathcal{R}_{\mathbf{x}(0)}$ at −0.2 and compute its mean, which allows small amounts of natural deformation caused by rotation. Similar to (10), (15) does not depend on the events. However, in contrast to (10), (15) is spatially varying, providing an aggregated deformation map: it is smaller in the center of the image and larger (in absolute value) in the periphery. The computational complexity of R is $O(N_{p})$ , which can be further reduced if only a subset of the pixels is used.
-
-Although 3-DOF rotations involve small deformations, their values (14) are considerably smaller than those of collapse-enabled warps like (6), and R does not affect the accuracy of the angular velocity estimation (as Section 4.4 will show). Also, pure rotations around the Z axis $\omega =$ $(0,0,\omega_{z})^{\top}$ do not change the area, as expected, resulting in $\mathcal{R}=0$
-
-TABLE 1: Results on the MVSEC dataset [41]. The best values per column per group are in bold, and the second best are underlined. An asterisk in FWL indicates that event collapse occurred.
-|  |  | AEE ↓ | 3PE ↓ | 10PE ↓ | 20PE ↓ | FWL ↑ | AEE ↓ | 3PE ↓ | 10PE ↓ | 20PE ↓ | FWL ↑ |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-|  |  | Variance |  |  |  |  | Gradient Magnitude |  |  |  |  |
-| 1 DOF | Ground truth flow | - | - | - | - | 1.05 | - | - | - | - | 1.05 |
-|  | Identity warp | 4.85 | 60.59 | 10.38 | 0.31 | 1.00 | 4.85 | 60.59 | 10.38 | 0.31 | 1.00 |
-|  | No regularizer | 89.34 | 97.30 | 95.42 | 92.39 | *1.90 | 85.77 | 93.96 | 86.24 | 83.45 | *1.87 |
-|  | Whitening [24] | 89.58 | 97.18 | 96.77 | 93.76 | *1.90 | 81.10 | 90.86 | 89.04 | 86.20 | *1.85 |
-|  | Deformation [23] | 4.47 | 52.60 | 5.16 | 0.13 | 1.08 | 3.97 | 48.79 | 3.21 | 0.07 | 1.09 |
-|  | Div. + Def. [23] | 3.30 | 33.09 | 2.61 | 0.48 | 1.20 | 2.85 | 32.34 | 2.44 | 0.03 | 1.17 |
-|  | Ours | 3.17 | 36.65 | 4.01 | 0.10 | 1.16 | 3.02 | 34.47 | 3.40 | 0.07 | 1.17 |
-| 4 DOF | No regularizer | 90.22 | 90.22 | 96.94 | 93.86 | *2.05 | 91.26 | 99.49 | 95.06 | 91.46 | *2.01 |
-|  | Whitening [24] | 90.82 | 99.11 | 98.04 | 95.04 | *2.04 | 88.38 | 98.87 | 92.41 | 88.66 | *2.00 |
-|  | Deformation [23] | 8.13 | 87.46 | 18.53 | 1.09 | 1.03 | 5.25 | 64.79 | 13.18 | 0.37 | 1.15 |
-|  | Div. + Def. [23] | 5.14 | 65.61 | 10.75 | 0.38 | 1.16 | 5.41 | 66.01 | 13.19 | 0.54 | 1.14 |
-|  | Ours | 4.36 | 58.63 | 6.56 | 0.16 | 1.15 | 4.30 | 54.27 | 5.61 | 0.31 | 1.17 |
-
-TABLE 2: Results on the DSEC dataset [42]. Same notation as Table 1.
-|  |  | AEE ↓ | 3PE ↓ | 10PE ↓ | 20PE ↓ | FWL ↑ | AEE ↓ | 3PE ↓ | 10PE ↓ | 20PE ↓ | FWL ↑ |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-|  |  | Variance |  |  |  |  | Gradient Magnitude |  |  |  |  |
-| 1 DOF | Ground truth flow | - | - | - | - | 1.09 | - | - | - | - | 1.09 |
-|  | Identity warp | 5.84 | 60.45 | 16.65 | 3.40 | 1.00 | 5.84 | 60.45 | 16.65 | 3.40 | 1.00 |
-|  | No regularizer | 156.13 | 99.88 | 99.33 | 98.18 | *2.58 | 156.08 | 99.93 | 99.40 | 98.11 | *2.58 |
-|  | Whitening [24] | 156.18 | 99.95 | 99.51 | 98.26 | *2.58 | 156.82 | 99.88 | 99.38 | 98.33 | *2.58 |
-|  | Deformation [23] | 9.01 | 68.96 | 18.86 | 4.77 | 1.40 | 5.79 | 64.02 | 16.11 | 2.75 | 1.36 |
-|  | Div. + Def. [23] | 6.06 | 68.48 | 17.08 | 2.27 | 1.36 | 5.53 | 64.09 | 15.06 | 1.37 | 1.35 |
-|  | Ours | 5.81 | 57.19 | 14.73 | 3.05 | 1.34 | 5.31 | 54.85 | 14.17 | 3.10 | 1.20 |
-| 4 DOF | No regularizer | 157.54 | 99.97 | 99.64 | 98.67 | *2.64 | 157.34 | 99.94 | 99.53 | 98.44 | *2.62 |
-|  | Whitening [24] | 157.73 | 99.97 | 99.66 | 98.71 | *2.60 | 156.12 | 99.91 | 99.26 | 97.93 | *2.61 |
-|  | Deformation [23] | 15.12 | 94.96 | 62.59 | 22.62 | 1.25 | 10.01 | 90.15 | 39.45 | 8.67 | 1.25 |
-|  | Div. + Def. [23] | 10.06 | 90.65 | 40.61 | 8.58 | 1.26 | 10.39 | 91.02 | 41.81 | 9.40 | 1.23 |
-|  | Ours | 11.51 | 91.50 | 42.29 | 11.05 | 1.30 | 9.55 | 88.94 | 35.96 | 7.74 | 1.31 |
-</section>
-
-<passage>
-TABLE 1: Results on the MVSEC dataset [41]. The best values per column per group are in bold, and the second best are underlined. An asterisk in FWL indicates that event collapse occurred.
-|  |  | AEE ↓ | 3PE ↓ | 10PE ↓ | 20PE ↓ | FWL ↑ | AEE ↓ | 3PE ↓ | 10PE ↓ | 20PE ↓ | FWL ↑ |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-|  |  | Variance |  |  |  |  | Gradient Magnitude |  |  |  |  |
-| 1 DOF | Ground truth flow | - | - | - | - | 1.05 | - | - | - | - | 1.05 |
-|  | Identity warp | 4.85 | 60.59 | 10.38 | 0.31 | 1.00 | 4.85 | 60.59 | 10.38 | 0.31 | 1.00 |
-|  | No regularizer | 89.34 | 97.30 | 95.42 | 92.39 | *1.90 | 85.77 | 93.96 | 86.24 | 83.45 | *1.87 |
-|  | Whitening [24] | 89.58 | 97.18 | 96.77 | 93.76 | *1.90 | 81.10 | 90.86 | 89.04 | 86.20 | *1.85 |
-|  | Deformation [23] | 4.47 | 52.60 | 5.16 | 0.13 | 1.08 | 3.97 | 48.79 | 3.21 | 0.07 | 1.09 |
-|  | Div. + Def. [23] | 3.30 | 33.09 | 2.61 | 0.48 | 1.20 | 2.85 | 32.34 | 2.44 | 0.03 | 1.17 |
-|  | Ours | 3.17 | 36.65 | 4.01 | 0.10 | 1.16 | 3.02 | 34.47 | 3.40 | 0.07 | 1.17 |
-| 4 DOF | No regularizer | 90.22 | 90.22 | 96.94 | 93.86 | *2.05 | 91.26 | 99.49 | 95.06 | 91.46 | *2.01 |
-|  | Whitening [24] | 90.82 | 99.11 | 98.04 | 95.04 | *2.04 | 88.38 | 98.87 | 92.41 | 88.66 | *2.00 |
-|  | Deformation [23] | 8.13 | 87.46 | 18.53 | 1.09 | 1.03 | 5.25 | 64.79 | 13.18 | 0.37 | 1.15 |
-|  | Div. + Def. [23] | 5.14 | 65.61 | 10.75 | 0.38 | 1.16 | 5.41 | 66.01 | 13.19 | 0.54 | 1.14 |
-|  | Ours | 4.36 | 58.63 | 6.56 | 0.16 | 1.15 | 4.30 | 54.27 | 5.61 | 0.31 | 1.17 |
-</passage>
-
-Write one or two plain sentences that situate the passage within the document, so that a search for its topic finds it. Do not restate the passage.
-
-=== chunk 24 · model gemma4:e2b ===
-Document title: A Fast Geometric Regularizer to Mitigate Event Collapse in the Contrast Maximization Framework
-Section: 3 METHODOLOGY > 3.3 Proposed Motion-based Regularizer > 3.3.3 Well-posed warp with 3 DOFs
-
-<section>
-Angular velocity estimation of a purely rotating event camera is a common research problem [24], [27], [28], [33]. This 3-DOF motion is another well-posed warp, although it involves small amounts of deformation [23]. Assuming a small time interval, the warp is parametrized by the angular velocity $\boldsymbol{\theta}\equiv\boldsymbol{\omega}=(\omega_{x},\omega_{y},\omega_{z})^{\top}$ . In calibrated homogeneous coordinates $\mathbf{x}^{h}$ , the point trajectories are described by [22]:
-
-$$\mathbf {x} ^ {h} (t) \sim \mathrm{R} (\boldsymbol {\omega} t)   \mathbf {x} ^ {h} (0),\tag{11}$$
-
-where $t\in[0,1]$ is normalized and $\mathrm{R}(\phi) \doteq \exp (\phi^{\wedge})$ is parametrized using exponential coordinates [39], [40].
-
-The incremental rotation between t and $t + \Delta t$ yields
-
-$$\mathbf {x} ^ {h} (t + \Delta t) \sim \mathrm{R} (\omega \Delta t) \mathbf {x} ^ {h} (t).\tag{12}$$
-
-Hence, the area element at x(t) deforms according to:
-
-$$\det \bigg (\frac {d \mathbf {x} (t + \Delta t)}{d \mathbf {x} (t)} \bigg) = \left(\mathbf {r} _ {3} ^ {\top} (\boldsymbol {\omega} \Delta t) \mathbf {x} ^ {h} (t)\right) ^ {- 3},\tag{13}$$
-
-where $\mathbf{r}_{3}^{\top}$ is the third row of $\mathsf{R}(\omega \Delta t)$ (see Section A.1).
-
-The derivative of (13) at $\Delta t = 0$ is given by:
-
-$$\frac {d | \mathsf {J} _ {t , t + \Delta t} |}{d \Delta t} \bigg | _ {\Delta t = 0} = 3 \mathbf {x} ^ {h ^ {\top}} (t) \boldsymbol {\omega} ^ {\wedge} \mathbf {e} _ {3}.\tag{14}$$
-
-Finally, the integral of (14) over the point trajectory (parametrized by the initial point x(0)) is given by:
-
-$$\begin{array}{l} \mathcal {R} _ {\mathbf {x} (0)} = \int_ {0} ^ {1} \frac {d | \mathrm{J} _ {t , t + \Delta t} |}{d \Delta t} \bigg | _ {\Delta t = 0} d t \\ \qquad = 3 \omega_ {x} \int_ {0} ^ {1} y (t) d t - 3 \omega_ {y} \int_ {0} ^ {1} x (t) d t. \end{array}\tag{15}$$
-
-The integrals in (15) have units of absement. To obtain the regularizer R, we threshold $\mathcal{R}_{\mathbf{x}(0)}$ at −0.2 and compute its mean, which allows small amounts of natural deformation caused by rotation. Similar to (10), (15) does not depend on the events. However, in contrast to (10), (15) is spatially varying, providing an aggregated deformation map: it is smaller in the center of the image and larger (in absolute value) in the periphery. The computational complexity of R is $O(N_{p})$ , which can be further reduced if only a subset of the pixels is used.
-
-Although 3-DOF rotations involve small deformations, their values (14) are considerably smaller than those of collapse-enabled warps like (6), and R does not affect the accuracy of the angular velocity estimation (as Section 4.4 will show). Also, pure rotations around the Z axis $\omega =$ $(0,0,\omega_{z})^{\top}$ do not change the area, as expected, resulting in $\mathcal{R}=0$
-
-TABLE 1: Results on the MVSEC dataset [41]. The best values per column per group are in bold, and the second best are underlined. An asterisk in FWL indicates that event collapse occurred.
-|  |  | AEE ↓ | 3PE ↓ | 10PE ↓ | 20PE ↓ | FWL ↑ | AEE ↓ | 3PE ↓ | 10PE ↓ | 20PE ↓ | FWL ↑ |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-|  |  | Variance |  |  |  |  | Gradient Magnitude |  |  |  |  |
-| 1 DOF | Ground truth flow | - | - | - | - | 1.05 | - | - | - | - | 1.05 |
-|  | Identity warp | 4.85 | 60.59 | 10.38 | 0.31 | 1.00 | 4.85 | 60.59 | 10.38 | 0.31 | 1.00 |
-|  | No regularizer | 89.34 | 97.30 | 95.42 | 92.39 | *1.90 | 85.77 | 93.96 | 86.24 | 83.45 | *1.87 |
-|  | Whitening [24] | 89.58 | 97.18 | 96.77 | 93.76 | *1.90 | 81.10 | 90.86 | 89.04 | 86.20 | *1.85 |
-|  | Deformation [23] | 4.47 | 52.60 | 5.16 | 0.13 | 1.08 | 3.97 | 48.79 | 3.21 | 0.07 | 1.09 |
-|  | Div. + Def. [23] | 3.30 | 33.09 | 2.61 | 0.48 | 1.20 | 2.85 | 32.34 | 2.44 | 0.03 | 1.17 |
-|  | Ours | 3.17 | 36.65 | 4.01 | 0.10 | 1.16 | 3.02 | 34.47 | 3.40 | 0.07 | 1.17 |
-| 4 DOF | No regularizer | 90.22 | 90.22 | 96.94 | 93.86 | *2.05 | 91.26 | 99.49 | 95.06 | 91.46 | *2.01 |
-|  | Whitening [24] | 90.82 | 99.11 | 98.04 | 95.04 | *2.04 | 88.38 | 98.87 | 92.41 | 88.66 | *2.00 |
-|  | Deformation [23] | 8.13 | 87.46 | 18.53 | 1.09 | 1.03 | 5.25 | 64.79 | 13.18 | 0.37 | 1.15 |
-|  | Div. + Def. [23] | 5.14 | 65.61 | 10.75 | 0.38 | 1.16 | 5.41 | 66.01 | 13.19 | 0.54 | 1.14 |
-|  | Ours | 4.36 | 58.63 | 6.56 | 0.16 | 1.15 | 4.30 | 54.27 | 5.61 | 0.31 | 1.17 |
-
-TABLE 2: Results on the DSEC dataset [42]. Same notation as Table 1.
-|  |  | AEE ↓ | 3PE ↓ | 10PE ↓ | 20PE ↓ | FWL ↑ | AEE ↓ | 3PE ↓ | 10PE ↓ | 20PE ↓ | FWL ↑ |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-|  |  | Variance |  |  |  |  | Gradient Magnitude |  |  |  |  |
-| 1 DOF | Ground truth flow | - | - | - | - | 1.09 | - | - | - | - | 1.09 |
-|  | Identity warp | 5.84 | 60.45 | 16.65 | 3.40 | 1.00 | 5.84 | 60.45 | 16.65 | 3.40 | 1.00 |
-|  | No regularizer | 156.13 | 99.88 | 99.33 | 98.18 | *2.58 | 156.08 | 99.93 | 99.40 | 98.11 | *2.58 |
-|  | Whitening [24] | 156.18 | 99.95 | 99.51 | 98.26 | *2.58 | 156.82 | 99.88 | 99.38 | 98.33 | *2.58 |
-|  | Deformation [23] | 9.01 | 68.96 | 18.86 | 4.77 | 1.40 | 5.79 | 64.02 | 16.11 | 2.75 | 1.36 |
-|  | Div. + Def. [23] | 6.06 | 68.48 | 17.08 | 2.27 | 1.36 | 5.53 | 64.09 | 15.06 | 1.37 | 1.35 |
-|  | Ours | 5.81 | 57.19 | 14.73 | 3.05 | 1.34 | 5.31 | 54.85 | 14.17 | 3.10 | 1.20 |
-| 4 DOF | No regularizer | 157.54 | 99.97 | 99.64 | 98.67 | *2.64 | 157.34 | 99.94 | 99.53 | 98.44 | *2.62 |
-|  | Whitening [24] | 157.73 | 99.97 | 99.66 | 98.71 | *2.60 | 156.12 | 99.91 | 99.26 | 97.93 | *2.61 |
-|  | Deformation [23] | 15.12 | 94.96 | 62.59 | 22.62 | 1.25 | 10.01 | 90.15 | 39.45 | 8.67 | 1.25 |
-|  | Div. + Def. [23] | 10.06 | 90.65 | 40.61 | 8.58 | 1.26 | 10.39 | 91.02 | 41.81 | 9.40 | 1.23 |
-|  | Ours | 11.51 | 91.50 | 42.29 | 11.05 | 1.30 | 9.55 | 88.94 | 35.96 | 7.74 | 1.31 |
-</section>
-
-<passage>
-TABLE 2: Results on the DSEC dataset [42]. Same notation as Table 1.
-|  |  | AEE ↓ | 3PE ↓ | 10PE ↓ | 20PE ↓ | FWL ↑ | AEE ↓ | 3PE ↓ | 10PE ↓ | 20PE ↓ | FWL ↑ |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-|  |  | Variance |  |  |  |  | Gradient Magnitude |  |  |  |  |
-| 1 DOF | Ground truth flow | - | - | - | - | 1.09 | - | - | - | - | 1.09 |
-|  | Identity warp | 5.84 | 60.45 | 16.65 | 3.40 | 1.00 | 5.84 | 60.45 | 16.65 | 3.40 | 1.00 |
-|  | No regularizer | 156.13 | 99.88 | 99.33 | 98.18 | *2.58 | 156.08 | 99.93 | 99.40 | 98.11 | *2.58 |
-|  | Whitening [24] | 156.18 | 99.95 | 99.51 | 98.26 | *2.58 | 156.82 | 99.88 | 99.38 | 98.33 | *2.58 |
-|  | Deformation [23] | 9.01 | 68.96 | 18.86 | 4.77 | 1.40 | 5.79 | 64.02 | 16.11 | 2.75 | 1.36 |
-|  | Div. + Def. [23] | 6.06 | 68.48 | 17.08 | 2.27 | 1.36 | 5.53 | 64.09 | 15.06 | 1.37 | 1.35 |
-|  | Ours | 5.81 | 57.19 | 14.73 | 3.05 | 1.34 | 5.31 | 54.85 | 14.17 | 3.10 | 1.20 |
-| 4 DOF | No regularizer | 157.54 | 99.97 | 99.64 | 98.67 | *2.64 | 157.34 | 99.94 | 99.53 | 98.44 | *2.62 |
-|  | Whitening [24] | 157.73 | 99.97 | 99.66 | 98.71 | *2.60 | 156.12 | 99.91 | 99.26 | 97.93 | *2.61 |
-|  | Deformation [23] | 15.12 | 94.96 | 62.59 | 22.62 | 1.25 | 10.01 | 90.15 | 39.45 | 8.67 | 1.25 |
-|  | Div. + Def. [23] | 10.06 | 90.65 | 40.61 | 8.58 | 1.26 | 10.39 | 91.02 | 41.81 | 9.40 | 1.23 |
-|  | Ours | 11.51 | 91.50 | 42.29 | 11.05 | 1.30 | 9.55 | 88.94 | 35.96 | 7.74 | 1.31 |
-</passage>
-
-Write one or two plain sentences that situate the passage within the document, so that a search for its topic finds it. Do not restate the passage.
-
-=== chunk 25 · model gemma4:e2b ===
-Document title: A Fast Geometric Regularizer to Mitigate Event Collapse in the Contrast Maximization Framework
 Section: 3 METHODOLOGY > 3.3 Proposed Motion-based Regularizer > 3.3.4 Collapse-enabled warp with 4 DOFs
 
 <section>
@@ -901,7 +655,7 @@ The 1-DOF warp (Section 3.3.1) is a particular case of the 4- DOF warp in [24], 
 
 Write one or two plain sentences that situate the passage within the document, so that a search for its topic finds it. Do not restate the passage.
 
-=== chunk 26 · model gemma4:e2b ===
+=== chunk 24 · model gemma4:e2b ===
 Document title: A Fast Geometric Regularizer to Mitigate Event Collapse in the Contrast Maximization Framework
 Section: 4 EXPERIMENTS
 
@@ -911,6 +665,58 @@ We assess the performance of our regularizer by first showing its effectiveness 
 
 <passage>
 We assess the performance of our regularizer by first showing its effectiveness on collapse-enabled warps, which naturally appear in driving sequences. Second, a runtime analysis proves that our proposal is faster than prior work. Finally, we also demonstrate the effect on rotational sequences, in order to show that the proposed regularizer does not harm well-posed warps. There is no need to test feature flow since we have proved analytically that the regularizer vanishes for such a warp.
+</passage>
+
+Write one or two plain sentences that situate the passage within the document, so that a search for its topic finds it. Do not restate the passage.
+
+=== chunk 25 · model gemma4:e2b ===
+Document title: A Fast Geometric Regularizer to Mitigate Event Collapse in the Contrast Maximization Framework
+Section: 4 EXPERIMENTS > 4.1 Setup: Datasets and Evaluation Metrics > 4.1.1 Datasets
+
+<section>
+The MVSEC dataset [43] is a standard dataset to evaluate various tasks, such as optical flow estimation [14]–[16], [44]. The dataset consists of events, grayscale frames and IMU data from an event camera (mDAVIS346, 346 × 260 pixels [45]), camera poses, LiDAR data, and ground truth optical flow provided by [41]. We use the outdoor sequences, where the event camera is mounted on a car. Following previous work [23], we select several excerpts from the outdoor day1 sequence that have a dominant forward motion, which is reasonably well approximated by collapse-enabled warps such as 1 DOF and 4 DOF cases. In total, we evaluate on 3.2 million events spanning 10 s.
+
+The DSEC dataset [42] is another recent dataset of driving sequences. It includes more complex scenes (e.g., moving objects, higher dynamic range) with a higher resolution event camera (Prophesee Gen3, 640 × 480 pixels). Ground truth optical flow is computed as the motion field, using the scene depth from a LiDAR [44]. In total, we evaluate on 380 million events spanning 40 s from the zurich city 11 sequence.
+
+The ECD dataset [46] is widely used to assess camera ego-motion [8]–[11], [23], [27], [28], [47]. Each sequence provides events, frames, calibration information, and IMU data from a DAVIS240C camera (240 × 180 pixels [48]), as well as ground truth camera poses from a motion capture sys- tem (at 200Hz). We use boxes rotation and dynamic rotation sequences for 3-DOF rotational motion estimation, to consistently compare with previous work. In total, we evaluate on 43 million events (10 s) of the box sequence, and on 15 million events (11 s) of the dynamic sequence.
+
+(a) Input events
+(b) Best IWE
+(c) Deformation [23]
+(d) Ours
+(e) Best IWE
+Fig. 5: Qualitative results. (a) Original events. (b)-(d) Results without regularization: 1-DOF motion results (MVSEC [43] and DSEC [42]) are trapped in global optima of event collapse, as shown in the IWEs (b). The regularizers in such collapse cases (c)-(d) are very large compared with the well-posed warp cases (boxes rot and dynamic rot rows). (e) Results with the proposed regularizer: it mitigates collapse for MVSEC and DSEC scenes while it does not harm the ECD scenes. Best viewed in the electronic version.
+</section>
+
+<passage>
+The MVSEC dataset [43] is a standard dataset to evaluate various tasks, such as optical flow estimation [14]–[16], [44]. The dataset consists of events, grayscale frames and IMU data from an event camera (mDAVIS346, 346 × 260 pixels [45]), camera poses, LiDAR data, and ground truth optical flow provided by [41]. We use the outdoor sequences, where the event camera is mounted on a car. Following previous work [23], we select several excerpts from the outdoor day1 sequence that have a dominant forward motion, which is reasonably well approximated by collapse-enabled warps such as 1 DOF and 4 DOF cases. In total, we evaluate on 3.2 million events spanning 10 s.
+
+The DSEC dataset [42] is another recent dataset of driving sequences. It includes more complex scenes (e.g., moving objects, higher dynamic range) with a higher resolution event camera (Prophesee Gen3, 640 × 480 pixels). Ground truth optical flow is computed as the motion field, using the scene depth from a LiDAR [44]. In total, we evaluate on 380 million events spanning 40 s from the zurich city 11 sequence.
+</passage>
+
+Write one or two plain sentences that situate the passage within the document, so that a search for its topic finds it. Do not restate the passage.
+
+=== chunk 26 · model gemma4:e2b ===
+Document title: A Fast Geometric Regularizer to Mitigate Event Collapse in the Contrast Maximization Framework
+Section: 4 EXPERIMENTS > 4.1 Setup: Datasets and Evaluation Metrics > 4.1.1 Datasets
+
+<section>
+The MVSEC dataset [43] is a standard dataset to evaluate various tasks, such as optical flow estimation [14]–[16], [44]. The dataset consists of events, grayscale frames and IMU data from an event camera (mDAVIS346, 346 × 260 pixels [45]), camera poses, LiDAR data, and ground truth optical flow provided by [41]. We use the outdoor sequences, where the event camera is mounted on a car. Following previous work [23], we select several excerpts from the outdoor day1 sequence that have a dominant forward motion, which is reasonably well approximated by collapse-enabled warps such as 1 DOF and 4 DOF cases. In total, we evaluate on 3.2 million events spanning 10 s.
+
+The DSEC dataset [42] is another recent dataset of driving sequences. It includes more complex scenes (e.g., moving objects, higher dynamic range) with a higher resolution event camera (Prophesee Gen3, 640 × 480 pixels). Ground truth optical flow is computed as the motion field, using the scene depth from a LiDAR [44]. In total, we evaluate on 380 million events spanning 40 s from the zurich city 11 sequence.
+
+The ECD dataset [46] is widely used to assess camera ego-motion [8]–[11], [23], [27], [28], [47]. Each sequence provides events, frames, calibration information, and IMU data from a DAVIS240C camera (240 × 180 pixels [48]), as well as ground truth camera poses from a motion capture sys- tem (at 200Hz). We use boxes rotation and dynamic rotation sequences for 3-DOF rotational motion estimation, to consistently compare with previous work. In total, we evaluate on 43 million events (10 s) of the box sequence, and on 15 million events (11 s) of the dynamic sequence.
+
+(a) Input events
+(b) Best IWE
+(c) Deformation [23]
+(d) Ours
+(e) Best IWE
+Fig. 5: Qualitative results. (a) Original events. (b)-(d) Results without regularization: 1-DOF motion results (MVSEC [43] and DSEC [42]) are trapped in global optima of event collapse, as shown in the IWEs (b). The regularizers in such collapse cases (c)-(d) are very large compared with the well-posed warp cases (boxes rot and dynamic rot rows). (e) Results with the proposed regularizer: it mitigates collapse for MVSEC and DSEC scenes while it does not harm the ECD scenes. Best viewed in the electronic version.
+</section>
+
+<passage>
+The ECD dataset [46] is widely used to assess camera ego-motion [8]–[11], [23], [27], [28], [47]. Each sequence provides events, frames, calibration information, and IMU data from a DAVIS240C camera (240 × 180 pixels [48]), as well as ground truth camera poses from a motion capture sys- tem (at 200Hz). We use boxes rotation and dynamic rotation sequences for 3-DOF rotational motion estimation, to consistently compare with previous work. In total, we evaluate on 43 million events (10 s) of the box sequence, and on 15 million events (11 s) of the dynamic sequence.
 </passage>
 
 Write one or two plain sentences that situate the passage within the document, so that a search for its topic finds it. Do not restate the passage.
@@ -935,102 +741,167 @@ Fig. 5: Qualitative results. (a) Original events. (b)-(d) Results without regula
 </section>
 
 <passage>
-The MVSEC dataset [43] is a standard dataset to evaluate various tasks, such as optical flow estimation [14]–[16], [44]. The dataset consists of events, grayscale frames and IMU data from an event camera (mDAVIS346, 346 × 260 pixels [45]), camera poses, LiDAR data, and ground truth optical flow provided by [41]. We use the outdoor sequences, where the event camera is mounted on a car. Following previous work [23], we select several excerpts from the outdoor day1 sequence that have a dominant forward motion, which is reasonably well approximated by collapse-enabled warps such as 1 DOF and 4 DOF cases. In total, we evaluate on 3.2 million events spanning 10 s.
-
-The DSEC dataset [42] is another recent dataset of driving sequences. It includes more complex scenes (e.g., moving objects, higher dynamic range) with a higher resolution event camera (Prophesee Gen3, 640 × 480 pixels). Ground truth optical flow is computed as the motion field, using the scene depth from a LiDAR [44]. In total, we evaluate on 380 million events spanning 40 s from the zurich city 11 sequence.
+(a) Input events
+(b) Best IWE
+(c) Deformation [23]
+(d) Ours
+(e) Best IWE
+Fig. 5: Qualitative results. (a) Original events. (b)-(d) Results without regularization: 1-DOF motion results (MVSEC [43] and DSEC [42]) are trapped in global optima of event collapse, as shown in the IWEs (b). The regularizers in such collapse cases (c)-(d) are very large compared with the well-posed warp cases (boxes rot and dynamic rot rows). (e) Results with the proposed regularizer: it mitigates collapse for MVSEC and DSEC scenes while it does not harm the ECD scenes. Best viewed in the electronic version.
 </passage>
 
 Write one or two plain sentences that situate the passage within the document, so that a search for its topic finds it. Do not restate the passage.
 
 === chunk 28 · model gemma4:e2b ===
 Document title: A Fast Geometric Regularizer to Mitigate Event Collapse in the Contrast Maximization Framework
-Section: 4 EXPERIMENTS > 4.1 Setup: Datasets and Evaluation Metrics > 4.1.1 Datasets
+Section: 4 EXPERIMENTS > 4.1 Setup: Datasets and Evaluation Metrics > 4.1.2 Metrics
 
 <section>
-The MVSEC dataset [43] is a standard dataset to evaluate various tasks, such as optical flow estimation [14]–[16], [44]. The dataset consists of events, grayscale frames and IMU data from an event camera (mDAVIS346, 346 × 260 pixels [45]), camera poses, LiDAR data, and ground truth optical flow provided by [41]. We use the outdoor sequences, where the event camera is mounted on a car. Following previous work [23], we select several excerpts from the outdoor day1 sequence that have a dominant forward motion, which is reasonably well approximated by collapse-enabled warps such as 1 DOF and 4 DOF cases. In total, we evaluate on 3.2 million events spanning 10 s.
+Optical flow accuracy (for MVSEC and DSEC experiments) is given by the Average Endpoint Error (AEE) and the percentage of pixels with AEE greater than N pixels (“NPE”), for $N = \{3,10,20\}$ . They are calculated only in pixels with valid ground truth. We also adopt the FWL metric [49], which is defined as the relative variance of the IWE with respect to that of the identity warp. The FWL measures the IWE sharpness: FWL < 1 means that the estimation is worse than the zero-flow baseline, while FWL > 1 implies that the resulting IWE is sharper than the baseline.
 
-The DSEC dataset [42] is another recent dataset of driving sequences. It includes more complex scenes (e.g., moving objects, higher dynamic range) with a higher resolution event camera (Prophesee Gen3, 640 × 480 pixels). Ground truth optical flow is computed as the motion field, using the scene depth from a LiDAR [44]. In total, we evaluate on 380 million events spanning 40 s from the zurich city 11 sequence.
+Rotational motion accuracy is assessed as the RMS error of angular velocity estimation, following previous works [24], [25], [27]. Angular velocity is assumed to be constant during the time window of events, and compared with the IMU’s gyroscope value (ground truth) at the midpoint: $(t_{1} + t_{N_{e}}) / 2$ . We also use the FWL metric to measure the IWE sharpness.
 
-The ECD dataset [46] is widely used to assess camera ego-motion [8]–[11], [23], [27], [28], [47]. Each sequence provides events, frames, calibration information, and IMU data from a DAVIS240C camera (240 × 180 pixels [48]), as well as ground truth camera poses from a motion capture sys- tem (at 200Hz). We use boxes rotation and dynamic rotation sequences for 3-DOF rotational motion estimation, to consistently compare with previous work. In total, we evaluate on 43 million events (10 s) of the box sequence, and on 15 million events (11 s) of the dynamic sequence.
-
-(a) Input events
-(b) Best IWE
-(c) Deformation [23]
-(d) Ours
-(e) Best IWE
-Fig. 5: Qualitative results. (a) Original events. (b)-(d) Results without regularization: 1-DOF motion results (MVSEC [43] and DSEC [42]) are trapped in global optima of event collapse, as shown in the IWEs (b). The regularizers in such collapse cases (c)-(d) are very large compared with the well-posed warp cases (boxes rot and dynamic rot rows). (e) Results with the proposed regularizer: it mitigates collapse for MVSEC and DSEC scenes while it does not harm the ECD scenes. Best viewed in the electronic version.
+The estimation time window spans: dt = 4 grayscale frames (at ≈ 45Hz) in MVSEC (standard for MVSEC benchmark), 500k events for DSEC, and 30k events for ECD dataset, respectively. For runtime comparison we use a fixed number of events (30k for MVSEC and 500k for DSEC), because the runtime depends on the number of events (e.g., $O(N_{e} + N_{p}))$ . We set λ in (1) as follows: if the data term is the IWE variance, λ = 1.0 for MVSEC and ECD experiments, and λ = 5.0 for DSEC experiments; if the data term is the squared magnitude of the IWE gradient, λ = 0.2 for MVSEC and λ = 1.0 for DSEC experiments. The optimization algorithm is the Tree-Structured Parzen Estimator (TPE) sampler [50].
 </section>
 
 <passage>
-The ECD dataset [46] is widely used to assess camera ego-motion [8]–[11], [23], [27], [28], [47]. Each sequence provides events, frames, calibration information, and IMU data from a DAVIS240C camera (240 × 180 pixels [48]), as well as ground truth camera poses from a motion capture sys- tem (at 200Hz). We use boxes rotation and dynamic rotation sequences for 3-DOF rotational motion estimation, to consistently compare with previous work. In total, we evaluate on 43 million events (10 s) of the box sequence, and on 15 million events (11 s) of the dynamic sequence.
+Optical flow accuracy (for MVSEC and DSEC experiments) is given by the Average Endpoint Error (AEE) and the percentage of pixels with AEE greater than N pixels (“NPE”), for $N = \{3,10,20\}$ . They are calculated only in pixels with valid ground truth. We also adopt the FWL metric [49], which is defined as the relative variance of the IWE with respect to that of the identity warp. The FWL measures the IWE sharpness: FWL < 1 means that the estimation is worse than the zero-flow baseline, while FWL > 1 implies that the resulting IWE is sharper than the baseline.
+
+Rotational motion accuracy is assessed as the RMS error of angular velocity estimation, following previous works [24], [25], [27]. Angular velocity is assumed to be constant during the time window of events, and compared with the IMU’s gyroscope value (ground truth) at the midpoint: $(t_{1} + t_{N_{e}}) / 2$ . We also use the FWL metric to measure the IWE sharpness.
 </passage>
 
 Write one or two plain sentences that situate the passage within the document, so that a search for its topic finds it. Do not restate the passage.
 
 === chunk 29 · model gemma4:e2b ===
 Document title: A Fast Geometric Regularizer to Mitigate Event Collapse in the Contrast Maximization Framework
-Section: 4 EXPERIMENTS > 4.1 Setup: Datasets and Evaluation Metrics > 4.1.1 Datasets
+Section: 4 EXPERIMENTS > 4.1 Setup: Datasets and Evaluation Metrics > 4.1.2 Metrics
 
 <section>
-The MVSEC dataset [43] is a standard dataset to evaluate various tasks, such as optical flow estimation [14]–[16], [44]. The dataset consists of events, grayscale frames and IMU data from an event camera (mDAVIS346, 346 × 260 pixels [45]), camera poses, LiDAR data, and ground truth optical flow provided by [41]. We use the outdoor sequences, where the event camera is mounted on a car. Following previous work [23], we select several excerpts from the outdoor day1 sequence that have a dominant forward motion, which is reasonably well approximated by collapse-enabled warps such as 1 DOF and 4 DOF cases. In total, we evaluate on 3.2 million events spanning 10 s.
+Optical flow accuracy (for MVSEC and DSEC experiments) is given by the Average Endpoint Error (AEE) and the percentage of pixels with AEE greater than N pixels (“NPE”), for $N = \{3,10,20\}$ . They are calculated only in pixels with valid ground truth. We also adopt the FWL metric [49], which is defined as the relative variance of the IWE with respect to that of the identity warp. The FWL measures the IWE sharpness: FWL < 1 means that the estimation is worse than the zero-flow baseline, while FWL > 1 implies that the resulting IWE is sharper than the baseline.
 
-The DSEC dataset [42] is another recent dataset of driving sequences. It includes more complex scenes (e.g., moving objects, higher dynamic range) with a higher resolution event camera (Prophesee Gen3, 640 × 480 pixels). Ground truth optical flow is computed as the motion field, using the scene depth from a LiDAR [44]. In total, we evaluate on 380 million events spanning 40 s from the zurich city 11 sequence.
+Rotational motion accuracy is assessed as the RMS error of angular velocity estimation, following previous works [24], [25], [27]. Angular velocity is assumed to be constant during the time window of events, and compared with the IMU’s gyroscope value (ground truth) at the midpoint: $(t_{1} + t_{N_{e}}) / 2$ . We also use the FWL metric to measure the IWE sharpness.
 
-The ECD dataset [46] is widely used to assess camera ego-motion [8]–[11], [23], [27], [28], [47]. Each sequence provides events, frames, calibration information, and IMU data from a DAVIS240C camera (240 × 180 pixels [48]), as well as ground truth camera poses from a motion capture sys- tem (at 200Hz). We use boxes rotation and dynamic rotation sequences for 3-DOF rotational motion estimation, to consistently compare with previous work. In total, we evaluate on 43 million events (10 s) of the box sequence, and on 15 million events (11 s) of the dynamic sequence.
-
-(a) Input events
-(b) Best IWE
-(c) Deformation [23]
-(d) Ours
-(e) Best IWE
-Fig. 5: Qualitative results. (a) Original events. (b)-(d) Results without regularization: 1-DOF motion results (MVSEC [43] and DSEC [42]) are trapped in global optima of event collapse, as shown in the IWEs (b). The regularizers in such collapse cases (c)-(d) are very large compared with the well-posed warp cases (boxes rot and dynamic rot rows). (e) Results with the proposed regularizer: it mitigates collapse for MVSEC and DSEC scenes while it does not harm the ECD scenes. Best viewed in the electronic version.
+The estimation time window spans: dt = 4 grayscale frames (at ≈ 45Hz) in MVSEC (standard for MVSEC benchmark), 500k events for DSEC, and 30k events for ECD dataset, respectively. For runtime comparison we use a fixed number of events (30k for MVSEC and 500k for DSEC), because the runtime depends on the number of events (e.g., $O(N_{e} + N_{p}))$ . We set λ in (1) as follows: if the data term is the IWE variance, λ = 1.0 for MVSEC and ECD experiments, and λ = 5.0 for DSEC experiments; if the data term is the squared magnitude of the IWE gradient, λ = 0.2 for MVSEC and λ = 1.0 for DSEC experiments. The optimization algorithm is the Tree-Structured Parzen Estimator (TPE) sampler [50].
 </section>
 
 <passage>
-(a) Input events
-(b) Best IWE
-(c) Deformation [23]
-(d) Ours
-(e) Best IWE
-Fig. 5: Qualitative results. (a) Original events. (b)-(d) Results without regularization: 1-DOF motion results (MVSEC [43] and DSEC [42]) are trapped in global optima of event collapse, as shown in the IWEs (b). The regularizers in such collapse cases (c)-(d) are very large compared with the well-posed warp cases (boxes rot and dynamic rot rows). (e) Results with the proposed regularizer: it mitigates collapse for MVSEC and DSEC scenes while it does not harm the ECD scenes. Best viewed in the electronic version.
+The estimation time window spans: dt = 4 grayscale frames (at ≈ 45Hz) in MVSEC (standard for MVSEC benchmark), 500k events for DSEC, and 30k events for ECD dataset, respectively. For runtime comparison we use a fixed number of events (30k for MVSEC and 500k for DSEC), because the runtime depends on the number of events (e.g., $O(N_{e} + N_{p}))$ . We set λ in (1) as follows: if the data term is the IWE variance, λ = 1.0 for MVSEC and ECD experiments, and λ = 5.0 for DSEC experiments; if the data term is the squared magnitude of the IWE gradient, λ = 0.2 for MVSEC and λ = 1.0 for DSEC experiments. The optimization algorithm is the Tree-Structured Parzen Estimator (TPE) sampler [50].
 </passage>
 
 Write one or two plain sentences that situate the passage within the document, so that a search for its topic finds it. Do not restate the passage.
 
 === chunk 30 · model gemma4:e2b ===
 Document title: A Fast Geometric Regularizer to Mitigate Event Collapse in the Contrast Maximization Framework
-Section: 4 EXPERIMENTS > 4.1 Setup: Datasets and Evaluation Metrics > 4.1.2 Metrics
+Section: 4 EXPERIMENTS > 4.2 Results on Collapse-Enabled Warps
 
 <section>
-Optical flow accuracy (for MVSEC and DSEC experiments) is given by the Average Endpoint Error (AEE) and the percentage of pixels with AEE greater than N pixels (“NPE”), for $N = \{3,10,20\}$ . They are calculated only in pixels with valid ground truth. We also adopt the FWL metric [49], which is defined as the relative variance of the IWE with respect to that of the identity warp. The FWL measures the IWE sharpness: FWL < 1 means that the estimation is worse than the zero-flow baseline, while FWL > 1 implies that the resulting IWE is sharper than the baseline.
+Tables 1 and 2 report the results of collapse-enabled warp experiments (1 and 4 DOFs) on MVSEC and DSEC, respectively. They report the flow AEE, NPE, and FWL for the two data terms: image variance and the squared magnitude of the IWE gradient (“Gradient Magnitude”). Throughout the experiments, both metrics are considerably high in the results of the original CMax (“No regularizer”) and whitening [24] methods. This indicates that the warp overfits to events (event collapse). On the other hand, our regularizer produces better AEE values and moderately higher FWL than 1. These results clearly show that our regularizer successfully discourages event overfitting while producing sharper IWEs than the identity warp. Our results are competitive with those by [23], and we do not find significant accuracy differences between them.
 
-Rotational motion accuracy is assessed as the RMS error of angular velocity estimation, following previous works [24], [25], [27]. Angular velocity is assumed to be constant during the time window of events, and compared with the IMU’s gyroscope value (ground truth) at the midpoint: $(t_{1} + t_{N_{e}}) / 2$ . We also use the FWL metric to measure the IWE sharpness.
+Qualitative results are shown in Figure 5 (MVSEC and DSEC rows). Our regularizer (last column) provides the best IWEs, which reveal the sharp edges of the scene, while the IWEs without regularizer produce event collapse (second column). Although R in (10) is a scalar, we visualize it as an image to compare it with the area deformation map from [23]. Notice that the area deformation map [23] shows collapse only at pixels with warped events, while our regularizer provides dense maps (even in pixels with no events, corresponding to homogeneous brightness regions) because it is purely geometric, based on the motion parameters.
 
-The estimation time window spans: dt = 4 grayscale frames (at ≈ 45Hz) in MVSEC (standard for MVSEC benchmark), 500k events for DSEC, and 30k events for ECD dataset, respectively. For runtime comparison we use a fixed number of events (30k for MVSEC and 500k for DSEC), because the runtime depends on the number of events (e.g., $O(N_{e} + N_{p}))$ . We set λ in (1) as follows: if the data term is the IWE variance, λ = 1.0 for MVSEC and ECD experiments, and λ = 5.0 for DSEC experiments; if the data term is the squared magnitude of the IWE gradient, λ = 0.2 for MVSEC and λ = 1.0 for DSEC experiments. The optimization algorithm is the Tree-Structured Parzen Estimator (TPE) sampler [50].
+TABLE 1: Results on the MVSEC dataset [41]. The best values per column per group are in bold, and the second best are underlined. An asterisk in FWL indicates that event collapse occurred.
+|  |  | AEE ↓ | 3PE ↓ | 10PE ↓ | 20PE ↓ | FWL ↑ | AEE ↓ | 3PE ↓ | 10PE ↓ | 20PE ↓ | FWL ↑ |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+|  |  | Variance |  |  |  |  | Gradient Magnitude |  |  |  |  |
+| 1 DOF | Ground truth flow | - | - | - | - | 1.05 | - | - | - | - | 1.05 |
+|  | Identity warp | 4.85 | 60.59 | 10.38 | 0.31 | 1.00 | 4.85 | 60.59 | 10.38 | 0.31 | 1.00 |
+|  | No regularizer | 89.34 | 97.30 | 95.42 | 92.39 | *1.90 | 85.77 | 93.96 | 86.24 | 83.45 | *1.87 |
+|  | Whitening [24] | 89.58 | 97.18 | 96.77 | 93.76 | *1.90 | 81.10 | 90.86 | 89.04 | 86.20 | *1.85 |
+|  | Deformation [23] | 4.47 | 52.60 | 5.16 | 0.13 | 1.08 | 3.97 | 48.79 | 3.21 | 0.07 | 1.09 |
+|  | Div. + Def. [23] | 3.30 | 33.09 | 2.61 | 0.48 | 1.20 | 2.85 | 32.34 | 2.44 | 0.03 | 1.17 |
+|  | Ours | 3.17 | 36.65 | 4.01 | 0.10 | 1.16 | 3.02 | 34.47 | 3.40 | 0.07 | 1.17 |
+| 4 DOF | No regularizer | 90.22 | 90.22 | 96.94 | 93.86 | *2.05 | 91.26 | 99.49 | 95.06 | 91.46 | *2.01 |
+|  | Whitening [24] | 90.82 | 99.11 | 98.04 | 95.04 | *2.04 | 88.38 | 98.87 | 92.41 | 88.66 | *2.00 |
+|  | Deformation [23] | 8.13 | 87.46 | 18.53 | 1.09 | 1.03 | 5.25 | 64.79 | 13.18 | 0.37 | 1.15 |
+|  | Div. + Def. [23] | 5.14 | 65.61 | 10.75 | 0.38 | 1.16 | 5.41 | 66.01 | 13.19 | 0.54 | 1.14 |
+|  | Ours | 4.36 | 58.63 | 6.56 | 0.16 | 1.15 | 4.30 | 54.27 | 5.61 | 0.31 | 1.17 |
+
+TABLE 2: Results on the DSEC dataset [42]. Same notation as Table 1.
+|  |  | AEE ↓ | 3PE ↓ | 10PE ↓ | 20PE ↓ | FWL ↑ | AEE ↓ | 3PE ↓ | 10PE ↓ | 20PE ↓ | FWL ↑ |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+|  |  | Variance |  |  |  |  | Gradient Magnitude |  |  |  |  |
+| 1 DOF | Ground truth flow | - | - | - | - | 1.09 | - | - | - | - | 1.09 |
+|  | Identity warp | 5.84 | 60.45 | 16.65 | 3.40 | 1.00 | 5.84 | 60.45 | 16.65 | 3.40 | 1.00 |
+|  | No regularizer | 156.13 | 99.88 | 99.33 | 98.18 | *2.58 | 156.08 | 99.93 | 99.40 | 98.11 | *2.58 |
+|  | Whitening [24] | 156.18 | 99.95 | 99.51 | 98.26 | *2.58 | 156.82 | 99.88 | 99.38 | 98.33 | *2.58 |
+|  | Deformation [23] | 9.01 | 68.96 | 18.86 | 4.77 | 1.40 | 5.79 | 64.02 | 16.11 | 2.75 | 1.36 |
+|  | Div. + Def. [23] | 6.06 | 68.48 | 17.08 | 2.27 | 1.36 | 5.53 | 64.09 | 15.06 | 1.37 | 1.35 |
+|  | Ours | 5.81 | 57.19 | 14.73 | 3.05 | 1.34 | 5.31 | 54.85 | 14.17 | 3.10 | 1.20 |
+| 4 DOF | No regularizer | 157.54 | 99.97 | 99.64 | 98.67 | *2.64 | 157.34 | 99.94 | 99.53 | 98.44 | *2.62 |
+|  | Whitening [24] | 157.73 | 99.97 | 99.66 | 98.71 | *2.60 | 156.12 | 99.91 | 99.26 | 97.93 | *2.61 |
+|  | Deformation [23] | 15.12 | 94.96 | 62.59 | 22.62 | 1.25 | 10.01 | 90.15 | 39.45 | 8.67 | 1.25 |
+|  | Div. + Def. [23] | 10.06 | 90.65 | 40.61 | 8.58 | 1.26 | 10.39 | 91.02 | 41.81 | 9.40 | 1.23 |
+|  | Ours | 11.51 | 91.50 | 42.29 | 11.05 | 1.30 | 9.55 | 88.94 | 35.96 | 7.74 | 1.31 |
 </section>
 
 <passage>
-Optical flow accuracy (for MVSEC and DSEC experiments) is given by the Average Endpoint Error (AEE) and the percentage of pixels with AEE greater than N pixels (“NPE”), for $N = \{3,10,20\}$ . They are calculated only in pixels with valid ground truth. We also adopt the FWL metric [49], which is defined as the relative variance of the IWE with respect to that of the identity warp. The FWL measures the IWE sharpness: FWL < 1 means that the estimation is worse than the zero-flow baseline, while FWL > 1 implies that the resulting IWE is sharper than the baseline.
+Tables 1 and 2 report the results of collapse-enabled warp experiments (1 and 4 DOFs) on MVSEC and DSEC, respectively. They report the flow AEE, NPE, and FWL for the two data terms: image variance and the squared magnitude of the IWE gradient (“Gradient Magnitude”). Throughout the experiments, both metrics are considerably high in the results of the original CMax (“No regularizer”) and whitening [24] methods. This indicates that the warp overfits to events (event collapse). On the other hand, our regularizer produces better AEE values and moderately higher FWL than 1. These results clearly show that our regularizer successfully discourages event overfitting while producing sharper IWEs than the identity warp. Our results are competitive with those by [23], and we do not find significant accuracy differences between them.
 
-Rotational motion accuracy is assessed as the RMS error of angular velocity estimation, following previous works [24], [25], [27]. Angular velocity is assumed to be constant during the time window of events, and compared with the IMU’s gyroscope value (ground truth) at the midpoint: $(t_{1} + t_{N_{e}}) / 2$ . We also use the FWL metric to measure the IWE sharpness.
+Qualitative results are shown in Figure 5 (MVSEC and DSEC rows). Our regularizer (last column) provides the best IWEs, which reveal the sharp edges of the scene, while the IWEs without regularizer produce event collapse (second column). Although R in (10) is a scalar, we visualize it as an image to compare it with the area deformation map from [23]. Notice that the area deformation map [23] shows collapse only at pixels with warped events, while our regularizer provides dense maps (even in pixels with no events, corresponding to homogeneous brightness regions) because it is purely geometric, based on the motion parameters.
 </passage>
 
 Write one or two plain sentences that situate the passage within the document, so that a search for its topic finds it. Do not restate the passage.
 
 === chunk 31 · model gemma4:e2b ===
 Document title: A Fast Geometric Regularizer to Mitigate Event Collapse in the Contrast Maximization Framework
-Section: 4 EXPERIMENTS > 4.1 Setup: Datasets and Evaluation Metrics > 4.1.2 Metrics
+Section: 4 EXPERIMENTS > 4.2 Results on Collapse-Enabled Warps
 
 <section>
-Optical flow accuracy (for MVSEC and DSEC experiments) is given by the Average Endpoint Error (AEE) and the percentage of pixels with AEE greater than N pixels (“NPE”), for $N = \{3,10,20\}$ . They are calculated only in pixels with valid ground truth. We also adopt the FWL metric [49], which is defined as the relative variance of the IWE with respect to that of the identity warp. The FWL measures the IWE sharpness: FWL < 1 means that the estimation is worse than the zero-flow baseline, while FWL > 1 implies that the resulting IWE is sharper than the baseline.
+Tables 1 and 2 report the results of collapse-enabled warp experiments (1 and 4 DOFs) on MVSEC and DSEC, respectively. They report the flow AEE, NPE, and FWL for the two data terms: image variance and the squared magnitude of the IWE gradient (“Gradient Magnitude”). Throughout the experiments, both metrics are considerably high in the results of the original CMax (“No regularizer”) and whitening [24] methods. This indicates that the warp overfits to events (event collapse). On the other hand, our regularizer produces better AEE values and moderately higher FWL than 1. These results clearly show that our regularizer successfully discourages event overfitting while producing sharper IWEs than the identity warp. Our results are competitive with those by [23], and we do not find significant accuracy differences between them.
 
-Rotational motion accuracy is assessed as the RMS error of angular velocity estimation, following previous works [24], [25], [27]. Angular velocity is assumed to be constant during the time window of events, and compared with the IMU’s gyroscope value (ground truth) at the midpoint: $(t_{1} + t_{N_{e}}) / 2$ . We also use the FWL metric to measure the IWE sharpness.
+Qualitative results are shown in Figure 5 (MVSEC and DSEC rows). Our regularizer (last column) provides the best IWEs, which reveal the sharp edges of the scene, while the IWEs without regularizer produce event collapse (second column). Although R in (10) is a scalar, we visualize it as an image to compare it with the area deformation map from [23]. Notice that the area deformation map [23] shows collapse only at pixels with warped events, while our regularizer provides dense maps (even in pixels with no events, corresponding to homogeneous brightness regions) because it is purely geometric, based on the motion parameters.
 
-The estimation time window spans: dt = 4 grayscale frames (at ≈ 45Hz) in MVSEC (standard for MVSEC benchmark), 500k events for DSEC, and 30k events for ECD dataset, respectively. For runtime comparison we use a fixed number of events (30k for MVSEC and 500k for DSEC), because the runtime depends on the number of events (e.g., $O(N_{e} + N_{p}))$ . We set λ in (1) as follows: if the data term is the IWE variance, λ = 1.0 for MVSEC and ECD experiments, and λ = 5.0 for DSEC experiments; if the data term is the squared magnitude of the IWE gradient, λ = 0.2 for MVSEC and λ = 1.0 for DSEC experiments. The optimization algorithm is the Tree-Structured Parzen Estimator (TPE) sampler [50].
+TABLE 1: Results on the MVSEC dataset [41]. The best values per column per group are in bold, and the second best are underlined. An asterisk in FWL indicates that event collapse occurred.
+|  |  | AEE ↓ | 3PE ↓ | 10PE ↓ | 20PE ↓ | FWL ↑ | AEE ↓ | 3PE ↓ | 10PE ↓ | 20PE ↓ | FWL ↑ |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+|  |  | Variance |  |  |  |  | Gradient Magnitude |  |  |  |  |
+| 1 DOF | Ground truth flow | - | - | - | - | 1.05 | - | - | - | - | 1.05 |
+|  | Identity warp | 4.85 | 60.59 | 10.38 | 0.31 | 1.00 | 4.85 | 60.59 | 10.38 | 0.31 | 1.00 |
+|  | No regularizer | 89.34 | 97.30 | 95.42 | 92.39 | *1.90 | 85.77 | 93.96 | 86.24 | 83.45 | *1.87 |
+|  | Whitening [24] | 89.58 | 97.18 | 96.77 | 93.76 | *1.90 | 81.10 | 90.86 | 89.04 | 86.20 | *1.85 |
+|  | Deformation [23] | 4.47 | 52.60 | 5.16 | 0.13 | 1.08 | 3.97 | 48.79 | 3.21 | 0.07 | 1.09 |
+|  | Div. + Def. [23] | 3.30 | 33.09 | 2.61 | 0.48 | 1.20 | 2.85 | 32.34 | 2.44 | 0.03 | 1.17 |
+|  | Ours | 3.17 | 36.65 | 4.01 | 0.10 | 1.16 | 3.02 | 34.47 | 3.40 | 0.07 | 1.17 |
+| 4 DOF | No regularizer | 90.22 | 90.22 | 96.94 | 93.86 | *2.05 | 91.26 | 99.49 | 95.06 | 91.46 | *2.01 |
+|  | Whitening [24] | 90.82 | 99.11 | 98.04 | 95.04 | *2.04 | 88.38 | 98.87 | 92.41 | 88.66 | *2.00 |
+|  | Deformation [23] | 8.13 | 87.46 | 18.53 | 1.09 | 1.03 | 5.25 | 64.79 | 13.18 | 0.37 | 1.15 |
+|  | Div. + Def. [23] | 5.14 | 65.61 | 10.75 | 0.38 | 1.16 | 5.41 | 66.01 | 13.19 | 0.54 | 1.14 |
+|  | Ours | 4.36 | 58.63 | 6.56 | 0.16 | 1.15 | 4.30 | 54.27 | 5.61 | 0.31 | 1.17 |
+
+TABLE 2: Results on the DSEC dataset [42]. Same notation as Table 1.
+|  |  | AEE ↓ | 3PE ↓ | 10PE ↓ | 20PE ↓ | FWL ↑ | AEE ↓ | 3PE ↓ | 10PE ↓ | 20PE ↓ | FWL ↑ |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+|  |  | Variance |  |  |  |  | Gradient Magnitude |  |  |  |  |
+| 1 DOF | Ground truth flow | - | - | - | - | 1.09 | - | - | - | - | 1.09 |
+|  | Identity warp | 5.84 | 60.45 | 16.65 | 3.40 | 1.00 | 5.84 | 60.45 | 16.65 | 3.40 | 1.00 |
+|  | No regularizer | 156.13 | 99.88 | 99.33 | 98.18 | *2.58 | 156.08 | 99.93 | 99.40 | 98.11 | *2.58 |
+|  | Whitening [24] | 156.18 | 99.95 | 99.51 | 98.26 | *2.58 | 156.82 | 99.88 | 99.38 | 98.33 | *2.58 |
+|  | Deformation [23] | 9.01 | 68.96 | 18.86 | 4.77 | 1.40 | 5.79 | 64.02 | 16.11 | 2.75 | 1.36 |
+|  | Div. + Def. [23] | 6.06 | 68.48 | 17.08 | 2.27 | 1.36 | 5.53 | 64.09 | 15.06 | 1.37 | 1.35 |
+|  | Ours | 5.81 | 57.19 | 14.73 | 3.05 | 1.34 | 5.31 | 54.85 | 14.17 | 3.10 | 1.20 |
+| 4 DOF | No regularizer | 157.54 | 99.97 | 99.64 | 98.67 | *2.64 | 157.34 | 99.94 | 99.53 | 98.44 | *2.62 |
+|  | Whitening [24] | 157.73 | 99.97 | 99.66 | 98.71 | *2.60 | 156.12 | 99.91 | 99.26 | 97.93 | *2.61 |
+|  | Deformation [23] | 15.12 | 94.96 | 62.59 | 22.62 | 1.25 | 10.01 | 90.15 | 39.45 | 8.67 | 1.25 |
+|  | Div. + Def. [23] | 10.06 | 90.65 | 40.61 | 8.58 | 1.26 | 10.39 | 91.02 | 41.81 | 9.40 | 1.23 |
+|  | Ours | 11.51 | 91.50 | 42.29 | 11.05 | 1.30 | 9.55 | 88.94 | 35.96 | 7.74 | 1.31 |
 </section>
 
 <passage>
-The estimation time window spans: dt = 4 grayscale frames (at ≈ 45Hz) in MVSEC (standard for MVSEC benchmark), 500k events for DSEC, and 30k events for ECD dataset, respectively. For runtime comparison we use a fixed number of events (30k for MVSEC and 500k for DSEC), because the runtime depends on the number of events (e.g., $O(N_{e} + N_{p}))$ . We set λ in (1) as follows: if the data term is the IWE variance, λ = 1.0 for MVSEC and ECD experiments, and λ = 5.0 for DSEC experiments; if the data term is the squared magnitude of the IWE gradient, λ = 0.2 for MVSEC and λ = 1.0 for DSEC experiments. The optimization algorithm is the Tree-Structured Parzen Estimator (TPE) sampler [50].
+TABLE 1: Results on the MVSEC dataset [41]. The best values per column per group are in bold, and the second best are underlined. An asterisk in FWL indicates that event collapse occurred.
+|  |  | AEE ↓ | 3PE ↓ | 10PE ↓ | 20PE ↓ | FWL ↑ | AEE ↓ | 3PE ↓ | 10PE ↓ | 20PE ↓ | FWL ↑ |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+|  |  | Variance |  |  |  |  | Gradient Magnitude |  |  |  |  |
+| 1 DOF | Ground truth flow | - | - | - | - | 1.05 | - | - | - | - | 1.05 |
+|  | Identity warp | 4.85 | 60.59 | 10.38 | 0.31 | 1.00 | 4.85 | 60.59 | 10.38 | 0.31 | 1.00 |
+|  | No regularizer | 89.34 | 97.30 | 95.42 | 92.39 | *1.90 | 85.77 | 93.96 | 86.24 | 83.45 | *1.87 |
+|  | Whitening [24] | 89.58 | 97.18 | 96.77 | 93.76 | *1.90 | 81.10 | 90.86 | 89.04 | 86.20 | *1.85 |
+|  | Deformation [23] | 4.47 | 52.60 | 5.16 | 0.13 | 1.08 | 3.97 | 48.79 | 3.21 | 0.07 | 1.09 |
+|  | Div. + Def. [23] | 3.30 | 33.09 | 2.61 | 0.48 | 1.20 | 2.85 | 32.34 | 2.44 | 0.03 | 1.17 |
+|  | Ours | 3.17 | 36.65 | 4.01 | 0.10 | 1.16 | 3.02 | 34.47 | 3.40 | 0.07 | 1.17 |
+| 4 DOF | No regularizer | 90.22 | 90.22 | 96.94 | 93.86 | *2.05 | 91.26 | 99.49 | 95.06 | 91.46 | *2.01 |
+|  | Whitening [24] | 90.82 | 99.11 | 98.04 | 95.04 | *2.04 | 88.38 | 98.87 | 92.41 | 88.66 | *2.00 |
+|  | Deformation [23] | 8.13 | 87.46 | 18.53 | 1.09 | 1.03 | 5.25 | 64.79 | 13.18 | 0.37 | 1.15 |
+|  | Div. + Def. [23] | 5.14 | 65.61 | 10.75 | 0.38 | 1.16 | 5.41 | 66.01 | 13.19 | 0.54 | 1.14 |
+|  | Ours | 4.36 | 58.63 | 6.56 | 0.16 | 1.15 | 4.30 | 54.27 | 5.61 | 0.31 | 1.17 |
 </passage>
 
 Write one or two plain sentences that situate the passage within the document, so that a search for its topic finds it. Do not restate the passage.
@@ -1044,33 +915,70 @@ Tables 1 and 2 report the results of collapse-enabled warp experiments (1 and 4 
 
 Qualitative results are shown in Figure 5 (MVSEC and DSEC rows). Our regularizer (last column) provides the best IWEs, which reveal the sharp edges of the scene, while the IWEs without regularizer produce event collapse (second column). Although R in (10) is a scalar, we visualize it as an image to compare it with the area deformation map from [23]. Notice that the area deformation map [23] shows collapse only at pixels with warped events, while our regularizer provides dense maps (even in pixels with no events, corresponding to homogeneous brightness regions) because it is purely geometric, based on the motion parameters.
 
-TABLE 3: Comparison of runtime (in milliseconds), averaged over 400 trials. MVSEC: 30k events. DSEC: 500k events.
-|  | Var. | Grad. | Var. | Grad. |
-| --- | --- | --- | --- | --- |
-|  | MVSEC |  | DSEC |  |
-| No regularizer | 7.3 | 7.9 | 111.3 | 112.9 |
-| Whitening [24] | 8.2 | 8.4 | 205.5 | 206.9 |
-| Deformation [23] | 20.2 | 21.1 | 304.4 | 307.6 |
-| Div. + Def. [23] | 32.4 | 31.6 | 505.0 | 506.1 |
-| Ours | 7.4 | 8.0 | 111.4 | 113.5 |
+TABLE 1: Results on the MVSEC dataset [41]. The best values per column per group are in bold, and the second best are underlined. An asterisk in FWL indicates that event collapse occurred.
+|  |  | AEE ↓ | 3PE ↓ | 10PE ↓ | 20PE ↓ | FWL ↑ | AEE ↓ | 3PE ↓ | 10PE ↓ | 20PE ↓ | FWL ↑ |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+|  |  | Variance |  |  |  |  | Gradient Magnitude |  |  |  |  |
+| 1 DOF | Ground truth flow | - | - | - | - | 1.05 | - | - | - | - | 1.05 |
+|  | Identity warp | 4.85 | 60.59 | 10.38 | 0.31 | 1.00 | 4.85 | 60.59 | 10.38 | 0.31 | 1.00 |
+|  | No regularizer | 89.34 | 97.30 | 95.42 | 92.39 | *1.90 | 85.77 | 93.96 | 86.24 | 83.45 | *1.87 |
+|  | Whitening [24] | 89.58 | 97.18 | 96.77 | 93.76 | *1.90 | 81.10 | 90.86 | 89.04 | 86.20 | *1.85 |
+|  | Deformation [23] | 4.47 | 52.60 | 5.16 | 0.13 | 1.08 | 3.97 | 48.79 | 3.21 | 0.07 | 1.09 |
+|  | Div. + Def. [23] | 3.30 | 33.09 | 2.61 | 0.48 | 1.20 | 2.85 | 32.34 | 2.44 | 0.03 | 1.17 |
+|  | Ours | 3.17 | 36.65 | 4.01 | 0.10 | 1.16 | 3.02 | 34.47 | 3.40 | 0.07 | 1.17 |
+| 4 DOF | No regularizer | 90.22 | 90.22 | 96.94 | 93.86 | *2.05 | 91.26 | 99.49 | 95.06 | 91.46 | *2.01 |
+|  | Whitening [24] | 90.82 | 99.11 | 98.04 | 95.04 | *2.04 | 88.38 | 98.87 | 92.41 | 88.66 | *2.00 |
+|  | Deformation [23] | 8.13 | 87.46 | 18.53 | 1.09 | 1.03 | 5.25 | 64.79 | 13.18 | 0.37 | 1.15 |
+|  | Div. + Def. [23] | 5.14 | 65.61 | 10.75 | 0.38 | 1.16 | 5.41 | 66.01 | 13.19 | 0.54 | 1.14 |
+|  | Ours | 4.36 | 58.63 | 6.56 | 0.16 | 1.15 | 4.30 | 54.27 | 5.61 | 0.31 | 1.17 |
+
+TABLE 2: Results on the DSEC dataset [42]. Same notation as Table 1.
+|  |  | AEE ↓ | 3PE ↓ | 10PE ↓ | 20PE ↓ | FWL ↑ | AEE ↓ | 3PE ↓ | 10PE ↓ | 20PE ↓ | FWL ↑ |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+|  |  | Variance |  |  |  |  | Gradient Magnitude |  |  |  |  |
+| 1 DOF | Ground truth flow | - | - | - | - | 1.09 | - | - | - | - | 1.09 |
+|  | Identity warp | 5.84 | 60.45 | 16.65 | 3.40 | 1.00 | 5.84 | 60.45 | 16.65 | 3.40 | 1.00 |
+|  | No regularizer | 156.13 | 99.88 | 99.33 | 98.18 | *2.58 | 156.08 | 99.93 | 99.40 | 98.11 | *2.58 |
+|  | Whitening [24] | 156.18 | 99.95 | 99.51 | 98.26 | *2.58 | 156.82 | 99.88 | 99.38 | 98.33 | *2.58 |
+|  | Deformation [23] | 9.01 | 68.96 | 18.86 | 4.77 | 1.40 | 5.79 | 64.02 | 16.11 | 2.75 | 1.36 |
+|  | Div. + Def. [23] | 6.06 | 68.48 | 17.08 | 2.27 | 1.36 | 5.53 | 64.09 | 15.06 | 1.37 | 1.35 |
+|  | Ours | 5.81 | 57.19 | 14.73 | 3.05 | 1.34 | 5.31 | 54.85 | 14.17 | 3.10 | 1.20 |
+| 4 DOF | No regularizer | 157.54 | 99.97 | 99.64 | 98.67 | *2.64 | 157.34 | 99.94 | 99.53 | 98.44 | *2.62 |
+|  | Whitening [24] | 157.73 | 99.97 | 99.66 | 98.71 | *2.60 | 156.12 | 99.91 | 99.26 | 97.93 | *2.61 |
+|  | Deformation [23] | 15.12 | 94.96 | 62.59 | 22.62 | 1.25 | 10.01 | 90.15 | 39.45 | 8.67 | 1.25 |
+|  | Div. + Def. [23] | 10.06 | 90.65 | 40.61 | 8.58 | 1.26 | 10.39 | 91.02 | 41.81 | 9.40 | 1.23 |
+|  | Ours | 11.51 | 91.50 | 42.29 | 11.05 | 1.30 | 9.55 | 88.94 | 35.96 | 7.74 | 1.31 |
 </section>
 
 <passage>
-Tables 1 and 2 report the results of collapse-enabled warp experiments (1 and 4 DOFs) on MVSEC and DSEC, respectively. They report the flow AEE, NPE, and FWL for the two data terms: image variance and the squared magnitude of the IWE gradient (“Gradient Magnitude”). Throughout the experiments, both metrics are considerably high in the results of the original CMax (“No regularizer”) and whitening [24] methods. This indicates that the warp overfits to events (event collapse). On the other hand, our regularizer produces better AEE values and moderately higher FWL than 1. These results clearly show that our regularizer successfully discourages event overfitting while producing sharper IWEs than the identity warp. Our results are competitive with those by [23], and we do not find significant accuracy differences between them.
-
-Qualitative results are shown in Figure 5 (MVSEC and DSEC rows). Our regularizer (last column) provides the best IWEs, which reveal the sharp edges of the scene, while the IWEs without regularizer produce event collapse (second column). Although R in (10) is a scalar, we visualize it as an image to compare it with the area deformation map from [23]. Notice that the area deformation map [23] shows collapse only at pixels with warped events, while our regularizer provides dense maps (even in pixels with no events, corresponding to homogeneous brightness regions) because it is purely geometric, based on the motion parameters.
+TABLE 2: Results on the DSEC dataset [42]. Same notation as Table 1.
+|  |  | AEE ↓ | 3PE ↓ | 10PE ↓ | 20PE ↓ | FWL ↑ | AEE ↓ | 3PE ↓ | 10PE ↓ | 20PE ↓ | FWL ↑ |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+|  |  | Variance |  |  |  |  | Gradient Magnitude |  |  |  |  |
+| 1 DOF | Ground truth flow | - | - | - | - | 1.09 | - | - | - | - | 1.09 |
+|  | Identity warp | 5.84 | 60.45 | 16.65 | 3.40 | 1.00 | 5.84 | 60.45 | 16.65 | 3.40 | 1.00 |
+|  | No regularizer | 156.13 | 99.88 | 99.33 | 98.18 | *2.58 | 156.08 | 99.93 | 99.40 | 98.11 | *2.58 |
+|  | Whitening [24] | 156.18 | 99.95 | 99.51 | 98.26 | *2.58 | 156.82 | 99.88 | 99.38 | 98.33 | *2.58 |
+|  | Deformation [23] | 9.01 | 68.96 | 18.86 | 4.77 | 1.40 | 5.79 | 64.02 | 16.11 | 2.75 | 1.36 |
+|  | Div. + Def. [23] | 6.06 | 68.48 | 17.08 | 2.27 | 1.36 | 5.53 | 64.09 | 15.06 | 1.37 | 1.35 |
+|  | Ours | 5.81 | 57.19 | 14.73 | 3.05 | 1.34 | 5.31 | 54.85 | 14.17 | 3.10 | 1.20 |
+| 4 DOF | No regularizer | 157.54 | 99.97 | 99.64 | 98.67 | *2.64 | 157.34 | 99.94 | 99.53 | 98.44 | *2.62 |
+|  | Whitening [24] | 157.73 | 99.97 | 99.66 | 98.71 | *2.60 | 156.12 | 99.91 | 99.26 | 97.93 | *2.61 |
+|  | Deformation [23] | 15.12 | 94.96 | 62.59 | 22.62 | 1.25 | 10.01 | 90.15 | 39.45 | 8.67 | 1.25 |
+|  | Div. + Def. [23] | 10.06 | 90.65 | 40.61 | 8.58 | 1.26 | 10.39 | 91.02 | 41.81 | 9.40 | 1.23 |
+|  | Ours | 11.51 | 91.50 | 42.29 | 11.05 | 1.30 | 9.55 | 88.94 | 35.96 | 7.74 | 1.31 |
 </passage>
 
 Write one or two plain sentences that situate the passage within the document, so that a search for its topic finds it. Do not restate the passage.
 
 === chunk 33 · model gemma4:e2b ===
 Document title: A Fast Geometric Regularizer to Mitigate Event Collapse in the Contrast Maximization Framework
-Section: 4 EXPERIMENTS > 4.2 Results on Collapse-Enabled Warps
+Section: 4 EXPERIMENTS > 4.3 Runtime Comparison
 
 <section>
-Tables 1 and 2 report the results of collapse-enabled warp experiments (1 and 4 DOFs) on MVSEC and DSEC, respectively. They report the flow AEE, NPE, and FWL for the two data terms: image variance and the squared magnitude of the IWE gradient (“Gradient Magnitude”). Throughout the experiments, both metrics are considerably high in the results of the original CMax (“No regularizer”) and whitening [24] methods. This indicates that the warp overfits to events (event collapse). On the other hand, our regularizer produces better AEE values and moderately higher FWL than 1. These results clearly show that our regularizer successfully discourages event overfitting while producing sharper IWEs than the identity warp. Our results are competitive with those by [23], and we do not find significant accuracy differences between them.
+Table 3 reports the runtime comparison of the methods, notably with respect to the original CMax (“No regularizer”). We use Python (3.9.12) on a CPU (Mac M1 2020, 8 Cores), and average the runtime over 400 trials. The whitening technique [24] is slower than the original CMax (“No regularizer”). The runtime difference is due to an extra SVD step on the events, which is more noticeable (2× slower) in the DSEC dataset than in MVSEC because it uses more events. The “Deformation” regularizer in [23] is also two to three times slower than the original CMax. When both regularizers in [23] are combined (“Div. + Def.”), the runtime becomes even larger. Finally, our regularized approach has almost the same runtime as the original CMax, since its complexity is O(1), thus it is two to four times faster than competing methods.
 
-Qualitative results are shown in Figure 5 (MVSEC and DSEC rows). Our regularizer (last column) provides the best IWEs, which reveal the sharp edges of the scene, while the IWEs without regularizer produce event collapse (second column). Although R in (10) is a scalar, we visualize it as an image to compare it with the area deformation map from [23]. Notice that the area deformation map [23] shows collapse only at pixels with warped events, while our regularizer provides dense maps (even in pixels with no events, corresponding to homogeneous brightness regions) because it is purely geometric, based on the motion parameters.
+Figure 6 visualizes the accuracy and runtime of the methods (on DSEC data). Runtime is reported relative to the “No regularizer” case. It clearly shows that the proposed regularizer is the only effective approach against event collapse that does not compromise the speed of the CMax framework.
 
 TABLE 3: Comparison of runtime (in milliseconds), averaged over 400 trials. MVSEC: 30k events. DSEC: 500k events.
 |  | Var. | Grad. | Var. | Grad. |
@@ -1081,18 +989,14 @@ TABLE 3: Comparison of runtime (in milliseconds), averaged over 400 trials. MVSE
 | Deformation [23] | 20.2 | 21.1 | 304.4 | 307.6 |
 | Div. + Def. [23] | 32.4 | 31.6 | 505.0 | 506.1 |
 | Ours | 7.4 | 8.0 | 111.4 | 113.5 |
+
+Fig. 6: Runtime comparison for the DSEC experiment. Runtime is relative to that of the original CMax (“No regularizer”). Our method has desirable properties: small AEE and runtime.
 </section>
 
 <passage>
-TABLE 3: Comparison of runtime (in milliseconds), averaged over 400 trials. MVSEC: 30k events. DSEC: 500k events.
-|  | Var. | Grad. | Var. | Grad. |
-| --- | --- | --- | --- | --- |
-|  | MVSEC |  | DSEC |  |
-| No regularizer | 7.3 | 7.9 | 111.3 | 112.9 |
-| Whitening [24] | 8.2 | 8.4 | 205.5 | 206.9 |
-| Deformation [23] | 20.2 | 21.1 | 304.4 | 307.6 |
-| Div. + Def. [23] | 32.4 | 31.6 | 505.0 | 506.1 |
-| Ours | 7.4 | 8.0 | 111.4 | 113.5 |
+Table 3 reports the runtime comparison of the methods, notably with respect to the original CMax (“No regularizer”). We use Python (3.9.12) on a CPU (Mac M1 2020, 8 Cores), and average the runtime over 400 trials. The whitening technique [24] is slower than the original CMax (“No regularizer”). The runtime difference is due to an extra SVD step on the events, which is more noticeable (2× slower) in the DSEC dataset than in MVSEC because it uses more events. The “Deformation” regularizer in [23] is also two to three times slower than the original CMax. When both regularizers in [23] are combined (“Div. + Def.”), the runtime becomes even larger. Finally, our regularized approach has almost the same runtime as the original CMax, since its complexity is O(1), thus it is two to four times faster than competing methods.
+
+Figure 6 visualizes the accuracy and runtime of the methods (on DSEC data). Runtime is reported relative to the “No regularizer” case. It clearly shows that the proposed regularizer is the only effective approach against event collapse that does not compromise the speed of the CMax framework.
 </passage>
 
 Write one or two plain sentences that situate the passage within the document, so that a search for its topic finds it. Do not restate the passage.
@@ -1105,38 +1009,58 @@ Section: 4 EXPERIMENTS > 4.3 Runtime Comparison
 Table 3 reports the runtime comparison of the methods, notably with respect to the original CMax (“No regularizer”). We use Python (3.9.12) on a CPU (Mac M1 2020, 8 Cores), and average the runtime over 400 trials. The whitening technique [24] is slower than the original CMax (“No regularizer”). The runtime difference is due to an extra SVD step on the events, which is more noticeable (2× slower) in the DSEC dataset than in MVSEC because it uses more events. The “Deformation” regularizer in [23] is also two to three times slower than the original CMax. When both regularizers in [23] are combined (“Div. + Def.”), the runtime becomes even larger. Finally, our regularized approach has almost the same runtime as the original CMax, since its complexity is O(1), thus it is two to four times faster than competing methods.
 
 Figure 6 visualizes the accuracy and runtime of the methods (on DSEC data). Runtime is reported relative to the “No regularizer” case. It clearly shows that the proposed regularizer is the only effective approach against event collapse that does not compromise the speed of the CMax framework.
+
+TABLE 3: Comparison of runtime (in milliseconds), averaged over 400 trials. MVSEC: 30k events. DSEC: 500k events.
+|  | Var. | Grad. | Var. | Grad. |
+| --- | --- | --- | --- | --- |
+|  | MVSEC |  | DSEC |  |
+| No regularizer | 7.3 | 7.9 | 111.3 | 112.9 |
+| Whitening [24] | 8.2 | 8.4 | 205.5 | 206.9 |
+| Deformation [23] | 20.2 | 21.1 | 304.4 | 307.6 |
+| Div. + Def. [23] | 32.4 | 31.6 | 505.0 | 506.1 |
+| Ours | 7.4 | 8.0 | 111.4 | 113.5 |
+
+Fig. 6: Runtime comparison for the DSEC experiment. Runtime is relative to that of the original CMax (“No regularizer”). Our method has desirable properties: small AEE and runtime.
 </section>
 
 <passage>
-Table 3 reports the runtime comparison of the methods, notably with respect to the original CMax (“No regularizer”). We use Python (3.9.12) on a CPU (Mac M1 2020, 8 Cores), and average the runtime over 400 trials. The whitening technique [24] is slower than the original CMax (“No regularizer”). The runtime difference is due to an extra SVD step on the events, which is more noticeable (2× slower) in the DSEC dataset than in MVSEC because it uses more events. The “Deformation” regularizer in [23] is also two to three times slower than the original CMax. When both regularizers in [23] are combined (“Div. + Def.”), the runtime becomes even larger. Finally, our regularized approach has almost the same runtime as the original CMax, since its complexity is O(1), thus it is two to four times faster than competing methods.
-
-Figure 6 visualizes the accuracy and runtime of the methods (on DSEC data). Runtime is reported relative to the “No regularizer” case. It clearly shows that the proposed regularizer is the only effective approach against event collapse that does not compromise the speed of the CMax framework.
+TABLE 3: Comparison of runtime (in milliseconds), averaged over 400 trials. MVSEC: 30k events. DSEC: 500k events.
+|  | Var. | Grad. | Var. | Grad. |
+| --- | --- | --- | --- | --- |
+|  | MVSEC |  | DSEC |  |
+| No regularizer | 7.3 | 7.9 | 111.3 | 112.9 |
+| Whitening [24] | 8.2 | 8.4 | 205.5 | 206.9 |
+| Deformation [23] | 20.2 | 21.1 | 304.4 | 307.6 |
+| Div. + Def. [23] | 32.4 | 31.6 | 505.0 | 506.1 |
+| Ours | 7.4 | 8.0 | 111.4 | 113.5 |
 </passage>
 
 Write one or two plain sentences that situate the passage within the document, so that a search for its topic finds it. Do not restate the passage.
 
 === chunk 35 · model gemma4:e2b ===
 Document title: A Fast Geometric Regularizer to Mitigate Event Collapse in the Contrast Maximization Framework
-Section: 4 EXPERIMENTS > 4.4 Results on Well-Posed Warps
+Section: 4 EXPERIMENTS > 4.3 Runtime Comparison
 
 <section>
-To confirm that the proposed regularizer does not harm well-posed warps (e.g., 3-DOF rotational motion), we report results on the ECD dataset in Table 4. We use the variance as data fidelity and the Adam optimizer. In both rotational sequences, the results of “No regularizer” and ours produce very similar RMS and FWL values. This is because R values are small and do not affect the landscape of the objective function. As qualitatively shown in Figure 5, for the 3 DOF experiments the absolute values of $\mathcal{R}_{\mathbf{x}(0)}$ are approximately less than 0.1, while for the collapse-enabled warps they are larger than 10 (i.e., two orders of magnitude difference).
+Table 3 reports the runtime comparison of the methods, notably with respect to the original CMax (“No regularizer”). We use Python (3.9.12) on a CPU (Mac M1 2020, 8 Cores), and average the runtime over 400 trials. The whitening technique [24] is slower than the original CMax (“No regularizer”). The runtime difference is due to an extra SVD step on the events, which is more noticeable (2× slower) in the DSEC dataset than in MVSEC because it uses more events. The “Deformation” regularizer in [23] is also two to three times slower than the original CMax. When both regularizers in [23] are combined (“Div. + Def.”), the runtime becomes even larger. Finally, our regularized approach has almost the same runtime as the original CMax, since its complexity is O(1), thus it is two to four times faster than competing methods.
+
+Figure 6 visualizes the accuracy and runtime of the methods (on DSEC data). Runtime is reported relative to the “No regularizer” case. It clearly shows that the proposed regularizer is the only effective approach against event collapse that does not compromise the speed of the CMax framework.
+
+TABLE 3: Comparison of runtime (in milliseconds), averaged over 400 trials. MVSEC: 30k events. DSEC: 500k events.
+|  | Var. | Grad. | Var. | Grad. |
+| --- | --- | --- | --- | --- |
+|  | MVSEC |  | DSEC |  |
+| No regularizer | 7.3 | 7.9 | 111.3 | 112.9 |
+| Whitening [24] | 8.2 | 8.4 | 205.5 | 206.9 |
+| Deformation [23] | 20.2 | 21.1 | 304.4 | 307.6 |
+| Div. + Def. [23] | 32.4 | 31.6 | 505.0 | 506.1 |
+| Ours | 7.4 | 8.0 | 111.4 | 113.5 |
 
 Fig. 6: Runtime comparison for the DSEC experiment. Runtime is relative to that of the original CMax (“No regularizer”). Our method has desirable properties: small AEE and runtime.
-
-TABLE 4: Results on ECD dataset [46].
-|  | RMS ↓ | FWL ↑ | RMS ↓ | FWL ↑ |
-| --- | --- | --- | --- | --- |
-|  | boxes rot |  | dynamic rot |  |
-| Ground truth pose | - | 1.559 | - | 1.414 |
-| No regularizer | 8.858 | 1.562 | 4.823 | 1.420 |
-| Deformation [23] | 8.664 | 1.561 | 4.822 | 1.420 |
-| Div. + Def. [23] | 6.885 | 1.562 | 4.822 | 1.420 |
-| Ours | 6.877 | 1.562 | 4.822 | 1.420 |
 </section>
 
 <passage>
-To confirm that the proposed regularizer does not harm well-posed warps (e.g., 3-DOF rotational motion), we report results on the ECD dataset in Table 4. We use the variance as data fidelity and the Adam optimizer. In both rotational sequences, the results of “No regularizer” and ours produce very similar RMS and FWL values. This is because R values are small and do not affect the landscape of the objective function. As qualitatively shown in Figure 5, for the 3 DOF experiments the absolute values of $\mathcal{R}_{\mathbf{x}(0)}$ are approximately less than 0.1, while for the collapse-enabled warps they are larger than 10 (i.e., two orders of magnitude difference).
+Fig. 6: Runtime comparison for the DSEC experiment. Runtime is relative to that of the original CMax (“No regularizer”). Our method has desirable properties: small AEE and runtime.
 </passage>
 
 Write one or two plain sentences that situate the passage within the document, so that a search for its topic finds it. Do not restate the passage.
@@ -1148,8 +1072,6 @@ Section: 4 EXPERIMENTS > 4.4 Results on Well-Posed Warps
 <section>
 To confirm that the proposed regularizer does not harm well-posed warps (e.g., 3-DOF rotational motion), we report results on the ECD dataset in Table 4. We use the variance as data fidelity and the Adam optimizer. In both rotational sequences, the results of “No regularizer” and ours produce very similar RMS and FWL values. This is because R values are small and do not affect the landscape of the objective function. As qualitatively shown in Figure 5, for the 3 DOF experiments the absolute values of $\mathcal{R}_{\mathbf{x}(0)}$ are approximately less than 0.1, while for the collapse-enabled warps they are larger than 10 (i.e., two orders of magnitude difference).
 
-Fig. 6: Runtime comparison for the DSEC experiment. Runtime is relative to that of the original CMax (“No regularizer”). Our method has desirable properties: small AEE and runtime.
-
 TABLE 4: Results on ECD dataset [46].
 |  | RMS ↓ | FWL ↑ | RMS ↓ | FWL ↑ |
 | --- | --- | --- | --- | --- |
@@ -1162,7 +1084,7 @@ TABLE 4: Results on ECD dataset [46].
 </section>
 
 <passage>
-Fig. 6: Runtime comparison for the DSEC experiment. Runtime is relative to that of the original CMax (“No regularizer”). Our method has desirable properties: small AEE and runtime.
+To confirm that the proposed regularizer does not harm well-posed warps (e.g., 3-DOF rotational motion), we report results on the ECD dataset in Table 4. We use the variance as data fidelity and the Adam optimizer. In both rotational sequences, the results of “No regularizer” and ours produce very similar RMS and FWL values. This is because R values are small and do not affect the landscape of the objective function. As qualitatively shown in Figure 5, for the 3 DOF experiments the absolute values of $\mathcal{R}_{\mathbf{x}(0)}$ are approximately less than 0.1, while for the collapse-enabled warps they are larger than 10 (i.e., two orders of magnitude difference).
 </passage>
 
 Write one or two plain sentences that situate the passage within the document, so that a search for its topic finds it. Do not restate the passage.
@@ -1173,8 +1095,6 @@ Section: 4 EXPERIMENTS > 4.4 Results on Well-Posed Warps
 
 <section>
 To confirm that the proposed regularizer does not harm well-posed warps (e.g., 3-DOF rotational motion), we report results on the ECD dataset in Table 4. We use the variance as data fidelity and the Adam optimizer. In both rotational sequences, the results of “No regularizer” and ours produce very similar RMS and FWL values. This is because R values are small and do not affect the landscape of the objective function. As qualitatively shown in Figure 5, for the 3 DOF experiments the absolute values of $\mathcal{R}_{\mathbf{x}(0)}$ are approximately less than 0.1, while for the collapse-enabled warps they are larger than 10 (i.e., two orders of magnitude difference).
-
-Fig. 6: Runtime comparison for the DSEC experiment. Runtime is relative to that of the original CMax (“No regularizer”). Our method has desirable properties: small AEE and runtime.
 
 TABLE 4: Results on ECD dataset [46].
 |  | RMS ↓ | FWL ↑ | RMS ↓ | FWL ↑ |

@@ -46,7 +46,8 @@ flowchart LR
    heading depth from numbering),
    builds atomic units (equation groups, theorem-like statements, lists,
    tables as Markdown, figure captions, code), packs them inside one section,
-   and resolves in-text references to equations, figures and tables.
+   resolves in-text references to equations, figures and tables, and gives a
+   figure or table mentioned in one chunk to that chunk.
 4. **Enrichment** (optional, `[enrichment.TARGET]`) asks the OpenAI-compatible
    chat model each target names (`[models.NAME]`) for a situating note per
    chunk (`context`) and a description per equation run, figure (from its

@@ -7,27 +7,19 @@ expression: text
 system prompt:
 You describe the equations, figures and tables of scientific documents for a search index. Answer in plain sentences: no preamble, no list, no Markdown and no LaTeX.
 
-=== Table 1 (element 18) · chunk 23 · model gemma4:e2b ===
+=== Table 1 (element 19) · chunk 30 · model gemma4:e2b ===
 Document title: A Fast Geometric Regularizer to Mitigate Event Collapse in the Contrast Maximization Framework
-Section: 3 METHODOLOGY > 3.3 Proposed Motion-based Regularizer > 3.3.3 Well-posed warp with 3 DOFs
+Section: 4 EXPERIMENTS > 4.2 Results on Collapse-Enabled Warps
 Element: Table 1
 
 <context>
-ion. Similar to (10), (15) does not depend on the events. However, in contrast to (10), (15) is spatially varying, providing an aggregated deformation map: it is smaller in the center of the image and larger (in absolute value) in the periphery. The computational complexity of R is $O(N_{p})$ , which can be further reduced if only a subset of the pixels is used.
+Tables 1 and 2 report the results of collapse-enabled warp experiments (1 and 4 DOFs) on MVSEC and DSEC, respectively. They report the flow AEE, NPE, and FWL for the two data terms: image variance and the squared magnitude of the IWE gradient (“Gradient Magnitude”). Throughout the experiments, both metrics are considerably high in the results of the original CMax (“No regularizer”) and whitening [24] methods. This indicates that the warp overfits to events (event collapse). On the other hand, our regularizer produces better AEE values and moderately higher FWL than 1. These results clearly show that our regularizer successfully discourages event overfitting while producing sharper IWEs than the identity warp. Our results are competitive with those by [23], and we do not find significant accuracy differences between them.
 
-Although 3-DOF rotations involve small deformations, their values (14) are considerably smaller than those of collapse-enabled warps like (6), and R does not affect the accuracy of the angular velocity estimation (as Section 4.4 will show). Also, pure rotations around the Z axis $\omega =$ $(0,0,\omega_{z})^{\top}$ do not change the area, as expected, resulting in $\mathcal{R}=0$
+Qualitative results are shown in Figure 5 (MVSEC and DSEC rows). Our regularizer (last column) provides the best IWEs, which reveal the sharp edges of the scene, while the IWEs without regularizer produce event collapse (second column). Although R in (10) is a scalar, we visualize it as an image to compare it with the area deformation map from [23]. Notice that the area deformation map [23] shows collapse only at pixels with warped events, while our regularizer provides dense maps (even in pixels with no events, corresponding to homogeneous brightness regions) because it is purely geometric, based on the motion parameters.
 
 [Table 1]
 
-TABLE 2: Results on the DSEC dataset [42]. Same notation as Table 1.
-|  |  | AEE ↓ | 3PE ↓ | 10PE ↓ | 20PE ↓ | FWL ↑ | AEE ↓ | 3PE ↓ | 10PE ↓ | 20PE ↓ | FWL ↑ |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-|  |  | Variance |  |  |  |  | Gradient Magnitude |  |  |  |  |
-| 1 DOF | Ground truth flow | - | - | - | - | 1.09 | - | - | - | - | 1.09 |
-|  | Identity warp | 5.84 | 60.45 | 16.65 | 3.40 | 1.00 | 5.84 | 60.45 | 16.65 | 3.40 | 1.00 |
-|  | No regularizer | 156.13 | 99.88 | 99.33 | 98.18 | *2.58 | 156.08 | 99.93 | 99.40 | 98.11 | *2.58 |
-|  | Whitening [24] | 156.18 | 99.95 | 99.51 | 98.26 | *2.58 | 156.82 | 99.88 | 99.38 | 98.33 | *2.58 |
-|  | Deformation [23] | 9.01 | 68.96 | 18.86 | 4.77 | 1.40 | 
+[Table 2]
 </context>
 
 <table>
@@ -51,28 +43,17 @@ TABLE 1: Results on the MVSEC dataset [41]. The best values per column per group
 
 Say what the table compares: what its rows and columns are, the quantities it reports, and its main finding. At most three sentences.
 
-=== Table 2 (element 19) · chunk 24 · model gemma4:e2b ===
+=== Table 2 (element 20) · chunk 30 · model gemma4:e2b ===
 Document title: A Fast Geometric Regularizer to Mitigate Event Collapse in the Contrast Maximization Framework
-Section: 3 METHODOLOGY > 3.3 Proposed Motion-based Regularizer > 3.3.3 Well-posed warp with 3 DOFs
+Section: 4 EXPERIMENTS > 4.2 Results on Collapse-Enabled Warps
 Element: Table 2
 
 <context>
-n per group are in bold, and the second best are underlined. An asterisk in FWL indicates that event collapse occurred.
-|  |  | AEE ↓ | 3PE ↓ | 10PE ↓ | 20PE ↓ | FWL ↑ | AEE ↓ | 3PE ↓ | 10PE ↓ | 20PE ↓ | FWL ↑ |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-|  |  | Variance |  |  |  |  | Gradient Magnitude |  |  |  |  |
-| 1 DOF | Ground truth flow | - | - | - | - | 1.05 | - | - | - | - | 1.05 |
-|  | Identity warp | 4.85 | 60.59 | 10.38 | 0.31 | 1.00 | 4.85 | 60.59 | 10.38 | 0.31 | 1.00 |
-|  | No regularizer | 89.34 | 97.30 | 95.42 | 92.39 | *1.90 | 85.77 | 93.96 | 86.24 | 83.45 | *1.87 |
-|  | Whitening [24] | 89.58 | 97.18 | 96.77 | 93.76 | *1.90 | 81.10 | 90.86 | 89.04 | 86.20 | *1.85 |
-|  | Deformation [23] | 4.47 | 52.60 | 5.16 | 0.13 | 1.08 | 3.97 | 48.79 | 3.21 | 0.07 | 1.09 |
-|  | Div. + Def. [23] | 3.30 | 33.09 | 2.61 | 0.48 | 1.20 | 2.85 | 32.34 | 2.44 | 0.03 | 1.17 |
-|  | Ours | 3.17 | 36.65 | 4.01 | 0.10 | 1.16 | 3.02 | 34.47 | 3.40 | 0.07 | 1.17 |
-| 4 DOF | No regularizer | 90.22 | 90.22 | 96.94 | 93.86 | *2.05 | 91.26 | 99.49 | 95.06 | 91.46 | *2.01 |
-|  | Whitening [24] | 90.82 | 99.11 | 98.04 | 95.04 | *2.04 | 88.38 | 98.87 | 92.41 | 88.66 | *2.00 |
-|  | Deformation [23] | 8.13 | 87.46 | 18.53 | 1.09 | 1.03 | 5.25 | 64.79 | 13.18 | 0.37 | 1.15 |
-|  | Div. + Def. [23] | 5.14 | 65.61 | 10.75 | 0.38 | 1.16 | 5.41 | 66.01 | 13.19 | 0.54 | 1.14 |
-|  | Ours | 4.36 | 58.63 | 6.56 | 0.16 | 1.15 | 4.30 | 54.27 | 5.61 | 0.31 | 1.17 |
+Tables 1 and 2 report the results of collapse-enabled warp experiments (1 and 4 DOFs) on MVSEC and DSEC, respectively. They report the flow AEE, NPE, and FWL for the two data terms: image variance and the squared magnitude of the IWE gradient (“Gradient Magnitude”). Throughout the experiments, both metrics are considerably high in the results of the original CMax (“No regularizer”) and whitening [24] methods. This indicates that the warp overfits to events (event collapse). On the other hand, our regularizer produces better AEE values and moderately higher FWL than 1. These results clearly show that our regularizer successfully discourages event overfitting while producing sharper IWEs than the identity warp. Our results are competitive with those by [23], and we do not find significant accuracy differences between them.
+
+Qualitative results are shown in Figure 5 (MVSEC and DSEC rows). Our regularizer (last column) provides the best IWEs, which reveal the sharp edges of the scene, while the IWEs without regularizer produce event collapse (second column). Although R in (10) is a scalar, we visualize it as an image to compare it with the area deformation map from [23]. Notice that the area deformation map [23] shows collapse only at pixels with warped events, while our regularizer provides dense maps (even in pixels with no events, corresponding to homogeneous brightness regions) because it is purely geometric, based on the motion parameters.
+
+[Table 1]
 
 [Table 2]
 </context>
@@ -100,15 +81,17 @@ Say what the table compares: what its rows and columns are, the quantities it re
 
 === Table 3 (element 21) · chunk 33 · model gemma4:e2b ===
 Document title: A Fast Geometric Regularizer to Mitigate Event Collapse in the Contrast Maximization Framework
-Section: 4 EXPERIMENTS > 4.2 Results on Collapse-Enabled Warps
+Section: 4 EXPERIMENTS > 4.3 Runtime Comparison
 Element: Table 3
 
 <context>
-Tables 1 and 2 report the results of collapse-enabled warp experiments (1 and 4 DOFs) on MVSEC and DSEC, respectively. They report the flow AEE, NPE, and FWL for the two data terms: image variance and the squared magnitude of the IWE gradient (“Gradient Magnitude”). Throughout the experiments, both metrics are considerably high in the results of the original CMax (“No regularizer”) and whitening [24] methods. This indicates that the warp overfits to events (event collapse). On the other hand, our regularizer produces better AEE values and moderately higher FWL than 1. These results clearly show that our regularizer successfully discourages event overfitting while producing sharper IWEs than the identity warp. Our results are competitive with those by [23], and we do not find significant accuracy differences between them.
+Table 3 reports the runtime comparison of the methods, notably with respect to the original CMax (“No regularizer”). We use Python (3.9.12) on a CPU (Mac M1 2020, 8 Cores), and average the runtime over 400 trials. The whitening technique [24] is slower than the original CMax (“No regularizer”). The runtime difference is due to an extra SVD step on the events, which is more noticeable (2× slower) in the DSEC dataset than in MVSEC because it uses more events. The “Deformation” regularizer in [23] is also two to three times slower than the original CMax. When both regularizers in [23] are combined (“Div. + Def.”), the runtime becomes even larger. Finally, our regularized approach has almost the same runtime as the original CMax, since its complexity is O(1), thus it is two to four times faster than competing methods.
 
-Qualitative results are shown in Figure 5 (MVSEC and DSEC rows). Our regularizer (last column) provides the best IWEs, which reveal the sharp edges of the scene, while the IWEs without regularizer produce event collapse (second column). Although R in (10) is a scalar, we visualize it as an image to compare it with the area deformation map from [23]. Notice that the area deformation map [23] shows collapse only at pixels with warped events, while our regularizer provides dense maps (even in pixels with no events, corresponding to homogeneous brightness regions) because it is purely geometric, based on the motion parameters.
+Figure 6 visualizes the accuracy and runtime of the methods (on DSEC data). Runtime is reported relative to the “No regularizer” case. It clearly shows that the proposed regularizer is the only effective approach against event collapse that does not compromise the speed of the CMax framework.
 
 [Table 3]
+
+[Figure 6]
 </context>
 
 <table>
@@ -125,15 +108,13 @@ TABLE 3: Comparison of runtime (in milliseconds), averaged over 400 trials. MVSE
 
 Say what the table compares: what its rows and columns are, the quantities it reports, and its main finding. At most three sentences.
 
-=== Table 4 (element 23) · chunk 37 · model gemma4:e2b ===
+=== Table 4 (element 23) · chunk 36 · model gemma4:e2b ===
 Document title: A Fast Geometric Regularizer to Mitigate Event Collapse in the Contrast Maximization Framework
 Section: 4 EXPERIMENTS > 4.4 Results on Well-Posed Warps
 Element: Table 4
 
 <context>
 To confirm that the proposed regularizer does not harm well-posed warps (e.g., 3-DOF rotational motion), we report results on the ECD dataset in Table 4. We use the variance as data fidelity and the Adam optimizer. In both rotational sequences, the results of “No regularizer” and ours produce very similar RMS and FWL values. This is because R values are small and do not affect the landscape of the objective function. As qualitatively shown in Figure 5, for the 3 DOF experiments the absolute values of $\mathcal{R}_{\mathbf{x}(0)}$ are approximately less than 0.1, while for the collapse-enabled warps they are larger than 10 (i.e., two orders of magnitude difference).
-
-Fig. 6: Runtime comparison for the DSEC experiment. Runtime is relative to that of the original CMax (“No regularizer”). Our method has desirable properties: small AEE and runtime.
 
 [Table 4]
 </context>

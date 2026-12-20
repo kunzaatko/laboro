@@ -62,3 +62,40 @@ Every payload path of a filter field SHALL have a payload index of its field's t
 #### Scenario: Existing collection
 - **WHEN** `index sync` runs against a collection created before these indexes
 - **THEN** the missing indexes are created and no attachment is re-embedded
+
+### Requirement: Cross-references SHALL be resolved within the document
+In-text references to equations, figures and tables that exist in the same document SHALL be recorded in `chunk.references` as `{kind, label, page, text}`, at most 8 per chunk, skipping objects inside the chunk itself. The field SHALL be omitted when empty.
+
+#### Scenario: Labels
+- **WHEN** a document is chunked
+- **THEN** equations are labelled by `\tag{N}`, and figures and tables by captions starting `Figure N`, `Fig. N` or `Table N` (case-insensitive)
+- **AND** a reference's `text` is the equation LaTeX or the caption, truncated to 500 characters
+
+#### Scenario: Equation reference
+- **WHEN** a chunk says "substituting Eq. (3) gives" and equation `\tag{3}` is on another page
+- **THEN** `chunk.references` contains `{kind: "equation", label: "3", page, text}` with that equation's LaTeX
+
+#### Scenario: Lists and forms without a period
+- **WHEN** a chunk says "Tables 1 and 2", "Figs. 3–5", "Fig 2" and "Eq 10", and the document has equations `\tag{10a}` and `\tag{10b}`
+- **THEN** `chunk.references` names Tables 1 and 2, Figures 3, 4 and 5, Figure 2 and Equations 10a and 10b
+
+#### Scenario: Unknown label
+- **WHEN** a chunk mentions "Figure 9" and no caption starts with "Figure 9"
+- **THEN** no reference is recorded
+
+## ADDED Requirements
+
+### Requirement: Figures and tables SHALL belong to the chunk that mentions them
+A figure or table mentioned in the prose of exactly one chunk (not in a bibliography, caption or table) SHALL be held by that chunk: its point's `index.chunk_id` and `element.heading_path`, and that chunk's `element_descriptions`. The chunk it stood in SHALL keep its text and follow that chunk, under its heading path. Equations, and elements mentioned in no or several chunks, SHALL stay where they stand.
+
+#### Scenario: Table placed on another page
+- **WHEN** Table 1 floats to page 5 under "3.3.3" and only a chunk of "4.2" mentions it ("Tables 1 and 2 report the results")
+- **THEN** Table 1's element point carries that chunk's ID and heading path, and the table's chunk follows that chunk with the heading path of "4.2"
+
+#### Scenario: Mentioned in two chunks
+- **WHEN** Figure 5 is mentioned in chunks of sections 4.2 and 4.4
+- **THEN** its element point keeps the chunk of its caption
+
+#### Scenario: Mention in another caption
+- **WHEN** Table 2's caption says "Same notation as Table 1"
+- **THEN** that mention does not count for Table 1

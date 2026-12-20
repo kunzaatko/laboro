@@ -401,6 +401,9 @@ fn render_elements(chunks: &[Chunk]) -> String {
             let _ = writeln!(out, "image: {image}");
         }
         let _ = writeln!(out, "preceding: {}", element.preceding);
+        for mention in &element.mentions {
+            let _ = writeln!(out, "mention: {mention}");
+        }
         let _ = writeln!(out, "---\n{}", element.content);
     }
     out

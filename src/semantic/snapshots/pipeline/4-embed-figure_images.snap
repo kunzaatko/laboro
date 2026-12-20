@@ -4,7 +4,7 @@ expression: text
 ---
 figure level, image, embedded by [embeddings.images] (model image-embedding, document prefix ""); 12 points
 
-=== Figure 1 (element 7) · chunk 10 ===
+=== Figure 1 (element 0) · chunk 7 ===
 <image images/page_2_image_8.jpg>
 
 === Figure 2 (element 12) · chunk 15 ===
@@ -16,7 +16,7 @@ figure level, image, embedded by [embeddings.images] (model image-embedding, doc
 === Figure 4 (element 17) · chunk 23 ===
 <image images/page_8_image_8.jpg>
 
-=== Figure 5 (element 22) · chunk 28 ===
+=== Figure 5 (element 20) · chunk 26 ===
 <image images/page_10_image_2.jpg>
 
 === Figure 6 (element 23) · chunk 31 ===
@@ -28,14 +28,14 @@ figure level, image, embedded by [embeddings.images] (model image-embedding, doc
 === Figure 8 (element 25) · chunk 35 ===
 <image images/page_13_image_2.jpg>
 
-=== Figure 9 (element 26) · chunk 38 ===
-<image images/page_14_image_0.jpg>
-
-=== Figure 10 (element 27) · chunk 39 ===
+=== Figure 10 (element 26) · chunk 37 ===
 <image images/page_15_chart_2.jpg>
 
-=== Figure 11 (element 28) · chunk 41 ===
+=== Figure 11 (element 27) · chunk 37 ===
 <image images/page_16_chart_4.jpg>
+
+=== Figure 9 (element 28) · chunk 40 ===
+<image images/page_14_image_0.jpg>
 
 === Figure 12 (element 29) · chunk 43 ===
 <image images/page_17_chart_2.jpg>
