@@ -170,8 +170,9 @@ headings and chunk text of each candidate.
 2026-12-19. One index (`standard` tier, default chunking) holding chunk and
 element vectors of the 7 papers: 372 chunks, 57 equations, 57 figures and 12
 tables. Every dense vector uses `qwen3-embedding:0.6b`, with title and
-headings as context; element descriptions come from the `elements` enrichment
-target with `gemma4:e2b` (126 requests, about 15 minutes on a laptop CPU).
+headings as context; element descriptions come from the phase 1 `elements`
+enrichment target (now the `equations`, `figures` and `tables` targets) with
+`gemma4:e2b` (126 requests, about 15 minutes on a laptop CPU).
 Profiles were scored in one `index eval --all-profiles` run; latency is
 39 ± 3 ms for all of them.*
 
@@ -235,7 +236,7 @@ descriptions as above. Element vectors: equations dense over description and
 LaTeX with headings and the preceding sentence as context, plus BM25 over the
 LaTeX; figures and tables dense over description and content. Each element
 prefetch takes 20 candidates next to the baseline's two chunk prefetches of 50.
-No rerank: no local reranker was available. Two runs.*
+No rerank (see [Rerank](#rerank) for the same profiles reranked). Two runs.*
 
 A profile with element prefetches now returns the chunk that holds a matched
 element (see [Search](search.md#equations-figures-and-tables)), so a hit counts
@@ -264,6 +265,78 @@ Values are run 1 / run 2 where they differ.
   notation queries down to 0.333 and the overall recall@1 to 0.583.
 - Element prefetches stay commented out in the sample configuration until a
   larger query set (see [Evaluation](evaluation.md)) shows a difference.
+
+### Rerank
+
+*Source: `hierarchical-points` change, task 3.5, 2026-12-20. The index and
+queries of the grouped element search above; Cohere Rerank 5 through
+OpenRouter over 50 grouped candidates, reading title, headings, text and
+element descriptions. Two runs; the reranked profiles ranked every query the
+same in both.*
+
+| Profile | recall@1 | recall@5 | recall@10 | MRR | nDCG@10 | latency (mean) | cost per query |
+|---|---|---|---|---|---|---|---|
+| baseline (chunks, dense + BM25) | 0.625 / 0.646 | 0.979 | 0.979 | 0.784 / 0.794 | 0.832 / 0.840 | 37 ms | – |
+| + all four element prefetches | 0.625 / 0.604 | 0.958 | 0.979 | 0.778 / 0.768 | 0.828 / 0.820 | 41 ms | – |
+| baseline, Rerank 5 Fast | 0.938 | **1.000** | **1.000** | 0.965 | 0.974 | 0.6–0.7 s | $0.0003 |
+| baseline, Rerank 5 Pro | **0.979** | **1.000** | **1.000** | **0.990** | **0.992** | 0.8 s | $0.0008 |
+| + element prefetches, Rerank 5 Pro | **0.979** | **1.000** | **1.000** | **0.990** | **0.992** | 0.8 s | $0.001 |
+
+- **A hosted cross-encoder is the largest gain measured**: recall@1 from
+  about 0.63 to 0.98, every query in the top 5, at under a second and a tenth
+  of a cent per query. The local `bge-reranker-v2-m3` of the
+  [retrieval profiles](#retrieval-profiles) reached 0.81 in about 8 seconds.
+- **With rerank, element prefetches change nothing**: the passage is already
+  among the 50 chunk candidates, and the reranker reads the element
+  descriptions folded into its text.
+- 47 of the 48 queries are at rank 1: the query set is too easy to tell
+  reranked setups apart.
+
+### Enrichment per target
+
+*Source: `hierarchical-points` change, phase 4, 2026-12-20. The papers and
+queries above, re-indexed with the four enrichment targets on
+`deepseek-v4.1-flash` (Neuralwatt, `reasoning_effort = "none"`; figures
+described from their images). Chunk vectors with title and headings, plus
+`element_descriptions`, `enrichment` (the `context` note) or both, each in a
+dense + BM25 profile. Two runs.*
+
+| Chunk vector context (dense + BM25) | recall@1 | recall@5 | MRR | nDCG@10 |
+|---|---|---|---|---|
+| title, headings | 0.667 | 0.979 | 0.805 | 0.848 |
+| + `enrichment` | 0.688 / 0.708 | 0.979 | 0.822 / 0.833 | 0.868 / 0.875 |
+| + `element_descriptions` | 0.750 | 0.979 | 0.851 | 0.889 |
+| + both | **0.771** | **1.000** | **0.870** | **0.903** |
+| + both, with the four element prefetches | 0.688 / 0.729 | 0.938 | 0.814 / 0.835 | 0.860 / 0.876 |
+
+- **Folding element descriptions into the chunk** is what helps, on equation,
+  figure and table queries alike, without hurting the others; the context note
+  adds about one query.
+- **The model matters little**: these descriptions score like `gemma4:e2b`'s
+  in the [element points](#element-points) measurement, and `glm-5.3-flash`'s
+  figure descriptions like deepseek's. The hosted model enriched the eight
+  papers in about two minutes for $0.074 (445 requests), where a laptop took
+  hours.
+
+### Figure image vectors
+
+*Source: `hierarchical-points` change, phase 5, 2026-12-20. The index above
+plus a figure image vector through `cohere/embed-5-fast` on OpenRouter (57
+figures, 28.7K image tokens, $0.011). Two runs.*
+
+| Profile | recall@1 | figure recall@1 | table recall@1 | MRR |
+|---|---|---|---|---|
+| chunks + element prefetches | 0.625 | 0.500 | 0.600 | 0.770 / 0.768 |
+| + image prefetch, next to the figure text prefetch | 0.479 / 0.458 | 0.875 / 0.750 | 0.000 | 0.673 / 0.659 |
+| image prefetch instead of the figure text prefetch | 0.604 / 0.625 | 0.500 | 0.600 | 0.765 / 0.775 |
+| folded chunks | 0.729 / 0.771 | 0.500 / 0.625 | 0.800 | 0.850 / 0.870 |
+| folded chunks + image prefetch | 0.750 / 0.792 | 0.500 / 0.750 | 0.800 | 0.858 / 0.879 |
+
+- **Two prefetches of one figure point add up** in fusion and push figures
+  above the passages every other question wants: tables fell to 0.
+- **The image alone added nothing** here, where every figure has a caption and
+  a description made from its image; reranked, every variant ranked alike. A
+  query embedding through OpenRouter added about 200 ms per search.
 
 ### Chunking
 
@@ -352,7 +425,9 @@ recorded in the README on 2026-12-15).*
 | `equations`, `gemma4:latest` | 0.667 | 1.000 | 0.798 | 0.758 | 23 min |
 | `context`, `gemma4:e2b` | 0.688 | 1.000 | 0.810 | 0.751 | 124 min |
 
-All differences are within one query, so enrichment stays off by default. In
+All differences are within one query, so enrichment stays off by default.
+These are the former chunk-level targets; element descriptions folded into the
+chunk did help (see [Enrichment per target](#enrichment-per-target)). In
 the earlier chunking evaluation, `context` plus `equations` with `gemma4:e2b`
 cost about 25 s per request on a laptop (158 chunks took 65 minutes). It
 recovered hard equation queries under dense search but moved seven rank-1 hits

@@ -24,7 +24,7 @@ use thiserror::Error;
 
 pub(crate) use self::grammar::McpTransport;
 use self::grammar::{RootRaw, ZoteroRaw};
-use crate::semantic::enrich::EnrichmentConfig;
+use crate::semantic::enrich::{ChatModel, EnrichmentConfig, Target, TargetConfig};
 use crate::semantic::mineru::chunker::ChunkingConfig;
 use crate::semantic::mineru::{MineruConfig, ParseTimeout};
 use crate::semantic::profiles::{IndexConfig, Profiles, RetrievalConfig};
@@ -122,6 +122,8 @@ pub(crate) struct ResolvedConfig {
     mineru: MineruConfig,
     chunking: ChunkingConfig,
     profiles: Profiles,
+    /// `[models.*]`, by name.
+    models: BTreeMap<String, ChatModel>,
     enrichment: Option<EnrichmentConfig>,
     qdrant: QdrantConfig,
     translator: TranslatorConfig,
@@ -269,14 +271,21 @@ impl ResolvedConfig {
         required_secret(&format!("rerankers.{name}.api_key_env"), env)
     }
 
-    /// The `[enrichment]` settings; `None` while the namespace is absent (enrichment disabled).
+    /// The `[enrichment.*]` targets; `None` without any (enrichment disabled).
     pub(crate) fn enrichment(&self) -> Option<EnrichmentConfig> {
         self.enrichment.clone()
     }
 
-    /// Resolves the optional enrichment bearer key (see [`Self::mineru_api_key`]).
-    pub(crate) fn enrichment_api_key(&self) -> Result<Option<SecretString>, ConfigError> {
-        required_secret("enrichment.api_key_env", self.enrichment.as_ref().and_then(|c| c.api_key_env.as_deref()))
+    /// Resolves the bearer keys of the models the enrichment targets use, by model name; models
+    /// without `api_key_env` have none (see [`Self::mineru_api_key`]).
+    pub(crate) fn enrichment_api_keys(&self) -> Result<BTreeMap<String, SecretString>, ConfigError> {
+        let mut keys = BTreeMap::new();
+        for (name, model) in self.enrichment.iter().flat_map(EnrichmentConfig::models) {
+            if let Some(key) = required_secret(&format!("models.{name}.api_key_env"), model.api_key_env.as_deref())? {
+                keys.insert(name.to_owned(), key);
+            }
+        }
+        Ok(keys)
     }
 
     pub(crate) fn qdrant(&self) -> QdrantConfig {
@@ -302,11 +311,8 @@ impl ResolvedConfig {
         for (name, reranker) in &self.profiles.rerankers {
             prices.insert((Kind::Rerank, name.clone()), (reranker.model.clone(), reranker.prices));
         }
-        if let Some(enrichment) = &self.enrichment {
-            prices.insert(
-                (Kind::Enrichment, ENRICHMENT_ENDPOINT.to_owned()),
-                (enrichment.model.clone(), enrichment.prices),
-            );
+        for (name, model) in &self.models {
+            prices.insert((Kind::Enrichment, name.clone()), (model.model.clone(), model.prices));
         }
         PriceBook {
             prices,
@@ -525,7 +531,12 @@ fn load_from_sources(source: Option<(&Path, &str)>, env: &[(String, String)]) ->
         },
         &chunking_raw,
     )?;
-    let enrichment = raw.enrichment.map(validate_enrichment).transpose()?;
+    let models = raw
+        .models
+        .into_iter()
+        .map(|(name, model)| Ok((name.clone(), validate_model(name, model)?)))
+        .collect::<Result<BTreeMap<_, _>, ConfigError>>()?;
+    let enrichment = validate_enrichment(raw.enrichment.unwrap_or_default(), &models)?;
     let qdrant = validate_qdrant(raw.qdrant.unwrap_or_default())?;
     let translator = validate_translator(raw.translator.unwrap_or_default())?;
     let usage = validate_usage(raw.usage.unwrap_or_default());
@@ -537,6 +548,7 @@ fn load_from_sources(source: Option<(&Path, &str)>, env: &[(String, String)]) ->
         mineru,
         chunking,
         profiles,
+        models,
         enrichment,
         qdrant,
         translator,
@@ -667,68 +679,109 @@ fn validate_chunking(raw: grammar::ChunkingRaw) -> Result<ChunkingConfig, Config
     })
 }
 
-const DEFAULT_ENRICHMENT_BASE_URL: &str = "http://localhost:11434/v1";
+const DEFAULT_MODEL_BASE_URL: &str = "http://localhost:11434/v1";
+/// Characters of section text sent with a chunk for its context note.
+const DEFAULT_CONTEXT_WINDOW_CHARS: usize = 6000;
+/// Characters of text around an element sent with it for its description.
+const DEFAULT_ELEMENT_WINDOW_CHARS: usize = 1500;
 const DEFAULT_QDRANT_URL: &str = "http://localhost:6334";
 /// Qdrant's REST port: `[qdrant].rest_url` defaults to the gRPC URL's host on it.
 const DEFAULT_QDRANT_REST_PORT: u16 = 6333;
 
-fn validate_enrichment(raw: grammar::EnrichmentRaw) -> Result<EnrichmentConfig, ConfigError> {
-    let field = |message: &str| ConfigError::InvalidCrossField {
-        message: message.to_owned(),
+fn validate_model(name: String, raw: grammar::ModelRaw) -> Result<ChatModel, ConfigError> {
+    profiles::check_name("models", &name)?;
+    let field = |key: &str, message: &str| ConfigError::InvalidCrossField {
+        message: format!("models.{name}.{key} {message}"),
     };
     let base_url = match raw.base_url {
         Some(url) => url,
-        None => DEFAULT_ENRICHMENT_BASE_URL.parse().map_err(|_| field("built-in enrichment.base_url is invalid"))?,
+        None => DEFAULT_MODEL_BASE_URL.parse().map_err(|_| field("base_url", "built-in default is invalid"))?,
     };
     if !matches!(base_url.scheme(), "http" | "https") {
-        return Err(field("enrichment.base_url must be http(s)"));
+        return Err(field("base_url", "must be http(s)"));
     }
     if raw.model.is_empty() {
-        return Err(field("enrichment.model must be non-empty"));
+        return Err(field("model", "must be non-empty"));
     }
     if raw.api_key_env.as_deref().is_some_and(str::is_empty) {
-        return Err(field("enrichment.api_key_env must be non-empty when set"));
+        return Err(field("api_key_env", "must be non-empty when set"));
+    }
+    if raw.reasoning_effort.as_deref().is_some_and(str::is_empty) {
+        return Err(field("reasoning_effort", "must be non-empty when set"));
     }
     if !(1..=MAX_CONCURRENCY).contains(&raw.concurrency) {
-        return Err(field("enrichment.concurrency must be between 1 and 64"));
-    }
-    if raw.window_chars == 0 {
-        return Err(field("enrichment.window_chars must be positive"));
+        return Err(field("concurrency", &format!("must be between 1 and {MAX_CONCURRENCY}")));
     }
     if raw.timeout_seconds == 0 {
-        return Err(field("enrichment.timeout_seconds must be positive"));
+        return Err(field("timeout_seconds", "must be positive"));
     }
-    if raw.targets.is_empty() {
-        return Err(field("enrichment.targets must name at least one of context, equations, tables, figures"));
-    }
-    let mut targets = raw.targets;
-    targets.sort();
-    if targets.windows(2).any(|pair| pair[0] == pair[1]) {
-        return Err(field("enrichment.targets must not repeat a target"));
-    }
-    Ok(EnrichmentConfig {
+    let prices = raw.price.unwrap_or_default();
+    let key = |part: &str| format!("models.{name}.price.{part}");
+    Ok(ChatModel {
+        prices: Prices {
+            per_million_input_tokens: price(&key("input"), prices.input)?,
+            per_million_output_tokens: price(&key("output"), prices.output)?,
+            per_million_cached_input_tokens: price(&key("cached"), prices.cached)?,
+            per_million_cache_write_tokens: price(&key("cache_write"), prices.cache_write)?,
+            ..Prices::default()
+        },
+        name,
         base_url,
         model: raw.model,
         api_key_env: raw.api_key_env,
-        targets,
-        window_chars: raw.window_chars,
-        timeout: std::time::Duration::from_secs(raw.timeout_seconds),
+        vision: raw.vision,
+        reasoning_effort: raw.reasoning_effort,
         concurrency: raw.concurrency,
-        prices: {
-            let prices = raw.price.unwrap_or_default();
-            Prices {
-                per_million_input_tokens: price("enrichment.price.input", prices.input)?,
-                per_million_output_tokens: price("enrichment.price.output", prices.output)?,
-                per_million_cached_input_tokens: price("enrichment.price.cached", prices.cached)?,
-                per_million_cache_write_tokens: price("enrichment.price.cache_write", prices.cache_write)?,
-                ..Prices::default()
-            }
-        },
+        timeout: std::time::Duration::from_secs(raw.timeout_seconds),
     })
 }
 
-/// The endpoint name usage reports give the `[enrichment]` chat endpoint.
-pub(crate) const ENRICHMENT_ENDPOINT: &str = "enrichment";
+/// The `[enrichment.TARGET]` tables, each naming a defined model; `None` without any. `figures`
+/// needs a model with `vision = true`.
+fn validate_enrichment(
+    raw: grammar::EnrichmentRaw,
+    models: &BTreeMap<String, ChatModel>,
+) -> Result<Option<EnrichmentConfig>, ConfigError> {
+    let tables = [
+        (Target::Context, raw.context, DEFAULT_CONTEXT_WINDOW_CHARS),
+        (Target::Equations, raw.equations, DEFAULT_ELEMENT_WINDOW_CHARS),
+        (Target::Figures, raw.figures, DEFAULT_ELEMENT_WINDOW_CHARS),
+        (Target::Tables, raw.tables, DEFAULT_ELEMENT_WINDOW_CHARS),
+    ];
+    let mut targets = BTreeMap::new();
+    for (target, table, default_window) in tables {
+        let Some(table) = table else {
+            continue;
+        };
+        let key = format!("enrichment.{}", target.as_str());
+        let invalid = |message: String| ConfigError::InvalidCrossField {
+            message,
+        };
+        let model = models.get(&table.model).ok_or_else(|| {
+            invalid(format!("{key}.model names {:?}, which is not a defined [models.NAME]", table.model))
+        })?;
+        if target == Target::Figures && !model.vision {
+            return Err(invalid(format!(
+                "{key} sends images, but [models.{}] does not declare `vision = true`",
+                model.name
+            )));
+        }
+        let window_chars = table.window_chars.unwrap_or(default_window);
+        if window_chars == 0 {
+            return Err(invalid(format!("{key}.window_chars must be positive")));
+        }
+        targets.insert(
+            target,
+            TargetConfig {
+                model: model.clone(),
+                window_chars,
+            },
+        );
+    }
+    Ok((!targets.is_empty()).then_some(EnrichmentConfig {
+        targets,
+    }))
+}
 
 /// Checks an optional price: a finite, non-negative number.
 pub(super) fn price(key: &str, value: Option<f64>) -> Result<Option<f64>, ConfigError> {
@@ -947,20 +1000,20 @@ mod tests {
         let priced = with_base(
             "[embeddings.e2]\nmodel = \"m2\"\ndimensions = 4\nprice = { input = 0.02 }\n\
              [rerankers.r]\nbase_url = \"http://x\"\nmodel = \"r\"\nprice = { searches = 2 }\n\
-             [enrichment]\nmodel = \"g\"\nprice = { input = 0.1, output = 0.4 }\n\
+             [models.g]\nmodel = \"g\"\nprice = { input = 0.1, output = 0.4 }\n\
              [usage]\nlog = false\n",
         )
         .expect("prices");
         let book = priced.price_book();
         assert_eq!(book.prices(Kind::Embedding, "e2", "m2").and_then(|p| p.per_million_input_tokens), Some(0.02));
         assert_eq!(book.prices(Kind::Rerank, "r", "r").and_then(|p| p.per_thousand_searches), Some(2.0), "an integer");
-        let enrichment = book.prices(Kind::Enrichment, ENRICHMENT_ENDPOINT, "g").expect("enrichment prices");
+        let enrichment = book.prices(Kind::Enrichment, "g", "g").expect("model prices");
         assert_eq!(enrichment.per_million_output_tokens, Some(0.4));
         let cached =
-            with_base("[enrichment]\nmodel = \"g\"\nprice = { input = 0.1, cached = 0.025, cache_write = 0.125 }\n")
+            with_base("[models.g]\nmodel = \"g\"\nprice = { input = 0.1, cached = 0.025, cache_write = 0.125 }\n")
                 .expect("cache prices");
         let book = cached.price_book();
-        let prices = book.prices(Kind::Enrichment, ENRICHMENT_ENDPOINT, "g").expect("enrichment prices");
+        let prices = book.prices(Kind::Enrichment, "g", "g").expect("model prices");
         assert_eq!(
             (prices.per_million_cached_input_tokens, prices.per_million_cache_write_tokens),
             (Some(0.025), Some(0.125))
@@ -974,9 +1027,9 @@ mod tests {
                 "[rerankers.r]\nbase_url = \"http://x\"\nmodel = \"r\"\nprice = { input = -0.5 }\n",
                 "rerankers.r.price.input",
             ),
-            ("[enrichment]\nmodel = \"g\"\nprice = { output = inf }\n", "enrichment.price.output"),
-            ("[enrichment]\nmodel = \"g\"\nprice = { cached = -0.1 }\n", "enrichment.price.cached"),
-            ("[enrichment]\nmodel = \"g\"\nprice = { cache_write = nan }\n", "enrichment.price.cache_write"),
+            ("[models.g]\nmodel = \"g\"\nprice = { output = inf }\n", "models.g.price.output"),
+            ("[models.g]\nmodel = \"g\"\nprice = { cached = -0.1 }\n", "models.g.price.cached"),
+            ("[models.g]\nmodel = \"g\"\nprice = { cache_write = nan }\n", "models.g.price.cache_write"),
             ("[usage]\ncurrency = \"USD\"\n", "currency"),
             ("[usage]\nprice = 1\n", "price"),
             ("[embeddings.e2]\nmodel = \"m\"\ndimensions = 4\nprice = 1\n", "price"),
@@ -1128,6 +1181,28 @@ mod tests {
             },
             "parts keep their order; context lines have a fixed one"
         );
+
+        let images = "[embeddings.img]\nmodel = \"m\"\ndimensions = 4\nimage = true\n";
+        let pictures =
+            with_base(&format!("{images}[vectors.pic]\ntype = \"image\"\nlevel = \"figure\"\nembedding = \"img\"\n"))
+                .expect("an image vector");
+        assert_eq!(
+            pictures.profiles().vectors["pic"].composition,
+            Composition::Image {
+                level: Level::Figure,
+            }
+        );
+        for (body, needles) in [
+            ("type = \"image\"\nlevel = \"figure\"\nembedding = \"e\"", &["embeddings.e", "image = true"][..]),
+            ("type = \"image\"\nlevel = \"table\"\nembedding = \"img\"", &["vectors.v.level", "figure"]),
+            ("type = \"image\"\nlevel = \"figure\"", &["vectors.v.embedding"]),
+            (
+                "type = \"image\"\nlevel = \"figure\"\nembedding = \"img\"\nparts = [\"description\"]",
+                &["vectors.v.parts"],
+            ),
+        ] {
+            rejected(&format!("{images}{}", vector(body)), needles);
+        }
     }
 
     #[test]
@@ -1367,38 +1442,50 @@ mod tests {
     }
 
     #[test]
-    fn enrichment_namespace_is_optional_strict_and_validated() {
+    fn enrichment_targets_name_their_models() {
         use crate::semantic::enrich::Target;
 
         let load = |text: &str| load_from_sources(Some((Path::new("<test>"), text)), &[]);
         assert!(ok(None, &[]).enrichment().is_none(), "absent means disabled");
-        assert!(load("[enrichment]\nmodel = \"gemma4:e2b\"\n").expect("minimal").enrichment().is_some());
+        let models = "[models.local]\nmodel = \"gemma4:e2b\"\n\
+                      [models.hosted]\nbase_url = \"https://api.example/v1\"\nmodel = \"m\"\n\
+                      api_key_env = \"E_KEY\"\nvision = true\nreasoning_effort = \"none\"\ntimeout_seconds = 5\n";
+        assert!(load(models).expect("models alone").enrichment().is_none(), "models without targets enrich nothing");
+        assert!(load(&format!("{models}[enrichment]\n")).expect("no tables").enrichment().is_none());
 
-        let full = load(
-            "[enrichment]\nbase_url = \"https://api.example/v1\"\nmodel = \"m\"\napi_key_env = \"E_KEY\"\n\
-             targets = [\"figures\", \"context\"]\nwindow_chars = 100\ntimeout_seconds = 5\n",
-        )
-        .expect("full")
+        let full = load(&format!(
+            "{models}[enrichment.context]\nmodel = \"local\"\n\
+             [enrichment.figures]\nmodel = \"hosted\"\nwindow_chars = 100\n"
+        ))
+        .expect("targets")
         .enrichment()
-        .expect("set");
-        assert_eq!(full.targets, vec![Target::Context, Target::Figures], "sorted");
-        assert_eq!((full.window_chars, full.timeout.as_secs()), (100, 5));
+        .expect("enabled");
+        assert_eq!(full.targets.keys().copied().collect::<Vec<_>>(), [Target::Context, Target::Figures]);
+        let figures = &full.targets[&Target::Figures];
+        assert_eq!((figures.model.name.as_str(), figures.window_chars), ("hosted", 100));
+        assert_eq!(figures.model.reasoning_effort.as_deref(), Some("none"));
+        assert_eq!(figures.model.timeout.as_secs(), 5);
 
-        let missing = load("[enrichment]\nbase_url = \"http://x\"\n").expect_err("model is required");
-        assert!(missing.to_string().contains("model"), "{missing}");
+        let undefined = load(&format!("{models}[enrichment.tables]\nmodel = \"missing\"\n")).expect_err("undefined");
+        assert!(undefined.to_string().contains("enrichment.tables") && undefined.to_string().contains("missing"));
+        let blind = load(&format!("{models}[enrichment.figures]\nmodel = \"local\"\n")).expect_err("no vision");
+        assert!(blind.to_string().contains("enrichment.figures") && blind.to_string().contains("models.local"));
         for bad in [
-            "[enrichment]\nmodel = \"\"\n",
-            "[enrichment]\nmodel = \"m\"\ntargets = []\n",
-            "[enrichment]\nmodel = \"m\"\ntargets = [\"context\", \"context\"]\n",
-            "[enrichment]\nmodel = \"m\"\ntargets = [\"abstracts\"]\n",
-            "[enrichment]\nmodel = \"m\"\nwindow_chars = 0\n",
-            "[enrichment]\nmodel = \"m\"\ntimeout_seconds = 0\n",
-            "[enrichment]\nmodel = \"m\"\nconcurrency = 65\n",
-            "[enrichment]\nmodel = \"m\"\nbase_url = \"ftp://x\"\n",
-            "[enrichment]\nmodel = \"m\"\napi_key_env = \"\"\n",
-            "[enrichment]\nmodel = \"m\"\ntemperature = 1\n",
+            "[enrichment]\nmodel = \"m\"\n",
+            "[enrichment]\ntargets = [\"context\"]\n",
+            "[enrichment.elements]\nmodel = \"local\"\n",
+            "[enrichment.context]\nmodel = \"local\"\nwindow_chars = 0\n",
+            "[enrichment.context]\nmodel = \"local\"\ntimeout_seconds = 5\n",
+            "[models.x]\nmodel = \"\"\n",
+            "[models.x]\nmodel = \"m\"\ntimeout_seconds = 0\n",
+            "[models.x]\nmodel = \"m\"\nconcurrency = 65\n",
+            "[models.x]\nmodel = \"m\"\nbase_url = \"ftp://x\"\n",
+            "[models.x]\nmodel = \"m\"\napi_key_env = \"\"\n",
+            "[models.x]\nmodel = \"m\"\nreasoning_effort = \"\"\n",
+            "[models.x]\nmodel = \"m\"\ntemperature = 1\n",
+            "[models.X]\nmodel = \"m\"\n",
         ] {
-            assert!(load(bad).is_err(), "{bad}");
+            assert!(load(&format!("{models}{bad}")).is_err(), "{bad}");
         }
     }
 
@@ -1609,7 +1696,12 @@ local_base_url = "http://127.0.0.1:23119/api/"
                 if (owner, field) == ("RetrievalRaw", "profiles") {
                     continue;
                 }
-                let present = if owner == "RootRaw" {
+                let present = if owner == "EnrichmentRaw" {
+                    // Targets are tables of their own.
+                    SAMPLE_TOML
+                        .lines()
+                        .any(|l| l.trim_start_matches("# ").starts_with(&format!("[enrichment.{field}]")))
+                } else if owner == "RootRaw" {
                     SAMPLE_TOML.lines().any(|l| {
                         let l = l.trim_start_matches("# ");
                         l.starts_with(&format!("[{field}]")) || l.starts_with(&format!("[{field}."))

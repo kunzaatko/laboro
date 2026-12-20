@@ -303,7 +303,7 @@ yet`.
   document, so a document's pages count when its result arrives.
 - **Enrichment and embedding:** the working time per request or chunk, from the
   moment a request gets its slot of the service's limit to its answer, times
-  the requests or chunks left, divided by `[enrichment].concurrency` or
+  the requests or chunks left, divided by the chat models' `concurrency` or
   `[embeddings.NAME].concurrency`. Each embedding endpoint is measured on its
   own, at its own rate and limit, and the embedding time left is the sum over
   the endpoints. Time spent waiting in the queue, for example for the next attachment to be
@@ -373,8 +373,8 @@ many attachments at once, in two lanes:
   or just extracted) is chunked, enriched, embedded and written, up to 16
   attachments at a time. Their requests share one limit per service:
   `[embeddings.NAME].concurrency` requests in flight per endpoint and
-  `[enrichment].concurrency` in total, however many attachments and indexes are
-  in progress.
+  `[models.NAME].concurrency` per chat model, however many attachments and
+  indexes are in progress.
 
 The summary counts are per attachment and index. The guarantees of a
 sequential run hold: an attachment is written to Qdrant only after all its
@@ -391,7 +391,7 @@ them does not re-index anything.
 |---|---|---|
 | `[mineru].concurrency` | 2 | the MinerU server parses several documents at once (started with `--concurrency N`: several GPUs, or a GPU with memory to spare) |
 | `[embeddings.NAME].concurrency` | 4 | the endpoint is a hosted provider; keep it within the provider's rate limit |
-| `[enrichment].concurrency` | 4 | the chat endpoint is a hosted provider; a local Ollama may serve fewer requests per model at a time (see `OLLAMA_NUM_PARALLEL`) |
+| `[models.NAME].concurrency` | 4 | the chat model is on a hosted provider; a local Ollama may serve fewer requests per model at a time (see `OLLAMA_NUM_PARALLEL`) |
 
 !!! tip "Renting a GPU for MinerU"
 
@@ -544,7 +544,10 @@ configure, one `price` table per endpoint, in US dollars per million tokens
 [embeddings.qwen3]
 price = { input = 0.02 }
 
-[enrichment]
+[embeddings.cohere]
+price = { input = 0.08, image = 0.40 }     # image tokens of image vectors; image defaults to input
+
+[models.flash]
 # cached and cache_write default to input
 price = { input = 0.10, output = 0.40, cached = 0.025, cache_write = 0.125 }
 
@@ -570,7 +573,8 @@ now. MinerU's parsing is not costed.
 Two numbers are kept apart:
 
 - **Spent** is what a run requested from providers. `index sync` and `index
-  rebuild` end with it, by index › vector › endpoint and enrichment per index;
+  rebuild` end with it, by index › vector › endpoint and enrichment target ›
+  model per index;
   `index search` and `index eval` by profile › query embedding or reranker.
   Cache hits spend nothing, so a rebuild from the caches spends nothing.
 - **Index cost** is what an index's points cost to make, whoever paid for it.
@@ -586,14 +590,14 @@ test library, with fictional prices:
 
 ```text
 Index cost
-  u › body › qwen3             101K tokens in 319 points, $0.002; 1.1K tokens per page
-    to index                   ≈ 16.7K tokens, ≈ $0.00033 for 15 pages
-  u › paper › qwen3            1.1K tokens in 7 points, $0.000022; 159 tokens per document
-    to index                   ≈ 1.9K tokens, ≈ $0.000038 for 12 documents
-  u › enrichment › gemma4:e2b  47.9K in, 15.5K out tokens in 28 points, $0.011; 526 in, 171 out per page
-    to index                   ≈ 7.9K in, ≈ 2.6K out tokens, ≈ $0.0018 for 15 pages
-  u cost                       $0.013 for 7 PDFs (91 pages)
-  u to index                   1 PDF (15 pages), 12 documents: ≈ $0.0022
+  u › body › qwen3                     101K tokens in 319 points, $0.002; 1.1K tokens per page
+    to index                           ≈ 16.7K tokens, ≈ $0.00033 for 15 pages
+  u › paper › qwen3                    1.1K tokens in 7 points, $0.000022; 159 tokens per document
+    to index                           ≈ 1.9K tokens, ≈ $0.000038 for 12 documents
+  u › enrichment context › gemma4:e2b  47.9K in, 15.5K out tokens in 28 points, $0.011; 526 in, 171 out per page
+    to index                           ≈ 7.9K in, ≈ 2.6K out tokens, ≈ $0.0018 for 15 pages
+  u cost                               $0.013 for 7 PDFs (91 pages)
+  u to index                           1 PDF (15 pages), 12 documents: ≈ $0.0022
 ```
 
 A page count estimated from a file size is marked too: `(≈ 15 pages)`.

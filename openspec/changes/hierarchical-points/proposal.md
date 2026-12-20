@@ -15,7 +15,7 @@ Assumption, from the user: any model reachable over an API through some provider
 
 - **Element points** (built in phase 1): one point per display-equation run, figure and table, with labels, LaTeX, caption or table text, image entry, page and box.
 - **A group key.** Every chunk and element point carries `index.chunk_id`, the ID of the chunk that holds it (its own, for a chunk).
-- **Grouped search.** A profile that prefetches element vectors fuses one prefetch per kind, groups the result by `index.chunk_id` in the same Qdrant request, and returns chunks with the elements that matched; the reranker reads chunk text.
+- **Grouped search.** A profile that prefetches element vectors fuses one prefetch per kind, groups the result by `index.chunk_id` (in Laboro, see design D7), and returns chunks with the elements that matched; the reranker reads chunk text.
 - **One description per element**, used in the element's point and folded into its chunk, with prompts per kind and a vision model for figures; the chunk-level `equations`, `tables` and `figures` targets go.
 - **Named chat models** (`[models.*]`) and one enrichment table per target, so each target picks its model. **BREAKING** for `[enrichment]`.
 - **Figure image vectors** through embedding endpoints that accept images, and reranker response shapes `cohere` and `tei`.
@@ -27,8 +27,10 @@ Split off: page points are the change `page-points`; multivector rescoring and l
 
 ### Modified Capabilities
 - `semantic-index-configuration`: levels `equation`, `figure`, `table`; vector type `image`; element `parts` and `preceding`; `element_descriptions`; `[models.*]` and `[enrichment.TARGET]`; `image` and `vision` capabilities; reranker `api`.
-- `semantic-point-payload`: element points.
-- `semantic-search`: grouped search with matched elements; rerank over chunk text; evaluation format.
+- `semantic-point-payload`: element points; usage per enrichment target and image tokens.
+- `semantic-search`: grouped search with matched elements; rerank over chunk text.
+- `semantic-index-sync`: evaluation format; enrichment per target with one description per element; request limits per chat model.
+- `semantic-usage`: image tokens; enrichment spend per target and model.
 
 ## Impact
 

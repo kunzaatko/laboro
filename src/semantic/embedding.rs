@@ -66,6 +66,8 @@ pub(crate) struct EmbeddingConfig {
     pub(crate) concurrency: usize,
     pub(crate) query_prefix: String,
     pub(crate) document_prefix: String,
+    /// Whether the endpoint embeds images (`type = "image"` vectors).
+    pub(crate) image: bool,
     /// `price` (reporting only; not a fingerprint or cache input).
     pub(crate) prices: Prices,
 }
@@ -97,6 +99,7 @@ impl EmbeddingConfig {
             concurrency: 4,
             query_prefix: String::new(),
             document_prefix: String::new(),
+            image: false,
             prices: Prices::default(),
         }
     }
@@ -182,10 +185,29 @@ impl EmbeddingClient {
         texts: &[String],
         progress: &(dyn Fn(Batch) + Sync),
     ) -> Result<Embedded, EmbeddingError> {
+        self.embed_inputs(texts, false, progress).await
+    }
+
+    /// Embeds images given as data URLs like [`Self::embed_with`], each as an `image_url` content
+    /// part; their usage is image tokens.
+    pub(crate) async fn embed_images(
+        &self,
+        urls: &[String],
+        progress: &(dyn Fn(Batch) + Sync),
+    ) -> Result<Embedded, EmbeddingError> {
+        self.embed_inputs(urls, true, progress).await
+    }
+
+    async fn embed_inputs(
+        &self,
+        inputs: &[String],
+        images: bool,
+        progress: &(dyn Fn(Batch) + Sync),
+    ) -> Result<Embedded, EmbeddingError> {
         // The futures are built before the stream so that the stream holds no closure over
         // borrowed batches (which would keep callers' futures from being `Send`).
         let requests: Vec<_> =
-            texts.chunks(self.batch_size.max(1)).map(|batch| self.embed_reported(batch, progress)).collect();
+            inputs.chunks(self.batch_size.max(1)).map(|batch| self.embed_reported(batch, images, progress)).collect();
         let batches: Vec<Embedded> = stream::iter(requests).buffered(self.concurrency).try_collect().await?;
         let mut result = Embedded::default();
         for batch in batches {
@@ -200,9 +222,15 @@ impl EmbeddingClient {
     async fn embed_reported(
         &self,
         batch: &[String],
+        images: bool,
         progress: &(dyn Fn(Batch) + Sync),
     ) -> Result<Embedded, EmbeddingError> {
-        let (vectors, reported) = self.embed_batch(batch, progress).await?;
+        let (vectors, reported) = self.embed_batch(batch, images, progress).await?;
+        let reported = if images {
+            reported.as_images()
+        } else {
+            reported
+        };
         progress(Batch::Embedded(batch.len()));
         Ok(Embedded {
             vectors,
@@ -216,6 +244,7 @@ impl EmbeddingClient {
     async fn embed_batch(
         &self,
         batch: &[String],
+        images: bool,
         progress: &(dyn Fn(Batch) + Sync),
     ) -> Result<(Vec<Vec<f32>>, Reported), EmbeddingError> {
         let _slot = self
@@ -224,7 +253,12 @@ impl EmbeddingClient {
             .await
             .map_err(|error| EmbeddingError::Transport(format!("request limit closed: {error}")))?;
         progress(Batch::Sent(batch.len()));
-        let body = json!({"model": self.model, "input": batch, "dimensions": self.dimensions});
+        let input = if images {
+            batch.iter().map(|url| json!({"content": [{"type": "image_url", "image_url": {"url": url}}]})).collect()
+        } else {
+            json!(batch)
+        };
+        let body = json!({"model": self.model, "input": input, "dimensions": self.dimensions});
         let mut attempt = 0;
         loop {
             match self.post(&body).await {
@@ -352,6 +386,27 @@ mod tests {
         assert_eq!(embedded.spent.priced.unreported, 2);
         first.assert();
         second.assert();
+    }
+
+    #[tokio::test]
+    async fn images_are_sent_as_content_parts_and_count_as_image_tokens() {
+        let server = MockServer::start();
+        let mock = server.mock(|when, then| {
+            when.method(POST).path("/v1/embeddings").json_body(json!({"model": "m", "dimensions": 2, "input": [
+                {"content": [{"type": "image_url", "image_url": {"url": "data:image/png;base64,AA=="}}]},
+                {"content": [{"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}}]}]}));
+            then.status(200).json_body(json!({"data": [
+                {"index": 0, "embedding": [0.0, 1.0]}, {"index": 1, "embedding": [1.0, 0.0]}],
+                "usage": {"prompt_tokens": 700}}));
+        });
+        let urls = vec!["data:image/png;base64,AA==".to_owned(), "data:image/png;base64,AAAA".to_owned()];
+        let embedded = client(&server, 2, 8, None).embed_images(&urls, &|_| {}).await.expect("embeds");
+        assert_eq!(embedded.vectors, vec![vec![0.0, 1.0], vec![1.0, 0.0]]);
+        assert_eq!((embedded.spent.priced.input_tokens, embedded.spent.priced.image_tokens), (0, 700));
+        let image_tokens: Vec<Option<u64>> = embedded.shares.iter().map(|share| share.image_tokens).collect();
+        assert_eq!(image_tokens.iter().flatten().sum::<u64>(), 700);
+        assert!(embedded.shares.iter().all(|share| share.tokens.is_none()));
+        mock.assert();
     }
 
     #[tokio::test]

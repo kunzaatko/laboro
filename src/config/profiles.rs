@@ -41,7 +41,7 @@ fn invalid(message: impl Into<String>) -> ConfigError {
 }
 
 /// Table names are lowercase letters, digits, `-` and `_`.
-fn check_name(namespace: &str, name: &str) -> Result<(), ConfigError> {
+pub(super) fn check_name(namespace: &str, name: &str) -> Result<(), ConfigError> {
     let valid =
         !name.is_empty() && name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_');
     if valid {
@@ -125,9 +125,59 @@ fn embedding(name: &str, raw: EmbeddingRaw) -> Result<EmbeddingConfig, ConfigErr
         concurrency: raw.concurrency,
         query_prefix: raw.query_prefix,
         document_prefix: raw.document_prefix,
+        image: raw.image,
         prices: Prices {
             per_million_input_tokens: price(&key("price.input"), raw.price.unwrap_or_default().input)?,
+            per_million_image_tokens: price(&key("price.image"), raw.price.unwrap_or_default().image)?,
             ..Prices::default()
+        },
+    })
+}
+
+/// A `type = "image"` vector: a figure's image through an endpoint that embeds images, with no
+/// text keys.
+fn image_vector(
+    name: &str,
+    raw: VectorRaw,
+    embeddings: &BTreeMap<String, EmbeddingConfig>,
+) -> Result<VectorConfig, ConfigError> {
+    let key = |key: &str| format!("vectors.{name}.{key}");
+    if raw.level != Level::Figure {
+        return Err(invalid(format!(
+            "{}: an image vector has level = \"figure\", found {:?}",
+            key("level"),
+            raw.level.as_str()
+        )));
+    }
+    let text_keys = [
+        (raw.blocks.is_some(), "blocks"),
+        (raw.context.is_some(), "context"),
+        (raw.parts.is_some(), "parts"),
+        (raw.fields.is_some(), "fields"),
+        (raw.language.is_some(), "language"),
+        (raw.stopwords.is_some(), "stopwords"),
+    ];
+    if let Some((_, field)) = text_keys.iter().find(|(present, _)| *present) {
+        return Err(invalid(format!("{} composes text; an image vector embeds the figure's image", key(field))));
+    }
+    let embedding = raw.embedding.ok_or_else(|| {
+        invalid(format!("{} must name an [embeddings.NAME] endpoint for an image vector", key("embedding")))
+    })?;
+    let endpoint = embeddings.get(&embedding).ok_or_else(|| {
+        invalid(format!("{} names {embedding:?}, which is not a defined [embeddings.NAME]", key("embedding")))
+    })?;
+    if !endpoint.image {
+        return Err(invalid(format!(
+            "vector {name:?} embeds images, but [embeddings.{embedding}] does not declare `image = true`"
+        )));
+    }
+    Ok(VectorConfig {
+        name: name.to_owned(),
+        kind: VectorKind::Dense {
+            embedding,
+        },
+        composition: Composition::Image {
+            level: Level::Figure,
         },
     })
 }
@@ -149,6 +199,9 @@ fn vector(
 ) -> Result<VectorConfig, ConfigError> {
     check_name("vectors", name)?;
     let key = |key: &str| format!("vectors.{name}.{key}");
+    if raw.r#type == VectorTypeRaw::Image {
+        return image_vector(name, raw, embeddings);
+    }
     let level = raw.level.as_str();
     // Keys that only some levels take: `(present, key, levels that take it)`.
     let level_keys = [
@@ -255,7 +308,8 @@ fn vector(
         }
     };
     let kind = match raw.r#type {
-        VectorTypeRaw::Dense => {
+        // Image vectors were resolved by `image_vector` above.
+        VectorTypeRaw::Dense | VectorTypeRaw::Image => {
             for (present, field) in [(raw.language.is_some(), "language"), (raw.stopwords.is_some(), "stopwords")] {
                 if present {
                     return Err(invalid(format!("{} is a bm25 key; this vector has type = \"dense\"", key(field))));

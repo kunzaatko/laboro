@@ -35,7 +35,7 @@ use crate::semantic::progress::{Lane, MineruEvent, Stage, TargetId, TargetWeight
 /// none: `[mineru].concurrency` bounds what Laboro sends, not what the server parses at once.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Concurrency {
-    /// `[enrichment].concurrency`.
+    /// The enrichment models' `concurrency`, summed.
     pub(crate) enrich: usize,
     /// `[embeddings.NAME].concurrency` by endpoint name.
     pub(crate) embed: BTreeMap<String, usize>,

@@ -12,6 +12,7 @@
 //!
 //! This module is synchronous; async callers run it on a blocking executor.
 
+use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{Cursor, Read, Seek};
 use std::path::{Path, PathBuf};
@@ -123,6 +124,26 @@ impl MineruCache {
         Ok(bytes)
     }
 
+    /// Reads every member under `images/` from the entry for `key`, by member name.
+    pub(crate) fn read_images(&self, key: &CacheKey) -> Result<BTreeMap<String, Vec<u8>>, CacheError> {
+        let mut archive = open_validated(File::open(self.path_for(key))?)?;
+        let mut names = Vec::new();
+        for name in archive.file_names() {
+            let name = name.map_err(classify_zip_error)?;
+            if name.starts_with("images/") && !name.ends_with('/') {
+                names.push(name.to_string());
+            }
+        }
+        let mut images = BTreeMap::new();
+        for name in names {
+            let entry = archive.by_name(&name).map_err(classify_zip_error)?;
+            let mut bytes = Vec::new();
+            entry.take(MAX_MEMBER_BYTES).read_to_end(&mut bytes)?;
+            images.insert(name, bytes);
+        }
+        Ok(images)
+    }
+
     /// Validates `zip` and stores it unchanged under the key, replacing any
     /// existing (invalid) entry.
     pub(crate) fn publish(&self, key: &CacheKey, zip: &[u8]) -> Result<(), CacheError> {
@@ -139,6 +160,16 @@ impl MineruCache {
     pub(crate) fn usage(&self) -> std::io::Result<Usage> {
         directory_usage(&self.dir, "zip")
     }
+}
+
+/// A result image as a `data:` URL, when it is in a format embedding and chat endpoints read
+/// (JPEG, PNG, GIF, WebP) and not empty.
+pub(crate) fn image_data_url(name: &str, bytes: &[u8]) -> Option<String> {
+    use base64::Engine as _;
+    let mime = crate::zotero::service::mime_type_from_extension(name);
+    let readable = matches!(mime, "image/jpeg" | "image/png" | "image/gif" | "image/webp");
+    (readable && !bytes.is_empty())
+        .then(|| format!("data:{mime};base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes)))
 }
 
 /// Entries and bytes of a cache directory.
@@ -315,6 +346,8 @@ mod tests {
         assert_eq!(cache.read_member(&key, "markdown.md").expect("member"), b"# hi");
         assert_eq!(cache.read_member(&key, "images/page_0_image_0.png").expect("image"), b"png");
         assert!(matches!(cache.read_member(&key, "images/none.png"), Err(CacheError::MissingMember(_))));
+        let images = cache.read_images(&key).expect("images");
+        assert_eq!(images.into_iter().collect::<Vec<_>>(), [("images/page_0_image_0.png".to_owned(), b"png".to_vec())]);
     }
 
     #[test]

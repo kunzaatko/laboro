@@ -36,6 +36,11 @@ Only what this change uses is built. Hosted models are reached through OpenAI-co
 
 Validation: an `image` vector on an endpoint without `image = true`, or a `figures` target on a model without `vision = true`, fails at load, naming both.
 
+As built (2026-12-20):
+- **No per-adapter capability table.** Both capabilities are the declared flags (`image`, `vision`); the `api` of embedding endpoints stays `openai`, so there is no adapter to name. The scenario "image vector on `api = "tei"`" became "image vector on an endpoint without `image = true`".
+- **OpenRouter, verified.** `POST /api/v1/rerank` takes the Cohere shape (`model`, `query`, `documents`, `top_n`) and answers `results[{index, relevance_score, document}]` with `usage {search_units, total_tokens, cost}`; it serves `cohere/rerank-5-pro`, `rerank-5-fast`, `rerank-4-pro`, `rerank-4-fast`, `rerank-v3.5` and others. Its `/embeddings` takes images as `input: [{"content": [{"type": "image_url", "image_url": {"url": "data:image/…;base64,…"}}]}]` (one live call: two figures, 716 prompt tokens, priced at the image rate) and accepts `dimensions` for `cohere/embed-5-fast`. It reports image tokens only as `usage.prompt_tokens`, so Laboro sends text and images in separate requests and counts an all-image request's tokens as image tokens.
+- **Infinity is Cohere-shaped**, not TEI-shaped: it answers `results[].relevance_score`. `tei` covers Text Embeddings Inference and llama.cpp when sent `texts`.
+
 ### D4. The group key: `index.chunk_id`
 
 Every attachment-level point carries `index.chunk_id`: on a chunk point its own point ID, on an element point the ID of the chunk that holds it. Grouping and filtering use one key with no special cases.
@@ -87,6 +92,8 @@ Chat endpoints become named like embedding endpoints:
 - `[enrichment.TARGET]`, one table per target, `TARGET` from `context`, `equations`, `figures`, `tables`: `model` (required, a `[models.*]` name) and `window_chars` (the surrounding text given to the model; default 6,000 for `context`, 1,500 for the element targets). A target is enabled by its table; with no tables, enrichment is disabled.
 - The former flat `[enrichment]` keys fail loading. The configuration of this tool may break; no migration hint is given.
 
+As built: chat models get their `price` table (the former `[enrichment].price` with `cached` and `cache_write`) and their own request limit, so a local and a hosted model do not wait for each other; `laboro index sync` lists each target with its model. Spend is recorded per target and model (`index › enrichment TARGET › model`), and `index.usage.enrichment` holds one entry per target. `PAYLOAD_VERSION` is unchanged: unenriched points keep their layout, and enriched ones are re-indexed anyway, since the fingerprint's enrichment settings changed shape.
+
 ### D9. Prompts and the description cache
 
 Prompts are built in and versioned, as now: there is little prompt engineering to expect, and a configurable prompt would key the cache by its text.
@@ -102,9 +109,13 @@ Measured candidates (user, 2026-12-20; models and prices read from the providers
 
 The cache key is the target, model, prompt version and a hash of the inputs (including the image bytes), so indexes share descriptions and a model change regenerates only its target. The fingerprint covers each enabled target's model and prompt version.
 
+As built: the key also holds the model's `base_url`, `window_chars` and, when set, `reasoning_effort` (it changes the answer). The `context` prompt and its version are unchanged, so context notes cached before this change are reused; the element targets share one system prompt and differ in the instructions per kind, with a window of `window_chars` centred on the element. A figure whose image is missing from the result goes as caption and text. The fingerprint covers, per enabled target, the model's `base_url`, `model`, `reasoning_effort`, the prompt version, `window_chars` and, for figures, whether the image is sent.
+
 ### D10. Figure image vectors
 
 `type = "image"` on a `figure`-level vector embeds the figure's crop from the MinerU result ZIP through an endpoint with `image = true`; the query is embedded as text by the same endpoint and model. A figure point holds both its text vector and its image vector, so the profile prefetches each. Image tokens are recorded in `index.usage` separately from text tokens, and `[embeddings.NAME].price` gains `image` (per million image tokens), since providers price them differently (Cohere Embed 5 Fast on OpenRouter: 0.08 text, 0.40 image).
+
+As built: an image vector takes no text keys and no `document_prefix`; images are sent in batches of the endpoint's `batch_size` (8 in the measurement; a data URL is tens of kilobytes) and cached like text, keyed by the data URL. The embedding cache keeps one token count per entry, which an image vector reads back as image tokens. Measured (Phase 5 results), **prefetching both vectors of a figure point does not work**: RRF adds the two ranks of the same point, which doubles the figure kind's weight against every other prefetch and pushed table and concept queries down. An image prefetch has to replace the figure text prefetch, or be the only figure prefetch, which on these queries gave no gain.
 
 ### D11. The evaluation set
 
@@ -127,7 +138,7 @@ Element points were built before this design and measured on the 48 evaluation q
 
 ## Phase 3 results
 
-Measured on 2026-12-20 with the 48 evaluation queries (all `dev`, none with `element`), limit 20, on the phase 1 papers (collection `eval_hier`, 8 attachments: 372 chunks, 52 equation runs where phase 1 had 57 single equations, 57 figures, 12 tables). Chunk vectors: dense `qwen3-embedding:0.6b` (Ollama) over the enriched chunk and BM25 over the text. Element descriptions: the phase 1 `elements` target with `gemma4:e2b`. Element vectors: equation dense (`parts = ["description", "content"]`, `context = ["headings", "preceding"]`) and BM25 over the LaTeX; figure and table dense (`description`, `content`; `title`, `headings`). Profiles: `hybrid` (chunk dense and BM25, 50 each, RRF); `hy-eq` adds the two equation prefetches, `hy-figtab` the figure and table prefetches, `hy-all` all four, 20 candidates each. No rerank: no local reranker was available (none installed, nothing serving), so rerank is measured with phase 5.
+Measured on 2026-12-20 with the 48 evaluation queries (all `dev`, none with `element`), limit 20, on the phase 1 papers (collection `eval_hier`, 8 attachments: 372 chunks, 52 equation runs where phase 1 had 57 single equations, 57 figures, 12 tables). Chunk vectors: dense `qwen3-embedding:0.6b` (Ollama) over the enriched chunk and BM25 over the text. Element descriptions: the phase 1 `elements` target with `gemma4:e2b`. Element vectors: equation dense (`parts = ["description", "content"]`, `context = ["headings", "preceding"]`) and BM25 over the LaTeX; figure and table dense (`description`, `content`; `title`, `headings`). Profiles: `hybrid` (chunk dense and BM25, 50 each, RRF); `hy-eq` adds the two equation prefetches, `hy-figtab` the figure and table prefetches, `hy-all` all four, 20 candidates each. No rerank: no local reranker was available (none installed, nothing serving); rerank through OpenRouter is measured below (Rerank results).
 
 | Run | Profile | R@1 | R@5 | R@10 | R@20 | MRR | nDCG@10 | ms (mean / p95) |
 |---|---|---|---|---|---|---|---|---|
@@ -161,6 +172,121 @@ What it says:
 - The element-level matching of phase 1 (figure recall@1 0.875) is not comparable: there an element hit counted, here only the chunk it leads to.
 
 Proposed reading, for the user to decide: element prefetches stay opt-in (commented out in the sample), and tasks 4 (descriptions folded into chunks) are measured against `hybrid`. The larger query set, with `element` fields, should repeat this before anything becomes a default.
+
+## Rerank results
+
+Measured on 2026-12-20 on the phase 3 index (`eval_hier`, the same queries), with Cohere Rerank 5 through OpenRouter (`api = "cohere"`), 50 grouped candidates, rerank text `["title", "headings", "text", "element_descriptions"]`. `hybrid` and `hy-all` as in phase 3; `-rr` reranks with `cohere/rerank-5-pro` ($0.05 per million tokens), `-rrf` with `cohere/rerank-5-fast` ($0.02). Two runs each.
+
+| Run | Profile | R@1 | R@5 | R@10 | R@20 | MRR | nDCG@10 | ms (mean / p95) | $ per run |
+|---|---|---|---|---|---|---|---|---|---|
+| 1 | hybrid | 0.625 | 0.979 | 0.979 | 1.000 | 0.784 | 0.832 | 37 / 40 | – |
+| 1 | hybrid-rr | 0.979 | 1.000 | 1.000 | 1.000 | 0.990 | 0.992 | 808 / 1433 | 0.039 |
+| 1 | hy-all | 0.625 | 0.958 | 0.979 | 1.000 | 0.778 | 0.828 | 42 / 44 | – |
+| 1 | hy-all-rr | 0.979 | 1.000 | 1.000 | 1.000 | 0.990 | 0.992 | 800 / 1168 | 0.049 |
+| 2 | hybrid | 0.646 | 0.979 | 0.979 | 1.000 | 0.794 | 0.840 | 37 / 42 | – |
+| 2 | hybrid-rr | 0.979 | 1.000 | 1.000 | 1.000 | 0.990 | 0.992 | 796 / 1117 | 0.039 |
+| 2 | hy-all | 0.604 | 0.958 | 0.979 | 1.000 | 0.768 | 0.820 | 41 / 46 | – |
+| 2 | hy-all-rr | 0.979 | 1.000 | 1.000 | 1.000 | 0.990 | 0.992 | 843 / 1084 | 0.049 |
+| 1, 2 | hybrid-rrf | 0.938 | 1.000 | 1.000 | 1.000 | 0.965 | 0.974 | 645–736 / 908–1413 | 0.017 |
+| 1, 2 | hy-all-rrf | 0.938 | 1.000 | 1.000 | 1.000 | 0.965 | 0.974 | 641–702 / 862–1002 | 0.022 |
+
+Recall@1 by kind (run 1 / run 2; the reranked profiles were identical in both runs):
+
+| Kind (queries) | hybrid | hy-all | hybrid-rr, hy-all-rr | hybrid-rrf, hy-all-rrf |
+|---|---|---|---|---|
+| equation (19) | 0.579 / 0.579 | 0.579 / 0.579 | 1.000 | 0.947 |
+| notation (9) | 0.667 / 0.778 | 0.667 / 0.556 | 1.000 | 1.000 |
+| figure (8) | 0.500 / 0.500 | 0.500 / 0.500 | 0.875 | 0.750 |
+| table (5) | 0.600 / 0.600 | 0.600 / 0.600 | 1.000 | 1.000 |
+| method (4) | 0.750 / 0.750 | 0.750 / 0.750 | 1.000 | 1.000 |
+| concept (3) | 1.000 / 1.000 | 1.000 / 1.000 | 1.000 | 1.000 |
+
+What it says:
+- **Rerank is the largest gain of this change**: recall@1 from about 0.63 to 0.98 (Pro) or 0.94 (Fast), MRR from about 0.78 to 0.99, every query in the top 5. Against `hy-all`, `hy-all-rr` is better on 18 queries and worse on none. It costs about 0.8 s per query and $0.0008–0.001 (Pro) or $0.0004 (Fast) per query with 50 candidates.
+- **With rerank, element prefetches change nothing**: `hybrid-rr` and `hy-all-rr` rank every query alike; the relevant chunk is already among the 50 chunk candidates, and the reranker reads element descriptions through `element_descriptions`.
+- **The set saturates**: 47 of 48 queries are at rank 1 with Pro. Differences between reranked setups need the larger query set.
+- No local reranker could be measured (none installed); the phase 1 number for `bge-reranker-v2-m3` in `llama-server` (recall@1 0.81, about 8 s per query) stays the local reference.
+
+## Phase 4 results
+
+Measured on 2026-12-20: the eight papers re-indexed into `eval_hier_ds` with all four targets on `deepseek-v4.1-flash` (Neuralwatt, `reasoning_effort = "none"`, concurrency 8; figures from their images). Vectors: `ctx` (title, headings: the phase 3 baseline), `ctx_ed` (+ `element_descriptions`), `ctx_cx` (+ `enrichment`), `ctx_all` (+ both), BM25 over the text, and the phase 3 element vectors with the new descriptions. Profiles: chunk dense + BM25 (RRF) over each chunk vector (`hybrid`, `hy-ed`, `hy-cx`, `hy-folded`), plus `hy-all` (`hybrid` with the four element prefetches) and `hy-folded-all` (`hy-folded` with them). Two runs.
+
+| Run | Profile | R@1 | R@5 | R@10 | R@20 | MRR | nDCG@10 |
+|---|---|---|---|---|---|---|---|
+| 1 | hybrid | 0.667 | 0.979 | 0.979 | 1.000 | 0.805 | 0.848 |
+| 1 | hy-cx | 0.688 | 0.979 | 1.000 | 1.000 | 0.822 | 0.868 |
+| 1 | hy-ed | 0.750 | 0.979 | 1.000 | 1.000 | 0.851 | 0.889 |
+| 1 | hy-folded | 0.771 | 1.000 | 1.000 | 1.000 | 0.870 | 0.903 |
+| 1 | hy-all | 0.604 | 0.938 | 1.000 | 1.000 | 0.760 | 0.819 |
+| 1 | hy-folded-all | 0.688 | 0.938 | 1.000 | 1.000 | 0.814 | 0.860 |
+| 2 | hybrid | 0.667 | 0.979 | 0.979 | 1.000 | 0.805 | 0.848 |
+| 2 | hy-cx | 0.708 | 0.979 | 1.000 | 1.000 | 0.833 | 0.875 |
+| 2 | hy-ed | 0.750 | 0.979 | 1.000 | 1.000 | 0.851 | 0.889 |
+| 2 | hy-folded | 0.771 | 1.000 | 1.000 | 1.000 | 0.870 | 0.903 |
+| 2 | hy-all | 0.583 | 0.938 | 1.000 | 1.000 | 0.751 | 0.813 |
+| 2 | hy-folded-all | 0.729 | 0.938 | 1.000 | 1.000 | 0.835 | 0.876 |
+
+Latency 30–42 ms mean for every profile. Recall@1 by kind (run 1 / run 2):
+
+| Kind (queries) | hybrid | hy-cx | hy-ed | hy-folded | hy-all | hy-folded-all |
+|---|---|---|---|---|---|---|
+| equation (19) | 0.684 / 0.632 | 0.632 / 0.684 | 0.789 / 0.789 | 0.789 / 0.737 | 0.579 / 0.526 | 0.684 / 0.737 |
+| notation (9) | 0.667 / 0.778 | 0.778 / 0.778 | 0.778 / 0.778 | 0.778 / 0.778 | 0.556 / 0.556 | 0.556 / 0.667 |
+| figure (8) | 0.500 / 0.500 | 0.500 / 0.500 | 0.500 / 0.500 | 0.625 / 0.750 | 0.500 / 0.500 | 0.625 / 0.625 |
+| table (5) | 0.600 / 0.600 | 0.600 / 0.600 | 0.800 / 0.800 | 0.800 / 0.800 | 0.600 / 0.600 | 0.800 / 0.800 |
+| method (4) | 0.750 / 0.750 | 1.000 / 1.000 | 0.750 / 0.750 | 0.750 / 0.750 | 0.750 / 0.750 | 0.750 / 0.750 |
+| concept (3) | 1.000 / 1.000 | 1.000 / 1.000 | 1.000 / 1.000 | 1.000 / 1.000 | 1.000 / 1.000 | 1.000 / 1.000 |
+
+Equation recall@10 is 0.947 for `hybrid` and 1.000 for every enriched profile; every other kind is at 1.000.
+
+Figures from `glm-5.3-flash` (Neuralwatt, `reasoning_effort = "low"`, the other targets from the deepseek cache, collection `eval_hier_glm`) against deepseek's: `hy-ed` 0.750 in both, `hy-folded` 0.771 in both (figure recall@1 0.625 / 0.625 with GLM, 0.750 / 0.625 with deepseek), `hy-folded` plus the figure prefetch 0.750 / 0.771 with GLM, 0.771 / 0.729 with deepseek. No difference beyond noise.
+
+Cost and time: the sync sent 324 context, 52 equation, 57 figure and 12 table requests in about two minutes for the eight papers: context $0.046 (373K prompt tokens, 148K of them cached, 16.4K out), equations $0.010, figures $0.015 (55.9K in, 10.7K out, images included), tables $0.003; $0.074 in all. GLM's 57 figure descriptions: 75.8K in, 9.5K out, $0.016.
+
+What it says:
+- **Folding descriptions into the chunk vector is the gain**: `hy-ed` 0.750 and `hy-folded` 0.771 against `hybrid` 0.667 at rank 1, MRR 0.851 and 0.870 against 0.805, stable over both runs and on every element kind; folding does not hurt the plain-text kinds. The context note alone (`hy-cx`) adds about one query.
+- **The model matters little**: deepseek's element descriptions folded into chunks score like phase 1's `gemma4:e2b` ones (recall@1 0.750, MRR 0.851 against 0.858), and GLM's figure descriptions like deepseek's. A hosted model buys speed (two minutes instead of hours on a laptop) rather than quality.
+- **Element prefetches still do not help** without rerank: `hy-all` is at or below `hybrid`, and `hy-folded-all` below `hy-folded`, as in phase 3.
+- Proposed default, for the user to decide: the sample's chunk vector gains `element_descriptions` with the element targets enabled when a chat model is configured; element prefetches stay opt-in.
+
+## Phase 5 results
+
+Measured on 2026-12-20: `eval_hier_img`, the eval_hier_ds setup (the deepseek descriptions, from the cache) plus a figure image vector `fig_img` through `cohere/embed-5-fast` on OpenRouter (1024 dimensions; 57 figures, 28.7K image tokens, $0.011). Profiles: `hy-all` (as in phase 4), `hy-all-img` (+ an image prefetch of 20), `hy-all-swap` (the image prefetch in place of the figure text prefetch), `hy-folded` and `hy-folded-img` (+ the image prefetch), each also reranked by `cohere/rerank-5-fast` (`-rr`, 50 candidates). Two runs (the swap profile in two later runs).
+
+| Run | Profile | R@1 | R@5 | R@10 | R@20 | MRR | nDCG@10 | ms (mean / p95) |
+|---|---|---|---|---|---|---|---|---|
+| 1 | hy-all | 0.625 | 0.938 | 1.000 | 1.000 | 0.770 | 0.827 | 54 / 49 |
+| 1 | hy-all-img | 0.479 | 0.938 | 0.958 | 1.000 | 0.673 | 0.742 | 245 / 353 |
+| 1 | hy-folded | 0.729 | 1.000 | 1.000 | 1.000 | 0.850 | 0.888 | 36 / 40 |
+| 1 | hy-folded-img | 0.750 | 0.979 | 1.000 | 1.000 | 0.858 | 0.894 | 224 / 268 |
+| 1 | every `-rr` profile | 0.938 | 1.000 | 1.000 | 1.000 | 0.969 | 0.977 | 706–938 / 926–1139 |
+| 2 | hy-all | 0.625 | 0.938 | 1.000 | 1.000 | 0.768 | 0.825 | 40 / 45 |
+| 2 | hy-all-img | 0.458 | 0.938 | 0.958 | 1.000 | 0.659 | 0.731 | 249 / 279 |
+| 2 | hy-folded | 0.771 | 1.000 | 1.000 | 1.000 | 0.870 | 0.903 | 36 / 41 |
+| 2 | hy-folded-img | 0.792 | 0.979 | 1.000 | 1.000 | 0.879 | 0.909 | 218 / 264 |
+| 2 | every `-rr` profile | 0.938 | 1.000 | 1.000 | 1.000 | 0.969 | 0.977 | 605–889 / 781–1124 |
+| 3 | hy-all / hy-all-swap | 0.625 / 0.604 | 0.938 | 1.000 | 1.000 | 0.770 / 0.765 | 0.827 / 0.823 | 41 / 250 |
+| 4 | hy-all / hy-all-swap | 0.583 / 0.625 | 0.938 | 1.000 | 1.000 | 0.749 / 0.775 | 0.812 / 0.831 | 38 / 238 |
+
+Recall@1 by kind (runs 1 / 2):
+
+| Kind (queries) | hy-all | hy-all-img | hy-folded | hy-folded-img | every `-rr` |
+|---|---|---|---|---|---|
+| equation (19) | 0.579 / 0.632 | 0.421 / 0.368 | 0.737 / 0.789 | 0.789 / 0.789 | 0.947 |
+| notation (9) | 0.667 / 0.556 | 0.444 / 0.556 | 0.778 / 0.778 | 0.778 / 0.778 | 0.889 |
+| figure (8) | 0.500 / 0.500 | 0.875 / 0.750 | 0.500 / 0.625 | 0.500 / 0.750 | 0.875 |
+| table (5) | 0.600 / 0.600 | 0.000 / 0.000 | 0.800 / 0.800 | 0.800 / 0.800 | 1.000 |
+| method (4) | 0.750 / 0.750 | 0.750 / 0.750 | 0.750 / 0.750 | 0.750 / 0.750 | 1.000 |
+| concept (3) | 1.000 / 1.000 | 0.333 / 0.333 | 1.000 / 1.000 | 1.000 / 1.000 | 1.000 |
+
+`hy-all-swap` matched `hy-all` on every kind (figure recall@1 0.500 in both runs).
+
+What it says:
+- **Text and image prefetches of the same figure point add up.** In `hy-all-img` a figure point ranked by both its caption and its image fuses to about twice what a chunk gets, so figure queries rise (recall@1 0.500 to 0.875 / 0.750) and everything else falls: tables to 0, concepts to 0.333, recall@1 overall to 0.46–0.48. That is the crowding risk again, from two prefetches on one point rather than from a group's sum.
+- **The image alone adds nothing** here: `hy-all-swap` equals `hy-all`, and the image prefetch next to folded chunks (`hy-folded-img`) gains one query per run (recall@1 0.750 / 0.792 against 0.729 / 0.771), within noise. These figures have captions and deepseek descriptions made from their images, which carry what the image vector would.
+- **With rerank, the image prefetch changes nothing**: every reranked profile ranks every query alike; the reranker reads chunk text.
+- **Cost**: each image-prefetch query embeds the query through OpenRouter, about 200 ms more per search; image vectors themselves cost $0.011 for 57 figures.
+- Image vectors stay opt-in, and the documentation says not to prefetch both vectors of a figure; D10's "the profile prefetches each" is replaced by "one figure prefetch: text or image". A query set with figures that lack informative captions would be the place to measure them again.
 
 ## Risks
 

@@ -29,8 +29,14 @@ expression: "serde_json::to_string_pretty(&report).expect(\"serializes\")"
     "mineru_url": "http://127.0.0.1:8000/",
     "mineru_tier": "standard",
     "mineru_concurrency": 2,
-    "enrichment_model": "gemma4:e2b",
-    "enrichment_concurrency": 4,
+    "enrichment": {
+      "context": {
+        "name": "local",
+        "model": "gemma4:e2b",
+        "url": "http://localhost:11434/v1",
+        "concurrency": 4
+      }
+    },
     "profiles": [
       "hybrid",
       "papers"
@@ -128,14 +134,17 @@ expression: "serde_json::to_string_pretty(&report).expect(\"serializes\")"
           }
         },
         "enrichment": {
-          "model": "gemma4:e2b",
-          "points": 0,
-          "input_tokens": null,
-          "output_tokens": null,
-          "cost": null,
-          "input_tokens_per_page": null,
-          "output_tokens_per_page": null,
-          "estimate": null
+          "context": {
+            "endpoint": "local",
+            "model": "gemma4:e2b",
+            "points": 0,
+            "input_tokens": null,
+            "output_tokens": null,
+            "cost": null,
+            "input_tokens_per_page": null,
+            "output_tokens_per_page": null,
+            "estimate": null
+          }
         },
         "cost": null,
         "estimate": {

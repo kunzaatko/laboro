@@ -295,13 +295,22 @@ pub(crate) struct ConfigSummary {
     pub(crate) mineru_url: String,
     pub(crate) mineru_tier: String,
     pub(crate) mineru_concurrency: usize,
-    /// The enrichment chat model; absent while enrichment is off.
-    pub(crate) enrichment_model: Option<String>,
-    pub(crate) enrichment_concurrency: Option<usize>,
+    /// The enrichment targets and their chat models, by target; empty while enrichment is off.
+    pub(crate) enrichment: BTreeMap<String, ModelSummary>,
     /// The profiles `eval` runs, or every configured one for `status`; empty for the other
     /// commands.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) profiles: Vec<String>,
+}
+
+/// The chat model of one enrichment target in the header.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(crate) struct ModelSummary {
+    /// The `[models.NAME]` name.
+    pub(crate) name: String,
+    pub(crate) model: String,
+    pub(crate) url: String,
+    pub(crate) concurrency: usize,
 }
 
 /// One embedding endpoint of the header.
@@ -360,6 +369,9 @@ fn describe(vector: &VectorConfig) -> String {
             let parts: Vec<&str> = parts.iter().map(|part| part.as_str()).collect();
             context(format!("{kind}, {}: {}", level.as_str(), parts.join(", ")), lines)
         }
+        Composition::Image {
+            level,
+        } => format!("{kind}, {}: image", level.as_str()),
     }
 }
 
@@ -421,8 +433,19 @@ impl ConfigSummary {
             mineru_url: public_url(&mineru.url),
             mineru_tier: mineru.tier.as_str().to_owned(),
             mineru_concurrency: mineru.concurrency,
-            enrichment_model: enrichment.as_ref().map(|enrichment| enrichment.model.clone()),
-            enrichment_concurrency: enrichment.as_ref().map(|enrichment| enrichment.concurrency),
+            enrichment: enrichment
+                .iter()
+                .flat_map(|enrichment| &enrichment.targets)
+                .map(|(target, config)| {
+                    let summary = ModelSummary {
+                        name: config.model.name.clone(),
+                        model: config.model.model.clone(),
+                        url: public_url(&config.model.base_url),
+                        concurrency: config.model.concurrency,
+                    };
+                    (target.as_str().to_owned(), summary)
+                })
+                .collect(),
             profiles,
         }
     }
@@ -430,7 +453,14 @@ impl ConfigSummary {
     /// What the run's services work on at once, for the live display's estimates.
     pub(crate) fn concurrency(&self) -> Concurrency {
         Concurrency {
-            enrich: self.enrichment_concurrency.unwrap_or(1),
+            enrich: self
+                .enrichment
+                .values()
+                .map(|model| (&model.name, model.concurrency))
+                .collect::<BTreeMap<_, _>>()
+                .values()
+                .sum::<usize>()
+                .max(1),
             embed: self.embeddings.iter().map(|(name, endpoint)| (name.clone(), endpoint.concurrency)).collect(),
             targets: 1,
         }
@@ -467,10 +497,25 @@ impl ConfigSummary {
                 (format!("{name} → {}", safe_text(&index.collection)), vectors)
             })
             .collect();
-        let enrichment = match (&self.enrichment_model, self.enrichment_concurrency) {
-            (Some(model), Some(count)) => format!("{}, {count} at a time", safe_text(model)),
-            (Some(model), None) => safe_text(model),
-            (None, _) => "off".to_owned(),
+        let enrichment = if self.enrichment.is_empty() {
+            "off".to_owned()
+        } else {
+            let width = self.enrichment.keys().map(|target| target.chars().count()).max().unwrap_or(0);
+            tree(
+                self.enrichment
+                    .iter()
+                    .map(|(target, model)| {
+                        let head = format!(
+                            "{target:<width$}  {} › {} at {}, {} at a time",
+                            model.name,
+                            safe_text(&model.model),
+                            model.url,
+                            model.concurrency
+                        );
+                        (head, Vec::new())
+                    })
+                    .collect(),
+            )
         };
         let mut rows = vec![
             ("configuration", self.file.as_deref().map_or_else(|| "built-in defaults (no file)".to_owned(), safe_text)),
@@ -1736,8 +1781,7 @@ mod tests {
             mineru_url: "http://127.0.0.1:8000/".into(),
             mineru_tier: "standard".into(),
             mineru_concurrency: 2,
-            enrichment_model: None,
-            enrichment_concurrency: None,
+            enrichment: BTreeMap::new(),
             profiles: vec!["hybrid".into(), "notation".into()],
         }
     }
