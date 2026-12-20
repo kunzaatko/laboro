@@ -34,3 +34,31 @@ Theorem-like statements (with their following text and equations) SHALL be units
 #### Scenario: Figure caption
 - **WHEN** an `image` or `chart` block has captions
 - **THEN** its captions and footnotes form a chunk of their own with the image in `chunk.images`
+
+### Requirement: Parent fields SHALL come from a constant allowlist
+The parent projection SHALL copy native Zotero field names from item `data` JSON through a constant allowlist in code (`key`, `version`, `itemType`, `title`, `abstractNote`, `date`, `publicationTitle`, a preprint's `repository` and `archiveID`, `DOI`, `url`, `extra` and the other curated bibliographic fields) and add the derived fields `year`, `creators`, `tags` and `collections`. Empty values SHALL be omitted. There SHALL be no catalog snapshot, overlay or generated projection code.
+
+#### Scenario: Derived fields
+- **WHEN** a parent item is projected
+- **THEN** `year` is an integer parsed from `date` when present
+- **AND** `creators` is an array of display strings `"Last, First"` or the single `name`
+- **AND** `tags` is an array of tag strings and `collections` an array of collection keys
+
+#### Scenario: Unknown field in Zotero response
+- **WHEN** Zotero returns a field not in the allowlist
+- **THEN** it is not copied into the payload
+
+#### Scenario: Year derivation
+- **WHEN** `date` is `"March 2019"`
+- **THEN** `year` is `2019`
+
+#### Scenario: Preprint venue
+- **WHEN** a `preprint` item has `repository` `arXiv` and `archiveID` `arXiv:2212.07350`
+- **THEN** both are in `zotero.parent_item`
+
+### Requirement: Filter field paths SHALL be indexed
+Every payload path of a filter field SHALL have a payload index of its field's type in the constant index list: besides the existing indexes, integer on `chunk.pages` and `element.page`, datetime on `zotero.parent_item.dateAdded`, and full-text on `zotero.parent_item.title`, `.publicationTitle`, `.proceedingsTitle`, `.bookTitle`, `.repository`, `chunk.heading_path` and `element.heading_path`. Missing indexes SHALL be created on existing collections without re-embedding.
+
+#### Scenario: Existing collection
+- **WHEN** `index sync` runs against a collection created before these indexes
+- **THEN** the missing indexes are created and no attachment is re-embedded

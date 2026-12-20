@@ -48,7 +48,7 @@ Levels say which points carry the field: `all` (passages, their equations, figur
 | `year` | integer | all | `zotero.parent_item.year` | The first four-digit run of the item's `date`; absent when it has none. |
 | `date_added` | datetime | all | `zotero.parent_item.dateAdded` | When the item was added to Zotero, RFC 3339 in UTC such as `2026-12-01T00:00:00Z`. |
 | `title` | full-text | all | `zotero.parent_item.title` | Words of the item's title. |
-| `publication` | full-text | all | `zotero.parent_item.publicationTitle`, `zotero.parent_item.proceedingsTitle`, `zotero.parent_item.bookTitle` | Words of the journal, proceedings or book title. |
+| `publication` | full-text | all | `zotero.parent_item.publicationTitle`, `zotero.parent_item.proceedingsTitle`, `zotero.parent_item.bookTitle`, `zotero.parent_item.repository` | Words of the journal, proceedings or book title, or of a preprint's repository. |
 | `section` | full-text | chunk, element | `chunk.heading_path`, `element.heading_path` | Words of the headings above the passage, such as `Results`. |
 | `page` | integer | chunk, element | `chunk.pages`, `element.page` | 1-based PDF pages; a passage matches through any page it spans. |
 

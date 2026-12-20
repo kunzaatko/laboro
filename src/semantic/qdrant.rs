@@ -150,6 +150,7 @@ pub(crate) const PAYLOAD_INDEXES: &[(&str, IndexKind)] = &[
     ("zotero.parent_item.publicationTitle", IndexKind::FullText),
     ("zotero.parent_item.proceedingsTitle", IndexKind::FullText),
     ("zotero.parent_item.bookTitle", IndexKind::FullText),
+    ("zotero.parent_item.repository", IndexKind::FullText),
     ("chunk.heading_path", IndexKind::FullText),
     ("element.heading_path", IndexKind::FullText),
     (BIBLIOGRAPHY, IndexKind::Bool),

@@ -20,6 +20,8 @@ pub(crate) const PARENT_FIELDS: &[&str] = &[
     "conferenceName",
     "proceedingsTitle",
     "university",
+    "repository",
+    "archiveID",
     "publisher",
     "place",
     "language",

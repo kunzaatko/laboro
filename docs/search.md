@@ -271,7 +271,8 @@ condition is `{"key": FIELD, "match": ...}` with `value`, `any`, `except` or
 | `creators`, `title`, `publication` | full text | all points | `match.text` (every word, any case), `is_empty` |
 | `section` | full text | passages | as above; the headings above the passage |
 
-`publication` is the journal, proceedings or book title; `section` searches the
+`publication` is the journal, proceedings or book title, or a preprint's
+repository (`arXiv`); `section` searches the
 headings of passages and of their equations, figures and tables. For example,
 passages of items tagged `ml` but not `survey`, published since 2020, from a
 Results section:
