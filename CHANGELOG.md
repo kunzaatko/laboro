@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.15.0](https://github.com/kunzaatko/laboro/compare/v0.14.0...v0.15.0) - 2026-12-20
+
+### Features
+- *(enrich)* Review each item with item enrich --apply --interactive by [@kunzaatko](https://github.com/kunzaatko)
+- *(progress)* Show each stage's cost so far by [@kunzaatko](https://github.com/kunzaatko)
+- *(progress)* Show each stage's average rate by [@kunzaatko](https://github.com/kunzaatko)
+
+### Bug Fixes
+- *(progress)* Time enrichment and embedding over the whole run by [@kunzaatko](https://github.com/kunzaatko)
+
+### Specifications
+- Propose interactive-enrich by [@kunzaatko](https://github.com/kunzaatko)
+
 ## [0.14.0](https://github.com/kunzaatko/laboro/compare/v0.13.1...v0.14.0) - 2026-12-20
 
 ### Features
