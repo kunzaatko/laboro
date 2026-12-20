@@ -1,0 +1,50 @@
+# cli-surface Specification
+
+## Purpose
+
+The shape of the command line: brief help, JSON output, exit statuses and the generated reference.
+
+## Requirements
+
+### Requirement: Help texts SHALL be brief
+Every command's `about` and every argument's help SHALL be one short line; details SHALL live in the documentation. Global options SHALL be listed under their own heading in every command's help.
+
+#### Scenario: Help of an index command
+- **WHEN** a user runs `laboro index sync --help`
+- **THEN** each argument takes one line, and `--config`, `--verbose`, `--quiet` and `--color` appear under "Global Options"
+
+### Requirement: Result-printing commands SHALL offer JSON
+`config path`, `index extract|sync|rebuild|eval|search|status`, `item add|enrich|list` and `usage` SHALL accept `--json` and then print one JSON value on stdout, with rows, notes and progress on stderr and no configuration header; `extract`, `sync` and `rebuild` also with `--dry-run`. `config init`, `mcp` and `zotero authorize` SHALL NOT take `--json`.
+
+#### Scenario: Dry run as JSON
+- **WHEN** a user runs `laboro index sync --all --dry-run --json`
+- **THEN** stdout holds one object with `dry_run: true`, the `summary` counts and `usage`, and the plan rows are on stderr
+
+#### Scenario: Paths as JSON
+- **WHEN** a user runs `laboro config path --json` without a configuration file
+- **THEN** stdout holds `config_file: null`, the `candidates` looked at and the `cache_dir`
+
+### Requirement: Index JSON outputs SHALL reuse their summaries
+`index sync|rebuild --json` SHALL print `dry_run`, `summary` (the counts of the totals line, `_` for `-`) and `usage`. `index extract --json` SHALL print `results` (per target: keys, title, status, message), or with `--dry-run` `targets` (the plan rows' labels, file names without paths), and a `summary` of the totals line's counts.
+
+#### Scenario: Extraction results
+- **WHEN** `laboro index extract --item ABCD1234 --json` extracts one attachment
+- **THEN** stdout holds one result with status `extracted` and a summary with `extracted: 1`
+
+### Requirement: Exit statuses SHALL be 0, 1 or 2
+Every command SHALL exit 0 on success; 1 on an error or when a target, item or report section failed, the others still processed; and 2 on a usage error, detected before the configuration is loaded: an unknown, missing or invalid argument, no selection for `index extract|sync|rebuild` or `item enrich`, or an invalid `--since` or `--filter`.
+
+#### Scenario: Missing selection
+- **WHEN** a user runs `laboro index sync --index main`
+- **THEN** the command names the missing `--collection`, `--item` or `--all` and exits 2 without loading the configuration
+
+#### Scenario: Partial failure
+- **WHEN** one of ten attachments fails during `laboro index sync --all`
+- **THEN** the other nine are written and the command exits 1
+
+### Requirement: The CLI reference SHALL be generated from the parser
+`docs/cli.md` SHALL hold a section per command, generated from the clap parser: its usage line, about, subcommands and arguments with possible values and defaults. A unit test SHALL fail when the file differs and rewrite it with `UPDATE_CLI_DOCS=1`. Shell completions SHALL be served only through clap's `COMPLETE` environment protocol.
+
+#### Scenario: A changed help text
+- **WHEN** a contributor changes an argument's help and runs the unit tests
+- **THEN** the reference test fails until `UPDATE_CLI_DOCS=1` regenerates `docs/cli.md`
