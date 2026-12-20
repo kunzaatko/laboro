@@ -19,13 +19,15 @@ $$I (\boldsymbol {r}) = I _ {0} \left[ 1 + m \cos \left(2 \pi \boldsymbol {k} _ 
 
 where $k_{\theta}$ and φ are the magnitude of the frequency vector and initial phase angle value of the sinusoidal illumination pattern, respectively. $I_{0}$ and m are constants that specify the average light intensity and the modulation depth.
 
-Fig 1. Exemplary illumination patterns created in 3 different orientations $\theta_{1}=0^{\circ},\theta_{2}=120^{\circ},\theta_{3}=60^{\circ}$ with the same phase value of $\varphi = 120^{\circ}$ [https://doi.org/10.1371/journal.pone.0273990.g001](https://doi.org/10.1371/journal.pone.0273990.g001)
+[Figure 1]
 
 Fourier transform of Eq 7 then reveals:
 
 $$\tilde {I} (\boldsymbol {k}) = I _ {0} \Big [ \delta (\boldsymbol {k}) + \frac {m}{2} \cdot e ^ {i \varphi} \delta (\boldsymbol {k} - \boldsymbol {k} _ {\boldsymbol {\theta}}) + \frac {m}{2} \cdot e ^ {- i \varphi} \delta (\boldsymbol {k} + \boldsymbol {k} _ {\boldsymbol {\theta}}) \Big ].\tag{8}$$
 
-Substituting Eq 8 into Eq 5, the frequency spectrum of the obtained image, which is modulated with sinusoi
+Substituting Eq 8 into Eq 5, the frequency spectrum of the obtained image, which is modulated with sinusoidal illumination pattern, is obtained as:
+
+$$\tilde {D} (\boldsymbol {k}) = I _ {0} \Big [ \tilde {S} (\boldsymbol {k}) + \frac {m}{2} e ^ {i \varphi} \tilde {S} (\boldsymbol {k} - \boldsymbol {k} _ {\boldsymbol {\theta}}) + \frac {m}{2} e ^ {- i \varphi} \tilde {S} (\boldsymbol {k} + \b
 </context>
 
 <caption>
@@ -41,7 +43,7 @@ Section: 2 Theory of structured illumination microscopy
 Element: Figure 2
 
 <context>
- by illumination patterns with different phase values are obtained when the separated frequency components for the raw images are calculated.
+different phase values $\left(\varphi_{1} = 0^{\circ},\varphi_{2} = 120^{\circ},\varphi_{3} = 240^{\circ}\right)$ are given in Eq 10. Images encoded by illumination patterns with different phase values are obtained when the separated frequency components for the raw images are calculated.
 
 $\tilde{S}(\boldsymbol{k})$ $\tilde{S} (\pmb {k} - \pmb{k}_{\theta}),\tilde{S} (\pmb {k} + \pmb{k}_{\theta})$ functions are obtained separately when the equation system below is solved:
 
@@ -49,8 +51,7 @@ $$\left[ \begin{array}{c} \tilde {S} (\boldsymbol {k}) \cdot O T F (\boldsymbol 
 
 When the modulated raw images are multiplied by the inverse of the M matrix, the spectral components are correctly separated according to Eq 11 revealing the solutions for $\tilde{S} (\pmb {k})$ $\tilde{S} (\pmb {k} - \pmb{k}_{\theta}),\tilde{S} (\pmb {k} + \pmb{k}_{\theta})$ . The resulting nine functions are shifted in the spatial frequency domain, combined, and super resolution images are obtained by inverse Fourier transform. These steps are described in detail in Section 4.
 
-Fig 2. Schematic of the home-built LED-based SIM setup.
-[https://doi.org/10.1371/journal.pone.0273990.g002](https://doi.org/10.1371/journal.pone.0273990.g002)
+[Figure 2]
 </context>
 
 <caption>
@@ -73,11 +74,15 @@ $$\varphi = \frac {2 \pi}{3}$$
 
 $$\varphi = \frac {4 \pi}{3}$$
 
-φ=0
-(b)
-(c)
-(e)
-Fig 3. Generating SIM illumination patterns with the DMD chip. (a) Representation of six consecutive DMD mirrors that used for creating illumination patterns. (b) Binary patterns loaded on the DMD in one period of six pixels at three different phases of $\varphi = 0,\frac{2\pi}{3}\frac{4\pi}{3}$ respectively. (c) Corresponding illumination patterns with the same angular orientation and phase values o $f\varphi=0,\frac{2\pi}{3}\cdot\frac{4\pi}{3},$ respectively. Cos7 cells were labeled with Alexa-488 (alpha-tubulin, microtubule marker). Microtubule images acquired using three different illumination patterns with the phase values of (d) $\varphi=0,\left(e\right)\varphi=\frac{2\pi}{3},\left(f\right)\varphi=\frac{4\pi}{3}$ are s
+[Figure 3]
+
+[https://doi.org/10.1371/journal.pone.0273990.g003](https://doi.org/10.1371/journal.pone.0273990.g003)
+
+[29]. Here, the performance of this method has been further increased by the approach used in finding the Fourier peaks and reduction of the overall processing time as a result of GPU acceleration.
+
+In order to limit the search area in finding peaks in the Fourier transform of a detector image, a high-pass filter, binary mask filter and a low-pass filter were applied. After this step, peak positions, $k_{n - peak}$ were found in the limited search and the corresponding phase values, $\varphi_{n}$ were calculated as:
+
+$$\varphi_ {n} = t a n ^ {- 1} \left\{\frac {I m [ \tilde {D} _ {n} (\boldsymbol {k} _ {n - p e a k}) ]}{R e [ 
 </context>
 
 <caption>
@@ -97,15 +102,17 @@ Section: 4 Estimation of the experimental parameters and SIM reconstruction > 4.
 Element: Figure 4
 
 <context>
--dimensional (2D) spatial frequency spectra analyzed for extraction of the phase shifts and angular orientations from peak positions are shown in Fig 4.
+ight\}.\tag{12}$$
+
+Exemplary two-dimensional (2D) spatial frequency spectra analyzed for extraction of the phase shifts and angular orientations from peak positions are shown in Fig 4.
 
 The fluorescence images that reveal these 2D spatial frequency spectra following Fourier transform are discussed later in Fig 8. The DMD patterns used to obtain Fig 4(a)-4(c) had the same phase shift of $\varphi = 120^{\circ}$ , and three different angular orientations of $\theta = 0^{\circ},60^{\circ}$ , and 120˚, respectively. 2D spatial frequency spectra in the second row in Fig 4 show the peak positions, $k_{n - peak}$ with respect to the origin after band-pass filtering operation.
 
 [https://doi.org/10.1371/journal.pone.0273990.g004](https://doi.org/10.1371/journal.pone.0273990.g004)
 
-Fig 4. 2D spatial frequency spectra of raw images obtained with DMD patterns generated with $\varphi = 120^{\circ}$ and different θ values of $0^{\circ},60^{\circ}$ , and $120^{\circ}$ are shown in (a), (b), and (c), respectively. Second row shows the same 2D spatial frequency spectra after band-pass filtering. Peak finder algorithm reveals experimental φ and θ values of $(\theta = -2.04^{\circ},\varphi = -21.6^{\circ}),(\theta = 57.09^{\circ},\varphi = 144.19^{\circ}),(\theta = -120.06^{\circ},\varphi = 75.3^{\circ})$ for (a), (b), and (c), respectively.
+[Figure 4]
 
-The phase shifts can be obtained through Eq 12. The process of finding phase shifts and peak positions is repeated for all images in each angular orientation, thus a total of nine phase v
+The phase shifts can be obtained through Eq 12. The process of finding phase shifts and peak positions is repeated for all images in each angular orientation, thus a total of nine phase values and peak positions are obtained for three different angular orientations. For the specific case shown in Fig 4 our peak finding algorithm reveals experimental $(\theta ,\varphi)$ values of (−2.04˚, −21.6˚), (57.09˚, 144.19˚), and (−120.06˚, 75.3˚) corresponding to those numerically defined in DMD patterns of (0˚, 120˚), (60˚, 120˚), and (120˚, 120˚) in (a), (b), and (c), respectively. The first pixel of the DMD doesn’t correspond to the first pixel of the camera. Hence the phase of the sinusoidal is shifted.
 </context>
 
 <caption>
@@ -121,7 +128,7 @@ Section: 4 Estimation of the experimental parameters and SIM reconstruction > 4.
 Element: Figure 5
 
 <context>
-el that aims to minimize the mean square error by removing the added noise in general image reconstruction [31]. Equations below are used to combine nine images using the Wiener filter:
+btained, nine images are combined to form a single high resolution image. In the final step of the SIM image reconstruction, the generalized Wiener filter was used to generate the high-resolution image. The Wiener filter is a statistical filter model that aims to minimize the mean square error by removing the added noise in general image reconstruction [31]. Equations below are used to combine nine images using the Wiener filter:
 
 $$\begin{array}{c} R _ {1} (\boldsymbol {k}) = \tilde {S} _ {1} (\boldsymbol {k}), \\ R _ {2} (\boldsymbol {k}) = \tilde {S} _ {2} (\boldsymbol {k} - \boldsymbol {k} _ {\boldsymbol {\theta}}), \\ R _ {3} (\boldsymbol {k}) = \tilde {S} _ {3} (\boldsymbol {k} + \boldsymbol {k} _ {\boldsymbol {\theta}}), \\ S _ {S I M} (\boldsymbol {k}) = \frac {\sum_ {n = 1} ^ {N} O T F _ {n} (\boldsymbol {k}) ^ {*} R _ {n} (\boldsymbol {k})}{\sum_ {n = 1} ^ {N} | O T F _ {n} (\boldsymbol {k}) | ^ {2} + w}, \end{array}\tag{15}$$
 
@@ -131,7 +138,7 @@ The high resolution image in real space $S_{s}(\boldsymbol{r})$ is then obtained
 
 $$S _ {s} (\boldsymbol {r}) = \mathcal {F} ^ {- 1} \left[ S _ {\text {SIM}} (\boldsymbol {k}) \right].\tag{16}$$
 
-Fig 5. Combined frequency spectrum of images shifted by the k<sub>θ</sub> in the angular direction of $\theta = 0^{\circ},60^{\circ}$ , 120˚, respectively. [https://doi.org/10.1371/journal.pone.0273990.g005](https://doi.org/10.1371/journal.pone.0273990.g005)
+[Figure 5]
 </context>
 
 <caption>
@@ -149,10 +156,9 @@ Element: Figure 6
 <context>
 e matrix in order to perform element-wise matrix operations with many threads in parallel. As an example, in the MATLAB, the operation $c = a + b$ (where, a, b and c are all matrices of M × N size) is a matrix addition and the elements of the matrices are added to each other and then written to the corresponding index in the result matrix. A kernel function was designed with SIMD (Single Instruction, Multiple Data) approach to perform this calculation made in MATLAB with the Parallel CUDA kernel function. In multidimensional data, initial block and thread sizes must be determined in accordance with the data type in the CUDA kernel function. Fig 6 shows the organisation of CUDA threads and block sizes designed for a two-dimensional matrix.
 
-Fig 6. CUDA threading and block organisation of two-dimensional matrix.
-[https://doi.org/10.1371/journal.pone.0273990.g006](https://doi.org/10.1371/journal.pone.0273990.g006)
+[Figure 6]
 
-In Fig 6, the matrix consists of a total of 12 blocks and each block consists of a total of 16 threads. The thread in each block has a unique block number. Fig 6 shows the calculation of a matrix element’s global index value for Block (1,2). In this structure, there are a total of 192 threads that operate simultaneously with the Matrix items. Since these threads can work simultaneously, in the process of adding two-dimensional matrices to each other, the sum of each element is carried out in parallel by a different thread. In this study, several operations on 2D image
+In Fig 6, the matrix consists of a total of 12 blocks and each block consists of a total of 16 threads. The thread in each block has a unique block number. Fig 6 shows the calculation of a matrix element’s global index value for Block (1,2). In this structure, there are a total of 192 threads that operate simultaneously with the Matrix items. Since these threads can work simultaneously, in the process of adding two-dimensional matrices to each other, the sum of each element is carried out in parallel by a different thread. In this study, several operations on 2D image matrices are performed using CUDA kernel functions. To begin with, the parameters for each kernel’s launch process should be determined. Each kernel data is a 2D i
 </context>
 
 <caption>
@@ -171,10 +177,11 @@ Element: Figure 7
 <context>
  number of threads in each block. Grid parameter defines how many blocks the data will consist of. In addition, when determining ThreadBlockSize and GridSize values, the image matrix dimensions to be calculated should be considered. For example, let szX and szY be the dimensions of the image matrix, and dimx and dimy are the frame size of each thread block in this matrix (it is recommended to set ThreadBlockSize as 16 or 32), the GridSize covering all image matrix elements is as follows must be calculated. grid = [ceil(((szX + dimx − 1)/dimx)) ceil(((szY + dimy − 1)/dimy))];. dimx and dimy are set to 32 and show the total number of threads in a tile. More detailed explanation on kernel functions and kernel launches is provided in S1 File.
 
-Fig 7. The diagram of parameter passing and communication architecture between MATLAB-CUDA.
-[https://doi.org/10.1371/journal.pone.0273990.g007](https://doi.org/10.1371/journal.pone.0273990.g007)
+[Figure 7]
 
-In this study, thousands of CUDA hardware threads were used to calculate raw image data in the parallel image reconstruction algorithm developed for SIM, and a general purpose toolbox was created in MATLAB for the developed parallel SIM image reconstruction algorithm. This toolbox enables the user to perform all calculations on the image data in parallel via the GPU cores. An explanation of the developed parallel CUDA kernel functions and the definitions of these functions can be found in the S1 Table in S1 File. All codes are also available in [ht
+In this study, thousands of CUDA hardware threads were used to calculate raw image data in the parallel image reconstruction algorithm developed for SIM, and a general purpose toolbox was created in MATLAB for the developed parallel SIM image reconstruction algorithm. This toolbox enables the user to perform all calculations on the image data in parallel via the GPU cores. An explanation of the developed parallel CUDA kernel functions and the definitions of these functions can be found in the S1 Table in S1 File. All codes are also available in [https://github.com/msaaydin/SIM1](https://github.com/msaaydin/SIM1) repo.
+
+The schematic diagram of the parameters passing between the developed CUDA parallel kernel functions and MATLAB
 </context>
 
 <caption>
@@ -191,14 +198,13 @@ Section: 5 GPU acceleration
 Element: Figure 8
 
 <context>
-SIM1) repo.
+age reconstruction algorithm developed for SIM, and a general purpose toolbox was created in MATLAB for the developed parallel SIM image reconstruction algorithm. This toolbox enables the user to perform all calculations on the image data in parallel via the GPU cores. An explanation of the developed parallel CUDA kernel functions and the definitions of these functions can be found in the S1 Table in S1 File. All codes are also available in [https://github.com/msaaydin/SIM1](https://github.com/msaaydin/SIM1) repo.
 
 The schematic diagram of the parameters passing between the developed CUDA parallel kernel functions and MATLAB variables is shown in Fig 7 together with the flowchart.
 
 First, a CUDA kernel function is developed to perform calculations with the GPU, and then a MATLAB mex function is designed to pass parameters between MATLAB and the CUDA kernel function. The image data in MATLAB is passed as a parameter using the mex function. After the parameters are sent, space is allocated for this data in the GPU memory and the data is copied from the CPU memory to the GPU memory. The CUDA kernel function designed for GPU computation is compiled with nvcc and the CUDA kernel function is executed in parallel with the GPU cores. The results of the data run with the GPU are copied back to the host memory (CPU memory) and the previously allocated memory areas in the GPU memory are freed. The list of functions optimized with CUDA is provided in Section 2 of the S1 File.
 
-Fig 8. Cos7 cells were labelled with anti-tubulin and secondary Alexa-488. Raw fluorescence images of microtubules modulated with sinusoidal illumination patterns with the same phase angle of φ = 120˚, and three different orientation angles of θ = 0˚, 60˚, are shown in (a), (b), and (c), respectively. Bottom row shows the frequency spectra of the corresponding raw images at the top row. Scale bar indicates 5 μm.
-[https://doi.org/10.1371/journal.pone.0273990.g008](https://doi.org/10.1371/journal.pone.0273990.g008)
+[Figure 8]
 </context>
 
 <caption>
@@ -221,13 +227,12 @@ Line profiles of intensity changes along the yellow lines inside regions indicat
 
 Another pair of images obtained by wide-field illumination and SIM reconstruction is shown in Fig 11.
 
-Fig 9. Cos7 cells were labelled for tubulin (Alexa Fluor 488). Microtubule images obtained with (a) wide-field illumination and (b) SIM reconstruction are shown together with their Fourier transforms. Scale bar indicates 10 μm. Yellow circles indicates the limits of assumed OTF.
-[https://doi.org/10.1371/journal.pone.0273990.g009](https://doi.org/10.1371/journal.pone.0273990.g009)
+[Figure 9]
 
 Fig 10. Line profiles of intensity values in areas indicated with red boxes in Fig 9. Insets show the zoomed wide-field and SIM images of microtubules. Line profiles were plotted along yellow lines presented in the figures.
 [https://doi.org/10.1371/journal.pone.0273990.g010](https://doi.org/10.1371/journal.pone.0273990.g010)
 
-As a result, the DMD plane’s spatial f
+As a result, the DMD plane’s spatial frequency is 6 px/cycle. The spatial frequency on the sample plane was measured at 33 px/cycle (The pixel size in the simulated raw image corresponds to 45 nm in sample space, therefore, the resolution in the sample plane is calculated as 1485 nm/cycle). This is the maximum spatial frequency that can be achieved. Line profiles obtained from the regions indicated by blue 
 </context>
 
 <caption>
@@ -251,10 +256,11 @@ Another pair of images obtained by wide-field illumination and SIM reconstructio
 Fig 9. Cos7 cells were labelled for tubulin (Alexa Fluor 488). Microtubule images obtained with (a) wide-field illumination and (b) SIM reconstruction are shown together with their Fourier transforms. Scale bar indicates 10 μm. Yellow circles indicates the limits of assumed OTF.
 [https://doi.org/10.1371/journal.pone.0273990.g009](https://doi.org/10.1371/journal.pone.0273990.g009)
 
-Fig 10. Line profiles of intensity values in areas indicated with red boxes in Fig 9. Insets show the zoomed wide-field and SIM images of microtubules. Line profiles were plotted along yellow lines presented in the figures.
-[https://doi.org/10.1371/journal.pone.0273990.g010](https://doi.org/10.1371/journal.pone.0273990.g010)
+[Figure 10]
 
-As a result, the DMD plane’s spatial frequency is 6 px/cycle. The spatial frequency on the sample plane was measured at 33 px/cycle (The pixel size in the simulated raw image corresponds to 45 nm in sample space, therefore, the resolution in the sample plane is calculated as 1485 nm/cycle). This is the maximum spatial frequency that can be achieved. Line profiles obtained from the regions indicated by blue boxes show m
+As a result, the DMD plane’s spatial frequency is 6 px/cycle. The spatial frequency on the sample plane was measured at 33 px/cycle (The pixel size in the simulated raw image corresponds to 45 nm in sample space, therefore, the resolution in the sample plane is calculated as 1485 nm/cycle). This is the maximum spatial frequency that can be achieved. Line profiles obtained from the regions indicated by blue boxes show minimum feature sizes of microtubules observed in those cases. Line profile obtained from the wide-field illuminated image reveals a FWHM of \*254 nm while a FWHM of \*187 nm is obtained from the SIM reconstructed image.
+
+In order to quantify the improvement in computation time caused by GPU acceleration, SIM recon
 </context>
 
 <caption>
@@ -275,9 +281,11 @@ corresponds to 45 nm in sample space, therefore, the resolution in the sample pl
 
 In order to quantify the improvement in computation time caused by GPU acceleration, SIM reconstruction was performed using GPU computation and CPU computation for different images with different dimensions. Total computation times elapsed for different cases are shown in Fig 12.
 
-Fig 11. Cos7 cells were labelled for tubulin (Alexa Fluor 488). Microtubule images obtained with (a) wide-field illumination and (b) SIM reconstruction together with line profiles in selected regions. Line profiles were plotted along yellow lines presented in the insets. Scale bar indicates 10 μm.
+[Figure 11]
 
-Fig 12 shows the total execution times of all steps in the SIM reconstruction algorithm including reading images, data transfers between CPU and GPU, performing all calculations, and plotting of the results. For CPU and GPU algorithms execution times given in Fig 12, all algorithms were run 10 times on both CPU and GPU, and the average of these times determines the execution time. As a result, 28, 25, 22, 14, and 6 times faster computation is obs
+Fig 12 shows the total execution times of all steps in the SIM reconstruction algorithm including reading images, data transfers between CPU and GPU, performing all calculations, and plotting of the results. For CPU and GPU algorithms execution times given in Fig 12, all algorithms were run 10 times on both CPU and GPU, and the average of these times determines the execution time. As a result, 28, 25, 22, 14, and 6 times faster computation is observed for GPU computation in contrast to mono-thread CPU computation for image dimensions of 1024 × 1024 px, 900 × 900 px, 750 × 750 px, 512 × 512 px, and 256 × 256 px, respectively. Such a performance improvement can not be achieved using a multi-core CPU parallel threads
+
+Fig 12. Tota
 </context>
 
 <caption>
@@ -297,9 +305,9 @@ le bar indicates 10 μm.
 
 Fig 12 shows the total execution times of all steps in the SIM reconstruction algorithm including reading images, data transfers between CPU and GPU, performing all calculations, and plotting of the results. For CPU and GPU algorithms execution times given in Fig 12, all algorithms were run 10 times on both CPU and GPU, and the average of these times determines the execution time. As a result, 28, 25, 22, 14, and 6 times faster computation is observed for GPU computation in contrast to mono-thread CPU computation for image dimensions of 1024 × 1024 px, 900 × 900 px, 750 × 750 px, 512 × 512 px, and 256 × 256 px, respectively. Such a performance improvement can not be achieved using a multi-core CPU parallel threads
 
-Fig 12. Total GPU and CPU computation times of SIM reconstruction algorithms executed using images with different sizes. [https://doi.org/10.1371/journal.pone.0273990.g012](https://doi.org/10.1371/journal.pone.0273990.g012)
+[Figure 12]
 
-[38, 39]. We also tested our mono-thread CPU algorithm with multi-thread OpenMP CPU using 12 threads and 6 CPU cores [40]. As a result, 20, 18, 14, 12, and 5 times faster computation is observed for GPU computation in contrast to multi-thread OpenMP CPU computation for image dimensions of 1024 × 1024 px, 900 × 900 px, 750 × 750 px, 512 × 512 px, and 256 × 256 px, respectively. Computation time improvements by less than a factor of 1.6 for mono-thread CPU algorithm were observed for all images dimensions. These improveme
+[38, 39]. We also tested our mono-thread CPU algorithm with multi-thread OpenMP CPU using 12 threads and 6 CPU cores [40]. As a result, 20, 18, 14, 12, and 5 times faster computation is observed for GPU computation in contrast to multi-thread OpenMP CPU computation for image dimensions of 1024 × 1024 px, 900 × 900 px, 750 × 750 px, 512 × 512 px, and 256 × 256 px, respectively. Computation time improvements by less than a factor of 1.6 for mono-thread CPU algorithm were observed for all images dimensions. These improvements are much less significant than improvements by up to 28 times observed as a result of GPU acceleration in our work. For the case of 512 × 512 px, we also tested the execution times of the algorithm with OpenS
 </context>
 
 <caption>

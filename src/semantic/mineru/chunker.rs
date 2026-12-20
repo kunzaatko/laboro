@@ -6,6 +6,8 @@
 //! cross-references. Chunks never span a section boundary and the output is deterministic for a
 //! given input, [`ChunkingConfig`] and [`CHUNKER_VERSION`].
 
+use std::ops::Range;
+
 use serde::{Deserialize, Serialize};
 
 use super::document::Document;
@@ -193,6 +195,36 @@ impl Chunk {
         let keep = |block_type: &str| blocks.iter().any(|block| block == block_type);
         let units: Vec<String> = self.units.iter().filter_map(|unit| unit.text_where(&keep)).collect();
         (!units.is_empty()).then(|| units.join(UNIT_SEPARATOR))
+    }
+
+    /// Where `element` is in `text`: its run's `$$…$$` blocks, or its captions or table; `None`
+    /// when the text does not hold all of it (the first piece of a split table).
+    pub(crate) fn element_range(&self, element: &Element) -> Option<Range<usize>> {
+        let start = self.text.find(&element.anchor).filter(|_| !element.anchor.is_empty())?;
+        let rest = &self.text[start..];
+        if element.kind != RefKind::Equation {
+            return rest.starts_with(&element.content).then(|| start..start + element.content.len());
+        }
+        // A run is one `$$…$$` block per equation, separated like units; its content is their
+        // LaTeX, one block per line.
+        let mut latex = String::new();
+        let mut end = start;
+        for block in rest.split(UNIT_SEPARATOR) {
+            let inner = block.strip_prefix("$$").and_then(|block| block.strip_suffix("$$"))?;
+            if !latex.is_empty() {
+                latex.push('\n');
+                end += UNIT_SEPARATOR.len();
+            }
+            latex.push_str(inner);
+            end += block.len();
+            if latex == element.content {
+                return Some(start..end);
+            }
+            if !element.content.starts_with(&latex) {
+                return None;
+            }
+        }
+        None
     }
 }
 
@@ -1313,6 +1345,23 @@ mod tests {
         ]);
         assert_eq!(texts(&chunks), ["Before the figure.\n\nBelow it.", "Figure 2. Error."]);
         assert_eq!(chunks.iter().map(|chunk| chunk.elements.len()).sum::<usize>(), 1, "no equation element");
+    }
+
+    #[test]
+    fn an_element_is_located_in_its_chunk_text() {
+        let chunks = chunks(vec![
+            text("The system reads"),
+            block("equation", "a = b"),
+            block("equation", "c = d"),
+            text("where a is given."),
+            captioned("image", "", &["Figure 1. Plot.", "Source: us."], None),
+        ]);
+        let located: Vec<&str> = chunks
+            .iter()
+            .flat_map(|chunk| chunk.elements.iter().map(move |element| (chunk, element)))
+            .filter_map(|(chunk, element)| chunk.element_range(element).map(|range| &chunk.text[range]))
+            .collect();
+        assert_eq!(located, ["$$a = b$$\n\n$$c = d$$", "Figure 1. Plot.\nSource: us."]);
     }
 
     #[test]
