@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.18.3](https://github.com/kunzaatko/laboro/compare/v0.18.2...v0.18.3) - 2026-12-20
+
+### Features
+- *(item)* Count applied, partial, declined and remaining items in the review by [@kunzaatko](https://github.com/kunzaatko)
+- *(mcp)* Return tool results as structured content with output schemas by [@kunzaatko](https://github.com/kunzaatko)
+
+### Specifications
+- Archive structured-tool-output by [@kunzaatko](https://github.com/kunzaatko)
+
 ## [0.18.2](https://github.com/kunzaatko/laboro/compare/v0.18.1...v0.18.2) - 2026-12-20
 
 ### Bug Fixes
