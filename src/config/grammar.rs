@@ -123,10 +123,11 @@ impl Default for McpRaw {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, clap::ValueEnum)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum McpTransport {
-    /// JSON-RPC over stdin and stdout; the client starts the server.
+    // Plain comments: doc comments would become `--help` text.
+    // JSON-RPC over stdin and stdout; the client starts the server.
     #[default]
     Stdio,
-    /// MCP Streamable HTTP on a loopback address.
+    // MCP Streamable HTTP on a loopback address.
     Http,
 }
 

@@ -28,6 +28,7 @@ nav = [
   { "Advanced" = [
     { "Evaluation" = "evaluation.md" },
   ] },
+  { "CLI reference" = "cli.md" },
   { "Benchmarks" = "benchmarks.md" },
   { "Development" = "https://github.com/kunzaatko/laboro/blob/trunk/CONTRIBUTING.md" },
 ]

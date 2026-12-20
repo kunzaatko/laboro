@@ -179,6 +179,12 @@ Totals (dry run): indexed=1 reindexed=1 updated-metadata=0 unchanged=1 skipped=0
 `extract --dry-run` marks its rows the same way: `+ needs_extraction`,
 `= cached`, `= skipped`, `! unavailable`.
 
+With `--json`, `extract`, `sync` and `rebuild` print one JSON object on stdout
+instead, with or without `--dry-run`; rows and notes go to stderr. `sync` and
+`rebuild` print `dry_run`, the `summary` counts (the names of the totals line,
+with `_` for `-`) and the run's `usage`; `extract` prints its `targets` (dry run)
+or `results`, and a `summary` with the counts of its totals line.
+
 ## Convergence and failures
 
 Sync is idempotent. Point IDs are derived from the library, the attachment, the

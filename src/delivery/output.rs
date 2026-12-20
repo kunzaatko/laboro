@@ -48,11 +48,11 @@ const FADE: Duration = Duration::from_secs(1);
 /// When colours are used, from `--color`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
 pub(crate) enum ColorChoice {
-    /// On terminals, unless `NO_COLOR` is set.
+    // Plain comments: doc comments would become `--help` text.
+    // On terminals, unless `NO_COLOR` is set.
     Auto,
-    /// Always, also into pipes and files.
+    // Always, also into pipes and files.
     Always,
-    /// Never.
     Never,
 }
 

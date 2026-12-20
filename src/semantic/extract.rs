@@ -210,7 +210,8 @@ impl TargetRow {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
 pub(crate) enum OutcomeKind {
     Extracted,
     Cached,
@@ -218,12 +219,13 @@ pub(crate) enum OutcomeKind {
     Failed,
 }
 
-/// The terminal result of one target.
-#[derive(Debug)]
+/// The terminal result of one target; `index extract --json` prints it as is.
+#[derive(Debug, serde::Serialize)]
 pub(crate) struct TargetOutcome {
     pub(crate) parent_key: String,
     pub(crate) attachment_key: String,
     pub(crate) title: Option<String>,
+    #[serde(rename = "status")]
     pub(crate) kind: OutcomeKind,
     pub(crate) message: String,
 }

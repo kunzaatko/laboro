@@ -506,11 +506,12 @@ impl Outcome {
 }
 
 /// Counts for the final summary line and the exit status, and what the run spent. Attachment
-/// counts are per attachment and index.
-#[derive(Debug, Default, PartialEq)]
+/// counts are per attachment and index. `--json` prints the counts with the names of the line.
+#[derive(Debug, Default, PartialEq, serde::Serialize)]
 pub(crate) struct Summary {
     pub(crate) indexed: usize,
     pub(crate) reindexed: usize,
+    #[serde(rename = "updated_metadata")]
     pub(crate) metadata_updated: usize,
     pub(crate) unchanged: usize,
     pub(crate) skipped: usize,
@@ -521,6 +522,7 @@ pub(crate) struct Summary {
     pub(crate) failed: usize,
     pub(crate) refused_deletions: usize,
     /// What the run requested from embedding and enrichment endpoints; cache hits spend nothing.
+    #[serde(skip)]
     pub(crate) spent: Ledger,
 }
 

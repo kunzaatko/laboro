@@ -23,6 +23,7 @@ use crate::semantic::embedding_cache::EmbeddingCache;
 use crate::semantic::enrich::Enricher;
 use crate::semantic::eval;
 use crate::semantic::extract::{ExtractPlan, ExtractService, OutcomeKind, SelectorUnion, TargetStatus};
+use crate::semantic::filter::CheckedFilter;
 use crate::semantic::lock::IndexLock;
 use crate::semantic::profiles::VectorKind;
 use crate::semantic::progress::{Change, Level, NoProgress, Progress, Row, Step, TargetWeight};
@@ -42,26 +43,25 @@ use crate::zotero::translation::operation::{
     PdfReport, PdfStatus, Phase, Report,
 };
 
+/// The help heading of the options every command takes.
+const GLOBAL: &str = "Global Options";
+
 /// Top-level CLI for the Zotero MCP server and indexing pipeline.
 #[derive(Parser)]
 #[command(name = "laboro", version, propagate_version = true)]
 #[command(about = "Zotero research workflows over MCP, with a semantic index of your library's PDFs")]
 pub(crate) struct Cli {
-    /// Configuration file; omit to use ~/.config/laboro/config.toml or the platform configuration
-    /// directory (`laboro config path` shows which). Without any file, built-in defaults apply.
-    #[arg(long = "config", value_name = "PATH", global = true)]
+    /// Configuration file (default: see `laboro config path`).
+    #[arg(long = "config", value_name = "PATH", global = true, help_heading = GLOBAL)]
     pub(crate) config: Option<std::path::PathBuf>,
-    /// More logs on stderr: `-v` warnings, `-vv` info, `-vvv` debug, `-vvvv` trace. `RUST_LOG`,
-    /// when set, decides alone.
-    #[arg(short, long, action = clap::ArgAction::Count, global = true)]
+    /// More logs on stderr: -v warnings, -vv info, -vvv debug, -vvvv trace.
+    #[arg(short, long, action = clap::ArgAction::Count, global = true, help_heading = GLOBAL)]
     pub(crate) verbose: u8,
-    /// Only problems and results: no configuration header, progress, notes or summary on stderr.
-    /// Errors, warnings, failures and the output on stdout stay.
-    #[arg(short, long, global = true, conflicts_with = "verbose")]
+    /// Only problems and results: no header, progress or summary.
+    #[arg(short, long, global = true, conflicts_with = "verbose", help_heading = GLOBAL)]
     pub(crate) quiet: bool,
-    /// When to use colours on stdout, stderr and in logs; `auto` colours terminals unless
-    /// `NO_COLOR` is set.
-    #[arg(long, value_enum, value_name = "WHEN", default_value_t = output::ColorChoice::Auto, global = true)]
+    /// When to use colours.
+    #[arg(long, value_enum, value_name = "WHEN", default_value_t = output::ColorChoice::Auto, global = true, help_heading = GLOBAL)]
     pub(crate) color: output::ColorChoice,
     #[command(subcommand)]
     pub(crate) command: Command,
@@ -70,35 +70,31 @@ pub(crate) struct Cli {
 /// Available top-level subcommands.
 #[derive(Subcommand)]
 pub(crate) enum Command {
-    /// Serve the MCP server over stdio, or over Streamable HTTP on a loopback address.
+    /// Serve MCP over stdio or loopback HTTP.
     Mcp(McpArgs),
     /// Manage the semantic index.
     #[command(subcommand)]
     Index(IndexCommand),
-    /// Add items by identifier and fill missing metadata through the Zotero translation server.
+    /// Add library items and fill their metadata.
     #[command(subcommand)]
     Item(ItemCommand),
     /// Create and locate the configuration file.
     #[command(subcommand)]
     Config(ConfigCommand),
-    /// Manage Laboro's access to the running Zotero.
+    /// Manage access to the running Zotero.
     #[command(subcommand)]
     Zotero(ZoteroCommand),
-    /// Sum the usage log (<cache_dir>/usage.jsonl): requests, tokens and costs of indexing by index,
-    /// vector and endpoint, of searches by profile and endpoint, and per endpoint, priced with the
-    /// configured prices. Reads only the log.
+    /// Sum the usage log: requests, tokens and costs.
     Usage(UsageArgs),
 }
 
 /// Arguments of `mcp`.
 #[derive(clap::Args, Debug)]
 pub(crate) struct McpArgs {
-    /// How the server is reached. Overrides `[mcp].transport`.
+    /// Transport; overrides `[mcp].transport`.
     #[arg(long, value_enum, value_name = "TRANSPORT")]
     pub(crate) transport: Option<McpTransport>,
-    /// The loopback address and port the HTTP transport listens on, such as `127.0.0.1:23120` or
-    /// `[::1]:23120`. Overrides `[mcp].bind`; remote addresses are refused, since the server has
-    /// no authentication.
+    /// Loopback address for HTTP, e.g. `127.0.0.1:23120`; overrides `[mcp].bind`.
     #[arg(long, value_name = "ADDR")]
     pub(crate) bind: Option<std::net::SocketAddr>,
     #[command(flatten)]
@@ -109,9 +105,7 @@ pub(crate) struct McpArgs {
 /// MCP tool takes a backend.
 #[derive(clap::Args, Debug, Default)]
 pub(crate) struct WriteBackendArg {
-    /// Where writes go: `auto` (the local Zotero API when Zotero 10 or later runs and Laboro may
-    /// write there, else the web API), `local` (never the web API) or `web` (never the local API).
-    /// Overrides `[zotero].write_backend`; for `mcp`, for the whole server session.
+    /// Where writes go; overrides `[zotero].write_backend`.
     #[arg(long = "write-backend", value_name = "BACKEND", value_parser = write_backend_parser())]
     pub(crate) write_backend: Option<WriteBackend>,
 }
@@ -131,18 +125,14 @@ fn write_backend_parser() -> impl clap::builder::TypedValueParser<Value = WriteB
 /// Subcommands for the `zotero` command.
 #[derive(Subcommand)]
 pub(crate) enum ZoteroCommand {
-    /// Ask the running Zotero for a local API key that lets Laboro write through the local API,
-    /// and store it, without writing anything. Zotero shows a prompt: "Always Allow" stores a key
-    /// for this Zotero; "Allow" grants one write session only. Nothing is asked when a key is
-    /// already stored.
+    /// Ask Zotero for a local API key for writes and store it.
     Authorize(AuthorizeArgs),
 }
 
 /// Arguments of `zotero authorize`.
 #[derive(clap::Args, Debug)]
 pub(crate) struct AuthorizeArgs {
-    /// Delete the stored key of the running Zotero instead (revoke it in Zotero's settings too, to
-    /// withdraw the access).
+    /// Delete the stored key instead.
     #[arg(long)]
     pub(crate) forget: bool,
 }
@@ -150,10 +140,10 @@ pub(crate) struct AuthorizeArgs {
 /// Arguments of `usage`.
 #[derive(clap::Args, Debug)]
 pub(crate) struct UsageArgs {
-    /// Only lines from this date (YYYY-MM-DD, UTC) or RFC 3339 time on.
-    #[arg(long, value_name = "DATE")]
-    pub(crate) since: Option<String>,
-    /// Print the sums as JSON.
+    /// Only entries from this date (YYYY-MM-DD, UTC) or RFC 3339 time on.
+    #[arg(long, value_name = "DATE", value_parser = parse_since)]
+    pub(crate) since: Option<chrono::DateTime<chrono::Utc>>,
+    /// Print JSON.
     #[arg(long)]
     pub(crate) json: bool,
 }
@@ -162,12 +152,11 @@ pub(crate) struct UsageArgs {
 /// through the selected write backend (`--write-backend`, `[zotero].write_backend`).
 #[derive(Subcommand)]
 pub(crate) enum ItemCommand {
-    /// Look up DOIs, ISBNs, PMIDs or arXiv IDs and add those the library lacks (with --apply).
+    /// Add items by DOI, ISBN, PMID or arXiv ID.
     Add(ItemAddArgs),
-    /// Fill empty fields of library items from their DOI, ISBN, PMID or arXiv ID (with --apply).
+    /// Fill empty fields of items from their identifiers.
     Enrich(ItemEnrichArgs),
-    /// List the selected items (all without selectors): key, citation key, item type, year and
-    /// title per item, or with --json their full Zotero data for jq. Reads only.
+    /// List items: all, or the selected ones.
     List(ItemListArgs),
 }
 
@@ -176,7 +165,7 @@ pub(crate) enum ItemCommand {
 pub(crate) struct ItemListArgs {
     #[command(flatten)]
     pub(crate) scope: IndexScope,
-    /// Print a JSON array of the items' Zotero `data` objects (every field, Zotero's names).
+    /// Print JSON: the items' Zotero `data` objects.
     #[arg(long)]
     pub(crate) json: bool,
 }
@@ -184,28 +173,25 @@ pub(crate) struct ItemListArgs {
 /// Arguments of `item add`.
 #[derive(clap::Args, Debug)]
 pub(crate) struct ItemAddArgs {
-    /// DOIs, ISBNs, PMIDs or arXiv IDs: bare, prefixed (doi:, ISBN, PMID:, arXiv:) or as doi.org and
-    /// arxiv.org URLs.
+    /// DOIs, ISBNs, PMIDs or arXiv IDs: bare, prefixed or as URLs.
     #[arg(value_name = "IDENTIFIER", required = true)]
     pub(crate) identifiers: Vec<String>,
-    /// Create the items and attach an open-access PDF to each; without it nothing is written or
-    /// downloaded.
+    /// Write the items and attach open-access PDFs; else only preview.
     #[arg(long)]
     pub(crate) apply: bool,
-    /// Also create items whose identifier the library already holds.
+    /// Also add identifiers the library already holds.
     #[arg(long)]
     pub(crate) allow_duplicate: bool,
-    /// Put the created items into these collections (collection keys; one or more values,
-    /// repeatable).
+    /// Add the items to these collections (keys).
     #[arg(long = "collection", value_name = "KEY", num_args = 1..)]
     pub(crate) collections: Vec<String>,
-    /// Tag the created items (one or more values; repeatable).
+    /// Tag the added items.
     #[arg(long = "tag", value_name = "TAG", num_args = 1..)]
     pub(crate) tags: Vec<String>,
-    /// Ask the translation server again instead of using cached answers.
+    /// Ignore cached translation server answers.
     #[arg(long)]
     pub(crate) refresh: bool,
-    /// Print the structured result as JSON.
+    /// Print JSON.
     #[arg(long)]
     pub(crate) json: bool,
     #[command(flatten)]
@@ -214,20 +200,22 @@ pub(crate) struct ItemAddArgs {
 
 /// Arguments of `item enrich`: identifiers and the index selectors, at least one of them.
 #[derive(clap::Args, Debug)]
+#[command(group(
+    clap::ArgGroup::new("targets").args(["identifiers", "collection", "item", "all"]).required(true).multiple(true)
+))]
 pub(crate) struct ItemEnrichArgs {
-    /// Enrich the library item that carries this DOI, ISBN, PMID or arXiv ID (repeatable).
+    /// Items by DOI, ISBN, PMID or arXiv ID.
     #[arg(value_name = "IDENTIFIER")]
     pub(crate) identifiers: Vec<String>,
     #[command(flatten)]
     pub(crate) scope: IndexScope,
-    /// Write the filled fields and attach an open-access PDF to items without one; without it
-    /// nothing is written or downloaded.
+    /// Write the fields and attach open-access PDFs; else only preview.
     #[arg(long)]
     pub(crate) apply: bool,
-    /// Ask the translation server again instead of using cached answers.
+    /// Ignore cached translation server answers.
     #[arg(long)]
     pub(crate) refresh: bool,
-    /// Print the structured result as JSON.
+    /// Print JSON.
     #[arg(long)]
     pub(crate) json: bool,
     #[command(flatten)]
@@ -237,11 +225,18 @@ pub(crate) struct ItemEnrichArgs {
 /// Subcommands for the `config` command.
 #[derive(Subcommand)]
 pub(crate) enum ConfigCommand {
-    /// Print a complete, commented default configuration to stdout, for example
-    /// `laboro config init > ~/.config/laboro/config.toml`.
+    /// Print a commented default configuration.
     Init,
-    /// Print the configuration file that would be loaded and the cache directory.
-    Path,
+    /// Print the configuration file and the cache directory.
+    Path(ConfigPathArgs),
+}
+
+/// Arguments of `config path`.
+#[derive(clap::Args, Debug)]
+pub(crate) struct ConfigPathArgs {
+    /// Print JSON.
+    #[arg(long)]
+    pub(crate) json: bool,
 }
 
 /// Subcommands for the `index` command.
@@ -250,32 +245,24 @@ pub(crate) enum ConfigCommand {
 /// optional; at least one selector is required.
 #[derive(Subcommand)]
 pub(crate) enum IndexCommand {
-    /// Extract attachments through the MinerU server into cached result ZIPs
-    /// (no embedding or vector writes).
+    /// Extract PDFs through MinerU into the cache.
     Extract(IndexSelectors),
-    /// Extract, chunk, enrich (when configured), embed and write points for the selected attachments
-    /// and items in every configured index (or those named by `--index`). `--all` also removes
-    /// points of attachments and items no longer in the library.
+    /// Index the selection; with `--all`, also remove what left the library.
     Sync(SyncArgs),
-    /// Delete and re-index the selected attachments and items in every configured index (or those
-    /// named by `--index`), keeping the points outside the selection. A collection whose vectors
-    /// differ from the configuration is recreated, which removes the points outside the selection:
-    /// that needs `--force` (with `--all`, only for a large share).
+    /// Re-index the selection, recreating collections whose layout changed.
     Rebuild(SyncArgs),
-    /// Measure retrieval quality of one or more retrieval profiles for a TOML query file (reads
-    /// only: no lock, no writes).
+    /// Measure retrieval quality on a query file.
     Eval(EvalArgs),
-    /// Run a retrieval profile for one query and print the hits (reads only: no lock, no writes).
+    /// Search with a retrieval profile.
     Search(SearchArgs),
-    /// Report the configuration, Qdrant, library coverage per index and caches (reads only: no
-    /// lock, never contacts MinerU or an embedding endpoint). Defaults to `--all`.
+    /// Report configuration, services, coverage and caches.
     Status(StatusArgs),
 }
 
 /// The repeatable `--index` flag.
 #[derive(clap::Args, Debug, Default)]
 pub(crate) struct IndexNames {
-    /// Restrict to these configured indexes (repeatable); default every index.
+    /// Only these indexes (default: all).
     #[arg(long = "index", value_name = "NAME")]
     pub(crate) index: Vec<String>,
 }
@@ -283,19 +270,18 @@ pub(crate) struct IndexNames {
 /// Arguments of `index search`.
 #[derive(clap::Args, Debug)]
 pub(crate) struct SearchArgs {
-    /// The query text.
+    /// Query text.
     pub(crate) query: String,
-    /// Retrieval profile; default `[retrieval].default`.
+    /// Retrieval profile (default: `[retrieval].default`).
     #[arg(long, value_name = "NAME")]
     pub(crate) profile: Option<String>,
     /// Hits to return.
     #[arg(long, default_value_t = 10, value_parser = clap::value_parser!(u64).range(1..=1000))]
     pub(crate) limit: u64,
-    /// A filter object as `zotero_semantic_search` takes it, e.g.
-    /// `{"must": [{"key": "year", "range": {"gte": 2020}}]}` (see `laboro://docs/semantic/filtering`).
-    #[arg(long, value_name = "JSON")]
-    pub(crate) filter: Option<String>,
-    /// Print the hits as `zotero_semantic_search` returns them, as JSON.
+    /// Filter object as `zotero_semantic_search` takes it.
+    #[arg(long, value_name = "JSON", value_parser = parse_filter)]
+    pub(crate) filter: Option<CheckedFilter>,
+    /// Print JSON.
     #[arg(long)]
     pub(crate) json: bool,
 }
@@ -307,7 +293,7 @@ pub(crate) struct StatusArgs {
     pub(crate) scope: IndexScope,
     #[command(flatten)]
     pub(crate) indexes: IndexNames,
-    /// Print the report as JSON on stdout.
+    /// Print JSON.
     #[arg(long)]
     pub(crate) json: bool,
 }
@@ -315,23 +301,22 @@ pub(crate) struct StatusArgs {
 /// Arguments of `index eval`.
 #[derive(clap::Args, Debug)]
 pub(crate) struct EvalArgs {
-    /// TOML file of `[[query]]` tables (`text`, `item_key` or `attachment_key`, `pages`, optional
-    /// `contains`, `grade`, `kind`, `element`, `split` and `[[query.relevant]]` passages).
+    /// TOML file of `[[query]]` tables.
     #[arg(long, value_name = "FILE")]
     pub(crate) queries: std::path::PathBuf,
-    /// The queries to run: those of `split = "dev"` (the default for a query), of `test`, or all.
+    /// Which queries to run.
     #[arg(long, value_enum, default_value_t)]
     pub(crate) split: eval::Splits,
-    /// Hits retrieved per query; also the largest rank that counts.
+    /// Hits per query, also the deepest rank counted.
     #[arg(long, default_value_t = eval::DEFAULT_LIMIT, value_parser = clap::value_parser!(u64).range(1..=1000))]
     pub(crate) limit: u64,
-    /// Retrieval profile to measure (repeatable); default `[retrieval].default`.
+    /// Profiles to measure (default: `[retrieval].default`).
     #[arg(long, value_name = "NAME", conflicts_with = "all_profiles")]
     pub(crate) profile: Vec<String>,
-    /// Measure every configured profile.
+    /// Measure every profile.
     #[arg(long)]
     pub(crate) all_profiles: bool,
-    /// Print the reports as JSON, `{profile: report}`.
+    /// Print JSON.
     #[arg(long)]
     pub(crate) json: bool,
 }
@@ -343,34 +328,36 @@ pub(crate) struct SyncArgs {
     pub(crate) selectors: IndexSelectors,
     #[command(flatten)]
     pub(crate) indexes: IndexNames,
-    /// Allow `--all` to delete a large share of the indexed attachments, and `rebuild` to recreate
-    /// a collection although that removes the points outside the selection.
+    /// Allow large deletions and recreating a collection.
     #[arg(long)]
     pub(crate) force: bool,
 }
 
-/// Repeatable selector flags shared by the index subcommands, plus `--dry-run`.
+/// Repeatable selector flags shared by the index subcommands, at least one of them, plus
+/// `--dry-run` and `--json`.
 #[derive(clap::Args, Debug)]
+#[command(group(clap::ArgGroup::new("selection").args(["collection", "item", "all"]).required(true).multiple(true)))]
 pub(crate) struct IndexSelectors {
     #[command(flatten)]
     pub(crate) scope: IndexScope,
-    /// List targets and their planned actions without writing anything.
+    /// Show the plan; write nothing.
     #[arg(long = "dry-run")]
     pub(crate) dry_run: bool,
+    /// Print JSON.
+    #[arg(long)]
+    pub(crate) json: bool,
 }
 
 /// The repeatable selector flags.
 #[derive(clap::Args, Debug)]
 pub(crate) struct IndexScope {
-    /// Include Zotero collections, with their subcollections, by key or exact name (one or more
-    /// values; repeatable).
+    /// Collections, with subcollections, by name or key.
     #[arg(long = "collection", value_name = "NAME_OR_KEY", num_args = 1..)]
     pub(crate) collection: Vec<String>,
-    /// Include Zotero items by key, citation key or exact normalized title (one or more values;
-    /// repeatable).
+    /// Items by key, citation key or exact title.
     #[arg(long = "item", value_name = "TITLE_OR_KEY", num_args = 1..)]
     pub(crate) item: Vec<String>,
-    /// Include all items in the configured library.
+    /// The whole library.
     #[arg(long)]
     pub(crate) all: bool,
 }
@@ -429,7 +416,7 @@ pub(crate) async fn run() -> std::process::ExitCode {
             print!("{}", crate::config::SAMPLE_TOML);
             Ok(std::process::ExitCode::SUCCESS)
         }
-        Command::Config(ConfigCommand::Path) => Ok(run_config_path(source)),
+        Command::Config(ConfigCommand::Path(args)) => run_config_path(source, args),
         Command::Zotero(ZoteroCommand::Authorize(args)) => run_zotero_authorize(source, args).await,
         Command::Usage(args) => run_usage(source, args).await,
     };
@@ -442,49 +429,65 @@ pub(crate) async fn run() -> std::process::ExitCode {
     }
 }
 
+/// What `config path --json` prints.
+#[derive(serde::Serialize)]
+struct ConfigPaths {
+    /// The file that would be loaded; none when the built-in defaults apply.
+    config_file: Option<std::path::PathBuf>,
+    /// Whether that file exists (`--config` may name a missing one).
+    exists: bool,
+    /// Where discovery looked, when it found no file.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    candidates: Vec<std::path::PathBuf>,
+    /// None when the configuration does not load.
+    cache_dir: Option<std::path::PathBuf>,
+}
+
 /// `config path`: the configuration file discovery selects (or the candidates) and the cache directory.
-fn run_config_path(source: ConfigSource) -> std::process::ExitCode {
-    match &source {
-        ConfigSource::Explicit(path) => {
-            let state = if path.is_file() {
-                ""
-            } else {
-                " (missing)"
-            };
-            println!("config file: {}{state}", path.display());
-        }
+fn run_config_path(source: ConfigSource, args: ConfigPathArgs) -> anyhow::Result<std::process::ExitCode> {
+    let (config_file, exists, candidates, from_env) = match &source {
+        ConfigSource::Explicit(path) => (Some(path.clone()), path.is_file(), Vec::new(), false),
         ConfigSource::Default => match crate::config::discovered_config_path() {
+            Some(path) => (Some(path), true, Vec::new(), crate::config::config_dir_override().is_some()),
+            None => (None, false, crate::config::config_candidates(), false),
+        },
+    };
+    let loaded = load_config(source);
+    let cache_dir = loaded.as_ref().ok().map(|resolved| resolved.storage().cache_dir.clone());
+    if args.json {
+        let paths = ConfigPaths {
+            config_file,
+            exists,
+            candidates,
+            cache_dir,
+        };
+        println!("{}", serde_json::to_string_pretty(&paths)?);
+    } else {
+        let origin = |env: bool, name: &str| {
+            if env {
+                format!(" (from {name})")
+            } else {
+                String::new()
+            }
+        };
+        match &config_file {
+            Some(path) if !exists => println!("config file: {} (missing)", path.display()),
             Some(path) => {
-                let origin = if crate::config::config_dir_override().is_some() {
-                    format!(" (from {})", crate::config::CONFIG_DIR_ENV)
-                } else {
-                    String::new()
-                };
-                println!("config file: {}{origin}", path.display());
+                println!("config file: {}{}", path.display(), origin(from_env, crate::config::CONFIG_DIR_ENV))
             }
             None => {
                 println!("config file: none, using built-in defaults; looked for:");
-                for candidate in crate::config::config_candidates() {
+                for candidate in &candidates {
                     println!("  {}", candidate.display());
                 }
             }
-        },
-    }
-    match load_config(source) {
-        Ok(resolved) => {
-            let origin = if std::env::var_os(crate::config::CACHE_DIR_ENV).is_some_and(|value| !value.is_empty()) {
-                format!(" (from {})", crate::config::CACHE_DIR_ENV)
-            } else {
-                String::new()
-            };
-            println!("cache dir:   {}{origin}", resolved.storage().cache_dir.display());
-            std::process::ExitCode::SUCCESS
         }
-        Err(error) => {
-            eprintln!("{}", output::log(Level::Error, &format!("{error:#}"), Stream::Stderr));
-            std::process::ExitCode::FAILURE
+        if let Some(cache_dir) = &cache_dir {
+            let from_env = std::env::var_os(crate::config::CACHE_DIR_ENV).is_some_and(|value| !value.is_empty());
+            println!("cache dir:   {}{}", cache_dir.display(), origin(from_env, crate::config::CACHE_DIR_ENV));
         }
     }
+    loaded.map(|_| std::process::ExitCode::SUCCESS)
 }
 
 /// Loads one typed configuration for an invocation.
@@ -581,10 +584,16 @@ async fn run_index_extract(source: ConfigSource, selectors: IndexSelectors) -> a
     let plan = service.plan(&selectors.union(), &reporter).await?;
     if selectors.dry_run {
         reporter.finish();
-        print!("{}", render_plan(&plan));
+        if selectors.json {
+            println!("{}", serde_json::to_string_pretty(&plan_json(&plan))?);
+        } else {
+            print!("{}", render_plan(&plan));
+        }
         return Ok(exit_code(plan.has_failures()));
     }
-    reporter.suspend(|| print!("{}", render_plan(&plan)));
+    if !selectors.json {
+        reporter.suspend(|| print!("{}", render_plan(&plan)));
+    }
     if plan.needs_extraction() {
         reporter.step(Step::CheckingMineru);
         service.ensure_server().await?;
@@ -603,14 +612,21 @@ async fn run_index_extract(source: ConfigSource, selectors: IndexSelectors) -> a
     let count = |kind: OutcomeKind| outcomes.iter().filter(|outcome| outcome.kind == kind).count();
     let failed = count(OutcomeKind::Failed);
     let extracted = count(OutcomeKind::Extracted);
+    let rows = [
+        ("extracted", extracted),
+        ("cached", count(OutcomeKind::Cached)),
+        ("skipped", count(OutcomeKind::Skipped)),
+        ("failed", failed),
+        ("total", outcomes.len()),
+    ];
+    if selectors.json {
+        let summary: serde_json::Map<String, serde_json::Value> =
+            rows.iter().map(|(name, count)| ((*name).to_owned(), (*count).into())).collect();
+        let output = serde_json::json!({"results": outcomes, "summary": summary});
+        println!("{}", serde_json::to_string_pretty(&output)?);
+        return Ok(exit_code(failed > 0));
+    }
     if reporter.is_live() {
-        let rows = [
-            ("extracted", extracted),
-            ("cached", count(OutcomeKind::Cached)),
-            ("skipped", count(OutcomeKind::Skipped)),
-            ("failed", failed),
-            ("total", outcomes.len()),
-        ];
         eprintln!("{}", summary_table(&rows, started.elapsed()));
     }
     println!("index: extracted={extracted} failed={failed} total={}", outcomes.len());
@@ -631,7 +647,13 @@ fn write_lock(resolved: &ResolvedConfig, dry_run: bool) -> anyhow::Result<Option
 async fn run_index_sync(source: ConfigSource, args: SyncArgs, rebuild: bool) -> anyhow::Result<std::process::ExitCode> {
     let selectors = args.selectors.union();
     selectors.require_selection()?;
-    sync_collection(source, &selectors, &args.indexes.index, args.selectors.dry_run, args.force, rebuild).await
+    let run = SyncRun {
+        dry_run: args.selectors.dry_run,
+        json: args.selectors.json,
+        force: args.force,
+        rebuild,
+    };
+    sync_collection(source, &selectors, &args.indexes.index, run).await
 }
 
 /// `index eval`: run a query file through the `zotero_semantic_search` path, once per profile, and
@@ -693,15 +715,8 @@ async fn record_usage(log: Option<UsageLog>, spent: &Ledger, command: &str) {
 
 /// `index search`: run one query through a profile and print the hits.
 async fn run_index_search(source: ConfigSource, args: SearchArgs) -> anyhow::Result<std::process::ExitCode> {
-    let filter = match &args.filter {
-        Some(text) => {
-            let value: serde_json::Value = serde_json::from_str(text).context("--filter is not valid JSON")?;
-            Some(crate::semantic::filter::check(&value)?)
-        }
-        None => None,
-    };
     let filters = SemanticFilters {
-        filter,
+        filter: args.filter,
         include_bibliography: false,
     };
     let file = config_file(&source);
@@ -817,14 +832,27 @@ async fn run_index_status(source: ConfigSource, args: StatusArgs) -> anyhow::Res
     Ok(exit_code(report.is_failure()))
 }
 
+/// The flags of one `index sync` or `index rebuild` run.
+#[derive(Debug, Clone, Copy)]
+struct SyncRun {
+    dry_run: bool,
+    json: bool,
+    force: bool,
+    rebuild: bool,
+}
+
 async fn sync_collection(
     source: ConfigSource,
     selectors: &SelectorUnion,
     index_names: &[String],
-    dry_run: bool,
-    force: bool,
-    rebuild: bool,
+    run: SyncRun,
 ) -> anyhow::Result<std::process::ExitCode> {
+    let SyncRun {
+        dry_run,
+        json,
+        force,
+        rebuild,
+    } = run;
     let file = config_file(&source);
     let resolved = load_config(source)?;
     let title = if rebuild {
@@ -856,11 +884,12 @@ async fn sync_collection(
         }
     }
     let cache = EmbeddingCache::new(&resolved.storage().cache_dir);
-    // A dry run's plan is its output, so it goes to stdout, with only the planning spinner live.
-    let reporter = if dry_run {
-        Reporter::stdout()
-    } else {
-        Reporter::stderr(Work::new(concurrency))
+    // A dry run's plan is its output, so it goes to stdout, with only the planning spinner live;
+    // with `--json` the rows go to stderr and the counts to stdout.
+    let reporter = match (dry_run, json) {
+        (true, false) => Reporter::stdout(),
+        (true, true) => Reporter::stderr(Work::default()),
+        (false, _) => Reporter::stderr(Work::new(concurrency)),
     };
     reporter.step(Step::ConnectingZotero);
     let service = extract_service(&resolved, !dry_run).await?;
@@ -898,21 +927,29 @@ async fn sync_collection(
     let summary = sync::run(&service, &store, &settings, selectors, mode, &reporter).await;
     reporter.finish();
     let summary = summary?;
+    if !dry_run {
+        let command = if rebuild {
+            "rebuild"
+        } else {
+            "sync"
+        };
+        record_usage(resolved.usage_log(), &summary.spent, command).await;
+    }
+    let prices = resolved.price_book();
+    if json {
+        let output = serde_json::json!({
+            "dry_run": dry_run,
+            "summary": &summary,
+            "usage": summary.spent.report(&prices),
+        });
+        println!("{}", serde_json::to_string_pretty(&output)?);
+        return Ok(exit_code(summary.is_failure()));
+    }
     if dry_run {
         println!("{}", summary.line(true));
         return Ok(exit_code(summary.is_failure()));
     }
-    record_usage(
-        resolved.usage_log(),
-        &summary.spent,
-        if rebuild {
-            "rebuild"
-        } else {
-            "sync"
-        },
-    )
-    .await;
-    let rows = spend::indexing_rows(&summary.spent, &resolved.price_book());
+    let rows = spend::indexing_rows(&summary.spent, &prices);
     if reporter.is_live() {
         eprintln!("{}", summary_table(&summary.rows(), started.elapsed()));
         if rows.is_empty() {
@@ -934,7 +971,7 @@ async fn sync_collection(
 /// `usage`: sum the usage log by the indexing and retrieval hierarchies and by endpoint.
 async fn run_usage(source: ConfigSource, args: UsageArgs) -> anyhow::Result<std::process::ExitCode> {
     let resolved = load_config(source)?;
-    let since = args.since.as_deref().map(parse_since).transpose()?;
+    let since = args.since;
     let log = UsageLog::new(&resolved.storage().cache_dir);
     let (lines, malformed) = {
         let log = log.clone();
@@ -969,6 +1006,12 @@ async fn run_usage(source: ConfigSource, args: UsageArgs) -> anyhow::Result<std:
     Ok(std::process::ExitCode::SUCCESS)
 }
 
+/// `--filter`: a JSON filter object, checked as `zotero_semantic_search` checks it.
+fn parse_filter(text: &str) -> anyhow::Result<CheckedFilter> {
+    let value: serde_json::Value = serde_json::from_str(text).context("not valid JSON")?;
+    Ok(crate::semantic::filter::check(&value)?)
+}
+
 /// `--since`: a date (midnight UTC) or an RFC 3339 time.
 fn parse_since(value: &str) -> anyhow::Result<chrono::DateTime<chrono::Utc>> {
     if let Ok(date) = chrono::NaiveDate::parse_from_str(value.trim(), "%Y-%m-%d") {
@@ -976,7 +1019,7 @@ fn parse_since(value: &str) -> anyhow::Result<chrono::DateTime<chrono::Utc>> {
     }
     chrono::DateTime::parse_from_rfc3339(value.trim())
         .map(|time| time.with_timezone(&chrono::Utc))
-        .map_err(|_| anyhow::anyhow!("--since takes a date (YYYY-MM-DD) or an RFC 3339 time"))
+        .map_err(|_| anyhow::anyhow!("expected a date (YYYY-MM-DD) or an RFC 3339 time"))
 }
 
 fn exit_code(failed: bool) -> std::process::ExitCode {
@@ -1495,9 +1538,175 @@ fn render_plan(plan: &ExtractPlan) -> String {
     output
 }
 
+/// The `--json` form of an extraction plan: one object per target, with the labels of
+/// [`render_plan`], and the totals.
+fn plan_json(plan: &ExtractPlan) -> serde_json::Value {
+    let targets: Vec<serde_json::Value> = plan
+        .rows
+        .iter()
+        .map(|row| {
+            if let Some(selector) = &row.selector {
+                return serde_json::json!({"status": "lookup_failed", "selector": selector});
+            }
+            let (status, source, reason) = match row.status {
+                TargetStatus::Cached => ("cached", None, None),
+                TargetStatus::NeedsExtraction(source) => ("needs_extraction", Some(source), None),
+                TargetStatus::Skipped => ("skipped", None, None),
+                TargetStatus::Unavailable(reason) => ("unavailable", None, Some(reason)),
+            };
+            serde_json::json!({
+                "status": status,
+                "source": source,
+                "reason": reason,
+                "parent_key": row.parent_key,
+                "parent_title": row.parent_title,
+                "attachment_key": row.attachment_key,
+                "attachment_title": row.attachment_title,
+                "filename": row.filename.as_deref().map(safe_filename),
+                "size": row.byte_length,
+            })
+        })
+        .collect();
+    let count = |wanted: fn(&TargetStatus) -> bool| plan.rows.iter().filter(|row| wanted(&row.status)).count();
+    serde_json::json!({
+        "targets": targets,
+        "summary": {
+            "targets": plan.rows.len(),
+            "cached": count(|status| matches!(status, TargetStatus::Cached)),
+            "needs_extraction": count(|status| matches!(status, TargetStatus::NeedsExtraction(_))),
+            "skipped": count(|status| matches!(status, TargetStatus::Skipped)),
+            "unavailable": count(|status| matches!(status, TargetStatus::Unavailable(_))),
+        },
+    })
+}
+
+/// The generated part of `docs/cli.md`: a section per command with its about, usage line,
+/// subcommands and arguments, from the parser itself.
+#[cfg(test)]
+mod reference {
+    use std::fmt::Write as _;
+
+    use clap::CommandFactory as _;
+
+    /// The lines around the generated part of `docs/cli.md`.
+    pub(super) const START: &str =
+        "<!-- Generated from src/delivery/cli.rs: UPDATE_CLI_DOCS=1 cargo nextest run cli_reference -->";
+    pub(super) const END: &str = "<!-- End of the generated reference -->";
+
+    pub(super) fn markdown() -> String {
+        let mut root = super::Cli::command();
+        root.build();
+        let mut out = String::new();
+        section(&mut out, &root, 0);
+        out
+    }
+
+    fn section(out: &mut String, command: &clap::Command, depth: usize) {
+        let name = command.get_bin_name().unwrap_or(command.get_name());
+        let heading = if depth < 2 {
+            "##"
+        } else {
+            "###"
+        };
+        let _ = writeln!(out, "{heading} `{name}`\n");
+        if let Some(about) = command.get_long_about().or(command.get_about()) {
+            let _ = writeln!(out, "{about}\n");
+        }
+        let usage = command.clone().render_usage().to_string();
+        let _ = writeln!(out, "```text\n{}\n```\n", usage.trim());
+        let subcommands: Vec<&clap::Command> =
+            command.get_subcommands().filter(|sub| !sub.is_hide_set() && sub.get_name() != "help").collect();
+        if !subcommands.is_empty() {
+            let _ = writeln!(out, "| Command | Description |\n| --- | --- |");
+            for sub in &subcommands {
+                let about = sub.get_about().map(ToString::to_string).unwrap_or_default();
+                let _ = writeln!(out, "| `{}` | {} |", sub.get_name(), cell(&about));
+            }
+            out.push('\n');
+        }
+        // Global options are listed once, at the top.
+        let arguments: Vec<&clap::Arg> = command
+            .get_arguments()
+            .filter(|arg| !arg.is_hide_set() && !matches!(arg.get_id().as_str(), "help" | "version"))
+            .filter(|arg| depth == 0 || !arg.is_global_set())
+            .collect();
+        if !arguments.is_empty() {
+            let _ = writeln!(out, "| Argument | Description |\n| --- | --- |");
+            for arg in arguments {
+                let _ = writeln!(out, "| `{}` | {} |", label(arg), cell(&description(arg)));
+            }
+            out.push('\n');
+        }
+        for sub in subcommands {
+            section(out, sub, depth + 1);
+        }
+    }
+
+    /// `-v, --verbose...`, `--limit <LIMIT>`, `<QUERY>`.
+    fn label(arg: &clap::Arg) -> String {
+        let mut names: Vec<String> = arg.get_short().map(|short| format!("-{short}")).into_iter().collect();
+        names.extend(arg.get_long().map(|long| format!("--{long}")));
+        let takes_values = arg.get_action().takes_values();
+        let values: Vec<String> = if takes_values {
+            arg.get_value_names()
+                .map(|value_names| value_names.iter().map(|value| format!("<{value}>")).collect())
+                .unwrap_or_else(|| vec![format!("<{}>", arg.get_id().as_str().to_uppercase())])
+        } else {
+            Vec::new()
+        };
+        let mut label = names.join(", ");
+        if !values.is_empty() {
+            if !label.is_empty() {
+                label.push(' ');
+            }
+            label.push_str(&values.join(" "));
+        }
+        let repeated = matches!(arg.get_action(), clap::ArgAction::Count | clap::ArgAction::Append)
+            || arg.get_num_args().is_some_and(|range| range.max_values() > 1);
+        if repeated {
+            label.push_str("...");
+        }
+        label
+    }
+
+    /// The help, then the possible values and the default in parentheses.
+    fn description(arg: &clap::Arg) -> String {
+        let text = arg.get_long_help().or(arg.get_help()).map(ToString::to_string).unwrap_or_default();
+        if !arg.get_action().takes_values() {
+            return text;
+        }
+        let mut notes = Vec::new();
+        let values: Vec<String> = arg
+            .get_possible_values()
+            .iter()
+            .filter(|value| !value.is_hide_set())
+            .map(|value| format!("`{}`", value.get_name()))
+            .collect();
+        if !values.is_empty() {
+            notes.push(values.join(", "));
+        }
+        let defaults: Vec<String> =
+            arg.get_default_values().iter().map(|value| value.to_string_lossy().into_owned()).collect();
+        if !defaults.is_empty() {
+            notes.push(format!("default `{}`", defaults.join(" ")));
+        }
+        if notes.is_empty() {
+            text
+        } else {
+            format!("{text} ({})", notes.join("; "))
+        }
+    }
+
+    /// Text that is safe in a table cell.
+    fn cell(text: &str) -> String {
+        text.replace('|', "\\|").replace('\n', " ")
+    }
+}
+
 #[cfg(test)]
 mod delivery_contract_tests {
     use super::*;
+    use crate::semantic::extract::TargetRow;
 
     fn parse(args: &[&str]) -> Command {
         use clap::Parser as _;
@@ -1586,6 +1795,84 @@ mod delivery_contract_tests {
         use clap::Parser as _;
         assert!(Cli::try_parse_from(["laboro", "mcp", "--bind", "localhost:9000"]).is_err());
         assert!(Cli::try_parse_from(["laboro", "mcp", "--transport", "sse"]).is_err());
+    }
+
+    /// `docs/cli.md` holds the reference generated from the parser; `UPDATE_CLI_DOCS=1` rewrites it.
+    #[test]
+    fn cli_reference_is_current() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/cli.md");
+        let current = std::fs::read_to_string(&path).expect("docs/cli.md");
+        let (head, rest) = current.split_once(reference::START).expect("start marker");
+        let (_, tail) = rest.split_once(reference::END).expect("end marker");
+        let expected = format!("{head}{}\n\n{}{}{tail}", reference::START, reference::markdown(), reference::END);
+        if std::env::var_os("UPDATE_CLI_DOCS").is_some_and(|value| value == "1") {
+            std::fs::write(&path, &expected).expect("write docs/cli.md");
+        } else {
+            assert!(
+                current == expected,
+                "docs/cli.md is out of date: run UPDATE_CLI_DOCS=1 cargo nextest run cli_reference"
+            );
+        }
+    }
+
+    /// Missing selections and invalid `--since` or `--filter` values are usage errors (exit 2),
+    /// caught before any command runs; `index status` and `item list` default to the whole library.
+    #[test]
+    fn usage_errors_are_parse_errors() {
+        use clap::Parser as _;
+        use clap::error::ErrorKind;
+        let kind = |args: &[&str]| {
+            Cli::try_parse_from(std::iter::once("laboro").chain(args.iter().copied()))
+                .err()
+                .map(|error| (error.kind(), error.exit_code()))
+        };
+        let missing = Some((ErrorKind::MissingRequiredArgument, 2));
+        for command in ["extract", "sync", "rebuild"] {
+            assert_eq!(kind(&["index", command, "--dry-run"]), missing, "index {command}");
+            assert_eq!(kind(&["index", command, "--all"]), None, "index {command} --all");
+        }
+        assert_eq!(kind(&["item", "enrich", "--apply"]), missing);
+        assert_eq!(kind(&["item", "enrich", "10.1/x"]), None);
+        assert_eq!(kind(&["index", "status"]), None);
+        assert_eq!(kind(&["item", "list"]), None);
+
+        let invalid = Some((ErrorKind::ValueValidation, 2));
+        assert_eq!(kind(&["usage", "--since", "last week"]), invalid);
+        assert_eq!(kind(&["index", "search", "q", "--filter", "{"]), invalid);
+        assert_eq!(kind(&["index", "search", "q", "--filter", r#"{"must": [{"key": "nope"}]}"#]), invalid);
+        let Command::Usage(args) = parse(&["usage", "--since", "2026-12-01"]) else {
+            panic!("usage");
+        };
+        assert_eq!(args.since.map(|since| since.to_rfc3339()), Some("2026-12-01T00:00:00+00:00".to_owned()));
+    }
+
+    /// The JSON plan of `extract --dry-run` counts what the text totals count.
+    #[test]
+    fn extract_plan_json_counts_statuses() {
+        let row = |key: &str, status| TargetRow {
+            status,
+            filename: Some("/home/me/Zotero/storage/X/paper.pdf".to_owned()),
+            ..TargetRow::new("P".to_owned(), key.to_owned())
+        };
+        let mut failed = TargetRow::new(String::new(), String::new());
+        failed.selector = Some("Missing title".to_owned());
+        let plan = ExtractPlan {
+            rows: vec![
+                row("A", TargetStatus::Cached),
+                row("B", TargetStatus::NeedsExtraction("local")),
+                row("C", TargetStatus::Unavailable("file_missing")),
+                failed,
+            ],
+            parents: Vec::new(),
+        };
+        let json = plan_json(&plan);
+        assert_eq!(
+            json["summary"],
+            serde_json::json!({"targets": 4, "cached": 1, "needs_extraction": 1, "skipped": 0, "unavailable": 2})
+        );
+        assert_eq!(json["targets"][1]["source"], "local");
+        assert_eq!(json["targets"][1]["filename"], "paper.pdf", "no local paths");
+        assert_eq!(json["targets"][3], serde_json::json!({"status": "lookup_failed", "selector": "Missing title"}));
     }
 
     /// Selector repeats collapse into one union (set semantics).
