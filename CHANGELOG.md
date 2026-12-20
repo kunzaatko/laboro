@@ -1,5 +1,34 @@
 # Changelog
 
+## [0.14.0](https://github.com/kunzaatko/laboro/compare/v0.13.1...v0.14.0) - 2026-12-20
+
+### Features
+- *(chunker)* Place figures and tables in the chunk that mentions them by [@kunzaatko](https://github.com/kunzaatko)
+- *(chunker)* Keep front matter together and out of context notes by [@kunzaatko](https://github.com/kunzaatko)
+
+### Bug Fixes
+- *(enrich)* Keep element prompt windows inside their section by [@kunzaatko](https://github.com/kunzaatko)
+- *(payload)* Keep a preprint's repository and archive ID by [@kunzaatko](https://github.com/kunzaatko)
+- *(chunker)* Give spanned table cells once and take the column header after group rows by [@kunzaatko](https://github.com/kunzaatko)
+- *(enrich)* Give an element once in its description prompt by [@kunzaatko](https://github.com/kunzaatko)
+- *(chunker)* Keep an equation's lead-in when it follows another equation by [@kunzaatko](https://github.com/kunzaatko)
+- *(chunker)* Join a sentence MinerU split at a float or page break by [@kunzaatko](https://github.com/kunzaatko)
+- *(chunker)* Leave out text drawn inside a figure by [@kunzaatko](https://github.com/kunzaatko)
+- *(chunker)* Tag an equation with the number MinerU split off as text by [@kunzaatko](https://github.com/kunzaatko)
+
+### Documentation
+- Describe the chunking fixes from the pipeline snapshots by [@kunzaatko](https://github.com/kunzaatko)
+- *(config)* Tidy the sample configuration by [@kunzaatko](https://github.com/kunzaatko)
+
+### Tests
+- *(semantic)* Update the table paper's snapshots for the chunking fixes by [@kunzaatko](https://github.com/kunzaatko)
+- *(semantic)* Add a pipeline snapshot paper with tables by [@kunzaatko](https://github.com/kunzaatko)
+- *(semantic)* Add pipeline snapshots of one paper by [@kunzaatko](https://github.com/kunzaatko)
+
+### Maintenance
+- *(deps)* Bump actions/checkout from 4 to 7 by [@dependabot[bot]](https://github.com/dependabot[bot])
+- *(deps)* Bump rmcp from 3.14.0 to 3.15.0 in the cargo group by [@dependabot[bot]](https://github.com/dependabot[bot])
+
 ## [0.13.1](https://github.com/kunzaatko/laboro/compare/v0.13.0...v0.13.1) - 2026-12-20
 
 ### Build and CI
