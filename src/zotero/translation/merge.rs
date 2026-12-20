@@ -33,7 +33,8 @@ const NEVER_WRITTEN: [&str; 14] = [
     "deleted",
 ];
 
-/// A field whose current value differs from the translation; it is left unchanged.
+/// A field whose current value differs from the translation; it is left unchanged unless an
+/// interactive review overwrites it.
 #[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
 pub(crate) struct FieldConflict {
     /// The Zotero field name (`creators` for the creator list).
@@ -42,6 +43,9 @@ pub(crate) struct FieldConflict {
     pub(crate) current: Value,
     /// The translated value, not written.
     pub(crate) translated: Value,
+    /// What an overwrite writes: the translated text, or the creators fitted to the item's type.
+    #[serde(skip)]
+    pub(crate) overwrite: Value,
 }
 
 /// What enriching one item would change.
@@ -136,6 +140,7 @@ pub(crate) fn plan(
                         field: target.to_owned(),
                         current: existing.clone(),
                         translated: value.clone(),
+                        overwrite: Value::String(translated_text),
                     });
                 }
             }
@@ -170,10 +175,13 @@ fn merge_creators(current: &Value, translated: &Map<String, Value>, fields: Item
         creators.and_then(Value::as_array).into_iter().flatten().map(creator_key).collect()
     };
     if keys(ours) != keys(Some(theirs)) {
+        // The fitting's warnings belong to a fill; an overwrite shows both lists instead.
+        let fitted = convert::creators(theirs, fields, &mut Vec::new());
         plan.conflicts.push(FieldConflict {
             field: "creators".to_owned(),
             current: ours.cloned().unwrap_or(Value::Null),
             translated: theirs.clone(),
+            overwrite: Value::Array(fitted),
         });
     }
 }

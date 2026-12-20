@@ -13,7 +13,7 @@ downloaded until you ask for it.
 | | CLI | MCP tool |
 |---|---|---|
 | Look up, and add what the library lacks | `laboro item add IDENTIFIER... [--apply]` | `zotero_lookup_identifier` (`add: true` writes) |
-| Fill empty fields of library items | `laboro item enrich [IDENTIFIER...] [--item KEY_OR_TITLE...] [--collection NAME_OR_KEY...] [--all] [--apply]` | `zotero_enrich_items` (`apply: true` writes) |
+| Fill empty fields of library items | `laboro item enrich [IDENTIFIER...] [--item KEY_OR_TITLE...] [--collection NAME_OR_KEY...] [--all] [--apply [--interactive]]` | `zotero_enrich_items` (`apply: true` writes) |
 | List item metadata (read-only) | `laboro item list [--item KEY_OR_TITLE...] [--collection NAME_OR_KEY...] [--all] [--json]` | – |
 
 ## Listing items
@@ -196,6 +196,7 @@ summary line keeps its `key=value` counts.
 | `not_in_library` | no item carries the identifier; use `item add` |
 | `conflict` | the item changed since it was read; nothing was written, run again |
 | `failed` | reading, translating or writing failed |
+| `declined` | skipped in an [interactive review](#reviewing-each-item) |
 
 When an identifier translates to another item type (an arXiv preprint for a
 journal article, say), the item keeps its type, only its own fields are filled,
@@ -204,6 +205,35 @@ that Zotero maps to the same base field, as Zotero does when you change an item'
 type: a conference paper's `proceedingsTitle` fills a journal article's
 `publicationTitle`. A preprint's DataCite DOI and date can then fill
 an empty `DOI` or `date` of the article; check the preview.
+
+### Reviewing each item
+
+```bash
+laboro item enrich --collection Thesis --apply --interactive
+```
+
+`--interactive` (`-i`) shows each item with changes and asks before writing it:
+
+```text
+ABCD2345 "Can History Be Open Source?" doi:10.2307/4486062
+  + pages: 117-146
+  ~ date: 2006 → 2006-06-01
+  + pdf: published https://example.org/paper.pdf
+apply? [y,n,e,a,q,?]
+```
+
+`y` applies it, `n` skips it, `e` chooses its fields, `a` applies it and all
+remaining items, `q` stops (the rest are skipped) and `?` lists the keys. Each
+accepted item is written before the next one is shown; skipped items are
+`declined`.
+
+`e` opens a checkbox list: fills and the PDF are checked, conflicts are not.
+Checking a conflict overwrites the item's value, which nothing else does.
+`j`/`k` or the arrows move, `g`/`G` go to the first or last line, space
+toggles, `a` toggles all, Enter writes the checked lines, Esc or `q` returns.
+
+`--interactive` needs `--apply` and a terminal, and does not combine with
+`--json`.
 
 ## PDFs
 

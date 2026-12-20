@@ -234,6 +234,7 @@ Usage: laboro item enrich [OPTIONS] <IDENTIFIER|--collection <NAME_OR_KEY>...|--
 | `--item <TITLE_OR_KEY>...` | Items by key, citation key or exact title |
 | `--all` | The whole library |
 | `--apply` | Write the fields and attach open-access PDFs; else only preview |
+| `-i, --interactive` | Review each item before writing it (needs a terminal) |
 | `--refresh` | Ignore cached translation server answers |
 | `--json` | Print JSON |
 | `--write-backend <BACKEND>` | Where writes go; overrides `[zotero].write_backend` (`auto`, `local`, `web`) |

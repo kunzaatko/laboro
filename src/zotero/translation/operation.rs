@@ -3,9 +3,11 @@
 //! [`lookup`] translates identifiers, checks the library for duplicates and, with `add`, creates
 //! the new items in batches of at most 50 and attaches an open-access PDF to each. [`enrich`]
 //! resolves library items, derives an identifier for each, translates it and plans the merge; with
-//! `apply` it patches the filled fields with the item's version as `If-Unmodified-Since-Version` and
-//! attaches a PDF to items that have none. Without `add`/`apply` nothing is written or downloaded
-//! and the result is the same per-item report the write would give (`design.md` D7, D8, D11).
+//! `apply` it writes one item at a time: it patches the filled fields with the item's version as
+//! `If-Unmodified-Since-Version`, then attaches a PDF if the item has none. An optional [`Review`]
+//! decides before each write what of the item is written, and only it may overwrite conflicts.
+//! Without `add`/`apply` nothing is written or downloaded and the result is the same per-item
+//! report the write would give (`design.md` D7, D8, D11).
 //!
 //! Reads go through the driver's selected read service (local-first); writes go through the
 //! driver's selected write service: the local API when Zotero offers local writes, else the web
@@ -833,6 +835,8 @@ pub(crate) enum EnrichStatus {
     Conflict,
     /// Reading, translating or writing failed.
     Failed,
+    /// Declined in an interactive review; nothing was written.
+    Declined,
 }
 
 /// The result for one selected item or identifier.
@@ -884,7 +888,7 @@ pub(crate) struct EnrichResult {
 }
 
 impl EnrichResult {
-    fn new(status: EnrichStatus) -> Self {
+    pub(crate) fn new(status: EnrichStatus) -> Self {
         Self {
             key: None,
             title: None,
@@ -923,6 +927,75 @@ impl EnrichResult {
     pub(crate) fn is_failure(&self) -> bool {
         matches!(self.status, EnrichStatus::NotInLibrary | EnrichStatus::Conflict | EnrichStatus::Failed)
     }
+
+    /// Whether `apply` would write anything: fields to fill or a PDF to attach.
+    fn writes(&self) -> bool {
+        self.status == EnrichStatus::WouldFill || self.pdf_planned()
+    }
+
+    fn pdf_planned(&self) -> bool {
+        self.pdf.as_ref().is_some_and(|pdf| pdf.status == PdfStatus::WouldAttach)
+    }
+}
+
+/// What a review chose to write of one item.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Selection {
+    /// Empty fields to fill.
+    pub(crate) fills: Vec<String>,
+    /// Conflicting fields to overwrite with the translated value.
+    pub(crate) overwrites: Vec<String>,
+    /// Attach the planned PDF.
+    pub(crate) pdf: bool,
+}
+
+impl Selection {
+    /// Every fill and the PDF, no overwrite: what `apply` writes without a review.
+    pub(crate) fn planned(result: &EnrichResult) -> Self {
+        Self {
+            fills: result.filled.keys().cloned().collect(),
+            overwrites: Vec::new(),
+            pdf: result.pdf_planned(),
+        }
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.fills.is_empty() && self.overwrites.is_empty() && !self.pdf
+    }
+
+    /// The patch body: the selected fills and overwrites the plan of `result` still has (a field
+    /// chosen for an overwrite is also written when it became empty).
+    fn patch(&self, result: &EnrichResult) -> Map<String, Value> {
+        let mut patch: Map<String, Value> = result
+            .filled
+            .iter()
+            .filter(|(field, _)| self.fills.contains(field) || self.overwrites.contains(field))
+            .map(|(field, value)| (field.clone(), value.clone()))
+            .collect();
+        for conflict in result.conflicts.iter().filter(|conflict| self.overwrites.contains(&conflict.field)) {
+            patch.insert(conflict.field.clone(), conflict.overwrite.clone());
+        }
+        patch
+    }
+}
+
+/// A review's answer for one item.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Decision {
+    /// Write the selection.
+    Apply(Selection),
+    /// Write nothing of this item (`declined`).
+    Skip,
+    /// Write nothing more: this and every remaining item are `declined`.
+    Stop,
+}
+
+/// A review of each item before `apply` writes it (the CLI's `item enrich --interactive`).
+pub(crate) struct Review<'a> {
+    /// Decides what to write of an item, given its plan.
+    pub(crate) decide: &'a (dyn Fn(&EnrichResult) -> Decision + Sync),
+    /// Called with an item's result once it is written or skipped.
+    pub(crate) done: &'a (dyn Fn(&EnrichResult) + Sync),
 }
 
 /// One explicitly selected item: a library item, an identifier, or both (the identifier then
@@ -1076,6 +1149,7 @@ pub(crate) async fn enrich(
     translator: &TranslatorClient,
     catalog: &ItemTypeCatalog,
     request: &EnrichRequest,
+    review: Option<&Review<'_>>,
     progress: &(dyn Fn(Phase) + Sync),
 ) -> Result<Report<EnrichResult>, OperationError> {
     let read = zotero.read_service()?;
@@ -1161,14 +1235,9 @@ pub(crate) async fn enrich(
 
     let mut warnings = Vec::new();
     let mut written = None;
-    let writes = results.iter().any(|result| {
-        result.status == EnrichStatus::WouldFill
-            || result.pdf.as_ref().is_some_and(|pdf| pdf.status == PdfStatus::WouldAttach)
-    });
-    if request.apply && writes {
+    if request.apply && results.iter().any(EnrichResult::writes) {
         let writer = open_writer(zotero, &mut warnings, progress).await?;
-        let version = apply(&writer, read.source_label(), translator, catalog, &mut results, progress).await;
-        attach_missing_pdfs(&writer, translator.pdfs(), &mut results, progress).await;
+        let version = apply(&writer, read.source_label(), translator, catalog, &mut results, review, progress).await;
         written = Some((writer.source(), version));
     }
     Ok(Report {
@@ -1223,28 +1292,6 @@ async fn find_pdfs(
         });
         results[index].pdf = Some(plan.report.clone());
         results[index].pdf_plan = Some(plan);
-    }
-}
-
-/// Attaches the planned PDFs; a PDF failure leaves the item's own result as it is.
-async fn attach_missing_pdfs(
-    writer: &Writer<'_>,
-    pdfs: &PdfFinder,
-    results: &mut [EnrichResult],
-    progress: &(dyn Fn(Phase) + Sync),
-) {
-    let wanted = |result: &EnrichResult| result.pdf.as_ref().is_some_and(|pdf| pdf.status == PdfStatus::WouldAttach);
-    let total = results.iter().filter(|result| wanted(result)).count();
-    let planned = results.iter_mut().filter(|result| wanted(result));
-    for (done, result) in planned.enumerate() {
-        progress(Phase::AttachingPdfs {
-            done,
-            total,
-        });
-        let (Some(key), Some(plan)) = (result.key.clone(), result.pdf_plan.take()) else {
-            continue;
-        };
-        result.pdf = Some(attach_pdf(writer, pdfs, &key, result.title.as_deref(), &plan).await);
     }
 }
 
@@ -1385,6 +1432,9 @@ fn planned(
     result.warnings.extend(merge.warnings);
     if !result.filled.is_empty() {
         result.status = EnrichStatus::WouldFill;
+    }
+    // A review may overwrite a conflict, so an item with conflicts keeps what a patch needs too.
+    if !result.filled.is_empty() || !result.conflicts.is_empty() {
         result.read_version = Some(item.version);
         result.used = Some(identifier.clone());
         result.translated = Some(translation.item.clone());
@@ -1392,76 +1442,165 @@ fn planned(
     result
 }
 
-/// Patches the planned fills one item at a time; returns the highest new item version.
-///
-/// When the writer is not the API the items were read from, each item is read again from the
-/// writer and its fills planned again, because versions of the two APIs are unrelated (D12).
+/// Writes the planned items one at a time, each reviewed first when there is a review: its
+/// selected fields, then its PDF. Returns the highest new item version.
 async fn apply(
     writer: &Writer<'_>,
     read_source: &str,
     translator: &TranslatorClient,
     catalog: &ItemTypeCatalog,
     results: &mut [EnrichResult],
+    review: Option<&Review<'_>>,
     progress: &(dyn Fn(Phase) + Sync),
 ) -> Option<i64> {
-    let total = results.iter().filter(|result| result.status == EnrichStatus::WouldFill).count();
+    let total = results.iter().filter(|result| result.writes()).count();
     let mut version = None;
-    let planned = results.iter_mut().filter(|result| result.status == EnrichStatus::WouldFill);
-    for (done, result) in planned.enumerate() {
+    let mut stopped = false;
+    for (done, result) in results.iter_mut().filter(|result| result.writes()).enumerate() {
+        if stopped {
+            result.status = EnrichStatus::Declined;
+            continue;
+        }
+        let selection = match review.map(|review| (review.decide)(result)) {
+            None => None,
+            Some(Decision::Apply(selection)) if !selection.is_empty() => Some(selection),
+            Some(Decision::Apply(_) | Decision::Skip) => {
+                result.status = EnrichStatus::Declined;
+                if let Some(review) = review {
+                    (review.done)(result);
+                }
+                continue;
+            }
+            Some(Decision::Stop) => {
+                stopped = true;
+                result.status = EnrichStatus::Declined;
+                continue;
+            }
+        };
         progress(Phase::Writing {
             done,
             total,
         });
-        let (Some(key), Some(mut expected)) = (result.key.clone(), result.read_version) else {
-            continue;
-        };
-        if writer.source() != read_source {
-            match replan(writer, catalog, &key, result).await {
-                Ok(Some(fresh)) => expected = fresh,
-                Ok(None) => continue,
-                Err(message) => {
-                    result.status = EnrichStatus::Failed;
-                    result.message = Some(message);
-                    continue;
-                }
-            }
-        }
-        match writer.patch_item(&key, expected, &Value::Object(result.filled.clone())).await {
-            Ok(written) => {
-                if let Some(identifier) = &result.used {
-                    translator.consumed(identifier).await;
-                }
-                result.status = EnrichStatus::Filled;
-                result.version = Some(written.new_version);
-                version = version.max(Some(written.new_version));
-            }
-            Err(WriteError::Conflict {
-                server_version,
-                ..
-            }) => {
-                result.status = EnrichStatus::Conflict;
-                result.message = Some(format!(
-                    "the item changed since version {expected}{}; nothing was written, read it again and retry",
-                    server_version.map(|version| format!(" (now {version})")).unwrap_or_default()
-                ));
-            }
-            Err(error) => {
-                result.status = EnrichStatus::Failed;
-                result.message = Some(error.to_string());
-            }
+        let written = write_item(writer, read_source, translator, catalog, result, selection.as_ref()).await;
+        version = version.max(written);
+        if let Some(review) = review {
+            (review.done)(result);
         }
     }
     version
 }
 
-/// Reads `key` from the writer's API and plans its fills again; the version to patch, or `None`
-/// when nothing is left to fill (the result says so).
+/// Patches the selected fields of one item (without a selection: every planned fill), then
+/// attaches its PDF unless the selection leaves it out; a PDF failure leaves the item's own
+/// result as it is. Returns the new item version.
+async fn write_item(
+    writer: &Writer<'_>,
+    read_source: &str,
+    translator: &TranslatorClient,
+    catalog: &ItemTypeCatalog,
+    result: &mut EnrichResult,
+    selection: Option<&Selection>,
+) -> Option<i64> {
+    let version = patch_item(writer, read_source, translator, catalog, result, selection).await;
+    if let (Some(key), Some(plan)) = (result.key.clone(), result.pdf_plan.take()) {
+        if selection.is_none_or(|selection| selection.pdf) {
+            result.pdf = Some(attach_pdf(writer, translator.pdfs(), &key, result.title.as_deref(), &plan).await);
+        } else if let Some(pdf) = result.pdf.as_mut().filter(|pdf| pdf.status == PdfStatus::WouldAttach) {
+            pdf.message = Some("not selected".to_owned());
+        }
+    }
+    version
+}
+
+/// Patches the selected fields of `result`; the new item version, or `None` when nothing was
+/// written.
+///
+/// When the writer is not the API the item was read from, the item is read again from the writer
+/// and planned again, because versions of the two APIs are unrelated (D12); the selection then
+/// applies to the fresh plan.
+async fn patch_item(
+    writer: &Writer<'_>,
+    read_source: &str,
+    translator: &TranslatorClient,
+    catalog: &ItemTypeCatalog,
+    result: &mut EnrichResult,
+    selection: Option<&Selection>,
+) -> Option<i64> {
+    let wanted = selection.map_or(result.status == EnrichStatus::WouldFill, |selection| {
+        !selection.fills.is_empty() || !selection.overwrites.is_empty()
+    });
+    let (true, Some(key), Some(mut expected)) = (wanted, result.key.clone(), result.read_version) else {
+        if selection.is_some() {
+            declined_fields(result);
+        }
+        return None;
+    };
+    if writer.source() != read_source {
+        match replan(writer, catalog, &key, result).await {
+            Ok(fresh) => expected = fresh,
+            Err(message) => {
+                result.status = EnrichStatus::Failed;
+                result.message = Some(message);
+                return None;
+            }
+        }
+    }
+    if let Some(selection) = selection {
+        result.filled = selection.patch(result);
+    }
+    if result.filled.is_empty() {
+        declined_fields(result);
+        if writer.source() != read_source {
+            result.message = Some(format!("the {} copy has nothing left to fill", writer.source()));
+        }
+        return None;
+    }
+    match writer.patch_item(&key, expected, &Value::Object(result.filled.clone())).await {
+        Ok(written) => {
+            if let Some(identifier) = &result.used {
+                translator.consumed(identifier).await;
+            }
+            let filled = &result.filled;
+            result.conflicts.retain(|conflict| !filled.contains_key(&conflict.field));
+            result.status = EnrichStatus::Filled;
+            result.version = Some(written.new_version);
+            Some(written.new_version)
+        }
+        Err(WriteError::Conflict {
+            server_version,
+            ..
+        }) => {
+            result.status = EnrichStatus::Conflict;
+            result.message = Some(format!(
+                "the item changed since version {expected}{}; nothing was written, read it again and retry",
+                server_version.map(|version| format!(" (now {version})")).unwrap_or_default()
+            ));
+            None
+        }
+        Err(error) => {
+            result.status = EnrichStatus::Failed;
+            result.message = Some(error.to_string());
+            None
+        }
+    }
+}
+
+/// No field of `result` is written: its fills are dropped and a planned fill becomes `unchanged`.
+fn declined_fields(result: &mut EnrichResult) {
+    result.filled.clear();
+    if result.status == EnrichStatus::WouldFill {
+        result.status = EnrichStatus::Unchanged;
+    }
+}
+
+/// Reads `key` from the writer's API and plans its fills and conflicts again; the version to
+/// patch.
 async fn replan(
     writer: &Writer<'_>,
     catalog: &ItemTypeCatalog,
     key: &str,
     result: &mut EnrichResult,
-) -> Result<Option<i64>, String> {
+) -> Result<i64, String> {
     let Some(translated) = &result.translated else {
         return Err("the translation of the plan is missing".to_owned());
     };
@@ -1482,10 +1621,5 @@ async fn replan(
     let merge = plan(&data, translated, fields, source);
     result.filled = merge.fills;
     result.conflicts = merge.conflicts;
-    if result.filled.is_empty() {
-        result.status = EnrichStatus::Unchanged;
-        result.message = Some(format!("the {} copy has nothing left to fill", writer.source()));
-        return Ok(None);
-    }
-    Ok(Some(version))
+    Ok(version)
 }

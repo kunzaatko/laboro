@@ -15,5 +15,6 @@ pub(crate) mod cli;
 pub(crate) mod mcp;
 mod meter;
 pub(crate) mod output;
+mod review;
 mod status;
 mod usage;
