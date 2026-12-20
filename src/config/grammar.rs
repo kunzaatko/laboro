@@ -262,6 +262,9 @@ pub(crate) struct EmbeddingRaw {
     /// Whether the endpoint embeds images (`type = "image"` vectors).
     #[serde(default)]
     pub(crate) image: bool,
+    /// Images with more pixels get no image vector (a provider's limit).
+    #[serde(default)]
+    pub(crate) max_image_pixels: Option<u64>,
     /// Reporting only.
     #[serde(default)]
     pub(crate) price: Option<EmbeddingPriceRaw>,

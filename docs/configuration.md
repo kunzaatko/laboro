@@ -133,7 +133,9 @@ letters, digits, `-` and `_`.
   `batch_size`,
   `concurrency` (requests in flight to this endpoint), `query_prefix`,
   `document_prefix`, `api_key_env`, `image` (`true` when the endpoint also
-  embeds images, for `type = "image"` vectors; default `false`) and
+  embeds images, for `type = "image"` vectors; default `false`),
+  `max_image_pixels` (an image with more pixels gets no image vector and the
+  run notes it, for providers with a size limit; default none) and
   `price = { input = …, image = … }` (per million text and image tokens; see
   [Costs](indexing.md#costs)). Several vectors can share one endpoint; each
   endpoint has one request limit, however many vectors and indexes use it.

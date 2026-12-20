@@ -27,6 +27,7 @@ use anyhow::Context as _;
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
+use crate::semantic::cache::image_pixels;
 use crate::semantic::embedding::{Batch, EmbeddingClient};
 use crate::semantic::embedding_cache::{self, EmbeddingCache, Entry};
 use crate::semantic::enrich::{EnrichStats, Enricher, EnrichmentConfig, Target};
@@ -1637,6 +1638,37 @@ impl Composer<'_> {
         Ok((results, enrichment))
     }
 
+    /// An image vector's input for `element`, unless its image has more pixels than the endpoint's
+    /// `max_image_pixels`: such an element gets no image vector, and the run notes it.
+    fn image_input(
+        &self,
+        vector: &VectorConfig,
+        element: &Element,
+        images: &BTreeMap<String, Vec<u8>>,
+        target: &TargetContext<'_>,
+    ) -> Option<String> {
+        let limit = self.settings.profiles.endpoint(vector).and_then(|endpoint| endpoint.max_image_pixels);
+        let pixels = element.image.as_deref().and_then(|name| images.get(name)).and_then(|bytes| image_pixels(bytes));
+        if let (Some(limit), Some(pixels)) = (limit, pixels)
+            && pixels > limit
+        {
+            let kind = format!("{:?}", element.kind).to_lowercase();
+            let name = element.labels.first().map_or(kind.clone(), |label| format!("{kind} {label}"));
+            self.progress.log(
+                LogLevel::Note,
+                &format!(
+                    "[{}] {name}: image of {} pixels is over max_image_pixels ({}); no {} vector",
+                    target.attachment_key,
+                    crate::format::count(pixels),
+                    crate::format::count(limit),
+                    vector.name
+                ),
+            );
+            return None;
+        }
+        vector.image_input(element, images)
+    }
+
     /// One index's points for a target: a point per chunk and per element (equation, figure,
     /// table) that one of the index's vectors embeds; one whose every vector selects nothing gets
     /// no point. `images` are the result's images, for image vectors. `enrichment` is what each
@@ -1672,7 +1704,9 @@ impl Composer<'_> {
                 .iter()
                 .map(|source| match source {
                     Source::Chunk(chunk) => vector.chunk_text(title, abstract_note, chunk),
-                    Source::Element(_, element) if vector.is_image() => vector.image_input(element, images),
+                    Source::Element(_, element) if vector.is_image() => {
+                        self.image_input(vector, element, images, target)
+                    }
                     Source::Element(chunk, element) => vector.element_text(title, abstract_note, chunk, element),
                 })
                 .collect();
@@ -2647,6 +2681,74 @@ mod tests {
             }
             let ids: BTreeSet<&str> = points.iter().map(|point| point.id.as_str()).collect();
             assert_eq!(ids.len(), points.len(), "point IDs are distinct across levels");
+        }
+
+        #[test]
+        fn an_image_over_the_endpoints_limit_gets_no_image_vector() {
+            #[derive(Default)]
+            struct Notes(Mutex<Vec<String>>);
+            impl Progress for Notes {
+                fn log(&self, _level: LogLevel, message: &str) {
+                    self.0.lock().expect("lock").push(message.to_owned());
+                }
+            }
+            let server = MockServer::start();
+            let mut fixture = Fixture::new(&server);
+            fixture.profiles.embeddings.get_mut("e").expect("endpoint").max_image_pixels = Some(100);
+            let vector = VectorConfig {
+                name: "figure-images".into(),
+                kind: VectorKind::Dense {
+                    embedding: "e".into(),
+                },
+                composition: Composition::Image {
+                    level: Level::Figure,
+                },
+            };
+            let png = |width: u32, height: u32| {
+                let mut bytes = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec();
+                bytes.extend(width.to_be_bytes());
+                bytes.extend(height.to_be_bytes());
+                bytes
+            };
+            let images = BTreeMap::from([
+                ("images/small.png".to_owned(), png(10, 10)),
+                ("images/big.png".to_owned(), png(20, 10)),
+            ]);
+            let parsed = document::parse(STRUCTURED).expect("fixture parses");
+            let chunks = chunk_document(&parsed, &ChunkingConfig::default());
+            let figure = |image: &str| Element {
+                kind: crate::semantic::mineru::references::RefKind::Figure,
+                labels: vec!["3".into()],
+                image: Some(image.into()),
+                ..chunks.iter().flat_map(|chunk| &chunk.elements).next().expect("an element").clone()
+            };
+            let settings = fixture.settings();
+            let notes = Notes::default();
+            let composer = Composer {
+                settings: &settings,
+                vectors: Vectors {
+                    settings: &settings,
+                    embedders: &fixture.embedders,
+                    cache: &fixture.cache,
+                },
+                enricher: None,
+                progress: &notes,
+                spent: Mutex::default(),
+            };
+            let parent_item = json!({"key": "PARENT01"});
+            let links = AttachmentLinks::new(settings.library, "PARENT01", "ABCD2345");
+            let target = TargetContext {
+                attachment_key: "ABCD2345",
+                title: "A Paper",
+                parent_item: &parent_item,
+                attachment: json!({"key": "ABCD2345"}),
+                links: &links,
+            };
+            assert!(composer.image_input(&vector, &figure("images/small.png"), &images, &target).is_some());
+            assert!(composer.image_input(&vector, &figure("images/big.png"), &images, &target).is_none());
+            let notes = notes.0.into_inner().expect("lock");
+            assert_eq!(notes.len(), 1, "{notes:?}");
+            assert!(notes[0].contains("[ABCD2345] figure 3"), "{notes:?}");
         }
 
         #[tokio::test]
