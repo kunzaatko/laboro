@@ -74,7 +74,7 @@ A group's score is its best member's fused score, or the reranker's score after 
 ### D8. Named chat models
 
 Chat endpoints become named like embedding endpoints:
-- `[models.NAME]`: `base_url`, `model` (required), `api_key_env`, `vision` (default false), `concurrency` (1–64, default 4), `timeout_seconds` (default 120) and `price` (`input`, `output`, `cached`, `cache_write`).
+- `[models.NAME]`: `base_url`, `model` (required), `api_key_env`, `vision` (default false), `reasoning_effort` (optional, sent as is: hosted reasoning models think by default, which multiplies output tokens and latency for a three-sentence description), `concurrency` (1–64, default 4), `timeout_seconds` (default 120) and `price` (`input`, `output`, `cached`, `cache_write`).
 - `[enrichment.TARGET]`, one table per target, `TARGET` from `context`, `equations`, `figures`, `tables`: `model` (required, a `[models.*]` name) and `window_chars` (the surrounding text given to the model; default 6,000 for `context`, 1,500 for the element targets). A target is enabled by its table; with no tables, enrichment is disabled.
 - The former flat `[enrichment]` keys fail loading. The configuration of this tool may break; no migration hint is given.
 
@@ -86,7 +86,10 @@ Prompts are built in and versioned, as now: there is little prompt engineering t
 - **Tables:** the table text and caption; the answer says what the table compares and its main finding.
 - **Context:** unchanged.
 
-Measured candidates (user, 2026-12-20): `deepseek-v4.1-flash` on Neuralwatt for every target including figures, and a GLM vision model on OpenRouter for figures if one is reasonably priced; image vectors with `cohere/embed-5-fast` on OpenRouter.
+Measured candidates (user, 2026-12-20; models and prices read from the providers' model lists that day):
+- **Text and figures:** `deepseek-v4.1-flash` on Neuralwatt (`https://api.neuralwatt.com/v1`; vision; $0.15 in, $0.60 out, $0.015 cached per million; reasoning on by default, `none` accepted). Its `-flex` variant costs 0.65× and may wait for capacity, which suits batch indexing.
+- **A GLM vision model:** `glm-5.3-flash` on Neuralwatt (vision; $0.15 in, $0.50 out; reasoning mandatory, `low` at least) or `z-ai/glm-4.6v` on OpenRouter ($0.30 in, $0.90 out).
+- **Image vectors:** `cohere/embed-5-fast` on OpenRouter ($0.08 per million text tokens, $0.40 per million image tokens).
 
 The cache key is the target, model, prompt version and a hash of the inputs (including the image bytes), so indexes share descriptions and a model change regenerates only its target. The fingerprint covers each enabled target's model and prompt version.
 
