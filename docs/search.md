@@ -159,6 +159,36 @@ from about 0.63 to 0.98, with element descriptions in its text (see
 [Benchmarks](benchmarks.md#rerank)), so it pays off where a precise answer is
 worth a second and a hosted provider.
 
+### Recommended setup
+
+On the evaluation set, two things helped most:
+
+1. **Element descriptions in the chunk vector.** With `[enrichment.*]` targets
+   configured, a chunk vector whose `context` lists `enrichment` and
+   `element_descriptions` (as `laboro config init` writes it) embeds each
+   chunk with its context note and the descriptions of its equations,
+   figures and tables. Without a reranker, this raised recall@1 from 0.67 to
+   0.77.
+2. **A hosted reranker on the hybrid profile.** Cohere Rerank 5 through
+   OpenRouter, reading the element descriptions too, raised recall@1 to 0.94
+   (Rerank 5 Fast) or 0.98 (Rerank 5 Pro), for about a second and a tenth of a
+   cent per query:
+
+```toml
+[rerankers.cohere]
+base_url = "https://openrouter.ai/api/v1"
+model = "cohere/rerank-5-fast"     # or cohere/rerank-5-pro
+api_key_env = "OPENROUTER_API_KEY"
+
+[retrieval.hybrid]
+# ... prefetch and fusion as shipped
+rerank = { reranker = "cohere", candidates = 50, text = ["title", "headings", "element_descriptions", "text"] }
+```
+
+Element prefetches and figure image vectors stay optional: without a reranker
+they did not beat this setup, and with one they made no difference (see
+[Benchmarks](benchmarks.md#rerank)).
+
 ### Relevance threshold
 
 A reranked profile returns `limit` hits however weak they are, unless it has a
