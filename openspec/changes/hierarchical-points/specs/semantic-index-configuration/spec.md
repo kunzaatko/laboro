@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
-### Requirement: Vectors SHALL support element, page and multimodal types
-`[vectors.NAME].level` SHALL also accept `equation`, `figure`, `table` and `page`, and `type` SHALL also accept `image`, `multivector` and `sparse`. Element vectors SHALL compose from `parts` (`content` and `description`, both by default) and `context` (`title`, `headings`); page vectors from the page Markdown with `context` (`title`, `abstract`), or the rendered page.
+### Requirement: Vectors SHALL support element levels and image vectors
+`[vectors.NAME].level` SHALL also accept `equation`, `figure` and `table`, and `type` SHALL also accept `image`. Element text vectors SHALL compose from `parts` (`content` and `description`, both by default) and `context` (`title`, `abstract`, `headings`); image vectors SHALL embed the element's image crop.
 
 #### Scenario: Equation text vector
 - **WHEN** a vector has `level = "equation"` and `parts = ["content"]`
@@ -12,7 +12,7 @@
 - **THEN** each figure point stores the embedding of its image crop
 
 ### Requirement: Chunk vectors MAY fold in element descriptions
-A chunk-level vector MAY add `element_descriptions` to `context`, adding the descriptions of the chunk's elements to its context lines. `parts` SHALL be rejected on chunk, page and document levels.
+A chunk-level vector MAY add `element_descriptions` to `context`, adding the descriptions of the chunk's elements to its context lines. `parts` SHALL be rejected on chunk and document levels.
 
 #### Scenario: Folded descriptions
 - **WHEN** a chunk vector has `context = ["title", "headings", "element_descriptions"]` and the chunk holds an enriched equation

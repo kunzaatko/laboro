@@ -163,7 +163,8 @@ headings and chunk text of each candidate.
 
 ### Element and page points
 
-*Source: `multimodal-vectors` change, phase 1 and task 4.1, 2026-12-19. One
+*Source: `hierarchical-points` change, phase 1, and `page-points` change, task
+1.1 (both then `multimodal-vectors`), 2026-12-19. One
 index (`standard` tier, default chunking) holding chunk, element and page
 vectors of the 7 papers: 372 chunks, 57 equations, 57 figures, 12 tables and
 106 pages. Every dense vector uses `qwen3-embedding:0.6b`, with title and
