@@ -1,5 +1,48 @@
 # Changelog
 
+## [0.12.0](https://github.com/kunzaatko/laboro/compare/v0.11.0...v0.12.0) - 2026-12-20
+
+### Features
+- *(semantic)* Bare dates in date_added ranges and a truncated flag on facets by [@kunzaatko](https://github.com/kunzaatko)
+- *(semantic)* Figure image vectors by [@kunzaatko](https://github.com/kunzaatko)
+- *(semantic)* [**breaking**] Enrichment per target with named chat models by [@kunzaatko](https://github.com/kunzaatko)
+- *(semantic)* Reranker api `tei` and OpenRouter rerank usage by [@kunzaatko](https://github.com/kunzaatko)
+- *(semantic)* [**breaking**] Qdrant-structured search filters over named fields, and facets by [@kunzaatko](https://github.com/kunzaatko)
+- *(semantic)* Group element matches under their chunks by [@kunzaatko](https://github.com/kunzaatko)
+- *(eval)* Graded relevant passages, element share and dev/test splits by [@kunzaatko](https://github.com/kunzaatko)
+- *(semantic)* Element and page points by [@kunzaatko](https://github.com/kunzaatko)
+
+### Bug Fixes
+- *(index)* Rebuild only the selection by [@kunzaatko](https://github.com/kunzaatko)
+- *(translation)* Fill fields of another item type through their base field by [@kunzaatko](https://github.com/kunzaatko)
+- *(usage)* Show image-only embedding tokens without a zero text count by [@kunzaatko](https://github.com/kunzaatko)
+
+### Refactoring
+- *(search)* [**breaking**] Remove group_by_item by [@kunzaatko](https://github.com/kunzaatko)
+- *(semantic)* Move page points to their own change by [@kunzaatko](https://github.com/kunzaatko)
+
+### Specifications
+- Archive rebuild-selection by [@kunzaatko](https://github.com/kunzaatko)
+- Mark rebuild-selection tasks done by [@kunzaatko](https://github.com/kunzaatko)
+- Add rebuild-selection change by [@kunzaatko](https://github.com/kunzaatko)
+- Hierarchical-points: rerank, enrichment per target and image vectors as built and measured by [@kunzaatko](https://github.com/kunzaatko)
+- Propose search-filters by [@kunzaatko](https://github.com/kunzaatko)
+- Hierarchical-points: grouped search as built and phase 3 results by [@kunzaatko](https://github.com/kunzaatko)
+- Hierarchical-points: reasoning effort and the measured providers by [@kunzaatko](https://github.com/kunzaatko)
+- Hierarchical-points: image-token price and measured models by [@kunzaatko](https://github.com/kunzaatko)
+- Hierarchical-points: design of the chunk hierarchy, enrichment per target and evaluation set by [@kunzaatko](https://github.com/kunzaatko)
+- Split multimodal-vectors into hierarchical-points, multivector-rescoring and page-points by [@kunzaatko](https://github.com/kunzaatko)
+- Multimodal-vectors: tick the adapter verification by [@kunzaatko](https://github.com/kunzaatko)
+- Record phase 1 and page text points of multimodal-vectors by [@kunzaatko](https://github.com/kunzaatko)
+- Multimodal-vectors: add the vllm adapter by [@kunzaatko](https://github.com/kunzaatko)
+- Multimodal-vectors: verified adapter table and page rendering options by [@kunzaatko](https://github.com/kunzaatko)
+
+### Documentation
+- *(config)* Fold element descriptions into the chunk vector and recommend a Cohere-reranked profile by [@kunzaatko](https://github.com/kunzaatko)
+- Search filters and facets; search-filters tasks, decisions and live check by [@kunzaatko](https://github.com/kunzaatko)
+- Drop the element and page profile examples by [@kunzaatko](https://github.com/kunzaatko)
+- Element and page points, their profiles and measurement by [@kunzaatko](https://github.com/kunzaatko)
+
 ## [0.11.0](https://github.com/kunzaatko/laboro/compare/v0.10.0...v0.11.0) - 2026-12-19
 
 ### Features
@@ -36,7 +79,7 @@
 - MinerU phases and estimates, server concurrency in the recipes by [@kunzaatko](https://github.com/kunzaatko)
 
 ### Maintenance
-- *(git)* Ignore TODO.md
+- *(git)* Ignore TODO.md by [@kunzaatko](https://github.com/kunzaatko)
 
 ## [0.10.0](https://github.com/kunzaatko/laboro/compare/v0.9.0...v0.10.0) - 2026-12-19
 
