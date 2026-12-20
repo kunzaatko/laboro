@@ -520,10 +520,8 @@ where
     /// It supports query text, search mode, collection/tag/item-type filters,
     /// sort, and offset-based pagination.
     ///
-    /// If `collection_keys` is non-empty, the search routes through
-    /// `/collections/<key>/items` using the first key to apply the collection
-    /// filter server-side. Multiple collection keys are not supported in v1 —
-    /// the handler adds a warning if more than one key is provided.
+    /// With a `collection_key`, the search routes through `/collections/<key>/items`, which takes
+    /// no `includeTrashed`.
     pub(crate) async fn search_items_advanced(
         &self,
         params: &SearchParams<'_>,
@@ -543,7 +541,7 @@ where
         } = *params;
 
         // Route through collection-scoped endpoint if at least one collection key is given.
-        if let Some(ck) = params.collection_keys.first() {
+        if let Some(ck) = params.collection_key {
             let ck = key::<types::ListCollectionItemsCollectionKey>(ck)?;
             let rv = self
                 .call(RequestClass::get(), |r| {
@@ -570,7 +568,6 @@ where
                         if !tag_query.is_empty() {
                             builder = builder.tag(tag_query);
                         }
-                        // include_trashed is not supported on the collection-scoped endpoint.
                         if let Some(field) = sort_field {
                             builder = builder.sort(field);
                         }
@@ -689,9 +686,7 @@ where
     ) -> Result<VersionedResponse<Vec<types::Tag>>, ReadError> {
         let (page_limit, start) = (page_size(params.limit), params.offset);
 
-        // Route through collection-scoped endpoint if a collection key is given.
-        // Note: ListCollectionTags does not support q/prefix filtering; prefix
-        // filtering is applied client-side by the caller if needed.
+        // The collection-scoped endpoint takes no `q`: the handler rejects a prefix with a collection.
         if let Some(ck) = params.collection_key {
             let ck = key::<types::ListCollectionTagsCollectionKey>(ck)?;
             let rv = self

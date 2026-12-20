@@ -89,7 +89,7 @@ async fn ingest_shaped_read(
         .search_items_advanced(&super::contracts::SearchParams {
             query: "rust",
             qmode: None,
-            collection_keys: &[],
+            collection_key: None,
             tags_all: &[],
             tags_any: &[],
             item_types: &[],

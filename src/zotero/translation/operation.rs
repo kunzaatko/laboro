@@ -519,7 +519,7 @@ async fn library_matches(
         let params = SearchParams {
             query,
             qmode: Some(qmode),
-            collection_keys: &[],
+            collection_key: None,
             tags_all: &[],
             tags_any: &[],
             item_types: &not_attachments,

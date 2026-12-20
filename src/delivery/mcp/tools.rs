@@ -371,10 +371,16 @@ impl ZoteroLibraryTools {
             SortDirection::Desc => "desc",
         });
 
+        if params.filters.collection_key.is_some() && params.filters.include_trashed {
+            return Err(McpError::invalid_params(
+                "`filters.include_trashed` cannot be combined with `filters.collection_key`",
+                None,
+            ));
+        }
         let search_params = crate::zotero::SearchParams {
             query: &params.query.text,
             qmode: qmode_str,
-            collection_keys: &params.filters.collection_keys,
+            collection_key: params.filters.collection_key.as_deref(),
             tags_all: &params.filters.tags_all,
             tags_any: &params.filters.tags_any,
             item_types: &params.filters.item_types,
@@ -394,12 +400,6 @@ impl ZoteroLibraryTools {
 
         let mut warnings = Vec::new();
         let items = self.search_summaries(&svc, &resp.data, &params.include, &mut warnings).await;
-        if params.filters.collection_keys.len() > 1 {
-            warnings.push(format!(
-            "Multiple collection keys ({}) not supported in v1 — collection filter was applied to the first key only",
-            params.filters.collection_keys.len()
-        ));
-        }
 
         let result = SearchItemsResult {
             envelope: Envelope {
@@ -579,6 +579,12 @@ impl ZoteroLibraryTools {
         Parameters(params): Parameters<ListTagsParams>,
     ) -> Result<CallToolResult, McpError> {
         let filters = params.filters.as_ref();
+        if filters.is_some_and(|f| f.prefix.is_some() && f.collection_key.is_some()) {
+            return Err(McpError::invalid_params(
+                "`filters.prefix` cannot be combined with `filters.collection_key`",
+                None,
+            ));
+        }
         let list_params = crate::zotero::TagListParams {
             prefix: filters.and_then(|f| f.prefix.as_deref()),
             collection_key: filters.and_then(|f| f.collection_key.as_deref()),
@@ -1796,6 +1802,31 @@ mod tests {
             let error = server.zotero_read_document(Parameters(params)).await.expect_err("invalid");
             assert_eq!(error.code, ErrorCode::INVALID_PARAMS);
         }
+    }
+
+    #[tokio::test]
+    async fn collection_scoped_reads_reject_filters_zotero_cannot_apply() {
+        let mock_server = httpmock::MockServer::start();
+        mock_local_versions_ok(&mock_server);
+        let server = LaboroServer::connect_with_policies(
+            &config_at_urls(&mock_server.base_url(), &mock_server.base_url(), Some("test-key")),
+            TransportEnablement::all(),
+            &no_throttle_no_backoff_policies(),
+        )
+        .await
+        .expect("configure should succeed");
+        let search = serde_json::from_value(serde_json::json!({
+            "query": {"text": "q"},
+            "filters": {"collection_key": "COLL0001", "include_trashed": true},
+        }))
+        .expect("search params");
+        let error = server.zotero_search_items(Parameters(search)).await.expect_err("invalid");
+        assert_eq!(error.code, ErrorCode::INVALID_PARAMS);
+        let tags =
+            serde_json::from_value(serde_json::json!({"filters": {"prefix": "a", "collection_key": "COLL0001"}}))
+                .expect("tag params");
+        let error = server.zotero_list_tags(Parameters(tags)).await.expect_err("invalid");
+        assert_eq!(error.code, ErrorCode::INVALID_PARAMS);
     }
 
     #[tokio::test]

@@ -14,7 +14,7 @@ use crate::zotero::{Collection, Item};
 /// One collection with its subcollections.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, schemars::JsonSchema)]
 pub(crate) struct CollectionNode {
-    /// The collection key (use it in `collection_keys` and `collection_key` filters).
+    /// The collection key (use it in `collection_key` filters).
     pub key: String,
     pub name: String,
     /// The parent collection's key; absent for a top-level collection.

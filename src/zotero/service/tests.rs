@@ -218,7 +218,7 @@ async fn read_methods_route_through_gateway_and_return_expected_shapes() {
     let search_params = SearchParams {
         query: "gateway",
         qmode: None,
-        collection_keys: &[],
+        collection_key: None,
         tags_all: &[],
         tags_any: &[],
         item_types: &[],

@@ -272,19 +272,16 @@ pub(crate) enum SearchMode {
 /// Filters for item search.
 #[derive(Debug, Clone, Default, serde::Deserialize, schemars::JsonSchema)]
 #[serde(default, deny_unknown_fields)]
-#[allow(dead_code, reason = "accepted but not yet honoured by the read path (bd ZoteroMCP-irh)")]
 pub(crate) struct SearchFilters {
-    /// Restrict to items in these collections.
-    pub collection_keys: Vec<String>,
+    /// Only items in this collection (collection key).
+    pub collection_key: Option<String>,
     /// Items must have ALL of these tags.
     pub tags_all: Vec<String>,
     /// Items must have at least one of these tags.
     pub tags_any: Vec<String>,
     /// Restrict to these item types.
     pub item_types: Vec<String>,
-    /// Only items with attachments. Not yet implemented in v1.
-    pub has_attachments: Option<bool>,
-    /// Include trashed items.
+    /// Include trashed items; not with `collection_key`.
     pub include_trashed: bool,
 }
 
@@ -365,7 +362,7 @@ pub(crate) struct ListCollectionsParams {
 pub(crate) struct TagFilters {
     /// Only tags whose name starts with this prefix.
     pub prefix: Option<String>,
-    /// Only tags used in this collection (collection key).
+    /// Only tags used in this collection (collection key); not with `prefix`.
     pub collection_key: Option<String>,
 }
 
