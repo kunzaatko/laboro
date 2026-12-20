@@ -738,6 +738,17 @@ fn render_hits(hits: &[SearchHit]) -> String {
         if let Some(links) = &hit.links {
             out.push_str(&format!("     {}\n", links.pages.first().unwrap_or(&links.item)));
         }
+        if !hit.matched.is_empty() {
+            let matched: Vec<String> = hit
+                .matched
+                .iter()
+                .map(|element| {
+                    let kind = crate::semantic::profiles::Level::of_element(element.kind).as_str();
+                    format!("{kind} {}", safe_text(&element.labels.join(", "))).trim_end().to_owned()
+                })
+                .collect();
+            out.push_str(&format!("     matched {}\n", matched.join("; ")));
+        }
         let text = hit.text.as_deref().or(hit.abstract_note.as_deref()).unwrap_or_default();
         let mut excerpt: String = safe_text(text).chars().take(EXCERPT_CHARS).collect();
         if text.chars().count() > EXCERPT_CHARS {

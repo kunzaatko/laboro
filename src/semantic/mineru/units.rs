@@ -167,10 +167,16 @@ fn element(page: u32, block: &Block, label: Option<String>, image: Option<&Strin
         }
         _ => return None,
     };
+    let anchor = match kind {
+        RefKind::Equation => format!("$${content}$$"),
+        RefKind::Figure | RefKind::Table => content.lines().next().unwrap_or_default().to_owned(),
+    };
     (!content.is_empty()).then(|| Element {
         kind,
-        label,
+        labels: label.into_iter().collect(),
         content,
+        anchor,
+        preceding: String::new(),
         // An equation is its LaTeX; its crop is not its image.
         image: image.filter(|_| kind != RefKind::Equation).cloned(),
         page,
@@ -179,6 +185,22 @@ fn element(page: u32, block: &Block, label: Option<String>, image: Option<&Strin
         chunk_ordinal: 0,
         description: None,
     })
+}
+
+/// Adds the next display equation of a run to it: one block per line, the labels in order and the
+/// box grown; the page, image and anchor stay the run's first.
+fn extend_run(run: &mut Element, next: Element) {
+    run.content = format!("{}\n{}", run.content, next.content);
+    run.labels.extend(next.labels);
+    run.bbox = union(run.bbox, next.bbox);
+}
+
+/// The smallest box holding both (boxes of one page).
+fn union(a: Option<[f64; 4]>, b: Option<[f64; 4]>) -> Option<[f64; 4]> {
+    match (a, b) {
+        (Some([a0, b0, a1, b1]), Some([c0, d0, c1, d1])) => Some([a0.min(c0), b0.min(d0), a1.max(c1), b1.max(d1)]),
+        (bbox, None) | (None, bbox) => bbox,
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -345,6 +367,7 @@ pub(super) fn build_sections(document: &Document, config: &ChunkingConfig) -> Ve
         headings: Vec::new(),
         units: Vec::new(),
         open_statement: false,
+        after_equation: false,
     };
     for page in &document.pages {
         for block in &page.blocks {
@@ -364,6 +387,8 @@ struct Builder<'a> {
     units: Vec<Unit>,
     /// The last unit is a statement that has not reached its end marker.
     open_statement: bool,
+    /// The last kept block was a display equation with LaTeX: a next one continues its run.
+    after_equation: bool,
 }
 
 impl Builder<'_> {
@@ -372,13 +397,14 @@ impl Builder<'_> {
         if self.config.drop.iter().any(|dropped| dropped == block_type) {
             return;
         }
+        let after_equation = std::mem::take(&mut self.after_equation);
         match block_type {
             "doc_title" => {
                 self.flush();
                 self.headings.clear();
             }
             "paragraph_title" => self.heading(block),
-            "equation" => self.equation(page, block),
+            "equation" => self.equation(page, block, after_equation),
             "list" => self.list(page, block),
             "table" => self.table(page, block),
             "image" | "chart" => self.figure(page, block),
@@ -518,8 +544,9 @@ impl Builder<'_> {
         })
     }
 
-    fn equation(&mut self, page: u32, block: &Block) {
+    fn equation(&mut self, page: u32, block: &Block, after_equation: bool) {
         let latex = block.content.trim();
+        self.after_equation = !latex.is_empty();
         let meta = Meta::of(page, block);
         let text = if latex.is_empty() {
             if meta.images.is_empty() {
@@ -535,6 +562,15 @@ impl Builder<'_> {
                 .last_flow()
                 .is_some_and(|unit| unit.kind == Kind::Equation && unit.parts.last().is_some_and(|p| p.math))
         {
+            let mut meta = meta;
+            // Right after another display equation, with no block between: the same run.
+            if let Some(unit) = self.last_flow_mut().filter(|_| after_equation)
+                && unit.parts.last().is_some_and(|last| last.math)
+                && let Some(run) = unit.meta.elements.last_mut().filter(|run| run.kind == RefKind::Equation)
+                && let Some(next) = meta.elements.pop()
+            {
+                extend_run(run, next);
+            }
             self.append(part, &meta);
             return;
         }
@@ -631,7 +667,7 @@ impl Builder<'_> {
             unit.parts.extend(parts);
             // Panels before a labelled caption (`(a)`, `(b)`, then `Figure 3. ...`) are one figure.
             let mut meta = meta;
-            if let Some(open) = unit.meta.elements.last_mut().filter(|open| open.label.is_none())
+            if let Some(open) = unit.meta.elements.last_mut().filter(|open| open.labels.is_empty())
                 && let Some(panel) = meta.elements.pop()
             {
                 merge_panel(open, panel);
@@ -685,14 +721,11 @@ impl Builder<'_> {
 /// panel's when it carries the label (its caption names the figure), the box otherwise grows.
 fn merge_panel(figure: &mut Element, panel: Element) {
     figure.content = format!("{}{LINE_SEPARATOR}{}", figure.content, panel.content);
-    if panel.label.is_some() {
-        figure.label = panel.label;
+    if !panel.labels.is_empty() {
+        figure.labels = panel.labels;
         figure.image = panel.image.or(figure.image.take());
     }
-    figure.bbox = match (figure.bbox, panel.bbox) {
-        (Some([a0, b0, a1, b1]), Some([c0, d0, c1, d1])) => Some([a0.min(c0), b0.min(d0), a1.max(c1), b1.max(d1)]),
-        (bbox, None) | (None, bbox) => bbox,
-    };
+    figure.bbox = union(figure.bbox, panel.bbox);
 }
 
 /// A proof directly after its statement joins it when both fit `max_chars`.

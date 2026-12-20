@@ -75,13 +75,26 @@ level = "document"
 embedding = "qwen3"
 fields = ["title", "abstractNote", "tags"]  # Zotero fields, plus "creators" and "year"; default: title, abstractNote
 
-# Optional: one point per display equation, figure or table.
-# [vectors.equations]                  # figures and tables take the same keys
+# Optional: one point per display-equation run, figure or table, linked to the
+# chunk that holds it. A profile that prefetches them returns that chunk, with the
+# elements that matched (add them to `vectors` of the index and to the hybrid
+# profile's `prefetch` below).
+# [vectors.equations]
 # type = "dense"
 # level = "equation"                   # equation | figure | table
 # embedding = "qwen3"
-# parts = ["content", "description"]   # the LaTeX, caption or table, and its description (enrichment target "elements"); default: both
-# context = ["title", "headings"]      # also: "abstract"; default: none
+# parts = ["description", "content"]   # in this order; the description (enrichment target "elements") and the
+#                                      # LaTeX, caption or table; default: both. Dense equation vectors need "description"
+# context = ["headings", "preceding"]  # also: "title", "abstract"; "preceding": the sentence before the element
+# [vectors.equation_keywords]          # BM25 may index the LaTeX alone
+# type = "bm25"
+# level = "equation"
+# parts = ["content"]
+# [vectors.figures]                    # captions; tables take the same keys with level = "table"
+# type = "dense"
+# level = "figure"
+# embedding = "qwen3"
+# context = ["title", "headings"]
 
 # Indexes, by name: one Qdrant collection each, with a fixed set of vectors.
 # Changing an index's vectors needs `laboro index rebuild --index NAME`.
@@ -131,12 +144,15 @@ index = "main"
 prefetch = [
   { vector = "body", candidates = 50 },
   { vector = "keywords", candidates = 50 },
+  # { vector = "equations", candidates = 20 },  # element vectors: hits stay passages, grouped by chunk
+  # { vector = "figures", candidates = 20 },
 ]
 fusion = "rrf"                         # with several prefetches: rrf | dbsf
 # rrf_k = 60                           # rrf only; default: Qdrant's
 # rrf_weights = [2, 1]                 # rrf only: one weight per prefetch, in order; default: equal
 group_by_item = false                  # true: one hit per item
 # rerank = { reranker = "bge", candidates = 50, text = ["title", "headings", "text"], min_relevance = 0.3 }
+#                                      # text also: "abstract", "element_descriptions"
 # documents = { vector = "paper", candidates = 10 }  # papers first: search passages of the best items only
 
 [retrieval.papers]

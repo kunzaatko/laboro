@@ -170,7 +170,9 @@ expression: "summary(&fixture_chunks(), 80)"
         "content": "Table 1: Parameter settings.\n| Setting | Value |\n| --- | --- |\n| alpha | 0.5 |\n|",
         "image": null,
         "kind": "table",
-        "label": "1",
+        "labels": [
+          "1"
+        ],
         "ordinal": 0,
         "page": 2
       }
@@ -199,7 +201,9 @@ expression: "summary(&fixture_chunks(), 80)"
         "content": "Figure 1: Measured response.\nData from run 7.",
         "image": "images/page_2_image_0.jpg",
         "kind": "figure",
-        "label": "1",
+        "labels": [
+          "1"
+        ],
         "ordinal": 1,
         "page": 3
       }
@@ -232,7 +236,7 @@ expression: "summary(&fixture_chunks(), 80)"
         "content": "x^2+y^2=z^2",
         "image": null,
         "kind": "equation",
-        "label": null,
+        "labels": [],
         "ordinal": 2,
         "page": 3
       }

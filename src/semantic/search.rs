@@ -29,6 +29,12 @@ pub(crate) const CREATORS: &str = "zotero.parent_item.creators";
 pub(crate) const YEAR: &str = "zotero.parent_item.year";
 pub(crate) const BIBLIOGRAPHY: &str = "chunk.bibliography";
 
+/// The most points of one chunk a grouped search keeps: the chunk and the elements that matched.
+pub(crate) const GROUP_SIZE: u64 = 3;
+/// Where a grouped search puts the element roots of a chunk's group into its payload, for
+/// [`hit_from_payload`].
+const MATCHED: &str = "matched";
+
 /// Curated search filters; every present filter must match (AND).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct SemanticFilters {
@@ -82,16 +88,16 @@ pub(crate) fn build_filter(filters: &SemanticFilters) -> Option<Filter> {
     })
 }
 
-/// One matching point with the facts needed to cite it: a chunk (a passage of a PDF), an element
-/// (a display equation, figure or table of a PDF), or a document (an item's metadata).
+/// One matching point with the facts needed to cite it: a chunk (a passage of a PDF, with the
+/// equations, figures and tables of it that matched) or a document (an item's metadata).
 #[derive(Debug, Clone, PartialEq, Serialize, schemars::JsonSchema)]
 pub(crate) struct SearchHit {
     /// Relevance to the query; higher is better. It is the score of the profile's last stage:
     /// cosine similarity (one dense prefetch), BM25 score (one keyword prefetch), fused score
-    /// (several prefetches) or the reranker's score. Scores compare only within one response.
+    /// (several prefetches; for a chunk with matched elements, its best point's) or the reranker's
+    /// score. Scores compare only within one response.
     pub score: f32,
-    /// `chunk` (a passage, with pages and text), `equation`, `figure` or `table` (an element, with
-    /// `element` and its page) or `document` (an item, with its abstract).
+    /// `chunk` (a passage, with pages and text) or `document` (an item, with its abstract).
     pub level: Level,
     /// Zotero key of the parent item; pass it to `zotero_get_items`.
     pub item_key: String,
@@ -106,23 +112,24 @@ pub(crate) struct SearchHit {
     /// Document hits: the item's abstract, when it has one.
     #[serde(rename = "abstract", skip_serializing_if = "Option::is_none")]
     pub abstract_note: Option<String>,
-    /// Chunk and element hits: the Zotero key of the PDF attachment the point comes from.
+    /// Chunk hits: the Zotero key of the PDF attachment the chunk comes from.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub attachment_key: Option<String>,
-    /// Chunk and element hits: headings above the chunk or element, outermost first.
+    /// Chunk hits: headings above the chunk, outermost first.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub heading_path: Vec<String>,
-    /// Chunk and element hits: PDF page numbers the point spans.
+    /// Chunk hits: PDF page numbers the chunk spans.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub pages: Vec<u64>,
     /// Chunk hits: the chunk text.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
-    /// Element hits: the equation, figure or table.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub element: Option<HitElement>,
-    /// MCP resource URIs for the hit's pages (Markdown text) and images (a figure's or table's own
-    /// image for element hits); empty without an attachment key. Read them with `resources/read`.
+    /// Chunk hits of a profile that searches equations, figures or tables: those of the chunk that
+    /// matched the query, best first; they are why the chunk was returned.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub matched: Vec<MatchedElement>,
+    /// MCP resource URIs for the hit's pages (Markdown text) and images; empty without an
+    /// attachment key. Read them with `resources/read`.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub resources: Vec<String>,
     /// Chunk hits over MCP: `laboro://attachments/{key}/sections/{position}`, the section that holds
@@ -146,23 +153,53 @@ pub(crate) struct SearchHit {
     pub links: Option<HitLinks>,
 }
 
-/// The element of an equation, figure or table hit.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
-pub(crate) struct HitElement {
+/// An equation run, figure or table of a chunk hit that matched the query.
+#[derive(Debug, Clone, PartialEq, Serialize, schemars::JsonSchema)]
+pub(crate) struct MatchedElement {
     /// `equation`, `figure` or `table`.
     pub kind: RefKind,
-    /// The equation tag or the figure or table number, as `references` give it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub label: Option<String>,
-    /// The equation's LaTeX, the figure's caption, or the table's caption and rows.
+    /// The equation tags of the run, or the figure or table number, as `references` give them.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub labels: Vec<String>,
+    /// The equations' LaTeX (one per line), the figure's caption, or the table's caption and rows.
     pub content: String,
     /// LLM-written description, when the index was enriched with element descriptions.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
     /// 1-based PDF page.
     pub page: u32,
-    /// The ordinal of the chunk that holds the element, in its attachment.
-    pub chunk_ordinal: usize,
+    /// Figures and tables: `laboro://attachments/{key}/images/...`, the element's own image.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub image: Option<String>,
+}
+
+/// The `element` payload root, as far as a matched element shows it.
+#[derive(Deserialize)]
+struct ElementRoot {
+    kind: RefKind,
+    #[serde(default)]
+    labels: Vec<String>,
+    content: String,
+    #[serde(default)]
+    description: Option<String>,
+    page: u32,
+    #[serde(default)]
+    image: Option<String>,
+}
+
+impl MatchedElement {
+    /// The element of an `element` payload root of attachment `attachment`.
+    fn from_root(root: &Value, attachment: Option<&str>) -> Option<Self> {
+        let root: ElementRoot = serde_json::from_value(root.clone()).ok()?;
+        Some(Self {
+            kind: root.kind,
+            labels: root.labels,
+            content: root.content,
+            description: root.description.filter(|text| !text.trim().is_empty()),
+            page: root.page,
+            image: attachment.zip(root.image).and_then(|(key, image)| resource_uri::image_uri(key, &image)),
+        })
+    }
 }
 
 /// A PDF attachment of a document hit.
@@ -189,7 +226,8 @@ pub(crate) struct HitLinks {
     pub pages: Vec<String>,
 }
 
-/// Builds a hit from a point's score and payload; `None` when the payload lacks an item key.
+/// Builds a hit from a chunk or document point's score and payload, with the elements a grouped
+/// search put under `matched`; `None` when the payload lacks an item key or is an element's.
 pub(crate) fn hit_from_payload(score: f32, payload: &Value) -> Option<SearchHit> {
     let text_at = |pointer: &str| payload.pointer(pointer).and_then(Value::as_str).map(str::to_owned);
     let list_at = |pointer: &str| -> Vec<String> {
@@ -205,23 +243,24 @@ pub(crate) fn hit_from_payload(score: f32, payload: &Value) -> Option<SearchHit>
         .pointer("/index/level")
         .and_then(|level| serde_json::from_value(level.clone()).ok())
         .unwrap_or(Level::Chunk);
+    if level.is_element() {
+        return None;
+    }
     let attachment_key = text_at("/zotero/attachment/key");
     let pages: Vec<u64> = crate::semantic::index::point_pages(payload).into_iter().map(u64::from).collect();
-    let element: Option<HitElement> =
-        payload.get("element").and_then(|element| serde_json::from_value(element.clone()).ok());
-    let images = match &element {
-        Some(_) => text_at("/element/image").into_iter().collect(),
-        None => list_at("/chunk/images"),
-    };
     let resources = attachment_key.as_deref().map_or_else(Vec::new, |attachment| {
         let page_uris = pages.iter().map(|page| resource_uri::page_uri(attachment, *page));
+        let images = list_at("/chunk/images");
         let image_uris = images.into_iter().filter_map(|image| resource_uri::image_uri(attachment, &image));
         page_uris.chain(image_uris).collect()
     });
-    let heading_path = match &element {
-        Some(_) => list_at("/element/heading_path"),
-        None => list_at("/chunk/heading_path"),
-    };
+    let matched = payload
+        .get(MATCHED)
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|root| MatchedElement::from_root(root, attachment_key.as_deref()))
+        .collect();
     Some(SearchHit {
         score,
         level,
@@ -235,10 +274,10 @@ pub(crate) fn hit_from_payload(score: f32, payload: &Value) -> Option<SearchHit>
             .flatten()
             .filter(|text| !text.trim().is_empty()),
         attachment_key,
-        heading_path,
+        heading_path: list_at("/chunk/heading_path"),
         pages,
         text: text_at("/chunk/text"),
-        element,
+        matched,
         resources,
         section: None,
         attachments: Vec::new(),
@@ -254,33 +293,24 @@ pub(crate) fn hit_from_payload(score: f32, payload: &Value) -> Option<SearchHit>
     })
 }
 
-/// The text a reranker sees of one candidate: the selected parts that are present, joined by blank
-/// lines in the order of [`RerankText`].
+/// The text a reranker sees of one candidate (a chunk or a document): the selected parts that are
+/// present, joined by blank lines in the order of [`RerankText`].
 pub(crate) fn rerank_text(payload: &Value, parts: &[RerankText]) -> String {
     let text_at = |pointer: &str| payload.pointer(pointer).and_then(Value::as_str).unwrap_or_default().trim();
-    let headings: Vec<&str> = payload
-        .pointer("/chunk/heading_path")
-        .or_else(|| payload.pointer("/element/heading_path"))
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .collect();
-    let joined = headings.join(" > ");
-    // An element's text is its content and description.
-    let element = [text_at("/element/content"), text_at("/element/description")]
-        .into_iter()
-        .filter(|text| !text.is_empty())
-        .collect::<Vec<_>>()
-        .join("\n\n");
-    let text = [text_at("/chunk/text"), element.as_str()].into_iter().find(|text| !text.is_empty()).unwrap_or_default();
+    let lines_at = |pointer: &str, separator: &str| {
+        let lines = payload.pointer(pointer).and_then(Value::as_array).into_iter().flatten();
+        lines.filter_map(Value::as_str).collect::<Vec<_>>().join(separator)
+    };
+    let headings = lines_at("/chunk/heading_path", " > ");
+    let descriptions = lines_at("/chunk/element_descriptions", "\n");
     parts
         .iter()
         .map(|part| match part {
             RerankText::Title => text_at("/zotero/parent_item/title"),
             RerankText::Abstract => text_at("/zotero/parent_item/abstractNote"),
-            RerankText::Headings => joined.as_str(),
-            RerankText::Text => text,
+            RerankText::Headings => headings.as_str(),
+            RerankText::ElementDescriptions => descriptions.trim(),
+            RerankText::Text => text_at("/chunk/text"),
         })
         .filter(|text| !text.is_empty())
         .collect::<Vec<_>>()
@@ -376,28 +406,123 @@ pub(crate) fn compile_documents(
     }))
 }
 
+/// Whether `profile` searches equations, figures or tables, and so returns chunks grouped with the
+/// elements that matched.
+pub(crate) fn is_grouped(profile: &RetrievalProfile) -> bool {
+    profile.prefetch.iter().any(|prefetch| prefetch.level.is_element())
+}
+
+/// How many hits the profile's main query has to yield for `limit` hits: the rerank candidates
+/// with a rerank stage.
+fn wanted(profile: &RetrievalProfile, limit: u64) -> u64 {
+    profile.rerank.as_ref().map_or(limit, |stage| stage.candidates.max(limit))
+}
+
 /// The profile's main query for `limit` hits: one branch per prefetch with `max(candidates,
 /// limit)` results, fused when there are several, grouped by item when configured. With a rerank
-/// stage the query returns the rerank candidates instead.
+/// stage the query returns the rerank candidates instead. A profile that searches elements asks for
+/// every fused point instead (the sum of the branch limits) and is not grouped by Qdrant: Laboro
+/// groups the points by chunk ([`group_by_chunk`]) and then by item.
 pub(crate) fn compile(
     profiles: &Profiles,
     profile: &RetrievalProfile,
     inputs: &QueryInputs<'_>,
     limit: u64,
 ) -> Result<PointQuery, SearchError> {
-    let wanted = profile.rerank.as_ref().map_or(limit, |stage| stage.candidates.max(limit));
+    let wanted = wanted(profile, limit);
     let branches = profile
         .prefetch
         .iter()
         .map(|prefetch| branch(profiles, &prefetch.vector, prefetch.level, prefetch.candidates.max(wanted), inputs))
         .collect::<Result<Vec<_>, _>>()?;
+    let grouped = is_grouped(profile);
+    let limit = if grouped {
+        branches.iter().map(|branch| branch.limit).sum()
+    } else {
+        wanted
+    };
     Ok(PointQuery {
         branches,
         fusion: profile.fusion.clone(),
         filter: None,
-        limit: wanted,
-        group_by: profile.group_by_item.then(|| ITEM_KEY.to_owned()),
+        limit,
+        group_by: (profile.group_by_item && !grouped).then(|| ITEM_KEY.to_owned()),
     })
+}
+
+/// The fused points (best first) grouped by `index.chunk_id`, in the order of each group's best
+/// point, with at most [`GROUP_SIZE`] points per group. Points without a chunk ID are left out.
+///
+/// Qdrant's own grouping (`/points/query/groups`) cannot do this: on a fusion query it fuses again
+/// for every group it adds, with the groups found so far filtered out of the prefetches, so its
+/// scores and order are not those of the fused list (seen on Qdrant 1.20.3).
+pub(crate) fn group_by_chunk(points: Vec<(f32, Value)>) -> Vec<Vec<(f32, Value)>> {
+    let mut groups: Vec<Vec<(f32, Value)>> = Vec::new();
+    let mut positions: BTreeMap<String, usize> = BTreeMap::new();
+    for point in points {
+        let Some(id) = chunk_id(&point.1).map(str::to_owned) else {
+            continue;
+        };
+        let position = *positions.entry(id).or_insert_with(|| {
+            groups.push(Vec::new());
+            groups.len() - 1
+        });
+        if let Some(group) = groups.get_mut(position).filter(|group| group.len() < GROUP_SIZE as usize) {
+            group.push(point);
+        }
+    }
+    groups
+}
+
+fn chunk_id(payload: &Value) -> Option<&str> {
+    payload.pointer("/index/chunk_id").and_then(Value::as_str)
+}
+
+fn is_chunk(payload: &Value) -> bool {
+    payload.pointer("/index/level").and_then(Value::as_str) == Some(Level::Chunk.as_str())
+}
+
+/// The chunk IDs of the groups whose chunk is not among their points.
+pub(crate) fn missing_chunks(groups: &[Vec<(f32, Value)>]) -> Vec<String> {
+    groups
+        .iter()
+        .filter(|group| !group.iter().any(|(_, payload)| is_chunk(payload)))
+        .filter_map(|group| group.first().and_then(|(_, payload)| chunk_id(payload)).map(str::to_owned))
+        .collect()
+}
+
+/// One candidate per group, best first: the group's chunk (from its points, else from `parents`,
+/// the chunk payloads fetched by ID) scored by the group's best point, with the element roots of
+/// its element points under `matched`. A group whose chunk is not found is dropped, and with
+/// `by_item` so is every group after the first of an item.
+pub(crate) fn chunk_candidates(groups: Vec<Vec<(f32, Value)>>, parents: &[Value], by_item: bool) -> Vec<(f32, Value)> {
+    let mut items = std::collections::BTreeSet::new();
+    let mut candidates = Vec::with_capacity(groups.len());
+    for group in groups {
+        let Some(score) = group.first().map(|(score, _)| *score) else {
+            continue;
+        };
+        let (chunks, elements): (Vec<_>, Vec<_>) = group.into_iter().partition(|(_, payload)| is_chunk(payload));
+        let wanted = elements.first().and_then(|(_, payload)| chunk_id(payload)).map(str::to_owned);
+        let found = chunks.into_iter().next().map(|(_, payload)| payload).or_else(|| {
+            let wanted = wanted.as_deref()?;
+            parents.iter().find(|payload| chunk_id(payload) == Some(wanted)).cloned()
+        });
+        let Some(mut chunk) = found else {
+            continue;
+        };
+        let item = chunk.pointer("/zotero/parent_item/key").and_then(Value::as_str).map(str::to_owned);
+        if by_item && !items.insert(item) {
+            continue;
+        }
+        let matched: Vec<Value> =
+            elements.into_iter().filter_map(|(_, mut payload)| payload.get_mut("element").map(Value::take)).collect();
+        if let (Some(object), false) = (chunk.as_object_mut(), matched.is_empty()) {
+            object.insert(MATCHED.into(), Value::Array(matched));
+        }
+        candidates.push((score, chunk));
+    }
+    candidates
 }
 
 /// The hits of one search and what its model requests spent.
@@ -520,24 +645,6 @@ impl Searcher {
         Ok(parents)
     }
 
-    /// The text of the chunks holding the elements of `hits` (keyed by attachment and chunk
-    /// ordinal), from the index `profile` searches; chunks it has no point for are absent.
-    pub(crate) async fn element_chunks(
-        &self,
-        profile: &str,
-        hits: &[SearchHit],
-    ) -> Result<BTreeMap<(String, usize), String>, SearchError> {
-        let pairs: Vec<(String, usize)> = hits
-            .iter()
-            .filter_map(|hit| Some((hit.attachment_key.clone()?, hit.element.as_ref()?.chunk_ordinal)))
-            .collect();
-        let profile = self.profile(Some(profile))?;
-        let Some(index) = self.profiles.indexes.get(&profile.index) else {
-            return Ok(BTreeMap::new());
-        };
-        Ok(self.store.for_collection(&index.collection).chunk_texts(&pairs).await?)
-    }
-
     /// The endpoints whose query embedding `profile` needs.
     fn endpoints(&self, profile: &RetrievalProfile) -> Vec<String> {
         let vectors = profile
@@ -632,7 +739,18 @@ impl Searcher {
             None => None,
         };
         inputs.items = items.as_deref();
-        let mut points = store.query(&compile(&self.profiles, profile, &inputs, limit)?).await?;
+        let main = compile(&self.profiles, profile, &inputs, limit)?;
+        let mut points = store.query(&main).await?;
+        if is_grouped(profile) {
+            let mut groups = group_by_chunk(points);
+            // Enough groups for the item grouping to leave `wanted` chunks, when it can.
+            if !profile.group_by_item {
+                groups.truncate(usize::try_from(wanted(profile, limit)).unwrap_or(usize::MAX));
+            }
+            let parents = store.retrieve(&missing_chunks(&groups)).await?;
+            points = chunk_candidates(groups, &parents, profile.group_by_item);
+            points.truncate(usize::try_from(wanted(profile, limit)).unwrap_or(usize::MAX));
+        }
         let mut threshold = None;
         if let Some(stage) = &profile.rerank {
             let reranker = self.rerankers.get(&stage.reranker).ok_or_else(|| {
@@ -802,34 +920,70 @@ mod tests {
     }
 
     #[test]
-    fn element_hits_carry_their_element_page_and_image() {
+    fn grouped_chunks_carry_the_elements_that_matched() {
         let parent = json!({"parent_item": {"key": "ABCD2345", "title": "A Paper"}, "attachment": {"key": "ATT12345"}});
+        let chunk = |id: &str, item: &str| {
+            json!({
+                "zotero": {"parent_item": {"key": item}, "attachment": {"key": "ATT12345"}},
+                "chunk": {"text": format!("Chunk {id}."), "heading_path": ["3 Results"], "pages": [4],
+                          "element_descriptions": ["Figure 5: Plots the error.", "Equation (2): The loss."]},
+                "index": {"level": "chunk", "chunk_id": id}
+            })
+        };
         let figure = json!({
             "zotero": parent,
-            "element": {"kind": "figure", "label": "5", "content": "Figure 5. Errors.", "page": 4,
-                        "image": "images/fig5.jpg", "heading_path": ["3 Results"], "chunk_ordinal": 9,
-                        "ordinal": 2, "bbox": [0.1, 0.2, 0.9, 0.6]},
-            "index": {"level": "figure"},
-            "links": {"item": "zotero://select/library/items/ABCD2345",
-                      "pdf": "zotero://open-pdf/library/items/ATT12345",
-                      "pages": ["zotero://open-pdf/library/items/ATT12345?page=4"]}
+            "element": {"kind": "figure", "labels": ["5"], "content": "Figure 5. Errors.", "page": 4,
+                        "image": "images/fig5.jpg", "heading_path": ["3 Results"], "ordinal": 2,
+                        "bbox": [0.1, 0.2, 0.9, 0.6]},
+            "index": {"level": "figure", "chunk_id": "c1"}
         });
-        let hit = hit_from_payload(0.5, &figure).expect("hit");
-        let value = serde_json::to_value(&hit).expect("serializes");
-        assert_eq!(value["level"], "figure");
+        let equation = json!({
+            "zotero": parent,
+            "element": {"kind": "equation", "labels": ["2", "3"], "content": "a = b\nc = d", "page": 4,
+                        "description": "The loss.", "ordinal": 0},
+            "index": {"level": "equation", "chunk_id": "c2"}
+        });
+        assert!(hit_from_payload(0.5, &figure).is_none(), "elements are no hits of their own");
+        let gone = json!({"element": {}, "index": {"level": "table", "chunk_id": "gone"}});
+        let fused = vec![
+            (0.9, figure.clone()),
+            (0.8, equation.clone()),
+            (0.7, chunk("c3", "K1")),
+            (0.6, gone),
+            (0.5, figure.clone()),
+            (0.45, figure.clone()),
+            (0.4, chunk("c1", "K1")),
+            (0.3, json!({"chunk": {}, "index": {"level": "chunk"}})),
+        ];
+        let groups = group_by_chunk(fused);
+        let sizes: Vec<(f32, usize)> = groups.iter().map(|group| (group[0].0, group.len())).collect();
+        assert_eq!(sizes, [(0.9, 3), (0.8, 1), (0.7, 1), (0.6, 1)], "in fused order, at most three points each");
+        assert!(!groups[0].iter().any(|(_, payload)| is_chunk(payload)), "the chunk came fourth in its group");
+        assert_eq!(missing_chunks(&groups), ["c1", "c2", "gone"], "fetched by ID in one call");
+        let parents = [chunk("c2", "K2"), chunk("c1", "K1")];
+        let candidates = chunk_candidates(groups.clone(), &parents, false);
+        let ids: Vec<(f32, &str)> =
+            candidates.iter().map(|(score, payload)| (*score, chunk_id(payload).unwrap_or_default())).collect();
+        assert_eq!(ids, [(0.9, "c1"), (0.8, "c2"), (0.7, "c3")], "scored by the best point; unknown chunks dropped");
+        let hit = hit_from_payload(0.9, &candidates[0].1).expect("hit");
         assert_eq!(
-            value["element"],
-            json!({"kind": "figure", "label": "5", "content": "Figure 5. Errors.", "page": 4, "chunk_ordinal": 9})
+            serde_json::to_value(&hit.matched[0]).expect("json"),
+            json!({"kind": "figure", "labels": ["5"], "content": "Figure 5. Errors.", "page": 4,
+                   "image": "laboro://attachments/ATT12345/images/fig5.jpg"})
         );
+        assert_eq!((hit.level, hit.text.as_deref()), (Level::Chunk, Some("Chunk c1.")));
+        let equation_hit = hit_from_payload(0.8, &candidates[1].1).expect("hit");
+        assert_eq!(equation_hit.matched[0].labels, ["2", "3"]);
+        assert_eq!(equation_hit.matched[0].description.as_deref(), Some("The loss."));
+        assert!(hit_from_payload(0.7, &candidates[2].1).expect("hit").matched.is_empty());
+
+        let by_item = chunk_candidates(groups, &parents, true);
+        let ids: Vec<&str> = by_item.iter().filter_map(|(_, payload)| chunk_id(payload)).collect();
+        assert_eq!(ids, ["c1", "c2"], "one chunk per item, after grouping by chunk");
         assert_eq!(
-            hit.resources,
-            ["laboro://attachments/ATT12345/pages/4", "laboro://attachments/ATT12345/images/fig5.jpg"]
+            rerank_text(&candidates[0].1, &[RerankText::Headings, RerankText::ElementDescriptions, RerankText::Text]),
+            "3 Results\n\nFigure 5: Plots the error.\nEquation (2): The loss.\n\nChunk c1."
         );
-        assert_eq!(
-            (hit.pages.as_slice(), hit.heading_path.as_slice(), hit.text.as_deref()),
-            (&[4][..], &["3 Results".to_owned()][..], None)
-        );
-        assert_eq!(rerank_text(&figure, &[RerankText::Headings, RerankText::Text]), "3 Results\n\nFigure 5. Errors.");
     }
 
     mod profiles {
@@ -873,6 +1027,15 @@ mod tests {
                     vector("body", dense("qwen"), chunk()),
                     vector("keywords", VectorKind::Bm25(Bm25Config::default()), chunk()),
                     vector(
+                        "equations",
+                        VectorKind::Bm25(Bm25Config::default()),
+                        Composition::Element {
+                            level: Level::Equation,
+                            parts: vec![crate::semantic::profiles::ElementPart::Content],
+                            context: Vec::new(),
+                        },
+                    ),
+                    vector(
                         "paper",
                         dense("other"),
                         Composition::Document {
@@ -885,7 +1048,7 @@ mod tests {
                     IndexConfig {
                         name: "main".into(),
                         collection: "c".into(),
-                        vectors: vec!["body".into(), "keywords".into(), "paper".into()],
+                        vectors: vec!["body".into(), "keywords".into(), "equations".into(), "paper".into()],
                         chunking: ChunkingConfig::default(),
                     },
                 )]),
@@ -958,6 +1121,33 @@ mod tests {
                 [100, 100],
                 "max(candidates, limit)"
             );
+        }
+
+        #[test]
+        fn element_prefetches_ask_for_every_fused_point() {
+            let profiles = profiles();
+            let embedded = embedded();
+            let inputs = QueryInputs {
+                text: "loss",
+                embedded: &embedded,
+                filter: None,
+                items: None,
+            };
+            let with_equations = profile(&[
+                ("body", 50, Level::Chunk),
+                ("keywords", 50, Level::Chunk),
+                ("equations", 30, Level::Equation),
+            ]);
+            assert!(is_grouped(&with_equations) && !is_grouped(&profile(&[("body", 50, Level::Chunk)])));
+            let per_item = RetrievalProfile {
+                group_by_item: true,
+                ..with_equations
+            };
+            let query = compile(&profiles, &per_item, &inputs, 10).expect("compiles");
+            assert_eq!((query.limit, query.group_by), (130, None), "grouped by Laboro, by chunk and then by item");
+            let levels: Vec<_> =
+                query.branches.iter().map(|branch| branch.filter.as_ref().map(|f| f.must.clone())).collect();
+            assert_eq!(levels[2], Some(vec![level_condition(Level::Equation)]), "each branch keeps its level");
         }
 
         #[test]

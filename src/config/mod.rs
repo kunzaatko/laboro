@@ -1093,6 +1093,11 @@ mod tests {
             ("type = \"bm25\"\nlevel = \"chunk\"\nparts = [\"content\"]", &["vectors.v.parts", "chunk"]),
             ("type = \"bm25\"\nlevel = \"table\"\nparts = []", &["vectors.v.parts"]),
             ("type = \"bm25\"\nlevel = \"equation\"\ncontext = [\"enrichment\"]", &["vectors.v.context", "enrichment"]),
+            ("type = \"bm25\"\nlevel = \"chunk\"\ncontext = [\"preceding\"]", &["vectors.v.context", "preceding"]),
+            (
+                "type = \"dense\"\nlevel = \"equation\"\nembedding = \"e\"\nparts = [\"content\"]",
+                &["vectors.v.parts", "description"],
+            ),
         ] {
             rejected(&vector(body), needles);
         }
@@ -1107,6 +1112,21 @@ mod tests {
                 context: vec![ContextPart::Title, ContextPart::Headings],
             },
             "every part unless configured"
+        );
+        let ordered = with_base(
+            "[vectors.eqs]\ntype = \"dense\"\nlevel = \"equation\"\nembedding = \"e\"\n\
+             parts = [\"description\", \"content\"]\ncontext = [\"preceding\", \"headings\"]\n\
+             [vectors.latex]\ntype = \"bm25\"\nlevel = \"equation\"\nparts = [\"content\"]\n",
+        )
+        .expect("a described dense equation vector and a LaTeX keyword vector");
+        assert_eq!(
+            ordered.profiles().vectors["eqs"].composition,
+            Composition::Element {
+                level: Level::Equation,
+                parts: vec![ElementPart::Description, ElementPart::Content],
+                context: vec![ContextPart::Headings, ContextPart::Preceding],
+            },
+            "parts keep their order; context lines have a fixed one"
         );
     }
 

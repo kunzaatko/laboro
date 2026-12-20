@@ -52,8 +52,9 @@ flowchart LR
    content hash.
 5. **Vectors** (`[vectors.NAME]`) compose their own text per chunk (context
    lines, then the chunk's parts of the selected block types), per element
-   (a display equation, figure or table of a chunk: its content and
-   description) or per Zotero item (labelled fields). A dense vector's text
+   (a run of display equations, a figure or a table of a chunk: its content
+   and description, after context lines such as the text just before it) or
+   per Zotero item (labelled fields). A dense vector's text
    goes to its `[embeddings.NAME]` OpenAI-compatible `/embeddings` endpoint,
    through an on-disk cache keyed by endpoint identity and text; a BM25
    vector's text goes to Qdrant, which computes the sparse vector
@@ -61,16 +62,22 @@ flowchart LR
 6. **Qdrant** holds one collection per `[indexes.NAME]`, with that index's
    named dense and sparse vectors. Chunk points (`index.level = "chunk"`),
    element points (`equation`, `figure`, `table`) and item-level document
-   points (`index.level = "document"`) have deterministic UUIDv5 IDs. One
+   points (`index.level = "document"`) have deterministic UUIDv5 IDs; chunk
+   and element points carry `index.chunk_id`, the ID of the chunk that holds
+   them (their own, for a chunk). One
    sync fans out: each PDF is extracted once, chunked and enriched once per
    distinct chunking, and written to every index.
 7. **Search** runs a retrieval profile (`[retrieval.NAME]`): one Query API
    request with a prefetch per vector (each restricted to its vector's level),
    RRF or DBSF fusion, optional grouping by item, an optional first query over
    document points that restricts the chunk prefetches to the best items, and
-   an optional rerank through a Cohere-style `/rerank` endpoint. Curated filters
-   apply to every prefetch and to the fused query. Hits are built from the
-   payload alone.
+   an optional rerank through a Cohere-style `/rerank` endpoint. A profile
+   that prefetches element vectors takes every fused point, groups them by
+   `index.chunk_id` in fused order (Laboro groups them: Qdrant's query groups
+   re-fuse per group), fetches chunks missing from their group by ID in one
+   request, and returns chunk hits listing the elements that `matched`; item
+   grouping applies after it. Curated filters apply to every prefetch and to
+   the fused query. Hits are built from the payload alone.
 
 ## Module map
 
@@ -90,7 +97,7 @@ flowchart LR
 | `semantic::mineru::outline` | the section tree and page spans of an extraction as slices of MinerU's `markdown.md`, nested like chunk heading paths | I/O, Zotero |
 | `semantic::mineru::chunker` | `ChunkingConfig`, packing units into chunks, the elements (equations, figures, tables) each chunk holds, `CHUNKER_VERSION`; `units` (element policy, unit building), `table` (HTML to Markdown), `references` (cross-reference labels) | Zotero metadata, Qdrant, I/O |
 | `semantic::enrich` | optional chat-endpoint enrichment of chunks and elements, its disk cache, the shared `[enrichment].concurrency` request limit and `ENRICHMENT_PROMPT_VERSION` | chunking, Qdrant |
-| `semantic::eval` | `index eval`: query file, hit matching, recall@k, MRR, nDCG@10 and latency per profile, the side-by-side table | writes of any kind |
+| `semantic::eval` | `index eval`: query file (graded passages, elements, splits), hit matching, recall@k, MRR, graded nDCG@10, the element share and latency per profile, the side-by-side table | writes of any kind |
 | `semantic::cache` | result-ZIP cache: key, validation, atomic publication | MinerU transport |
 | `semantic::payload` | Zotero parent/attachment projection through a constant field allowlist | chunking |
 | `semantic::index` | pure functions: chunk and document fingerprints, `parent_hash`, UUIDv5 point IDs, chunk, element and document payload composition, `PAYLOAD_VERSION` | I/O |
@@ -98,13 +105,13 @@ flowchart LR
 | `semantic::embedding` | OpenAI-compatible embeddings client: batching, configured dimensions, bounded retry, one request limit per endpoint | Qdrant |
 | `semantic::embedding_cache` | on-disk vectors keyed by endpoint identity and composed texts | endpoints, Qdrant |
 | `semantic::rerank` | Cohere-style `/rerank` client with bounded retry and a per-endpoint request limit | Qdrant |
-| `semantic::qdrant` | the only `qdrant-client` user: collection schema (named dense and BM25 vectors) and mismatch detection, the one `PAYLOAD_INDEXES` list, state scroll, upsert, delete/set-payload by filter, profile queries (prefetch, fusion, groups), the server version and collection sizes from the REST telemetry | embedding, Zotero |
+| `semantic::qdrant` | the only `qdrant-client` user: collection schema (named dense and BM25 vectors) and mismatch detection, the one `PAYLOAD_INDEXES` list, state scroll, upsert, delete/set-payload by filter, profile queries (prefetch, fusion, groups), retrieval by ID, the server version and collection sizes from the REST telemetry | embedding, Zotero |
 | `semantic::extract` | resolves selectors to targets (concurrent lookups), weighs them and runs extraction into the cache | embedding, Qdrant |
 | `semantic::pipeline` | the two lanes: extraction ahead (`[mineru].concurrency`), processing (`DOCUMENTS_IN_FLIGHT`); `PLANNING_CONCURRENCY` | services, Zotero, Qdrant |
 | `semantic::pages` | page counts of local PDFs (`lopdf` metadata) and MinerU results, size-based estimates | everything else |
 | `semantic::sync` | per-index classification, deletion planning, coverage counts, document points, the fan-out sync/dry-run/rebuild work run through the pipeline | transport details |
 | `semantic::progress` | the display-only `Progress` hook (planning steps, target weights and the stages each target runs, stages, the phases at MinerU, lane units queued, sent, done or reused from a cache, target outcomes), plan and result `Row`s with their `Change`, log lines with their `Level`, and `NoProgress` | rendering |
-| `semantic::search` | the `Searcher`: profile compilation, the documents stage, rerank, filter mapping and hit mapping | MCP presentation |
+| `semantic::search` | the `Searcher`: profile compilation, the documents stage, grouping by chunk and the parent fetch, rerank, filter mapping and hit mapping | MCP presentation |
 | `semantic::lock` | advisory file lock for writing index commands | everything else |
 | `semantic::usage` | reported usage parsing, tallies and ledgers, batch attribution (largest remainder), `index.usage`, prices and report-time costs, recorded usage for status | I/O |
 | `semantic::usage_log` | the append-only `<cache_dir>/usage.jsonl`: line format, locked appends that only warn on failure, reading | index state |
@@ -338,8 +345,9 @@ Eleven tools over the configured Zotero library.
   Hits carry score, level, item key, title, creators, year, item type, and for
   chunks the attachment key, heading path, pages, text, resolved
   `references` (equations, figures, tables cited in the chunk) and the URI of
-  the section holding them, for equations, figures and tables the `element`
-  (with a figure's or table's image URI), for documents the abstract and the
+  the section holding them and, in profiles with element vectors, the
+  equations, figures and tables that `matched` (with a figure's or table's
+  image URI), for documents the abstract and the
   PDF attachments with their outline URIs.
 
 ### Write tools (local API first, web fallback)
