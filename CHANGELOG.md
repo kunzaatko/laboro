@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.13.1](https://github.com/kunzaatko/laboro/compare/v0.13.0...v0.13.1) - 2026-12-20
+
+### Build and CI
+- *(dist)* Build only the laboro package in releases by [@kunzaatko](https://github.com/kunzaatko)
+
 ## [0.13.0](https://github.com/kunzaatko/laboro/compare/v0.12.0...v0.13.0) - 2026-12-20
 
 ### Features
