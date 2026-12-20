@@ -103,19 +103,44 @@ collection = "laboro_main"
 vectors = ["body", "keywords", "paper"]
 # chunking = { target_chars = 1000, max_chars = 2000 }  # overrides [chunking] for this index
 
-# Optional LLM annotations embedded with each chunk; off unless present.
-# [enrichment]
+# Optional chat models, by name: OpenAI-compatible /chat/completions endpoints
+# for the enrichment targets.
+# [models.local]
 # base_url = "http://localhost:11434/v1"
-# model = "gemma4:e2b"                 # any OpenAI-compatible chat model
-# targets = ["context", "equations"]   # also: "tables", "figures", "elements" (one description per equation, figure and table)
-# window_chars = 6000                  # section text given to the model for context
+# model = "gemma4:e2b"
+# vision = false                       # true when the model reads images; the figures target needs it
+# reasoning_effort = "none"            # sent as is; hosted reasoning models think by default; default: not sent
 # timeout_seconds = 120
-# concurrency = 4                     # requests in flight across all attachments
+# concurrency = 4                      # requests in flight across all attachments
 # api_key_env = "OPENAI_API_KEY"
 # US dollars per million tokens; default: unpriced. `cached`: prompt tokens read
 # from the provider's cache, `cache_write`: prompt tokens written to it; both
 # default to `input`.
 # price = { input = 0.1, output = 0.4, cached = 0.025, cache_write = 0.125 }
+#
+# A hosted vision model. Hosted models receive your papers' text and figures.
+# [models.flash]
+# base_url = "https://api.neuralwatt.com/v1"
+# model = "deepseek-v4.1-flash"
+# vision = true
+# reasoning_effort = "none"
+# api_key_env = "NEURALWATT_API_KEY"
+# price = { input = 0.15, output = 0.60, cached = 0.015 }
+
+# Optional LLM annotations, one table per target; off without any. Each names a
+# [models.NAME]. `context` writes a note per chunk (the context part
+# "enrichment"); the element targets write one description per equation run,
+# figure or table, used by its element point (part "description") and by its
+# chunk (context part "element_descriptions").
+# [enrichment.context]
+# model = "local"
+# window_chars = 6000                  # section text given to the model; element targets: 1500 around the element
+# [enrichment.equations]
+# model = "local"
+# [enrichment.figures]                 # described from the figure's image; needs vision = true
+# model = "flash"
+# [enrichment.tables]
+# model = "local"
 
 [qdrant]
 url = "http://localhost:6334"          # gRPC; collections are named by [indexes.NAME]

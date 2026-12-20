@@ -73,7 +73,11 @@ const ELEMENT_FIELDS: &[(&str, &str, &str)] = &[
         "A run's LaTeX (one equation per line), a figure's captions (panels joined), or a table's caption, Markdown \
          rows and footnotes.",
     ),
-    ("description", "string", "LLM-written description (enrichment target `elements`); absent otherwise."),
+    (
+        "description",
+        "string",
+        "LLM-written description (enrichment targets `equations`, `figures`, `tables`); absent otherwise.",
+    ),
     ("image", "string", "Result-ZIP entry of a figure's or table's image, such as `images/x.jpg`; absent when none."),
     ("page", "integer", "1-based PDF page."),
     ("bbox", "number[]", "`[x0, y0, x1, y1]` normalised to 0..1; absent when unknown."),
@@ -112,8 +116,9 @@ const INDEX_FIELDS: &[(&str, &str, &str)] = &[
     (
         "usage",
         "object",
-        "Model usage that produced the point, as `{vectors: {name: {tokens, cost}}, enrichment: {input_tokens, \
-         cached_input_tokens, cache_write_tokens, output_tokens, cost}}`; batch usage is split over its inputs, \
+        "Model usage that produced the point, as `{vectors: {name: {tokens, cost}}, enrichment: {target: \
+         {input_tokens, cached_input_tokens, cache_write_tokens, output_tokens, cost}}}` (a chunk's element \
+         descriptions count for it); batch usage is split over its inputs, \
          unreported values are absent and absent cached or cache-write tokens are zero (parts of `input_tokens`).",
     ),
 ];

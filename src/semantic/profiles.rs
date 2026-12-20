@@ -107,7 +107,7 @@ impl ContextPart {
 pub(crate) enum ElementPart {
     /// The LaTeX, the captions or the table.
     Content,
-    /// The LLM-written description (enrichment target `elements`).
+    /// The LLM-written description (enrichment targets `equations`, `figures`, `tables`).
     Description,
 }
 

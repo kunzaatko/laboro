@@ -20,7 +20,7 @@ pub(crate) enum Kind {
     /// An `/embeddings` request.
     #[default]
     Embedding,
-    /// A `/chat/completions` request of `[enrichment]`.
+    /// A `/chat/completions` request of an `[enrichment.TARGET]`.
     Enrichment,
     /// A `/rerank` request.
     Rerank,
@@ -372,8 +372,9 @@ impl VectorUsage {
     }
 }
 
-/// What the enrichment of a chunk cost: `index.usage.enrichment`, summed over its targets. A count
-/// is known only when every target's is.
+/// What one enrichment target of a chunk cost: an entry of `index.usage.enrichment`, summed over
+/// the target's outputs (the chunk's context note or its elements' descriptions). A count is
+/// known only when every output's is.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 pub(crate) struct EnrichmentUsage {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -419,8 +420,11 @@ impl EnrichmentUsage {
 }
 
 /// The `index.usage` payload member of a point: known vector shares by vector name, and the
-/// chunk's enrichment when known.
-pub(crate) fn point_usage(vectors: &BTreeMap<String, VectorUsage>, enrichment: Option<&EnrichmentUsage>) -> Value {
+/// chunk's known enrichment by target.
+pub(crate) fn point_usage(
+    vectors: &BTreeMap<String, VectorUsage>,
+    enrichment: &BTreeMap<crate::semantic::enrich::Target, EnrichmentUsage>,
+) -> Value {
     let known: serde_json::Map<String, Value> = vectors
         .iter()
         .filter(|(_, usage)| usage.is_known())
@@ -428,9 +432,13 @@ pub(crate) fn point_usage(vectors: &BTreeMap<String, VectorUsage>, enrichment: O
         .collect();
     let mut root = serde_json::Map::new();
     root.insert("vectors".into(), Value::Object(known));
-    if let Some(value) = enrichment.filter(|usage| usage.is_known()).and_then(|usage| serde_json::to_value(usage).ok())
-    {
-        root.insert("enrichment".into(), value);
+    let targets: serde_json::Map<String, Value> = enrichment
+        .iter()
+        .filter(|(_, usage)| usage.is_known())
+        .filter_map(|(target, usage)| Some((target.as_str().to_owned(), serde_json::to_value(usage).ok()?)))
+        .collect();
+    if !targets.is_empty() {
+        root.insert("enrichment".into(), Value::Object(targets));
     }
     Value::Object(root)
 }
@@ -588,7 +596,8 @@ pub(crate) struct Recorded {
     pub(crate) chunk_vectors: BTreeMap<String, Tally>,
     /// Shares of document-level vectors, by vector name; one entry per point.
     pub(crate) document_vectors: BTreeMap<String, Tally>,
-    pub(crate) enrichment: Tally,
+    /// Enrichment shares by target; one entry per point and target.
+    pub(crate) enrichment: BTreeMap<String, Tally>,
     /// Attachments whose points record usage, with the highest page of their points.
     pub(crate) pages: BTreeMap<String, u64>,
     /// Document points that record usage.
@@ -622,11 +631,12 @@ impl Recorded {
                 vectors.entry(name.clone()).or_default().add(&Tally::of_share(share.tokens, None, share.cost));
             }
         }
-        if let Some(Ok(share)) =
-            usage.get("enrichment").map(|value| serde_json::from_value::<EnrichmentUsage>(value.clone()))
-            && share.is_known()
-        {
-            self.enrichment.add(&Tally::of_enrichment(&share));
+        for (target, share) in usage.get("enrichment").and_then(Value::as_object).into_iter().flatten() {
+            if let Ok(share) = serde_json::from_value::<EnrichmentUsage>(share.clone())
+                && share.is_known()
+            {
+                self.enrichment.entry(target.clone()).or_default().add(&Tally::of_enrichment(&share));
+            }
         }
     }
 
@@ -641,6 +651,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+    use crate::semantic::enrich::Target;
 
     #[test]
     fn split_follows_the_weights_and_sums_to_the_total() {
@@ -859,11 +870,13 @@ mod tests {
             output_tokens: Some(64),
             ..EnrichmentUsage::default()
         };
+        let context = |usage: EnrichmentUsage| BTreeMap::from([(Target::Context, usage)]);
         assert_eq!(
-            point_usage(&vectors, Some(&enrichment)),
-            json!({"vectors": {"body": {"tokens": 412}}, "enrichment": {"input_tokens": 2100, "output_tokens": 64}})
+            point_usage(&vectors, &context(enrichment)),
+            json!({"vectors": {"body": {"tokens": 412}},
+                   "enrichment": {"context": {"input_tokens": 2100, "output_tokens": 64}}})
         );
-        assert_eq!(point_usage(&BTreeMap::new(), Some(&EnrichmentUsage::default())), json!({"vectors": {}}));
+        assert_eq!(point_usage(&BTreeMap::new(), &context(EnrichmentUsage::default())), json!({"vectors": {}}));
         let partial = enrichment.plus(&EnrichmentUsage {
             input_tokens: None,
             cached_input_tokens: 7,
@@ -878,7 +891,7 @@ mod tests {
             ..enrichment
         };
         assert_eq!(
-            point_usage(&BTreeMap::new(), Some(&cached))["enrichment"],
+            point_usage(&BTreeMap::new(), &context(cached))["enrichment"]["context"],
             json!({"input_tokens": 2100, "cached_input_tokens": 1500, "cache_write_tokens": 100, "output_tokens": 64})
         );
     }
@@ -889,7 +902,9 @@ mod tests {
         let chunk = |key: &str, pages: &[u64], tokens: u64| {
             json!({"zotero": {"attachment": {"key": key}}, "chunk": {"pages": pages},
                    "index": {"level": "chunk", "usage": {"vectors": {"body": {"tokens": tokens}},
-                             "enrichment": {"input_tokens": 100, "cached_input_tokens": tokens, "output_tokens": 10}}}})
+                             "enrichment": {"context": {"input_tokens": 100, "cached_input_tokens": tokens,
+                                                        "output_tokens": 10},
+                                            "figures": {"input_tokens": 900, "output_tokens": 30}}}}})
         };
         recorded.add(&chunk("A", &[1, 2], 40));
         recorded.add(&chunk("A", &[7], 60));
@@ -901,8 +916,9 @@ mod tests {
         assert_eq!(recorded.total_pages(), 10);
         assert_eq!(recorded.chunk_vectors["body"].total().input_tokens, 150);
         assert_eq!(recorded.chunk_vectors["body"].total().requests, 3, "one entry per point");
-        assert_eq!(recorded.enrichment.total().output_tokens, 30);
-        assert_eq!(recorded.enrichment.total().cached_input_tokens, 150);
+        assert_eq!(recorded.enrichment["context"].total().output_tokens, 30);
+        assert_eq!(recorded.enrichment["context"].total().cached_input_tokens, 150);
+        assert_eq!(recorded.enrichment["figures"].total().input_tokens, 2700, "by target");
         assert_eq!(recorded.document_vectors["paper"].charged_cost, 0.1);
         assert_eq!((recorded.documents, recorded.unrecorded), (1, 1));
     }

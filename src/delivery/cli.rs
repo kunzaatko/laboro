@@ -845,7 +845,7 @@ async fn sync_collection(
     // Dry runs send no chat requests, so they do not need the enrichment key either.
     let enricher = match (&enrichment, dry_run) {
         (Some(config), false) => {
-            Some(Enricher::new(config, resolved.enrichment_api_key()?, &resolved.storage().cache_dir)?)
+            Some(Enricher::new(config, &resolved.enrichment_api_keys()?, &resolved.storage().cache_dir)?)
         }
         _ => None,
     };

@@ -721,6 +721,19 @@ impl<S: IndexingSource> ExtractService<S> {
             .map_err(ExtractError::from)
     }
 
+    /// The images of the target's cached result, by ZIP member name.
+    pub(crate) async fn read_cached_images(
+        &self,
+        prepared: &Prepared,
+    ) -> Result<std::collections::BTreeMap<String, Vec<u8>>, ExtractError> {
+        let cache = Arc::clone(&self.cache);
+        let key = prepared.key.clone();
+        tokio::task::spawn_blocking(move || cache.read_images(&key))
+            .await
+            .map_err(|error| ExtractError::Blocking(error.to_string()))?
+            .map_err(ExtractError::from)
+    }
+
     /// Downloads the PDF of `pages` pages, runs it through MinerU, validates the result, publishes
     /// it and returns its `structured_content.json` and page count. `report` hears its phases at
     /// MinerU.

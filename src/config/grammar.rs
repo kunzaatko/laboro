@@ -11,7 +11,6 @@ use reqwest::Url;
 use serde::Deserialize;
 
 use crate::semantic::embedding::EmbeddingApi;
-use crate::semantic::enrich::Target;
 use crate::semantic::mineru::chunker::BibliographyPolicy;
 use crate::semantic::mineru::{MineruOcrMode, MineruTier};
 use crate::semantic::profiles::{ContextPart, ElementPart, Level, RerankText};
@@ -44,7 +43,10 @@ pub(crate) struct RootRaw {
     /// Named indexes (one Qdrant collection each), `[indexes.NAME]`.
     #[serde(default)]
     pub(crate) indexes: BTreeMap<String, IndexRaw>,
-    /// Absent means enrichment is disabled: `model` has no default.
+    /// Named chat models, `[models.NAME]`.
+    #[serde(default)]
+    pub(crate) models: BTreeMap<String, ModelRaw>,
+    /// `[enrichment.TARGET]` tables; enrichment is disabled without any.
     #[serde(default)]
     pub(crate) enrichment: Option<EnrichmentRaw>,
     #[serde(default)]
@@ -417,33 +419,35 @@ pub(crate) struct DocumentsRaw {
     pub(crate) candidates: u64,
 }
 
-/// The `[enrichment]` namespace: one OpenAI-compatible chat endpoint.
+/// One `[models.NAME]`: an OpenAI-compatible chat endpoint and model.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct EnrichmentRaw {
+pub(crate) struct ModelRaw {
     #[serde(default, deserialize_with = "optional_absolute_url")]
     pub(crate) base_url: Option<Url>,
     pub(crate) model: String,
     #[serde(default)]
     pub(crate) api_key_env: Option<String>,
-    #[serde(default = "default_enrichment_targets")]
-    pub(crate) targets: Vec<Target>,
-    #[serde(default = "default_enrichment_window_chars")]
-    pub(crate) window_chars: usize,
-    #[serde(default = "default_enrichment_timeout_seconds")]
-    pub(crate) timeout_seconds: u64,
+    /// Whether the model reads images.
+    #[serde(default)]
+    pub(crate) vision: bool,
+    /// Sent as is; hosted reasoning models think by default.
+    #[serde(default)]
+    pub(crate) reasoning_effort: Option<String>,
     /// Chat requests in flight across all attachments.
     #[serde(default = "default_request_concurrency")]
     pub(crate) concurrency: usize,
+    #[serde(default = "default_model_timeout_seconds")]
+    pub(crate) timeout_seconds: u64,
     /// Reporting only.
     #[serde(default)]
-    pub(crate) price: Option<EnrichmentPriceRaw>,
+    pub(crate) price: Option<ModelPriceRaw>,
 }
 
-/// `[enrichment].price`: US dollars per million tokens.
+/// `[models.NAME].price`: US dollars per million tokens.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct EnrichmentPriceRaw {
+pub(crate) struct ModelPriceRaw {
     #[serde(default)]
     pub(crate) input: Option<f64>,
     #[serde(default)]
@@ -454,6 +458,32 @@ pub(crate) struct EnrichmentPriceRaw {
     /// Prompt tokens written to the provider's cache; default: the input price.
     #[serde(default)]
     pub(crate) cache_write: Option<f64>,
+}
+
+/// The `[enrichment]` namespace: one table per target. Its former flat keys (`model`,
+/// `targets`, ...) are unknown fields.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct EnrichmentRaw {
+    #[serde(default)]
+    pub(crate) context: Option<EnrichmentTargetRaw>,
+    #[serde(default)]
+    pub(crate) equations: Option<EnrichmentTargetRaw>,
+    #[serde(default)]
+    pub(crate) figures: Option<EnrichmentTargetRaw>,
+    #[serde(default)]
+    pub(crate) tables: Option<EnrichmentTargetRaw>,
+}
+
+/// One `[enrichment.TARGET]`.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct EnrichmentTargetRaw {
+    /// A `[models.NAME]` name.
+    pub(crate) model: String,
+    /// Characters of surrounding text; default 6,000 for `context`, 1,500 for the element targets.
+    #[serde(default)]
+    pub(crate) window_chars: Option<usize>,
 }
 
 /// The `[chunking]` namespace: element policy and chunk sizes.
@@ -588,15 +618,7 @@ fn default_embedding_batch_size() -> usize {
     32
 }
 
-fn default_enrichment_targets() -> Vec<Target> {
-    vec![Target::Context, Target::Equations]
-}
-
-fn default_enrichment_window_chars() -> usize {
-    6000
-}
-
-fn default_enrichment_timeout_seconds() -> u64 {
+fn default_model_timeout_seconds() -> u64 {
     120
 }
 

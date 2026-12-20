@@ -41,7 +41,7 @@ fn invalid(message: impl Into<String>) -> ConfigError {
 }
 
 /// Table names are lowercase letters, digits, `-` and `_`.
-fn check_name(namespace: &str, name: &str) -> Result<(), ConfigError> {
+pub(super) fn check_name(namespace: &str, name: &str) -> Result<(), ConfigError> {
     let valid =
         !name.is_empty() && name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_');
     if valid {
