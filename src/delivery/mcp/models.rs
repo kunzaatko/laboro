@@ -390,7 +390,7 @@ const fn semantic_limit_default() -> u64 {
     SEMANTIC_LIMIT_DEFAULT
 }
 
-/// Parameters for `zotero_semantic_search`. All filters are optional and combined with AND.
+/// Parameters for `zotero_semantic_search`.
 #[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct SemanticSearchParams {
@@ -401,24 +401,13 @@ pub(crate) struct SemanticSearchParams {
     #[serde(default = "semantic_limit_default")]
     #[schemars(range(min = 1, max = 50))]
     pub limit: u64,
-    /// Only passages of these parent items (Zotero item keys).
+    /// Restricts the search: Qdrant's filter structure (`must`, `should`, `must_not`, `min_should`,
+    /// nested filters) over the fields `item_key`, `attachment_key`, `item_type`, `tags`,
+    /// `collections`, `creators`, `year`, `date_added`, `title`, `publication`, `section` and
+    /// `page`. `laboro://docs/semantic/filtering` lists the conditions each field accepts.
     #[serde(default)]
-    pub item_keys: Vec<String>,
-    /// Only passages of items of these Zotero item types, e.g. `journalArticle` or `book`.
-    #[serde(default)]
-    pub item_types: Vec<String>,
-    /// Only passages of items carrying at least one of these tags (exact tag names).
-    #[serde(default)]
-    pub tags: Vec<String>,
-    /// Only passages of items directly in this collection (Zotero collection key).
-    pub collection_key: Option<String>,
-    /// Only passages of items with a matching creator; full-text match on the creator names,
-    /// e.g. `Lovelace`.
-    pub creator: Option<String>,
-    /// Only passages of items published in this year or later.
-    pub year_from: Option<i64>,
-    /// Only passages of items published in this year or earlier.
-    pub year_to: Option<i64>,
+    #[schemars(with = "Option<crate::semantic::filter::FilterSchema>")]
+    pub filter: Option<serde_json::Value>,
     /// Also return passages from reference lists and bibliographies (default false: they are
     /// excluded because they rarely answer a conceptual question).
     #[serde(default)]

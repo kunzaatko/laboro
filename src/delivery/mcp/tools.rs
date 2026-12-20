@@ -85,7 +85,7 @@ pub struct ZoteroLibraryTools {
     pub(super) driver: ZoteroDriver,
     /// The semantic search backend, or why it is unavailable. Built at startup without any
     /// network access, so an unreachable Qdrant never blocks the other tools.
-    semantic: Result<Arc<Searcher>, String>,
+    pub(super) semantic: Result<Arc<Searcher>, String>,
     /// The MinerU result cache for content resources, when configured.
     pub(super) documents: Option<DocumentStore>,
     /// The Zotero item-type catalog, fetched lazily once per process.
@@ -418,17 +418,21 @@ impl ZoteroLibraryTools {
     /// retrieval profile over the points written by `laboro index sync`. Hits carry everything
     /// needed to cite them from the Qdrant payload; no Zotero request is made.
     #[tool(description = "Search the indexed library by meaning or keywords with a retrieval profile: returns the \
-                       best matching passages (level chunk: item key, title, creators, year, pages, text) or papers \
-                       (level document: item fields and abstract), as the profile defines. `profile` picks one of \
+                       best matching passages (level chunk: item key, title, creators, year, pages, text; with \
+                       `matched`, the equations, figures or tables of the passage that matched: LaTeX or caption, \
+                       description, page and image resource) or papers (level document: item fields and \
+                       abstract), as the profile defines. `profile` picks one of \
                        the configured profiles (see the server instructions and \
                        laboro://docs/semantic/retrieval-profiles); it defaults to the server's default profile. \
                        `score` comes from the profile's last stage (similarity, fused or reranker score) and \
                        compares only within one response. A profile with a relevance threshold drops weak hits: \
                        no hits with a summary saying no passage reached the threshold means the library holds \
-                       nothing relevant, not a failure. Optional filters (item keys, item types, tags, \
-                       collection, creator, year range) are ANDed; reference lists are excluded unless \
-                       include_bibliography is set. Use the returned item_key with zotero_get_items. For more \
-                       context, read a chunk hit's `section` URI (the section holding the passage) or the outline \
+                       nothing relevant, not a failure. `filter` restricts the search with Qdrant's filter \
+                       structure over Laboro's field names (read laboro://docs/semantic/filtering for the fields \
+                       and conditions), e.g. {\"must\": [{\"key\": \"year\", \"range\": {\"gte\": 2020}}]} \
+                       or {\"must_not\": [{\"key\": \"tags\", \"match\": {\"value\": \"survey\"}}]}; \
+                       reference lists are excluded unless include_bibliography is set. Use the returned \
+                       item_key with zotero_get_items. For more context, read a chunk hit's `section` URI (the section holding the passage) or the outline \
                        of a document hit's attachment, with resources/read or zotero_read_document. Requires \
                        `laboro index sync` to have run.")]
     async fn zotero_semantic_search(
@@ -437,14 +441,14 @@ impl ZoteroLibraryTools {
     ) -> Result<CallToolResult, McpError> {
         let query = params.validated_query().map_err(|message| McpError::invalid_params(message, None))?.to_owned();
         let searcher = self.semantic.as_ref().map_err(|message| McpError::invalid_params(message.clone(), None))?;
+        let filter = params
+            .filter
+            .as_ref()
+            .map(crate::semantic::filter::check)
+            .transpose()
+            .map_err(|error| McpError::invalid_params(error.to_string(), None))?;
         let filters = SemanticFilters {
-            item_keys: params.item_keys,
-            item_types: params.item_types,
-            tags: params.tags,
-            collection_key: params.collection_key,
-            creator: params.creator,
-            year_from: params.year_from,
-            year_to: params.year_to,
+            filter,
             include_bibliography: params.include_bibliography,
         };
         let searched =
@@ -2078,6 +2082,33 @@ mod tests {
         for uri in ["laboro://nope", "laboro://docs/semantic/other", "laboro://attachments/A/unknown"] {
             let error = server.read_resource_uri(uri).await.expect_err(uri);
             assert_eq!(error.code, ErrorCode::RESOURCE_NOT_FOUND, "{uri}");
+        }
+    }
+
+    #[tokio::test]
+    async fn facets_check_the_field_and_the_query_before_reading_the_index() {
+        let mock = httpmock::MockServer::start();
+        let cache = tempfile::tempdir().expect("dir");
+        let unconfigured = resource_server(&mock, cache.path()).await;
+        let error = unconfigured.read_resource_uri("laboro://search/facets/tags").await.expect_err("no index");
+        assert_eq!(error.code, ErrorCode::INVALID_PARAMS);
+        let qdrant = crate::semantic::qdrant::QdrantConfig {
+            url: "http://127.0.0.1:9".parse().expect("url"),
+            rest_url: "http://127.0.0.1:9".parse().expect("url"),
+            api_key_env: None,
+        };
+        let store = crate::semantic::qdrant::QdrantStore::new(&qdrant, "c", None).expect("store");
+        let searcher = Searcher::new(crate::config::sample_profiles(), store, Default::default(), Default::default());
+        let server = resource_server(&mock, cache.path()).await.with_semantic(Ok(searcher));
+        for (uri, named) in [
+            ("laboro://search/facets/title", "tags"),
+            ("laboro://search/facets/journal", "item_type"),
+            ("laboro://search/facets/tags?limit=3", "profile"),
+            ("laboro://search/facets/tags?profile=nope", "hybrid"),
+        ] {
+            let error = server.read_resource_uri(uri).await.expect_err(uri);
+            assert_eq!(error.code, ErrorCode::INVALID_PARAMS, "{uri}");
+            assert!(error.message.contains(named), "{uri}: {}", error.message);
         }
     }
 

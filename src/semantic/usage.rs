@@ -20,7 +20,7 @@ pub(crate) enum Kind {
     /// An `/embeddings` request.
     #[default]
     Embedding,
-    /// A `/chat/completions` request of `[enrichment]`.
+    /// A `/chat/completions` request of an `[enrichment.TARGET]`.
     Enrichment,
     /// A `/rerank` request.
     Rerank,
@@ -41,6 +41,8 @@ impl Kind {
 pub(crate) struct Reported {
     /// Embedding and prompt tokens; rerank tokens.
     pub(crate) input_tokens: Option<u64>,
+    /// Tokens of the images of an embedding request; not part of `input_tokens`.
+    pub(crate) image_tokens: Option<u64>,
     /// Prompt tokens read from the provider's prompt cache, part of `input_tokens`.
     pub(crate) cached_input_tokens: Option<u64>,
     /// Prompt tokens written to the provider's prompt cache, part of `input_tokens`.
@@ -74,6 +76,16 @@ impl Reported {
         }
     }
 
+    /// The usage of an embedding request whose inputs were all images: its tokens are image
+    /// tokens.
+    pub(crate) fn as_images(self) -> Self {
+        Self {
+            image_tokens: self.input_tokens,
+            input_tokens: None,
+            ..self
+        }
+    }
+
     /// A `/chat/completions` response: `usage.prompt_tokens` with its
     /// `prompt_tokens_details.cached_tokens` and `cache_write_tokens`, `usage.completion_tokens`
     /// and `usage.cost`.
@@ -88,12 +100,13 @@ impl Reported {
         }
     }
 
-    /// A `/rerank` response: `meta.billed_units.search_units` (Cohere) or `usage.total_tokens`
-    /// (Jina, Voyage, llama.cpp), and `usage.cost`.
+    /// A `/rerank` response: `meta.billed_units.search_units` (Cohere) or `usage.search_units`
+    /// (OpenRouter), `usage.total_tokens` (Jina, Voyage, llama.cpp, OpenRouter), and `usage.cost`.
     pub(crate) fn rerank(response: &Value) -> Self {
         Self {
             input_tokens: count_at(response, "/usage/total_tokens"),
-            searches: count_at(response, "/meta/billed_units/search_units"),
+            searches: count_at(response, "/meta/billed_units/search_units")
+                .or_else(|| count_at(response, "/usage/search_units")),
             cost: cost_at(response, "/usage/cost"),
             ..Self::default()
         }
@@ -105,6 +118,9 @@ impl Reported {
 pub(crate) struct Quantities {
     pub(crate) requests: u64,
     pub(crate) input_tokens: u64,
+    /// Embedding tokens of images, priced apart from `input_tokens`.
+    #[serde(default)]
+    pub(crate) image_tokens: u64,
     /// Of `input_tokens`: read from the provider's prompt cache.
     #[serde(default)]
     pub(crate) cached_input_tokens: u64,
@@ -121,6 +137,7 @@ impl Quantities {
     fn add(&mut self, other: &Self) {
         self.requests += other.requests;
         self.input_tokens += other.input_tokens;
+        self.image_tokens += other.image_tokens;
         self.cached_input_tokens += other.cached_input_tokens;
         self.cache_write_tokens += other.cache_write_tokens;
         self.output_tokens += other.output_tokens;
@@ -151,6 +168,7 @@ impl Tally {
         let mut quantities = Quantities {
             requests: 1,
             input_tokens: reported.input_tokens.unwrap_or(0),
+            image_tokens: reported.image_tokens.unwrap_or(0),
             cached_input_tokens: reported.cached_input_tokens.unwrap_or(0),
             cache_write_tokens: reported.cache_write_tokens.unwrap_or(0),
             output_tokens: reported.output_tokens.unwrap_or(0),
@@ -158,7 +176,8 @@ impl Tally {
         };
         let tokens_known = match kind {
             Kind::Enrichment => reported.input_tokens.is_some() && reported.output_tokens.is_some(),
-            Kind::Embedding | Kind::Rerank => reported.input_tokens.is_some(),
+            Kind::Embedding => reported.input_tokens.is_some() || reported.image_tokens.is_some(),
+            Kind::Rerank => reported.input_tokens.is_some(),
         };
         if !tokens_known {
             quantities.unreported = 1;
@@ -167,6 +186,18 @@ impl Tally {
             quantities.searches = reported.searches.unwrap_or(1);
         }
         Self::split_by_cost(quantities, reported.cost)
+    }
+
+    /// A point's recorded vector share, counted as one entry.
+    pub(crate) fn of_vector(share: &VectorUsage) -> Self {
+        let mut tally = Self::of_share(share.tokens.or(share.image_tokens.map(|_| 0)), None, share.cost);
+        let quantities = if tally.has_reported_cost() {
+            &mut tally.charged
+        } else {
+            &mut tally.priced
+        };
+        quantities.image_tokens = share.image_tokens.unwrap_or(0);
+        tally
     }
 
     /// A point's recorded share, counted as one entry.
@@ -239,6 +270,8 @@ impl Tally {
 pub(crate) struct Prices {
     /// Embedding, prompt or rerank tokens.
     pub(crate) per_million_input_tokens: Option<f64>,
+    /// Embedding tokens of images; the input price when unset.
+    pub(crate) per_million_image_tokens: Option<f64>,
     /// Completion tokens.
     pub(crate) per_million_output_tokens: Option<f64>,
     /// Prompt tokens read from the provider's cache; the input price when unset.
@@ -266,7 +299,10 @@ impl Prices {
             price.map(|price| count as f64 * price / 1_000_000.0)
         };
         match kind {
-            Kind::Embedding => tokens(quantities.input_tokens, self.per_million_input_tokens),
+            Kind::Embedding => Some(
+                tokens(quantities.input_tokens, self.per_million_input_tokens)?
+                    + tokens(quantities.image_tokens, self.per_million_image_tokens.or(self.per_million_input_tokens))?,
+            ),
             Kind::Enrichment => {
                 // Cached and written prompt tokens are parts of the prompt tokens.
                 let (cached, written) = (quantities.cached_input_tokens, quantities.cache_write_tokens);
@@ -341,6 +377,9 @@ pub(crate) fn split(total: u64, weights: &[u64]) -> Vec<u64> {
 pub(crate) struct VectorUsage {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) tokens: Option<u64>,
+    /// Tokens of an image vector's image.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) image_tokens: Option<u64>,
     /// The provider-reported cost share; absent unless the provider reported one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) cost: Option<f64>,
@@ -348,17 +387,20 @@ pub(crate) struct VectorUsage {
 
 impl VectorUsage {
     pub(crate) const fn is_known(&self) -> bool {
-        self.tokens.is_some() || self.cost.is_some()
+        self.tokens.is_some() || self.image_tokens.is_some() || self.cost.is_some()
     }
 
-    /// Each text's share of one request's usage, in proportion to its length in characters.
+    /// Each input's share of one request's usage, in proportion to its length in characters (of
+    /// an image, its data URL).
     pub(crate) fn shares(reported: &Reported, texts: &[String]) -> Vec<Self> {
         let weights: Vec<u64> = texts.iter().map(|text| text.chars().count() as u64).collect();
         let tokens = reported.input_tokens.map(|total| split(total, &weights));
+        let images = reported.image_tokens.map(|total| split(total, &weights));
         let sum: u64 = weights.iter().sum();
         (0..texts.len())
             .map(|position| Self {
                 tokens: tokens.as_ref().map(|tokens| tokens[position]),
+                image_tokens: images.as_ref().map(|tokens| tokens[position]),
                 cost: reported.cost.map(|cost| {
                     if sum == 0 {
                         cost / texts.len() as f64
@@ -371,8 +413,9 @@ impl VectorUsage {
     }
 }
 
-/// What the enrichment of a chunk cost: `index.usage.enrichment`, summed over its targets. A count
-/// is known only when every target's is.
+/// What one enrichment target of a chunk cost: an entry of `index.usage.enrichment`, summed over
+/// the target's outputs (the chunk's context note or its elements' descriptions). A count is
+/// known only when every output's is.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 pub(crate) struct EnrichmentUsage {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -418,8 +461,11 @@ impl EnrichmentUsage {
 }
 
 /// The `index.usage` payload member of a point: known vector shares by vector name, and the
-/// chunk's enrichment when known.
-pub(crate) fn point_usage(vectors: &BTreeMap<String, VectorUsage>, enrichment: Option<&EnrichmentUsage>) -> Value {
+/// chunk's known enrichment by target.
+pub(crate) fn point_usage(
+    vectors: &BTreeMap<String, VectorUsage>,
+    enrichment: &BTreeMap<crate::semantic::enrich::Target, EnrichmentUsage>,
+) -> Value {
     let known: serde_json::Map<String, Value> = vectors
         .iter()
         .filter(|(_, usage)| usage.is_known())
@@ -427,9 +473,13 @@ pub(crate) fn point_usage(vectors: &BTreeMap<String, VectorUsage>, enrichment: O
         .collect();
     let mut root = serde_json::Map::new();
     root.insert("vectors".into(), Value::Object(known));
-    if let Some(value) = enrichment.filter(|usage| usage.is_known()).and_then(|usage| serde_json::to_value(usage).ok())
-    {
-        root.insert("enrichment".into(), value);
+    let targets: serde_json::Map<String, Value> = enrichment
+        .iter()
+        .filter(|(_, usage)| usage.is_known())
+        .filter_map(|(target, usage)| Some((target.as_str().to_owned(), serde_json::to_value(usage).ok()?)))
+        .collect();
+    if !targets.is_empty() {
+        root.insert("enrichment".into(), Value::Object(targets));
     }
     Value::Object(root)
 }
@@ -502,6 +552,9 @@ pub(crate) struct UsageEntry {
     /// Embedding and rerank tokens; null when no response reported them.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) tokens: Option<Option<u64>>,
+    /// Embedding tokens of images; absent when none were embedded.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub(crate) image_tokens: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) input_tokens: Option<Option<u64>>,
     /// Of `input_tokens`: read from the provider's prompt cache; absent when none were.
@@ -546,6 +599,7 @@ impl UsageEntry {
             model: key.model.clone(),
             requests: total.requests,
             tokens,
+            image_tokens: total.image_tokens,
             input_tokens,
             cached_input_tokens: total.cached_input_tokens,
             cache_write_tokens: total.cache_write_tokens,
@@ -582,12 +636,14 @@ impl PriceBook {
 /// What an index's points record in `index.usage`, summed: what the index cost to make.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct Recorded {
-    /// Shares of chunk-level vectors, by vector name; one entry per point.
+    /// Shares of attachment-level vectors (chunk and element levels), by vector name; one
+    /// entry per point.
     pub(crate) chunk_vectors: BTreeMap<String, Tally>,
     /// Shares of document-level vectors, by vector name; one entry per point.
     pub(crate) document_vectors: BTreeMap<String, Tally>,
-    pub(crate) enrichment: Tally,
-    /// Attachments whose chunk points record usage, with the highest page of their points.
+    /// Enrichment shares by target; one entry per point and target.
+    pub(crate) enrichment: BTreeMap<String, Tally>,
+    /// Attachments whose points record usage, with the highest page of their points.
     pub(crate) pages: BTreeMap<String, u64>,
     /// Document points that record usage.
     pub(crate) documents: u64,
@@ -596,7 +652,7 @@ pub(crate) struct Recorded {
 }
 
 impl Recorded {
-    /// Adds one point's payload (`index.level`, `index.usage`, the attachment key, `chunk.pages`).
+    /// Adds one point's payload (`index.level`, `index.usage`, the attachment key, its pages).
     pub(crate) fn add(&mut self, payload: &Value) {
         let Some(usage) = payload.pointer("/index/usage").filter(|usage| usage.is_object()) else {
             self.unrecorded += 1;
@@ -607,14 +663,7 @@ impl Recorded {
             &mut self.document_vectors
         } else {
             if let Some(key) = payload.pointer("/zotero/attachment/key").and_then(Value::as_str) {
-                let page = payload
-                    .pointer("/chunk/pages")
-                    .and_then(Value::as_array)
-                    .into_iter()
-                    .flatten()
-                    .filter_map(Value::as_u64)
-                    .max()
-                    .unwrap_or(0);
+                let page = crate::semantic::index::point_pages(payload).into_iter().max().map_or(0, u64::from);
                 let pages = self.pages.entry(key.to_owned()).or_default();
                 *pages = (*pages).max(page);
             }
@@ -624,14 +673,15 @@ impl Recorded {
             if let Ok(share) = serde_json::from_value::<VectorUsage>(share.clone())
                 && share.is_known()
             {
-                vectors.entry(name.clone()).or_default().add(&Tally::of_share(share.tokens, None, share.cost));
+                vectors.entry(name.clone()).or_default().add(&Tally::of_vector(&share));
             }
         }
-        if let Some(Ok(share)) =
-            usage.get("enrichment").map(|value| serde_json::from_value::<EnrichmentUsage>(value.clone()))
-            && share.is_known()
-        {
-            self.enrichment.add(&Tally::of_enrichment(&share));
+        for (target, share) in usage.get("enrichment").and_then(Value::as_object).into_iter().flatten() {
+            if let Ok(share) = serde_json::from_value::<EnrichmentUsage>(share.clone())
+                && share.is_known()
+            {
+                self.enrichment.entry(target.clone()).or_default().add(&Tally::of_enrichment(&share));
+            }
         }
     }
 
@@ -646,6 +696,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+    use crate::semantic::enrich::Target;
 
     #[test]
     fn split_follows_the_weights_and_sums_to_the_total() {
@@ -831,6 +882,42 @@ mod tests {
     }
 
     #[test]
+    fn image_tokens_have_their_own_price() {
+        let images = Tally::of(
+            Kind::Embedding,
+            &Reported {
+                input_tokens: Some(1_000_000),
+                ..Reported::default()
+            }
+            .as_images(),
+        );
+        assert_eq!((images.priced.input_tokens, images.priced.image_tokens), (0, 1_000_000));
+        assert_eq!(images.priced.unreported, 0, "image tokens are reported usage");
+        let text_only = Prices {
+            per_million_input_tokens: Some(0.08),
+            ..Prices::default()
+        };
+        let close = |a: Option<f64>, b: f64| assert!((a.expect("priced") - b).abs() < 1e-12, "{a:?} != {b}");
+        close(Prices::cost(Some(&text_only), Kind::Embedding, &images), 0.08);
+        let priced = Prices {
+            per_million_image_tokens: Some(0.40),
+            ..text_only
+        };
+        close(Prices::cost(Some(&priced), Kind::Embedding, &images), 0.40);
+        let share = VectorUsage::shares(
+            &Reported {
+                input_tokens: Some(30),
+                ..Reported::default()
+            }
+            .as_images(),
+            &["a".repeat(10), "b".repeat(20)],
+        );
+        assert_eq!((share[1].tokens, share[1].image_tokens), (None, Some(20)));
+        let recorded = Tally::of_vector(&share[1]);
+        close(Prices::cost(Some(&priced), Kind::Embedding, &recorded), 20.0 * 0.40 / 1e6);
+    }
+
+    #[test]
     fn shares_split_tokens_and_cost_by_length() {
         let texts = vec!["a".repeat(100), "b".repeat(100), "c".repeat(200)];
         let shares = VectorUsage::shares(
@@ -854,7 +941,7 @@ mod tests {
                 "body".to_owned(),
                 VectorUsage {
                     tokens: Some(412),
-                    cost: None,
+                    ..VectorUsage::default()
                 },
             ),
             ("unknown".to_owned(), VectorUsage::default()),
@@ -864,11 +951,13 @@ mod tests {
             output_tokens: Some(64),
             ..EnrichmentUsage::default()
         };
+        let context = |usage: EnrichmentUsage| BTreeMap::from([(Target::Context, usage)]);
         assert_eq!(
-            point_usage(&vectors, Some(&enrichment)),
-            json!({"vectors": {"body": {"tokens": 412}}, "enrichment": {"input_tokens": 2100, "output_tokens": 64}})
+            point_usage(&vectors, &context(enrichment)),
+            json!({"vectors": {"body": {"tokens": 412}},
+                   "enrichment": {"context": {"input_tokens": 2100, "output_tokens": 64}}})
         );
-        assert_eq!(point_usage(&BTreeMap::new(), Some(&EnrichmentUsage::default())), json!({"vectors": {}}));
+        assert_eq!(point_usage(&BTreeMap::new(), &context(EnrichmentUsage::default())), json!({"vectors": {}}));
         let partial = enrichment.plus(&EnrichmentUsage {
             input_tokens: None,
             cached_input_tokens: 7,
@@ -883,7 +972,7 @@ mod tests {
             ..enrichment
         };
         assert_eq!(
-            point_usage(&BTreeMap::new(), Some(&cached))["enrichment"],
+            point_usage(&BTreeMap::new(), &context(cached))["enrichment"]["context"],
             json!({"input_tokens": 2100, "cached_input_tokens": 1500, "cache_write_tokens": 100, "output_tokens": 64})
         );
     }
@@ -894,7 +983,9 @@ mod tests {
         let chunk = |key: &str, pages: &[u64], tokens: u64| {
             json!({"zotero": {"attachment": {"key": key}}, "chunk": {"pages": pages},
                    "index": {"level": "chunk", "usage": {"vectors": {"body": {"tokens": tokens}},
-                             "enrichment": {"input_tokens": 100, "cached_input_tokens": tokens, "output_tokens": 10}}}})
+                             "enrichment": {"context": {"input_tokens": 100, "cached_input_tokens": tokens,
+                                                        "output_tokens": 10},
+                                            "figures": {"input_tokens": 900, "output_tokens": 30}}}}})
         };
         recorded.add(&chunk("A", &[1, 2], 40));
         recorded.add(&chunk("A", &[7], 60));
@@ -906,8 +997,9 @@ mod tests {
         assert_eq!(recorded.total_pages(), 10);
         assert_eq!(recorded.chunk_vectors["body"].total().input_tokens, 150);
         assert_eq!(recorded.chunk_vectors["body"].total().requests, 3, "one entry per point");
-        assert_eq!(recorded.enrichment.total().output_tokens, 30);
-        assert_eq!(recorded.enrichment.total().cached_input_tokens, 150);
+        assert_eq!(recorded.enrichment["context"].total().output_tokens, 30);
+        assert_eq!(recorded.enrichment["context"].total().cached_input_tokens, 150);
+        assert_eq!(recorded.enrichment["figures"].total().input_tokens, 2700, "by target");
         assert_eq!(recorded.document_vectors["paper"].charged_cost, 0.1);
         assert_eq!((recorded.documents, recorded.unrecorded), (1, 1));
     }

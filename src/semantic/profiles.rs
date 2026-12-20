@@ -2,8 +2,9 @@
 //! `[rerankers.*]` and `[retrieval.*]` settings, and what each vector embeds.
 //!
 //! A vector is a composition: chunk-level vectors embed context lines and the chunk parts of
-//! selected MinerU block types; document-level vectors embed labelled Zotero fields. Everything
-//! here is pure; sync and search do the I/O.
+//! selected MinerU block types; element-level vectors (`equation`, `figure`, `table`) embed context
+//! lines and an element's content and description; document-level vectors embed labelled Zotero
+//! fields. Everything here is pure; sync and search do the I/O.
 
 use std::collections::BTreeMap;
 
@@ -11,7 +12,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::semantic::embedding::EmbeddingConfig;
-use crate::semantic::mineru::chunker::{Chunk, ChunkingConfig};
+use crate::semantic::mineru::chunker::{Chunk, ChunkingConfig, Element};
+use crate::semantic::mineru::references::RefKind;
 use crate::semantic::payload::PARENT_FIELDS;
 use crate::semantic::qdrant::Fusion;
 use crate::semantic::rerank::RerankerConfig;
@@ -24,6 +26,12 @@ pub(crate) enum Level {
     Chunk,
     /// One point per Zotero item, built from its metadata.
     Document,
+    /// One point per display equation of an attachment.
+    Equation,
+    /// One point per figure (MinerU `image` and `chart` blocks) of an attachment.
+    Figure,
+    /// One point per table of an attachment.
+    Table,
 }
 
 impl Level {
@@ -31,7 +39,29 @@ impl Level {
         match self {
             Self::Chunk => "chunk",
             Self::Document => "document",
+            Self::Equation => "equation",
+            Self::Figure => "figure",
+            Self::Table => "table",
         }
+    }
+
+    /// The level of an element's points.
+    pub(crate) const fn of_element(kind: RefKind) -> Self {
+        match kind {
+            RefKind::Equation => Self::Equation,
+            RefKind::Figure => Self::Figure,
+            RefKind::Table => Self::Table,
+        }
+    }
+
+    /// Whether the level's points belong to an attachment (all but `document`).
+    pub(crate) const fn is_attachment(self) -> bool {
+        !matches!(self, Self::Document)
+    }
+
+    /// Whether the level is one of the element levels.
+    pub(crate) const fn is_element(self) -> bool {
+        matches!(self, Self::Equation | Self::Figure | Self::Table)
     }
 }
 
@@ -47,8 +77,14 @@ pub(crate) enum ContextPart {
     Headings,
     /// LLM-written situating text.
     Enrichment,
+    /// The LLM-written descriptions of the chunk's equations, figures and tables, one line each.
+    #[serde(rename = "element_descriptions")]
+    ElementDescriptions,
     /// Resolved cross-references, one line each.
     References,
+    /// Element vectors: the text just before the element in its chunk, from the last sentence
+    /// boundary, at most 300 characters.
+    Preceding,
 }
 
 impl ContextPart {
@@ -58,7 +94,28 @@ impl ContextPart {
             Self::Abstract => "abstract",
             Self::Headings => "headings",
             Self::Enrichment => "enrichment",
+            Self::ElementDescriptions => "element_descriptions",
             Self::References => "references",
+            Self::Preceding => "preceding",
+        }
+    }
+}
+
+/// What an element vector embeds of the element, after its context lines in the configured order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum ElementPart {
+    /// The LaTeX, the captions or the table.
+    Content,
+    /// The LLM-written description (enrichment targets `equations`, `figures`, `tables`).
+    Description,
+}
+
+impl ElementPart {
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::Content => "content",
+            Self::Description => "description",
         }
     }
 }
@@ -181,6 +238,19 @@ pub(crate) enum Composition {
         /// Zotero fields, one labelled line each, in the configured order.
         fields: Vec<String>,
     },
+    Element {
+        /// `equation`, `figure` or `table`.
+        level: Level,
+        /// Distinct, in the configured order.
+        parts: Vec<ElementPart>,
+        /// Context lines (title, abstract, headings, preceding), sorted and distinct.
+        context: Vec<ContextPart>,
+    },
+    /// An element's image, embedded by an endpoint that takes images (`type = "image"`).
+    Image {
+        /// `figure`.
+        level: Level,
+    },
 }
 
 /// One `[vectors.NAME]`.
@@ -200,7 +270,36 @@ impl VectorConfig {
             Composition::Document {
                 ..
             } => Level::Document,
+            Composition::Element {
+                level,
+                ..
+            }
+            | Composition::Image {
+                level,
+            } => level,
         }
+    }
+
+    /// Whether the vector embeds images rather than text.
+    pub(crate) const fn is_image(&self) -> bool {
+        matches!(self.composition, Composition::Image { .. })
+    }
+
+    /// The input of an image vector for `element`: its image from the result ZIP's `images` as a
+    /// data URL. `None` when the vector is not an image vector of the element's level or the
+    /// element has no readable image.
+    pub(crate) fn image_input(&self, element: &Element, images: &BTreeMap<String, Vec<u8>>) -> Option<String> {
+        let Composition::Image {
+            level,
+        } = &self.composition
+        else {
+            return None;
+        };
+        if *level != Level::of_element(element.kind) {
+            return None;
+        }
+        let name = element.image.as_deref()?;
+        crate::semantic::cache::image_data_url(name, images.get(name)?)
     }
 
     /// The text of a chunk vector for `chunk`: its context lines in fixed order (title, abstract,
@@ -215,23 +314,40 @@ impl VectorConfig {
             return None;
         };
         let content = chunk.selected_text(blocks.as_deref())?;
-        let mut lines: Vec<String> = Vec::new();
-        for part in context {
-            match part {
-                ContextPart::Title => lines.extend(non_empty(title)),
-                ContextPart::Abstract => lines.extend(non_empty(abstract_note)),
-                ContextPart::Headings if !chunk.heading_path.is_empty() => {
-                    lines.push(chunk.heading_path.join(" > "));
-                }
-                ContextPart::Headings => {}
-                ContextPart::Enrichment => lines.extend(chunk.enrichment.as_deref().and_then(non_empty)),
-                ContextPart::References => lines.extend(chunk.references.iter().map(|reference| reference.line())),
-            }
+        Some(with_context(context_lines(context, title, abstract_note, chunk, None), content))
+    }
+
+    /// The text of an element vector for `element` of `chunk` (the chunk holding it): its context
+    /// lines (title, abstract, headings, preceding), then a blank line and the selected parts in the
+    /// configured order, separated by blank lines. `None` when the vector is not of the element's level
+    /// or selects nothing.
+    pub(crate) fn element_text(
+        &self,
+        title: &str,
+        abstract_note: &str,
+        chunk: &Chunk,
+        element: &Element,
+    ) -> Option<String> {
+        let Composition::Element {
+            level,
+            parts,
+            context,
+        } = &self.composition
+        else {
+            return None;
+        };
+        if *level != Level::of_element(element.kind) {
+            return None;
         }
-        Some(if lines.is_empty() {
-            content
-        } else {
-            format!("{}\n\n{content}", lines.join("\n"))
+        let selected: Vec<String> = parts
+            .iter()
+            .filter_map(|part| match part {
+                ElementPart::Content => non_empty(&element.content),
+                ElementPart::Description => element.description.as_deref().and_then(non_empty),
+            })
+            .collect();
+        (!selected.is_empty()).then(|| {
+            with_context(context_lines(context, title, abstract_note, chunk, Some(element)), selected.join("\n\n"))
         })
     }
 
@@ -268,6 +384,54 @@ impl VectorConfig {
     }
 }
 
+/// The context lines of `chunk` (or of `element`, which it holds), in fixed order, each when
+/// non-empty.
+fn context_lines(
+    context: &[ContextPart],
+    title: &str,
+    abstract_note: &str,
+    chunk: &Chunk,
+    element: Option<&Element>,
+) -> Vec<String> {
+    let mut lines: Vec<String> = Vec::new();
+    for part in context {
+        match part {
+            ContextPart::Title => lines.extend(non_empty(title)),
+            ContextPart::Abstract => lines.extend(non_empty(abstract_note)),
+            ContextPart::Headings if !chunk.heading_path.is_empty() => {
+                lines.push(chunk.heading_path.join(" > "));
+            }
+            ContextPart::Headings => {}
+            ContextPart::Enrichment => lines.extend(chunk.enrichment.as_deref().and_then(non_empty)),
+            ContextPart::ElementDescriptions => lines.extend(element_descriptions(chunk)),
+            ContextPart::References => lines.extend(chunk.references.iter().map(|reference| reference.line())),
+            ContextPart::Preceding => lines.extend(element.and_then(|element| non_empty(&element.preceding))),
+        }
+    }
+    lines
+}
+
+/// One line per described element of `chunk`: `Equation (3): description`.
+pub(crate) fn element_descriptions(chunk: &Chunk) -> Vec<String> {
+    chunk
+        .elements
+        .iter()
+        .filter_map(|element| {
+            let description = element.description.as_deref().and_then(non_empty)?;
+            Some(format!("{}: {description}", element.heading()))
+        })
+        .collect()
+}
+
+/// `lines`, a blank line and `content`; `content` alone without lines.
+fn with_context(lines: Vec<String>, content: String) -> String {
+    if lines.is_empty() {
+        content
+    } else {
+        format!("{}\n\n{content}", lines.join("\n"))
+    }
+}
+
 fn non_empty(text: &str) -> Option<String> {
     let text = text.trim();
     (!text.is_empty()).then(|| text.to_owned())
@@ -296,6 +460,9 @@ pub(crate) enum RerankText {
     Title,
     Abstract,
     Headings,
+    /// The descriptions of the chunk's equations, figures and tables, one line each.
+    #[serde(rename = "element_descriptions")]
+    ElementDescriptions,
     Text,
 }
 
@@ -305,6 +472,7 @@ impl RerankText {
             Self::Title => "title",
             Self::Abstract => "abstract",
             Self::Headings => "headings",
+            Self::ElementDescriptions => "element_descriptions",
             Self::Text => "text",
         }
     }
@@ -402,6 +570,19 @@ impl Profiles {
             Composition::Document {
                 fields,
             } => json!({"name": vector.name, "level": "document", "fields": fields}),
+            Composition::Element {
+                level,
+                parts,
+                context,
+            } => json!({
+                "name": vector.name,
+                "level": level.as_str(),
+                "parts": parts.iter().map(|part| part.as_str()).collect::<Vec<_>>(),
+                "context": context.iter().map(|part| part.as_str()).collect::<Vec<_>>(),
+            }),
+            Composition::Image {
+                level,
+            } => json!({"name": vector.name, "level": level.as_str(), "input": "image"}),
         };
         let kind = match &vector.kind {
             VectorKind::Dense {
@@ -473,6 +654,7 @@ mod tests {
                 sep: "\n\n",
                 parts: vec![part("text", "Body text."), part("equation", "$$x = y$$")],
             }],
+            elements: Vec::new(),
         }
     }
 
@@ -526,6 +708,109 @@ mod tests {
         assert_eq!(equations.chunk_text("T", "", &chunk()).as_deref(), Some("2 Methods > 2.1 Data\n\n$$x = y$$"));
         let tables = chunk_vector(Some(&["table"]), &[ContextPart::Title]);
         assert_eq!(tables.chunk_text("T", "", &chunk()), None, "an empty selection has no value");
+    }
+
+    fn element(kind: RefKind, content: &str, description: Option<&str>) -> Element {
+        Element {
+            kind,
+            labels: vec!["3".into()],
+            content: content.into(),
+            anchor: String::new(),
+            preceding: "We minimise the squared error".into(),
+            image: None,
+            page: 3,
+            bbox: None,
+            ordinal: 0,
+            chunk_ordinal: 1,
+            description: description.map(str::to_owned),
+        }
+    }
+
+    fn element_vector(level: Level, parts: &[ElementPart], context: &[ContextPart]) -> VectorConfig {
+        VectorConfig {
+            name: "elements".into(),
+            kind: VectorKind::Bm25(Bm25Config::default()),
+            composition: Composition::Element {
+                level,
+                parts: parts.to_vec(),
+                context: context.to_vec(),
+            },
+        }
+    }
+
+    #[test]
+    fn element_text_composes_context_then_content_and_description_of_its_level() {
+        use ElementPart::*;
+        let described = element(RefKind::Equation, "x = y", Some("Sets x to y."));
+        let both =
+            element_vector(Level::Equation, &[Content, Description], &[ContextPart::Title, ContextPart::Headings]);
+        assert_eq!(
+            both.element_text("A Paper", "", &chunk(), &described).as_deref(),
+            Some("A Paper\n2 Methods > 2.1 Data\n\nx = y\n\nSets x to y.")
+        );
+        let plain = element(RefKind::Equation, "x = y", None);
+        assert_eq!(
+            both.element_text("A Paper", "", &chunk(), &plain).as_deref(),
+            Some("A Paper\n2 Methods > 2.1 Data\n\nx = y")
+        );
+        let descriptions = element_vector(Level::Equation, &[Description], &[]);
+        assert_eq!(descriptions.element_text("T", "", &chunk(), &plain), None, "nothing selected, no value");
+        let described_first =
+            element_vector(Level::Equation, &[Description, Content], &[ContextPart::Headings, ContextPart::Preceding]);
+        assert_eq!(
+            described_first.element_text("A Paper", "", &chunk(), &described).as_deref(),
+            Some("2 Methods > 2.1 Data\nWe minimise the squared error\n\nSets x to y.\n\nx = y"),
+            "parts in the configured order, after the preceding text"
+        );
+        let figures = element_vector(Level::Figure, &[Content], &[]);
+        assert_eq!(figures.element_text("T", "", &chunk(), &described), None, "levels do not mix");
+        assert_eq!(both.chunk_text("T", "", &chunk()), None);
+    }
+
+    #[test]
+    fn element_descriptions_fold_into_chunk_vectors() {
+        let chunk = Chunk {
+            elements: vec![
+                element(RefKind::Equation, "x = y", Some("Sets x to y.")),
+                element(RefKind::Figure, "Figure 3. A plot.", None),
+            ],
+            ..chunk()
+        };
+        let folded = chunk_vector(None, &[ContextPart::Title, ContextPart::ElementDescriptions]);
+        assert_eq!(
+            folded.chunk_text("A Paper", "", &chunk).as_deref(),
+            Some("A Paper\nEquation (3): Sets x to y.\n\nBody text.\n\n$$x = y$$"),
+            "one line per described element"
+        );
+    }
+
+    #[test]
+    fn image_vectors_take_the_figure_image_as_a_data_url() {
+        let pictures = VectorConfig {
+            name: "pictures".into(),
+            kind: VectorKind::Dense {
+                embedding: "e".into(),
+            },
+            composition: Composition::Image {
+                level: Level::Figure,
+            },
+        };
+        let images = BTreeMap::from([("images/a.png".to_owned(), vec![1, 2, 3])]);
+        let figure = |image: &str| Element {
+            image: Some(image.into()),
+            ..element(RefKind::Figure, "Figure 3. A plot.", Some("A plot."))
+        };
+        assert_eq!(
+            pictures.image_input(&figure("images/a.png"), &images).as_deref(),
+            Some("data:image/png;base64,AQID")
+        );
+        assert_eq!(pictures.image_input(&figure("images/b.png"), &images), None, "not in the result");
+        let table = Element {
+            image: Some("images/a.png".into()),
+            ..element(RefKind::Table, "Table 1.", None)
+        };
+        assert_eq!(pictures.image_input(&table, &images), None, "figures only");
+        assert_eq!(pictures.element_text("T", "", &chunk(), &figure("images/a.png")), None, "no text");
     }
 
     fn document_vector(fields: &[&str]) -> VectorConfig {

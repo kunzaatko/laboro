@@ -230,8 +230,9 @@ The server also serves MCP resources, which a client reads with
 | URI | Content |
 |---|---|
 | `laboro://docs/semantic/retrieval-profiles` | the configured retrieval profiles: index, vectors, fusion, rerank, what a hit is, cost |
-| `laboro://docs/semantic/point-schema` | the payload fields of chunk and document points, and which are indexed |
-| `laboro://docs/semantic/filtering` | how each search filter maps to the payload, and pitfalls |
+| `laboro://docs/semantic/point-schema` | the payload fields of chunk, element and document points, and which are indexed |
+| `laboro://docs/semantic/filtering` | the `filter` of `zotero_semantic_search`: structure, fields, conditions, examples and caveats |
+| `laboro://search/facets/{field}{?profile}` | the values of a keyword or integer filter field (`tags`, `collections`, `item_type`, `year`, ...) in a profile's index, with counts: papers when the index has document points, else passages |
 | `laboro://docs/zotero/item-types` | Zotero item types |
 | `laboro://docs/zotero/item-types/{item_type}/fields` | the fields and creator types of one item type |
 | `laboro://items/{item_key}/abstract` | an item's abstract (`abstractNote`), from Zotero |

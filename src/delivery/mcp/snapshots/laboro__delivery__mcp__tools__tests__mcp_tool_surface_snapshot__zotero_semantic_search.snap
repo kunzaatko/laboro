@@ -4,45 +4,307 @@ expression: definition
 ---
 {
   "name": "zotero_semantic_search",
-  "description": "Search the indexed library by meaning or keywords with a retrieval profile: returns the best matching passages (level chunk: item key, title, creators, year, pages, text) or papers (level document: item fields and abstract), as the profile defines. `profile` picks one of the configured profiles (see the server instructions and laboro://docs/semantic/retrieval-profiles); it defaults to the server's default profile. `score` comes from the profile's last stage (similarity, fused or reranker score) and compares only within one response. A profile with a relevance threshold drops weak hits: no hits with a summary saying no passage reached the threshold means the library holds nothing relevant, not a failure. Optional filters (item keys, item types, tags, collection, creator, year range) are ANDed; reference lists are excluded unless include_bibliography is set. Use the returned item_key with zotero_get_items. For more context, read a chunk hit's `section` URI (the section holding the passage) or the outline of a document hit's attachment, with resources/read or zotero_read_document. Requires `laboro index sync` to have run.",
+  "description": "Search the indexed library by meaning or keywords with a retrieval profile: returns the best matching passages (level chunk: item key, title, creators, year, pages, text; with `matched`, the equations, figures or tables of the passage that matched: LaTeX or caption, description, page and image resource) or papers (level document: item fields and abstract), as the profile defines. `profile` picks one of the configured profiles (see the server instructions and laboro://docs/semantic/retrieval-profiles); it defaults to the server's default profile. `score` comes from the profile's last stage (similarity, fused or reranker score) and compares only within one response. A profile with a relevance threshold drops weak hits: no hits with a summary saying no passage reached the threshold means the library holds nothing relevant, not a failure. `filter` restricts the search with Qdrant's filter structure over Laboro's field names (read laboro://docs/semantic/filtering for the fields and conditions), e.g. {\"must\": [{\"key\": \"year\", \"range\": {\"gte\": 2020}}]} or {\"must_not\": [{\"key\": \"tags\", \"match\": {\"value\": \"survey\"}}]}; reference lists are excluded unless include_bibliography is set. Use the returned item_key with zotero_get_items. For more context, read a chunk hit's `section` URI (the section holding the passage) or the outline of a document hit's attachment, with resources/read or zotero_read_document. Requires `laboro index sync` to have run.",
   "inputSchema": {
+    "$defs": {
+      "Bound": {
+        "anyOf": [
+          {
+            "format": "double",
+            "type": "number"
+          },
+          {
+            "type": "string"
+          }
+        ],
+        "description": "A number (integer fields) or an RFC 3339 date-time (datetime fields)."
+      },
+      "Condition": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/MatchCondition"
+          },
+          {
+            "$ref": "#/$defs/RangeCondition"
+          },
+          {
+            "$ref": "#/$defs/IsEmptyCondition"
+          },
+          {
+            "$ref": "#/$defs/Filter"
+          }
+        ],
+        "description": "A field condition (`key` with `match` or `range`), an emptiness test or a nested filter."
+      },
+      "Filter": {
+        "additionalProperties": false,
+        "description": "Restricts semantic search with Qdrant's filter structure over Laboro's field names; see\n`laboro://docs/semantic/filtering` for the fields, the conditions each accepts and examples.",
+        "properties": {
+          "min_should": {
+            "$ref": "#/$defs/MinShould",
+            "description": "At least `min_count` of `conditions` must hold."
+          },
+          "must": {
+            "description": "Every condition must hold (AND).",
+            "items": {
+              "$ref": "#/$defs/Condition"
+            },
+            "type": "array"
+          },
+          "must_not": {
+            "description": "No condition may hold (NOT).",
+            "items": {
+              "$ref": "#/$defs/Condition"
+            },
+            "type": "array"
+          },
+          "should": {
+            "description": "At least one condition must hold (OR).",
+            "items": {
+              "$ref": "#/$defs/Condition"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
+      "IsEmptyCondition": {
+        "additionalProperties": false,
+        "description": "The field is absent or empty on the point.",
+        "properties": {
+          "is_empty": {
+            "$ref": "#/$defs/Key"
+          }
+        },
+        "required": [
+          "is_empty"
+        ],
+        "type": "object"
+      },
+      "Key": {
+        "additionalProperties": false,
+        "properties": {
+          "key": {
+            "enum": [
+              "item_key",
+              "attachment_key",
+              "item_type",
+              "tags",
+              "collections",
+              "creators",
+              "year",
+              "date_added",
+              "title",
+              "publication",
+              "section",
+              "page"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "key"
+        ],
+        "type": "object"
+      },
+      "Match": {
+        "oneOf": [
+          {
+            "additionalProperties": false,
+            "description": "Equals this value (a keyword list: contains it).",
+            "properties": {
+              "value": {
+                "$ref": "#/$defs/MatchValue"
+              }
+            },
+            "required": [
+              "value"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Equals any of these values.",
+            "properties": {
+              "any": {
+                "items": {
+                  "$ref": "#/$defs/MatchValue"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "any"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Equals none of these values.",
+            "properties": {
+              "except": {
+                "items": {
+                  "$ref": "#/$defs/MatchValue"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "except"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Full-text fields: contains every word of this text.",
+            "properties": {
+              "text": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "text"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "MatchCondition": {
+        "additionalProperties": false,
+        "description": "The field equals a value, is one of several, none of several, or contains words.",
+        "properties": {
+          "key": {
+            "enum": [
+              "item_key",
+              "attachment_key",
+              "item_type",
+              "tags",
+              "collections",
+              "creators",
+              "year",
+              "date_added",
+              "title",
+              "publication",
+              "section",
+              "page"
+            ],
+            "type": "string"
+          },
+          "match": {
+            "$ref": "#/$defs/Match"
+          }
+        },
+        "required": [
+          "key",
+          "match"
+        ],
+        "type": "object"
+      },
+      "MatchValue": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "format": "int64",
+            "type": "integer"
+          },
+          {
+            "type": "boolean"
+          }
+        ]
+      },
+      "MinShould": {
+        "additionalProperties": false,
+        "description": "At least `min_count` of `conditions` must hold.",
+        "properties": {
+          "conditions": {
+            "items": {
+              "$ref": "#/$defs/Condition"
+            },
+            "type": "array"
+          },
+          "min_count": {
+            "format": "uint64",
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "conditions",
+          "min_count"
+        ],
+        "type": "object"
+      },
+      "Range": {
+        "additionalProperties": false,
+        "properties": {
+          "gt": {
+            "$ref": "#/$defs/Bound"
+          },
+          "gte": {
+            "$ref": "#/$defs/Bound"
+          },
+          "lt": {
+            "$ref": "#/$defs/Bound"
+          },
+          "lte": {
+            "$ref": "#/$defs/Bound"
+          }
+        },
+        "type": "object"
+      },
+      "RangeCondition": {
+        "additionalProperties": false,
+        "description": "The field lies in a range: numbers for integer fields, RFC 3339 date-times for datetime fields.",
+        "properties": {
+          "key": {
+            "enum": [
+              "item_key",
+              "attachment_key",
+              "item_type",
+              "tags",
+              "collections",
+              "creators",
+              "year",
+              "date_added",
+              "title",
+              "publication",
+              "section",
+              "page"
+            ],
+            "type": "string"
+          },
+          "range": {
+            "$ref": "#/$defs/Range"
+          }
+        },
+        "required": [
+          "key",
+          "range"
+        ],
+        "type": "object"
+      }
+    },
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "additionalProperties": false,
     "properties": {
-      "collection_key": {
-        "description": "Only passages of items directly in this collection (Zotero collection key).",
-        "type": [
-          "string",
-          "null"
-        ]
-      },
-      "creator": {
-        "description": "Only passages of items with a matching creator; full-text match on the creator names,\ne.g. `Lovelace`.",
-        "type": [
-          "string",
-          "null"
-        ]
+      "filter": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/Filter"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "Restricts the search: Qdrant's filter structure (`must`, `should`, `must_not`, `min_should`,\nnested filters) over the fields `item_key`, `attachment_key`, `item_type`, `tags`,\n`collections`, `creators`, `year`, `date_added`, `title`, `publication`, `section` and\n`page`. `laboro://docs/semantic/filtering` lists the conditions each field accepts."
       },
       "include_bibliography": {
         "default": false,
         "description": "Also return passages from reference lists and bibliographies (default false: they are\nexcluded because they rarely answer a conceptual question).",
         "type": "boolean"
-      },
-      "item_keys": {
-        "default": [],
-        "description": "Only passages of these parent items (Zotero item keys).",
-        "items": {
-          "type": "string"
-        },
-        "type": "array"
-      },
-      "item_types": {
-        "default": [],
-        "description": "Only passages of items of these Zotero item types, e.g. `journalArticle` or `book`.",
-        "items": {
-          "type": "string"
-        },
-        "type": "array"
       },
       "limit": {
         "default": 10,
@@ -63,30 +325,6 @@ expression: definition
       "query": {
         "description": "What to find. For `dense` and `hybrid` it is embedded, so a sentence or question works best;\nfor `keyword` it is matched word by word, so use the exact terms or symbols. Must not be empty.",
         "type": "string"
-      },
-      "tags": {
-        "default": [],
-        "description": "Only passages of items carrying at least one of these tags (exact tag names).",
-        "items": {
-          "type": "string"
-        },
-        "type": "array"
-      },
-      "year_from": {
-        "description": "Only passages of items published in this year or later.",
-        "format": "int64",
-        "type": [
-          "integer",
-          "null"
-        ]
-      },
-      "year_to": {
-        "description": "Only passages of items published in this year or earlier.",
-        "format": "int64",
-        "type": [
-          "integer",
-          "null"
-        ]
       }
     },
     "required": [

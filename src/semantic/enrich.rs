@@ -1,14 +1,22 @@
-//! Optional LLM enrichment of chunks.
+//! Optional LLM enrichment of chunks and their elements.
 //!
-//! One `POST {base_url}/chat/completions` per enriched target of a chunk (temperature 0, bearer
-//! key only when configured). Every output is cached on disk as `<cache_dir>/enrichment/<sha256>.json`,
-//! keyed by base URL, model, [`ENRICHMENT_PROMPT_VERSION`], target, prompt input and context window,
-//! so a re-index with unchanged chunks sends no request. The chunker stays pure: sync calls
-//! [`Enricher::enrich`] between chunking and embedding, and a failed request fails the attachment.
-//! At most `[enrichment].concurrency` requests are in flight per enricher, shared by every
-//! attachment; a retry keeps its slot.
+//! Each `[enrichment.TARGET]` table names a `[models.NAME]` chat endpoint. The `context` target
+//! writes one note per chunk that situates it in its document ([`Chunk::enrichment`]); the
+//! `equations`, `figures` and `tables` targets write one description per element of their kind
+//! ([`Element::description`]), which the element's point and its chunk (`element_descriptions`)
+//! both use. Bibliography chunks and their elements are never enriched.
 //!
-//! Which chunks a target applies to follows from the chunk's `block_types` ([`Target::applies_to`]).
+//! One `POST {base_url}/chat/completions` per output (temperature 0, the model's
+//! `reasoning_effort` when set, bearer key only when configured). A figure described by a `vision`
+//! model carries its image crop from the result ZIP as an `image_url` content part with a data
+//! URL. Every output is cached on disk as `<cache_dir>/enrichment/<sha256>.json`, keyed by target,
+//! base URL, model, reasoning effort, the target's prompt version, window and prompt input (with
+//! the hash of the image sent), so a re-index with unchanged chunks sends no request and a model
+//! change regenerates only its targets. The chunker stays pure: sync calls [`Enricher::enrich`]
+//! between chunking and embedding, and a failed request fails the attachment. At most
+//! `[models.NAME].concurrency` requests are in flight per model, shared by every attachment; a
+//! retry keeps its slot.
+//!
 //! Cache file I/O is synchronous and runs on the blocking executor. A cache entry keeps the usage
 //! of the request that produced it, so a hit still tells what the output cost to make; entries
 //! written without usage are not read.
@@ -26,29 +34,30 @@ use sha2::{Digest, Sha256};
 use tokio::sync::Semaphore;
 
 use crate::semantic::embedding::RETRY_DELAYS;
-use crate::semantic::mineru::chunker::Chunk;
+use crate::semantic::mineru::chunker::{Chunk, Element};
+use crate::semantic::mineru::references::RefKind;
 use crate::semantic::progress::{Lane, Progress, TargetId};
 use crate::semantic::usage::{EnrichmentUsage, Kind, Prices, Reported, Tally};
 use crate::text::safe_text;
 
-/// Bumped whenever the prompts change, so cached outputs and fingerprints are invalidated.
-pub(crate) const ENRICHMENT_PROMPT_VERSION: &str = "2";
-
-const SYSTEM_PROMPT: &str = "You write short retrieval annotations for passages of scientific documents. \
+const CONTEXT_SYSTEM_PROMPT: &str = "You write short retrieval annotations for passages of scientific documents. \
 Answer with at most three plain sentences: no preamble, no list, no Markdown and no LaTeX.";
 
-/// What to generate. Variants are in the fixed order in which a chunk's outputs are joined.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+const ELEMENT_SYSTEM_PROMPT: &str = "You describe the equations, figures and tables of scientific documents for a \
+search index. Answer in plain sentences: no preamble, no list, no Markdown and no LaTeX.";
+
+/// What to generate: a chunk's context note or the descriptions of one element kind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum Target {
-    /// Situates the chunk in its document.
+    /// Situates each chunk in its document.
     Context,
-    /// Explains what each equation group states.
+    /// Describes each display-equation run.
     Equations,
-    /// Says what a table reports.
-    Tables,
-    /// Says what a figure shows, from its caption.
+    /// Describes each figure, from its image with a `vision` model.
     Figures,
+    /// Describes each table.
+    Tables,
 }
 
 impl Target {
@@ -56,51 +65,105 @@ impl Target {
         match self {
             Self::Context => "context",
             Self::Equations => "equations",
-            Self::Tables => "tables",
             Self::Figures => "figures",
+            Self::Tables => "tables",
         }
     }
 
-    /// Whether the target is generated for `chunk`: context for every non-bibliography chunk, the
-    /// others for chunks containing the matching block type.
-    pub(crate) fn applies_to(self, chunk: &Chunk) -> bool {
-        let has = |types: &[&str]| chunk.block_types.iter().any(|kind| types.contains(&kind.as_str()));
+    /// The version of the target's prompts. Bumped whenever they change, so cached outputs and
+    /// fingerprints of that target alone are invalidated.
+    pub(crate) const fn prompt_version(self) -> &'static str {
         match self {
-            Self::Context => !chunk.bibliography,
-            Self::Equations => !chunk.bibliography && has(&["equation"]),
-            Self::Tables => !chunk.bibliography && has(&["table"]),
-            Self::Figures => !chunk.bibliography && has(&["image", "chart"]),
+            Self::Context => "2",
+            Self::Equations | Self::Figures | Self::Tables => "3",
+        }
+    }
+
+    /// The target describing elements of `kind`.
+    pub(crate) const fn of(kind: RefKind) -> Self {
+        match kind {
+            RefKind::Equation => Self::Equations,
+            RefKind::Figure => Self::Figures,
+            RefKind::Table => Self::Tables,
         }
     }
 }
 
-/// Resolved `[enrichment]` settings.
+/// Resolved `[models.NAME]`: an OpenAI-compatible chat endpoint and model.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct EnrichmentConfig {
+pub(crate) struct ChatModel {
+    /// The `[models.NAME]` name.
+    pub(crate) name: String,
     pub(crate) base_url: Url,
     pub(crate) model: String,
     pub(crate) api_key_env: Option<String>,
-    /// Sorted and distinct, so the fingerprint does not depend on how the list was written.
-    pub(crate) targets: Vec<Target>,
-    /// Characters of the chunk's section sent as context.
-    pub(crate) window_chars: usize,
-    pub(crate) timeout: Duration,
+    /// Whether the model reads images.
+    pub(crate) vision: bool,
+    /// Sent as `reasoning_effort` when set.
+    pub(crate) reasoning_effort: Option<String>,
     /// Requests in flight (scheduling only; not a fingerprint input).
     pub(crate) concurrency: usize,
+    pub(crate) timeout: Duration,
     /// `price` (reporting only).
     pub(crate) prices: Prices,
 }
 
+/// Resolved `[enrichment.TARGET]`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct TargetConfig {
+    pub(crate) model: ChatModel,
+    /// Characters of the surrounding section text sent with the chunk or element.
+    pub(crate) window_chars: usize,
+}
+
+impl TargetConfig {
+    /// Whether the target sends images: figures to a vision model.
+    fn sends_images(&self, target: Target) -> bool {
+        target == Target::Figures && self.model.vision
+    }
+}
+
+/// Resolved `[enrichment.*]`: the enabled targets, at least one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct EnrichmentConfig {
+    pub(crate) targets: BTreeMap<Target, TargetConfig>,
+}
+
 impl EnrichmentConfig {
-    /// The part of the attachment fingerprint that depends on enrichment.
+    /// The part of the attachment fingerprint that depends on enrichment: per enabled target its
+    /// endpoint, model, reasoning effort, window, prompt version and, for figures, whether the
+    /// image is sent.
     pub(crate) fn fingerprint_value(&self) -> Value {
-        json!({
-            "base_url": self.base_url.as_str(),
-            "model": self.model,
-            "targets": self.targets,
-            "window_chars": self.window_chars,
-            "prompt_version": ENRICHMENT_PROMPT_VERSION,
-        })
+        let targets: serde_json::Map<String, Value> = self
+            .targets
+            .iter()
+            .map(|(target, config)| {
+                let mut value = json!({
+                    "base_url": config.model.base_url.as_str(),
+                    "model": config.model.model,
+                    "prompt_version": target.prompt_version(),
+                    "window_chars": config.window_chars,
+                });
+                if let Some(effort) = &config.model.reasoning_effort {
+                    value["reasoning_effort"] = json!(effort);
+                }
+                if *target == Target::Figures {
+                    value["image"] = json!(config.sends_images(*target));
+                }
+                (target.as_str().to_owned(), value)
+            })
+            .collect();
+        Value::Object(targets)
+    }
+
+    /// The distinct models the targets use, by `[models.NAME]` name.
+    pub(crate) fn models(&self) -> BTreeMap<&str, &ChatModel> {
+        self.targets.values().map(|config| (config.model.name.as_str(), &config.model)).collect()
+    }
+
+    /// Whether a target needs the attachment's images.
+    pub(crate) fn needs_images(&self) -> bool {
+        self.targets.iter().any(|(target, config)| config.sends_images(*target))
     }
 }
 
@@ -126,25 +189,33 @@ pub(crate) struct EnrichStats {
     pub(crate) cache_hits: usize,
 }
 
-/// What [`Enricher::enrich`] did: its counts, what each chunk's enrichment cost to make (from the
-/// request or the cache entry; `None` for chunks without a target), and what its requests spent.
+/// What [`Enricher::enrich`] did: its counts, what each chunk's enrichment cost to make by target
+/// (from the request or the cache entry; a chunk's element descriptions count for it), and what
+/// its requests spent by target.
 #[derive(Debug, Default, Clone, PartialEq)]
 pub(crate) struct Enriched {
     pub(crate) stats: EnrichStats,
-    /// Aligned with the chunks.
-    pub(crate) usage: Vec<Option<EnrichmentUsage>>,
-    pub(crate) spent: Tally,
+    /// Aligned with the chunks; empty for a chunk without outputs.
+    pub(crate) usage: Vec<BTreeMap<Target, EnrichmentUsage>>,
+    pub(crate) spent: BTreeMap<Target, Tally>,
 }
 
 #[derive(Debug)]
 pub(crate) struct Enricher {
+    config: EnrichmentConfig,
+    /// One client per model, by `[models.NAME]` name.
+    clients: BTreeMap<String, ChatClient>,
+    cache: EnrichmentCache,
+}
+
+/// One chat model's HTTP client and its request limit, shared by every attachment.
+#[derive(Debug)]
+struct ChatClient {
     http: reqwest::Client,
     endpoint: String,
-    config: EnrichmentConfig,
+    model: ChatModel,
     api_key: Option<SecretString>,
-    cache: EnrichmentCache,
     retry_delays: [Duration; 2],
-    /// Chat requests in flight, shared by every attachment.
     requests: Semaphore,
 }
 
@@ -164,122 +235,256 @@ struct Message {
     content: Option<String>,
 }
 
+/// One output to produce: a chunk's context note, or a description of element `element` of chunk
+/// `chunk`.
+#[derive(Debug, Clone, Copy)]
+enum Item {
+    Chunk(usize),
+    Element {
+        chunk: usize,
+        element: usize,
+        target: Target,
+    },
+}
+
+impl Item {
+    const fn target(self) -> Target {
+        match self {
+            Self::Chunk(_) => Target::Context,
+            Self::Element {
+                target,
+                ..
+            } => target,
+        }
+    }
+
+    const fn chunk(self) -> usize {
+        match self {
+            Self::Chunk(chunk)
+            | Self::Element {
+                chunk,
+                ..
+            } => chunk,
+        }
+    }
+}
+
+/// An image sent with a prompt: its bytes (hashed into the cache key) and its data URL.
+#[derive(Debug, Clone)]
+struct Image<'a> {
+    bytes: &'a [u8],
+    url: String,
+}
+
 impl Enricher {
+    /// One client per model the targets use; `api_keys` holds the resolved keys by model name.
     pub(crate) fn new(
         config: &EnrichmentConfig,
-        api_key: Option<SecretString>,
+        api_keys: &BTreeMap<String, SecretString>,
         cache_dir: &Path,
     ) -> Result<Self, EnrichError> {
-        let http = reqwest::Client::builder()
-            .timeout(config.timeout)
-            .build()
-            .map_err(|error| EnrichError::Transport(error.without_url().to_string()))?;
+        let clients = config
+            .models()
+            .into_values()
+            .map(|model| {
+                let http = reqwest::Client::builder()
+                    .timeout(model.timeout)
+                    .build()
+                    .map_err(|error| EnrichError::Transport(error.without_url().to_string()))?;
+                let client = ChatClient {
+                    http,
+                    endpoint: format!("{}/chat/completions", model.base_url.as_str().trim_end_matches('/')),
+                    model: model.clone(),
+                    api_key: api_keys.get(&model.name).cloned(),
+                    retry_delays: RETRY_DELAYS,
+                    requests: Semaphore::new(model.concurrency.max(1)),
+                };
+                Ok((model.name.clone(), client))
+            })
+            .collect::<Result<_, EnrichError>>()?;
         Ok(Self {
-            http,
-            endpoint: format!("{}/chat/completions", config.base_url.as_str().trim_end_matches('/')),
             config: config.clone(),
-            api_key,
+            clients,
             cache: EnrichmentCache::new(cache_dir),
-            retry_delays: RETRY_DELAYS,
-            requests: Semaphore::new(config.concurrency.max(1)),
         })
     }
 
-    /// Sets `enrichment` on every chunk a configured target applies to. Requests run concurrently
-    /// within the enricher's shared limit; outputs keep the chunk and target order. `progress`
-    /// sees one [`Lane::Enrich`] unit per chunk target: [`Progress::working`] and
+    /// Requests in flight per attachment: the models' limits together.
+    fn in_flight(&self) -> usize {
+        self.clients.values().map(|client| client.model.concurrency.max(1)).sum()
+    }
+
+    /// Sets `enrichment` on every non-bibliography chunk with the `context` target and
+    /// `description` on every element of a non-bibliography chunk whose kind has a target.
+    /// `images` holds the result ZIP's images by entry name; a figure whose image is missing is
+    /// described from its caption. Requests run concurrently within each model's shared limit.
+    /// `progress` sees one [`Lane::Enrich`] unit per output: [`Progress::working`] and
     /// [`Progress::advance`] around a request, [`Progress::reused`] for a cache hit.
     pub(crate) async fn enrich(
         &self,
         title: &str,
         chunks: &mut [Chunk],
+        images: &BTreeMap<String, Vec<u8>>,
         id: TargetId,
         progress: &dyn Progress,
     ) -> Result<Enriched, EnrichError> {
-        let items: Vec<(usize, Target)> = chunks
+        let enabled = |target: Target| self.config.targets.contains_key(&target);
+        let items: Vec<Item> = chunks
             .iter()
             .enumerate()
+            .filter(|(_, chunk)| !chunk.bibliography)
             .flat_map(|(index, chunk)| {
-                self.config.targets.iter().filter(|target| target.applies_to(chunk)).map(move |target| (index, *target))
+                let context = enabled(Target::Context).then_some(Item::Chunk(index));
+                let elements = chunk.elements.iter().enumerate().filter_map(move |(element, value)| {
+                    let target = Target::of(value.kind);
+                    enabled(target).then_some(Item::Element {
+                        chunk: index,
+                        element,
+                        target,
+                    })
+                });
+                context.into_iter().chain(elements)
             })
             .collect();
         progress.queued(id, Lane::Enrich, items.len() as u64);
         let view: &[Chunk] = chunks;
         // `Some` when the output was requested: what the request reported.
-        let results: Vec<(usize, Cached, Option<Reported>)> = stream::iter(items)
-            .map(|(index, target)| async move {
-                let input = user_prompt(target, title, view, index, self.config.window_chars);
-                let key = self.cache_key(target, &input);
+        let results: Vec<(Item, Cached, Option<Reported>)> = stream::iter(items)
+            .map(|item| async move {
+                let target = item.target();
+                let config = self
+                    .config
+                    .targets
+                    .get(&target)
+                    .ok_or_else(|| EnrichError::Task(format!("target {} is not configured", target.as_str())))?;
+                let client = self
+                    .clients
+                    .get(&config.model.name)
+                    .ok_or_else(|| EnrichError::Task(format!("model {:?} has no client", config.model.name)))?;
+                let (input, image) = match item {
+                    Item::Chunk(index) => (context_prompt(title, view, index, config.window_chars), None),
+                    Item::Element {
+                        chunk,
+                        element,
+                        ..
+                    } => {
+                        let image = config
+                            .sends_images(target)
+                            .then(|| view[chunk].elements.get(element).and_then(|value| image_of(value, images)))
+                            .flatten();
+                        let prompt = element_prompt(title, view, chunk, element, config.window_chars, image.is_some());
+                        (prompt, image)
+                    }
+                };
+                let key = cache_key(target, config, &input, image.as_ref());
                 let result = match self.cache.get(&key).await? {
                     Some(cached) => {
                         progress.reused(id, Lane::Enrich, 1);
-                        (index, cached, None)
+                        (item, cached, None)
                     }
                     None => {
-                        let (output, reported) =
-                            self.complete(&input, &|| progress.working(id, Lane::Enrich, 1)).await?;
+                        let (output, reported) = client
+                            .complete(target, &input, image.as_ref(), &|| progress.working(id, Lane::Enrich, 1))
+                            .await?;
                         let cached = Cached {
                             output,
                             usage: EnrichmentUsage::of(&reported),
                         };
                         self.cache.put(&key, &cached).await?;
                         progress.advance(id, Lane::Enrich, 1);
-                        (index, cached, Some(reported))
+                        (item, cached, Some(reported))
                     }
                 };
                 Ok::<_, EnrichError>(result)
             })
-            .buffered(self.config.concurrency.max(1))
+            .buffered(self.in_flight())
             .try_collect()
             .await?;
         let mut enriched = Enriched {
-            usage: vec![None; chunks.len()],
+            usage: vec![BTreeMap::new(); chunks.len()],
             ..Enriched::default()
         };
-        let mut outputs: BTreeMap<usize, Vec<String>> = BTreeMap::new();
-        for (index, cached, reported) in results {
+        for (item, cached, reported) in results {
+            let target = item.target();
             match reported {
                 Some(reported) => {
                     enriched.stats.requests += 1;
-                    enriched.spent.add(&Tally::of(Kind::Enrichment, &reported));
+                    enriched.spent.entry(target).or_default().add(&Tally::of(Kind::Enrichment, &reported));
                 }
                 None => enriched.stats.cache_hits += 1,
             }
-            let slot = &mut enriched.usage[index];
-            *slot = Some(slot.map_or(cached.usage, |usage| usage.plus(&cached.usage)));
-            outputs.entry(index).or_default().push(cached.output);
-        }
-        for (index, texts) in outputs {
-            chunks[index].enrichment = Some(texts.join(" "));
+            match item {
+                Item::Chunk(index) => chunks[index].enrichment = Some(cached.output),
+                Item::Element {
+                    chunk,
+                    element,
+                    ..
+                } => {
+                    if let Some(element) = chunks[chunk].elements.get_mut(element) {
+                        element.description = Some(cached.output);
+                    }
+                }
+            }
+            enriched.usage[item.chunk()]
+                .entry(target)
+                .and_modify(|usage| *usage = usage.plus(&cached.usage))
+                .or_insert(cached.usage);
         }
         Ok(enriched)
     }
+}
 
-    fn cache_key(&self, target: Target, input: &str) -> String {
-        // Field order is the canonical JSON order (alphabetical).
-        let canonical = json!({
-            "base_url": self.config.base_url.as_str(),
-            "input": input,
-            "model": self.config.model,
-            "prompt_version": ENRICHMENT_PROMPT_VERSION,
-            "target": target.as_str(),
-            "window_chars": self.config.window_chars,
-        });
-        hex::encode(Sha256::digest(canonical.to_string().as_bytes()))
+/// The cache key of one output. Field order is the canonical JSON order (alphabetical); the
+/// optional fields are absent when unset, so a `context` key without them is the key earlier
+/// versions wrote.
+fn cache_key(target: Target, config: &TargetConfig, input: &str, image: Option<&Image<'_>>) -> String {
+    let mut canonical = json!({
+        "base_url": config.model.base_url.as_str(),
+        "input": input,
+        "model": config.model.model,
+        "prompt_version": target.prompt_version(),
+        "target": target.as_str(),
+        "window_chars": config.window_chars,
+    });
+    if let Some(image) = image {
+        canonical["image"] = json!(hex::encode(Sha256::digest(image.bytes)));
     }
+    if let Some(effort) = &config.model.reasoning_effort {
+        canonical["reasoning_effort"] = json!(effort);
+    }
+    hex::encode(Sha256::digest(canonical.to_string().as_bytes()))
+}
 
+/// The image of a figure or table, when the result ZIP holds it in a format chat endpoints read.
+fn image_of<'a>(element: &Element, images: &'a BTreeMap<String, Vec<u8>>) -> Option<Image<'a>> {
+    let name = element.image.as_deref()?;
+    let bytes = images.get(name)?;
+    Some(Image {
+        bytes,
+        url: crate::semantic::cache::image_data_url(name, bytes)?,
+    })
+}
+
+impl ChatClient {
     /// One chat completion, retried like embedding requests on transport errors, 429 and 5xx,
-    /// inside one slot of the shared request limit; `sent` is called once the slot is taken.
-    async fn complete(&self, input: &str, sent: &(dyn Fn() + Sync)) -> Result<(String, Reported), EnrichError> {
+    /// inside one slot of the model's request limit; `sent` is called once the slot is taken.
+    async fn complete(
+        &self,
+        target: Target,
+        input: &str,
+        image: Option<&Image<'_>>,
+        sent: &(dyn Fn() + Sync),
+    ) -> Result<(String, Reported), EnrichError> {
         let _slot = self
             .requests
             .acquire()
             .await
             .map_err(|error| EnrichError::Transport(format!("request limit closed: {error}")))?;
         sent();
+        let body = self.body(target, input, image);
         let mut attempt = 0;
         loop {
-            match self.request(input).await {
+            match self.request(&body).await {
                 Err(error) if is_retryable(&error) && attempt < self.retry_delays.len() => {
                     tokio::time::sleep(self.retry_delays[attempt]).await;
                     attempt += 1;
@@ -289,28 +494,47 @@ impl Enricher {
         }
     }
 
+    fn body(&self, target: Target, input: &str, image: Option<&Image<'_>>) -> Value {
+        let system = match target {
+            Target::Context => CONTEXT_SYSTEM_PROMPT,
+            Target::Equations | Target::Figures | Target::Tables => ELEMENT_SYSTEM_PROMPT,
+        };
+        let user = match image {
+            None => json!(input),
+            Some(image) => json!([
+                {"type": "text", "text": input},
+                {"type": "image_url", "image_url": {"url": image.url}},
+            ]),
+        };
+        let mut body = json!({
+            "model": self.model.model,
+            "temperature": 0,
+            "stream": false,
+            "messages": [
+                {"role": "system", "content": system},
+                {"role": "user", "content": user},
+            ],
+        });
+        if let Some(effort) = &self.model.reasoning_effort {
+            body["reasoning_effort"] = json!(effort);
+        }
+        body
+    }
+
     fn transport_error(&self, error: reqwest::Error) -> EnrichError {
         if error.is_timeout() {
             EnrichError::Transport(format!(
-                "no answer within {} s; raise `[enrichment].timeout_seconds` or use a faster model",
-                self.config.timeout.as_secs()
+                "no answer within {} s; raise `[models.{}].timeout_seconds` or use a faster model",
+                self.model.timeout.as_secs(),
+                self.model.name
             ))
         } else {
             EnrichError::Transport(error.without_url().to_string())
         }
     }
 
-    async fn request(&self, input: &str) -> Result<(String, Reported), EnrichError> {
-        let body = json!({
-            "model": self.config.model,
-            "temperature": 0,
-            "stream": false,
-            "messages": [
-                {"role": "system", "content": SYSTEM_PROMPT},
-                {"role": "user", "content": input},
-            ],
-        });
-        let mut request = self.http.post(&self.endpoint).json(&body);
+    async fn request(&self, body: &Value) -> Result<(String, Reported), EnrichError> {
+        let mut request = self.http.post(&self.endpoint).json(body);
         if let Some(key) = &self.api_key {
             request = request.bearer_auth(key.expose_secret());
         }
@@ -377,8 +601,9 @@ fn clean_output(raw: &str) -> String {
 }
 
 /// The text of the chunk's section (the contiguous chunks sharing its heading path), at most
-/// `window_chars` characters, centred on the chunk when the section is longer.
-fn section_window(chunks: &[Chunk], index: usize, window_chars: usize) -> String {
+/// `window_chars` characters, centred on character `focus` of the chunk (its middle when `None`)
+/// when the section is longer.
+fn section_window(chunks: &[Chunk], index: usize, window_chars: usize, focus: Option<usize>) -> String {
     let path = &chunks[index].heading_path;
     let mut first = index;
     while first > 0 && chunks[first - 1].heading_path == *path {
@@ -395,7 +620,8 @@ fn section_window(chunks: &[Chunk], index: usize, window_chars: usize) -> String
             text.push_str("\n\n");
         }
         if first + position == index {
-            centre = text.chars().count() + chunk.text.chars().count() / 2;
+            let length = chunk.text.chars().count();
+            centre = text.chars().count() + focus.map_or(length / 2, |focus| focus.min(length));
         }
         text.push_str(&chunk.text);
     }
@@ -407,36 +633,74 @@ fn section_window(chunks: &[Chunk], index: usize, window_chars: usize) -> String
     text.chars().skip(start).take(window_chars).collect()
 }
 
-/// The user message for one target of one chunk. It is also the cache input, so it contains
-/// everything the output depends on.
-fn user_prompt(target: Target, title: &str, chunks: &[Chunk], index: usize, window_chars: usize) -> String {
-    let chunk = &chunks[index];
+/// The title and section lines that start every prompt.
+fn prompt_head(title: &str, chunk: &Chunk) -> String {
     let mut prompt = format!("Document title: {}\n", title.trim());
     if !chunk.heading_path.is_empty() {
         prompt.push_str(&format!("Section: {}\n", chunk.heading_path.join(" > ")));
     }
-    if matches!(target, Target::Context | Target::Equations) {
-        prompt.push_str(&format!("\n<section>\n{}\n</section>\n", section_window(chunks, index, window_chars)));
-    }
+    prompt
+}
+
+/// The user message for the context note of chunk `index`. It is also the cache input, so it
+/// contains everything the output depends on.
+fn context_prompt(title: &str, chunks: &[Chunk], index: usize, window_chars: usize) -> String {
+    let chunk = &chunks[index];
+    let mut prompt = prompt_head(title, chunk);
+    prompt.push_str(&format!("\n<section>\n{}\n</section>\n", section_window(chunks, index, window_chars, None)));
     prompt.push_str(&format!("\n<passage>\n{}\n</passage>\n\n", chunk.text));
-    prompt.push_str(match target {
-        Target::Context => {
-            "Write one or two plain sentences that situate the passage within the document, so that a search \
-             for its topic finds it. Do not restate the passage."
+    prompt.push_str(
+        "Write one or two plain sentences that situate the passage within the document, so that a search for \
+         its topic finds it. Do not restate the passage.",
+    );
+    prompt
+}
+
+/// The user message describing element `element` of chunk `index`: the title, the section, the
+/// section text around the element, the element and the instruction for its kind (D9). It is also
+/// the cache input.
+fn element_prompt(
+    title: &str,
+    chunks: &[Chunk],
+    index: usize,
+    element: usize,
+    window_chars: usize,
+    image: bool,
+) -> String {
+    let chunk = &chunks[index];
+    let Some(element) = chunk.elements.get(element) else {
+        return String::new();
+    };
+    // The element's position in its chunk, so that the window holds the text around it.
+    let focus = chunk.text.find(&element.anchor).map(|byte| chunk.text[..byte].chars().count());
+    let mut prompt = prompt_head(title, chunk);
+    prompt.push_str(&format!("Element: {}\n", element.heading()));
+    prompt.push_str(&format!("\n<context>\n{}\n</context>\n", section_window(chunks, index, window_chars, focus)));
+    let tag = match element.kind {
+        RefKind::Equation => "latex",
+        RefKind::Figure => "caption",
+        RefKind::Table => "table",
+    };
+    prompt.push_str(&format!("\n<{tag}>\n{}\n</{tag}>\n\n", element.content));
+    prompt.push_str(match (element.kind, image) {
+        (RefKind::Equation, _) => {
+            "State in plain sentences what these equations express: the quantity each one defines, computes or \
+             constrains and what it depends on, and what each symbol means, as the context defines it. Write \
+             formulas in words, without LaTeX. At most four sentences."
         }
-        Target::Equations => {
-            "Say in plain words what the displayed equations in the passage compute or state: name the \
-             quantity being defined or solved for and what it depends on, using the meanings the surrounding \
-             text gives the symbols (for example: the reconstructed spectrum is a Wiener-filtered weighted sum \
-             of the shifted component spectra). At most one sentence per equation and three in total. Do not \
-             describe the section or the paper, and do not copy the LaTeX."
+        (RefKind::Figure, true) => {
+            "The figure's image is attached. Describe it for someone searching for it: what kind of chart or \
+             picture it is; for a chart, its axes and units, the key values and trends; and the questions the \
+             figure answers. Take names and units from the caption and the context. At most four sentences."
         }
-        Target::Tables => {
-            "Write one plain sentence saying what the table in the passage reports: its quantities, variables \
-             and conditions."
+        (RefKind::Figure, false) => {
+            "Describe the figure from its caption and the context for someone searching for it: what kind of \
+             chart or picture it is, what it shows against what, its main result, and the questions it \
+             answers. At most three sentences."
         }
-        Target::Figures => {
-            "Write one plain sentence saying what the figure described by the caption in the passage shows."
+        (RefKind::Table, _) => {
+            "Say what the table compares: what its rows and columns are, the quantities it reports, and its \
+             main finding. At most three sentences."
         }
     });
     prompt
@@ -523,53 +787,93 @@ mod tests {
             references: Vec::new(),
             enrichment: None,
             units: Vec::new(),
+            elements: Vec::new(),
         }
     }
 
-    fn config(server: &MockServer, targets: &[Target]) -> EnrichmentConfig {
-        EnrichmentConfig {
-            base_url: Url::parse(&server.url("/v1/")).expect("url"),
+    fn element(kind: RefKind, content: &str) -> Element {
+        Element {
+            kind,
+            labels: Vec::new(),
+            content: content.into(),
+            anchor: content.into(),
+            preceding: String::new(),
+            image: None,
+            page: 1,
+            bbox: None,
+            ordinal: 0,
+            chunk_ordinal: 0,
+            description: None,
+        }
+    }
+
+    fn model(server: &MockServer, name: &str) -> ChatModel {
+        ChatModel {
+            name: name.into(),
+            base_url: Url::parse(&server.url(format!("/{name}/v1/"))).expect("url"),
             model: "gemma".into(),
             api_key_env: None,
-            targets: targets.to_vec(),
-            window_chars: 6000,
-            timeout: Duration::from_secs(5),
+            vision: false,
+            reasoning_effort: None,
             concurrency: 4,
+            timeout: Duration::from_secs(5),
             prices: Prices::default(),
         }
     }
 
-    fn enricher(server: &MockServer, targets: &[Target], dir: &Path, key: Option<&str>) -> Enricher {
-        let mut enricher =
-            Enricher::new(&config(server, targets), key.map(|key| SecretString::from(key.to_owned())), dir)
-                .expect("enricher");
-        enricher.retry_delays = [Duration::from_millis(1); 2];
+    fn config_with(targets: &[(Target, &ChatModel)]) -> EnrichmentConfig {
+        EnrichmentConfig {
+            targets: targets
+                .iter()
+                .map(|(target, model)| {
+                    let window_chars = if *target == Target::Context {
+                        6000
+                    } else {
+                        1500
+                    };
+                    (
+                        *target,
+                        TargetConfig {
+                            model: (*model).clone(),
+                            window_chars,
+                        },
+                    )
+                })
+                .collect(),
+        }
+    }
+
+    fn config(server: &MockServer, targets: &[Target]) -> EnrichmentConfig {
+        let local = model(server, "local");
+        config_with(&targets.iter().map(|target| (*target, &local)).collect::<Vec<_>>())
+    }
+
+    fn build(config: &EnrichmentConfig, dir: &Path, key: Option<&str>) -> Enricher {
+        let keys = config
+            .models()
+            .keys()
+            .filter_map(|name| Some(((*name).to_owned(), SecretString::from(key?.to_owned()))))
+            .collect();
+        let mut enricher = Enricher::new(config, &keys, dir).expect("enricher");
+        for client in enricher.clients.values_mut() {
+            client.retry_delays = [Duration::from_millis(1); 2];
+        }
         enricher
+    }
+
+    fn enricher(server: &MockServer, targets: &[Target], dir: &Path, key: Option<&str>) -> Enricher {
+        build(&config(server, targets), dir, key)
     }
 
     fn reply<'a>(server: &'a MockServer, content: &str) -> httpmock::Mock<'a> {
         server.mock(|when, then| {
-            when.method(POST).path("/v1/chat/completions");
+            when.method(POST).path("/local/v1/chat/completions");
             then.status(200).json_body(json!({"choices": [{"message": {"role": "assistant", "content": content}}]}));
         })
     }
 
-    #[test]
-    fn targets_apply_by_block_type_and_skip_bibliography() {
-        let prose = chunk("Text", &["text"], &[]);
-        let equation = chunk("$$x$$", &["text", "equation"], &[]);
-        let table = chunk("| a |", &["table"], &[]);
-        let figure = chunk("Figure 1", &["chart"], &[]);
-        let image = chunk("Figure 2", &["image"], &[]);
-        let references = Chunk {
-            bibliography: true,
-            ..chunk("[1] A", &["ref_text", "equation"], &[])
-        };
-        assert!(Target::Context.applies_to(&prose) && !Target::Context.applies_to(&references));
-        assert!(Target::Equations.applies_to(&equation) && !Target::Equations.applies_to(&prose));
-        assert!(Target::Tables.applies_to(&table) && !Target::Tables.applies_to(&equation));
-        assert!(Target::Figures.applies_to(&figure) && Target::Figures.applies_to(&image));
-        assert!(!Target::Equations.applies_to(&references));
+    fn no_images() -> BTreeMap<String, Vec<u8>> {
+        BTreeMap::new()
     }
 
     #[test]
@@ -589,38 +893,48 @@ mod tests {
             chunk("gamma", &["text"], &["B"]),
             chunk("delta", &["text"], &["C"]),
         ];
-        assert_eq!(section_window(&chunks, 2, 100), "beta\n\ngamma");
-        assert_eq!(section_window(&chunks, 0, 100), "alpha");
-        assert_eq!(section_window(&chunks, 1, 6).chars().count(), 6);
+        assert_eq!(section_window(&chunks, 2, 100, None), "beta\n\ngamma");
+        assert_eq!(section_window(&chunks, 0, 100, None), "alpha");
+        assert_eq!(section_window(&chunks, 1, 6, None).chars().count(), 6);
         let long = vec![
             chunk(&"a".repeat(50), &["text"], &[]),
-            chunk(&"b".repeat(50), &["text"], &[]),
-            chunk(&"c".repeat(50), &["text"], &[]),
+            chunk(&format!("{}{}", "b".repeat(50), "c".repeat(50)), &["text"], &[]),
+            chunk(&"d".repeat(50), &["text"], &[]),
         ];
-        let window = section_window(&long, 1, 20);
-        assert_eq!(window, "b".repeat(20), "centred on the second chunk");
+        assert_eq!(section_window(&long, 1, 20, None), format!("{}{}", "b".repeat(10), "c".repeat(10)), "middle");
+        assert_eq!(section_window(&long, 1, 20, Some(90)), "c".repeat(20), "centred on the focus");
     }
 
     #[test]
-    fn prompts_carry_the_context_each_target_needs() {
-        let chunks = vec![chunk("Body $$x$$", &["text", "equation"], &["2 Methods"])];
-        let context = user_prompt(Target::Context, " A Paper ", &chunks, 0, 100);
-        assert!(context.contains("Document title: A Paper") && context.contains("Section: 2 Methods"));
-        assert!(context.contains("<section>") && context.contains("<passage>\nBody $$x$$"));
-        let table = user_prompt(Target::Tables, "A Paper", &chunks, 0, 100);
-        assert!(!table.contains("<section>"), "tables and figures use the passage only");
-        assert_ne!(context, user_prompt(Target::Equations, "A Paper", &chunks, 0, 100));
+    fn element_prompts_centre_on_the_element_and_follow_its_kind() {
+        let text = format!("{} Then $$L = x^2$$ follows. {}", "a".repeat(3000), "z".repeat(3000));
+        let chunks = vec![Chunk {
+            elements: vec![element(RefKind::Equation, "$$L = x^2$$"), element(RefKind::Figure, "Figure 1. Error.")],
+            ..chunk(&text, &["text", "equation"], &["2 Model"])
+        }];
+        let equation = element_prompt("Paper", &chunks, 0, 0, 200, false);
+        assert!(equation.contains("Section: 2 Model") && equation.contains("<latex>\n$$L = x^2$$"));
+        let context = equation.split("<context>").nth(1).expect("context");
+        assert!(context.contains("Then $$L = x^2$$ follows."), "the window holds the element's surroundings");
+        let figure = element_prompt("Paper", &chunks, 0, 1, 200, true);
+        assert!(figure.contains("<caption>") && figure.contains("image is attached"));
+        assert_ne!(
+            figure,
+            element_prompt("Paper", &chunks, 0, 1, 200, false),
+            "the prompt says whether an image is sent"
+        );
     }
 
     #[tokio::test]
-    async fn enriches_matching_chunks_with_bearer_key_and_strips_reasoning() {
+    async fn the_context_target_enriches_chunks_with_bearer_key_and_strips_reasoning() {
         let server = MockServer::start();
         let mock = server.mock(|when, then| {
             when.method(POST)
-                .path("/v1/chat/completions")
+                .path("/local/v1/chat/completions")
                 .header("authorization", "Bearer secret")
                 .body_includes(r#""temperature":0"#)
-                .body_includes(r#""model":"gemma""#);
+                .body_includes(r#""model":"gemma""#)
+                .body_includes("<passage>");
             then.status(200)
                 .json_body(json!({"choices": [{"message": {"content": "<think>hm</think> It defines x. "}}]}));
         });
@@ -631,31 +945,118 @@ mod tests {
                 bibliography: true,
                 ..chunk("[1] Ref", &["ref_text"], &["References"])
             },
-            chunk("$$x$$", &["equation"], &["1 Intro"]),
         ];
-        let enriched = enricher(&server, &[Target::Context, Target::Equations], dir.path(), Some("secret"))
-            .enrich("Paper", &mut chunks, 0, &NoProgress)
+        let enriched = enricher(&server, &[Target::Context], dir.path(), Some("secret"))
+            .enrich("Paper", &mut chunks, &no_images(), 0, &NoProgress)
             .await
             .expect("enriches");
-        assert_eq!(enriched.spent.priced.requests, 3);
-        assert_eq!(enriched.spent.priced.unreported, 3, "the mock reports no usage");
-        assert_eq!(enriched.usage[1], None, "no target applies to the bibliography");
-        assert_eq!(enriched.usage[0], Some(EnrichmentUsage::default()), "known to be unknown");
-        assert_eq!(
-            enriched.stats,
-            EnrichStats {
-                requests: 3,
-                cache_hits: 0
-            }
-        );
-        mock.assert_calls(3);
+        mock.assert_calls(1);
         assert_eq!(chunks[0].enrichment.as_deref(), Some("It defines x."));
         assert_eq!(chunks[1].enrichment, None, "bibliography is not enriched");
+        assert_eq!(enriched.spent[&Target::Context].priced.unreported, 1, "the mock reports no usage");
+        assert_eq!(enriched.usage[0].get(&Target::Context), Some(&EnrichmentUsage::default()), "known to be unknown");
+        assert!(enriched.usage[1].is_empty());
+    }
+
+    #[tokio::test]
+    async fn element_targets_describe_their_kinds_with_their_models() {
+        let server = MockServer::start();
+        let equations = server.mock(|when, then| {
+            when.method(POST).path("/text/v1/chat/completions").body_includes("<latex>");
+            then.status(200).json_body(json!({"choices": [{"message": {"content": "Defines the loss."}}]}));
+        });
+        let tables = server.mock(|when, then| {
+            when.method(POST).path("/text/v1/chat/completions").body_includes("<table>");
+            then.status(200).json_body(json!({"choices": [{"message": {"content": "Compares methods."}}]}));
+        });
+        let figures = server.mock(|when, then| {
+            when.method(POST)
+                .path("/vision/v1/chat/completions")
+                .body_includes(r#""reasoning_effort":"none""#)
+                .body_includes(r#""type":"image_url""#)
+                .body_includes("data:image/png;base64,iVBORw0K");
+            then.status(200).json_body(json!({"choices": [{"message": {"content": "Plots the error."}}]}));
+        });
+        let text = model(&server, "text");
+        let vision = ChatModel {
+            vision: true,
+            reasoning_effort: Some("none".into()),
+            ..model(&server, "vision")
+        };
+        let config = config_with(&[(Target::Equations, &text), (Target::Tables, &text), (Target::Figures, &vision)]);
+        let dir = tempfile::tempdir().expect("dir");
+        let figure = Element {
+            image: Some("images/f.png".into()),
+            ..element(RefKind::Figure, "Figure 1. Error.")
+        };
+        let mut chunks = vec![
+            Chunk {
+                elements: vec![element(RefKind::Equation, "$$L = x^2$$"), figure],
+                ..chunk("The loss is $$L = x^2$$ Figure 1. Error.", &["text", "equation", "image"], &["2 Model"])
+            },
+            Chunk {
+                elements: vec![element(RefKind::Table, "Table 1. Results.")],
+                ..chunk("Table 1. Results.", &["table"], &["3 Results"])
+            },
+            Chunk {
+                bibliography: true,
+                elements: vec![element(RefKind::Table, "Table 9.")],
+                ..chunk("[1] Ref", &["ref_text"], &["References"])
+            },
+        ];
+        let images = BTreeMap::from([("images/f.png".to_owned(), b"\x89PNG\r\n\x1a\n".to_vec())]);
+        let enriched = build(&config, dir.path(), None)
+            .enrich("Paper", &mut chunks, &images, 0, &NoProgress)
+            .await
+            .expect("enriches");
+        equations.assert_calls(1);
+        tables.assert_calls(1);
+        figures.assert_calls(1);
+        assert_eq!(enriched.stats.requests, 3, "bibliography elements are not described");
+        assert_eq!(chunks[0].elements[0].description.as_deref(), Some("Defines the loss."));
+        assert_eq!(chunks[0].elements[1].description.as_deref(), Some("Plots the error."));
+        assert_eq!(chunks[1].elements[0].description.as_deref(), Some("Compares methods."));
+        assert_eq!(chunks[2].elements[0].description, None);
+        assert!(chunks.iter().all(|chunk| chunk.enrichment.is_none()), "no context target, no chunk note");
+        let targets: Vec<_> = enriched.usage[0].keys().copied().collect();
+        assert_eq!(targets, [Target::Equations, Target::Figures], "descriptions count for their chunk, by target");
         assert_eq!(
-            chunks[2].enrichment.as_deref(),
-            Some("It defines x. It defines x."),
-            "context then equations, joined"
+            enriched.spent.keys().copied().collect::<Vec<_>>(),
+            [Target::Equations, Target::Figures, Target::Tables]
         );
+    }
+
+    #[tokio::test]
+    async fn figures_go_without_an_image_to_a_text_model_or_when_the_image_is_missing() {
+        let server = MockServer::start();
+        let with_image = server.mock(|when, then| {
+            when.method(POST).path("/local/v1/chat/completions").body_includes("image_url");
+            then.status(500);
+        });
+        let mock = reply(&server, "A plot.");
+        let dir = tempfile::tempdir().expect("dir");
+        let make = |image: &str| {
+            vec![Chunk {
+                elements: vec![Element {
+                    image: Some(image.into()),
+                    ..element(RefKind::Figure, "Figure 1. Error.")
+                }],
+                ..chunk("Figure 1. Error.", &["image"], &[])
+            }]
+        };
+        let images = BTreeMap::from([("images/f.png".to_owned(), b"png".to_vec())]);
+        let text_model = enricher(&server, &[Target::Figures], dir.path(), None);
+        text_model.enrich("Paper", &mut make("images/f.png"), &images, 0, &NoProgress).await.expect("text model");
+        let vision = ChatModel {
+            vision: true,
+            ..model(&server, "local")
+        };
+        let vision_model = build(&config_with(&[(Target::Figures, &vision)]), dir.path(), None);
+        let mut missing = make("images/missing.png");
+        vision_model.enrich("Paper", &mut missing, &images, 0, &NoProgress).await.expect("missing image");
+        with_image.assert_calls(0);
+        mock.assert_calls(1);
+        assert_eq!(missing[0].elements[0].description.as_deref(), Some("A plot."), "a cache hit: same caption prompt");
     }
 
     #[tokio::test]
@@ -666,9 +1067,10 @@ mod tests {
         let make = || vec![chunk("Prose", &["text"], &["1 Intro"])];
         let enricher = enricher(&server, &[Target::Context], dir.path(), None);
         let mut first = make();
-        assert_eq!(enricher.enrich("Paper", &mut first, 0, &NoProgress).await.expect("first").stats.requests, 1);
+        let requested = enricher.enrich("Paper", &mut first, &no_images(), 0, &NoProgress).await.expect("first");
+        assert_eq!(requested.stats.requests, 1);
         let mut second = make();
-        let enriched = enricher.enrich("Paper", &mut second, 0, &NoProgress).await.expect("second");
+        let enriched = enricher.enrich("Paper", &mut second, &no_images(), 0, &NoProgress).await.expect("second");
         assert_eq!(
             enriched.stats,
             EnrichStats {
@@ -682,35 +1084,36 @@ mod tests {
         assert!(dir.path().join("enrichment").read_dir().expect("dir").count() == 1);
         // A different title changes the prompt and therefore the key.
         let mut other = make();
-        assert_eq!(enricher.enrich("Other paper", &mut other, 0, &NoProgress).await.expect("third").stats.requests, 1);
+        let third = enricher.enrich("Other paper", &mut other, &no_images(), 0, &NoProgress).await.expect("third");
+        assert_eq!(third.stats.requests, 1);
     }
 
     #[tokio::test]
     async fn endpoint_failures_and_empty_answers_are_errors_and_not_cached() {
         let server = MockServer::start();
         let mut failing = server.mock(|when, then| {
-            when.method(POST).path("/v1/chat/completions");
+            when.method(POST).path("/local/v1/chat/completions");
             then.status(500).body("model crashed");
         });
         let dir = tempfile::tempdir().expect("dir");
         let enricher = enricher(&server, &[Target::Context], dir.path(), None);
         let mut chunks = vec![chunk("Prose", &["text"], &[])];
-        let error = enricher.enrich("Paper", &mut chunks, 0, &NoProgress).await.expect_err("fails");
+        let error = enricher.enrich("Paper", &mut chunks, &no_images(), 0, &NoProgress).await.expect_err("fails");
         assert!(error.to_string().contains("500") && error.to_string().contains("model crashed"), "{error}");
         assert_eq!(chunks[0].enrichment, None);
         failing.assert_calls(3);
         failing.delete();
 
         let mut rejected = server.mock(|when, then| {
-            when.method(POST).path("/v1/chat/completions");
+            when.method(POST).path("/local/v1/chat/completions");
             then.status(400).body("no such model");
         });
-        assert!(enricher.enrich("Paper", &mut chunks, 0, &NoProgress).await.is_err());
+        assert!(enricher.enrich("Paper", &mut chunks, &no_images(), 0, &NoProgress).await.is_err());
         rejected.assert_calls(1);
         rejected.delete();
 
         reply(&server, "<think>only thoughts</think>");
-        let error = enricher.enrich("Paper", &mut chunks, 0, &NoProgress).await.expect_err("empty");
+        let error = enricher.enrich("Paper", &mut chunks, &no_images(), 0, &NoProgress).await.expect_err("empty");
         assert!(matches!(error, EnrichError::Response(_)), "{error}");
         assert!(!dir.path().join("enrichment").exists(), "nothing was cached");
     }
@@ -719,63 +1122,104 @@ mod tests {
     async fn cache_entries_keep_the_usage_of_their_request() {
         let server = MockServer::start();
         let mock = server.mock(|when, then| {
-            when.method(POST).path("/v1/chat/completions");
+            when.method(POST).path("/local/v1/chat/completions");
             then.status(200).json_body(json!({"choices": [{"message": {"content": "Note."}}],
                 "usage": {"prompt_tokens": 120, "completion_tokens": 8, "cost": 0.001,
                           "prompt_tokens_details": {"cached_tokens": 100, "cache_write_tokens": 15}}}));
         });
         let dir = tempfile::tempdir().expect("dir");
         let enricher = enricher(&server, &[Target::Context, Target::Equations], dir.path(), None);
-        let make = || vec![chunk("$$x$$", &["text", "equation"], &["1 Intro"])];
-        let mut first = make();
-        let requested = enricher.enrich("Paper", &mut first, 0, &NoProgress).await.expect("requested");
-        let expected = EnrichmentUsage {
-            input_tokens: Some(240),
-            cached_input_tokens: 200,
-            cache_write_tokens: 30,
-            output_tokens: Some(16),
-            cost: Some(0.002),
+        let make = || {
+            vec![Chunk {
+                elements: vec![element(RefKind::Equation, "$$x$$"), element(RefKind::Equation, "$$y$$")],
+                ..chunk("$$x$$ and $$y$$", &["text", "equation"], &["1 Intro"])
+            }]
         };
-        assert_eq!(requested.usage, [Some(expected)], "both targets of the chunk, summed");
-        assert_eq!(requested.spent.charged.input_tokens, 240);
-        assert_eq!(
-            (requested.spent.charged.cached_input_tokens, requested.spent.charged.cache_write_tokens),
-            (200, 30)
-        );
-        assert_eq!(requested.spent.charged_cost, 0.002);
+        let mut first = make();
+        let requested = enricher.enrich("Paper", &mut first, &no_images(), 0, &NoProgress).await.expect("requested");
+        let one = EnrichmentUsage {
+            input_tokens: Some(120),
+            cached_input_tokens: 100,
+            cache_write_tokens: 15,
+            output_tokens: Some(8),
+            cost: Some(0.001),
+        };
+        assert_eq!(requested.usage[0][&Target::Context], one);
+        assert_eq!(requested.usage[0][&Target::Equations], one.plus(&one), "the chunk's two equations, summed");
+        assert_eq!(requested.spent[&Target::Equations].charged.input_tokens, 240);
+        assert_eq!(requested.spent[&Target::Context].charged_cost, 0.001);
         let mut second = make();
-        let cached = enricher.enrich("Paper", &mut second, 0, &NoProgress).await.expect("cached");
+        let cached = enricher.enrich("Paper", &mut second, &no_images(), 0, &NoProgress).await.expect("cached");
         assert_eq!(cached.usage, requested.usage, "a hit records what the output cost to make");
         assert!(cached.spent.is_empty());
-        mock.assert_calls(2);
+        mock.assert_calls(3);
 
         // An entry written before usage was recorded is not read.
         for entry in std::fs::read_dir(dir.path().join("enrichment")).expect("dir") {
             std::fs::write(entry.expect("entry").path(), r#"{"output": "Old."}"#).expect("rewrites");
         }
         let mut third = make();
-        let again = enricher.enrich("Paper", &mut third, 0, &NoProgress).await.expect("again");
-        assert_eq!(again.stats.requests, 2);
+        let again = enricher.enrich("Paper", &mut third, &no_images(), 0, &NoProgress).await.expect("again");
+        assert_eq!(again.stats.requests, 3);
     }
 
     #[test]
     fn cache_key_depends_on_every_input() {
         let server = MockServer::start();
-        let dir = tempfile::tempdir().expect("dir");
-        let base = enricher(&server, &[Target::Context], dir.path(), None);
-        let key = base.cache_key(Target::Context, "input");
+        let config = config(&server, &[Target::Context, Target::Figures]);
+        let context = &config.targets[&Target::Context];
+        let key = cache_key(Target::Context, context, "input", None);
         assert_eq!(key.len(), 64);
-        assert_eq!(key, base.cache_key(Target::Context, "input"));
-        assert_ne!(key, base.cache_key(Target::Tables, "input"));
-        assert_ne!(key, base.cache_key(Target::Context, "other"));
-        let mut changed = config(&server, &[Target::Context]);
+        assert_eq!(key, cache_key(Target::Context, context, "input", None));
+        assert_ne!(key, cache_key(Target::Figures, context, "input", None));
+        assert_ne!(key, cache_key(Target::Context, context, "other", None));
+        let image = |bytes: &'static [u8]| Image {
+            bytes,
+            url: String::new(),
+        };
+        let with_image = cache_key(Target::Context, context, "input", Some(&image(b"a")));
+        assert_ne!(key, with_image);
+        assert_ne!(with_image, cache_key(Target::Context, context, "input", Some(&image(b"b"))), "the bytes count");
+        let mut changed = context.clone();
         changed.window_chars = 10;
-        let narrower = Enricher::new(&changed, None, dir.path()).expect("enricher");
-        assert_ne!(key, narrower.cache_key(Target::Context, "input"));
-        changed.window_chars = 6000;
-        changed.model = "other".into();
-        let other = Enricher::new(&changed, None, dir.path()).expect("enricher");
-        assert_ne!(key, other.cache_key(Target::Context, "input"));
+        assert_ne!(key, cache_key(Target::Context, &changed, "input", None));
+        changed.window_chars = context.window_chars;
+        changed.model.model = "other".into();
+        assert_ne!(key, cache_key(Target::Context, &changed, "input", None));
+        changed.model.model = context.model.model.clone();
+        changed.model.reasoning_effort = Some("low".into());
+        assert_ne!(key, cache_key(Target::Context, &changed, "input", None));
+        changed.model.reasoning_effort = None;
+        changed.model.concurrency = 1;
+        assert_eq!(key, cache_key(Target::Context, &changed, "input", None), "scheduling is not an input");
+    }
+
+    #[test]
+    fn the_fingerprint_follows_each_targets_model() {
+        let server = MockServer::start();
+        let local = model(&server, "local");
+        let other = ChatModel {
+            model: "other".into(),
+            ..local.clone()
+        };
+        let base = config_with(&[(Target::Context, &local), (Target::Equations, &local)]).fingerprint_value();
+        let changed = config_with(&[(Target::Context, &local), (Target::Equations, &other)]).fingerprint_value();
+        assert_ne!(base, changed);
+        assert_eq!(base["context"], changed["context"], "the other target is unchanged");
+        let slower = ChatModel {
+            concurrency: 1,
+            ..local.clone()
+        };
+        assert_eq!(base, config_with(&[(Target::Context, &slower), (Target::Equations, &slower)]).fingerprint_value());
+        let vision = ChatModel {
+            vision: true,
+            ..local.clone()
+        };
+        assert_ne!(
+            config_with(&[(Target::Figures, &local)]).fingerprint_value(),
+            config_with(&[(Target::Figures, &vision)]).fingerprint_value(),
+            "whether figures are sent as images"
+        );
     }
 
     #[tokio::test]
@@ -783,19 +1227,22 @@ mod tests {
         const DELAY: Duration = Duration::from_millis(150);
         let server = MockServer::start();
         let mock = server.mock(|when, then| {
-            when.method(POST).path("/v1/chat/completions");
+            when.method(POST).path("/local/v1/chat/completions");
             then.status(200).delay(DELAY).json_body(json!({"choices": [{"message": {"content": "Note."}}]}));
         });
         let dir = tempfile::tempdir().expect("dir");
-        let mut limited = config(&server, &[Target::Context]);
-        limited.concurrency = 2;
-        let enricher = Enricher::new(&limited, None, dir.path()).expect("enricher");
+        let limited = ChatModel {
+            concurrency: 2,
+            ..model(&server, "local")
+        };
+        let enricher = build(&config_with(&[(Target::Context, &limited)]), dir.path(), None);
         let make = |prefix: &str| (0..4).map(|n| chunk(&format!("{prefix} {n}"), &["text"], &[])).collect::<Vec<_>>();
         let (mut first, mut second) = (make("first"), make("second"));
         let started = std::time::Instant::now();
+        let images = no_images();
         let (a, b) = tokio::join!(
-            enricher.enrich("Paper", &mut first, 0, &NoProgress),
-            enricher.enrich("Paper", &mut second, 1, &NoProgress)
+            enricher.enrich("Paper", &mut first, &images, 0, &NoProgress),
+            enricher.enrich("Paper", &mut second, &images, 1, &NoProgress)
         );
         let elapsed = started.elapsed();
         assert_eq!(a.expect("first").stats.requests + b.expect("second").stats.requests, 8);
@@ -805,11 +1252,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn concurrent_requests_keep_chunk_and_target_order() {
+    async fn concurrent_requests_keep_chunk_order() {
         let server = MockServer::start();
         for (passage, answer, delay) in [("one", "First.", 120), ("two", "Second.", 10), ("three", "Third.", 60)] {
             server.mock(move |when, then| {
-                when.method(POST).path("/v1/chat/completions").body_includes(format!("<passage>\\n{passage}\\n"));
+                when.method(POST).path("/local/v1/chat/completions").body_includes(format!("<passage>\\n{passage}\\n"));
                 then.status(200)
                     .delay(Duration::from_millis(delay))
                     .json_body(json!({"choices": [{"message": {"content": answer}}]}));
@@ -819,7 +1266,7 @@ mod tests {
         let mut chunks =
             vec![chunk("one", &["text"], &["A"]), chunk("two", &["text"], &["B"]), chunk("three", &["text"], &["C"])];
         let stats = enricher(&server, &[Target::Context], dir.path(), None)
-            .enrich("Paper", &mut chunks, 0, &NoProgress)
+            .enrich("Paper", &mut chunks, &no_images(), 0, &NoProgress)
             .await
             .expect("enriches");
         assert_eq!(stats.stats.requests, 3);

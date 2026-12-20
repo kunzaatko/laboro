@@ -2,17 +2,17 @@
 //! retrieval profiles.
 //!
 //! The documents are generated from the constants the code itself uses (the payload index list,
-//! the parent and attachment field lists, the filter payload paths) and from the loaded
+//! the parent and attachment field lists, the filter-field table) and from the loaded
 //! configuration, so they cannot drift from the implementation. Only the prose meaning of the
 //! chunk and index fields lives here.
 
 use std::fmt::Write as _;
 
+use crate::semantic::filter::{FIELDS, FieldType, MAX_CONDITIONS, MAX_DEPTH};
 use crate::semantic::index::PAYLOAD_VERSION;
 use crate::semantic::payload::{ATTACHMENT_FIELDS, PARENT_FIELDS};
-use crate::semantic::profiles::{Composition, Level, Profiles, RetrievalProfile, VectorKind};
+use crate::semantic::profiles::{Composition, ContextPart, Level, Profiles, RetrievalProfile, VectorKind};
 use crate::semantic::qdrant::{IndexKind, PAYLOAD_INDEXES};
-use crate::semantic::search::{BIBLIOGRAPHY, COLLECTIONS, CREATORS, ITEM_KEY, ITEM_TYPE, TAGS, YEAR};
 
 /// Derived `zotero.parent_item` members: `(name, type, meaning)`.
 const PARENT_DERIVED: &[(&str, &str, &str)] = &[
@@ -45,12 +45,61 @@ const CHUNK_FIELDS: &[(&str, &str, &str)] = &[
          absent when empty.",
     ),
     ("enrichment", "string", "LLM-written text situating the chunk; present only when enrichment is configured."),
+    (
+        "element_descriptions",
+        "string[]",
+        "One line per described equation run, figure or table of the chunk (`Equation (3): ...`); present only \
+         when elements were described.",
+    ),
     ("producer_version", "string", "MinerU version that produced the document; present when known."),
+];
+
+/// `element` members: `(name, type, meaning)`.
+const ELEMENT_FIELDS: &[(&str, &str, &str)] = &[
+    (
+        "kind",
+        "string",
+        "`equation` (a run of consecutive display equations), `figure` (MinerU `image` and `chart` blocks) or `table`.",
+    ),
+    (
+        "labels",
+        "string[]",
+        "The equation tags of the run, or the figure or table number, as `chunk.references` give them; empty when \
+         unnumbered.",
+    ),
+    (
+        "content",
+        "string",
+        "A run's LaTeX (one equation per line), a figure's captions (panels joined), or a table's caption, Markdown \
+         rows and footnotes.",
+    ),
+    (
+        "description",
+        "string",
+        "LLM-written description (enrichment targets `equations`, `figures`, `tables`); absent otherwise.",
+    ),
+    ("image", "string", "Result-ZIP entry of a figure's or table's image, such as `images/x.jpg`; absent when none."),
+    ("page", "integer", "1-based PDF page."),
+    ("bbox", "number[]", "`[x0, y0, x1, y1]` normalised to 0..1; absent when unknown."),
+    ("heading_path", "string[]", "Enclosing section headings, outermost first."),
+    ("ordinal", "integer", "0-based position of the element in its document."),
 ];
 
 /// `index` members: `(name, type, meaning)`.
 const INDEX_FIELDS: &[(&str, &str, &str)] = &[
-    ("level", "string", "`chunk` (a passage of a PDF) or `document` (an item, from its metadata)."),
+    (
+        "level",
+        "string",
+        "`chunk` (a passage of a PDF), `equation`, `figure`, `table` (an element of a PDF) or `document` (an item, \
+         from its metadata).",
+    ),
+    (
+        "chunk_id",
+        "string",
+        "The point ID of the chunk the point belongs to: its own on a chunk point, the chunk holding it on an \
+         element point (the first, for a split table); absent on document points. Searches that include elements \
+         group by it.",
+    ),
     (
         "fingerprint",
         "string",
@@ -61,14 +110,15 @@ const INDEX_FIELDS: &[(&str, &str, &str)] = &[
         "string",
         "Hash of the `zotero.parent_item` root and `links.item`/`links.pdf`; detects metadata edits.",
     ),
-    ("chunker_version", "string", "Chunker version that produced the chunk; chunk points only."),
+    ("chunker_version", "string", "Chunker version that produced the point; attachment points only."),
     ("payload_version", "string", "Payload layout version."),
     ("indexed_at", "string", "RFC 3339 timestamp of indexing."),
     (
         "usage",
         "object",
-        "Model usage that produced the point, as `{vectors: {name: {tokens, cost}}, enrichment: {input_tokens, \
-         cached_input_tokens, cache_write_tokens, output_tokens, cost}}`; batch usage is split over its inputs, \
+        "Model usage that produced the point, as `{vectors: {name: {tokens, cost}}, enrichment: {target: \
+         {input_tokens, cached_input_tokens, cache_write_tokens, output_tokens, cost}}}` (a chunk's element \
+         descriptions count for it); batch usage is split over its inputs, \
          unreported values are absent and absent cached or cache-write tokens are zero (parts of `input_tokens`).",
     ),
 ];
@@ -76,12 +126,12 @@ const INDEX_FIELDS: &[(&str, &str, &str)] = &[
 /// `links` members: `(name, type, meaning)`.
 const LINK_FIELDS: &[(&str, &str, &str)] = &[
     ("item", "string", "`zotero://select/{library}/items/{key}`: selects the parent item."),
-    ("pdf", "string", "`zotero://open-pdf/{library}/items/{attachment}`: opens the PDF; chunk points only."),
+    ("pdf", "string", "`zotero://open-pdf/{library}/items/{attachment}`: opens the PDF; attachment points only."),
     (
         "pages",
         "string[]",
-        "`zotero://open-pdf/...?page=N` for each entry of `chunk.pages`, in order (N is the physical page); chunk \
-         points only.",
+        "`zotero://open-pdf/...?page=N` for each entry of `chunk.pages` in order, or for `element.page` (N is \
+         the physical page); attachment points only.",
     ),
 ];
 
@@ -91,6 +141,7 @@ fn index_kind_label(kind: IndexKind) -> &'static str {
         IndexKind::Integer => "integer",
         IndexKind::FullText => "full-text",
         IndexKind::Bool => "bool",
+        IndexKind::Datetime => "datetime",
     }
 }
 
@@ -116,9 +167,10 @@ pub(crate) fn point_schema_markdown() -> String {
     let _ = write!(
         out,
         "# Semantic index point schema\n\n\
-         Each configured index is one Qdrant collection. A point is either one chunk of a PDF attachment \
-         (`index.level = \"chunk\"`, five payload roots) or one Zotero item (`index.level = \"document\"`, \
-         only the `zotero.parent_item`, `index` and `links` roots). Points carry the named vectors of their \
+         Each configured index is one Qdrant collection. A point is one chunk of a PDF attachment \
+         (`index.level = \"chunk\"`, five payload roots), one display-equation run, figure or table of it \
+         (`index.level` `equation`, `figure` or `table`: an `element` root instead of `chunk`) or one Zotero item \
+         (`index.level = \"document\"`, only the `zotero.parent_item`, `index` and `links` roots). Points carry the named vectors of their \
          index (dense or BM25) that apply to their level; `laboro://docs/semantic/retrieval-profiles` lists \
          them. The payload is nested JSON (payload version `{PAYLOAD_VERSION}`). Dotted names such as \
          `zotero.parent_item.year` are payload paths. Empty values are omitted, so any field may be \
@@ -140,8 +192,8 @@ pub(crate) fn point_schema_markdown() -> String {
         row(&mut out, "zotero.parent_item", name, kind, meaning);
     }
     out.push_str(
-        "\n## `zotero.attachment`\n\nThe PDF attachment the chunk comes from (chunk points only); payload names \
-         differ from the Zotero field they copy.\n\n",
+        "\n## `zotero.attachment`\n\nThe PDF attachment the point comes from (chunk and element points); \
+         payload names differ from the Zotero field they copy.\n\n",
     );
     table_header(&mut out);
     for (name, field) in ATTACHMENT_FIELDS {
@@ -156,6 +208,14 @@ pub(crate) fn point_schema_markdown() -> String {
     table_header(&mut out);
     for (name, kind, meaning) in CHUNK_FIELDS {
         row(&mut out, "chunk", name, kind, meaning);
+    }
+    out.push_str(
+        "\n## `element`\n\nEquation, figure and table points only. The element is also part of the chunk \
+         whose point ID is its `index.chunk_id`.\n\n",
+    );
+    table_header(&mut out);
+    for (name, kind, meaning) in ELEMENT_FIELDS {
+        row(&mut out, "element", name, kind, meaning);
     }
     out.push_str("\n## `index`\n\nBookkeeping for sync; not useful for search.\n\n");
     table_header(&mut out);
@@ -188,7 +248,7 @@ pub(crate) fn point_schema_markdown() -> String {
          \"attachment\": {\"key\": \"ATTACH01\", \"filename\": \"paper.pdf\", \"content_type\": \
          \"application/pdf\", \"md5\": \"d41d8cd98f00b204e9800998ecf8427e\"}\n  },\n  \"chunk\": {\"text\": \
          \"Body text.\", \"heading_path\": [\"2 Methods\"], \"pages\": [3, 4], \"ordinal\": 7, \"count\": 42},\n  \
-         \"index\": {\"level\": \"chunk\", \"fingerprint\": \"9f2c...\"},\n  \"links\": {\"item\": \
+         \"index\": {\"level\": \"chunk\", \"chunk_id\": \"5c1e...\", \"fingerprint\": \"9f2c...\"},\n  \"links\": {\"item\": \
          \"zotero://select/library/items/ABCD2345\", \"pdf\": \"zotero://open-pdf/library/items/ATTACH01\",\n    \
          \"pages\": [\"zotero://open-pdf/library/items/ATTACH01?page=3\", \
          \"zotero://open-pdf/library/items/ATTACH01?page=4\"]}\n}\n```\n",
@@ -196,43 +256,109 @@ pub(crate) fn point_schema_markdown() -> String {
     out
 }
 
-/// Document for `laboro://docs/semantic/filtering`.
+/// Filter examples of `laboro://docs/semantic/filtering`: `(what it does, filter)`.
+const FILTER_EXAMPLES: &[(&str, &str)] = &[
+    ("Items directly in one collection", r#"{"must": [{"key": "collections", "match": {"value": "COLL0001"}}]}"#),
+    ("Published in 2020 or later", r#"{"must": [{"key": "year", "range": {"gte": 2020}}]}"#),
+    (
+        "Tagged `ml` but not `survey`",
+        r#"{"must": [{"key": "tags", "match": {"value": "ml"}}], "must_not": [{"key": "tags", "match": {"value": "survey"}}]}"#,
+    ),
+    ("A creator", r#"{"must": [{"key": "creators", "match": {"text": "Lovelace"}}]}"#),
+    (
+        "Papers added since 1 December 2026",
+        r#"{"must": [{"key": "date_added", "range": {"gte": "2026-12-01T00:00:00Z"}}]}"#,
+    ),
+    (
+        "Passages in Results sections of journal articles or conference papers",
+        r#"{"must": [{"key": "section", "match": {"text": "results"}}, {"key": "item_type", "match": {"any": ["journalArticle", "conferencePaper"]}}]}"#,
+    ),
+];
+
+/// Document for `laboro://docs/semantic/filtering`, generated from the filter-field table.
 pub(crate) fn filtering_markdown() -> String {
-    let mut out = String::from(
+    let mut out = format!(
         "# Filtering `zotero_semantic_search`\n\n\
-         Every filter you pass must match (AND); omitted filters do not constrain. Filters apply to the \
-         point's parent item, so they select chunks and document points of matching items. They apply to every \
-         prefetch of every retrieval profile and only narrow the candidates.\n\n\
-         | Input | Payload field | Qdrant condition | Indexed |\n|---|---|---|---|\n",
+         `filter` narrows a search to the points that match it, before ranking, in every retrieval profile. It \
+         has Qdrant's filter structure over the field names below (not payload paths):\n\n\
+         - `must`: conditions that must all hold (AND);\n\
+         - `should`: conditions of which at least one must hold (OR);\n\
+         - `must_not`: conditions none of which may hold (NOT);\n\
+         - `min_should`: `{{\"conditions\": [...], \"min_count\": N}}`, at least N of the conditions hold.\n\n\
+         The parts that are present must all hold. A condition is one of:\n\n\
+         - `{{\"key\": FIELD, \"match\": {{\"value\": V}}}}`: equals V (a list field: contains V);\n\
+         - `{{\"key\": FIELD, \"match\": {{\"any\": [V, ...]}}}}`: equals any of the values;\n\
+         - `{{\"key\": FIELD, \"match\": {{\"except\": [V, ...]}}}}`: equals none of them;\n\
+         - `{{\"key\": FIELD, \"match\": {{\"text\": \"words\"}}}}`: contains every word, in any order and case;\n\
+         - `{{\"key\": FIELD, \"range\": {{\"gte\": A, \"lt\": B}}}}`: with `gt`, `gte`, `lt`, `lte`; numbers, or \
+         RFC 3339 date-times such as `2026-12-01T00:00:00Z` or dates such as `2026-12-01` (midnight UTC);\n\
+         - `{{\"is_empty\": {{\"key\": FIELD}}}}`: the field is absent or empty;\n\
+         - a nested filter, such as `{{\"should\": [...]}}`.\n\n\
+         Filters nest at most {MAX_DEPTH} levels deep (the outer filter is the first) and hold at most \
+         {MAX_CONDITIONS} conditions in all. A filter that does not fit is rejected with the position of the \
+         problem, such as `filter.must[1]`, and nothing is searched.\n\n\
+         ## Conditions by field type\n\n\
+         | Type | Accepts |\n|---|---|\n"
     );
-    let rows: [(&str, &str, &str); 8] = [
-        ("`item_keys`", ITEM_KEY, "match any of the keys"),
-        ("`item_types`", ITEM_TYPE, "match any of the item types"),
-        ("`tags`", TAGS, "match any of the tags"),
-        ("`collection_key`", COLLECTIONS, "match the collection key"),
-        ("`creator`", CREATORS, "full-text match"),
-        ("`year_from`", YEAR, "range `gte`"),
-        ("`year_to`", YEAR, "range `lte`"),
-        ("`include_bibliography`", BIBLIOGRAPHY, "unless true: `must_not` match `true`"),
-    ];
-    for (input, path, condition) in rows {
-        let _ = writeln!(out, "| {input} | `{path}` | {condition} | {} |", indexed_as(path));
+    for kind in
+        [FieldType::Keyword, FieldType::KeywordList, FieldType::Integer, FieldType::Datetime, FieldType::FullText]
+    {
+        let accepts: Vec<String> = kind.accepts().iter().map(|condition| format!("`{condition}`")).collect();
+        let _ = writeln!(out, "| {} | {} |", kind.label(), accepts.join(", "));
     }
     out.push_str(
-        "\n## Pitfalls\n\n\
-         - **Year** is derived from the item's `date` (first four-digit run); items whose date has no year are \
-         excluded by any year bound. `year_from` and `year_to` are inclusive and independent.\n\
-         - **Creator** is a full-text match on display names (`Last, First`): `Lovelace` matches. \
-         All words of the value must occur in one creator name, in any order; it is not an exact match.\n\
-         - **Tags** are exact strings (case-sensitive); several tags match any, not all.\n\
-         - **Collection** takes a collection key, not a name, and matches only items directly in that \
-         collection (not sub-collections). Find keys with `zotero_list_collections`.\n\
-         - **Item types** use Zotero's internal names such as `journalArticle`; see \
-         `laboro://docs/zotero/item-types`.\n\
-         - **Bibliography** chunks (reference lists) are excluded unless `include_bibliography` is true.\n\
-         - Only indexed paths filter efficiently; see `laboro://docs/semantic/point-schema`.\n",
+        "\n## Fields\n\nLevels say which points carry the field: `all` (passages, their equations, figures and \
+         tables, and papers) or `chunk, element` (passages and their elements only).\n\n\
+         | Field | Type | Levels | Payload paths | Values |\n|---|---|---|---|---|\n",
+    );
+    for field in FIELDS {
+        let paths: Vec<String> = field.paths.iter().map(|path| format!("`{path}`")).collect();
+        let _ = writeln!(
+            out,
+            "| `{}` | {} | {} | {} | {} |",
+            field.name,
+            field.kind.label(),
+            field.levels.label(),
+            paths.join(", "),
+            field.values
+        );
+    }
+    out.push_str(&format!(
+        "\nA field with several paths matches when any of them matches, and is empty when all of them are. \
+         `laboro://search/facets/{{field}}` lists the values of a keyword, keyword-list or integer field in the \
+         index with their counts, at most {FACET_LIMIT} values, most frequent first; `truncated` is true when there \
+         are more.\n\n## Examples\n\n",
+        FACET_LIMIT = crate::semantic::search::FACET_LIMIT,
+    ));
+    for (what, filter) in FILTER_EXAMPLES {
+        let _ = writeln!(out, "- {what}: `{filter}`");
+    }
+    out.push_str(
+        "\n## Caveats\n\n\
+         - A collection does not include its subcollections: list the child keys from \
+         `zotero_list_collections` with `match.any`.\n\
+         - Filters see the library as of the last `laboro index sync`: items, tags and collections changed since \
+         are not seen until the next sync.\n\
+         - `section` and `page` exist only on passages, so on a profile of paper points they match nothing.\n\
+         - Tags are case-sensitive and match exactly.\n\
+         - `match.except` holds when the field has a value other than those listed: on a list field any other \
+         element is enough, and a point without the field never matches. To exclude items carrying a tag, put \
+         `match.value` under `must_not`.\n\
+         - Bibliography chunks (reference lists) are excluded unless `include_bibliography` is true; that \
+         exclusion is added to your filter, not part of it.\n\
+         - `year` is absent when the item's date has no year, so a year range leaves such items out.\n",
     );
     out
+}
+
+/// `what`, followed by its context lines when there are any.
+fn with_lines(what: String, context: &[ContextPart]) -> String {
+    if context.is_empty() {
+        what
+    } else {
+        let lines: Vec<&str> = context.iter().map(|part| part.as_str()).collect();
+        format!("{what}, after context lines: {}", lines.join(", "))
+    }
 }
 
 /// One line describing what a vector embeds.
@@ -263,33 +389,66 @@ fn composition(profiles: &Profiles, vector: &str) -> String {
                     )
                 },
             );
-            if context.is_empty() {
-                format!("chunk text of {blocks}")
-            } else {
-                let lines: Vec<&str> = context.iter().map(|part| part.as_str()).collect();
-                format!("chunk text of {blocks}, after context lines: {}", lines.join(", "))
-            }
+            with_lines(format!("chunk text of {blocks}"), context)
         }
         Composition::Document {
             fields,
         } => format!("item fields {}", fields.iter().map(|field| format!("`{field}`")).collect::<Vec<_>>().join(", ")),
+        Composition::Element {
+            level,
+            parts,
+            context,
+        } => {
+            let parts: Vec<&str> = parts.iter().map(|part| part.as_str()).collect();
+            with_lines(format!("the {} of each {}", parts.join(" and "), level.as_str()), context)
+        }
+        Composition::Image {
+            level,
+        } => format!("the image of each {} (the query is embedded as text)", level.as_str()),
     };
     format!("`{vector}` ({}-level, {kind}): {what}", config.level().as_str())
 }
 
-/// The hit fields a profile returns.
-fn hit_fields(profile: &RetrievalProfile) -> &'static str {
-    let chunks = profile.prefetch.iter().any(|prefetch| prefetch.level == Level::Chunk);
-    let documents = profile.prefetch.iter().any(|prefetch| prefetch.level == Level::Document);
-    match (chunks, documents) {
-        (true, false) => {
-            "passages: `level = \"chunk\"` hits with `attachment_key`, `heading_path`, `pages`, `text`, \
-             `references` and page links"
-        }
-        (false, _) => {
+/// The hit fields a profile returns, by the levels it searches.
+fn hit_fields(profile: &RetrievalProfile) -> String {
+    const PASSAGES: &str = "passages: `level = \"chunk\"` hits with `attachment_key`, `heading_path`, `pages`, `text`, \
+                            `references` and page links";
+    let levels: std::collections::BTreeSet<Level> = profile.prefetch.iter().map(|prefetch| prefetch.level).collect();
+    let mut kinds: Vec<&str> = levels
+        .iter()
+        .filter_map(|level| match level {
+            Level::Equation => Some("equations"),
+            Level::Figure => Some("figures"),
+            Level::Table => Some("tables"),
+            Level::Chunk | Level::Document => None,
+        })
+        .collect();
+    let elements = match kinds.len() {
+        0 => None,
+        1 => kinds.pop().map(str::to_owned),
+        _ => kinds.pop().map(|last| format!("{} and {last}", kinds.join(", "))),
+    };
+    let mut described: Vec<String> = Vec::new();
+    if levels.contains(&Level::Chunk) || elements.is_some() {
+        described.push(match &elements {
+            Some(elements) => format!(
+                "{PASSAGES}, found by their text and by their {elements}; `matched` lists the {elements} of a \
+                 passage that matched (`kind`, `labels`, `content`, `description`, `page`, and the `image` resource \
+                 of a figure or table), at most {} per passage",
+                crate::semantic::search::GROUP_SIZE
+            ),
+            None => PASSAGES.to_owned(),
+        });
+    }
+    if levels.contains(&Level::Document) {
+        described.push(
             "papers: `level = \"document\"` hits with the item fields and `abstract`, no pages or text, one per item"
-        }
-        (true, true) => "passages and papers mixed: check each hit's `level`",
+                .to_owned(),
+        );
+    }
+    match described.as_slice() {
+        [one] => one.clone(),
+        several => format!("mixed, check each hit's `level`: {}", several.join("; ")),
     }
 }
 
@@ -353,6 +512,12 @@ pub(crate) fn retrieval_profiles_markdown(profiles: &Profiles) -> String {
                 );
             }
         }
+        if crate::semantic::search::is_grouped(profile) {
+            out.push_str(
+                "- **Grouping:** points are grouped by the chunk that holds them, so an equation, figure or table \
+                 returns its passage; a passage scores as its best point.\n",
+            );
+        }
         let embeddings = profile
             .prefetch
             .iter()
@@ -403,9 +568,8 @@ mod tests {
     }
 
     #[test]
-    fn every_payload_index_and_filter_path_is_documented() {
+    fn every_payload_index_is_documented() {
         let schema = point_schema_markdown();
-        let filtering = filtering_markdown();
         for (path, _) in PAYLOAD_INDEXES {
             assert!(schema.contains(&format!("- `{path}`")), "{path} missing from the index list");
             let (root, name) = path.rsplit_once('.').expect("dotted path");
@@ -413,9 +577,13 @@ mod tests {
             let section = schema.split_once(&heading).expect("root section").1;
             assert!(section.contains(&format!("| `{name}` |")), "{path} has no field row under {root}");
         }
-        for path in [ITEM_KEY, ITEM_TYPE, TAGS, COLLECTIONS, CREATORS, YEAR, BIBLIOGRAPHY] {
-            assert!(filtering.contains(&format!("`{path}`")), "{path}");
-            assert!(filtering.contains("yes ("), "filters are indexed");
+    }
+
+    #[test]
+    fn filter_examples_pass_validation() {
+        for (what, filter) in FILTER_EXAMPLES {
+            let value: serde_json::Value = serde_json::from_str(filter).expect("JSON");
+            crate::semantic::filter::check(&value).unwrap_or_else(|error| panic!("{what}: {error}"));
         }
     }
 }

@@ -15,6 +15,7 @@ use rmcp::model::{
 use crate::semantic::docs;
 use crate::semantic::profiles::Profiles;
 use crate::semantic::resource_uri::{self, ContentUri};
+use crate::semantic::search::SearchError;
 use crate::zotero::item_schema::ItemTypeCatalog;
 
 use super::reading::{self, Part, PartText, Resolved};
@@ -26,6 +27,7 @@ const RETRIEVAL_PROFILES_URI: &str = "laboro://docs/semantic/retrieval-profiles"
 const ITEM_TYPES_URI: &str = "laboro://docs/zotero/item-types";
 const FIELDS_PREFIX: &str = "laboro://docs/zotero/item-types/";
 const FIELDS_SUFFIX: &str = "/fields";
+const FACETS_PREFIX: &str = "laboro://search/facets/";
 const MARKDOWN: &str = "text/markdown";
 
 const INSTRUCTIONS_HEAD: &str = "\
@@ -57,7 +59,8 @@ only; a miss tells you to run `laboro index sync --item <key>`. `laboro://items/
 abstract.
 - Documentation resources: `laboro://docs/semantic/retrieval-profiles` (what each profile searches and \
 returns), `laboro://docs/semantic/point-schema` (payload fields and which are indexed), \
-`laboro://docs/semantic/filtering` (how each search filter maps to the payload, and pitfalls), \
+`laboro://docs/semantic/filtering` (the `filter` fields, conditions, examples and caveats), \
+`laboro://search/facets/{field}` (the values of a filter field in the index, with counts), \
 `laboro://docs/zotero/item-types` and `laboro://docs/zotero/item-types/{item_type}/fields` (item types, \
 their fields and creator types).
 - Collection filters take collection keys, not names: `zotero_list_collections` returns the whole tree.
@@ -103,7 +106,11 @@ pub(super) fn list() -> ListResourcesResult {
             "The configured retrieval profiles of zotero_semantic_search: what each searches, returns and costs",
         ),
         doc(POINT_SCHEMA_URI, "semantic-point-schema", "Qdrant payload fields of the semantic index"),
-        doc(FILTERING_URI, "semantic-filtering", "How zotero_semantic_search filters map to the payload"),
+        doc(
+            FILTERING_URI,
+            "semantic-filtering",
+            "The filter of zotero_semantic_search: structure, fields, conditions, examples and caveats",
+        ),
         doc(ITEM_TYPES_URI, "zotero-item-types", "Zotero item types with labels"),
     ])
 }
@@ -122,6 +129,14 @@ pub(super) fn templates() -> ListResourceTemplatesResult {
             "zotero-item-type-fields",
             "Fields (with base fields) and creator types of one Zotero item type",
             Some(MARKDOWN),
+        ),
+        template(
+            "laboro://search/facets/{field}{?profile}",
+            "search-facets",
+            "The values of a keyword or integer filter field (such as tags, collections, item_type or year) in the \
+             index of a retrieval profile (default: the default profile), with their counts: papers when the index \
+             holds document points, else passages",
+            Some("application/json"),
         ),
         template(
             "laboro://items/{item_key}/abstract",
@@ -211,6 +226,8 @@ impl ZoteroLibraryTools {
                         )
                     })?;
                     markdown(uri, text)
+                } else if let Some(rest) = uri.strip_prefix(FACETS_PREFIX) {
+                    self.read_facets(uri, rest).await?
                 } else if let Some((content, offset)) = resource_uri::parse_with_offset(uri) {
                     self.read_content(uri, content, offset).await?
                 } else {
@@ -219,6 +236,33 @@ impl ZoteroLibraryTools {
             }
         };
         Ok(ReadResourceResult::new(vec![contents]))
+    }
+
+    /// `laboro://search/facets/{field}{?profile}`, `rest` being what follows the prefix.
+    async fn read_facets(&self, uri: &str, rest: &str) -> Result<ResourceContents, McpError> {
+        let (field, query) = rest.split_once('?').map_or((rest, None), |(field, query)| (field, Some(query)));
+        let profile = match query {
+            None => None,
+            Some(query) => Some(query.strip_prefix("profile=").filter(|name| !name.is_empty()).ok_or_else(|| {
+                McpError::invalid_params(format!("unknown query {query:?}; the only parameter is profile=NAME"), None)
+            })?),
+        };
+        let searcher = self.semantic.as_ref().map_err(|message| McpError::invalid_params(message.clone(), None))?;
+        let facets = searcher.facets(field, profile).await.map_err(|error| match error {
+            SearchError::NotFacetable {
+                ..
+            }
+            | SearchError::UnknownProfile {
+                ..
+            } => McpError::invalid_params(error.to_string(), None),
+            SearchError::CollectionMissing {
+                ..
+            } => McpError::resource_not_found(error.to_string(), None),
+            _ => McpError::internal_error(error.to_string(), None),
+        })?;
+        let text = serde_json::to_string_pretty(&facets)
+            .map_err(|error| McpError::internal_error(format!("could not serialize the facets: {error}"), None))?;
+        Ok(ResourceContents::text(text, uri).with_mime_type("application/json"))
     }
 
     /// The Zotero item-type catalog, fetched on first use and cached for the process.

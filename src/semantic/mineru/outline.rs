@@ -107,6 +107,23 @@ impl Outline {
         self.sections.iter().filter(|section| section.level == 0)
     }
 
+    /// Pages `start..=end` (1-based) of `markdown`, the Markdown the outline was built over;
+    /// empty when they hold no written block, `None` when a page is not in the document.
+    pub(crate) fn pages_text(&self, markdown: &str, start: u32, end: u32) -> Option<String> {
+        let in_range = |page: u32| page >= 1 && (page as usize) <= self.pages.len();
+        if !in_range(start) || !in_range(end) || start > end {
+            return None;
+        }
+        Some(
+            self.pages
+                .iter()
+                .skip(start as usize - 1)
+                .take((end - start) as usize + 1)
+                .filter_map(|range| markdown.get(range.clone()))
+                .collect(),
+        )
+    }
+
     /// The section a chunk with `heading_path` starting on `page` belongs to: the section with that
     /// path, the one holding `page` when several have it.
     pub(crate) fn section_of(&self, heading_path: &[String], page: Option<u32>) -> Option<&Section> {

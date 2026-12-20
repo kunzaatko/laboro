@@ -53,13 +53,25 @@ document_prefix = ""                   # Qwen3: leave empty; nomic-embed-text: "
 dimensions = 1024                      # required: the vector size, sent to the endpoint
 # api_key_env = "OPENAI_API_KEY"
 # price = { input = 0.02 }            # US dollars per million tokens; default: unpriced (cost unknown)
+# image = false                        # true: the endpoint also embeds images, for type = "image" vectors
+#
+# A hosted endpoint that embeds text and images. Hosted endpoints receive your
+# papers' text (and, for image vectors, their figures).
+# [embeddings.cohere]
+# base_url = "https://openrouter.ai/api/v1"
+# model = "cohere/embed-5-fast"
+# dimensions = 1024
+# image = true
+# api_key_env = "OPENROUTER_API_KEY"
+# price = { input = 0.08, image = 0.40 }  # `image`: per million image tokens; default: `input`
 
 # Vectors, by name: what is embedded, at which level, and how.
 [vectors.body]                         # the chunk text with context lines, embedded densely
-type = "dense"                         # dense | bm25
-level = "chunk"                        # chunk | document
+type = "dense"                         # dense | bm25 | image
+level = "chunk"                        # chunk | document | equation | figure | table
 embedding = "qwen3"                    # dense only: an [embeddings.NAME]
-context = ["title", "headings", "enrichment"]  # also: "abstract", "references"; default: none
+context = ["title", "headings", "enrichment", "element_descriptions"]  # also: "abstract", "references"; default: none
+#                                      # "enrichment" and "element_descriptions" add nothing without [enrichment.*] targets
 # blocks = ["text", "list", "equation"]  # MinerU block types whose content is embedded; default: all kept
 
 [vectors.keywords]                     # BM25 over the same chunks, computed by Qdrant
@@ -75,6 +87,31 @@ level = "document"
 embedding = "qwen3"
 fields = ["title", "abstractNote", "tags"]  # Zotero fields, plus "creators" and "year"; default: title, abstractNote
 
+# Optional: one point per display-equation run, figure or table, linked to the
+# chunk that holds it. A profile that prefetches them returns that chunk, with the
+# elements that matched (add them to `vectors` of the index and to the hybrid
+# profile's `prefetch` below).
+# [vectors.equations]
+# type = "dense"
+# level = "equation"                   # equation | figure | table
+# embedding = "qwen3"
+# parts = ["description", "content"]   # in this order; the description (an [enrichment.TARGET]) and the
+#                                      # LaTeX, caption or table; default: both. Dense equation vectors need "description"
+# context = ["headings", "preceding"]  # also: "title", "abstract"; "preceding": the sentence before the element
+# [vectors.equation_keywords]          # BM25 may index the LaTeX alone
+# type = "bm25"
+# level = "equation"
+# parts = ["content"]
+# [vectors.figures]                    # captions; tables take the same keys with level = "table"
+# type = "dense"
+# level = "figure"
+# embedding = "qwen3"
+# context = ["title", "headings"]
+# [vectors.figure_images]              # the figure's image, through an endpoint with image = true
+# type = "image"
+# level = "figure"
+# embedding = "cohere"
+
 # Indexes, by name: one Qdrant collection each, with a fixed set of vectors.
 # Changing an index's vectors needs `laboro index rebuild --all --index NAME`.
 [indexes.main]
@@ -82,35 +119,67 @@ collection = "laboro_main"
 vectors = ["body", "keywords", "paper"]
 # chunking = { target_chars = 1000, max_chars = 2000 }  # overrides [chunking] for this index
 
-# Optional LLM annotations embedded with each chunk; off unless present.
-# [enrichment]
+# Optional chat models, by name: OpenAI-compatible /chat/completions endpoints
+# for the enrichment targets.
+# [models.local]
 # base_url = "http://localhost:11434/v1"
-# model = "gemma4:e2b"                 # any OpenAI-compatible chat model
-# targets = ["context", "equations"]   # also: "tables", "figures"
-# window_chars = 6000                  # section text given to the model for context
+# model = "gemma4:e2b"
+# vision = false                       # true when the model reads images; the figures target needs it
+# reasoning_effort = "none"            # sent as is; hosted reasoning models think by default; default: not sent
 # timeout_seconds = 120
-# concurrency = 4                     # requests in flight across all attachments
+# concurrency = 4                      # requests in flight across all attachments
 # api_key_env = "OPENAI_API_KEY"
 # US dollars per million tokens; default: unpriced. `cached`: prompt tokens read
 # from the provider's cache, `cache_write`: prompt tokens written to it; both
 # default to `input`.
 # price = { input = 0.1, output = 0.4, cached = 0.025, cache_write = 0.125 }
+#
+# A hosted vision model. Hosted models receive your papers' text and figures.
+# [models.flash]
+# base_url = "https://api.neuralwatt.com/v1"
+# model = "deepseek-v4.1-flash"
+# vision = true
+# reasoning_effort = "none"
+# api_key_env = "NEURALWATT_API_KEY"
+# price = { input = 0.15, output = 0.60, cached = 0.015 }
+
+# Optional LLM annotations, one table per target; off without any. Each names a
+# [models.NAME]. `context` writes a note per chunk (the context part
+# "enrichment"); the element targets write one description per equation run,
+# figure or table, used by its element point (part "description") and by its
+# chunk (context part "element_descriptions").
+# [enrichment.context]
+# model = "local"
+# window_chars = 6000                  # section text given to the model; element targets: 1500 around the element
+# [enrichment.equations]
+# model = "local"
+# [enrichment.figures]                 # described from the figure's image; needs vision = true
+# model = "flash"
+# [enrichment.tables]
+# model = "local"
 
 [qdrant]
 url = "http://localhost:6334"          # gRPC; collections are named by [indexes.NAME]
 # rest_url = "http://localhost:6333"   # REST, for the collection sizes in `index status`; default: url's host on port 6333
 # api_key_env = "QDRANT_API_KEY"       # sent to both
 
-# Optional rerankers, by name: a Cohere-style POST {base_url}/rerank endpoint
-# (Cohere, Jina, Voyage, vLLM, llama.cpp --reranking, Infinity, TEI).
+# Optional rerankers, by name: a POST {base_url}/rerank endpoint.
 # [rerankers.bge]
-# api = "cohere"
+# api = "cohere"                       # cohere: Cohere, OpenRouter, Jina, Voyage, vLLM, llama.cpp, Infinity;
+#                                      # tei: Hugging Face Text Embeddings Inference
 # base_url = "http://localhost:8080/v1"
 # model = "bge-reranker-v2-m3"
 # concurrency = 4
 # api_key_env = "RERANK_API_KEY"
 # price = { searches = 2.0, input = 0.05 }  # US dollars per thousand searches and per million tokens; set either or both
 # min_relevance = 0.3                  # drop reranked hits scoring below it (profiles may override); default: none
+#
+# A hosted reranker. Hosted rerankers receive the query and the candidates' text.
+# [rerankers.cohere]
+# base_url = "https://openrouter.ai/api/v1"
+# model = "cohere/rerank-5-fast"
+# api_key_env = "OPENROUTER_API_KEY"
+# price = { input = 0.02 }
 
 # Retrieval profiles, by name: how `zotero_semantic_search` and `laboro index
 # search` query an index. The MCP client chooses one by its description.
@@ -123,11 +192,14 @@ index = "main"
 prefetch = [
   { vector = "body", candidates = 50 },
   { vector = "keywords", candidates = 50 },
+  # { vector = "equations", candidates = 20 },  # element vectors: hits stay passages, grouped by chunk
+  # { vector = "figures", candidates = 20 },
 ]
 fusion = "rrf"                         # with several prefetches: rrf | dbsf
 # rrf_k = 60                           # rrf only; default: Qdrant's
 # rrf_weights = [2, 1]                 # rrf only: one weight per prefetch, in order; default: equal
-# rerank = { reranker = "bge", candidates = 50, text = ["title", "headings", "text"], min_relevance = 0.3 }
+# rerank = { reranker = "cohere", candidates = 50, text = ["title", "headings", "element_descriptions", "text"] }
+#                                      # recommended (see the search docs); text also: "abstract"; min_relevance = 0.3 drops weak hits
 # documents = { vector = "paper", candidates = 10 }  # papers first: search passages of the best items only
 
 [retrieval.papers]

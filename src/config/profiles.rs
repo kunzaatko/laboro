@@ -11,8 +11,9 @@ use super::grammar::{
 use super::{ConfigError, MAX_CONCURRENCY, price, validate_chunking};
 use crate::semantic::embedding::EmbeddingConfig;
 use crate::semantic::profiles::{
-    Bm25Config, Composition, DocumentsStage, IndexConfig, Level, NO_LANGUAGE, Prefetch, Profiles, RerankStage,
-    RetrievalConfig, RetrievalProfile, SNOWBALL_LANGUAGES, VectorConfig, VectorKind, is_document_field,
+    Bm25Config, Composition, ContextPart, DocumentsStage, ElementPart, IndexConfig, Level, NO_LANGUAGE, Prefetch,
+    Profiles, RerankStage, RetrievalConfig, RetrievalProfile, SNOWBALL_LANGUAGES, VectorConfig, VectorKind,
+    is_document_field,
 };
 use crate::semantic::qdrant::Fusion;
 use crate::semantic::rerank::RerankerConfig;
@@ -40,7 +41,7 @@ fn invalid(message: impl Into<String>) -> ConfigError {
 }
 
 /// Table names are lowercase letters, digits, `-` and `_`.
-fn check_name(namespace: &str, name: &str) -> Result<(), ConfigError> {
+pub(super) fn check_name(namespace: &str, name: &str) -> Result<(), ConfigError> {
     let valid =
         !name.is_empty() && name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_');
     if valid {
@@ -124,9 +125,59 @@ fn embedding(name: &str, raw: EmbeddingRaw) -> Result<EmbeddingConfig, ConfigErr
         concurrency: raw.concurrency,
         query_prefix: raw.query_prefix,
         document_prefix: raw.document_prefix,
+        image: raw.image,
         prices: Prices {
             per_million_input_tokens: price(&key("price.input"), raw.price.unwrap_or_default().input)?,
+            per_million_image_tokens: price(&key("price.image"), raw.price.unwrap_or_default().image)?,
             ..Prices::default()
+        },
+    })
+}
+
+/// A `type = "image"` vector: a figure's image through an endpoint that embeds images, with no
+/// text keys.
+fn image_vector(
+    name: &str,
+    raw: VectorRaw,
+    embeddings: &BTreeMap<String, EmbeddingConfig>,
+) -> Result<VectorConfig, ConfigError> {
+    let key = |key: &str| format!("vectors.{name}.{key}");
+    if raw.level != Level::Figure {
+        return Err(invalid(format!(
+            "{}: an image vector has level = \"figure\", found {:?}",
+            key("level"),
+            raw.level.as_str()
+        )));
+    }
+    let text_keys = [
+        (raw.blocks.is_some(), "blocks"),
+        (raw.context.is_some(), "context"),
+        (raw.parts.is_some(), "parts"),
+        (raw.fields.is_some(), "fields"),
+        (raw.language.is_some(), "language"),
+        (raw.stopwords.is_some(), "stopwords"),
+    ];
+    if let Some((_, field)) = text_keys.iter().find(|(present, _)| *present) {
+        return Err(invalid(format!("{} composes text; an image vector embeds the figure's image", key(field))));
+    }
+    let embedding = raw.embedding.ok_or_else(|| {
+        invalid(format!("{} must name an [embeddings.NAME] endpoint for an image vector", key("embedding")))
+    })?;
+    let endpoint = embeddings.get(&embedding).ok_or_else(|| {
+        invalid(format!("{} names {embedding:?}, which is not a defined [embeddings.NAME]", key("embedding")))
+    })?;
+    if !endpoint.image {
+        return Err(invalid(format!(
+            "vector {name:?} embeds images, but [embeddings.{embedding}] does not declare `image = true`"
+        )));
+    }
+    Ok(VectorConfig {
+        name: name.to_owned(),
+        kind: VectorKind::Dense {
+            embedding,
+        },
+        composition: Composition::Image {
+            level: Level::Figure,
         },
     })
 }
@@ -148,15 +199,56 @@ fn vector(
 ) -> Result<VectorConfig, ConfigError> {
     check_name("vectors", name)?;
     let key = |key: &str| format!("vectors.{name}.{key}");
+    if raw.r#type == VectorTypeRaw::Image {
+        return image_vector(name, raw, embeddings);
+    }
     let level = raw.level.as_str();
+    // Keys that only some levels take: `(present, key, levels that take it)`.
+    let level_keys = [
+        (raw.blocks.is_some(), "blocks", "chunk"),
+        (raw.fields.is_some(), "fields", "document"),
+        (raw.parts.is_some(), "parts", "equation, figure and table"),
+        (raw.context.is_some() && raw.level == Level::Document, "context", "chunk and element"),
+    ];
+    let allowed = |key: &str| match raw.level {
+        Level::Chunk => key == "blocks",
+        Level::Document => key == "fields",
+        Level::Equation | Level::Figure | Level::Table => key == "parts",
+    };
+    if let Some((_, field, levels)) =
+        level_keys.iter().find(|(present, field, _)| *present && (*field == "context" || !allowed(field)))
+    {
+        return Err(invalid(format!(
+            "{} is a key of {levels} vectors; this vector has level = \"{level}\"",
+            key(field)
+        )));
+    }
+    let context = distinct(&key("context"), raw.context.as_deref().unwrap_or_default())?;
+    // Context lines each level can compose.
+    let context_parts: &[ContextPart] = match raw.level {
+        Level::Chunk => &[
+            ContextPart::Title,
+            ContextPart::Abstract,
+            ContextPart::Headings,
+            ContextPart::Enrichment,
+            ContextPart::ElementDescriptions,
+            ContextPart::References,
+        ],
+        Level::Document => &[],
+        Level::Equation | Level::Figure | Level::Table => {
+            &[ContextPart::Title, ContextPart::Abstract, ContextPart::Headings, ContextPart::Preceding]
+        }
+    };
+    if let Some(part) = context.iter().find(|part| !context_parts.contains(part)) {
+        return Err(invalid(format!(
+            "{}: {:?} is not a context line of {level} vectors, which take {}",
+            key("context"),
+            part.as_str(),
+            context_parts.iter().map(|part| part.as_str()).collect::<Vec<_>>().join(", ")
+        )));
+    }
     let composition = match raw.level {
         Level::Chunk => {
-            if raw.fields.is_some() {
-                return Err(invalid(format!(
-                    "{} is a document-level key; this vector has level = \"{level}\"",
-                    key("fields")
-                )));
-            }
             let blocks = match raw.blocks {
                 Some(blocks) if blocks.is_empty() || blocks.iter().any(String::is_empty) => {
                     return Err(invalid(format!(
@@ -167,21 +259,12 @@ fn vector(
                 Some(blocks) => Some(distinct(&key("blocks"), &blocks)?),
                 None => None,
             };
-            let context = distinct(&key("context"), raw.context.as_deref().unwrap_or_default())?;
             Composition::Chunk {
                 blocks,
                 context,
             }
         }
         Level::Document => {
-            for (present, field) in [(raw.blocks.is_some(), "blocks"), (raw.context.is_some(), "context")] {
-                if present {
-                    return Err(invalid(format!(
-                        "{} is a chunk-level key; this vector has level = \"{level}\"",
-                        key(field)
-                    )));
-                }
-            }
             let fields = match raw.fields {
                 Some(fields) => fields,
                 None => DEFAULT_DOCUMENT_FIELDS.iter().map(|field| (*field).to_owned()).collect(),
@@ -200,9 +283,33 @@ fn vector(
                 fields,
             }
         }
+        Level::Equation | Level::Figure | Level::Table => {
+            let parts = raw.parts.unwrap_or_else(|| vec![ElementPart::Content, ElementPart::Description]);
+            if parts.is_empty() {
+                return Err(invalid(format!("{} must list content, description or both", key("parts"))));
+            }
+            distinct(&key("parts"), &parts)?;
+            // LaTeX alone embeds poorly; keyword vectors may still index it.
+            if raw.level == Level::Equation
+                && raw.r#type == VectorTypeRaw::Dense
+                && !parts.contains(&ElementPart::Description)
+            {
+                return Err(invalid(format!(
+                    "{}: a dense equation vector must embed the description (add \"description\"); only a bm25 \
+                     vector may index the LaTeX alone",
+                    key("parts")
+                )));
+            }
+            Composition::Element {
+                level: raw.level,
+                parts,
+                context,
+            }
+        }
     };
     let kind = match raw.r#type {
-        VectorTypeRaw::Dense => {
+        // Image vectors were resolved by `image_vector` above.
+        VectorTypeRaw::Dense | VectorTypeRaw::Image => {
             for (present, field) in [(raw.language.is_some(), "language"), (raw.stopwords.is_some(), "stopwords")] {
                 if present {
                     return Err(invalid(format!("{} is a bm25 key; this vector has type = \"dense\"", key(field))));
@@ -526,9 +633,9 @@ fn profile(name: &str, raw: ProfileRaw, profiles: &Profiles) -> Result<Retrieval
         })
         .transpose()?;
     let levels: BTreeSet<Level> = prefetch.iter().map(|branch| branch.level).collect();
-    if documents.is_some() && !levels.contains(&Level::Chunk) {
+    if documents.is_some() && !levels.iter().any(|level| level.is_attachment()) {
         return Err(invalid(format!(
-            "{}: the documents stage restricts chunk prefetches, and this profile has none",
+            "{}: the documents stage restricts passage prefetches (chunk or element), and this profile has none",
             key("documents")
         )));
     }

@@ -70,7 +70,10 @@ its own line, then a blank line, then the chunk text:
 2. `abstract`: the item's abstract;
 3. `headings`: the heading path joined by ` > `;
 4. `enrichment`: the enrichment sentences, when enrichment is configured;
-5. `references`: the resolved references, one per line, for example
+5. `element_descriptions`: the descriptions of the chunk's equations, figures
+   and tables (the enrichment targets `equations`, `figures` and `tables`), one
+   per line, for example `Equation (3): …`;
+6. `references`: the resolved references, one per line, for example
    `Equation (3): …`.
 
 The default is no context; the sample's `body` vector uses
@@ -86,6 +89,41 @@ A document-level vector (`level = "document"`) composes one text per Zotero
 item from its `fields`, one `field: value` line each (fields without a value are
 left out), for example the title and abstract.
 
+### Equations, figures and tables
+
+Element-level vectors (`level = "equation"`, `"figure"` or `"table"`) give one
+point per element of a PDF, built from the same blocks as the chunks, so an
+element and the chunk holding it agree:
+
+- an **equation** is a run of consecutive display equations (MinerU
+  `equation` blocks with LaTeX and no other block between them, as MinerU
+  often splits an aligned system): its `content` is the LaTeX, one block per
+  line, and its `labels` the `\tag`s;
+- a **figure** is an `image` or `chart` block with a caption; panels captioned
+  `(a)`, `(b)` before the block whose caption names the figure are joined with
+  it, and its `image` is that block's image;
+- a **table** is a `table` block with text; its `content` is the caption, the
+  table as Markdown and its footnotes.
+
+`labels` is a list for every kind, numbers without parentheses. Bibliography
+chunks hold no elements.
+
+A vector composes its `context` lines (`title`, `abstract`, `headings`,
+`preceding`), a blank line, then its `parts` in the configured order, separated
+by a blank line. `preceding` is the text just before the element in its chunk,
+from the last sentence boundary and at most 300 characters: for an equation,
+usually the sentence that introduces it ("The loss is defined as"). For
+example, `parts = ["description", "content"]` with
+`context = ["headings", "preceding"]` embeds an equation as its section, the
+sentence before it, its description and its LaTeX. A dense equation vector
+must include the `description`; LaTeX alone embeds poorly (see
+[Benchmarks](benchmarks.md#element-points)), but a BM25 vector may index it.
+
+Every element point records the point ID of the chunk that holds it
+(`index.chunk_id`; the first chunk, for a table split across chunks), so a
+search that matches it returns that chunk. Blocks without text (an equation
+MinerU returned only as an image, a captionless panel) make no element.
+
 For Qwen3 embedding models, leave `document_prefix` empty and keep the default
 `query_prefix`, an instruction for the query side only:
 
@@ -98,53 +136,68 @@ Other models want other prefixes; `nomic-embed-text`, for example, expects
 
 ## Enrichment
 
-Enrichment asks a chat model for one or two sentences per chunk and target, and
-vectors with `enrichment` in their `context` embed them with the chunk. They are never shown as the chunk's text and are not
-returned on hits.
+Enrichment asks a chat model for a short text per chunk or element, and
+vectors embed it with the chunk or element. It is never shown as the chunk's
+text and is not returned on hits (element descriptions are, with the
+`matched` elements of a hit). Each target has its own table and names a
+`[models.NAME]` chat model, so a target can use a small local model and
+another a hosted vision model:
 
-| Target | The model writes |
-|---|---|
-| `context` | where the chunk sits in the paper; the prompt gets the title, the heading path, up to `window_chars` of the section and the chunk |
-| `equations` | what each equation group states, naming its symbols as the text defines them |
-| `tables` | what each table reports |
-| `figures` | what each figure shows, from its caption (images are not sent) |
+| Target | The model writes | Used by |
+|---|---|---|
+| `context` | one or two sentences on where the chunk sits in the paper; the prompt gets the title, the heading path, up to `window_chars` (default 6,000) of the section and the chunk | chunk vectors with `enrichment` in their `context` |
+| `equations` | per run of display equations: what the equations express and what each symbol means, in plain sentences | the equation's `description` part; chunk vectors with `element_descriptions` |
+| `figures` | per figure: the chart type, axes and units, key values and trends, and what the figure answers; from the figure's image when the model has `vision = true`, else from its caption | the figure's `description` part; chunk vectors with `element_descriptions` |
+| `tables` | per table: what it compares and its main finding | the table's `description` part; chunk vectors with `element_descriptions` |
 
-Enrichment is off unless the `[enrichment]` section is present; its default
-`targets` are `["context", "equations"]`. It works with any OpenAI-compatible
-`/chat/completions` endpoint, for example Ollama:
+The element targets get the title, the heading path, up to `window_chars`
+(default 1,500) of the text around the element, and the element itself. Each
+element is described once, and the description serves both its own point and
+the chunk that holds it. Enrichment is off without any `[enrichment.TARGET]`
+table. It works with any OpenAI-compatible `/chat/completions` endpoint, for
+example Ollama:
 
 ```toml
-[enrichment]
+[models.local]
 base_url = "http://localhost:11434/v1"
 model = "gemma4:e2b"
-targets = ["equations"]
+
+[enrichment.context]
+model = "local"
+
+[enrichment.equations]
+model = "local"
 ```
 
+A figure is sent as its image crop from the MinerU result (an `image_url`
+part with a data URL) only to a model with `vision = true`;
+`[enrichment.figures]` on a model without it fails at load. `reasoning_effort`
+is sent as is: hosted reasoning models think by default, which multiplies the
+output tokens and the time of a three-sentence description, so set it to the
+lowest value the model accepts (`"none"` where allowed). A hosted model
+receives your papers' text, and for figures their images.
+
 Requests use temperature 0 and are cached in `<cache_dir>/enrichment`, keyed by
-the endpoint, model, prompt version, target and input, so a re-index with the
-same settings costs nothing. A failed request fails that attachment, which the
-next sync retries.
+the target, the model's URL and name, the prompt version, the window and the
+input (with the image bytes), so indexes share descriptions, a re-index with the
+same settings costs nothing, and changing one target's model regenerates only
+that target. A failed request fails that attachment, which the next sync
+retries.
 
 ### When to use it
 
-Enrichment costs one model call per chunk and target, which makes indexing
-much slower: enriching the seven evaluation papers took 13 minutes for
-`equations` with `gemma4:e2b` and 124 minutes for `context`. With the default
-hybrid search, it did not measurably help on the evaluation set:
+On the evaluation set, the element descriptions folded into the chunk vector
+(`element_descriptions` in its `context`) are what helps: recall@1 rose from
+0.667 to 0.750, and to 0.771 with the `context` note as well, on equation,
+figure and table queries alike (see
+[Benchmarks](benchmarks.md#enrichment-per-target)). The context note alone
+moved about one query. A small local model (`gemma4:e2b`) and a hosted one
+(`deepseek-v4.1-flash`) gave descriptions of the same value; the difference is
+time. Enriching eight papers took the hosted model about two minutes and
+$0.074 for 445 requests, while a laptop needs hours for the `context` target
+alone (124 minutes for seven papers with `gemma4:e2b`).
 
-| Enrichment (hybrid search) | recall@1 | recall@10 | MRR |
-|---|---|---|---|
-| none | 0.667 | 1.000 | 0.802 |
-| `equations`, `gemma4:e2b` | 0.646 | 1.000 | 0.791 |
-| `context`, `gemma4:e2b` | 0.688 | 1.000 | 0.810 |
-
-One query moves recall@1 by 0.021, so these differences are within noise. With
-dense search alone, enrichment found a few more symbol-heavy equations but
-ranked first-place passages lower; keyword search now finds those equations
-without it.
-
-Try enrichment when your library has passages that hybrid search still misses,
-and check the effect with [`index eval`](indexing.md#index-eval) on a vector or
-index with and one without enrichment before paying the indexing time for the
-whole library. All variants
-are on the [Benchmarks](benchmarks.md#enrichment) page.
+A reranker (see [Search](search.md#rerank)) reads the folded descriptions
+too, and gained more than enrichment did. Check the effect on your library
+with [`index eval`](indexing.md#index-eval) on a vector with and one without
+the descriptions before enriching the whole library.

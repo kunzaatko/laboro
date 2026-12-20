@@ -67,7 +67,7 @@ src/zotero/                  # bounded Zotero capability (local-first reads and 
 src/config/                  # strict TOML grammar and resolution
 src/semantic/                # mineru/{client,document,chunker}, cache, payload,
                              # index (fingerprint/point IDs), embedding, qdrant,
-                             # extract, sync, search, lock, usage, usage_log
+                             # extract, sync, filter, search, lock, usage, usage_log
 src/httpmock_client_tests.rs # unit tests with Progenitor-generated httpmock helpers
 build.rs, build_support/     # Progenitor clients (Zotero, MinerU) + httpmock helpers; MinerU spec conversion
 openapi/                     # Zotero web API and MinerU API OpenAPI specs
@@ -120,8 +120,9 @@ edits:
   unchanged under `<cache_dir>/mineru`.
 - One advisory file lock (`<cache_dir>/index.lock`) serialises writing index
   commands; dry runs and the MCP server take none.
-- Payload roots are `zotero.parent_item`, `zotero.attachment`, `chunk`, `index`,
-  `links`; the Zotero allowlist, chunker, index and links modules each own their part. Payload
+- Payload roots are `zotero.parent_item`, `zotero.attachment`, `chunk`, `element`,
+  `index`, `links`; the Zotero allowlist, chunker, index and links modules each own
+  their part. Payload
   indexes are declared once in `semantic::qdrant::PAYLOAD_INDEXES`.
   Configuration names endpoints (`[embeddings.*]`), vectors (`[vectors.*]`,
   dense or Qdrant-computed BM25), indexes (`[indexes.*]`, one collection each)

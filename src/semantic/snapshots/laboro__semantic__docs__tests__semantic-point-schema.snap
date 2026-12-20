@@ -4,7 +4,7 @@ expression: point_schema_markdown()
 ---
 # Semantic index point schema
 
-Each configured index is one Qdrant collection. A point is either one chunk of a PDF attachment (`index.level = "chunk"`, five payload roots) or one Zotero item (`index.level = "document"`, only the `zotero.parent_item`, `index` and `links` roots). Points carry the named vectors of their index (dense or BM25) that apply to their level; `laboro://docs/semantic/retrieval-profiles` lists them. The payload is nested JSON (payload version `6`). Dotted names such as `zotero.parent_item.year` are payload paths. Empty values are omitted, so any field may be absent.
+Each configured index is one Qdrant collection. A point is one chunk of a PDF attachment (`index.level = "chunk"`, five payload roots), one display-equation run, figure or table of it (`index.level` `equation`, `figure` or `table`: an `element` root instead of `chunk`) or one Zotero item (`index.level = "document"`, only the `zotero.parent_item`, `index` and `links` roots). Points carry the named vectors of their index (dense or BM25) that apply to their level; `laboro://docs/semantic/retrieval-profiles` lists them. The payload is nested JSON (payload version `7`). Dotted names such as `zotero.parent_item.year` are payload paths. Empty values are omitted, so any field may be absent.
 
 ## `zotero.parent_item`
 
@@ -15,14 +15,14 @@ Metadata of the parent Zotero item. Native Zotero field names are copied verbati
 | `key` | string | yes (keyword) | Zotero field `key`. |
 | `version` | integer | no | Zotero field `version`. |
 | `itemType` | string | yes (keyword) | Zotero field `itemType`. |
-| `title` | string | no | Zotero field `title`. |
+| `title` | string | yes (full-text) | Zotero field `title`. |
 | `shortTitle` | string | no | Zotero field `shortTitle`. |
 | `abstractNote` | string | no | Zotero field `abstractNote`. |
 | `date` | string | no | Zotero field `date`. |
-| `publicationTitle` | string | no | Zotero field `publicationTitle`. |
-| `bookTitle` | string | no | Zotero field `bookTitle`. |
+| `publicationTitle` | string | yes (full-text) | Zotero field `publicationTitle`. |
+| `bookTitle` | string | yes (full-text) | Zotero field `bookTitle`. |
 | `conferenceName` | string | no | Zotero field `conferenceName`. |
-| `proceedingsTitle` | string | no | Zotero field `proceedingsTitle`. |
+| `proceedingsTitle` | string | yes (full-text) | Zotero field `proceedingsTitle`. |
 | `university` | string | no | Zotero field `university`. |
 | `publisher` | string | no | Zotero field `publisher`. |
 | `place` | string | no | Zotero field `place`. |
@@ -43,7 +43,7 @@ Metadata of the parent Zotero item. Native Zotero field names are copied verbati
 | `callNumber` | string | no | Zotero field `callNumber`. |
 | `libraryCatalog` | string | no | Zotero field `libraryCatalog`. |
 | `extra` | string | no | Zotero field `extra`. |
-| `dateAdded` | string | no | Zotero field `dateAdded`. |
+| `dateAdded` | string | yes (datetime) | Zotero field `dateAdded`. |
 | `dateModified` | string | no | Zotero field `dateModified`. |
 | `year` | integer | yes (integer) | First standalone four-digit run of `date` (`March 2019` gives 2019); absent when none. |
 | `creators` | string[] | yes (full-text) | Display names: `Last, First`, or the single/institutional name. |
@@ -52,7 +52,7 @@ Metadata of the parent Zotero item. Native Zotero field names are copied verbati
 
 ## `zotero.attachment`
 
-The PDF attachment the chunk comes from (chunk points only); payload names differ from the Zotero field they copy.
+The PDF attachment the point comes from (chunk and element points); payload names differ from the Zotero field they copy.
 
 | Field | Type | Indexed | Meaning |
 |---|---|---|---|
@@ -72,8 +72,8 @@ Chunk points only.
 | Field | Type | Indexed | Meaning |
 |---|---|---|---|
 | `text` | string | no | The chunk text (Markdown; equations as `$$...$$`, tables as Markdown pipe tables with their caption). |
-| `heading_path` | string[] | no | Enclosing section headings, outermost first. |
-| `pages` | integer[] | no | 1-based PDF page numbers the chunk spans. |
+| `heading_path` | string[] | yes (full-text) | Enclosing section headings, outermost first. |
+| `pages` | integer[] | yes (integer) | 1-based PDF page numbers the chunk spans. |
 | `block_types` | string[] | no | MinerU block types in the chunk (`text`, `table`, `equation`, ...). |
 | `boxes` | object[] | no | `{page, bbox}` with `bbox = [x0, y0, x1, y1]` normalised to 0..1. |
 | `ordinal` | integer | no | 0-based position of the chunk in its document. |
@@ -82,7 +82,24 @@ Chunk points only.
 | `images` | string[] | no | Result-ZIP entries such as `images/x.png`; present only when the chunk has images. |
 | `references` | object[] | no | Equations, figures and tables the text refers to, resolved within the document, as `{kind, label, page, text}` (`kind` is `equation`, `figure` or `table`; `text` is the LaTeX or the caption). At most 8; absent when empty. |
 | `enrichment` | string | no | LLM-written text situating the chunk; present only when enrichment is configured. |
+| `element_descriptions` | string[] | no | One line per described equation run, figure or table of the chunk (`Equation (3): ...`); present only when elements were described. |
 | `producer_version` | string | no | MinerU version that produced the document; present when known. |
+
+## `element`
+
+Equation, figure and table points only. The element is also part of the chunk whose point ID is its `index.chunk_id`.
+
+| Field | Type | Indexed | Meaning |
+|---|---|---|---|
+| `kind` | string | no | `equation` (a run of consecutive display equations), `figure` (MinerU `image` and `chart` blocks) or `table`. |
+| `labels` | string[] | no | The equation tags of the run, or the figure or table number, as `chunk.references` give them; empty when unnumbered. |
+| `content` | string | no | A run's LaTeX (one equation per line), a figure's captions (panels joined), or a table's caption, Markdown rows and footnotes. |
+| `description` | string | no | LLM-written description (enrichment targets `equations`, `figures`, `tables`); absent otherwise. |
+| `image` | string | no | Result-ZIP entry of a figure's or table's image, such as `images/x.jpg`; absent when none. |
+| `page` | integer | yes (integer) | 1-based PDF page. |
+| `bbox` | number[] | no | `[x0, y0, x1, y1]` normalised to 0..1; absent when unknown. |
+| `heading_path` | string[] | yes (full-text) | Enclosing section headings, outermost first. |
+| `ordinal` | integer | no | 0-based position of the element in its document. |
 
 ## `index`
 
@@ -90,13 +107,14 @@ Bookkeeping for sync; not useful for search.
 
 | Field | Type | Indexed | Meaning |
 |---|---|---|---|
-| `level` | string | yes (keyword) | `chunk` (a passage of a PDF) or `document` (an item, from its metadata). |
+| `level` | string | yes (keyword) | `chunk` (a passage of a PDF), `equation`, `figure`, `table` (an element of a PDF) or `document` (an item, from its metadata). |
+| `chunk_id` | string | yes (keyword) | The point ID of the chunk the point belongs to: its own on a chunk point, the chunk holding it on an element point (the first, for a split table); absent on document points. Searches that include elements group by it. |
 | `fingerprint` | string | yes (keyword) | Hash of everything that makes the attachment's (or item's) points stale; groups its points. |
 | `parent_hash` | string | no | Hash of the `zotero.parent_item` root and `links.item`/`links.pdf`; detects metadata edits. |
-| `chunker_version` | string | no | Chunker version that produced the chunk; chunk points only. |
+| `chunker_version` | string | no | Chunker version that produced the point; attachment points only. |
 | `payload_version` | string | no | Payload layout version. |
 | `indexed_at` | string | no | RFC 3339 timestamp of indexing. |
-| `usage` | object | no | Model usage that produced the point, as `{vectors: {name: {tokens, cost}}, enrichment: {input_tokens, cached_input_tokens, cache_write_tokens, output_tokens, cost}}`; batch usage is split over its inputs, unreported values are absent and absent cached or cache-write tokens are zero (parts of `input_tokens`). |
+| `usage` | object | no | Model usage that produced the point, as `{vectors: {name: {tokens, cost}}, enrichment: {target: {input_tokens, cached_input_tokens, cache_write_tokens, output_tokens, cost}}}` (a chunk's element descriptions count for it); batch usage is split over its inputs, unreported values are absent and absent cached or cache-write tokens are zero (parts of `input_tokens`). |
 
 ## `links`
 
@@ -105,8 +123,8 @@ Zotero desktop links. They open Zotero on the user's machine (they are not MCP r
 | Field | Type | Indexed | Meaning |
 |---|---|---|---|
 | `item` | string | no | `zotero://select/{library}/items/{key}`: selects the parent item. |
-| `pdf` | string | no | `zotero://open-pdf/{library}/items/{attachment}`: opens the PDF; chunk points only. |
-| `pages` | string[] | no | `zotero://open-pdf/...?page=N` for each entry of `chunk.pages`, in order (N is the physical page); chunk points only. |
+| `pdf` | string | no | `zotero://open-pdf/{library}/items/{attachment}`: opens the PDF; attachment points only. |
+| `pages` | string[] | no | `zotero://open-pdf/...?page=N` for each entry of `chunk.pages` in order, or for `element.page` (N is the physical page); attachment points only. |
 
 ## Payload indexes
 
@@ -119,8 +137,18 @@ Only these paths are indexed, so only these can be filtered efficiently:
 - `zotero.attachment.key`: keyword
 - `index.fingerprint`: keyword
 - `index.level`: keyword
+- `index.chunk_id`: keyword
 - `zotero.parent_item.year`: integer
+- `chunk.pages`: integer
+- `element.page`: integer
+- `zotero.parent_item.dateAdded`: datetime
 - `zotero.parent_item.creators`: full-text
+- `zotero.parent_item.title`: full-text
+- `zotero.parent_item.publicationTitle`: full-text
+- `zotero.parent_item.proceedingsTitle`: full-text
+- `zotero.parent_item.bookTitle`: full-text
+- `chunk.heading_path`: full-text
+- `element.heading_path`: full-text
 - `chunk.bibliography`: bool
 
 Keyword search uses BM25 vectors that Qdrant computes from each vector's text, not a payload index; `chunk.text` is not meant for filters.
@@ -135,7 +163,7 @@ Keyword search uses BM25 vectors that Qdrant computes from each vector's text, n
     "attachment": {"key": "ATTACH01", "filename": "paper.pdf", "content_type": "application/pdf", "md5": "d41d8cd98f00b204e9800998ecf8427e"}
   },
   "chunk": {"text": "Body text.", "heading_path": ["2 Methods"], "pages": [3, 4], "ordinal": 7, "count": 42},
-  "index": {"level": "chunk", "fingerprint": "9f2c..."},
+  "index": {"level": "chunk", "chunk_id": "5c1e...", "fingerprint": "9f2c..."},
   "links": {"item": "zotero://select/library/items/ABCD2345", "pdf": "zotero://open-pdf/library/items/ATTACH01",
     "pages": ["zotero://open-pdf/library/items/ATTACH01?page=3", "zotero://open-pdf/library/items/ATTACH01?page=4"]}
 }

@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
+use crate::semantic::mineru::references::RefKind;
 use crate::semantic::profiles::Level;
 use crate::semantic::progress::{Progress, TargetWeight};
 use crate::semantic::search::{SearchError, SearchHit, Searcher, SemanticFilters};
@@ -50,6 +51,35 @@ struct QueryFile {
 #[serde(deny_unknown_fields)]
 struct RawQuery {
     text: String,
+    // The first relevant passage, written inline.
+    #[serde(default)]
+    item_key: Option<String>,
+    #[serde(default)]
+    attachment_key: Option<String>,
+    #[serde(default)]
+    pages: Vec<u64>,
+    #[serde(default)]
+    contains: Option<String>,
+    #[serde(default)]
+    grade: Option<u8>,
+    /// Further relevant passages, `[[query.relevant]]`.
+    #[serde(default)]
+    relevant: Vec<RawPassage>,
+    #[serde(default)]
+    kind: Option<String>,
+    /// `false`: the library holds no answer, and the query names no relevant item.
+    #[serde(default = "answerable")]
+    answer: bool,
+    /// The element the answer shows, such as `equation 3`.
+    #[serde(default)]
+    element: Option<String>,
+    #[serde(default)]
+    split: Split,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawPassage {
     #[serde(default)]
     item_key: Option<String>,
     #[serde(default)]
@@ -60,20 +90,67 @@ struct RawQuery {
     #[serde(default)]
     contains: Option<String>,
     #[serde(default)]
-    kind: Option<String>,
-    /// `false`: the library holds no answer, and the query names no relevant item.
-    #[serde(default = "answerable")]
-    answer: bool,
+    grade: Option<u8>,
+}
+
+impl RawPassage {
+    fn is_empty(&self) -> bool {
+        self.item_key.is_none()
+            && self.attachment_key.is_none()
+            && self.pages.is_empty()
+            && self.contains.is_none()
+            && self.grade.is_none()
+    }
 }
 
 const fn answerable() -> bool {
     true
 }
 
-/// One validated query.
+/// Which part of the query file a query belongs to: tune on `dev`, confirm on `test`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum Split {
+    #[default]
+    Dev,
+    Test,
+}
+
+/// The queries `index eval --split` runs.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, clap::ValueEnum)]
+pub(crate) enum Splits {
+    #[default]
+    Dev,
+    Test,
+    All,
+}
+
+impl Splits {
+    /// The queries of these splits, in file order; an error when none is left.
+    pub(crate) fn select(self, queries: Vec<Query>) -> Result<Vec<Query>, EvalError> {
+        let selected: Vec<Query> = queries
+            .into_iter()
+            .filter(|query| match self {
+                Self::Dev => query.split == Split::Dev,
+                Self::Test => query.split == Split::Test,
+                Self::All => true,
+            })
+            .collect();
+        if selected.is_empty() {
+            return Err(EvalError::Invalid(format!("no query is in split {self:?}").to_lowercase()));
+        }
+        Ok(selected)
+    }
+}
+
+/// The grade of a passage that names none.
+const DEFAULT_GRADE: u8 = 1;
+/// The highest grade a passage may have.
+const MAX_GRADE: u8 = 3;
+
+/// A passage that answers a query: where it is, and how well it answers.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Query {
-    pub(crate) text: String,
+pub(crate) struct Passage {
     pub(crate) item_key: Option<String>,
     pub(crate) attachment_key: Option<String>,
     /// The parent item of `attachment_key`, looked up in the index before the queries run, so
@@ -82,14 +159,76 @@ pub(crate) struct Query {
     pub(crate) pages: Vec<u64>,
     /// Whitespace-normalised and lowercased.
     pub(crate) contains: Option<String>,
+    /// 1 (relevant) to 3 (the best answer).
+    pub(crate) grade: u8,
+}
+
+/// The element a query's answer shows: `equation 3` is an equation labelled `3`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ElementRef {
+    pub(crate) kind: RefKind,
+    pub(crate) label: String,
+}
+
+impl ElementRef {
+    fn parse(text: &str) -> Option<Self> {
+        let (kind, label) = text.trim().split_once(char::is_whitespace)?;
+        let kind = match kind.to_lowercase().as_str() {
+            "equation" => RefKind::Equation,
+            "figure" => RefKind::Figure,
+            "table" => RefKind::Table,
+            _ => return None,
+        };
+        let label = label.trim().trim_start_matches('(').trim_end_matches(')').trim();
+        (!label.is_empty()).then(|| Self {
+            kind,
+            label: label.to_owned(),
+        })
+    }
+}
+
+/// One validated query.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Query {
+    /// 1-based position in the file.
+    pub(crate) index: usize,
+    pub(crate) text: String,
+    /// The passages that answer it; empty for an unanswerable query.
+    pub(crate) relevant: Vec<Passage>,
     pub(crate) kind: Option<String>,
     /// Whether the library holds an answer; an unanswerable query is right to return nothing.
     pub(crate) answerable: bool,
+    pub(crate) element: Option<ElementRef>,
+    pub(crate) split: Split,
 }
 
 /// Lowercases and collapses whitespace, for the `contains` comparison.
 fn normalise(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
+}
+
+/// Validates one relevant passage; `Err` holds the message without the query position.
+fn passage(raw: RawPassage) -> Result<Passage, String> {
+    let non_empty = |value: Option<String>| value.filter(|text| !text.trim().is_empty());
+    let (item_key, attachment_key) = (non_empty(raw.item_key), non_empty(raw.attachment_key));
+    if item_key.is_none() && attachment_key.is_none() {
+        return Err("needs `item_key` or `attachment_key`".into());
+    }
+    if raw.pages.is_empty() || raw.pages.contains(&0) {
+        return Err("`pages` must list 1-based page numbers".into());
+    }
+    let grade = raw.grade.unwrap_or(DEFAULT_GRADE);
+    if !(1..=MAX_GRADE).contains(&grade) {
+        return Err(format!("`grade` must be 1 to {MAX_GRADE}"));
+    }
+    Ok(Passage {
+        item_key,
+        attachment_key,
+        parent_item: None,
+        pages: raw.pages,
+        contains: non_empty(raw.contains).map(|text| normalise(&text)),
+        grade,
+    })
 }
 
 /// Parses and validates a query file. Errors name the 1-based query position.
@@ -101,73 +240,134 @@ pub(crate) fn parse_queries(text: &str) -> Result<Vec<Query>, EvalError> {
     file.query
         .into_iter()
         .enumerate()
-        .map(|(position, raw)| {
+        .map(|(position, mut raw)| {
             let invalid = |message: &str| EvalError::Invalid(format!("query {}: {message}", position + 1));
-            let non_empty = |value: Option<String>| value.filter(|text| !text.trim().is_empty());
-            let (item_key, attachment_key) = (non_empty(raw.item_key), non_empty(raw.attachment_key));
+            let inline = RawPassage {
+                item_key: raw.item_key.take(),
+                attachment_key: raw.attachment_key.take(),
+                pages: std::mem::take(&mut raw.pages),
+                contains: raw.contains.take(),
+                grade: raw.grade.take(),
+            };
+            let kind = raw.kind.filter(|text| !text.trim().is_empty());
             if raw.text.trim().is_empty() {
                 return Err(invalid("`text` must not be empty"));
             }
+            let element = match raw.element.filter(|text| !text.trim().is_empty()) {
+                Some(text) => Some(ElementRef::parse(&text).ok_or_else(|| {
+                    invalid("`element` must be `equation`, `figure` or `table` and a label, such as \"equation 3\"")
+                })?),
+                None => None,
+            };
             if !raw.answer {
-                if item_key.is_some() || attachment_key.is_some() || !raw.pages.is_empty() || raw.contains.is_some() {
+                if !inline.is_empty() || !raw.relevant.is_empty() || element.is_some() {
                     return Err(invalid(
-                        "`answer = false` names no relevant item: drop `item_key`, `attachment_key`, `pages` and \
-                         `contains`",
+                        "`answer = false` names no relevant passage: drop `item_key`, `attachment_key`, `pages`, \
+                         `contains`, `grade`, `relevant` and `element`",
                     ));
                 }
                 return Ok(Query {
+                    index: position + 1,
                     text: raw.text,
-                    item_key: None,
-                    attachment_key: None,
-                    parent_item: None,
-                    pages: Vec::new(),
-                    contains: None,
-                    kind: non_empty(raw.kind),
+                    relevant: Vec::new(),
+                    kind,
                     answerable: false,
+                    element: None,
+                    split: raw.split,
                 });
             }
-            if item_key.is_none() && attachment_key.is_none() {
-                return Err(invalid("needs `item_key` or `attachment_key`"));
+            let inline = (!inline.is_empty() || raw.relevant.is_empty()).then_some(inline);
+            let mut relevant = Vec::with_capacity(raw.relevant.len() + 1);
+            if let Some(raw) = inline {
+                relevant.push(passage(raw).map_err(|message| invalid(&message))?);
             }
-            if raw.pages.is_empty() || raw.pages.contains(&0) {
-                return Err(invalid("`pages` must list 1-based page numbers"));
+            for (number, raw) in raw.relevant.into_iter().enumerate() {
+                let passage =
+                    passage(raw).map_err(|message| invalid(&format!("relevant {}: {message}", number + 1)))?;
+                relevant.push(passage);
             }
             Ok(Query {
+                index: position + 1,
                 text: raw.text,
-                item_key,
-                attachment_key,
-                parent_item: None,
-                pages: raw.pages,
-                contains: non_empty(raw.contains).map(|text| normalise(&text)),
-                kind: non_empty(raw.kind),
+                relevant,
+                kind,
                 answerable: true,
+                element,
+                split: raw.split,
             })
         })
         .collect()
 }
 
-/// Whether `hit` is a correct answer; nothing is for an unanswerable query. A chunk hit needs the expected item or attachment (every key
-/// the query names), a page in `pages`, and `contains` in its text when given; a document hit needs
-/// the expected item, or the parent item of the expected attachment.
-pub(crate) fn is_match(query: &Query, hit: &SearchHit) -> bool {
-    if !query.answerable {
-        return false;
-    }
+/// Whether `hit` is in `passage`. A chunk hit needs the passage's item or attachment (every key it
+/// names), a page in `pages`, and `contains` in its text when given. A document hit needs the
+/// passage's item, or the parent item of its attachment.
+fn in_passage(passage: &Passage, hit: &SearchHit) -> bool {
     if hit.level == Level::Document {
-        return query.item_key.as_deref().or(query.parent_item.as_deref()) == Some(hit.item_key.as_str());
+        return passage.item_key.as_deref().or(passage.parent_item.as_deref()) == Some(hit.item_key.as_str());
     }
-    query.item_key.as_deref().is_none_or(|key| key == hit.item_key)
-        && query.attachment_key.as_deref().is_none_or(|key| hit.attachment_key.as_deref() == Some(key))
-        && hit.pages.iter().any(|page| query.pages.contains(page))
-        && query
+    passage.item_key.as_deref().is_none_or(|key| key == hit.item_key)
+        && passage.attachment_key.as_deref().is_none_or(|key| hit.attachment_key.as_deref() == Some(key))
+        && hit.pages.iter().any(|page| passage.pages.contains(page))
+        && passage
             .contains
             .as_deref()
             .is_none_or(|needle| hit.text.as_deref().is_some_and(|text| normalise(text).contains(needle)))
 }
 
+/// Whether `hit` is a correct answer: it is in one of the query's relevant passages. Nothing is for
+/// an unanswerable query.
+pub(crate) fn is_match(query: &Query, hit: &SearchHit) -> bool {
+    query.relevant.iter().any(|passage| in_passage(passage, hit))
+}
+
 /// The 1-based position of the first matching hit.
 pub(crate) fn first_rank(query: &Query, hits: &[SearchHit]) -> Option<usize> {
     hits.iter().position(|hit| is_match(query, hit)).map(|position| position + 1)
+}
+
+/// The cutoff of nDCG and of the element share.
+const TOP: usize = 10;
+
+/// nDCG@10 with graded relevance: a hit gains the grade of the best relevant passage it is in that
+/// no higher hit was credited for (each passage counts once), discounted by `log2(1 + rank)`, and
+/// the sum is divided by that of the passages in grade order. 0 for an unanswerable query.
+pub(crate) fn ndcg_at_10(query: &Query, hits: &[SearchHit]) -> f64 {
+    let discount = |rank: usize| 1.0 / (rank as f64 + 1.0).log2();
+    let mut credited = vec![false; query.relevant.len()];
+    let mut gained = 0.0;
+    for (position, hit) in hits.iter().take(TOP).enumerate() {
+        let best = query
+            .relevant
+            .iter()
+            .enumerate()
+            .filter(|(at, passage)| !credited[*at] && in_passage(passage, hit))
+            .max_by_key(|(_, passage)| passage.grade)
+            .map(|(at, _)| at);
+        if let Some(at) = best {
+            credited[at] = true;
+            gained += f64::from(query.relevant[at].grade) * discount(position + 1);
+        }
+    }
+    let mut grades: Vec<u8> = query.relevant.iter().map(|passage| passage.grade).collect();
+    grades.sort_unstable_by(|a, b| b.cmp(a));
+    let ideal: f64 =
+        grades.iter().take(TOP).enumerate().map(|(position, grade)| f64::from(*grade) * discount(position + 1)).sum();
+    if ideal > 0.0 {
+        gained / ideal
+    } else {
+        0.0
+    }
+}
+
+/// Whether one of the first 10 hits is relevant and lists the query's element among those that
+/// matched; `None` for a query without `element`.
+pub(crate) fn element_found(query: &Query, hits: &[SearchHit]) -> Option<bool> {
+    let wanted = query.element.as_ref()?;
+    Some(hits.iter().take(TOP).any(|hit| {
+        is_match(query, hit)
+            && hit.matched.iter().any(|element| element.kind == wanted.kind && element.labels.contains(&wanted.label))
+    }))
 }
 
 /// The outcome of one query.
@@ -185,6 +385,12 @@ pub(crate) struct QueryResult {
     pub(crate) hits: usize,
     /// Rank of the first matching hit; absent when nothing within the limit matched.
     pub(crate) rank: Option<usize>,
+    /// Graded nDCG@10 of the hits.
+    #[serde(rename = "ndcg@10")]
+    pub(crate) ndcg_at_10: f64,
+    /// Whether a relevant hit within the first 10 shows the query's `element`; absent without one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) element: Option<bool>,
     /// Wall time of the search, in milliseconds.
     pub(crate) latency_ms: f64,
 }
@@ -234,16 +440,30 @@ pub(crate) struct Empty {
     pub(crate) abstained: usize,
 }
 
+/// How often the first 10 hits showed the element a query names.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub(crate) struct ElementShare {
+    /// Answerable queries with an `element`.
+    pub(crate) queries: usize,
+    /// The share of them with a relevant hit within the first 10 that shows the element.
+    #[serde(rename = "found@10")]
+    pub(crate) found_at_10: f64,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub(crate) struct Report {
     pub(crate) profile: String,
     pub(crate) limit: u64,
     /// Over answerable queries only, like MRR and nDCG.
     pub(crate) recall: Recall,
+    /// From the first relevant hit.
     pub(crate) mrr: f64,
-    /// nDCG@10 with one relevant answer per query: `1 / log2(1 + rank)` within the top 10.
+    /// The mean of the queries' graded nDCG@10.
     #[serde(rename = "ndcg@10")]
     pub(crate) ndcg_at_10: f64,
+    /// Absent when no query names an element.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) element: Option<ElementShare>,
     pub(crate) latency: Latency,
     pub(crate) empty: Empty,
     /// Only answerable queries with a `kind` are listed.
@@ -278,9 +498,9 @@ fn latency(queries: &[QueryResult]) -> Latency {
     }
 }
 
-/// Computes recall@1/5/10/20, MRR, nDCG@10 and recall@10 per kind over the answerable queries, the
-/// empty results and the latency. A query without a rank is a miss at every cutoff and adds 0 to
-/// MRR and nDCG.
+/// Computes recall@1/5/10/20, MRR, nDCG@10, the element share and recall@10 per kind over the
+/// answerable queries, the empty results and the latency. A query without a rank is a miss at every
+/// cutoff and adds 0 to MRR.
 pub(crate) fn summarize(queries: Vec<QueryResult>, profile: &str, limit: u64) -> Report {
     let all: Vec<&QueryResult> = queries.iter().filter(|result| result.answer).collect();
     let unanswerable = || queries.iter().filter(|result| !result.answer);
@@ -293,11 +513,12 @@ pub(crate) fn summarize(queries: Vec<QueryResult>, profile: &str, limit: u64) ->
     let total = all.len().max(1) as f64;
     // A float sum of nothing is -0.0; starting from 0.0 keeps an all-miss score at 0.0.
     let mrr = all.iter().filter_map(|result| result.rank).fold(0.0, |sum, rank| sum + 1.0 / rank as f64) / total;
-    let ndcg_at_10 = all
-        .iter()
-        .filter_map(|result| result.rank.filter(|rank| *rank <= 10))
-        .fold(0.0, |sum, rank| sum + 1.0 / (rank as f64 + 1.0).log2())
-        / total;
+    let ndcg_at_10 = all.iter().fold(0.0, |sum, result| sum + result.ndcg_at_10) / total;
+    let elements: Vec<bool> = all.iter().filter_map(|result| result.element).collect();
+    let element = (!elements.is_empty()).then(|| ElementShare {
+        queries: elements.len(),
+        found_at_10: fraction(elements.iter().filter(|found| **found).count(), elements.len()),
+    });
     let mut grouped: BTreeMap<&str, Vec<&QueryResult>> = BTreeMap::new();
     for result in all.iter().copied() {
         if let Some(kind) = &result.kind {
@@ -327,6 +548,7 @@ pub(crate) fn summarize(queries: Vec<QueryResult>, profile: &str, limit: u64) ->
         },
         mrr,
         ndcg_at_10,
+        element,
         latency: latency(&queries),
         empty,
         by_kind,
@@ -426,6 +648,11 @@ pub(crate) fn table(reports: &[Report], prices: &PriceBook) -> String {
     row("recall@20", &|report| format!("{:.3}", report.recall.at_20));
     row("mrr", &|report| format!("{:.3}", report.mrr));
     row("ndcg@10", &|report| format!("{:.3}", report.ndcg_at_10));
+    if let Some(share) = first.element {
+        row(&format!("element@10 ({})", share.queries), &|report| {
+            report.element.map_or_else(|| "-".to_owned(), |share| format!("{:.3}", share.found_at_10))
+        });
+    }
     row("empty answerable", &|report| format!("{}/{}", report.empty.answerable_empty, report.empty.answerable));
     if first.empty.unanswerable > 0 {
         row("abstained", &|report| format!("{}/{}", report.empty.abstained, report.empty.unanswerable));
@@ -459,38 +686,40 @@ pub(crate) async fn run(
     let filters = SemanticFilters::default();
     let weights: Vec<TargetWeight> = (0..queries.len() * profiles.len()).map(TargetWeight::plain).collect();
     progress.planned(&weights);
-    let attachments: Vec<String> = queries.iter().filter_map(|query| query.attachment_key.clone()).collect();
+    let attachments: Vec<String> =
+        queries.iter().flat_map(|query| &query.relevant).filter_map(|passage| passage.attachment_key.clone()).collect();
     let parents = searcher.attachment_parents(profiles, &attachments).await.map_err(EvalError::Parents)?;
-    let queries: Vec<Query> = queries
-        .iter()
-        .map(|query| Query {
-            parent_item: query.attachment_key.as_ref().and_then(|key| parents.get(key).cloned()),
-            ..query.clone()
-        })
-        .collect();
+    let mut queries = queries.to_vec();
+    for passage in queries.iter_mut().flat_map(|query| &mut query.relevant) {
+        passage.parent_item = passage.attachment_key.as_ref().and_then(|key| parents.get(key).cloned());
+    }
     let mut reports = Vec::with_capacity(profiles.len());
     for (round, profile) in profiles.iter().enumerate() {
         let mut results = Vec::with_capacity(queries.len());
         let mut spent = Ledger::default();
         for (position, query) in queries.iter().enumerate() {
             let id = round * queries.len() + position;
-            progress.started(id, &format!("{profile}: query {}: {}", position + 1, safe_text(&query.text)));
+            progress.started(id, &format!("{profile}: query {}: {}", query.index, safe_text(&query.text)));
             let started = Instant::now();
             let searched = searcher.search(&query.text, limit, &filters, Some(profile)).await.map_err(|source| {
                 EvalError::Search {
-                    index: position + 1,
+                    index: query.index,
                     profile: profile.clone(),
                     source,
                 }
             })?;
+            let latency_ms = millis(started.elapsed());
+            let hits = searched.hits;
             results.push(QueryResult {
-                index: position + 1,
+                index: query.index,
                 text: query.text.clone(),
                 kind: query.kind.clone(),
                 answer: query.answerable,
-                hits: searched.hits.len(),
-                rank: first_rank(query, &searched.hits),
-                latency_ms: millis(started.elapsed()),
+                hits: hits.len(),
+                rank: first_rank(query, &hits),
+                ndcg_at_10: ndcg_at_10(query, &hits),
+                element: element_found(query, &hits),
+                latency_ms,
             });
             spent.merge(&searched.spent);
             progress.finished(id, true, None);
@@ -526,6 +755,7 @@ mod tests {
             heading_path: Vec::new(),
             pages: pages.to_vec(),
             text: Some(text.to_owned()),
+            matched: Vec::new(),
             resources: Vec::new(),
             section: None,
             attachments: Vec::new(),
@@ -546,9 +776,10 @@ mod tests {
         )
         .expect("valid");
         assert_eq!(queries.len(), 2);
-        assert_eq!(queries[0].contains.as_deref(), Some("mean value"));
+        assert_eq!(queries[0].relevant[0].contains.as_deref(), Some("mean value"));
         assert_eq!(queries[0].kind.as_deref(), Some("notation"));
-        assert_eq!(queries[1].attachment_key.as_deref(), Some("A1"));
+        assert_eq!(queries[1].relevant[0].attachment_key.as_deref(), Some("A1"));
+        assert_eq!((queries[1].index, queries[1].relevant[0].grade, queries[1].split), (2, 1, Split::Dev));
 
         for (toml, expected) in [
             ("[[query]]\ntext = \"a\"\npages = [1]\n", "query 1: needs `item_key` or `attachment_key`"),
@@ -560,6 +791,13 @@ mod tests {
             ("[[query]]\ntext = \" \"\nitem_key = \"K\"\npages = [1]\n", "query 1: `text`"),
             ("", "no [[query]]"),
             ("[[query]]\ntext = \"a\"\nitem_key = \"K\"\npages = [1]\nfoo = 1\n", "unknown field"),
+            ("[[query]]\ntext = \"a\"\nitem_key = \"K\"\npages = [1]\ngrade = 4\n", "query 1: `grade`"),
+            (
+                "[[query]]\ntext = \"a\"\nitem_key = \"K\"\npages = [1]\n[[query.relevant]]\nitem_key = \"K\"\n",
+                "query 1: relevant 1: `pages`",
+            ),
+            ("[[query]]\ntext = \"a\"\nitem_key = \"K\"\npages = [1]\nelement = \"lemma 2\"\n", "`element`"),
+            ("[[query]]\ntext = \"a\"\nitem_key = \"K\"\npages = [1]\nsplit = \"train\"\n", "unknown variant"),
         ] {
             let error = parse_queries(toml).expect_err(toml).to_string();
             assert!(error.contains(expected), "{error} should contain {expected}");
@@ -595,12 +833,106 @@ mod tests {
         assert!(is_match(&contains, &document("K1")), "a document hit matches on the item alone");
         assert!(!is_match(&contains, &document("K2")));
         assert!(!is_match(&by_attachment, &document("K9")), "the attachment's parent is unknown");
-        let resolved = Query {
-            parent_item: Some("K9".into()),
-            ..by_attachment.clone()
-        };
+        let mut resolved = by_attachment.clone();
+        resolved.relevant[0].parent_item = Some("K9".into());
         assert!(is_match(&resolved, &document("K9")), "the attachment's parent item");
         assert!(!is_match(&resolved, &document("K1")));
+    }
+
+    #[test]
+    fn several_graded_passages_score_graded_ndcg_and_the_first_relevant_rank() {
+        let graded = query(
+            "[[query]]\ntext = \"q\"\nattachment_key = \"A1\"\npages = [2]\ngrade = 3\n\
+             [[query.relevant]]\nattachment_key = \"A1\"\npages = [5]\n\
+             [[query.relevant]]\nitem_key = \"K2\"\npages = [1]\ngrade = 2\n",
+        );
+        assert_eq!(graded.relevant.iter().map(|passage| passage.grade).collect::<Vec<_>>(), [3, 1, 2]);
+        let best = hit("K1", Some("A1"), &[2], "");
+        let weak = hit("K1", Some("A1"), &[5], "");
+        let other = hit("K2", Some("A2"), &[1], "");
+        let miss = hit("K9", None, &[1], "");
+        let discount = |rank: f64| 1.0 / (rank + 1.0).log2();
+        let ideal = 3.0 + 2.0 * discount(2.0) + discount(3.0);
+
+        assert_eq!(first_rank(&graded, &[miss.clone(), weak.clone(), best.clone()]), Some(2), "any relevant passage");
+        assert!((ndcg_at_10(&graded, &[best.clone(), other.clone(), weak.clone()]) - 1.0).abs() < 1e-12);
+        let swapped = ndcg_at_10(&graded, &[weak.clone(), other.clone(), best.clone()]);
+        let expected = (1.0 + 2.0 * discount(2.0) + 3.0 * discount(3.0)) / ideal;
+        assert!((swapped - expected).abs() < 1e-12, "{swapped} != {expected}");
+        let repeated = ndcg_at_10(&graded, &[best.clone(), best.clone(), miss.clone()]);
+        assert!((repeated - 3.0 / ideal).abs() < 1e-12, "a passage counts once: {repeated}");
+
+        let mut eleventh = vec![miss.clone(); 10];
+        eleventh.push(best);
+        assert_eq!(ndcg_at_10(&graded, &eleventh), 0.0, "only the first 10 count");
+        let single = query("[[query]]\ntext = \"q\"\nitem_key = \"K9\"\npages = [1]\n");
+        let at_three = ndcg_at_10(&single, &[weak, other, miss]);
+        assert!((at_three - discount(3.0)).abs() < 1e-12, "one passage: 1 / log2(1 + rank)");
+    }
+
+    #[test]
+    fn the_element_share_counts_relevant_hits_that_show_the_element() {
+        use crate::semantic::search::MatchedElement;
+        let with_element = |label: &str, pages: &[u64]| SearchHit {
+            matched: vec![MatchedElement {
+                kind: RefKind::Equation,
+                labels: vec!["2".into(), label.into()],
+                content: "x".into(),
+                description: None,
+                page: 2,
+                image: None,
+            }],
+            ..hit("K1", Some("A1"), pages, "")
+        };
+        let wanted =
+            query("[[query]]\ntext = \"q\"\nattachment_key = \"A1\"\npages = [2]\nelement = \"Equation (3)\"\n");
+        assert_eq!(
+            wanted.element,
+            Some(ElementRef {
+                kind: RefKind::Equation,
+                label: "3".into()
+            })
+        );
+        assert_eq!(element_found(&wanted, &[with_element("3", &[2])]), Some(true));
+        assert_eq!(element_found(&wanted, &[with_element("4", &[2])]), Some(false), "another equation");
+        assert_eq!(element_found(&wanted, &[with_element("3", &[7])]), Some(false), "not a relevant hit");
+        let plain = query("[[query]]\ntext = \"q\"\nattachment_key = \"A1\"\npages = [2]\n");
+        assert_eq!(element_found(&plain, &[with_element("3", &[2])]), None);
+
+        let mut found = result(1, None, Some(1));
+        found.element = Some(true);
+        let mut missed = result(2, None, Some(1));
+        missed.element = Some(false);
+        let report = summarize(vec![found, missed, result(3, None, Some(1))], "p", 20);
+        assert_eq!(
+            report.element,
+            Some(ElementShare {
+                queries: 2,
+                found_at_10: 0.5
+            })
+        );
+        let table = table(std::slice::from_ref(&report), &PriceBook::default());
+        assert!(table.lines().any(|line| line.split_whitespace().eq(["element@10", "(2)", "0.500"])), "{table}");
+        assert_eq!(summarize(vec![result(1, None, Some(1))], "p", 20).element, None);
+    }
+
+    #[test]
+    fn splits_select_their_queries_in_file_order() {
+        let queries = parse_queries(
+            "[[query]]\ntext = \"a\"\nitem_key = \"K\"\npages = [1]\n\
+             [[query]]\ntext = \"b\"\nitem_key = \"K\"\npages = [1]\nsplit = \"test\"\n\
+             [[query]]\ntext = \"c\"\nanswer = false\nsplit = \"dev\"\n",
+        )
+        .expect("valid");
+        let indexes = |splits: Splits| -> Vec<usize> {
+            splits.select(queries.clone()).expect("some queries").iter().map(|query| query.index).collect()
+        };
+        assert_eq!(indexes(Splits::Dev), [1, 3]);
+        assert_eq!(indexes(Splits::Test), [2], "the file position is kept");
+        assert_eq!(indexes(Splits::All), [1, 2, 3]);
+        let dev_only = parse_queries("[[query]]\ntext = \"a\"\nitem_key = \"K\"\npages = [1]\n").expect("valid");
+        let error = Splits::Test.select(dev_only).expect_err("no test query").to_string();
+        assert!(error.contains("no query is in split test"), "{error}");
     }
 
     #[test]
@@ -625,6 +957,8 @@ mod tests {
             answer: true,
             hits: 20,
             rank,
+            ndcg_at_10: rank.filter(|rank| *rank <= 10).map_or(0.0, |rank| 1.0 / (rank as f64 + 1.0).log2()),
+            element: None,
             latency_ms: index as f64 * 10.0,
         }
     }
@@ -652,6 +986,8 @@ mod tests {
         for toml in [
             "[[query]]\ntext = \"b\"\nanswer = false\nitem_key = \"K1\"\n",
             "[[query]]\ntext = \"b\"\nanswer = false\npages = [1]\n",
+            "[[query]]\ntext = \"b\"\nanswer = false\nelement = \"figure 2\"\n",
+            "[[query]]\ntext = \"b\"\nanswer = false\n[[query.relevant]]\nitem_key = \"K1\"\npages = [1]\n",
         ] {
             let error = parse_queries(toml).expect_err(toml).to_string();
             assert!(error.contains("query 1: `answer = false`"), "{error}");

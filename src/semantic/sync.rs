@@ -29,14 +29,14 @@ use tokio_util::sync::CancellationToken;
 
 use crate::semantic::embedding::{Batch, EmbeddingClient};
 use crate::semantic::embedding_cache::{self, EmbeddingCache, Entry};
-use crate::semantic::enrich::{EnrichStats, Enricher, EnrichmentConfig};
+use crate::semantic::enrich::{EnrichStats, Enricher, EnrichmentConfig, Target};
 use crate::semantic::extract::{
     ExtractPlan, ExtractService, ITEM_NOT_FOUND, Prepared, SelectorUnion, TargetRow, TargetStatus, no_chunks,
 };
 use crate::semantic::index::{self, DocumentFingerprintInputs, FingerprintInputs, IndexStamp};
 use crate::semantic::links::{AttachmentLinks, item_links};
 use crate::semantic::mineru::MineruConfig;
-use crate::semantic::mineru::chunker::{CHUNKER_VERSION, Chunk, ChunkingConfig, chunk_document};
+use crate::semantic::mineru::chunker::{CHUNKER_VERSION, Chunk, ChunkingConfig, Element, chunk_document};
 use crate::semantic::mineru::document;
 use crate::semantic::pages::PageCount;
 use crate::semantic::payload::{attachment_payload, parent_item_payload};
@@ -360,7 +360,7 @@ impl Rebuild {
 pub(crate) struct Settings<'a> {
     pub(crate) library: LibraryIdentity,
     pub(crate) mineru: &'a MineruConfig,
-    /// `None` while `[enrichment]` is absent.
+    /// `None` without `[enrichment.TARGET]` tables.
     pub(crate) enrichment: Option<&'a EnrichmentConfig>,
     pub(crate) profiles: &'a Profiles,
     /// The indexes the run converges: every configured one, or those named by `--index`.
@@ -373,8 +373,26 @@ impl Settings<'_> {
         self.profiles.vectors_of(index).filter(|vector| vector.level() == level).collect()
     }
 
-    fn definitions(&self, index: &IndexConfig, level: Level) -> Vec<Value> {
-        self.vectors_at(index, level).into_iter().map(|vector| self.profiles.definition(vector)).collect()
+    /// The index's attachment-level vectors (chunk and element levels), in configuration order.
+    fn attachment_vectors<'v>(&'v self, index: &'v IndexConfig) -> Vec<&'v VectorConfig> {
+        self.profiles.vectors_of(index).filter(|vector| vector.level().is_attachment()).collect()
+    }
+
+    /// The definitions of the index's document-level vectors.
+    fn document_definitions(&self, index: &IndexConfig) -> Vec<Value> {
+        self.vectors_at(index, Level::Document).into_iter().map(|vector| self.profiles.definition(vector)).collect()
+    }
+
+    /// Whether processing a target needs its result's images: figures described by a vision
+    /// model or embedded by an image vector.
+    fn needs_images(&self) -> bool {
+        self.enrichment.is_some_and(EnrichmentConfig::needs_images)
+            || self.indexes.iter().any(|index| self.profiles.vectors_of(index).any(VectorConfig::is_image))
+    }
+
+    /// The definitions of the index's attachment-level vectors: the attachment fingerprint's input.
+    fn attachment_definitions(&self, index: &IndexConfig) -> Vec<Value> {
+        self.attachment_vectors(index).into_iter().map(|vector| self.profiles.definition(vector)).collect()
     }
 }
 
@@ -410,7 +428,7 @@ pub(crate) enum Mode<'a> {
         /// Clients of the embedding endpoints the selected indexes use, by endpoint name.
         embedders: &'a BTreeMap<String, EmbeddingClient>,
         cache: &'a EmbeddingCache,
-        /// Present when `[enrichment]` is configured.
+        /// Present when an `[enrichment.TARGET]` is configured.
         enricher: Option<&'a Enricher>,
         force: bool,
         /// Rebuild the selection: plan each collection with [`plan_rebuild`] first.
@@ -615,7 +633,7 @@ struct IndexAction {
 
 struct Planned<'a> {
     row: &'a TargetRow,
-    /// Only indexes with chunk-level vectors.
+    /// Only indexes with attachment-level vectors.
     indexes: Vec<IndexAction>,
 }
 
@@ -706,7 +724,7 @@ pub(crate) fn classify_targets<'a>(
         documents: Vec::new(),
     };
     let chunk_definitions: Vec<Vec<Value>> =
-        settings.indexes.iter().map(|index| settings.definitions(index, Level::Chunk)).collect();
+        settings.indexes.iter().map(|index| settings.attachment_definitions(index)).collect();
     for row in &plan.rows {
         let Some(prepared) = &row.prepared else {
             // Rows without a key come from failed listings or lookups; the rest are skipped.
@@ -762,7 +780,7 @@ pub(crate) fn classify_targets<'a>(
             (all && has_chunks)
                 .then(|| plan_deletions(&selection.attachments, &state.attachments, selection.complete, force)),
         );
-        let definitions = settings.definitions(config, Level::Document);
+        let definitions = settings.document_definitions(config);
         if !definitions.is_empty() {
             classification.documents.push(plan_documents(plan, state, settings, position, definitions, all, force));
         }
@@ -1373,17 +1391,42 @@ impl Vectors<'_> {
         };
         let endpoint = self.settings.profiles.embeddings.get(embedding).context("undefined embedding endpoint")?;
         let client = self.embedders.get(embedding).with_context(|| format!("no client for embeddings.{embedding}"))?;
+        // An image vector's inputs are data URLs, embedded without the document prefix.
+        let (images, prefix) = (vector.is_image(), endpoint.document_prefix.as_str());
         let texts: Vec<Vec<String>> = groups
             .iter()
-            .map(|group| group.iter().flatten().map(|text| format!("{}{text}", endpoint.document_prefix)).collect())
+            .map(|group| {
+                group
+                    .iter()
+                    .flatten()
+                    .map(|text| {
+                        if images {
+                            text.clone()
+                        } else {
+                            format!("{prefix}{text}")
+                        }
+                    })
+                    .collect()
+            })
             .collect();
         let vector_id = embedding_cache::vector_id(&endpoint.identity());
-        let (entries, spent) = embed_cached(self.cache, &vector_id, client, texts, progress).await?;
+        let (entries, spent) = embed_cached(self.cache, &vector_id, client, texts, images, progress).await?;
         let values = groups
             .into_iter()
             .zip(entries)
             .map(|(group, entry)| {
-                let mut computed = entry.vectors.into_iter().zip(entry.usage);
+                let mut computed = entry.vectors.into_iter().zip(entry.usage.into_iter().map(|usage| {
+                    // The cache keeps one token count; an image vector's are image tokens.
+                    if images {
+                        VectorUsage {
+                            tokens: None,
+                            image_tokens: usage.tokens.or(usage.image_tokens),
+                            cost: usage.cost,
+                        }
+                    } else {
+                        usage
+                    }
+                }));
                 group
                     .into_iter()
                     .map(|text| {
@@ -1396,14 +1439,15 @@ impl Vectors<'_> {
     }
 }
 
-/// Dense vectors and their usage for each group of texts: from the cache, else from the endpoint
-/// (one batched call for every missing group), then cached; with what the call spent. A cache
-/// write failure only costs a later call.
+/// Dense vectors and their usage for each group of texts (of image data URLs when `images`): from
+/// the cache, else from the endpoint (one batched call for every missing group), then cached; with
+/// what the call spent. A cache write failure only costs a later call.
 async fn embed_cached(
     cache: &EmbeddingCache,
     vector_id: &str,
     client: &EmbeddingClient,
     groups: Vec<Vec<String>>,
+    images: bool,
     progress: &(dyn Fn(Batch) + Sync),
 ) -> anyhow::Result<(Vec<Entry>, Tally)> {
     let ids: Vec<String> = groups.iter().map(|group| embedding_cache::content_id(group)).collect();
@@ -1434,7 +1478,11 @@ async fn embed_cached(
         return Ok((lookup.into_iter().flatten().collect(), Tally::default()));
     }
     let texts: Vec<String> = missing.iter().flat_map(|at| groups[*at].iter().cloned()).collect();
-    let embedded = client.embed_with(&texts, progress).await?;
+    let embedded = if images {
+        client.embed_images(&texts, progress).await?
+    } else {
+        client.embed_with(&texts, progress).await?
+    };
     let mut fresh = embedded.vectors.into_iter().zip(embedded.shares);
     let mut results = lookup;
     let mut written = Vec::new();
@@ -1504,6 +1552,7 @@ impl Composer<'_> {
         &self,
         id: TargetId,
         structured: Vec<u8>,
+        images: &BTreeMap<String, Vec<u8>>,
         target: &TargetContext<'_>,
         indexes: &[&'i IndexAction],
     ) -> anyhow::Result<(Vec<(&'i IndexAction, anyhow::Result<Vec<Point>>)>, Option<EnrichStats>)> {
@@ -1529,7 +1578,7 @@ impl Composer<'_> {
         let mut results = Vec::new();
         let mut enrichment: Option<EnrichStats> = None;
         for ((_, members), mut chunks) in chunkings.into_iter().zip(chunk_sets) {
-            let prepared: anyhow::Result<Vec<Option<EnrichmentUsage>>> = async {
+            let prepared: anyhow::Result<Vec<BTreeMap<Target, EnrichmentUsage>>> = async {
                 if chunks.is_empty() {
                     // Leaves the attachment's existing points untouched.
                     return Err(no_chunks(self.settings.mineru).into());
@@ -1539,21 +1588,29 @@ impl Composer<'_> {
                     return Ok(Vec::new());
                 };
                 progress.stage(id, Stage::Enrich);
-                let enriched =
-                    enricher.enrich(target.title, &mut chunks, id, progress).await.context("enrichment failed")?;
+                let enriched = enricher
+                    .enrich(target.title, &mut chunks, images, id, progress)
+                    .await
+                    .context("enrichment failed")?;
                 let total = enrichment.get_or_insert_default();
                 total.requests += enriched.stats.requests;
                 total.cache_hits += enriched.stats.cache_hits;
                 // Indexes sharing a chunking share its enrichment: it is spent for the first.
                 if let (Some(first), Some(config)) = (members.first(), self.settings.enrichment) {
-                    let key = Key {
-                        index: Some(self.settings.indexes[first.index].name.clone()),
-                        kind: Kind::Enrichment,
-                        endpoint: crate::config::ENRICHMENT_ENDPOINT.to_owned(),
-                        model: config.model.clone(),
-                        ..Key::default()
-                    };
-                    self.record(key, &enriched.spent);
+                    for (target, spent) in &enriched.spent {
+                        let Some(model) = config.targets.get(target).map(|target| &target.model) else {
+                            continue;
+                        };
+                        let key = Key {
+                            index: Some(self.settings.indexes[first.index].name.clone()),
+                            vector: Some(target.as_str().to_owned()),
+                            kind: Kind::Enrichment,
+                            endpoint: model.name.clone(),
+                            model: model.model.clone(),
+                            ..Key::default()
+                        };
+                        self.record(key, spent);
+                    }
                 }
                 Ok(enriched.usage)
             }
@@ -1567,32 +1624,54 @@ impl Composer<'_> {
                 }
             };
             for index in members {
-                let points =
-                    self.points(id, index, &chunks, &enrichment_usage, producer_version.as_deref(), target).await;
+                let points = self
+                    .points(id, index, &chunks, images, &enrichment_usage, producer_version.as_deref(), target)
+                    .await;
                 results.push((index, points));
             }
         }
         Ok((results, enrichment))
     }
 
-    /// One index's points for a target's chunks. A chunk whose every vector selects nothing gets
-    /// no point. `enrichment` is what each chunk's enrichment cost (empty without enrichment).
+    /// One index's points for a target: a point per chunk and per element (equation, figure,
+    /// table) that one of the index's vectors embeds; one whose every vector selects nothing gets
+    /// no point. `images` are the result's images, for image vectors. `enrichment` is what each
+    /// chunk's enrichment cost (empty without enrichment); a chunk's element descriptions count
+    /// for it.
+    #[allow(clippy::too_many_arguments)]
     async fn points(
         &self,
         id: TargetId,
         index: &IndexAction,
         chunks: &[Chunk],
-        enrichment: &[Option<EnrichmentUsage>],
+        images: &BTreeMap<String, Vec<u8>>,
+        enrichment: &[BTreeMap<Target, EnrichmentUsage>],
         producer_version: Option<&str>,
         target: &TargetContext<'_>,
     ) -> anyhow::Result<Vec<Point>> {
         let progress = self.progress;
         let config = &self.settings.indexes[index.index];
-        let mut values: Vec<Valued> = vec![Valued::default(); chunks.len()];
+        let vectors = self.settings.attachment_vectors(config);
+        let mut sources: Vec<Source<'_>> = chunks.iter().map(Source::Chunk).collect();
+        if vectors.iter().any(|vector| vector.level().is_element()) {
+            sources.extend(
+                chunks
+                    .iter()
+                    .flat_map(|chunk| chunk.elements.iter().map(move |element| Source::Element(chunk, element))),
+            );
+        }
+        let mut values: Vec<Valued> = vec![Valued::default(); sources.len()];
         progress.stage(id, Stage::Embed);
-        for vector in self.settings.vectors_at(config, Level::Chunk) {
-            let texts: Vec<Option<String>> =
-                chunks.iter().map(|chunk| vector.chunk_text(target.title, target.abstract_note(), chunk)).collect();
+        for vector in vectors {
+            let (title, abstract_note) = (target.title, target.abstract_note());
+            let texts: Vec<Option<String>> = sources
+                .iter()
+                .map(|source| match source {
+                    Source::Chunk(chunk) => vector.chunk_text(title, abstract_note, chunk),
+                    Source::Element(_, element) if vector.is_image() => vector.image_input(element, images),
+                    Source::Element(chunk, element) => vector.element_text(title, abstract_note, chunk, element),
+                })
+                .collect();
             if let VectorKind::Dense {
                 embedding,
             } = &vector.kind
@@ -1614,39 +1693,61 @@ impl Composer<'_> {
             }
         }
         let indexed_at = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
-        Ok(chunks
+        let library = self.settings.library;
+        let fingerprint = index.fingerprint.as_str();
+        Ok(sources
             .iter()
-            .enumerate()
             .zip(values)
             .filter(|(_, valued)| !valued.vectors.is_empty())
-            .map(|((position, chunk), valued)| {
-                let usage = usage::point_usage(&valued.usage, enrichment.get(position).and_then(Option::as_ref));
+            .map(|(source, valued)| {
+                let spent = match source {
+                    Source::Chunk(chunk) => enrichment.get(chunk.ordinal),
+                    Source::Element(..) => None,
+                };
+                let usage = usage::point_usage(&valued.usage, spent.unwrap_or(&BTreeMap::new()));
+                let (Source::Chunk(chunk) | Source::Element(chunk, _)) = source;
+                // An element belongs to the chunk holding it: one group key for both.
+                let chunk_id = index::point_id(library, target.attachment_key, fingerprint, chunk.ordinal);
                 let stamp = IndexStamp {
-                    fingerprint: &index.fingerprint,
+                    fingerprint,
                     indexed_at: &indexed_at,
                     usage: &usage,
+                    chunk_id: Some(&chunk_id),
+                };
+                let (parent, attachment, links) = (target.parent_item, &target.attachment, target.links);
+                let (id, payload) = match source {
+                    Source::Chunk(chunk) => (
+                        chunk_id.clone(),
+                        index::compose_payload(
+                            parent,
+                            attachment,
+                            links,
+                            chunk,
+                            chunks.len(),
+                            producer_version,
+                            &stamp,
+                        ),
+                    ),
+                    Source::Element(chunk, element) => (
+                        index::element_point_id(library, target.attachment_key, fingerprint, element.ordinal),
+                        index::compose_element_payload(parent, attachment, links, chunk, element, &stamp),
+                    ),
                 };
                 Point {
-                    id: index::point_id(
-                        self.settings.library,
-                        target.attachment_key,
-                        &index.fingerprint,
-                        chunk.ordinal,
-                    ),
-                    payload: index::compose_payload(
-                        target.parent_item,
-                        &target.attachment,
-                        target.links,
-                        chunk,
-                        chunks.len(),
-                        producer_version,
-                        &stamp,
-                    ),
+                    id,
+                    payload,
                     vectors: valued.vectors,
                 }
             })
             .collect())
     }
+}
+
+/// What one attachment-level point is made from.
+enum Source<'a> {
+    Chunk(&'a Chunk),
+    /// An element and the chunk holding it.
+    Element(&'a Chunk, &'a Element),
 }
 
 /// One point's vector values and their usage, by vector name.
@@ -1769,7 +1870,12 @@ impl<S: IndexingSource> Run<'_, S> {
             let embedded = async {
                 progress.stage(id, Stage::Read);
                 let structured = self.service.read_cached(prepared).await?;
-                self.composer.embed(id, structured, &target, &embedding).await
+                let images = if self.settings.needs_images() {
+                    self.service.read_cached_images(prepared).await?
+                } else {
+                    BTreeMap::new()
+                };
+                self.composer.embed(id, structured, &images, &target, &embedding).await
             };
             tokio::select! {
                 embedded = embedded => embedded?,
@@ -1834,7 +1940,7 @@ impl<S: IndexingSource> Run<'_, S> {
             .zip(values)
             .filter(|(_, valued)| !valued.vectors.is_empty())
             .map(|(target, valued)| {
-                let usage = usage::point_usage(&valued.usage, None);
+                let usage = usage::point_usage(&valued.usage, &BTreeMap::new());
                 Point {
                     id: index::document_point_id(self.settings.library, &target.key, &target.fingerprint),
                     payload: index::compose_document_payload(
@@ -1844,6 +1950,7 @@ impl<S: IndexingSource> Run<'_, S> {
                             fingerprint: &target.fingerprint,
                             indexed_at: &indexed_at,
                             usage: &usage,
+                            chunk_id: None,
                         },
                     ),
                     vectors: valued.vectors,
@@ -2381,6 +2488,15 @@ mod tests {
         /// Chunks and embeds the fixture for both indexes; returns each index's points and what the
         /// requests spent.
         async fn embed(fixture: &Fixture, progress: &dyn Progress) -> (Vec<anyhow::Result<Vec<Point>>>, Ledger) {
+            embed_document(fixture, STRUCTURED, progress).await
+        }
+
+        /// Chunks and embeds a document for every index of the fixture.
+        async fn embed_document(
+            fixture: &Fixture,
+            structured: &[u8],
+            progress: &dyn Progress,
+        ) -> (Vec<anyhow::Result<Vec<Point>>>, Ledger) {
             let settings = fixture.settings();
             let parent_item = json!({"key": "PARENT01", "version": 1, "title": "A Paper"});
             let links = AttachmentLinks::new(settings.library, "PARENT01", "ABCD2345");
@@ -2410,11 +2526,64 @@ mod tests {
                 progress,
                 spent: Mutex::default(),
             };
-            let (results, enrichment) =
-                composer.embed(0, STRUCTURED.to_vec(), &target, &indexes).await.expect("chunking succeeds");
+            let (results, enrichment) = composer
+                .embed(0, structured.to_vec(), &BTreeMap::new(), &target, &indexes)
+                .await
+                .expect("chunking succeeds");
             assert!(enrichment.is_none());
             let spent = composer.spent.into_inner().expect("lock");
             (results.into_iter().map(|(_, points)| points).collect(), spent)
+        }
+
+        #[tokio::test]
+        async fn element_points_sit_next_to_the_chunks_they_come_from() {
+            const STANDARD: &[u8] = include_bytes!("mineru/fixtures/standard_structured_content.json");
+            let server = MockServer::start();
+            let mut fixture = Fixture::new(&server);
+            let bm25 = |name: &str, composition: Composition| {
+                let vector = VectorConfig {
+                    name: name.into(),
+                    kind: VectorKind::Bm25(Bm25Config::default()),
+                    composition,
+                };
+                (name.to_owned(), vector)
+            };
+            let element = |level: Level| Composition::Element {
+                level,
+                parts: vec![crate::semantic::profiles::ElementPart::Content],
+                context: vec![ContextPart::Headings],
+            };
+            fixture
+                .profiles
+                .vectors
+                .extend([bm25("equations", element(Level::Equation)), bm25("figures", element(Level::Figure))]);
+            fixture.indexes.truncate(1);
+            fixture.indexes[0].vectors = ["keywords", "equations", "figures"].map(str::to_owned).to_vec();
+            let (results, spent) = embed_document(&fixture, STANDARD, &NoProgress).await;
+            assert!(spent.entries.is_empty(), "BM25 only");
+            let points = results.into_iter().next().expect("one index").expect("points");
+            let level = |point: &Point| point.payload["index"]["level"].as_str().unwrap_or_default().to_owned();
+            let count = |wanted: &str| points.iter().filter(|point| level(point) == wanted).count();
+            assert_eq!((count("equation"), count("figure")), (11, 2), "two adjoining equations are one run");
+            let chunks = chunk_document(&document::parse(STANDARD).expect("parses"), &ChunkingConfig::default());
+            assert_eq!(count("chunk"), chunks.len());
+            let by_id: BTreeMap<&str, &Point> = points.iter().map(|point| (point.id.as_str(), point)).collect();
+            for point in points.iter().filter(|point| level(point) == "chunk") {
+                assert_eq!(point.payload["index"]["chunk_id"].as_str(), Some(point.id.as_str()), "its own ID");
+            }
+            for point in points.iter().filter(|point| level(point) == "equation") {
+                let element = &point.payload["element"];
+                let chunk_id = point.payload["index"]["chunk_id"].as_str().expect("a chunk ID");
+                let holder = by_id.get(chunk_id).map(|chunk| &chunk.payload["chunk"]["text"]);
+                let first = element["content"].as_str().and_then(|latex| latex.lines().next()).expect("content");
+                assert!(
+                    holder.and_then(Value::as_str).is_some_and(|text| text.contains(first)),
+                    "the chunk point holds {first}"
+                );
+                assert_eq!(point.vectors.keys().collect::<Vec<_>>(), ["equations"], "only its level's vectors");
+            }
+            let ids: BTreeSet<&str> = points.iter().map(|point| point.id.as_str()).collect();
+            assert_eq!(ids.len(), points.len(), "point IDs are distinct across levels");
         }
 
         #[tokio::test]

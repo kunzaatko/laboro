@@ -9,11 +9,11 @@
 use serde::{Deserialize, Serialize};
 
 use super::document::Document;
-use super::references::{Labels, Reference};
+use super::references::{Labels, RefKind, Reference};
 use super::units::{self, Kind, Meta, Section, UNIT_SEPARATOR};
 
 /// Bumped whenever chunk boundaries or chunk contents change.
-pub(crate) const CHUNKER_VERSION: &str = "4";
+pub(crate) const CHUNKER_VERSION: &str = "5";
 
 /// What to do with bibliography blocks (`ref_text` and sections under a bibliography heading).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -82,6 +82,80 @@ impl ChunkUnit {
     }
 }
 
+/// One display-equation run, figure or table of a document: the element points' source. Built by
+/// the chunker from the same blocks as its units, so an element and the chunk holding it agree.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Element {
+    pub(crate) kind: RefKind,
+    /// The equation tags of a run, or the `Figure N`/`Table N` number of a caption, as references
+    /// use them (without parentheses); empty when unnumbered.
+    pub(crate) labels: Vec<String>,
+    /// The LaTeX of an equation run, one block per line; the captions (and footnotes) of a figure;
+    /// a table's caption, Markdown rows and footnotes. Never empty.
+    pub(crate) content: String,
+    /// What the element starts with in its chunk's text: `$$LaTeX$$` of a run's first block, or
+    /// the first line of a figure's or table's content.
+    pub(crate) anchor: String,
+    /// The text just before the element in its chunk, from the last sentence boundary, at most
+    /// [`PRECEDING_CHARS`] characters; empty at the start of a chunk.
+    pub(crate) preceding: String,
+    /// The result-ZIP entry of its image, when it has one.
+    pub(crate) image: Option<String>,
+    /// 1-based page.
+    pub(crate) page: u32,
+    pub(crate) bbox: Option<[f64; 4]>,
+    /// 0-based index among the document's elements.
+    pub(crate) ordinal: usize,
+    /// The ordinal of the chunk that holds it (the first one, for a split table).
+    pub(crate) chunk_ordinal: usize,
+    /// LLM-written description; set by enrichment, never by the chunker.
+    pub(crate) description: Option<String>,
+}
+
+/// The longest [`Element::preceding`], in characters.
+pub(crate) const PRECEDING_CHARS: usize = 300;
+
+impl Element {
+    /// The heading of the element: `Equation (3)`, `Equations (3), (4)`, `Figure 2`, `Table 1`, or
+    /// the kind alone.
+    pub(crate) fn heading(&self) -> String {
+        let numbers = |open: &str, close: &str| {
+            self.labels.iter().map(|label| format!("{open}{label}{close}")).collect::<Vec<_>>().join(", ")
+        };
+        match (self.kind, self.labels.len()) {
+            (RefKind::Equation, 0) => "Equation".to_owned(),
+            (RefKind::Equation, 1) => format!("Equation {}", numbers("(", ")")),
+            (RefKind::Equation, _) => format!("Equations {}", numbers("(", ")")),
+            (RefKind::Figure, 0) => "Figure".to_owned(),
+            (RefKind::Figure, _) => format!("Figure {}", numbers("", "")),
+            (RefKind::Table, 0) => "Table".to_owned(),
+            (RefKind::Table, _) => format!("Table {}", numbers("", "")),
+        }
+    }
+}
+
+/// The text of `text` before `anchor`, from the last paragraph and sentence boundary, at most
+/// [`PRECEDING_CHARS`] characters (cut at a word); empty when `anchor` is not in `text` or starts it.
+fn preceding(text: &str, anchor: &str) -> String {
+    let Some(at) = text.find(anchor).filter(|_| !anchor.is_empty()) else {
+        return String::new();
+    };
+    let before = text[..at].trim_end();
+    let paragraph = before.rsplit(UNIT_SEPARATOR).next().unwrap_or_default();
+    let sentence = sentences(paragraph).last().copied().unwrap_or_default().trim();
+    let count = sentence.chars().count();
+    if count <= PRECEDING_CHARS {
+        return sentence.to_owned();
+    }
+    let start = sentence.char_indices().nth(count - PRECEDING_CHARS).map_or(0, |(index, _)| index);
+    let tail = &sentence[start..];
+    // Start at a word: drop the cut word unless the cut fell on a space.
+    match tail.split_once(char::is_whitespace) {
+        Some((_, rest)) if !sentence[..start].ends_with(char::is_whitespace) => rest.trim_start().to_owned(),
+        _ => tail.trim_start().to_owned(),
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Chunk {
     pub(crate) text: String,
@@ -103,6 +177,8 @@ pub(crate) struct Chunk {
     /// The units `text` is made of, with the block type of every part: `text` is their texts
     /// joined by [`UNIT_SEPARATOR`].
     pub(crate) units: Vec<ChunkUnit>,
+    /// The display equations, figures and tables the chunk holds (first met in this chunk).
+    pub(crate) elements: Vec<Element>,
 }
 
 impl Chunk {
@@ -122,6 +198,7 @@ impl Chunk {
 pub(crate) fn chunk_document(document: &Document, config: &ChunkingConfig) -> Vec<Chunk> {
     let labels = Labels::collect(document);
     let mut chunks: Vec<Chunk> = Vec::new();
+    let mut seen: Vec<Element> = Vec::new();
     for section in units::build_sections(document, config) {
         for packed in pack(&section, config) {
             let text = packed
@@ -130,6 +207,20 @@ pub(crate) fn chunk_document(document: &Document, config: &ChunkingConfig) -> Ve
                 .map(|unit| unit.text_where(&|_| true).unwrap_or_default())
                 .collect::<Vec<_>>()
                 .join(UNIT_SEPARATOR);
+            let bibliography = packed.bibliography || section.bibliography;
+            let mut elements = Vec::new();
+            for element in packed.meta.elements {
+                // Bibliography chunks hold no elements.
+                if !bibliography && !seen.contains(&element) {
+                    seen.push(element.clone());
+                    elements.push(Element {
+                        ordinal: seen.len() - 1,
+                        chunk_ordinal: chunks.len(),
+                        preceding: preceding(&text, &element.anchor),
+                        ..element
+                    });
+                }
+            }
             let references = labels.resolve(&text, &packed.meta.defines);
             chunks.push(Chunk {
                 text,
@@ -139,10 +230,11 @@ pub(crate) fn chunk_document(document: &Document, config: &ChunkingConfig) -> Ve
                 boxes: packed.meta.boxes,
                 images: packed.meta.images,
                 ordinal: chunks.len(),
-                bibliography: packed.bibliography || section.bibliography,
+                bibliography,
                 references,
                 enrichment: None,
                 units: packed.units,
+                elements,
             });
         }
     }
@@ -938,6 +1030,14 @@ mod tests {
                     "bibliography": chunk.bibliography,
                     "references": chunk.references,
                     "text": chunk.text.chars().take(text_chars).collect::<String>(),
+                    "elements": chunk.elements.iter().map(|element| serde_json::json!({
+                        "ordinal": element.ordinal,
+                        "kind": element.kind,
+                        "labels": element.labels,
+                        "page": element.page,
+                        "image": element.image,
+                        "content": element.content.chars().take(text_chars).collect::<String>(),
+                    })).collect::<Vec<_>>(),
                 })
             })
             .collect();
@@ -1011,6 +1111,128 @@ mod tests {
             "synthetic-math-document",
             summary(&chunk_document(&synthetic, &ChunkingConfig::default()), 400)
         );
+    }
+
+    // --- elements ---
+
+    #[test]
+    fn display_equations_figures_and_tables_become_elements_of_their_chunk() {
+        let chunks = chunk_document(
+            &document(vec![
+                page(0, vec![heading("1 Intro"), text("Intro text.")]),
+                page(
+                    1,
+                    vec![
+                        heading("2 Model"),
+                        text("The loss is defined as"),
+                        block("equation", "L = \\sum_i (y_i - f(x_i))^2 \\tag{3}"),
+                        text("where f is the model."),
+                        block("equation", ""),
+                        captioned("table", "<table><tr><td>a</td><td>b</td></tr></table>", &["Table 2. Errors."], None),
+                    ],
+                ),
+            ]),
+            &ChunkingConfig::default(),
+        );
+        let elements: Vec<&Element> = chunks.iter().flat_map(|chunk| &chunk.elements).collect();
+        assert_eq!(elements.len(), 2, "an equation without LaTeX is no element: {elements:?}");
+        let equation = elements[0];
+        assert_eq!(
+            (equation.kind, equation.labels.as_slice(), equation.page),
+            (RefKind::Equation, &["3".to_owned()][..], 2)
+        );
+        assert_eq!(equation.content, "L = \\sum_i (y_i - f(x_i))^2 \\tag{3}");
+        assert_eq!(equation.preceding, "The loss is defined as", "the sentence that introduces it");
+        let holder = &chunks[equation.chunk_ordinal];
+        assert!(holder.text.contains("$$L = ") && holder.elements.contains(equation), "the chunk holds it");
+        let table = elements[1];
+        assert_eq!((table.kind, table.labels.as_slice(), table.ordinal), (RefKind::Table, &["2".to_owned()][..], 1));
+        assert_eq!(table.preceding, "", "a table chunk starts with its table");
+        assert!(table.content.starts_with("Table 2. Errors.\n") && table.content.contains("| a | b |"));
+        assert_eq!(chunks[table.chunk_ordinal].text, table.content, "a table chunk is its element");
+    }
+
+    #[test]
+    fn panels_join_the_labelled_figure_and_captionless_images_are_no_elements() {
+        let image = |captions: &[&str], source: &str| captioned("image", "", captions, Some(source));
+        let chunks = chunks(vec![
+            text("Body."),
+            image(&[], "images/panel.jpg"),
+            image(&["(a)"], "images/a.jpg"),
+            image(&["(b)"], "images/b.jpg"),
+            image(&["Figure 4. Both panels."], "images/whole.jpg"),
+            image(&["Figure 5. Another figure."], "images/five.jpg"),
+        ]);
+        let figures: Vec<(Vec<String>, &str, Option<&str>)> = chunks
+            .iter()
+            .flat_map(|chunk| &chunk.elements)
+            .map(|figure| (figure.labels.clone(), figure.content.as_str(), figure.image.as_deref()))
+            .collect();
+        assert_eq!(
+            figures,
+            [
+                (vec!["4".to_owned()], "(a)\n(b)\nFigure 4. Both panels.", Some("images/whole.jpg")),
+                (vec!["5".to_owned()], "Figure 5. Another figure.", Some("images/five.jpg")),
+            ]
+        );
+    }
+
+    #[test]
+    fn consecutive_display_equations_are_one_run_with_their_labels() {
+        let chunks = chunks(vec![
+            text("We minimise the error. The system reads"),
+            block("equation", "a = b \\tag{1}"),
+            block("equation", "c = d \\tag{2}"),
+            text("where a is given, and"),
+            block("equation", "e = f \\tag{3}"),
+        ]);
+        let runs: Vec<(&str, Vec<String>, &str)> = chunks
+            .iter()
+            .flat_map(|chunk| &chunk.elements)
+            .map(|run| (run.content.as_str(), run.labels.clone(), run.preceding.as_str()))
+            .collect();
+        assert_eq!(
+            runs,
+            [
+                ("a = b \\tag{1}\nc = d \\tag{2}", vec!["1".to_owned(), "2".to_owned()], "The system reads"),
+                ("e = f \\tag{3}", vec!["3".to_owned()], "where a is given, and"),
+            ],
+            "text between equations ends a run"
+        );
+    }
+
+    #[test]
+    fn the_preceding_text_starts_at_a_sentence_and_keeps_at_most_300_characters() {
+        let long = "word ".repeat(100);
+        let text = format!("First sentence. {long}ends here\n\n$$x$$");
+        let kept = preceding(&text, "$$x$$");
+        assert!(kept.ends_with("ends here") && kept.chars().count() <= PRECEDING_CHARS, "{kept}");
+        assert!(kept.starts_with("word "), "starts at a word: {kept}");
+        assert_eq!(preceding("Done. Then\n\n$$x$$", "$$x$$"), "Then", "the last paragraph's last sentence");
+        assert_eq!(preceding("$$x$$ and more", "$$x$$"), "", "at the start of the chunk");
+        assert_eq!(preceding("no anchor here", "$$x$$"), "");
+    }
+
+    #[test]
+    fn bibliography_chunks_hold_no_elements() {
+        let chunks = chunks(vec![
+            heading("References"),
+            captioned("table", "<table><tr><td>a</td></tr></table>", &["Table 9. Cited."], None),
+        ]);
+        assert!(chunks.iter().all(|chunk| chunk.bibliography && chunk.elements.is_empty()), "{chunks:?}");
+    }
+
+    #[test]
+    fn a_split_table_is_one_element_of_its_first_piece() {
+        let rows: String = (0..40).map(|row| format!("<tr><td>row {row}</td><td>{row}</td></tr>")).collect();
+        let chunks = chunks_with(
+            vec![captioned("table", &format!("<table>{rows}</table>"), &["Table 1. Long."], None)],
+            &small(200, 300),
+        );
+        assert!(chunks.len() > 1, "the table is split");
+        assert_eq!(chunks.iter().map(|chunk| chunk.elements.len()).collect::<Vec<_>>()[0], 1);
+        assert!(chunks[1..].iter().all(|chunk| chunk.elements.is_empty()));
+        assert!(chunks[0].elements[0].content.contains("row 39"), "the element is the whole table");
     }
 
     /// Every block type a chunk's parts carry.

@@ -148,8 +148,9 @@ pub(crate) struct IndexCost {
     pub(crate) points_without_usage: u64,
     /// Dense vectors, by name.
     pub(crate) vectors: BTreeMap<String, VectorCost>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) enrichment: Option<EnrichmentCost>,
+    /// Enrichment targets, by name.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) enrichment: BTreeMap<String, EnrichmentCost>,
     /// What the recorded usage cost; null when a price or a count is missing.
     pub(crate) cost: Option<f64>,
     pub(crate) estimate: ScopeEstimate,
@@ -190,9 +191,11 @@ pub(crate) struct VectorCost {
     pub(crate) estimate: Option<Estimate>,
 }
 
-/// The recorded enrichment usage and estimate.
+/// The recorded usage and estimate of one enrichment target.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub(crate) struct EnrichmentCost {
+    /// The `[models.NAME]` name.
+    pub(crate) endpoint: String,
     pub(crate) model: String,
     /// Chunk points that record enrichment usage.
     pub(crate) points: u64,
@@ -253,7 +256,7 @@ fn known_tokens(tally: &Tally) -> Option<u64> {
 pub(crate) fn index_cost(
     profiles: &Profiles,
     index: &IndexConfig,
-    enrichment_model: Option<&str>,
+    enrichment: Option<&enrich::EnrichmentConfig>,
     recorded: &Recorded,
     remaining: &Remaining,
     prices: &PriceBook,
@@ -281,9 +284,10 @@ pub(crate) fn index_cost(
             continue;
         };
         let level = vector.level();
-        let source = match level {
-            Level::Chunk => &recorded.chunk_vectors,
-            Level::Document => &recorded.document_vectors,
+        let source = if level.is_attachment() {
+            &recorded.chunk_vectors
+        } else {
+            &recorded.document_vectors
         };
         let tally = source.get(&vector.name).copied().unwrap_or_default();
         let key = Key {
@@ -295,9 +299,10 @@ pub(crate) fn index_cost(
         let points = tally.total().requests;
         let tokens = known_tokens(&tally);
         let cost = part_cost(points, &key, &tally);
-        let (basis, units) = match level {
-            Level::Chunk => (pages, remaining.pages),
-            Level::Document => (recorded.documents, remaining.documents as u64),
+        let (basis, units) = if level.is_attachment() {
+            (pages, remaining.pages)
+        } else {
+            (recorded.documents, remaining.documents as u64)
         };
         let rate = tokens.and_then(|tokens| scale(tokens as f64, basis, 1));
         let estimate = rate.map(|rate| Estimate {
@@ -313,50 +318,57 @@ pub(crate) fn index_cost(
                 points,
                 tokens,
                 cost,
-                tokens_per_page: rate.filter(|_| level == Level::Chunk),
+                tokens_per_page: rate.filter(|_| level.is_attachment()),
                 tokens_per_document: rate.filter(|_| level == Level::Document),
                 estimate,
             },
         );
     }
-    let enrichment = enrichment_model.map(|model| {
-        let tally = recorded.enrichment;
-        let key = Key {
-            kind: Kind::Enrichment,
-            endpoint: crate::config::ENRICHMENT_ENDPOINT.to_owned(),
-            model: model.to_owned(),
-            ..Key::default()
-        };
-        let total = tally.total();
-        let points = total.requests;
-        let known = points > total.unreported;
-        let cost = part_cost(points, &key, &tally);
-        let input_rate = known.then(|| scale(total.input_tokens as f64, pages, 1)).flatten();
-        let output_rate = known.then(|| scale(total.output_tokens as f64, pages, 1)).flatten();
-        EnrichmentCost {
-            model: model.to_owned(),
-            points,
-            input_tokens: known.then_some(total.input_tokens),
-            cached_input_tokens: total.cached_input_tokens,
-            cache_write_tokens: total.cache_write_tokens,
-            output_tokens: known.then_some(total.output_tokens),
-            cost,
-            input_tokens_per_page: input_rate,
-            output_tokens_per_page: output_rate,
-            estimate: input_rate.zip(output_rate).map(|(input, output)| EnrichmentEstimate {
-                input_tokens: (input * remaining.pages as f64).round() as u64,
-                output_tokens: (output * remaining.pages as f64).round() as u64,
-                cost: cost.and_then(|cost| scale(cost, pages, remaining.pages)),
-            }),
-        }
-    });
-    let costs = vectors.values().map(|vector| vector.cost).chain(enrichment.iter().map(|enrichment| enrichment.cost));
+    let targets = enrichment.map(|config| &config.targets).into_iter().flatten();
+    let enrichment: BTreeMap<String, EnrichmentCost> = targets
+        .map(|(target, config)| {
+            let model = &config.model.model;
+            let tally = recorded.enrichment.get(target.as_str()).copied().unwrap_or_default();
+            let key = Key {
+                kind: Kind::Enrichment,
+                endpoint: config.model.name.clone(),
+                model: model.clone(),
+                ..Key::default()
+            };
+            let total = tally.total();
+            let points = total.requests;
+            let known = points > total.unreported;
+            let cost = part_cost(points, &key, &tally);
+            let input_rate = known.then(|| scale(total.input_tokens as f64, pages, 1)).flatten();
+            let output_rate = known.then(|| scale(total.output_tokens as f64, pages, 1)).flatten();
+            let cost = EnrichmentCost {
+                endpoint: config.model.name.clone(),
+                model: model.clone(),
+                points,
+                input_tokens: known.then_some(total.input_tokens),
+                cached_input_tokens: total.cached_input_tokens,
+                cache_write_tokens: total.cache_write_tokens,
+                output_tokens: known.then_some(total.output_tokens),
+                cost,
+                input_tokens_per_page: input_rate,
+                output_tokens_per_page: output_rate,
+                estimate: input_rate.zip(output_rate).map(|(input, output)| EnrichmentEstimate {
+                    input_tokens: (input * remaining.pages as f64).round() as u64,
+                    output_tokens: (output * remaining.pages as f64).round() as u64,
+                    cost: cost.and_then(|cost| scale(cost, pages, remaining.pages)),
+                }),
+            };
+            (target.as_str().to_owned(), cost)
+        })
+        .collect();
+    let costs = vectors.values().map(|vector| vector.cost).chain(enrichment.values().map(|enrichment| enrichment.cost));
     let estimates = vectors
         .values()
         .map(|vector| {
-            let needed = match vector.level {
-                Level::Chunk => remaining.pages > 0,
-                Level::Document => remaining.documents > 0,
+            let needed = if vector.level.is_attachment() {
+                remaining.pages > 0
+            } else {
+                remaining.documents > 0
             };
             if needed {
                 vector.estimate.and_then(|estimate| estimate.cost)
@@ -364,7 +376,7 @@ pub(crate) fn index_cost(
                 Some(0.0)
             }
         })
-        .chain(enrichment.iter().map(|enrichment| {
+        .chain(enrichment.values().map(|enrichment| {
             if remaining.pages > 0 {
                 enrichment.estimate.and_then(|estimate| estimate.cost)
             } else {
@@ -609,14 +621,7 @@ async fn coverage(
                 remaining.pages_estimated |= count.estimated;
             }
         }
-        let cost = index_cost(
-            resolved.profiles(),
-            index,
-            enrichment.as_ref().map(|config| config.model.as_str()),
-            &recorded,
-            &remaining,
-            &prices,
-        );
+        let cost = index_cost(resolved.profiles(), index, enrichment.as_ref(), &recorded, &remaining, &prices);
         costs.insert(index.name.clone(), cost);
     }
     let costs = IndexCosts {
@@ -778,12 +783,13 @@ fn cost_rows(costs: &IndexCosts) -> Vec<(String, String)> {
                 _ => String::new(),
             };
             rows.push((label, format!("{recorded}{per}")));
-            let (units, noun) = match usage.level {
-                Level::Chunk => (index.estimate.pages, "pages"),
-                Level::Document => (index.estimate.documents as u64, "documents"),
+            let (units, noun) = if usage.level.is_attachment() {
+                (index.estimate.pages, "pages")
+            } else {
+                (index.estimate.documents as u64, "documents")
             };
             if units > 0 {
-                let estimated_units = index.estimate.pages_estimated && usage.level == Level::Chunk;
+                let estimated_units = index.estimate.pages_estimated && usage.level.is_attachment();
                 let estimate = usage.estimate.map_or_else(
                     || "unavailable (nothing recorded yet)".to_owned(),
                     |estimate| {
@@ -798,8 +804,8 @@ fn cost_rows(costs: &IndexCosts) -> Vec<(String, String)> {
                 rows.push(("  to index".to_owned(), estimate));
             }
         }
-        if let Some(enrichment) = &index.enrichment {
-            let label = format!("{name} › enrichment › {}", safe_text(&enrichment.model));
+        for (target, enrichment) in &index.enrichment {
+            let label = format!("{name} › enrichment {target} › {}", safe_text(&enrichment.model));
             let recorded = match (enrichment.input_tokens, enrichment.output_tokens) {
                 (Some(input), Some(output)) => format!(
                     "{}{}, {} out tokens in {}, {}",
@@ -926,6 +932,30 @@ mod tests {
     use crate::semantic::qdrant::VectorSchema;
     use crate::semantic::usage::Prices;
 
+    /// The `context` target on a local model.
+    fn context_enrichment() -> enrich::EnrichmentConfig {
+        let model = enrich::ChatModel {
+            name: "local".into(),
+            base_url: "http://localhost:11434/v1".parse().expect("url"),
+            model: "gemma4:e2b".into(),
+            api_key_env: None,
+            vision: false,
+            reasoning_effort: None,
+            concurrency: 4,
+            timeout: std::time::Duration::from_secs(120),
+            prices: Prices::default(),
+        };
+        enrich::EnrichmentConfig {
+            targets: BTreeMap::from([(
+                enrich::Target::Context,
+                enrich::TargetConfig {
+                    model,
+                    window_chars: 6000,
+                },
+            )]),
+        }
+    }
+
     fn prices() -> PriceBook {
         PriceBook {
             prices: BTreeMap::from([(
@@ -960,7 +990,7 @@ mod tests {
             pages_estimated: false,
             documents: 5,
         };
-        index_cost(&profiles, &profiles.indexes["main"], Some("gemma4:e2b"), &recorded, &remaining, &prices())
+        index_cost(&profiles, &profiles.indexes["main"], Some(&context_enrichment()), &recorded, &remaining, &prices())
     }
 
     #[test]
@@ -975,7 +1005,7 @@ mod tests {
         let paper = &cost.vectors["paper"];
         assert_eq!((paper.tokens_per_document, paper.estimate.map(|e| e.tokens)), (Some(100.0), Some(500)));
         assert!(!cost.vectors.contains_key("keywords"), "BM25 is computed by Qdrant");
-        let enrichment = cost.enrichment.as_ref().expect("enrichment is configured");
+        let enrichment = &cost.enrichment["context"];
         assert_eq!((enrichment.points, enrichment.estimate), (0, None), "nothing recorded: no estimate");
         assert!((body.cost.expect("priced") - 0.008).abs() < 1e-12);
         assert_eq!(enrichment.cost, None, "enrichment is configured but not recorded");
@@ -1027,8 +1057,15 @@ mod tests {
                 mineru_url: "http://127.0.0.1:8000/".into(),
                 mineru_tier: "standard".into(),
                 mineru_concurrency: 2,
-                enrichment_model: Some("gemma4:e2b".into()),
-                enrichment_concurrency: Some(4),
+                enrichment: BTreeMap::from([(
+                    "context".to_owned(),
+                    crate::delivery::output::ModelSummary {
+                        name: "local".into(),
+                        model: "gemma4:e2b".into(),
+                        url: "http://localhost:11434/v1".into(),
+                        concurrency: 4,
+                    },
+                )]),
                 profiles: vec!["hybrid".into(), "papers".into()],
             },
             scope: Scope {
@@ -1170,12 +1207,17 @@ mod tests {
         );
         assert!(text.contains("Embedding cache\n  entries    94 vector files, 8.6 MiB\n"), "{text}");
         assert!(
-            text.contains("  main › body › qwen3             400K tokens in 100 points, $0.008; 400 tokens per page\n"),
+            text.contains(
+                "  main › body › qwen3                     400K tokens in 100 points, $0.008; 400 tokens per page\n"
+            ),
             "{text}"
         );
-        assert!(text.contains("    to index                      ≈ 240K tokens, ≈ $0.0048 for 600 pages\n"), "{text}");
         assert!(
-            text.contains("  main to index                   50 PDFs (600 pages), 5 documents: unknown\n"),
+            text.contains("    to index                              ≈ 240K tokens, ≈ $0.0048 for 600 pages\n"),
+            "{text}"
+        );
+        assert!(
+            text.contains("  main to index                           50 PDFs (600 pages), 5 documents: unknown\n"),
             "{text}"
         );
     }

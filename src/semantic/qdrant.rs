@@ -11,11 +11,11 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use qdrant_client::qdrant::vectors_config::Config as VectorsConfigKind;
 use qdrant_client::qdrant::{
     CollectionInfo, Condition, CreateCollectionBuilder, CreateFieldIndexCollectionBuilder, DeletePointsBuilder,
-    Distance, Document, FieldType, Filter, Fusion as QdrantFusion, Modifier, PayloadIncludeSelector, PointId,
-    PointStruct, PointsSelector, PointsUpdateOperation, PrefetchQuery, PrefetchQueryBuilder, Query, QueryPoints,
-    QueryPointsBuilder, Rrf, ScoredPoint, ScrollPointsBuilder, SparseVectorParamsBuilder, SparseVectorsConfigBuilder,
-    UpdateBatchPointsBuilder, UpsertPointsBuilder, Vector, VectorParamsBuilder, VectorsConfigBuilder,
-    points_update_operation,
+    Distance, Document, FacetCountsBuilder, FieldType, Filter, Fusion as QdrantFusion, GetPointsBuilder, Modifier,
+    PayloadIncludeSelector, PointId, PointStruct, PointsSelector, PointsUpdateOperation, PrefetchQuery,
+    PrefetchQueryBuilder, Query, QueryPoints, QueryPointsBuilder, Rrf, ScoredPoint, ScrollPointsBuilder,
+    SparseVectorParamsBuilder, SparseVectorsConfigBuilder, UpdateBatchPointsBuilder, UpsertPointsBuilder, Vector,
+    VectorParamsBuilder, VectorsConfigBuilder, points_update_operation,
 };
 use qdrant_client::{Payload, Qdrant};
 use reqwest::Url;
@@ -37,9 +37,13 @@ const ATTACHMENT_KEY: &str = "zotero.attachment.key";
 pub(crate) const ITEM_KEY: &str = "zotero.parent_item.key";
 const ITEM_TITLE: &str = "zotero.parent_item.title";
 pub(crate) const LEVEL: &str = "index.level";
+/// The point ID of the chunk an attachment's point belongs to: grouped search's group key.
+pub(crate) const CHUNK_ID: &str = "index.chunk_id";
 const FINGERPRINT: &str = "index.fingerprint";
 const PARENT_HASH: &str = "index.parent_hash";
 const CHUNK_PAGES: &str = "chunk.pages";
+/// Where a point's pages are ([`crate::semantic::index::point_pages`]).
+const POINT_PAGES: [&str; 2] = [CHUNK_PAGES, "element.page"];
 const INDEX_USAGE: &str = "index.usage";
 const INDEX_ROOT: &str = "index";
 const BIBLIOGRAPHY: &str = "chunk.bibliography";
@@ -111,6 +115,7 @@ pub(crate) enum IndexKind {
     Integer,
     FullText,
     Bool,
+    Datetime,
 }
 
 impl IndexKind {
@@ -120,11 +125,13 @@ impl IndexKind {
             Self::Integer => FieldType::Integer,
             Self::FullText => FieldType::Text,
             Self::Bool => FieldType::Bool,
+            Self::Datetime => FieldType::Datetime,
         }
     }
 }
 
-/// Every payload index a collection has, declared once.
+/// Every payload index a collection has, declared once. The paths of every filter field
+/// ([`crate::semantic::filter::FIELDS`]) are among them, with the index of the field's type.
 pub(crate) const PAYLOAD_INDEXES: &[(&str, IndexKind)] = &[
     (ITEM_KEY, IndexKind::Keyword),
     ("zotero.parent_item.itemType", IndexKind::Keyword),
@@ -133,8 +140,18 @@ pub(crate) const PAYLOAD_INDEXES: &[(&str, IndexKind)] = &[
     (ATTACHMENT_KEY, IndexKind::Keyword),
     (FINGERPRINT, IndexKind::Keyword),
     (LEVEL, IndexKind::Keyword),
+    (CHUNK_ID, IndexKind::Keyword),
     ("zotero.parent_item.year", IndexKind::Integer),
+    (CHUNK_PAGES, IndexKind::Integer),
+    ("element.page", IndexKind::Integer),
+    ("zotero.parent_item.dateAdded", IndexKind::Datetime),
     ("zotero.parent_item.creators", IndexKind::FullText),
+    ("zotero.parent_item.title", IndexKind::FullText),
+    ("zotero.parent_item.publicationTitle", IndexKind::FullText),
+    ("zotero.parent_item.proceedingsTitle", IndexKind::FullText),
+    ("zotero.parent_item.bookTitle", IndexKind::FullText),
+    ("chunk.heading_path", IndexKind::FullText),
+    ("element.heading_path", IndexKind::FullText),
     (BIBLIOGRAPHY, IndexKind::Bool),
 ];
 
@@ -588,7 +605,7 @@ impl QdrantStore {
         }
     }
 
-    /// Visits every point's `index.level`, attachment key, `chunk.pages` and `index.usage` by
+    /// Visits every point's `index.level`, attachment key, pages and `index.usage` by
     /// scrolling the collection with a payload selector and no vectors.
     pub(crate) async fn scroll_usage(&self, visit: &mut (dyn FnMut(&Value) + Send)) -> Result<(), QdrantError> {
         let mut offset = None;
@@ -596,7 +613,11 @@ impl QdrantStore {
             let mut request = ScrollPointsBuilder::new(&self.collection)
                 .limit(SCROLL_PAGE_SIZE)
                 .with_payload(PayloadIncludeSelector::from(
-                    [ATTACHMENT_KEY, LEVEL, CHUNK_PAGES, INDEX_USAGE].map(str::to_owned).to_vec(),
+                    [ATTACHMENT_KEY, LEVEL, INDEX_USAGE]
+                        .into_iter()
+                        .chain(POINT_PAGES)
+                        .map(str::to_owned)
+                        .collect::<Vec<_>>(),
                 ))
                 .with_vectors(false);
             if let Some(next) = offset.take() {
@@ -658,6 +679,37 @@ impl QdrantStore {
             .map_err(|error| self.request_error(error))?
             .result;
         Ok(points.into_iter().map(|point| (point.score, Value::from(Payload::from(point.payload)))).collect())
+    }
+
+    /// The payloads of the points with these IDs that exist, in no particular order.
+    pub(crate) async fn retrieve(&self, ids: &[String]) -> Result<Vec<Value>, QdrantError> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let ids: Vec<PointId> = ids.iter().map(|id| PointId::from(id.as_str())).collect();
+        let request = GetPointsBuilder::new(&self.collection, ids).with_payload(true).with_vectors(false);
+        let found = self.client.get_points(request).await.map_err(|error| self.request_error(error))?;
+        Ok(found.result.into_iter().map(|point| Value::from(Payload::from(point.payload))).collect())
+    }
+
+    /// The values of payload `key` on the points matching `filter`, with how many points carry
+    /// each, most frequent first; at most `limit`, counted exactly.
+    pub(crate) async fn facet(&self, key: &str, filter: Filter, limit: u64) -> Result<Vec<(Value, u64)>, QdrantError> {
+        use qdrant_client::qdrant::facet_value::Variant;
+        let request = FacetCountsBuilder::new(&self.collection, key).filter(filter).limit(limit).exact(true);
+        let response = self.client.facet(request).await.map_err(|error| self.request_error(error))?;
+        Ok(response
+            .hits
+            .into_iter()
+            .filter_map(|hit| {
+                let value = match hit.value?.variant? {
+                    Variant::StringValue(text) => Value::from(text),
+                    Variant::IntegerValue(number) => Value::from(number),
+                    Variant::BoolValue(flag) => Value::from(flag),
+                };
+                Some((value, hit.count))
+            })
+            .collect())
     }
 
     /// The server's version string, from the health check.
@@ -740,7 +792,7 @@ impl QdrantStore {
 
     /// Overwrites `zotero.parent_item`, `links` and `index.parent_hash` on the attachment's points
     /// without touching anything else, in one ordered batch. Page links differ per point, so the
-    /// points' `chunk.pages` are read first.
+    /// points' pages are read first.
     pub(crate) async fn set_parent(
         &self,
         attachment_key: &str,
@@ -755,7 +807,7 @@ impl QdrantStore {
             let mut request = ScrollPointsBuilder::new(&self.collection)
                 .filter(filter.clone())
                 .limit(SCROLL_PAGE_SIZE)
-                .with_payload(PayloadIncludeSelector::from(vec![CHUNK_PAGES.to_owned()]))
+                .with_payload(PayloadIncludeSelector::from(POINT_PAGES.map(str::to_owned).to_vec()))
                 .with_vectors(false);
             if let Some(next) = offset.take() {
                 request = request.offset(next);
@@ -766,12 +818,7 @@ impl QdrantStore {
                     continue;
                 };
                 let payload = Value::from(Payload::from(point.payload));
-                let pages = payload
-                    .pointer("/chunk/pages")
-                    .and_then(Value::as_array)
-                    .map(|pages| pages.iter().filter_map(|page| page.as_u64()?.try_into().ok()).collect())
-                    .unwrap_or_default();
-                by_pages.entry(pages).or_default().push(id);
+                by_pages.entry(crate::semantic::index::point_pages(&payload)).or_default().push(id);
             }
             match page.next_page_offset {
                 Some(next) => offset = Some(next),
@@ -1121,7 +1168,7 @@ mod tests {
                 "zotero": {"parent_item": {"key": "P", "title": "Old", "tags": ["a"]},
                            "attachment": {"key": attachment}},
                 "chunk": {"text": "t", "pages": [2, 3]},
-                "index": {"level": "chunk", "fingerprint": fingerprint, "parent_hash": hash},
+                "index": {"level": "chunk", "chunk_id": id, "fingerprint": fingerprint, "parent_hash": hash},
             }),
         };
         let ids = [
@@ -1153,6 +1200,10 @@ mod tests {
         assert_eq!(state.documents["P"].fingerprints, BTreeSet::from(["d1".to_owned()]));
         let parents = store.attachment_parents(&["ATT00001".to_owned(), "NONE0001".to_owned()]).await.expect("parents");
         assert_eq!(parents, BTreeMap::from([("ATT00001".to_owned(), "P".to_owned())]));
+        let tags = store.facet("zotero.parent_item.tags", Filter::must([level_condition(Level::Chunk)]), 10).await;
+        assert_eq!(tags.expect("facets"), [(json!("a"), 3)], "the chunks' tags, counted");
+        let pages = store.facet(CHUNK_PAGES, Filter::default(), 10).await.expect("facets");
+        assert_eq!(pages, [(json!(2), 3), (json!(3), 3)]);
 
         let dense = |limit, filter| PointQuery {
             branches: vec![Branch {
@@ -1166,6 +1217,10 @@ mod tests {
         let hits = store.query(&dense(2, None)).await.expect("searches");
         assert_eq!(hits.len(), 2);
         assert!(hits[0].0 >= hits[1].0, "best first");
+        let retrieved = store.retrieve(&[ids[1].to_owned(), "00000000-0000-5000-8000-0000000000ff".to_owned()]).await;
+        let retrieved = retrieved.expect("retrieves");
+        assert_eq!(retrieved.len(), 1, "absent IDs are skipped");
+        assert_eq!(retrieved[0]["index"]["chunk_id"], ids[1]);
 
         store.delete_stale("ATT00001", "new").await.expect("deletes stale");
         let links = AttachmentLinks::new(

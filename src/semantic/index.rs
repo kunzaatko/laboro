@@ -11,17 +11,18 @@ use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use crate::semantic::links::AttachmentLinks;
-use crate::semantic::mineru::chunker::{Chunk, ChunkingConfig};
+use crate::semantic::mineru::chunker::{Chunk, ChunkingConfig, Element};
 use crate::semantic::profiles::Level;
 use crate::zotero::indexing_source::LibraryIdentity;
 
 /// Bumped whenever the payload layout changes in a way that needs a re-index.
-pub(crate) const PAYLOAD_VERSION: &str = "6";
+pub(crate) const PAYLOAD_VERSION: &str = "7";
 
 /// Fixed application namespace for UUIDv5 point IDs. Never change it.
 const POINT_NAMESPACE: Uuid = Uuid::from_u128(0x6f1b_5c2e_8a4d_4f3b_9c71_2d5e_0a7b_4c19);
 
-/// Everything that makes an attachment's chunk points in one index stale when it changes.
+/// Everything that makes an attachment's points (chunk and element points) in one index stale
+/// when it changes.
 /// Parent-item metadata is deliberately absent. Field order is the canonical JSON order and must
 /// not change.
 #[derive(Debug, Clone, Serialize)]
@@ -37,8 +38,8 @@ pub(crate) struct FingerprintInputs<'a> {
     pub(crate) payload_version: &'a str,
     /// The enrichment settings, or null while enrichment is disabled.
     pub(crate) enrichment: Option<Value>,
-    /// The definitions of the index's chunk-level vectors with their endpoints
-    /// ([`crate::semantic::profiles::Profiles::definition`]).
+    /// The definitions of the index's attachment-level vectors (chunk and element levels) with
+    /// their endpoints ([`crate::semantic::profiles::Profiles::definition`]).
     pub(crate) vectors: Vec<Value>,
 }
 
@@ -98,6 +99,22 @@ pub(crate) fn point_id(library: LibraryIdentity, attachment_key: &str, fingerpri
     Uuid::new_v5(&POINT_NAMESPACE, name.as_bytes()).to_string()
 }
 
+/// Deterministic point ID for element `ordinal` (an equation, figure or table) of an attachment at
+/// a fingerprint.
+pub(crate) fn element_point_id(
+    library: LibraryIdentity,
+    attachment_key: &str,
+    fingerprint: &str,
+    ordinal: usize,
+) -> String {
+    let name = format!(
+        "{}:{}:element:{attachment_key}:{fingerprint}:{ordinal}",
+        library.library_type.as_str(),
+        library.library_id
+    );
+    Uuid::new_v5(&POINT_NAMESPACE, name.as_bytes()).to_string()
+}
+
 /// Deterministic point ID for an item's document point at a fingerprint.
 pub(crate) fn document_point_id(library: LibraryIdentity, item_key: &str, fingerprint: &str) -> String {
     let name = format!("{}:{}:document:{item_key}:{fingerprint}", library.library_type.as_str(), library.library_id);
@@ -111,6 +128,9 @@ pub(crate) struct IndexStamp<'a> {
     pub(crate) indexed_at: &'a str,
     /// What the point cost to make ([`crate::semantic::usage::point_usage`]).
     pub(crate) usage: &'a Value,
+    /// The point ID of the chunk an attachment's point belongs to (its own, for a chunk); `None`
+    /// for document points.
+    pub(crate) chunk_id: Option<&'a str>,
 }
 
 /// Composes the five-root payload (`zotero.parent_item`, `zotero.attachment`,
@@ -144,6 +164,10 @@ pub(crate) fn compose_payload(
         if !chunk.references.is_empty() {
             object.insert("references".into(), json!(chunk.references));
         }
+        let descriptions = crate::semantic::profiles::element_descriptions(chunk);
+        if !descriptions.is_empty() {
+            object.insert("element_descriptions".into(), json!(descriptions));
+        }
         if let Some(enrichment) = chunk.enrichment.as_deref().filter(|text| !text.is_empty()) {
             object.insert("enrichment".into(), json!(enrichment));
         }
@@ -154,17 +178,72 @@ pub(crate) fn compose_payload(
     json!({
         "zotero": {"parent_item": parent_item, "attachment": attachment},
         "chunk": chunk_root,
-        "index": {
-            "level": Level::Chunk.as_str(),
-            "fingerprint": stamp.fingerprint,
-            "parent_hash": parent_hash(parent_item, &links.shared()),
-            "chunker_version": crate::semantic::mineru::chunker::CHUNKER_VERSION,
-            "payload_version": PAYLOAD_VERSION,
-            "indexed_at": stamp.indexed_at,
-            "usage": stamp.usage,
-        },
+        "index": attachment_index_root(Level::Chunk, parent_item, links, stamp),
         "links": links.root(&chunk.pages),
     })
+}
+
+/// The `index` root of an attachment's point at `level`.
+fn attachment_index_root(level: Level, parent_item: &Value, links: &AttachmentLinks, stamp: &IndexStamp<'_>) -> Value {
+    json!({
+        "level": level.as_str(),
+        "chunk_id": stamp.chunk_id,
+        "fingerprint": stamp.fingerprint,
+        "parent_hash": parent_hash(parent_item, &links.shared()),
+        "chunker_version": crate::semantic::mineru::chunker::CHUNKER_VERSION,
+        "payload_version": PAYLOAD_VERSION,
+        "indexed_at": stamp.indexed_at,
+        "usage": stamp.usage,
+    })
+}
+
+/// Composes the five-root payload (`zotero.parent_item`, `zotero.attachment`, `element`, `index`,
+/// `links`) of one element; `chunk` is the chunk holding it, whose heading path it shares and whose
+/// point ID is the stamp's `chunk_id`.
+pub(crate) fn compose_element_payload(
+    parent_item: &Value,
+    attachment: &Value,
+    links: &AttachmentLinks,
+    chunk: &Chunk,
+    element: &Element,
+    stamp: &IndexStamp<'_>,
+) -> Value {
+    let mut root = json!({
+        "kind": element.kind,
+        "content": element.content,
+        "page": element.page,
+        "heading_path": chunk.heading_path,
+        "labels": element.labels,
+        "ordinal": element.ordinal,
+    });
+    if let Some(object) = root.as_object_mut() {
+        for (key, value) in [
+            ("image", element.image.as_deref().map(|image| json!(image))),
+            ("bbox", element.bbox.map(|bbox| json!(bbox))),
+            ("description", element.description.as_deref().filter(|text| !text.is_empty()).map(|text| json!(text))),
+        ] {
+            if let Some(value) = value {
+                object.insert(key.into(), value);
+            }
+        }
+    }
+    let level = Level::of_element(element.kind);
+    json!({
+        "zotero": {"parent_item": parent_item, "attachment": attachment},
+        "element": root,
+        "index": attachment_index_root(level, parent_item, links, stamp),
+        "links": links.root(&[element.page]),
+    })
+}
+
+/// The 1-based pages a point's payload covers: `chunk.pages` or `element.page`.
+pub(crate) fn point_pages(payload: &Value) -> Vec<u32> {
+    let single = payload.pointer("/element/page");
+    let pages: Box<dyn Iterator<Item = &Value>> = match single {
+        Some(page) => Box::new(std::iter::once(page)),
+        None => Box::new(payload.pointer("/chunk/pages").and_then(Value::as_array).into_iter().flatten()),
+    };
+    pages.filter_map(|page| page.as_u64()?.try_into().ok()).collect()
 }
 
 /// Composes the three-root payload (`zotero.parent_item`, `index`, `links`) of an item's document
@@ -337,6 +416,9 @@ mod tests {
         let document = document_point_id(library, "ITEM0001", "deadbeef");
         assert_eq!(document, Uuid::new_v5(&POINT_NAMESPACE, b"users:42:document:ITEM0001:deadbeef").to_string());
         assert_ne!(document, document_point_id(library, "ITEM0001", "other"));
+        let element = element_point_id(library, "ABCD2345", "deadbeef", 0);
+        assert_eq!(element, Uuid::new_v5(&POINT_NAMESPACE, b"users:42:element:ABCD2345:deadbeef:0").to_string());
+        assert_ne!(element, id, "levels never share an ID");
     }
 
     fn chunk() -> Chunk {
@@ -355,6 +437,7 @@ mod tests {
             references: Vec::new(),
             enrichment: None,
             units: Vec::new(),
+            elements: Vec::new(),
         }
     }
 
@@ -367,6 +450,7 @@ mod tests {
             fingerprint: "deadbeef",
             indexed_at: "2026-01-02T03:04:05Z",
             usage: &USAGE,
+            chunk_id: Some("0b5d2f8e-6a8f-5f8e-9d43-2c1a7e3b9f10"),
         }
     }
 
@@ -393,10 +477,36 @@ mod tests {
         let payload = compose_document_payload(
             &json!({"key": "PARENT01", "title": "A Paper", "abstractNote": "Means."}),
             &links,
-            &stamp(),
+            &IndexStamp {
+                chunk_id: None,
+                ..stamp()
+            },
         );
         assert!(payload["zotero"].get("attachment").is_none() && payload.get("chunk").is_none());
         insta::assert_snapshot!("document-point-payload", serde_json::to_string_pretty(&payload).expect("json"));
+    }
+
+    #[test]
+    fn element_payload_matches_its_snapshot() {
+        let parent = json!({"key": "PARENT01", "title": "A Paper"});
+        let attachment = json!({"key": "ABCD2345", "content_type": "application/pdf"});
+        let figure = Element {
+            kind: RefKind::Figure,
+            labels: vec!["5".into()],
+            content: "Figure 5. Error by method.".into(),
+            anchor: "Figure 5. Error by method.".into(),
+            preceding: "Figure 5 compares the methods.".into(),
+            image: Some("images/fig5.jpg".into()),
+            page: 4,
+            bbox: Some([0.1, 0.2, 0.9, 0.6]),
+            ordinal: 2,
+            chunk_ordinal: 1,
+            description: Some("Plots the error of each method.".into()),
+        };
+        let element = compose_element_payload(&parent, &attachment, &links(), &chunk(), &figure, &stamp());
+        assert_eq!(point_pages(&element), [4]);
+        insta::assert_snapshot!("element-point-payload", serde_json::to_string_pretty(&element).expect("json"));
+        assert_eq!(point_pages(&compose(&chunk())), [3]);
     }
 
     #[test]

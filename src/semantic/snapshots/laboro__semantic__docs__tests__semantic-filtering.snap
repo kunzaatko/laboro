@@ -4,25 +4,71 @@ expression: filtering_markdown()
 ---
 # Filtering `zotero_semantic_search`
 
-Every filter you pass must match (AND); omitted filters do not constrain. Filters apply to the point's parent item, so they select chunks and document points of matching items. They apply to every prefetch of every retrieval profile and only narrow the candidates.
+`filter` narrows a search to the points that match it, before ranking, in every retrieval profile. It has Qdrant's filter structure over the field names below (not payload paths):
 
-| Input | Payload field | Qdrant condition | Indexed |
-|---|---|---|---|
-| `item_keys` | `zotero.parent_item.key` | match any of the keys | yes (keyword) |
-| `item_types` | `zotero.parent_item.itemType` | match any of the item types | yes (keyword) |
-| `tags` | `zotero.parent_item.tags` | match any of the tags | yes (keyword) |
-| `collection_key` | `zotero.parent_item.collections` | match the collection key | yes (keyword) |
-| `creator` | `zotero.parent_item.creators` | full-text match | yes (full-text) |
-| `year_from` | `zotero.parent_item.year` | range `gte` | yes (integer) |
-| `year_to` | `zotero.parent_item.year` | range `lte` | yes (integer) |
-| `include_bibliography` | `chunk.bibliography` | unless true: `must_not` match `true` | yes (bool) |
+- `must`: conditions that must all hold (AND);
+- `should`: conditions of which at least one must hold (OR);
+- `must_not`: conditions none of which may hold (NOT);
+- `min_should`: `{"conditions": [...], "min_count": N}`, at least N of the conditions hold.
 
-## Pitfalls
+The parts that are present must all hold. A condition is one of:
 
-- **Year** is derived from the item's `date` (first four-digit run); items whose date has no year are excluded by any year bound. `year_from` and `year_to` are inclusive and independent.
-- **Creator** is a full-text match on display names (`Last, First`): `Lovelace` matches. All words of the value must occur in one creator name, in any order; it is not an exact match.
-- **Tags** are exact strings (case-sensitive); several tags match any, not all.
-- **Collection** takes a collection key, not a name, and matches only items directly in that collection (not sub-collections). Find keys with `zotero_list_collections`.
-- **Item types** use Zotero's internal names such as `journalArticle`; see `laboro://docs/zotero/item-types`.
-- **Bibliography** chunks (reference lists) are excluded unless `include_bibliography` is true.
-- Only indexed paths filter efficiently; see `laboro://docs/semantic/point-schema`.
+- `{"key": FIELD, "match": {"value": V}}`: equals V (a list field: contains V);
+- `{"key": FIELD, "match": {"any": [V, ...]}}`: equals any of the values;
+- `{"key": FIELD, "match": {"except": [V, ...]}}`: equals none of them;
+- `{"key": FIELD, "match": {"text": "words"}}`: contains every word, in any order and case;
+- `{"key": FIELD, "range": {"gte": A, "lt": B}}`: with `gt`, `gte`, `lt`, `lte`; numbers, or RFC 3339 date-times such as `2026-12-01T00:00:00Z` or dates such as `2026-12-01` (midnight UTC);
+- `{"is_empty": {"key": FIELD}}`: the field is absent or empty;
+- a nested filter, such as `{"should": [...]}`.
+
+Filters nest at most 3 levels deep (the outer filter is the first) and hold at most 32 conditions in all. A filter that does not fit is rejected with the position of the problem, such as `filter.must[1]`, and nothing is searched.
+
+## Conditions by field type
+
+| Type | Accepts |
+|---|---|
+| keyword | `match.value`, `match.any`, `match.except`, `is_empty` |
+| keyword list | `match.value`, `match.any`, `match.except`, `is_empty` |
+| integer | `range`, `match.value`, `match.any`, `match.except`, `is_empty` |
+| datetime | `range`, `is_empty` |
+| full-text | `match.text`, `is_empty` |
+
+## Fields
+
+Levels say which points carry the field: `all` (passages, their equations, figures and tables, and papers) or `chunk, element` (passages and their elements only).
+
+| Field | Type | Levels | Payload paths | Values |
+|---|---|---|---|---|
+| `item_key` | keyword | all | `zotero.parent_item.key` | Zotero item keys: a hit's `item_key`, `zotero_search_items`. |
+| `attachment_key` | keyword | chunk, element | `zotero.attachment.key` | Zotero keys of PDF attachments: a hit's `attachment_key`, `zotero_get_items`. |
+| `item_type` | keyword | all | `zotero.parent_item.itemType` | Zotero's internal type names such as `journalArticle`: `laboro://docs/zotero/item-types`. |
+| `tags` | keyword list | all | `zotero.parent_item.tags` | Tag names, exactly as in Zotero: `zotero_list_tags`, `laboro://search/facets/tags`. |
+| `collections` | keyword list | all | `zotero.parent_item.collections` | Keys (not names) of the collections that directly contain the item: `zotero_list_collections`. |
+| `creators` | full-text | all | `zotero.parent_item.creators` | Creator names as `Last, First` or a single name; every word must occur in one name. |
+| `year` | integer | all | `zotero.parent_item.year` | The first four-digit run of the item's `date`; absent when it has none. |
+| `date_added` | datetime | all | `zotero.parent_item.dateAdded` | When the item was added to Zotero, RFC 3339 in UTC such as `2026-12-01T00:00:00Z`. |
+| `title` | full-text | all | `zotero.parent_item.title` | Words of the item's title. |
+| `publication` | full-text | all | `zotero.parent_item.publicationTitle`, `zotero.parent_item.proceedingsTitle`, `zotero.parent_item.bookTitle` | Words of the journal, proceedings or book title. |
+| `section` | full-text | chunk, element | `chunk.heading_path`, `element.heading_path` | Words of the headings above the passage, such as `Results`. |
+| `page` | integer | chunk, element | `chunk.pages`, `element.page` | 1-based PDF pages; a passage matches through any page it spans. |
+
+A field with several paths matches when any of them matches, and is empty when all of them are. `laboro://search/facets/{field}` lists the values of a keyword, keyword-list or integer field in the index with their counts, at most 1000 values, most frequent first; `truncated` is true when there are more.
+
+## Examples
+
+- Items directly in one collection: `{"must": [{"key": "collections", "match": {"value": "COLL0001"}}]}`
+- Published in 2020 or later: `{"must": [{"key": "year", "range": {"gte": 2020}}]}`
+- Tagged `ml` but not `survey`: `{"must": [{"key": "tags", "match": {"value": "ml"}}], "must_not": [{"key": "tags", "match": {"value": "survey"}}]}`
+- A creator: `{"must": [{"key": "creators", "match": {"text": "Lovelace"}}]}`
+- Papers added since 1 December 2026: `{"must": [{"key": "date_added", "range": {"gte": "2026-12-01T00:00:00Z"}}]}`
+- Passages in Results sections of journal articles or conference papers: `{"must": [{"key": "section", "match": {"text": "results"}}, {"key": "item_type", "match": {"any": ["journalArticle", "conferencePaper"]}}]}`
+
+## Caveats
+
+- A collection does not include its subcollections: list the child keys from `zotero_list_collections` with `match.any`.
+- Filters see the library as of the last `laboro index sync`: items, tags and collections changed since are not seen until the next sync.
+- `section` and `page` exist only on passages, so on a profile of paper points they match nothing.
+- Tags are case-sensitive and match exactly.
+- `match.except` holds when the field has a value other than those listed: on a list field any other element is enough, and a point without the field never matches. To exclude items carrying a tag, put `match.value` under `must_not`.
+- Bibliography chunks (reference lists) are excluded unless `include_bibliography` is true; that exclusion is added to your filter, not part of it.
+- `year` is absent when the item's date has no year, so a year range leaves such items out.

@@ -279,6 +279,10 @@ pub(crate) struct SearchArgs {
     /// Hits to return.
     #[arg(long, default_value_t = 10, value_parser = clap::value_parser!(u64).range(1..=1000))]
     pub(crate) limit: u64,
+    /// A filter object as `zotero_semantic_search` takes it, e.g.
+    /// `{"must": [{"key": "year", "range": {"gte": 2020}}]}` (see `laboro://docs/semantic/filtering`).
+    #[arg(long, value_name = "JSON")]
+    pub(crate) filter: Option<String>,
     /// Print the hits as `zotero_semantic_search` returns them, as JSON.
     #[arg(long)]
     pub(crate) json: bool,
@@ -300,9 +304,12 @@ pub(crate) struct StatusArgs {
 #[derive(clap::Args, Debug)]
 pub(crate) struct EvalArgs {
     /// TOML file of `[[query]]` tables (`text`, `item_key` or `attachment_key`, `pages`, optional
-    /// `contains` and `kind`).
+    /// `contains`, `grade`, `kind`, `element`, `split` and `[[query.relevant]]` passages).
     #[arg(long, value_name = "FILE")]
     pub(crate) queries: std::path::PathBuf,
+    /// The queries to run: those of `split = "dev"` (the default for a query), of `test`, or all.
+    #[arg(long, value_enum, default_value_t)]
+    pub(crate) split: eval::Splits,
     /// Hits retrieved per query; also the largest rank that counts.
     #[arg(long, default_value_t = eval::DEFAULT_LIMIT, value_parser = clap::value_parser!(u64).range(1..=1000))]
     pub(crate) limit: u64,
@@ -617,7 +624,7 @@ async fn run_index_sync(source: ConfigSource, args: SyncArgs, rebuild: bool) -> 
 async fn run_index_eval(source: ConfigSource, args: EvalArgs) -> anyhow::Result<std::process::ExitCode> {
     let text = std::fs::read_to_string(&args.queries)
         .with_context(|| format!("failed to read query file {}", args.queries.display()))?;
-    let queries = eval::parse_queries(&text)?;
+    let queries = args.split.select(eval::parse_queries(&text)?)?;
     let file = config_file(&source);
     let resolved = load_config(source)?;
     let searcher = mcp::server::semantic_search(&resolved).map_err(anyhow::Error::msg)?;
@@ -671,6 +678,17 @@ async fn record_usage(log: Option<UsageLog>, spent: &Ledger, command: &str) {
 
 /// `index search`: run one query through a profile and print the hits.
 async fn run_index_search(source: ConfigSource, args: SearchArgs) -> anyhow::Result<std::process::ExitCode> {
+    let filter = match &args.filter {
+        Some(text) => {
+            let value: serde_json::Value = serde_json::from_str(text).context("--filter is not valid JSON")?;
+            Some(crate::semantic::filter::check(&value)?)
+        }
+        None => None,
+    };
+    let filters = SemanticFilters {
+        filter,
+        include_bibliography: false,
+    };
     let file = config_file(&source);
     let resolved = load_config(source)?;
     let searcher = mcp::server::semantic_search(&resolved).map_err(anyhow::Error::msg)?;
@@ -679,7 +697,7 @@ async fn run_index_search(source: ConfigSource, args: SearchArgs) -> anyhow::Res
         print_header("laboro index search", file.as_deref(), &resolved, vec![profile.clone()]);
     }
     let started = std::time::Instant::now();
-    let searched = searcher.search(&args.query, args.limit, &SemanticFilters::default(), Some(&profile)).await?;
+    let searched = searcher.search(&args.query, args.limit, &filters, Some(&profile)).await?;
     record_usage(resolved.usage_log(), &searched.spent, "search").await;
     let prices = resolved.price_book();
     let abstention = searched.abstention(&profile);
@@ -731,6 +749,17 @@ fn render_hits(hits: &[SearchHit]) -> String {
         }
         if let Some(links) = &hit.links {
             out.push_str(&format!("     {}\n", links.pages.first().unwrap_or(&links.item)));
+        }
+        if !hit.matched.is_empty() {
+            let matched: Vec<String> = hit
+                .matched
+                .iter()
+                .map(|element| {
+                    let kind = crate::semantic::profiles::Level::of_element(element.kind).as_str();
+                    format!("{kind} {}", safe_text(&element.labels.join(", "))).trim_end().to_owned()
+                })
+                .collect();
+            out.push_str(&format!("     matched {}\n", matched.join("; ")));
         }
         let text = hit.text.as_deref().or(hit.abstract_note.as_deref()).unwrap_or_default();
         let mut excerpt: String = safe_text(text).chars().take(EXCERPT_CHARS).collect();
@@ -823,7 +852,7 @@ async fn sync_collection(
     // Dry runs send no chat requests, so they do not need the enrichment key either.
     let enricher = match (&enrichment, dry_run) {
         (Some(config), false) => {
-            Some(Enricher::new(config, resolved.enrichment_api_key()?, &resolved.storage().cache_dir)?)
+            Some(Enricher::new(config, &resolved.enrichment_api_keys()?, &resolved.storage().cache_dir)?)
         }
         _ => None,
     };

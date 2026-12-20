@@ -57,6 +57,9 @@ pub(crate) struct Line {
     /// Embedding and rerank tokens; null when no response reported them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) tokens: Option<Option<u64>>,
+    /// Embedding tokens of images; absent (zero) when none were embedded.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub(crate) image_tokens: u64,
     /// Enrichment prompt tokens.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) input_tokens: Option<Option<u64>>,
@@ -113,6 +116,7 @@ impl Line {
             model: key.model.clone(),
             requests: quantities.requests,
             tokens: (!enrichment).then(|| known(quantities.input_tokens)),
+            image_tokens: quantities.image_tokens,
             input_tokens: enrichment.then(|| known(quantities.input_tokens)),
             cached_input_tokens: quantities.cached_input_tokens,
             cache_write_tokens: quantities.cache_write_tokens,
@@ -136,6 +140,7 @@ impl Line {
         let quantities = Quantities {
             requests: self.requests,
             input_tokens: self.tokens.flatten().or(self.input_tokens.flatten()).unwrap_or(0),
+            image_tokens: self.image_tokens,
             cached_input_tokens: self.cached_input_tokens,
             cache_write_tokens: self.cache_write_tokens,
             output_tokens: self.output_tokens.flatten().unwrap_or(0),

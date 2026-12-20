@@ -5,7 +5,7 @@
 //! chunks ([`mineru::chunker`]), the vectors of each configured index ([`profiles`]: dense ones from
 //! [`embedding`] through the [`embedding_cache`], BM25 ones computed by Qdrant) and Qdrant points
 //! ([`index`], [`qdrant`]). Qdrant payloads are the only index state. [`search`] runs retrieval
-//! profiles, optionally reranked by [`rerank`]. Extract and sync run their targets
+//! profiles, restricted by a checked [`filter`], optionally reranked by [`rerank`]. Extract and sync run their targets
 //! through the concurrent [`pipeline`] and report what they are doing, weighted by [`pages`],
 //! through the display-only [`progress`] hook.
 //!
@@ -19,6 +19,7 @@ pub(crate) mod embedding_cache;
 pub(crate) mod enrich;
 pub(crate) mod eval;
 pub(crate) mod extract;
+pub(crate) mod filter;
 pub(crate) mod index;
 pub(crate) mod links;
 pub(crate) mod lock;
