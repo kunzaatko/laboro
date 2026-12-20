@@ -77,18 +77,6 @@ whose papers are known by their abstracts: it keeps passages of unrelated
 papers out. It costs one more query (and one more embedding request when the
 vector's endpoint differs).
 
-### Element and page profiles
-
-A profile over an `equation`, `figure`, `table` or `page` vector returns those
-points instead of passages (see [element and page points](chunking.md#equations-figures-tables-and-pages)).
-Give each element kind its own profile: an equation point has no figure
-vector, so RRF over an equation and a figure prefetch interleaves two
-unrelated lists and ties their first hits. In the
-[benchmarks](benchmarks.md#element-and-page-points), figure and table points
-alone answered figure and table questions better than passages, from their
-captions and table text without enrichment; equation points needed
-[descriptions](chunking.md#enrichment) and still did not beat passages.
-
 ### Rerank
 
 `[rerankers.NAME]` is a rerank endpoint with the Cohere request shape

@@ -155,27 +155,6 @@ description = "Exact symbols, acronyms, identifiers and equation names: keyword 
 index = "main"
 prefetch = [{ vector = "keywords", candidates = 100 }]
 
-# With element and page vectors in the index:
-# [retrieval.equations]
-# description = "An equation or formula by what it computes. Returns equations with their LaTeX, page and page link."
-# index = "main"
-# prefetch = [{ vector = "equations", candidates = 50 }]
-#
-# [retrieval.figures]                  # one element kind per profile: RRF over several ties their first hits
-# description = "A figure by what it shows. Returns figures with their caption, page and image."
-# index = "main"
-# prefetch = [{ vector = "figures", candidates = 50 }]
-#
-# [retrieval.tables]
-# description = "A table by what it compares. Returns tables with their content, page and image."
-# index = "main"
-# prefetch = [{ vector = "tables", candidates = 50 }]
-#
-# [retrieval.pages]
-# description = "A whole page by its text. Returns pages with their Markdown."
-# index = "main"
-# prefetch = [{ vector = "pages", candidates = 50 }]
-
 # The Zotero translation server behind `laboro item add|enrich` and the MCP tools
 # zotero_lookup_identifier and zotero_enrich_items (`just services-up` runs it).
 [translator]
