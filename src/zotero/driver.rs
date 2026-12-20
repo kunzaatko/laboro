@@ -838,7 +838,7 @@ impl ZoteroDriver {
 
     /// Never shows Zotero's authorization prompt: a local write without a stored, valid key fails.
     /// The live write tests use it, so a test run never asks the user anything.
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(feature = "test-support")]
     pub(crate) fn without_local_prompt(mut self) -> Self {
         self.local_prompt = false;
         self
@@ -951,7 +951,7 @@ impl ZoteroDriver {
     }
 
     /// Whether a local key is stored for the running Zotero (`None`: no local write API answers).
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(feature = "test-support")]
     pub(crate) async fn local_key_stored(&self) -> Option<bool> {
         match (&self.local, &self.local_keys) {
             (Some(local), Some(keys)) => crate::zotero::local_write::key_stored(local, keys).await,
