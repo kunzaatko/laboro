@@ -1522,6 +1522,9 @@ struct Composer<'a> {
 
 impl Composer<'_> {
     fn record(&self, key: Key, tally: &Tally) {
+        if !tally.is_empty() {
+            self.progress.spent(&key, tally);
+        }
         self.spent.lock().unwrap_or_else(PoisonError::into_inner).record(key, tally);
     }
 

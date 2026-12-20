@@ -31,6 +31,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::time::{Duration, Instant};
 
 use crate::semantic::progress::{Lane, MineruEvent, Stage, TargetId, TargetWeight};
+use crate::semantic::usage::Kind;
 
 /// How many units each service works on at once: the divisor of its time left. Extraction has
 /// none: `[mineru].concurrency` bounds what Laboro sends, not what the server parses at once.
@@ -81,7 +82,7 @@ struct Work {
 }
 
 /// What a stage bar counts: a pipeline lane, or the targets themselves when they have no stages.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Track {
     Lane(Lane),
     Targets,
@@ -132,6 +133,13 @@ impl Queue {
     fn began(&mut self, now: Instant) {
         self.since.get_or_insert(now);
     }
+}
+
+/// What a stage's model requests cost so far: the priced part, and whether some had no price.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub(super) struct Spend {
+    pub(super) priced: f64,
+    pub(super) unpriced: bool,
 }
 
 /// Where a document's extraction is.
@@ -310,6 +318,8 @@ pub(super) struct StageView {
     pub(super) measured: bool,
     /// Units done by work per second.
     pub(super) rate: Option<f64>,
+    /// What its model requests cost so far; `None` before any.
+    pub(super) spend: Option<Spend>,
     /// `None` until a unit has been worked.
     pub(super) left: Option<Duration>,
 }
@@ -336,6 +346,8 @@ pub(super) struct Meter {
     endpoints: BTreeMap<String, Queue>,
     /// The targets themselves, when none has stages.
     whole: Queue,
+    /// What each track's model requests cost so far.
+    spend: BTreeMap<Track, Spend>,
     /// Some target goes through the lane, by [`slot`].
     runs: [bool; 3],
     concurrency: Concurrency,
@@ -601,6 +613,21 @@ impl Meter {
         target.queued[at] = pages;
         target.done[at] = pages;
         queue.done += pages;
+    }
+
+    /// Model requests of `kind` cost `cost` (`None`: no price configured). Enrichment and embedding
+    /// count on their stage bar; a run without stages (`eval`) counts every kind on its one bar.
+    pub(super) fn spent(&mut self, kind: Kind, cost: Option<f64>) {
+        let track = match kind {
+            Kind::Enrichment if self.runs[slot(Lane::Enrich)] => Track::Lane(Lane::Enrich),
+            Kind::Embedding if self.runs[slot(Lane::Embed)] => Track::Lane(Lane::Embed),
+            _ => Track::Targets,
+        };
+        let spend = self.spend.entry(track).or_default();
+        match cost {
+            Some(cost) => spend.priced += cost,
+            None => spend.unpriced = true,
+        }
     }
 
     /// The target is done: its unfinished work leaves the queues, and a target without stages
@@ -959,6 +986,7 @@ impl Meter {
                     estimated,
                     measured: queue.done > 0,
                     rate: queue.rate(),
+                    spend: self.spend.get(&track).copied(),
                     left: self.stage_left(track, now).and_then(seconds),
                 }
             })

@@ -296,7 +296,8 @@ overall [==>                     ]     9%  54.6s elapsed, ≈ 9m 11s left
   done.
 - After its counts, each bar shows its average rate (`12.3/s`, `6.5/min`):
   the units its service did, from its first start to its latest answer.
-  Cache hits and idle time do not count.
+  Cache hits and idle time do not count. Then the cost of the stage's model
+  requests so far (`$0.013`; `≥` when some have no price).
 - Writing to Qdrant has no bar: an attachment's upsert and the deletion of its
   stale points take milliseconds.
 - **overall** shows the elapsed time as a share of the estimated total time
