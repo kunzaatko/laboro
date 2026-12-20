@@ -1,6 +1,4 @@
-<img src="docs/assets/banner.jpg" alt="Laboro" width="100%">
-
-# Laboro
+<img src="docs/assets/banner.png" alt="Laboro: Zotero research workflows over MCP, with a semantic index of your library's PDFs" width="100%">
 
 [![Docs](https://img.shields.io/badge/docs-stable-blue.svg)](https://kunzaatko.github.io/laboro/)
 [![Unit Tests](https://github.com/kunzaatko/laboro/actions/workflows/unit-tests.yml/badge.svg?branch=trunk)](https://github.com/kunzaatko/laboro/actions/workflows/unit-tests.yml?query=branch%3Atrunk)
@@ -11,9 +9,6 @@
 [![License: MIT](https://img.shields.io/crates/l/laboro.svg)](https://github.com/kunzaatko/laboro/blob/trunk/LICENSE)
 [![Conventional Commits](https://img.shields.io/badge/Conventional%20Commits-1.0.0-yellow.svg)](https://conventionalcommits.org)
 <a href="https://kunzaatko.github.io/"><img src="https://raw.githubusercontent.com/pedromxavier/flag-badges/main/badges/CZ.svg" alt="made in Czechia"></a>
-
-Zotero research workflows over MCP, with a semantic index of your library's
-PDFs.
 
 **Documentation: <https://kunzaatko.github.io/laboro/>**
 

@@ -1,10 +1,9 @@
 ---
 icon: lucide/house
+title: Laboro
 ---
 
-# Laboro
-
-![Laboro](assets/banner.jpg){ width="100%" }
+![Laboro: Zotero research workflows over MCP, with a semantic index of your library's PDFs](assets/banner.png){ width="100%" }
 
 Laboro gives an AI assistant your Zotero library. It is one Rust binary with two
 jobs:
