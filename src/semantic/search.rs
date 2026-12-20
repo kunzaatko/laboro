@@ -9,11 +9,12 @@
 use std::collections::BTreeMap;
 
 use futures::future::try_join_all;
-use qdrant_client::qdrant::{Condition, Filter, Range};
+use qdrant_client::qdrant::{Condition, Filter};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::semantic::embedding::{EmbeddingClient, EmbeddingError};
+use crate::semantic::filter::{self, CheckedFilter, Levels};
 use crate::semantic::mineru::references::{RefKind, Reference};
 use crate::semantic::profiles::{Level, Profiles, RerankStage, RerankText, RetrievalProfile, VectorKind};
 use crate::semantic::qdrant::{Branch, PointQuery, QdrantError, QdrantStore, VectorValue, level_condition};
@@ -22,11 +23,6 @@ use crate::semantic::resource_uri;
 use crate::semantic::usage::{Key, Kind, Ledger, Tally};
 
 pub(crate) const ITEM_KEY: &str = crate::semantic::qdrant::ITEM_KEY;
-pub(crate) const ITEM_TYPE: &str = "zotero.parent_item.itemType";
-pub(crate) const TAGS: &str = "zotero.parent_item.tags";
-pub(crate) const COLLECTIONS: &str = "zotero.parent_item.collections";
-pub(crate) const CREATORS: &str = "zotero.parent_item.creators";
-pub(crate) const YEAR: &str = "zotero.parent_item.year";
 pub(crate) const BIBLIOGRAPHY: &str = "chunk.bibliography";
 
 /// The most points of one chunk a grouped search keeps: the chunk and the elements that matched.
@@ -34,48 +30,29 @@ pub(crate) const GROUP_SIZE: u64 = 3;
 /// Where a grouped search puts the element roots of a chunk's group into its payload, for
 /// [`hit_from_payload`].
 const MATCHED: &str = "matched";
+/// The most values a facet lists.
+pub(crate) const FACET_LIMIT: u64 = 1000;
 
-/// Curated search filters; every present filter must match (AND).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+/// What restricts a search: the caller's checked filter and the bibliography exclusion.
+#[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct SemanticFilters {
-    pub(crate) item_keys: Vec<String>,
-    pub(crate) item_types: Vec<String>,
-    /// Matches chunks of items carrying any of these tags.
-    pub(crate) tags: Vec<String>,
-    pub(crate) collection_key: Option<String>,
-    /// Full-text match on the creators' display names.
-    pub(crate) creator: Option<String>,
-    pub(crate) year_from: Option<i64>,
-    pub(crate) year_to: Option<i64>,
+    /// The caller's filter, validated against the filter-field table.
+    pub(crate) filter: Option<CheckedFilter>,
     /// Bibliography chunks (reference lists) are excluded unless this is set.
     pub(crate) include_bibliography: bool,
 }
 
-/// Maps the filters onto payload conditions ANDed together, plus `must_not bibliography == true`
-/// unless bibliography chunks are included; `None` when nothing is constrained.
+/// The caller's filter as one `must` condition, plus `must_not bibliography == true` unless
+/// bibliography chunks are included; `None` when nothing is constrained.
 pub(crate) fn build_filter(filters: &SemanticFilters) -> Option<Filter> {
-    let mut must = Vec::new();
-    for (field, values) in [(ITEM_KEY, &filters.item_keys), (ITEM_TYPE, &filters.item_types), (TAGS, &filters.tags)] {
-        if !values.is_empty() {
-            must.push(Condition::matches(field, values.clone()));
-        }
-    }
-    if let Some(key) = &filters.collection_key {
-        must.push(Condition::matches(COLLECTIONS, key.clone()));
-    }
-    if let Some(creator) = &filters.creator {
-        must.push(Condition::matches_text(CREATORS, creator.clone()));
-    }
-    if filters.year_from.is_some() || filters.year_to.is_some() {
-        must.push(Condition::range(
-            YEAR,
-            Range {
-                gte: filters.year_from.map(|year| year as f64),
-                lte: filters.year_to.map(|year| year as f64),
-                ..Default::default()
-            },
-        ));
-    }
+    let must: Vec<Condition> = filters
+        .filter
+        .as_ref()
+        .map(CheckedFilter::filter)
+        .filter(|filter| **filter != Filter::default())
+        .map(|filter| Condition::from(filter.clone()))
+        .into_iter()
+        .collect();
     let must_not = if filters.include_bibliography {
         Vec::new()
     } else {
@@ -339,6 +316,32 @@ pub(crate) enum SearchError {
     },
     #[error("the embedding endpoint returned no vector for the query")]
     NoVector,
+    #[error("{field:?} has no facets; facetable fields: {facetable}")]
+    NotFacetable {
+        field: String,
+        facetable: String,
+    },
+}
+
+/// The values of a filter field in a profile's index, with their counts.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub(crate) struct Facets {
+    pub(crate) field: String,
+    pub(crate) profile: String,
+    pub(crate) index: String,
+    /// The points counted: `document` (each count is a number of papers) or `chunk` (passages).
+    pub(crate) counted: Level,
+    /// What the counts mean, in words.
+    pub(crate) note: String,
+    /// Most frequent first.
+    pub(crate) values: Vec<FacetCount>,
+}
+
+/// One value of a facet.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub(crate) struct FacetCount {
+    pub(crate) value: Value,
+    pub(crate) count: u64,
 }
 
 /// What a profile's query needs besides the profile: the query embedded once per endpoint (with
@@ -691,6 +694,56 @@ impl Searcher {
         Ok(vectors)
     }
 
+    /// The values of filter field `name` in the index of `profile` (default `[retrieval].default`)
+    /// with their counts: over document points when the index has them and the field is on them,
+    /// otherwise over chunks.
+    pub(crate) async fn facets(&self, name: &str, profile: Option<&str>) -> Result<Facets, SearchError> {
+        let field =
+            filter::field(name).filter(|field| field.kind.is_facetable()).ok_or_else(|| SearchError::NotFacetable {
+                field: name.to_owned(),
+                facetable: filter::names(|field| field.kind.is_facetable()),
+            })?;
+        let profile = self.profile(profile)?;
+        let index = self.profiles.indexes.get(&profile.index).ok_or_else(|| SearchError::UnknownProfile {
+            name: profile.name.clone(),
+            known: String::new(),
+        })?;
+        let store = self.store.for_collection(&index.collection);
+        if !store.collection_exists().await? {
+            return Err(SearchError::CollectionMissing {
+                collection: index.collection.clone(),
+                index: index.name.clone(),
+            });
+        }
+        let has_documents = index
+            .vectors
+            .iter()
+            .any(|vector| self.profiles.vectors.get(vector).is_some_and(|config| config.level() == Level::Document));
+        let (counted, note) = if has_documents && field.levels == Levels::All {
+            (Level::Document, "counts are papers (document points)".to_owned())
+        } else if has_documents {
+            (Level::Chunk, format!("counts are passages (chunk points): {name} is not on document points"))
+        } else {
+            (Level::Chunk, "counts are passages (chunk points): the index has no document points".to_owned())
+        };
+        let key = field.paths.first().copied().unwrap_or_default();
+        let found = store.facet(key, Filter::must([level_condition(counted)]), FACET_LIMIT).await?;
+        Ok(Facets {
+            field: name.to_owned(),
+            profile: profile.name.clone(),
+            index: index.name.clone(),
+            counted,
+            note,
+            values: found
+                .into_iter()
+                .map(|(value, count)| FacetCount {
+                    value,
+                    count,
+                })
+                .collect(),
+        })
+    }
+
     /// Hits of the profile (default `[retrieval].default`), best first, at most `limit`, and what
     /// the search spent.
     pub(crate) async fn search(
@@ -803,78 +856,29 @@ mod tests {
         assert_eq!(build_filter(&included), None);
     }
 
-    fn without_bibliography(must: impl IntoIterator<Item = Condition>) -> Filter {
-        Filter {
-            must: must.into_iter().collect(),
+    #[test]
+    fn the_callers_filter_is_one_condition_beside_the_bibliography_exclusion() {
+        let checked = crate::semantic::filter::check(&json!({
+            "should": [{"key": "tags", "match": {"value": "ml"}}, {"key": "year", "range": {"gte": 2020}}],
+            "must_not": [{"key": "tags", "match": {"value": "survey"}}]
+        }))
+        .expect("valid");
+        let filters = SemanticFilters {
+            filter: Some(checked.clone()),
+            include_bibliography: false,
+        };
+        let expected = Filter {
+            must: vec![Condition::from(checked.filter().clone())],
             must_not: vec![Condition::matches("chunk.bibliography", true)],
             ..Default::default()
-        }
-    }
-
-    #[test]
-    fn every_filter_maps_to_its_payload_path_and_is_anded() {
-        let filter = build_filter(&SemanticFilters {
-            item_keys: vec!["ABCD2345".into()],
-            item_types: vec!["journalArticle".into(), "book".into()],
-            tags: vec!["ml".into()],
-            collection_key: Some("COLL0001".into()),
-            creator: Some("Lovelace".into()),
-            year_from: Some(2020),
-            year_to: Some(2024),
-            include_bibliography: false,
-        })
-        .expect("filters are set");
-        let expected = without_bibliography([
-            Condition::matches("zotero.parent_item.key", vec!["ABCD2345".to_owned()]),
-            Condition::matches("zotero.parent_item.itemType", vec!["journalArticle".to_owned(), "book".to_owned()]),
-            Condition::matches("zotero.parent_item.tags", vec!["ml".to_owned()]),
-            Condition::matches("zotero.parent_item.collections", "COLL0001".to_owned()),
-            Condition::matches_text("zotero.parent_item.creators", "Lovelace"),
-            Condition::range(
-                "zotero.parent_item.year",
-                Range {
-                    gte: Some(2020.0),
-                    lte: Some(2024.0),
-                    ..Default::default()
-                },
-            ),
-        ]);
-        assert_eq!(filter, expected);
-    }
-
-    #[test]
-    fn year_bounds_are_independent_and_empty_lists_are_ignored() {
-        let only_from = build_filter(&SemanticFilters {
-            year_from: Some(2020),
-            tags: Vec::new(),
-            ..Default::default()
-        })
-        .expect("year filter");
-        assert_eq!(
-            only_from,
-            without_bibliography([Condition::range(
-                "zotero.parent_item.year",
-                Range {
-                    gte: Some(2020.0),
-                    ..Default::default()
-                }
-            )])
-        );
-        let only_to = build_filter(&SemanticFilters {
-            year_to: Some(1999),
-            ..Default::default()
-        })
-        .expect("year filter");
-        assert_eq!(
-            only_to,
-            without_bibliography([Condition::range(
-                "zotero.parent_item.year",
-                Range {
-                    lte: Some(1999.0),
-                    ..Default::default()
-                }
-            )])
-        );
+        };
+        assert_eq!(build_filter(&filters), Some(expected));
+        let empty = crate::semantic::filter::check(&json!({})).expect("valid");
+        let included = SemanticFilters {
+            filter: Some(empty),
+            include_bibliography: true,
+        };
+        assert_eq!(build_filter(&included), None, "an empty filter constrains nothing");
     }
 
     #[test]
@@ -1084,8 +1088,10 @@ mod tests {
         fn hybrid_profile_compiles_to_one_fused_query() {
             let profiles = profiles();
             let embedded = embedded();
+            let tagged = crate::semantic::filter::check(&json!({"must": [{"key": "tags", "match": {"value": "ml"}}]}))
+                .expect("valid");
             let filter = build_filter(&SemanticFilters {
-                tags: vec!["ml".into()],
+                filter: Some(tagged.clone()),
                 ..Default::default()
             });
             let inputs = QueryInputs {
@@ -1104,7 +1110,7 @@ mod tests {
             assert_eq!(query.branches.iter().map(|branch| branch.limit).collect::<Vec<_>>(), [50, 80]);
             for branch in &query.branches {
                 let filter = branch.filter.as_ref().expect("filtered");
-                assert!(filter.must.contains(&Condition::matches("zotero.parent_item.tags", vec!["ml".to_owned()])));
+                assert!(filter.must.contains(&Condition::from(tagged.filter().clone())));
                 assert!(filter.must.contains(&level_condition(Level::Chunk)));
                 assert_eq!(filter.must_not, vec![Condition::matches("chunk.bibliography", true)]);
             }

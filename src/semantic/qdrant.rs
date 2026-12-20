@@ -11,11 +11,11 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use qdrant_client::qdrant::vectors_config::Config as VectorsConfigKind;
 use qdrant_client::qdrant::{
     CollectionInfo, Condition, CreateCollectionBuilder, CreateFieldIndexCollectionBuilder, DeletePointsBuilder,
-    Distance, Document, FieldType, Filter, Fusion as QdrantFusion, GetPointsBuilder, Modifier, PayloadIncludeSelector,
-    PointId, PointStruct, PointsSelector, PointsUpdateOperation, PrefetchQuery, PrefetchQueryBuilder, Query,
-    QueryPointGroups, QueryPointGroupsBuilder, QueryPoints, QueryPointsBuilder, Rrf, ScoredPoint, ScrollPointsBuilder,
-    SparseVectorParamsBuilder, SparseVectorsConfigBuilder, UpdateBatchPointsBuilder, UpsertPointsBuilder, Vector,
-    VectorParamsBuilder, VectorsConfigBuilder, points_update_operation,
+    Distance, Document, FacetCountsBuilder, FieldType, Filter, Fusion as QdrantFusion, GetPointsBuilder, Modifier,
+    PayloadIncludeSelector, PointId, PointStruct, PointsSelector, PointsUpdateOperation, PrefetchQuery,
+    PrefetchQueryBuilder, Query, QueryPointGroups, QueryPointGroupsBuilder, QueryPoints, QueryPointsBuilder, Rrf,
+    ScoredPoint, ScrollPointsBuilder, SparseVectorParamsBuilder, SparseVectorsConfigBuilder, UpdateBatchPointsBuilder,
+    UpsertPointsBuilder, Vector, VectorParamsBuilder, VectorsConfigBuilder, points_update_operation,
 };
 use qdrant_client::{Payload, Qdrant};
 use reqwest::Url;
@@ -114,6 +114,7 @@ pub(crate) enum IndexKind {
     Integer,
     FullText,
     Bool,
+    Datetime,
 }
 
 impl IndexKind {
@@ -123,11 +124,13 @@ impl IndexKind {
             Self::Integer => FieldType::Integer,
             Self::FullText => FieldType::Text,
             Self::Bool => FieldType::Bool,
+            Self::Datetime => FieldType::Datetime,
         }
     }
 }
 
-/// Every payload index a collection has, declared once.
+/// Every payload index a collection has, declared once. The paths of every filter field
+/// ([`crate::semantic::filter::FIELDS`]) are among them, with the index of the field's type.
 pub(crate) const PAYLOAD_INDEXES: &[(&str, IndexKind)] = &[
     (ITEM_KEY, IndexKind::Keyword),
     ("zotero.parent_item.itemType", IndexKind::Keyword),
@@ -138,7 +141,16 @@ pub(crate) const PAYLOAD_INDEXES: &[(&str, IndexKind)] = &[
     (LEVEL, IndexKind::Keyword),
     (CHUNK_ID, IndexKind::Keyword),
     ("zotero.parent_item.year", IndexKind::Integer),
+    (CHUNK_PAGES, IndexKind::Integer),
+    ("element.page", IndexKind::Integer),
+    ("zotero.parent_item.dateAdded", IndexKind::Datetime),
     ("zotero.parent_item.creators", IndexKind::FullText),
+    ("zotero.parent_item.title", IndexKind::FullText),
+    ("zotero.parent_item.publicationTitle", IndexKind::FullText),
+    ("zotero.parent_item.proceedingsTitle", IndexKind::FullText),
+    ("zotero.parent_item.bookTitle", IndexKind::FullText),
+    ("chunk.heading_path", IndexKind::FullText),
+    ("element.heading_path", IndexKind::FullText),
     (BIBLIOGRAPHY, IndexKind::Bool),
 ];
 
@@ -714,6 +726,26 @@ impl QdrantStore {
         Ok(found.result.into_iter().map(|point| Value::from(Payload::from(point.payload))).collect())
     }
 
+    /// The values of payload `key` on the points matching `filter`, with how many points carry
+    /// each, most frequent first; at most `limit`, counted exactly.
+    pub(crate) async fn facet(&self, key: &str, filter: Filter, limit: u64) -> Result<Vec<(Value, u64)>, QdrantError> {
+        use qdrant_client::qdrant::facet_value::Variant;
+        let request = FacetCountsBuilder::new(&self.collection, key).filter(filter).limit(limit).exact(true);
+        let response = self.client.facet(request).await.map_err(|error| self.request_error(error))?;
+        Ok(response
+            .hits
+            .into_iter()
+            .filter_map(|hit| {
+                let value = match hit.value?.variant? {
+                    Variant::StringValue(text) => Value::from(text),
+                    Variant::IntegerValue(number) => Value::from(number),
+                    Variant::BoolValue(flag) => Value::from(flag),
+                };
+                Some((value, hit.count))
+            })
+            .collect())
+    }
+
     /// The server's version string, from the health check.
     pub(crate) async fn server_version(&self) -> Result<String, QdrantError> {
         let reply = self.client.health_check().await.map_err(|error| self.request_error(error))?;
@@ -1211,6 +1243,10 @@ mod tests {
         assert_eq!(state.documents["P"].fingerprints, BTreeSet::from(["d1".to_owned()]));
         let parents = store.attachment_parents(&["ATT00001".to_owned(), "NONE0001".to_owned()]).await.expect("parents");
         assert_eq!(parents, BTreeMap::from([("ATT00001".to_owned(), "P".to_owned())]));
+        let tags = store.facet("zotero.parent_item.tags", Filter::must([level_condition(Level::Chunk)]), 10).await;
+        assert_eq!(tags.expect("facets"), [(json!("a"), 3)], "the chunks' tags, counted");
+        let pages = store.facet(CHUNK_PAGES, Filter::default(), 10).await.expect("facets");
+        assert_eq!(pages, [(json!(2), 3), (json!(3), 3)]);
 
         let dense = |limit, filter| PointQuery {
             branches: vec![Branch {

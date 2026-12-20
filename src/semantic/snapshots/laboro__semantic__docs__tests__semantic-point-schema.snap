@@ -15,14 +15,14 @@ Metadata of the parent Zotero item. Native Zotero field names are copied verbati
 | `key` | string | yes (keyword) | Zotero field `key`. |
 | `version` | integer | no | Zotero field `version`. |
 | `itemType` | string | yes (keyword) | Zotero field `itemType`. |
-| `title` | string | no | Zotero field `title`. |
+| `title` | string | yes (full-text) | Zotero field `title`. |
 | `shortTitle` | string | no | Zotero field `shortTitle`. |
 | `abstractNote` | string | no | Zotero field `abstractNote`. |
 | `date` | string | no | Zotero field `date`. |
-| `publicationTitle` | string | no | Zotero field `publicationTitle`. |
-| `bookTitle` | string | no | Zotero field `bookTitle`. |
+| `publicationTitle` | string | yes (full-text) | Zotero field `publicationTitle`. |
+| `bookTitle` | string | yes (full-text) | Zotero field `bookTitle`. |
 | `conferenceName` | string | no | Zotero field `conferenceName`. |
-| `proceedingsTitle` | string | no | Zotero field `proceedingsTitle`. |
+| `proceedingsTitle` | string | yes (full-text) | Zotero field `proceedingsTitle`. |
 | `university` | string | no | Zotero field `university`. |
 | `publisher` | string | no | Zotero field `publisher`. |
 | `place` | string | no | Zotero field `place`. |
@@ -43,7 +43,7 @@ Metadata of the parent Zotero item. Native Zotero field names are copied verbati
 | `callNumber` | string | no | Zotero field `callNumber`. |
 | `libraryCatalog` | string | no | Zotero field `libraryCatalog`. |
 | `extra` | string | no | Zotero field `extra`. |
-| `dateAdded` | string | no | Zotero field `dateAdded`. |
+| `dateAdded` | string | yes (datetime) | Zotero field `dateAdded`. |
 | `dateModified` | string | no | Zotero field `dateModified`. |
 | `year` | integer | yes (integer) | First standalone four-digit run of `date` (`March 2019` gives 2019); absent when none. |
 | `creators` | string[] | yes (full-text) | Display names: `Last, First`, or the single/institutional name. |
@@ -72,8 +72,8 @@ Chunk points only.
 | Field | Type | Indexed | Meaning |
 |---|---|---|---|
 | `text` | string | no | The chunk text (Markdown; equations as `$$...$$`, tables as Markdown pipe tables with their caption). |
-| `heading_path` | string[] | no | Enclosing section headings, outermost first. |
-| `pages` | integer[] | no | 1-based PDF page numbers the chunk spans. |
+| `heading_path` | string[] | yes (full-text) | Enclosing section headings, outermost first. |
+| `pages` | integer[] | yes (integer) | 1-based PDF page numbers the chunk spans. |
 | `block_types` | string[] | no | MinerU block types in the chunk (`text`, `table`, `equation`, ...). |
 | `boxes` | object[] | no | `{page, bbox}` with `bbox = [x0, y0, x1, y1]` normalised to 0..1. |
 | `ordinal` | integer | no | 0-based position of the chunk in its document. |
@@ -96,9 +96,9 @@ Equation, figure and table points only. The element is also part of the chunk wh
 | `content` | string | no | A run's LaTeX (one equation per line), a figure's captions (panels joined), or a table's caption, Markdown rows and footnotes. |
 | `description` | string | no | LLM-written description (enrichment target `elements`); absent otherwise. |
 | `image` | string | no | Result-ZIP entry of a figure's or table's image, such as `images/x.jpg`; absent when none. |
-| `page` | integer | no | 1-based PDF page. |
+| `page` | integer | yes (integer) | 1-based PDF page. |
 | `bbox` | number[] | no | `[x0, y0, x1, y1]` normalised to 0..1; absent when unknown. |
-| `heading_path` | string[] | no | Enclosing section headings, outermost first. |
+| `heading_path` | string[] | yes (full-text) | Enclosing section headings, outermost first. |
 | `ordinal` | integer | no | 0-based position of the element in its document. |
 
 ## `index`
@@ -139,7 +139,16 @@ Only these paths are indexed, so only these can be filtered efficiently:
 - `index.level`: keyword
 - `index.chunk_id`: keyword
 - `zotero.parent_item.year`: integer
+- `chunk.pages`: integer
+- `element.page`: integer
+- `zotero.parent_item.dateAdded`: datetime
 - `zotero.parent_item.creators`: full-text
+- `zotero.parent_item.title`: full-text
+- `zotero.parent_item.publicationTitle`: full-text
+- `zotero.parent_item.proceedingsTitle`: full-text
+- `zotero.parent_item.bookTitle`: full-text
+- `chunk.heading_path`: full-text
+- `element.heading_path`: full-text
 - `chunk.bibliography`: bool
 
 Keyword search uses BM25 vectors that Qdrant computes from each vector's text, not a payload index; `chunk.text` is not meant for filters.

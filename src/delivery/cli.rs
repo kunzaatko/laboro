@@ -284,6 +284,10 @@ pub(crate) struct SearchArgs {
     /// Hits to return.
     #[arg(long, default_value_t = 10, value_parser = clap::value_parser!(u64).range(1..=1000))]
     pub(crate) limit: u64,
+    /// A filter object as `zotero_semantic_search` takes it, e.g.
+    /// `{"must": [{"key": "year", "range": {"gte": 2020}}]}` (see `laboro://docs/semantic/filtering`).
+    #[arg(long, value_name = "JSON")]
+    pub(crate) filter: Option<String>,
     /// Print the hits as `zotero_semantic_search` returns them, as JSON.
     #[arg(long)]
     pub(crate) json: bool,
@@ -677,6 +681,17 @@ async fn record_usage(log: Option<UsageLog>, spent: &Ledger, command: &str) {
 
 /// `index search`: run one query through a profile and print the hits.
 async fn run_index_search(source: ConfigSource, args: SearchArgs) -> anyhow::Result<std::process::ExitCode> {
+    let filter = match &args.filter {
+        Some(text) => {
+            let value: serde_json::Value = serde_json::from_str(text).context("--filter is not valid JSON")?;
+            Some(crate::semantic::filter::check(&value)?)
+        }
+        None => None,
+    };
+    let filters = SemanticFilters {
+        filter,
+        include_bibliography: false,
+    };
     let file = config_file(&source);
     let resolved = load_config(source)?;
     let searcher = mcp::server::semantic_search(&resolved).map_err(anyhow::Error::msg)?;
@@ -685,7 +700,7 @@ async fn run_index_search(source: ConfigSource, args: SearchArgs) -> anyhow::Res
         print_header("laboro index search", file.as_deref(), &resolved, vec![profile.clone()]);
     }
     let started = std::time::Instant::now();
-    let searched = searcher.search(&args.query, args.limit, &SemanticFilters::default(), Some(&profile)).await?;
+    let searched = searcher.search(&args.query, args.limit, &filters, Some(&profile)).await?;
     record_usage(resolved.usage_log(), &searched.spent, "search").await;
     let prices = resolved.price_book();
     let abstention = searched.abstention(&profile);

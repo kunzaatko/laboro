@@ -2,17 +2,17 @@
 //! retrieval profiles.
 //!
 //! The documents are generated from the constants the code itself uses (the payload index list,
-//! the parent and attachment field lists, the filter payload paths) and from the loaded
+//! the parent and attachment field lists, the filter-field table) and from the loaded
 //! configuration, so they cannot drift from the implementation. Only the prose meaning of the
 //! chunk and index fields lives here.
 
 use std::fmt::Write as _;
 
+use crate::semantic::filter::{FIELDS, FieldType, MAX_CONDITIONS, MAX_DEPTH};
 use crate::semantic::index::PAYLOAD_VERSION;
 use crate::semantic::payload::{ATTACHMENT_FIELDS, PARENT_FIELDS};
 use crate::semantic::profiles::{Composition, ContextPart, Level, Profiles, RetrievalProfile, VectorKind};
 use crate::semantic::qdrant::{IndexKind, PAYLOAD_INDEXES};
-use crate::semantic::search::{BIBLIOGRAPHY, COLLECTIONS, CREATORS, ITEM_KEY, ITEM_TYPE, TAGS, YEAR};
 
 /// Derived `zotero.parent_item` members: `(name, type, meaning)`.
 const PARENT_DERIVED: &[(&str, &str, &str)] = &[
@@ -136,6 +136,7 @@ fn index_kind_label(kind: IndexKind) -> &'static str {
         IndexKind::Integer => "integer",
         IndexKind::FullText => "full-text",
         IndexKind::Bool => "bool",
+        IndexKind::Datetime => "datetime",
     }
 }
 
@@ -250,41 +251,95 @@ pub(crate) fn point_schema_markdown() -> String {
     out
 }
 
-/// Document for `laboro://docs/semantic/filtering`.
+/// Filter examples of `laboro://docs/semantic/filtering`: `(what it does, filter)`.
+const FILTER_EXAMPLES: &[(&str, &str)] = &[
+    ("Items directly in one collection", r#"{"must": [{"key": "collections", "match": {"value": "COLL0001"}}]}"#),
+    ("Published in 2020 or later", r#"{"must": [{"key": "year", "range": {"gte": 2020}}]}"#),
+    (
+        "Tagged `ml` but not `survey`",
+        r#"{"must": [{"key": "tags", "match": {"value": "ml"}}], "must_not": [{"key": "tags", "match": {"value": "survey"}}]}"#,
+    ),
+    ("A creator", r#"{"must": [{"key": "creators", "match": {"text": "Lovelace"}}]}"#),
+    (
+        "Papers added since 1 December 2026",
+        r#"{"must": [{"key": "date_added", "range": {"gte": "2026-12-01T00:00:00Z"}}]}"#,
+    ),
+    (
+        "Passages in Results sections of journal articles or conference papers",
+        r#"{"must": [{"key": "section", "match": {"text": "results"}}, {"key": "item_type", "match": {"any": ["journalArticle", "conferencePaper"]}}]}"#,
+    ),
+];
+
+/// Document for `laboro://docs/semantic/filtering`, generated from the filter-field table.
 pub(crate) fn filtering_markdown() -> String {
-    let mut out = String::from(
+    let mut out = format!(
         "# Filtering `zotero_semantic_search`\n\n\
-         Every filter you pass must match (AND); omitted filters do not constrain. Filters apply to the \
-         point's parent item, so they select chunks and document points of matching items. They apply to every \
-         prefetch of every retrieval profile and only narrow the candidates.\n\n\
-         | Input | Payload field | Qdrant condition | Indexed |\n|---|---|---|---|\n",
+         `filter` narrows a search to the points that match it, before ranking, in every retrieval profile. It \
+         has Qdrant's filter structure over the field names below (not payload paths):\n\n\
+         - `must`: conditions that must all hold (AND);\n\
+         - `should`: conditions of which at least one must hold (OR);\n\
+         - `must_not`: conditions none of which may hold (NOT);\n\
+         - `min_should`: `{{\"conditions\": [...], \"min_count\": N}}`, at least N of the conditions hold.\n\n\
+         The parts that are present must all hold. A condition is one of:\n\n\
+         - `{{\"key\": FIELD, \"match\": {{\"value\": V}}}}`: equals V (a list field: contains V);\n\
+         - `{{\"key\": FIELD, \"match\": {{\"any\": [V, ...]}}}}`: equals any of the values;\n\
+         - `{{\"key\": FIELD, \"match\": {{\"except\": [V, ...]}}}}`: equals none of them;\n\
+         - `{{\"key\": FIELD, \"match\": {{\"text\": \"words\"}}}}`: contains every word, in any order and case;\n\
+         - `{{\"key\": FIELD, \"range\": {{\"gte\": A, \"lt\": B}}}}`: with `gt`, `gte`, `lt`, `lte`; numbers, or \
+         RFC 3339 date-times such as `2026-12-01T00:00:00Z`;\n\
+         - `{{\"is_empty\": {{\"key\": FIELD}}}}`: the field is absent or empty;\n\
+         - a nested filter, such as `{{\"should\": [...]}}`.\n\n\
+         Filters nest at most {MAX_DEPTH} levels deep (the outer filter is the first) and hold at most \
+         {MAX_CONDITIONS} conditions in all. A filter that does not fit is rejected with the position of the \
+         problem, such as `filter.must[1]`, and nothing is searched.\n\n\
+         ## Conditions by field type\n\n\
+         | Type | Accepts |\n|---|---|\n"
     );
-    let rows: [(&str, &str, &str); 8] = [
-        ("`item_keys`", ITEM_KEY, "match any of the keys"),
-        ("`item_types`", ITEM_TYPE, "match any of the item types"),
-        ("`tags`", TAGS, "match any of the tags"),
-        ("`collection_key`", COLLECTIONS, "match the collection key"),
-        ("`creator`", CREATORS, "full-text match"),
-        ("`year_from`", YEAR, "range `gte`"),
-        ("`year_to`", YEAR, "range `lte`"),
-        ("`include_bibliography`", BIBLIOGRAPHY, "unless true: `must_not` match `true`"),
-    ];
-    for (input, path, condition) in rows {
-        let _ = writeln!(out, "| {input} | `{path}` | {condition} | {} |", indexed_as(path));
+    for kind in
+        [FieldType::Keyword, FieldType::KeywordList, FieldType::Integer, FieldType::Datetime, FieldType::FullText]
+    {
+        let accepts: Vec<String> = kind.accepts().iter().map(|condition| format!("`{condition}`")).collect();
+        let _ = writeln!(out, "| {} | {} |", kind.label(), accepts.join(", "));
     }
     out.push_str(
-        "\n## Pitfalls\n\n\
-         - **Year** is derived from the item's `date` (first four-digit run); items whose date has no year are \
-         excluded by any year bound. `year_from` and `year_to` are inclusive and independent.\n\
-         - **Creator** is a full-text match on display names (`Last, First`): `Lovelace` matches. \
-         All words of the value must occur in one creator name, in any order; it is not an exact match.\n\
-         - **Tags** are exact strings (case-sensitive); several tags match any, not all.\n\
-         - **Collection** takes a collection key, not a name, and matches only items directly in that \
-         collection (not sub-collections). Find keys with `zotero_list_collections`.\n\
-         - **Item types** use Zotero's internal names such as `journalArticle`; see \
-         `laboro://docs/zotero/item-types`.\n\
-         - **Bibliography** chunks (reference lists) are excluded unless `include_bibliography` is true.\n\
-         - Only indexed paths filter efficiently; see `laboro://docs/semantic/point-schema`.\n",
+        "\n## Fields\n\nLevels say which points carry the field: `all` (passages, their equations, figures and \
+         tables, and papers) or `chunk, element` (passages and their elements only).\n\n\
+         | Field | Type | Levels | Payload paths | Values |\n|---|---|---|---|---|\n",
+    );
+    for field in FIELDS {
+        let paths: Vec<String> = field.paths.iter().map(|path| format!("`{path}`")).collect();
+        let _ = writeln!(
+            out,
+            "| `{}` | {} | {} | {} | {} |",
+            field.name,
+            field.kind.label(),
+            field.levels.label(),
+            paths.join(", "),
+            field.values
+        );
+    }
+    out.push_str(
+        "\nA field with several paths matches when any of them matches, and is empty when all of them are. \
+         `laboro://search/facets/{field}` lists the values of a keyword, keyword-list or integer field in the \
+         index with their counts.\n\n## Examples\n\n",
+    );
+    for (what, filter) in FILTER_EXAMPLES {
+        let _ = writeln!(out, "- {what}: `{filter}`");
+    }
+    out.push_str(
+        "\n## Caveats\n\n\
+         - A collection does not include its subcollections: list the child keys from \
+         `zotero_list_collections` with `match.any`.\n\
+         - Filters see the library as of the last `laboro index sync`: items, tags and collections changed since \
+         are not seen until the next sync.\n\
+         - `section` and `page` exist only on passages, so on a profile of paper points they match nothing.\n\
+         - Tags are case-sensitive and match exactly.\n\
+         - `match.except` holds when the field has a value other than those listed: on a list field any other \
+         element is enough, and a point without the field never matches. To exclude items carrying a tag, put \
+         `match.value` under `must_not`.\n\
+         - Bibliography chunks (reference lists) are excluded unless `include_bibliography` is true; that \
+         exclusion is added to your filter, not part of it.\n\
+         - `year` is absent when the item's date has no year, so a year range leaves such items out.\n",
     );
     out
 }
@@ -506,9 +561,8 @@ mod tests {
     }
 
     #[test]
-    fn every_payload_index_and_filter_path_is_documented() {
+    fn every_payload_index_is_documented() {
         let schema = point_schema_markdown();
-        let filtering = filtering_markdown();
         for (path, _) in PAYLOAD_INDEXES {
             assert!(schema.contains(&format!("- `{path}`")), "{path} missing from the index list");
             let (root, name) = path.rsplit_once('.').expect("dotted path");
@@ -516,9 +570,13 @@ mod tests {
             let section = schema.split_once(&heading).expect("root section").1;
             assert!(section.contains(&format!("| `{name}` |")), "{path} has no field row under {root}");
         }
-        for path in [ITEM_KEY, ITEM_TYPE, TAGS, COLLECTIONS, CREATORS, YEAR, BIBLIOGRAPHY] {
-            assert!(filtering.contains(&format!("`{path}`")), "{path}");
-            assert!(filtering.contains("yes ("), "filters are indexed");
+    }
+
+    #[test]
+    fn filter_examples_pass_validation() {
+        for (what, filter) in FILTER_EXAMPLES {
+            let value: serde_json::Value = serde_json::from_str(filter).expect("JSON");
+            crate::semantic::filter::check(&value).unwrap_or_else(|error| panic!("{what}: {error}"));
         }
     }
 }
