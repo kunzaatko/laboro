@@ -9,7 +9,7 @@
 //! implementation submodules remain private to the crate.
 //!
 //! It provides a curated capability facade: consumers (`delivery::mcp::tools`,
-//! `indexing`) depend on concrete [`contracts`], capability methods, and the
+//! `semantic`) depend on concrete [`contracts`], capability methods, and the
 //! selected read/write facades — never on generated SDK types, raw clients,
 //! request builders, policy objects, or generic service internals.
 //!
@@ -32,7 +32,6 @@ pub(crate) mod config;
 pub(crate) mod contracts;
 pub(crate) mod driver;
 pub(crate) mod generated;
-pub(crate) mod indexing;
 pub(crate) mod indexing_service;
 pub(crate) mod indexing_source;
 pub(crate) mod item_schema;
@@ -58,21 +57,11 @@ mod boundary_tests;
 // internals are NOT re-exported here.
 
 // Contract types (DTOs, options, outcomes, errors).
-//
-// Re-exported items form the curated boundary that future consumers (`indexing`)
-// will depend on. They are a deliberate API surface, so unused-by-current-code
-// re-exports are suppressed here rather than flagged as accidental imports.
 pub(crate) use contracts::{
     AttachmentOperation, Collection, CollectionOperation, FulltextMode, Item, ItemOperation, PartialFailure, ReadError,
     SearchParams, Tag, TagListParams, WriteOptions, WriteOutcome, WriteOutcomeStatus,
 };
 
-// Driver / selection surface.
+// Driver / selection surface. This `LibraryIdentity` is the serialized tool-result `context` form;
+// `indexing_source::LibraryIdentity` is the canonical one.
 pub(crate) use driver::{LibraryIdentity, TransportEnablement, ZoteroDriver};
-
-// Curated indexing-source records and the SDK-backed read capability
-// (`zotero-indexing-source-contract`; consumed by semantic orchestration).
-
-// The MCP `LibraryIdentity` above is its serialized context envelope. This
-// alias exposes the canonical numeric identity used by semantic indexing
-// without conflating the two contracts.

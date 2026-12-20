@@ -77,7 +77,9 @@ pub(crate) async fn serve(
                 .with_context(|| format!("cannot listen on {}", mcp.bind))?;
             let address = listener.local_addr().context("the listening address is unknown")?;
             // The default log filter shows errors only, so the URL is printed, not logged.
-            eprintln!("laboro mcp: listening on http://{address}{}", mcp.path);
+            if !crate::delivery::output::quiet() {
+                eprintln!("laboro mcp: listening on http://{address}{}", mcp.path);
+            }
             let shutdown = CancellationToken::new();
             tokio::spawn({
                 let shutdown = shutdown.clone();

@@ -24,10 +24,12 @@ nav = [
     { "Chunking and enrichment" = "chunking.md" },
     { "Adding and enriching items" = "items.md" },
     { "MCP clients" = "mcp-clients.md" },
+    { "Troubleshooting" = "troubleshooting.md" },
   ] },
   { "Advanced" = [
     { "Evaluation" = "evaluation.md" },
   ] },
+  { "CLI reference" = "cli.md" },
   { "Benchmarks" = "benchmarks.md" },
   { "Development" = "https://github.com/kunzaatko/laboro/blob/trunk/CONTRIBUTING.md" },
 ]

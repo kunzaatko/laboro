@@ -67,21 +67,28 @@ pub(crate) enum ConfigSource {
 /// environment-variable names but never secret values.
 #[derive(Debug, Error)]
 pub(crate) enum ConfigError {
-    #[error("failed to read configuration file {path:?}: {source}")]
+    #[error("failed to read configuration file {path:?}: {error}")]
     SourceRead {
         path: PathBuf,
-        #[source]
-        source: std::io::Error,
+        /// Shown in the message, not chained, so the cause prints once.
+        error: std::io::Error,
     },
-    #[error("failed to parse configuration file {path:?}: {source}")]
+    #[error("failed to parse configuration file {path:?}: {error}")]
     TomlParse {
         path: PathBuf,
-        #[source]
-        source: toml::de::Error,
+        /// Shown in the message, not chained, so the cause prints once.
+        error: toml::de::Error,
     },
     #[error("unknown or invalid configuration field: {message}")]
     InvalidField {
         message: String,
+    },
+    /// A key an earlier release accepted.
+    #[error("{key}: removed in {version}; {action}")]
+    RemovedField {
+        key: String,
+        version: &'static str,
+        action: &'static str,
     },
     #[error("invalid configuration: {message}")]
     InvalidCrossField {
@@ -101,7 +108,7 @@ impl ConfigError {
         } else {
             ConfigError::TomlParse {
                 path: path.to_path_buf(),
-                source: error,
+                error,
             }
         }
     }
@@ -511,6 +518,13 @@ fn load_from_sources(source: Option<(&Path, &str)>, env: &[(String, String)]) ->
         apply_overlay(&mut merged, overlay);
     }
     apply_overlay(&mut merged, env_overlay(env));
+    if let Some((key, version, action)) = grammar::removed_key(&merged) {
+        return Err(ConfigError::RemovedField {
+            key,
+            version,
+            action,
+        });
+    }
 
     let raw = RootRaw::deserialize(merged)
         .map_err(|err| ConfigError::from_toml(source.map_or(Path::new("<platform-default>"), |(path, _)| path), err))?;
@@ -569,7 +583,7 @@ pub(crate) fn load(source: ConfigSource) -> Result<ResolvedConfig, ConfigError> 
         ConfigSource::Explicit(path) => {
             let text = std::fs::read_to_string(&path).map_err(|err| ConfigError::SourceRead {
                 path: path.clone(),
-                source: err,
+                error: err,
             })?;
             load_from_sources(Some((path.as_path(), text.as_str())), &current_env())
         }
@@ -579,7 +593,7 @@ pub(crate) fn load(source: ConfigSource) -> Result<ResolvedConfig, ConfigError> 
             let default_text = match &default_path {
                 Some(path) => Some(std::fs::read_to_string(path).map_err(|err| ConfigError::SourceRead {
                     path: path.clone(),
-                    source: err,
+                    error: err,
                 })?),
                 None => None,
             };
@@ -939,6 +953,26 @@ mod tests {
         assert!(matches!(error, ConfigError::InvalidField { .. }));
         let message = format!("{error}");
         assert!(message.contains("unknown"), "message: {message}");
+    }
+
+    #[test]
+    fn removed_keys_name_their_release_and_unknown_keys_stay_unknown() {
+        let load = |text: &str| load_from_sources(Some((Path::new("<test>"), text)), &[]);
+        let removed = with_base(
+            "[retrieval]\ndefault = \"hybrid\"\n[retrieval.hybrid]\ndescription = \"d\"\nindex = \"main\"\n\
+             prefetch = [{ vector = \"body\" }]\ngroup_by_item = true\n",
+        );
+        assert!(
+            matches!(&removed, Err(ConfigError::RemovedField { key, .. }) if key == "retrieval.hybrid.group_by_item"),
+            "{removed:?}"
+        );
+        assert!(
+            matches!(load("[embedding]\nmodel = \"m\"\n"), Err(ConfigError::RemovedField { key, .. }) if key == "embedding")
+        );
+        assert!(matches!(load("[mineru]\ntimeout_seconds = 1\n"), Err(ConfigError::RemovedField { .. })));
+        for unknown in ["[retrieval.hybrid]\ngroup_by_items = true\n", "[mineru]\ntimeout = 1\n", "[searches]\n"] {
+            assert!(matches!(load(unknown), Err(ConfigError::InvalidField { .. })), "{unknown}");
+        }
     }
 
     #[test]

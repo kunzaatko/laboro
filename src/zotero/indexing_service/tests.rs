@@ -1,14 +1,12 @@
 use std::num::NonZeroU64;
 
 use super::IndexingSourceError;
-use super::IndexingSourceReads;
 use super::PAGE_LIMIT;
 use crate::zotero::client::{Client, Source, no_throttle_no_backoff_policies};
 use crate::zotero::driver::{LocalClient, RemoteClient};
 use crate::zotero::generated::zotero_web::types;
 use crate::zotero::indexing_source::{
-    AttachmentSource, ItemSelector, LibraryIdentity, LibraryType, ObjectVersion, ObservationSource, ResolvedParentItem,
-    SourceOutcome, TitleSelector, ZoteroObservationIdentity,
+    AttachmentSource, ItemSelector, LibraryIdentity, LibraryType, ResolvedParentItem, SourceOutcome, TitleSelector,
 };
 use crate::zotero::service::ZoteroService;
 use crate::zotero::{config::ZoteroConfig, transport::LAST_MODIFIED_VERSION_HEADER};
@@ -210,11 +208,9 @@ fn raw_attachment(key: &str, parent_key: &str, content_type: Option<&str>, link_
 }
 
 fn parent_with_selected_attachment(selected_attachment_key: Option<&str>) -> ResolvedParentItem {
-    let version = ObjectVersion(8);
     ResolvedParentItem::new(
         "PARENTAB".to_owned(),
-        version,
-        ZoteroObservationIdentity::new(ObservationSource::Local, Some(version), None),
+        8,
         serde_json::Value::Null,
         selected_attachment_key.map(str::to_owned),
     )
@@ -313,7 +309,7 @@ async fn title_resolution_pages_all_results_and_matches_exactly() {
     let resolved = service.resolve_parent_item(&ItemSelector::parse("distributed")).await.expect("unique title match");
     assert_eq!(resolved.key, "BBBB2345");
     assert_eq!(resolved.title(), Some("Distributed"));
-    assert_eq!(resolved.version, ObjectVersion(2));
+    assert_eq!(resolved.version, 2);
 }
 
 #[tokio::test]
@@ -656,10 +652,9 @@ async fn stored_and_linked_attachment_modes_follow_local_and_web_byte_policy() {
         let metadata = resolution.result.as_ref().expect("PDF metadata is valid");
         let result = remote.resolve_attachment_bytes(metadata).await;
         match resolution.key.as_str() {
-            "IMPFILE1" | "IMPURL01" => assert!(matches!(
-                result.expect("stored Web bytes are deferred").source,
-                AttachmentSource::WebBinary { .. }
-            )),
+            "IMPFILE1" | "IMPURL01" => {
+                assert!(matches!(result.expect("stored Web bytes are deferred").source, AttachmentSource::WebBinary))
+            }
             "LINKFL01" => assert!(matches!(
                 result,
                 Err(IndexingSourceError::SourceUnavailable {
@@ -956,7 +951,7 @@ async fn standalone_pdf_attachments_are_their_own_parent() {
         .expect("standalone metadata resolves");
     assert_eq!(resolutions.len(), 1);
     let metadata = resolutions[0].result.as_ref().expect("compatible PDF");
-    assert_eq!((metadata.key.as_str(), metadata.parent_key.as_str()), ("ALNEPDF2", "ALNEPDF2"));
+    assert_eq!(metadata.key(), "ALNEPDF2");
 }
 
 #[tokio::test]
@@ -1031,10 +1026,10 @@ async fn web_collection_listing_pages_before_traversal() {
     // continues.
     let mut page1 = vec![collection("TRUNK234", "Root Collection", None)];
     page1.extend(
-        (1..u64::from(PAGE_LIMIT))
+        (1..PAGE_LIMIT.get())
             .map(|i| collection(&canonical_test_key(i as usize), &format!("Child {i}"), Some("TRUNK234"))),
     );
-    let deep_child_key = canonical_test_key(u64::from(PAGE_LIMIT) as usize + 1);
+    let deep_child_key = canonical_test_key(PAGE_LIMIT.get() as usize + 1);
     let page2 = vec![collection(&deep_child_key, "Deep Child", Some("TRUNK234"))];
     let page1_mock = server.mock(|when, then| {
         when.method(httpmock::Method::GET)

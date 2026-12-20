@@ -337,7 +337,6 @@ async fn read_service_selection_honors_enablement_and_fallback_rules() {
 
 #[tokio::test]
 async fn indexing_source_facade_separates_metadata_resolution_and_web_stream_execution() {
-    use crate::zotero::indexing::IndexingSource;
     use crate::zotero::indexing_source::{AttachmentSource, ItemSelector};
     use futures::StreamExt;
 
@@ -378,7 +377,7 @@ async fn indexing_source_facade_separates_metadata_resolution_and_web_stream_exe
     .await
     .expect("both configured source transports validate");
 
-    assert_eq!(IndexingSource::library(&driver).library_id, 0);
+    assert_eq!(driver.library().library_id, 0);
     assert!(!format!("{driver:?}").contains(api_key), "Debug output must not reveal API credentials");
     let parent = driver
         .resolve_parent(&ItemSelector::Key("PARENTAB".to_owned()))
@@ -398,7 +397,7 @@ async fn indexing_source_facade_separates_metadata_resolution_and_web_stream_exe
         .resolve_attachment_bytes(&metadata)
         .await
         .expect("local missing bytes fall back to a deferred Web descriptor");
-    assert!(matches!(target.source, AttachmentSource::WebBinary { .. }));
+    assert!(matches!(target.source, AttachmentSource::WebBinary));
     local_file_probe.assert_calls(1);
     web_download.assert_calls(0);
 
@@ -411,7 +410,6 @@ async fn indexing_source_facade_separates_metadata_resolution_and_web_stream_exe
 
 #[tokio::test]
 async fn indexing_parent_ambiguity_does_not_fall_back_to_a_different_web_match() {
-    use crate::zotero::indexing::IndexingSource;
     use crate::zotero::indexing_source::ItemSelector;
 
     let api_key = "ambiguity-test-secret";
@@ -639,8 +637,6 @@ async fn verification_failures_do_not_surface_api_key_in_error_strings() {
 
 #[tokio::test]
 async fn item_keys_missing_locally_are_read_from_the_web_together() {
-    use crate::zotero::indexing::IndexingSource;
-
     let api_key = "batch-fallback-secret";
     let local_server = httpmock::MockServer::start();
     mock_versions_ok_local(&local_server);
@@ -657,6 +653,7 @@ async fn item_keys_missing_locally_are_read_from_the_web_together() {
         key: "WEBONLY2".to_owned(),
         data: types::ReadItemData {
             key: Some("WEBONLY2".to_owned()),
+            title: Some("Web Paper".to_owned()),
             ..driver_parent_item().data
         },
         ..driver_parent_item()
@@ -682,15 +679,11 @@ async fn item_keys_missing_locally_are_read_from_the_web_together() {
     let resolved = driver.resolve_parent_keys(&keys).await.expect("batched reads succeed");
     local_reads.assert_calls(1);
     web_reads.assert_calls(1);
-    let sources: Vec<_> = resolved
+    let titles: Vec<_> = resolved
         .iter()
-        .map(|(key, result)| (key.as_str(), result.as_ref().map(|parent| parent.observation.source).ok()))
+        .map(|(key, result)| (key.as_str(), result.as_ref().ok().and_then(|parent| parent.title())))
         .collect();
-    use crate::zotero::indexing_source::ObservationSource;
-    assert_eq!(
-        sources,
-        [("PARENTAB", Some(ObservationSource::Local)), ("WEBONLY2", Some(ObservationSource::Web)), ("MISSING3", None)]
-    );
+    assert_eq!(titles, [("PARENTAB", Some("A paper")), ("WEBONLY2", Some("Web Paper")), ("MISSING3", None)]);
 }
 
 // ---------------------------------------------------------------------------

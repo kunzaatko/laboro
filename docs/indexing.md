@@ -179,6 +179,12 @@ Totals (dry run): indexed=1 reindexed=1 updated-metadata=0 unchanged=1 skipped=0
 `extract --dry-run` marks its rows the same way: `+ needs_extraction`,
 `= cached`, `= skipped`, `! unavailable`.
 
+With `--json`, `extract`, `sync` and `rebuild` print one JSON object on stdout
+instead, with or without `--dry-run`; rows and notes go to stderr. `sync` and
+`rebuild` print `dry_run`, the `summary` counts (the names of the totals line,
+with `_` for `-`) and the run's `usage`; `extract` prints its `targets` (dry run)
+or `results`, and a `summary` with the counts of its totals line.
+
 ## Convergence and failures
 
 Sync is idempotent. Point IDs are derived from the library, the attachment, the
@@ -385,7 +391,8 @@ numbers to readable units (`1.3K tokens`, `19.5 MiB`, `80%`, `$0.0016`); the
 `key=value` summary line and every `--json` output keep exact values. Result
 rows carry the change symbols of [dry runs](#dry-runs). Titles, labels,
 outcomes and symbols are styled on a terminal only; `NO_COLOR` turns colours
-off and `CLICOLOR_FORCE=1` keeps them when piped.
+off and `CLICOLOR_FORCE=1` keeps them when piped. `--color never` and
+`--color always` override both.
 
 Warnings, errors and notes share one form, a level marker and the message,
 each on its own line; during a live display they print above the bars:
@@ -395,8 +402,14 @@ warning: main: refused to delete 14 attachments; rerun with --force if intended
 error: no Zotero item matches 'Missing title'
 ```
 
-Only errors are logged by default; `RUST_LOG` raises the level (for example
-`RUST_LOG=laboro=debug`), and those log lines take the same form (`debug: …`).
+Only errors are logged by default. `-v` adds warnings, `-vv` info, `-vvv`
+debug, `-vvvv` trace (other crates stay at warnings); `RUST_LOG` overrides.
+
+`-q` keeps only errors, warnings, failed rows and stdout, for scripts:
+
+```bash
+laboro -q index sync --all || echo "some attachments failed"
+```
 
 ## Concurrency
 

@@ -1,0 +1,94 @@
+name: Bug report
+description: Something in Laboro does not work as documented.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Remove API keys, library IDs and anything private from what you paste.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      placeholder: "`laboro index sync --collection ABCD1234` stopped with …"
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. `laboro config init > config.toml` and set …
+        2. `laboro index sync --item …`
+        3. …
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      multiple: true
+      options:
+        - MCP server and tools
+        - Indexing (extract, sync, rebuild)
+        - Semantic search and retrieval profiles
+        - Items (add, enrich, list)
+        - Configuration
+        - Zotero access (local API, web API, authorization)
+        - Command-line output
+        - Documentation
+        - Installation
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Laboro version
+      description: "`laboro --version`"
+      placeholder: laboro 0.12.0
+    validations:
+      required: true
+  - type: dropdown
+    id: install
+    attributes:
+      label: Installed with
+      options:
+        - Homebrew
+        - cargo install
+        - Release archive or installer script
+        - Built from source
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: Operating system
+      placeholder: macOS 27.3 (Apple silicon), Ubuntu 26.04 (x86_64), …
+    validations:
+      required: true
+  - type: textarea
+    id: services
+    attributes:
+      label: Zotero and services
+      placeholder: |
+        Zotero: 10.0.10
+        Qdrant: 1.20.3
+        MinerU: 4.x, standard tier, run with `just services-up`
+        Embedding and model endpoints: Ollama (bge-m3), OpenRouter (cohere/rerank-5-fast)
+        MCP client: Claude Desktop
+  - type: textarea
+    id: config
+    attributes:
+      label: Configuration
+      description: The relevant tables of `config.toml`.
+      render: toml
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: The command rerun with `-vvv`.
+      render: text

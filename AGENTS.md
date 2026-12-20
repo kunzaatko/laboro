@@ -75,8 +75,9 @@ tests/                       # laboro-tests workspace member
 tests/src/                   # shared test support (fixtures, guards, helpers)
 tests/tests/                 # integration tests (integration/{read,write}.rs; need live Zotero)
 openspec/                    # OpenSpec changes: design, proposals, specs, tasks
-.github/workflows/           # CI: lint, unit-tests (ci profile), release (dist), publish-crates,
-                             # docs (build the site; deploy to GitHub Pages from trunk)
+.github/workflows/           # CI: lint (incl. cargo-deny), unit-tests (ci profile), release (dist),
+                             # publish-crates, docs (build the site; deploy to GitHub Pages from trunk)
+.github/                     # also issue forms, PR template, Dependabot (cargo, actions)
 docs/                        # user documentation (Zensical site; includes src/config/sample.toml)
 zensical.toml                # documentation site configuration (nav, theme, extensions)
 deploy/mineru/Containerfile  # MinerU API server image for the services pod (CPU)
@@ -87,6 +88,7 @@ rustfmt.toml                 # rustfmt config (max_width=120)
 dist-workspace.toml          # cargo-dist release configuration
 release.toml                 # cargo-release configuration (signed tags)
 cliff.toml                   # git-cliff changelog template
+deny.toml                    # cargo-deny: advisories, licences, sources
 .env.example                 # environment variable template (empty placeholder)
 ```
 

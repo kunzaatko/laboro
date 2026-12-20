@@ -2,7 +2,7 @@ name: Lint
 
 on:
   push:
-    branches: [main]
+    branches: [trunk]
   pull_request:
 
 permissions:
@@ -31,7 +31,7 @@ jobs:
               - 'justfile'
               - '.github/workflows/unit-tests.yml'
               - '.github/workflows/lint.yml'
-              - '.github/workflows/integration-tests.yml'
+              - 'deny.toml'
           token: ${{ secrets.GITHUB_TOKEN }}
 
   lint:
@@ -63,3 +63,12 @@ jobs:
         env:
           RUSTFLAGS: -D warnings
         run: cargo check --workspace --locked --all-features
+
+  deny:
+    needs: changes
+    if: ${{ needs.changes.outputs.rust == 'true' || github.event_name != 'pull_request' }}
+    name: Dependencies (cargo-deny)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: EmbarkStudios/cargo-deny-action@v2
