@@ -62,7 +62,7 @@ Each hit SHALL include `links` from the point payload: `item`, `pdf` and `pages`
 - **THEN** its `links.pages` contains `zotero://open-pdf/library/items/ATT12345?page=4`
 
 ### Requirement: Profiles SHALL compile to one Qdrant query
-A profile SHALL run as one Query API request: each prefetch queries its vector (dense branches embed the query with their endpoint's `query_prefix`; `bm25` branches send the raw query), restricted to its level and the filters, with `max(candidates, limit)` results; several branches are fused; `group_by_item` returns the best point per item. A `documents` stage SHALL first query the document vector and restrict the main query to the returned items.
+A profile SHALL run as one Query API request: each prefetch queries its vector (dense branches embed the query with their endpoint's `query_prefix`; `bm25` branches send the raw query), restricted to its level and the filters, with `max(candidates, limit)` results; several branches are fused, and the fused result is returned in fused order without grouping. A `documents` stage SHALL first query the document vector and restrict the main query to the returned items.
 
 #### Scenario: Hybrid profile
 - **WHEN** a profile prefetches `body` (dense) and `keywords` (bm25) with RRF

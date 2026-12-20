@@ -127,7 +127,6 @@ prefetch = [
 fusion = "rrf"                         # with several prefetches: rrf | dbsf
 # rrf_k = 60                           # rrf only; default: Qdrant's
 # rrf_weights = [2, 1]                 # rrf only: one weight per prefetch, in order; default: equal
-group_by_item = false                  # true: one hit per item
 # rerank = { reranker = "bge", candidates = 50, text = ["title", "headings", "text"], min_relevance = 0.3 }
 # documents = { vector = "paper", candidates = 10 }  # papers first: search passages of the best items only
 
