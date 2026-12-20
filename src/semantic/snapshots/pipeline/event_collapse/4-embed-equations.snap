@@ -1,0 +1,236 @@
+---
+source: src/semantic/pipeline_snapshots.rs
+expression: text
+---
+equation level, dense, embedded by [embeddings.qwen3] (model qwen3-embedding:0.6b, document prefix ""); 29 points
+
+=== Equation (1) (element 1) · chunk 11 ===
+3 METHODOLOGY > 3.2 Regularized Contrast Maximization
+The regularized CMax framework [23] aims at finding the motion parameters θ that optimize the objective function:
+
+\boldsymbol {\theta} ^ {*} = \underset {\boldsymbol {\theta}} {\operatorname{argmin}} \left(- G (\boldsymbol {\theta}) + \lambda \mathcal {R} (\boldsymbol {\theta})\right).\tag{1}
+
+[stub description of Equation (1) (element 1)]
+
+=== Equation (2) (element 2) · chunk 12 ===
+3 METHODOLOGY > 3.2 Regularized Contrast Maximization > 3.2.1 Data fidelity term
+The original events $\mathcal{E} = \{e_k\}_{k = 1}^{N_e}$ are transformed according to the motion hypothesis into a set of warped events $\mathcal{E}^{\prime} =$ $\{e_k'\}_{k=1}^{N_e}$
+
+e _ {k} \doteq (\mathbf {x} _ {k}, t _ {k}, p _ {k}) \quad \stackrel {{\mathbf {W}}} {{\mapsto}} \quad e _ {k} ^ {\prime} \doteq (\mathbf {x} _ {k} ^ {\prime}, t _ {\mathrm{ref}}, p _ {k}).\tag{2}
+
+[stub description of Equation (2) (element 2)]
+
+=== Equation (3) (element 3) · chunk 12 ===
+3 METHODOLOGY > 3.2 Regularized Contrast Maximization > 3.2.1 Data fidelity term
+The representation of event count as an image is defined by the image of warped events (IWE):
+
+I (\mathbf {x}; \boldsymbol {\theta}) \doteq \sum_ {k = 1} ^ {N _ {e}} b _ {k} \delta (\mathbf {x} - \mathbf {x} _ {k} ^ {\prime} (\boldsymbol {\theta})).\tag{3}
+
+[stub description of Equation (3) (element 3)]
+
+=== Equation (4) (element 4) · chunk 13 ===
+3 METHODOLOGY > 3.2 Regularized Contrast Maximization > 3.2.1 Data fidelity term
+Finally, the objective function, such as the IWE variance is calculated:
+
+G (\boldsymbol {\theta}) \equiv \mathrm{Var} \big (I (\mathbf {x}; \boldsymbol {\theta}) \big) \doteq \frac {1}{| \Omega |} \int_ {\Omega} (I (\mathbf {x}; \boldsymbol {\theta}) - \mu_ {I}) ^ {2} d \mathbf {x},\tag{4}
+
+[stub description of Equation (4) (element 4)]
+
+=== Equation (5) (element 5) · chunk 14 ===
+3 METHODOLOGY > 3.2 Regularized Contrast Maximization > 3.2.2 Previous regularizers
+Specifically, they use the divergence of the flow $\mathcal{D}(\mathcal{E},\boldsymbol{\theta})$ and the area-based deformation of the warp $\mathcal{A}(\mathcal{E},\boldsymbol{\theta})$ , which are given by:
+
+\begin{array}{l} \mathcal {D} (\boldsymbol {\mathcal {E}}, \boldsymbol {\theta}) \doteq \{\nabla \cdot \mathbf {f} _ {k} \} _ {k = 1} ^ {N _ {e}}, \\ \mathcal {A} (\boldsymbol {\mathcal {E}}, \boldsymbol {\theta}) \doteq \big \{| \det (\mathrm{J} (e _ {k})) | \big \} _ {k = 1} ^ {N _ {e}}, \end{array}\tag{5}
+
+[stub description of Equation (5) (element 5)]
+
+=== Equation (6) (element 7) · chunk 17 ===
+3 METHODOLOGY > 3.3 Proposed Motion-based Regularizer > 3.3.1 Collapse-enabled warp with 1 DOF
+The warp W is given by
+
+\mathbf {x} _ {k} ^ {\prime} = \left(1 - t _ {k} h _ {z}\right) \mathbf {x} _ {k},\tag{6}
+
+[stub description of Equation (6) (element 7)]
+
+=== Equation (7) (element 8) · chunk 17 ===
+3 METHODOLOGY > 3.3 Proposed Motion-based Regularizer > 3.3.1 Collapse-enabled warp with 1 DOF
+Assuming an area element attached to each point of the motion trajectory $\pmb{\gamma}(t) = (\mathbf{x}(t), t)$ (Figure 3), the change of area (i.e., area deformation) from t to $t + \Delta t$ is given by:
+
+\left| \mathrm{J} _ {t, t + \Delta t} \right| \doteq \left| \det \left(\frac {d \mathbf {x} (t + \Delta t)}{d \mathbf {x} (t)}\right) \right| = \left(\frac {1 - t h _ {z}}{1 - (t + \Delta t) h _ {z}}\right) ^ {2}.\tag{7}
+
+[stub description of Equation (7) (element 8)]
+
+=== Equation (8) (element 9) · chunk 17 ===
+3 METHODOLOGY > 3.3 Proposed Motion-based Regularizer > 3.3.1 Collapse-enabled warp with 1 DOF
+The Taylor series expansion of (7) at $\Delta t = 0$ is
+
+\left| \mathrm{J} _ {t, t + \Delta t} \right| = 1 + \left. \frac {d \left| \mathrm{J} _ {t , t + \Delta t} \right|}{d \Delta t} \right| _ {\Delta t = 0} \Delta t + \dots\tag{8}
+
+[stub description of Equation (8) (element 9)]
+
+=== Equation (9) (element 10) · chunk 17 ===
+3 METHODOLOGY > 3.3 Proposed Motion-based Regularizer > 3.3.1 Collapse-enabled warp with 1 DOF
+The derivative of (7) at $\Delta t = 0$ conveys the rate of change or differential amplification factor of the area:
+
+\frac {d | \mathsf {J} _ {t , t + \Delta t} |}{d \Delta t} \bigg | _ {\Delta t = 0} = \frac {2 h _ {z}}{1 - t h _ {z}}.\tag{9}
+
+[stub description of Equation (9) (element 10)]
+
+=== Equation (10) (element 12) · chunk 19 ===
+3 METHODOLOGY > 3.3 Proposed Motion-based Regularizer > 3.3.1 Collapse-enabled warp with 1 DOF
+Finally, the total rate of change of the deformation along the observation time window is
+
+\mathcal {R} \doteq \int_ {0} ^ {1} \frac {d | \mathrm{J} _ {t , t + \Delta t} |}{d \Delta t} \bigg | _ {\Delta t = 0} d t \stackrel {(9)} {=} - 2 \log | 1 - h _ {z} |.\tag{10}
+
+[stub description of Equation (10) (element 12)]
+
+=== Equation (11) (element 13) · chunk 21 ===
+3 METHODOLOGY > 3.3 Proposed Motion-based Regularizer > 3.3.3 Well-posed warp with 3 DOFs
+In calibrated homogeneous coordinates $\mathbf{x}^{h}$ , the point trajectories are described by [22]:
+
+\mathbf {x} ^ {h} (t) \sim \mathrm{R} (\boldsymbol {\omega} t)   \mathbf {x} ^ {h} (0),\tag{11}
+
+[stub description of Equation (11) (element 13)]
+
+=== Equation (12) (element 14) · chunk 21 ===
+3 METHODOLOGY > 3.3 Proposed Motion-based Regularizer > 3.3.3 Well-posed warp with 3 DOFs
+The incremental rotation between t and $t + \Delta t$ yields
+
+\mathbf {x} ^ {h} (t + \Delta t) \sim \mathrm{R} (\omega \Delta t) \mathbf {x} ^ {h} (t).\tag{12}
+
+[stub description of Equation (12) (element 14)]
+
+=== Equation (13) (element 15) · chunk 21 ===
+3 METHODOLOGY > 3.3 Proposed Motion-based Regularizer > 3.3.3 Well-posed warp with 3 DOFs
+Hence, the area element at x(t) deforms according to:
+
+\det \bigg (\frac {d \mathbf {x} (t + \Delta t)}{d \mathbf {x} (t)} \bigg) = \left(\mathbf {r} _ {3} ^ {\top} (\boldsymbol {\omega} \Delta t) \mathbf {x} ^ {h} (t)\right) ^ {- 3},\tag{13}
+
+[stub description of Equation (13) (element 15)]
+
+=== Equation (14) (element 16) · chunk 21 ===
+3 METHODOLOGY > 3.3 Proposed Motion-based Regularizer > 3.3.3 Well-posed warp with 3 DOFs
+The derivative of (13) at $\Delta t = 0$ is given by:
+
+\frac {d | \mathsf {J} _ {t , t + \Delta t} |}{d \Delta t} \bigg | _ {\Delta t = 0} = 3 \mathbf {x} ^ {h ^ {\top}} (t) \boldsymbol {\omega} ^ {\wedge} \mathbf {e} _ {3}.\tag{14}
+
+[stub description of Equation (14) (element 16)]
+
+=== Equation (15) (element 17) · chunk 22 ===
+3 METHODOLOGY > 3.3 Proposed Motion-based Regularizer > 3.3.3 Well-posed warp with 3 DOFs
+Finally, the integral of (14) over the point trajectory (parametrized by the initial point x(0)) is given by:
+
+\begin{array}{l} \mathcal {R} _ {\mathbf {x} (0)} = \int_ {0} ^ {1} \frac {d | \mathrm{J} _ {t , t + \Delta t} |}{d \Delta t} \bigg | _ {\Delta t = 0} d t \\ \qquad = 3 \omega_ {x} \int_ {0} ^ {1} y (t) d t - 3 \omega_ {y} \int_ {0} ^ {1} x (t) d t. \end{array}\tag{15}
+
+[stub description of Equation (15) (element 17)]
+
+=== Equation (element 24) · chunk 38 ===
+4 EXPERIMENTS > 4.5 Application: Time-to-contact
+moving camera with linear and angular velocities V and ω, respectively, the apparent velocity v(x) on the image plane of a 3D point $\mathbf{X} = (x,y,Z(\mathbf{x}))^{\top}$ (at depth $Z(\mathbf{x})$ with respect to the camera) can be computed using the $2 \times 6$ feature sensitivity matrix [51]:
+
+\mathbf {v} (\mathbf {x}) = \left( \begin{array}{c c c c c c} \frac {- 1}{Z (\mathbf {x})} & 0 & \frac {x}{Z (\mathbf {x})} & x y & - (1 + x ^ {2}) & y \\ 0 & \frac {- 1}{Z (\mathbf {x})} & \frac {y}{Z (\mathbf {x})} & 1 + y ^ {2} & - x y & x \end{array} \right) \left( \begin{array}{c} \mathbf {V} \\ \boldsymbol {\omega} \end{array} \right),
+
+[stub description of Equation (element 24)]
+
+=== Equation (17) (element 25) · chunk 38 ===
+4 EXPERIMENTS > 4.5 Application: Time-to-contact
+(16)
+
+\mathbf {x} _ {k} ^ {\prime} = \mathbf {x} _ {k} - \mathbf {v} (\mathbf {x}) t _ {k}.\tag{17}
+
+[stub description of Equation (17) (element 25)]
+
+=== Equation (18) (element 26) · chunk 39 ===
+4 EXPERIMENTS > 4.5 Application: Time-to-contact
+Comparing this expression to (6), and assuming $Z(\mathbf{x})$ is spatially invariant, we identify
+
+h _ {z} = \frac {v _ {z}}{Z},\tag{18}
+
+[stub description of Equation (18) (element 26)]
+
+=== Equation (19) (element 28) · chunk 44 ===
+APPENDIX A
+In homogeneous coordinates, a homographic warp W is given by [22]
+
+\mathbf {x} _ {k} ^ {h \prime} \sim \mathrm{H} ^ {- 1} (t _ {k}; \boldsymbol {\theta}) \mathbf {x} _ {k} ^ {h},\tag{19}
+
+[stub description of Equation (19) (element 28)]
+
+=== Equation (20) (element 29) · chunk 44 ===
+APPENDIX A
+and the point trajectories are represented by
+
+\mathbf {x} ^ {h} (t) \sim \mathrm{H} (t; \boldsymbol {\theta}) \mathbf {x} ^ {h} (0).\tag{20}
+
+[stub description of Equation (20) (element 29)]
+
+=== Equation (21) (element 30) · chunk 44 ===
+APPENDIX A
+Hence, the differential transformation from t to $t + \Delta t$ is given also by a homography $\mathrm{H}_{t,t + \Delta t};$
+
+\mathbf {x} ^ {h} (t + \Delta t) \sim \underbrace {\mathrm{H} (t + \Delta t ; \boldsymbol {\theta})   \mathrm{H} ^ {- 1} (t ; \boldsymbol {\theta})} _ {\mathrm{H} _ {t, t + \Delta t}} \mathbf {x} ^ {h} (t).\tag{21}
+
+[stub description of Equation (21) (element 30)]
+
+=== Equation (22) (element 31) · chunk 44 ===
+APPENDIX A
+Using Result 1 in Appendix A of [12], the determinant of the Jacobian J of the transformation (from t to $t + \Delta t)$ in Euclidean coordinates is
+
+\det \big (\mathsf {J} _ {t, t + \Delta t} \big) = \frac {\det (\mathsf {H} _ {t , t + \Delta t})}{(\mathbf {e} _ {3} ^ {\top} \mathsf {H} _ {t , t + \Delta t} \mathbf {x} ^ {h} (t)) ^ {3}},\tag{22}
+
+[stub description of Equation (22) (element 31)]
+
+=== Equation (23) (element 32) · chunk 45 ===
+APPENDIX A > A.1 Rotational Camera Motion
+Hence (22) becomes:
+
+\det \bigl (\mathrm{J} _ {t, t + \Delta t} \bigr) = \frac {1}{(\mathbf {e} _ {3} ^ {\top} \mathsf {R} (\boldsymbol {\omega} \Delta t) \mathbf {x} ^ {h}) ^ {3}},\tag{23}
+
+[stub description of Equation (23) (element 32)]
+
+=== Equation (24) (element 33) · chunk 45 ===
+APPENDIX A > A.1 Rotational Camera Motion
+Computing the derivative yields (14):
+
+\begin{array}{l} \frac {d \left| \mathrm{J} _ {t , t + \Delta t} \right|}{d \Delta t} \Bigg | _ {\Delta t = 0} = \frac {- 3 \mathbf {x} ^ {h ^ {\top}} (t)}{\left(\mathbf {r} _ {3} ^ {\top} (\boldsymbol {\omega} \Delta t) \mathbf {x} ^ {h} (t)\right) ^ {4}} \frac {d}{d \Delta t} \mathbf {r} _ {3} (\boldsymbol {\omega} \Delta t) \Bigg | _ {\Delta t = 0} \\ = 3 \mathbf {x} ^ {h ^ {\top}} (t) \boldsymbol {\omega} ^ {\wedge} \mathbf {e} _ {3}, \end{array} \tag {24}\tag{24}
+
+[stub description of Equation (24) (element 33)]
+
+=== Equation (25) (element 34) · chunk 46 ===
+APPENDIX A > A.1 Rotational Camera Motion
+
+\begin{array}{r l} \frac {d}{d \Delta t} \mathbf {r} _ {3} (\boldsymbol {\omega} \Delta t) & = \frac {d}{d \Delta t} \mathbb {R} ^ {\top} (\boldsymbol {\omega} \Delta t) \mathbf {e} _ {3} \\ & \approx \frac {d}{d \Delta t} \big (\mathrm{Id} - (\boldsymbol {\omega} \Delta t) ^ {\wedge} \big) \mathbf {e} _ {3} \\ & = - \boldsymbol {\omega} ^ {\wedge} \mathbf {e} _ {3} \\ & = (- \omega_ {y}, \omega_ {x}, 0) ^ {\top}. \end{array}\tag{25}
+
+[stub description of Equation (25) (element 34)]
+
+=== Equation (26) (element 35) · chunk 47 ===
+APPENDIX A > A.2 Similarity Transformation on the Image Plane, Sim(2)
+The point trajectories are given by (20) with
+
+\mathbb {H} ^ {S} (t; \boldsymbol {\theta}) \doteq \left( \begin{array}{c c} \beta (t; s) \mathbb {R} (t \omega_ {z}) & t \mathbf {v} \\ \mathbf {0} ^ {\top} & 1 \end{array} \right).\tag{26}
+
+[stub description of Equation (26) (element 35)]
+
+=== Equation (27) (element 36) · chunk 47 ===
+APPENDIX A > A.2 Similarity Transformation on the Image Plane, Sim(2)
+Substituting in (22) produces
+
+\begin{array}{l} | \mathrm{J} _ {t, t + \Delta t} | = \left| \det \big (\mathrm{H} ^ {S} (t + \Delta t; \boldsymbol {\theta})   (\mathrm{H} ^ {S}) ^ {- 1} (t; \boldsymbol {\theta}) \big) \right| \\ = \left| \frac {\det \big (\mathrm{H} ^ {S} (t + \Delta t ; \boldsymbol {\theta}) \big)}{\det \big (\mathrm{H} ^ {S} (t ; \boldsymbol {\theta}) \big)} \right| \\ = \left(\frac {\beta (t + \Delta t ; s)}{\beta (t ; s)}\right) ^ {2}. \end{array}\tag{27}
+
+[stub description of Equation (27) (element 36)]
+
+=== Equation (28) (element 37) · chunk 49 ===
+APPENDIX A > A.3 Affine Transformation on the Image Plane, Aff(2)
+Letting
+
+\mathrm{H} ^ {A} (t; \boldsymbol {\theta}) \doteq \left( \begin{array}{c c} \mathsf {A} (t; \boldsymbol {\theta}) & t \mathbf {b} \\ \mathbf {0} ^ {\top} & 1 \end{array} \right),\tag{28}
+
+[stub description of Equation (28) (element 37)]
+
+=== Equation (29) (element 38) · chunk 49 ===
+APPENDIX A > A.3 Affine Transformation on the Image Plane, Aff(2)
+Moreover, its third row is also $\mathbf{e}_{3}^{\top}\mathrm{H}_{t,t + \Delta t} = (0,0,1)$ and following similar steps as those in (27) yields
+
+\begin{array}{c} | \mathrm{J} _ {t, t + \Delta t} | = \left| \det \bigl (\mathrm{H} ^ {A} (t + \Delta t; \boldsymbol {\theta})   (\mathrm{H} ^ {A}) ^ {- 1} (t; \boldsymbol {\theta}) \bigr) \right| \\ = \left| \frac {\det \bigl (\mathrm{A} (t + \Delta t ; \boldsymbol {\theta}) \bigr)}{\det \bigl (\mathrm{A} (t ; \boldsymbol {\theta}) \bigr)} \right|. \end{array}\tag{29}
+
+[stub description of Equation (29) (element 38)]

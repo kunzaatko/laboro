@@ -1,11 +1,18 @@
-//! Pipeline snapshots: how one real paper is chunked, enriched and embedded, for human review.
+//! Pipeline snapshots: how real papers are chunked, enriched and embedded, for human review.
 //!
-//! The paper is a standard-tier MinerU 4.4.6 result of Aydın et al., "An LED-Based structured
-//! illumination microscope using a digital micromirror device and GPU accelerated image
-//! reconstruction", PLOS ONE 17(9): e0273990 (2022), CC BY 4.0. It runs through sync's own code
-//! ([`super::sync::compose_points`]) with `sample.toml` plus every enrichment target and element
-//! vector, against a stub server: enrichment outputs are `[stub ...]` markers naming their chunk
-//! or element, and images are placeholders. The snapshots in `snapshots/pipeline/`:
+//! The papers are standard-tier MinerU 4.4.6 results of
+//!
+//! - Aydın et al., "An LED-Based structured illumination microscope using a digital micromirror
+//!   device and GPU accelerated image reconstruction", PLOS ONE 17(9): e0273990 (2022), CC BY 4.0
+//!   (snapshots in `snapshots/pipeline/`);
+//! - Shiba, Aoki and Gallego, "A Fast Geometric Regularizer to Mitigate Event Collapse in the
+//!   Contrast Maximization Framework", arXiv:2212.07350v1 (2022), doi:10.48550/arXiv.2212.07350,
+//!   published in Advanced Intelligent Systems (2023), doi:10.1002/aisy.202200251, CC BY 4.0, for
+//!   its tables (snapshots in `snapshots/pipeline/event_collapse/`).
+//!
+//! Each runs through sync's own code ([`super::sync::compose_points`]) with `sample.toml` plus
+//! every enrichment target and element vector, against a stub server: enrichment outputs are
+//! `[stub ...]` markers naming their chunk or element, and images are placeholders. The snapshots:
 //!
 //! 1. `chunks`: every chunk with its pages, headings, block types, elements and text;
 //! 2. `elements`: every equation run, figure and table;
@@ -28,11 +35,23 @@ use crate::semantic::embedding_cache::EmbeddingCache;
 use crate::semantic::enrich::{Enricher, Target};
 use crate::semantic::mineru::chunker::{Chunk, Element, chunk_document};
 use crate::semantic::mineru::document;
+use crate::semantic::mineru::references::RefKind;
 use crate::semantic::profiles::{IndexConfig, VectorConfig, VectorKind};
 use crate::semantic::qdrant::{Point, VectorValue};
 use crate::semantic::sync::{Settings, compose_points};
 
 const STRUCTURED: &[u8] = include_bytes!("mineru/fixtures/standard_structured_content_full.json");
+const EVENT_COLLAPSE: &[u8] = include_bytes!("mineru/fixtures/event_collapse_structured_content.json");
+
+/// A fixture paper: its MinerU result, its hand-written Zotero items and where its snapshots go.
+struct Paper {
+    structured: &'static [u8],
+    parent: fn() -> Value,
+    attachment: fn() -> Value,
+    snapshots: &'static str,
+    /// The kind of element whose points `payloads` shows.
+    payloads: RefKind,
+}
 
 /// Every enrichment target, element vectors of each kind and a figure image vector, on top of
 /// `sample.toml`, in one extra index.
@@ -147,6 +166,45 @@ fn attachment() -> Value {
         "parentItem": "SIMLED22",
         "title": "Full Text PDF",
         "filename": "journal.pone.0273990.pdf",
+        "contentType": "application/pdf",
+    })
+}
+
+fn event_collapse_parent() -> Value {
+    let author = |first: &str, last: &str| json!({"creatorType": "author", "firstName": first, "lastName": last});
+    json!({
+        "key": "EVCOLL22",
+        "version": 1,
+        "itemType": "preprint",
+        "title": "A Fast Geometric Regularizer to Mitigate Event Collapse in the Contrast Maximization Framework",
+        "creators": [author("Shintaro", "Shiba"), author("Yoshimitsu", "Aoki"), author("Guillermo", "Gallego")],
+        "abstractNote": "Event cameras are emerging vision sensors and their advantages are suitable for various \
+            applications such as autonomous robots. Contrast maximization (CMax), which provides state-of-the-art \
+            accuracy on motion estimation using events, may suffer from an overfitting problem called event collapse. \
+            Prior works are computationally expensive or cannot alleviate the overfitting, which undermines the \
+            benefits of the CMax framework. We propose a novel, computationally efficient regularizer based on \
+            geometric principles to mitigate event collapse. The experiments show that the proposed regularizer \
+            achieves state-of-the-art accuracy results, while its reduced computational complexity makes it two to \
+            four times faster than previous approaches. To the best of our knowledge, our regularizer is the only \
+            effective solution for event collapse without trading off runtime. We hope our work opens the door for \
+            future applications that unlocks the advantages of event cameras.",
+        "repository": "arXiv",
+        "archiveID": "arXiv:2212.07350",
+        "date": "2022-12-14",
+        "DOI": "10.48550/arXiv.2212.07350",
+        "rights": "CC BY 4.0",
+        "tags": [{"tag": "event cameras"}, {"tag": "contrast maximization"}],
+    })
+}
+
+fn event_collapse_attachment() -> Value {
+    json!({
+        "key": "EVCPDF22",
+        "version": 1,
+        "itemType": "attachment",
+        "parentItem": "EVCOLL22",
+        "title": "Preprint PDF",
+        "filename": "2212.07350v1.pdf",
         "contentType": "application/pdf",
     })
 }
@@ -474,16 +532,16 @@ fn render_inputs(
         .collect()
 }
 
-/// A chunk point holding a figure, that figure's point and the document point, with
-/// `index.indexed_at` masked.
-fn render_payloads(points: &[Point], chunks: &[Chunk]) -> String {
-    let figure = chunks.iter().flat_map(|chunk| chunk.elements.iter()).find(|element| element.image.is_some());
-    let figure = figure.expect("the paper has figures");
+/// A chunk point holding the first element of `kind`, that element's point and the document point,
+/// with `index.indexed_at` masked.
+fn render_payloads(points: &[Point], chunks: &[Chunk], kind: RefKind) -> String {
+    let shown = chunks.iter().flat_map(|chunk| chunk.elements.iter()).find(|element| element.kind == kind);
+    let shown = shown.expect("the paper has such an element");
     let level = |point: &&Point| point.payload["index"]["level"].as_str().unwrap_or_default().to_owned();
     let picked = points.iter().filter(|point| match level(point).as_str() {
-        "chunk" => point.payload["chunk"]["ordinal"] == json!(figure.chunk_ordinal),
+        "chunk" => point.payload["chunk"]["ordinal"] == json!(shown.chunk_ordinal),
         "document" => true,
-        _ => point.payload["element"]["ordinal"] == json!(figure.ordinal),
+        _ => point.payload["element"]["ordinal"] == json!(shown.ordinal),
     });
     let mut out = String::new();
     for point in picked {
@@ -498,6 +556,29 @@ fn render_payloads(points: &[Point], chunks: &[Chunk]) -> String {
 
 #[tokio::test]
 async fn pipeline_snapshots() {
+    snapshot_pipeline(Paper {
+        structured: STRUCTURED,
+        parent,
+        attachment,
+        snapshots: "snapshots/pipeline",
+        payloads: RefKind::Figure,
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn pipeline_snapshots_with_tables() {
+    snapshot_pipeline(Paper {
+        structured: EVENT_COLLAPSE,
+        parent: event_collapse_parent,
+        attachment: event_collapse_attachment,
+        snapshots: "snapshots/pipeline/event_collapse",
+        payloads: RefKind::Table,
+    })
+    .await;
+}
+
+async fn snapshot_pipeline(paper: Paper) {
     let server = MockServer::start_async().await;
     let config = crate::config::load_text(&format!("{}\n{EXTRA_TOML}", crate::config::SAMPLE_TOML)).expect("resolves");
     let mut profiles = config.profiles().clone();
@@ -518,7 +599,7 @@ async fn pipeline_snapshots() {
         indexes: &indexes,
     };
 
-    let chunks = chunk_document(&document::parse(STRUCTURED).expect("parses"), &indexes[0].chunking);
+    let chunks = chunk_document(&document::parse(paper.structured).expect("parses"), &indexes[0].chunking);
     let images = Images::of(&chunks);
     let chunks = Arc::new(chunks);
     let (requests, inputs) = (Arc::new(Mutex::new(Vec::new())), Arc::new(Mutex::new(Vec::new())));
@@ -544,10 +625,10 @@ async fn pipeline_snapshots() {
         &embedders,
         &cache,
         Some(&enricher),
-        STRUCTURED,
+        paper.structured,
         &images.bytes,
-        &parent(),
-        &attachment(),
+        &(paper.parent)(),
+        &(paper.attachment)(),
         "<fingerprint>",
     )
     .await
@@ -556,7 +637,7 @@ async fn pipeline_snapshots() {
     let requests = requests.lock().expect("lock").clone();
     let inputs = inputs.lock().expect("lock").clone();
     let vectors: Vec<&VectorConfig> = profiles.vectors_of(&indexes[0]).collect();
-    insta::with_settings!({snapshot_path => "snapshots/pipeline", prepend_module_to_snapshot => false}, {
+    insta::with_settings!({snapshot_path => paper.snapshots, prepend_module_to_snapshot => false}, {
         insta::assert_snapshot!("1-chunks", render_chunks(&chunks, &indexes[0]));
         insta::assert_snapshot!("2-elements", render_elements(&chunks));
         for (target, text) in render_requests(&requests, &chunks, &images) {
@@ -565,6 +646,6 @@ async fn pipeline_snapshots() {
         for (vector, text) in render_inputs(&points, &vectors, &settings, &inputs, &chunks, &images) {
             insta::assert_snapshot!(format!("4-embed-{vector}"), text);
         }
-        insta::assert_snapshot!("5-payloads", render_payloads(&points, &chunks));
+        insta::assert_snapshot!("5-payloads", render_payloads(&points, &chunks, paper.payloads));
     });
 }

@@ -1,0 +1,733 @@
+---
+source: src/semantic/pipeline_snapshots.rs
+expression: "render_chunks(&chunks, &indexes[0])"
+---
+58 chunks; target 1600 / max 3200 / min 300 chars; bibliography Flag; dropped: aside_text, footer, header, index, page_number
+
+=== chunk 0 · pages 1 · 1076 chars ===
+headings: 
+blocks: text
+elements: -
+---
+Shintaro Shiba<sup>1,2</sup>, Yoshimitsu Aoki<sup>1</sup>, Guillermo Gallego<sup>2,3</sup>
+
+**Abstract**—Event cameras are emerging vision sensors and their advantages are suitable for various applications such as autonomous robots. Contrast maximization (CMax), which provides state-of-the-art accuracy on motion estimation using events, may suffer from an overfitting problem called event collapse. Prior works are computationally expensive or cannot alleviate the overfitting, which undermines the benefits of the CMax framework. We propose a novel, computationally efficient regularizer based on geometric principles to mitigate event collapse. The experiments show that the proposed regularizer achieves state-of-the-art accuracy results, while its reduced computational complexity makes it two to four times faster than previous approaches. To the best of our knowledge, our regularizer is the only effective solution for event collapse without trading off runtime. We hope our work opens the door for future applications that unlocks the advantages of event cameras.
+
+✦
+
+=== chunk 1 · pages 1 · 100 chars ===
+headings: MULTIMEDIA MATERIAL
+blocks: text
+elements: -
+---
+Project page: [https://github.com/tub-rip/event collapse](https://github.com/tub-rip/event_collapse)
+
+=== chunk 2 · pages 1 · 721 chars ===
+headings: 1 INTRODUCTION
+blocks: text
+elements: -
+---
+Event cameras [1], [2] are an emerging technology attracting considerable attention because of their advantages, such as low latency, high dynamic range and data/power efficiency. These advantages are especially suitable for applications that require low-latency vision-based processing, such as autonomous driving [3], [4]. The neuromorphic principle of operation of event cameras makes them naturally respond to the scene dynamics. Therefore, they have been used in motion estimation tasks [5], [6], such as Simultaneous Localization and Mapping [7]–[12], optical flow estimation [13]– [16], particle image velocimetry [17], motion segmentation [18], [19], obstacle avoidance [20], and space situational awareness [21].
+
+=== chunk 3 · pages 1 · 1422 chars ===
+headings: 1 INTRODUCTION
+blocks: text, page_footnote
+elements: -
+---
+Contrast maximization (CMax) [22] is a powerful event processing framework that achieves state-of-the-art accuracy in various motion estimation tasks. On the other hand, it may suffer from an overfitting problem called event collapse, where the optimizer converges to an undesired global optimum [23]. Prior works have tackled event collapse in several ways, such as whitening the data [24], reformulating the task (e.g., by providing additional depth information [24]), or adding a regularizer to improve the optimization landscape [23]. However, these proposals present shortcomings: (i) assuming known depth data is task-specific and requires an additional sensor such as a LiDAR or a stereo setup, and (ii) the above regularizing techniques may not be effective [24] or require considerable extra computation [23]. Towards more practical application of event cameras, Fig. 1: Sample application of event cameras. Top: The advantages of event cameras are beneficial for robotics applications, such as autonomous driving. Bottom: The proposed regularizer discourages event collapse (left), and reveals sharp edges of the scene in a computationally efficient manner (right). (Top image licensed from Stock Photo ID 1102269152).
+
+it is paramount to effectively alleviate event collapse in a computationally-efficient manner.
+
+• Preprint of paper accepted at Advanced Intelligent Systems, 2022. doi: 10.1002/aisy.202200251.
+
+=== chunk 4 · pages 1, 2 · 1397 chars ===
+headings: 1 INTRODUCTION
+blocks: text, page_footnote
+elements: -
+---
+This paper proposes a novel, computationally efficient regularizer to mitigate event collapse in the CMax framework (Figure 1). From a theoretical point of view, the regularizer is designed based on geometric principles of motion field deformation (measuring area rate of change along point trajectories). In contrast to previous methods, the regularizer does not depend on the event data; it only depends on the motion hypothesis (i.e., the warp). This is desirable because events may not be equally distributed on the space-time image domain, and motion hypotheses provide information even in homogeneous brightness regions (where events are scarce). From a practical point of view, the proposed regularizer drastically reduces computational complexity, being two to four times faster than previous solutions, while achieving state-of-the-art results to mitigate event collapse.
+
+1 Department of Electronics and Electrical Engineering, Faculty of Science and Technology, Keio University, Kanagawa, Japan. <sup>2</sup> Department of Electrical Engineering and Computer Science, Technische Universität Berlin, Berlin, Germany. <sup>3</sup> Einstein Center Digital Future and Science of Intelligence Excellence Cluster, Berlin, Germany.
+
+The above contributions open the door to efficient and interpretable regularizers for motion estimation problems with geometrically-meaningful parametrizations.
+
+=== chunk 5 · pages 2 · 272 chars ===
+headings: 1 INTRODUCTION
+blocks: image
+elements: Figure 2 (element 0)
+---
+Fig. 2: Method overview. The proposed regularizer (blue line) is based on geometric principles and solely relies on motion parameters θ, while previous approaches (dashed line) are built from warped events [23]. Adapted with permission from Ref. [25], 2019, Gallego et al.
+
+=== chunk 6 · pages 2 · 1090 chars ===
+headings: 2 RELATED WORK
+blocks: text
+elements: -
+---
+Motion estimation from event data is an incipient research field. Event cameras respond to moving edges in the scene, and edges carry the essential information for motion estimation. Hence event cameras have numerous applications in motion-related tasks (ego-motion and/or scene-motion). We refer to [26] for a comprehensive review. State-of-the-art approaches are based on the concept of event alignment or motion compensation [22], [24], [25], [27], estimating the motion parameters that associate events corresponding to the same scene edge. In particular, Contrast Maximization (CMax) [22] seeks the motion parameters that maximize the contrast (or focus score) of an image of warped events (IWE). It has been used on various motion estimation tasks, such as rotational motion [27]–[29], feature flow [9], [30]– [32], homographic motion [22], [24], [33], optical flow [14]– [16], motion segmentation [18], [19], [34], [35] and 3D reconstruction [12], [36]. However, the optimizer may converge to an undesired global optimum that pushes events into too few pixels (i.e., event collapse).
+
+=== chunk 7 · pages 2 · 1597 chars ===
+headings: 2 RELATED WORK
+blocks: text
+elements: -
+---
+Event collapse is originally analyzed in detail by [23]. It may occur or not depending on the task, the space of motion hypotheses and the data. Hence, previous works for tackling event collapse can be categorized based on tasks. For example, optical flow estimation has a high number of degrees-of-freedom (DOFs) $(2N_{p},$ where $N_{p}$ is the number of pixels), i.e., motion parameters, and is a collapse-enabled problem. A common approach to mitigate collapse for this task is to add a strong regularizer, such as the classical Charbonnier loss [37], to encourage smoothness of the flow [14], [32]. Another approach consists of increasing the wellposedness of the problem by using a tile-based motion field and a multi-reference focus loss [16]. However, event collapse may still appear in some parts of the image plane.
+
+Ego-motion estimation problems, which are the main focus of this work, parametrize motion over the image space with relatively lower DOFs. The well-posedness of the problem is affected not only by the number of DOFs but also by the geometric meaning of the motion. By reformulating the problem to reduce the number of DOFs, [38] and [33] increase the well-posedness of the task. Whitening of warped events is proposed in [24] to mitigate event collapse, while [23] designs effective regularizers based on the divergence or the area deformation of the motion field, at the expense of increased computational cost. Initialization close to the solution (in the basin of attraction of the desired local optimum) can also play an important role in evading event collapse [22].
+
+=== chunk 8 · pages 2 · 800 chars ===
+headings: 2 RELATED WORK
+blocks: text
+elements: -
+---
+Our work is most related to [23] because we focus on low-DOF motion estimation tasks and seek a principled regularizer to gauge and penalize event collapse. Our theoretical analysis provides a formula for homographic motions (8 DOFs), which can be particularized for: 1 DOF (zoomin/out motion), 2 DOFs (feature flow), 3 DOFs (rotational camera motion), 4 DOFs (planar similarity motion) and 6 DOFs (planar affine motion). While both [23] and our proposal are interpretable and grounded on geometric principles of motion trajectories, the most important theoretical difference is that our regularizer does not depend on the event data. As a result, the regularizer drastically improves computational complexity while achieving on par or better motion estimation results on publicly-available datasets.
+
+=== chunk 9 · pages 2 · 228 chars ===
+headings: 3 METHODOLOGY
+blocks: text
+elements: -
+---
+This section first reviews how an event camera works (Section 3.1) as well as the regularized CMax framework (Section 3.2). Then, we propose the new regularizer and explain its geometrical meaning and implications (Section 3.3).
+
+=== chunk 10 · pages 2, 3 · 650 chars ===
+headings: 3 METHODOLOGY > 3.1 Event Camera
+blocks: text
+elements: -
+reference: Figure 2: Fig. 2: Method overview. The proposed regularizer (blue line) is based on geometric principles and solely relies on motion parameters θ, while previous approaches (dashed line) are built from warped events [23]. Adapted with permission from Ref. [25], 2019, Gallego et al.
+---
+Instead of acquiring brightness images at fixed time intervals (e.g., frames), event cameras record brightness differences asynchronously, called “events” [1], [26]. An event $e_k \doteq (\mathbf{x}_k, t_k, p_k)$ represents a brightness change, and it is triggered as soon as the logarithmic brightness at the pixel $\mathbf{x}_k \stackrel{\cdot}{=} (x_k, y_k)^\top$ exceeds a preset threshold. Here, $t_{k}$ is the timestamp of the event with µs resolution, and polarity $p_{k}\in\{+1,-1\}$ is the sign of the brightness change. Figure 2 shows the input events (red and blue dots $(\mathbf{x}_k,t_k)$ in spacetime, with color representing polarity).
+
+=== chunk 11 · pages 3 · 535 chars ===
+headings: 3 METHODOLOGY > 3.2 Regularized Contrast Maximization
+blocks: text, equation
+elements: Equation (1) (element 1)
+reference: Figure 2: Fig. 2: Method overview. The proposed regularizer (blue line) is based on geometric principles and solely relies on motion parameters θ, while previous approaches (dashed line) are built from warped events [23]. Adapted with permission from Ref. [25], 2019, Gallego et al.
+---
+The regularized CMax framework [23] aims at finding the motion parameters θ that optimize the objective function:
+
+$$\boldsymbol {\theta} ^ {*} = \underset {\boldsymbol {\theta}} {\operatorname{argmin}} \left(- G (\boldsymbol {\theta}) + \lambda \mathcal {R} (\boldsymbol {\theta})\right).\tag{1}$$
+
+Here, G is the data fidelity term and R is a regularizer with weight $\lambda >0$ . The overall steps of the framework are described in Figure 2, where black lines indicate the previous approaches, and blue lines indicate our proposal.
+
+=== chunk 12 · pages 3 · 1515 chars ===
+headings: 3 METHODOLOGY > 3.2 Regularized Contrast Maximization > 3.2.1 Data fidelity term
+blocks: text, equation
+elements: Equation (2) (element 2), Equation (3) (element 3)
+reference: Figure 2: Fig. 2: Method overview. The proposed regularizer (blue line) is based on geometric principles and solely relies on motion parameters θ, while previous approaches (dashed line) are built from warped events [23]. Adapted with permission from Ref. [25], 2019, Gallego et al.
+---
+The term $G(\pmb {\theta})$ measures the alignment of the events with respect to the candidate motion θ (Figure 2, black solid line). The original events $\mathcal{E} = \{e_k\}_{k = 1}^{N_e}$ are transformed according to the motion hypothesis into a set of warped events $\mathcal{E}^{\prime} =$ $\{e_k'\}_{k=1}^{N_e}$
+
+$$e _ {k} \doteq (\mathbf {x} _ {k}, t _ {k}, p _ {k}) \quad \stackrel {{\mathbf {W}}} {{\mapsto}} \quad e _ {k} ^ {\prime} \doteq (\mathbf {x} _ {k} ^ {\prime}, t _ {\mathrm{ref}}, p _ {k}).\tag{2}$$
+
+The warp function $\mathbf{x}_{k}^{\prime}= \mathbf{W}(\mathbf{x}_{k},t_{k};\boldsymbol{\theta})$ transports every event along its motion trajectory until a reference time $t_\mathrm{ref}$ is reached. Point trajectories are parametrized by θ, which consists of motion or scene unknowns (e.g., scene depth, moving objects).
+
+Powerful objective functions are designed based on the count of warped events [25]. The representation of event count as an image is defined by the image of warped events (IWE):
+
+$$I (\mathbf {x}; \boldsymbol {\theta}) \doteq \sum_ {k = 1} ^ {N _ {e}} b _ {k} \delta (\mathbf {x} - \mathbf {x} _ {k} ^ {\prime} (\boldsymbol {\theta})).\tag{3}$$
+
+Each pixel of IWE counts how many events $e_{k}^{\prime}$ are warped into pixel x. The event polarity can be used by setting $b_{k} = p_{k},$ and not used if $b_{k}=1$ . The Dirac delta δ is approximated by a Gaussian: $\delta (\mathbf{x} - \pmb {\mu})\approx \mathcal{N}(\mathbf{x};\pmb {\epsilon}^{2})$ where € = 1 pixel.
+
+=== chunk 13 · pages 3 · 628 chars ===
+headings: 3 METHODOLOGY > 3.2 Regularized Contrast Maximization > 3.2.1 Data fidelity term
+blocks: text, equation
+elements: Equation (4) (element 4)
+---
+Finally, the objective function, such as the IWE variance is calculated:
+
+$$G (\boldsymbol {\theta}) \equiv \mathrm{Var} \big (I (\mathbf {x}; \boldsymbol {\theta}) \big) \doteq \frac {1}{| \Omega |} \int_ {\Omega} (I (\mathbf {x}; \boldsymbol {\theta}) - \mu_ {I}) ^ {2} d \mathbf {x},\tag{4}$$
+
+with mean $\dot{I}_{\Omega} = \frac{1}{|\Omega|} \int_{\Omega} I(\mathbf{x}; \boldsymbol{\theta}) dx$ and image domain Ω. The interpretation of (4) is as follows: the larger the IWE variance (contrast of the IWE), the better the alignment of the warped events $\mathcal{E}^{\prime}$ Contrast is related to sharpness and focus [25].
+
+=== chunk 14 · pages 3 · 1298 chars ===
+headings: 3 METHODOLOGY > 3.2 Regularized Contrast Maximization > 3.2.2 Previous regularizers
+blocks: text, equation
+elements: Equation (5) (element 5)
+reference: Equation (1): \boldsymbol {\theta} ^ {*} = \underset {\boldsymbol {\theta}} {\operatorname{argmin}} \left(- G (\boldsymbol {\theta}) + \lambda \mathcal {R} (\boldsymbol {\theta})\right).\tag{1}
+reference: Figure 2: Fig. 2: Method overview. The proposed regularizer (blue line) is based on geometric principles and solely relies on motion parameters θ, while previous approaches (dashed line) are built from warped events [23]. Adapted with permission from Ref. [25], 2019, Gallego et al.
+---
+The regularizer term R in (1) penalizes event collapse in certain types of warps. When event collapse happens, the warped events are accumulated into too few pixels or lines, resulting in an undesired global optimum G (overfitting). Two regularizers are proposed in [23] by averaging some collapse quantities attached to each event (Figure 2, dashed line). Specifically, they use the divergence of the flow $\mathcal{D}(\mathcal{E},\boldsymbol{\theta})$ and the area-based deformation of the warp $\mathcal{A}(\mathcal{E},\boldsymbol{\theta})$ , which are given by:
+
+$$\begin{array}{l} \mathcal {D} (\boldsymbol {\mathcal {E}}, \boldsymbol {\theta}) \doteq \{\nabla \cdot \mathbf {f} _ {k} \} _ {k = 1} ^ {N _ {e}}, \\ \mathcal {A} (\boldsymbol {\mathcal {E}}, \boldsymbol {\theta}) \doteq \big \{| \det (\mathrm{J} (e _ {k})) | \big \} _ {k = 1} ^ {N _ {e}}, \end{array}\tag{5}$$
+
+where the flow $\mathbf{d} \doteq \partial \mathbf{W}(\mathbf{x}, t; \boldsymbol{\theta}) / \partial t,$ and Jacobian of warp $J(x,t;\boldsymbol{\theta})\doteq\partial\mathbf{W}(x,t;\boldsymbol{\theta})/\partial x,$ are the space-time derivatives of W. Just like (3), D and A are used to create images of average divergence and area deformation per pixel. Finally, [23] computes R as the trimmed mean of such images.
+
+=== chunk 15 · pages 3 · 339 chars ===
+headings: 3 METHODOLOGY > 3.2 Regularized Contrast Maximization > 3.2.2 Previous regularizers
+blocks: image
+elements: Figure 3 (element 6)
+---
+Fig. 3: Rate of change of area deformation. The warp W defines point trajectories $\boldsymbol{\gamma}(t) = (\mathbf{x}(t), t)$ in the space-time image domain. We define the regularizer R based on differential area deformation along γ(t) . The rate of change of area is given by the derivative of the Jacobian $\mathrm{J}_{t,t + \Delta t}$
+
+=== chunk 16 · pages 3 · 1519 chars ===
+headings: 3 METHODOLOGY > 3.3 Proposed Motion-based Regularizer
+blocks: text
+elements: -
+reference: Figure 2: Fig. 2: Method overview. The proposed regularizer (blue line) is based on geometric principles and solely relies on motion parameters θ, while previous approaches (dashed line) are built from warped events [23]. Adapted with permission from Ref. [25], 2019, Gallego et al.
+reference: Figure 3: Fig. 3: Rate of change of area deformation. The warp W defines point trajectories $\boldsymbol{\gamma}(t) = (\mathbf{x}(t), t)$ in the space-time image domain. We define the regularizer R based on differential area deformation along γ(t) . The rate of change of area is given by the derivative of the Jacobian $\mathrm{J}_{t,t + \Delta t}$
+---
+Although [23] successfully mitigates overfitting, it comes at a computational cost. The complexity of these regularizers is $O(\tilde{N}_e + N_p)$ because (5) depends linearly on the number of events $N_{e}$ and the resulting average images have $N_{p}$ pixels. This extra complexity makes the whole pipeline more than twice slower than the original (unregularized) CMax framework, whose complexity is also $O(N_{e} + N_{p})$ [22]. Not only the computational complexity is a burden, but also the fact that (5) are measured relative to a single reference time. For example, $\mathcal{A}(\mathcal{E},\boldsymbol{\theta})$ increases as $t_{k}$ increases, since it measures the area deformation from $t_{k}$ to $t_{ref} = t_1$ . This scaling problem is undesirable because (i) events far from $t_\mathrm{ref}$ contribute more to R than events closer to $t_{\mathrm{ref}}$ and (ii) this effect could be amplified depending on the temporal distribution of the events.
+
+Intuitively, motion fields are well-posed or not (i.e., collapse-enabled) by design, regardless of the event data. Hence, an ideal regularizer should not depend on the events, but solely on the warp parameters (Figure 2, blue line). The main idea of the proposed regularizer is to aggregate differential deformations rather than relative ones. Figure 3 shows the geometric interpretation: R is obtained as the integral of the rate-of-change of the area element deformation along the space-time point trajectories $(\mathbf{x}(t), t)$ defined by the motion.
+
+=== chunk 17 · pages 3, 4 · 1570 chars ===
+headings: 3 METHODOLOGY > 3.3 Proposed Motion-based Regularizer > 3.3.1 Collapse-enabled warp with 1 DOF
+blocks: text, equation
+elements: Equation (6) (element 7), Equation (7) (element 8), Equation (8) (element 9), Equation (9) (element 10)
+reference: Figure 3: Fig. 3: Rate of change of area deformation. The warp W defines point trajectories $\boldsymbol{\gamma}(t) = (\mathbf{x}(t), t)$ in the space-time image domain. We define the regularizer R based on differential area deformation along γ(t) . The rate of change of area is given by the derivative of the Jacobian $\mathrm{J}_{t,t + \Delta t}$
+---
+To illustrate our approach, consider the simplest example: a 1-DOF motion that approximates the translation of camera along its optical axis Z. This is a simplified zoom-in/out motion without knowledge of scene depth, as used in [34]. The warp W is given by
+
+$$\mathbf {x} _ {k} ^ {\prime} = \left(1 - t _ {k} h _ {z}\right) \mathbf {x} _ {k},\tag{6}$$
+
+where $\theta \equiv h_z,$ and the coordinate frame is at the center of the image plane. For simplicity, $t\in [t_{1},t_{N_{e}}]$ is normalized to [0, 1].
+
+Assuming an area element attached to each point of the motion trajectory $\pmb{\gamma}(t) = (\mathbf{x}(t), t)$ (Figure 3), the change of area (i.e., area deformation) from t to $t + \Delta t$ is given by:
+
+$$\left| \mathrm{J} _ {t, t + \Delta t} \right| \doteq \left| \det \left(\frac {d \mathbf {x} (t + \Delta t)}{d \mathbf {x} (t)}\right) \right| = \left(\frac {1 - t h _ {z}}{1 - (t + \Delta t) h _ {z}}\right) ^ {2}.\tag{7}$$
+
+The Taylor series expansion of (7) at $\Delta t = 0$ is
+
+$$\left| \mathrm{J} _ {t, t + \Delta t} \right| = 1 + \left. \frac {d \left| \mathrm{J} _ {t , t + \Delta t} \right|}{d \Delta t} \right| _ {\Delta t = 0} \Delta t + \dots\tag{8}$$
+
+Since the first term is always 1 (i.e., is trivial), we focus on the second term, which conveys the meaning of "speed" of area deformation. The derivative of (7) at $\Delta t = 0$ conveys the rate of change or differential amplification factor of the area:
+
+$$\frac {d | \mathsf {J} _ {t , t + \Delta t} |}{d \Delta t} \bigg | _ {\Delta t = 0} = \frac {2 h _ {z}}{1 - t h _ {z}}.\tag{9}$$
+
+=== chunk 18 · pages 4 · 47 chars ===
+headings: 3 METHODOLOGY > 3.3 Proposed Motion-based Regularizer > 3.3.1 Collapse-enabled warp with 1 DOF
+blocks: chart
+elements: Figure 4 (element 11)
+---
+Fig. 4: Regularizer R for the 1-DOF warp, (10).
+
+=== chunk 19 · pages 4 · 890 chars ===
+headings: 3 METHODOLOGY > 3.3 Proposed Motion-based Regularizer > 3.3.1 Collapse-enabled warp with 1 DOF
+blocks: text, equation
+elements: Equation (10) (element 12)
+reference: Figure 4: Fig. 4: Regularizer R for the 1-DOF warp, (10).
+---
+Finally, the total rate of change of the deformation along the observation time window is
+
+$$\mathcal {R} \doteq \int_ {0} ^ {1} \frac {d | \mathrm{J} _ {t , t + \Delta t} |}{d \Delta t} \bigg | _ {\Delta t = 0} d t \stackrel {(9)} {=} - 2 \log | 1 - h _ {z} |.\tag{10}$$
+
+The regularizer (10) is plotted in Figure 4. It solely depends on $\theta \equiv h_z$ and has computational complexity $O(1)$ In addition, it is developed from geometric principles, and it is interpretable: $h_{z} = 0$ (identity warp) gives $\mathcal{R} = 0;$ $h_{z}\in(0,1)$ (contraction; collapsing warp) gives large $\mathcal{R} > 0;$ and $h_{z}<0$ (expansion warp) gives $\mathcal{R}<0.$ Moreover, notice that R behaves like a barrier function, approaching infinity (i.e., large penalty) for values close to $\bar{h_{z}} = 1$ (maximum allowed contraction before events flip side with respect to the image center).
+
+=== chunk 20 · pages 4 · 654 chars ===
+headings: 3 METHODOLOGY > 3.3 Proposed Motion-based Regularizer > 3.3.2 Well-posed warp with 2 DOFs
+blocks: text
+elements: -
+---
+The 2-DOF translational motion (feature flow) in image space is a well-posed warp, since collapse never happens because the motion lines are parallel. The warp is given by $\mathbf{W}(\mathbf{x},t;\boldsymbol{\theta}) = \mathbf{x} + (t - t_{\mathrm{ref}})\boldsymbol{\theta}$ with $\boldsymbol{\theta}\equiv(v_{x},v_{y})^{\top}$ , assuming constant velocity θ for all pixels. Translations do not change the area element, i.e., $\mathrm{J}_{t,t + \Delta t} = 1$ , hence $\mathcal{R}\equiv\int_{0}^{1}\frac{d|J|}{d\Delta t}=0.$ Since the resulting regularizer vanishes, it does not affect the landscape of the composite objective function (1), as expected.
+
+=== chunk 21 · pages 4 · 1484 chars ===
+headings: 3 METHODOLOGY > 3.3 Proposed Motion-based Regularizer > 3.3.3 Well-posed warp with 3 DOFs
+blocks: text, equation
+elements: Equation (11) (element 13), Equation (12) (element 14), Equation (13) (element 15), Equation (14) (element 16)
+---
+Angular velocity estimation of a purely rotating event camera is a common research problem [24], [27], [28], [33]. This 3-DOF motion is another well-posed warp, although it involves small amounts of deformation [23]. Assuming a small time interval, the warp is parametrized by the angular velocity $\boldsymbol{\theta}\equiv\boldsymbol{\omega}=(\omega_{x},\omega_{y},\omega_{z})^{\top}$ . In calibrated homogeneous coordinates $\mathbf{x}^{h}$ , the point trajectories are described by [22]:
+
+$$\mathbf {x} ^ {h} (t) \sim \mathrm{R} (\boldsymbol {\omega} t)   \mathbf {x} ^ {h} (0),\tag{11}$$
+
+where $t\in[0,1]$ is normalized and $\mathrm{R}(\phi) \doteq \exp (\phi^{\wedge})$ is parametrized using exponential coordinates [39], [40].
+
+The incremental rotation between t and $t + \Delta t$ yields
+
+$$\mathbf {x} ^ {h} (t + \Delta t) \sim \mathrm{R} (\omega \Delta t) \mathbf {x} ^ {h} (t).\tag{12}$$
+
+Hence, the area element at x(t) deforms according to:
+
+$$\det \bigg (\frac {d \mathbf {x} (t + \Delta t)}{d \mathbf {x} (t)} \bigg) = \left(\mathbf {r} _ {3} ^ {\top} (\boldsymbol {\omega} \Delta t) \mathbf {x} ^ {h} (t)\right) ^ {- 3},\tag{13}$$
+
+where $\mathbf{r}_{3}^{\top}$ is the third row of $\mathsf{R}(\omega \Delta t)$ (see Section A.1). The derivative of (13) at $\Delta t = 0$ is given by:
+
+$$\frac {d | \mathsf {J} _ {t , t + \Delta t} |}{d \Delta t} \bigg | _ {\Delta t = 0} = 3 \mathbf {x} ^ {h ^ {\top}} (t) \boldsymbol {\omega} ^ {\wedge} \mathbf {e} _ {3}.\tag{14}$$
+
+=== chunk 22 · pages 4 · 1347 chars ===
+headings: 3 METHODOLOGY > 3.3 Proposed Motion-based Regularizer > 3.3.3 Well-posed warp with 3 DOFs
+blocks: text, equation
+elements: Equation (15) (element 17)
+reference: Equation (14): \frac {d | \mathsf {J} _ {t , t + \Delta t} |}{d \Delta t} \bigg | _ {\Delta t = 0} = 3 \mathbf {x} ^ {h ^ {\top}} (t) \boldsymbol {\omega} ^ {\wedge} \mathbf {e} _ {3}.\tag{14}
+---
+Finally, the integral of (14) over the point trajectory (parametrized by the initial point x(0)) is given by:
+
+$$\begin{array}{l} \mathcal {R} _ {\mathbf {x} (0)} = \int_ {0} ^ {1} \frac {d | \mathrm{J} _ {t , t + \Delta t} |}{d \Delta t} \bigg | _ {\Delta t = 0} d t \\ \qquad = 3 \omega_ {x} \int_ {0} ^ {1} y (t) d t - 3 \omega_ {y} \int_ {0} ^ {1} x (t) d t. \end{array}\tag{15}$$
+
+The integrals in (15) have units of absement. To obtain the regularizer R, we threshold $\mathcal{R}_{\mathbf{x}(0)}$ at −0.2 and compute its mean, which allows small amounts of natural deformation caused by rotation. Similar to (10), (15) does not depend on the events. However, in contrast to (10), (15) is spatially varying, providing an aggregated deformation map: it is smaller in the center of the image and larger (in absolute value) in the periphery. The computational complexity of R is $O(N_{p})$ , which can be further reduced if only a subset of the pixels is used.
+
+Although 3-DOF rotations involve small deformations, their values (14) are considerably smaller than those of collapse-enabled warps like (6), and R does not affect the accuracy of the angular velocity estimation (as Section 4.4 will show). Also, pure rotations around the Z axis $\omega =$ $(0,0,\omega_{z})^{\top}$ do not change the area, as expected, resulting in $\mathcal{R}=0$
+
+=== chunk 23 · pages 5 · 1712 chars ===
+headings: 3 METHODOLOGY > 3.3 Proposed Motion-based Regularizer > 3.3.3 Well-posed warp with 3 DOFs
+blocks: table
+elements: Table 1 (element 18)
+---
+TABLE 1: Results on the MVSEC dataset [41]. The best values per column per group are in bold, and the second best are underlined. An asterisk in FWL indicates that event collapse occurred.
+|  |  | Variance | Variance | Variance | Variance | Variance | Gradient Magnitude | Gradient Magnitude | Gradient Magnitude | Gradient Magnitude | Gradient Magnitude |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+|  |  | AEE ↓ | 3PE ↓ | 10PE ↓ | 20PE ↓ | FWL ↑ | AEE ↓ | 3PE ↓ | 10PE ↓ | 20PE ↓ | FWL ↑ |
+| 1 DOF | Ground truth flow | - | - | - | - | 1.05 | - | - | - | - | 1.05 |
+| 1 DOF | Identity warp | 4.85 | 60.59 | 10.38 | 0.31 | 1.00 | 4.85 | 60.59 | 10.38 | 0.31 | 1.00 |
+| 1 DOF | No regularizer | 89.34 | 97.30 | 95.42 | 92.39 | *1.90 | 85.77 | 93.96 | 86.24 | 83.45 | *1.87 |
+| 1 DOF | Whitening [24] | 89.58 | 97.18 | 96.77 | 93.76 | *1.90 | 81.10 | 90.86 | 89.04 | 86.20 | *1.85 |
+| 1 DOF | Deformation [23] | 4.47 | 52.60 | 5.16 | 0.13 | 1.08 | 3.97 | 48.79 | 3.21 | 0.07 | 1.09 |
+| 1 DOF | Div. + Def. [23] | 3.30 | 33.09 | 2.61 | 0.48 | 1.20 | 2.85 | 32.34 | 2.44 | 0.03 | 1.17 |
+| 1 DOF | Ours | 3.17 | 36.65 | 4.01 | 0.10 | 1.16 | 3.02 | 34.47 | 3.40 | 0.07 | 1.17 |
+| 4 DOF | No regularizer | 90.22 | 90.22 | 96.94 | 93.86 | *2.05 | 91.26 | 99.49 | 95.06 | 91.46 | *2.01 |
+| 4 DOF | Whitening [24] | 90.82 | 99.11 | 98.04 | 95.04 | *2.04 | 88.38 | 98.87 | 92.41 | 88.66 | *2.00 |
+| 4 DOF | Deformation [23] | 8.13 | 87.46 | 18.53 | 1.09 | 1.03 | 5.25 | 64.79 | 13.18 | 0.37 | 1.15 |
+| 4 DOF | Div. + Def. [23] | 5.14 | 65.61 | 10.75 | 0.38 | 1.16 | 5.41 | 66.01 | 13.19 | 0.54 | 1.14 |
+| 4 DOF | Ours | 4.36 | 58.63 | 6.56 | 0.16 | 1.15 | 4.30 | 54.27 | 5.61 | 0.31 | 1.17 |
+
+=== chunk 24 · pages 5 · 1615 chars ===
+headings: 3 METHODOLOGY > 3.3 Proposed Motion-based Regularizer > 3.3.3 Well-posed warp with 3 DOFs
+blocks: table
+elements: Table 2 (element 19)
+reference: Table 1: TABLE 1: Results on the MVSEC dataset [41]. The best values per column per group are in bold, and the second best are underlined. An asterisk in FWL indicates that event collapse occurred.
+---
+TABLE 2: Results on the DSEC dataset [42]. Same notation as Table 1.
+|  |  | Variance | Variance | Variance | Variance | Variance | Gradient Magnitude | Gradient Magnitude | Gradient Magnitude | Gradient Magnitude | Gradient Magnitude |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+|  |  | AEE ↓ | 3PE ↓ | 10PE ↓ | 20PE ↓ | FWL ↑ | AEE ↓ | 3PE ↓ | 10PE ↓ | 20PE ↓ | FWL ↑ |
+| 1 DOF | Ground truth flow | - | - | - | - | 1.09 | - | - | - | - | 1.09 |
+| 1 DOF | Identity warp | 5.84 | 60.45 | 16.65 | 3.40 | 1.00 | 5.84 | 60.45 | 16.65 | 3.40 | 1.00 |
+| 1 DOF | No regularizer | 156.13 | 99.88 | 99.33 | 98.18 | *2.58 | 156.08 | 99.93 | 99.40 | 98.11 | *2.58 |
+| 1 DOF | Whitening [24] | 156.18 | 99.95 | 99.51 | 98.26 | *2.58 | 156.82 | 99.88 | 99.38 | 98.33 | *2.58 |
+| 1 DOF | Deformation [23] | 9.01 | 68.96 | 18.86 | 4.77 | 1.40 | 5.79 | 64.02 | 16.11 | 2.75 | 1.36 |
+| 1 DOF | Div. + Def. [23] | 6.06 | 68.48 | 17.08 | 2.27 | 1.36 | 5.53 | 64.09 | 15.06 | 1.37 | 1.35 |
+| 1 DOF | Ours | 5.81 | 57.19 | 14.73 | 3.05 | 1.34 | 5.31 | 54.85 | 14.17 | 3.10 | 1.20 |
+| 4 DOF | No regularizer | 157.54 | 99.97 | 99.64 | 98.67 | *2.64 | 157.34 | 99.94 | 99.53 | 98.44 | *2.62 |
+| 4 DOF | Whitening [24] | 157.73 | 99.97 | 99.66 | 98.71 | *2.60 | 156.12 | 99.91 | 99.26 | 97.93 | *2.61 |
+| 4 DOF | Deformation [23] | 15.12 | 94.96 | 62.59 | 22.62 | 1.25 | 10.01 | 90.15 | 39.45 | 8.67 | 1.25 |
+| 4 DOF | Div. + Def. [23] | 10.06 | 90.65 | 40.61 | 8.58 | 1.26 | 10.39 | 91.02 | 41.81 | 9.40 | 1.23 |
+| 4 DOF | Ours | 11.51 | 91.50 | 42.29 | 11.05 | 1.30 | 9.55 | 88.94 | 35.96 | 7.74 | 1.31 |
+
+=== chunk 25 · pages 5 · 665 chars ===
+headings: 3 METHODOLOGY > 3.3 Proposed Motion-based Regularizer > 3.3.4 Collapse-enabled warp with 4 DOFs
+blocks: text
+elements: -
+---
+The 1-DOF warp (Section 3.3.1) is a particular case of the 4- DOF warp in [24], [34], which approximates a freely-moving camera (6 DOFs) by means of a similarity transformation on the image plane. The scaling parameter $h_{z}$ of the similarity transformation controls the amount of zoom in/out, i.e., the amount of contraction/expansion of the warp. Hence, we use (10) to penalize the amount of contraction. A mathematical justification is given in Appendix A. Since the purpose of our regularizer is to discourage the collapse while allowing a small amount of natural collapse, we use $\mathcal{R} = \max (\alpha, -2\log |1 - h_z|) - \alpha.$ , with margin α = 1.
+
+=== chunk 26 · pages 5 · 493 chars ===
+headings: 4 EXPERIMENTS
+blocks: text
+elements: -
+---
+We assess the performance of our regularizer by first showing its effectiveness on collapse-enabled warps, which naturally appear in driving sequences. Second, a runtime analysis proves that our proposal is faster than prior work. Finally, we also demonstrate the effect on rotational sequences, in order to show that the proposed regularizer does not harm well-posed warps. There is no need to test feature flow since we have proved analytically that the regularizer vanishes for such a warp.
+
+=== chunk 27 · pages 5 · 1080 chars ===
+headings: 4 EXPERIMENTS > 4.1 Setup: Datasets and Evaluation Metrics > 4.1.1 Datasets
+blocks: text
+elements: -
+---
+The MVSEC dataset [43] is a standard dataset to evaluate various tasks, such as optical flow estimation [14]–[16], [44]. The dataset consists of events, grayscale frames and IMU data from an event camera (mDAVIS346, 346 × 260 pixels [45]), camera poses, LiDAR data, and ground truth optical flow provided by [41]. We use the outdoor sequences, where the event camera is mounted on a car. Following previous work [23], we select several excerpts from the outdoor day1 sequence that have a dominant forward motion, which is reasonably well approximated by collapse-enabled warps such as 1 DOF and 4 DOF cases. In total, we evaluate on 3.2 million events spanning 10 s.
+
+The DSEC dataset [42] is another recent dataset of driving sequences. It includes more complex scenes (e.g., moving objects, higher dynamic range) with a higher resolution event camera (Prophesee Gen3, 640 × 480 pixels). Ground truth optical flow is computed as the motion field, using the scene depth from a LiDAR [44]. In total, we evaluate on 380 million events spanning 40 s from the zurich city 11 sequence.
+
+=== chunk 28 · pages 5, 6 · 568 chars ===
+headings: 4 EXPERIMENTS > 4.1 Setup: Datasets and Evaluation Metrics > 4.1.1 Datasets
+blocks: text
+elements: -
+---
+The ECD dataset [46] is widely used to assess camera ego-motion [8]–[11], [23], [27], [28], [47]. Each sequence provides events, frames, calibration information, and IMU data from a DAVIS240C camera (240 × 180 pixels [48]), as well as ground truth camera poses from a motion capture sys- tem (at 200Hz). We use boxes rotation and dynamic rotation sequences for 3-DOF rotational motion estimation, to consistently compare with previous work. In total, we evaluate on 43 million events (10 s) of the box sequence, and on 15 million events (11 s) of the dynamic sequence.
+
+=== chunk 29 · pages 6 · 590 chars ===
+headings: 4 EXPERIMENTS > 4.1 Setup: Datasets and Evaluation Metrics > 4.1.1 Datasets
+blocks: image
+elements: Figure 5 (element 20)
+---
+(a) Input events
+(b) Best IWE
+(c) Deformation [23]
+(d) Ours
+(e) Best IWE
+Fig. 5: Qualitative results. (a) Original events. (b)-(d) Results without regularization: 1-DOF motion results (MVSEC [43] and DSEC [42]) are trapped in global optima of event collapse, as shown in the IWEs (b). The regularizers in such collapse cases (c)-(d) are very large compared with the well-posed warp cases (boxes rot and dynamic rot rows). (e) Results with the proposed regularizer: it mitigates collapse for MVSEC and DSEC scenes while it does not harm the ECD scenes. Best viewed in the electronic version.
+
+=== chunk 30 · pages 6 · 936 chars ===
+headings: 4 EXPERIMENTS > 4.1 Setup: Datasets and Evaluation Metrics > 4.1.2 Metrics
+blocks: text
+elements: -
+---
+Optical flow accuracy (for MVSEC and DSEC experiments) is given by the Average Endpoint Error (AEE) and the percentage of pixels with AEE greater than N pixels (“NPE”), for $N = \{3,10,20\}$ . They are calculated only in pixels with valid ground truth. We also adopt the FWL metric [49], which is defined as the relative variance of the IWE with respect to that of the identity warp. The FWL measures the IWE sharpness: FWL < 1 means that the estimation is worse than the zero-flow baseline, while FWL > 1 implies that the resulting IWE is sharper than the baseline.
+
+Rotational motion accuracy is assessed as the RMS error of angular velocity estimation, following previous works [24], [25], [27]. Angular velocity is assumed to be constant during the time window of events, and compared with the IMU’s gyroscope value (ground truth) at the midpoint: $(t_{1} + t_{N_{e}}) / 2$ . We also use the FWL metric to measure the IWE sharpness.
+
+=== chunk 31 · pages 6 · 690 chars ===
+headings: 4 EXPERIMENTS > 4.1 Setup: Datasets and Evaluation Metrics > 4.1.2 Metrics
+blocks: text
+elements: -
+reference: Equation (1): \boldsymbol {\theta} ^ {*} = \underset {\boldsymbol {\theta}} {\operatorname{argmin}} \left(- G (\boldsymbol {\theta}) + \lambda \mathcal {R} (\boldsymbol {\theta})\right).\tag{1}
+---
+The estimation time window spans: dt = 4 grayscale frames (at ≈ 45Hz) in MVSEC (standard for MVSEC benchmark), 500k events for DSEC, and 30k events for ECD dataset, respectively. For runtime comparison we use a fixed number of events (30k for MVSEC and 500k for DSEC), because the runtime depends on the number of events (e.g., $O(N_{e} + N_{p}))$ . We set λ in (1) as follows: if the data term is the IWE variance, λ = 1.0 for MVSEC and ECD experiments, and λ = 5.0 for DSEC experiments; if the data term is the squared magnitude of the IWE gradient, λ = 0.2 for MVSEC and λ = 1.0 for DSEC experiments. The optimization algorithm is the Tree-Structured Parzen Estimator (TPE) sampler [50].
+
+=== chunk 32 · pages 6, 7 · 1464 chars ===
+headings: 4 EXPERIMENTS > 4.2 Results on Collapse-Enabled Warps
+blocks: text
+elements: -
+reference: Table 1: TABLE 1: Results on the MVSEC dataset [41]. The best values per column per group are in bold, and the second best are underlined. An asterisk in FWL indicates that event collapse occurred.
+reference: Figure 5: Fig. 5: Qualitative results. (a) Original events. (b)-(d) Results without regularization: 1-DOF motion results (MVSEC [43] and DSEC [42]) are trapped in global optima of event collapse, as shown in the IWEs (b). The regularizers in such collapse cases (c)-(d) are very large compared with the well-posed warp cases (boxes rot and dynamic rot rows). (e) Results with the proposed regularizer: it mitigates collapse for MVSEC and DSEC scenes while it does not harm the ECD scenes. Best viewed in the el
+reference: Equation (10): \mathcal {R} \doteq \int_ {0} ^ {1} \frac {d | \mathrm{J} _ {t , t + \Delta t} |}{d \Delta t} \bigg | _ {\Delta t = 0} d t \stackrel {(9)} {=} - 2 \log | 1 - h _ {z} |.\tag{10}
+---
+Tables 1 and 2 report the results of collapse-enabled warp experiments (1 and 4 DOFs) on MVSEC and DSEC, respectively. They report the flow AEE, NPE, and FWL for the two data terms: image variance and the squared magnitude of the IWE gradient (“Gradient Magnitude”). Throughout the experiments, both metrics are considerably high in the results of the original CMax (“No regularizer”) and whitening [24] methods. This indicates that the warp overfits to events (event collapse). On the other hand, our regularizer produces better AEE values and moderately higher FWL than 1. These results clearly show that our regularizer successfully discourages event overfitting while producing sharper IWEs than the identity warp. Our results are competitive with those by [23], and we do not find significant accuracy differences between them.
+
+Qualitative results are shown in Figure 5 (MVSEC and DSEC rows). Our regularizer (last column) provides the best IWEs, which reveal the sharp edges of the scene, while the IWEs without regularizer produce event collapse (second column). Although R in (10) is a scalar, we visualize it as an image to compare it with the area deformation map from [23]. Notice that the area deformation map [23] shows collapse only at pixels with warped events, while our regularizer provides dense maps (even in pixels with no events, corresponding to homogeneous brightness regions) because it is purely geometric, based on the motion parameters.
+
+=== chunk 33 · pages 7 · 448 chars ===
+headings: 4 EXPERIMENTS > 4.2 Results on Collapse-Enabled Warps
+blocks: table
+elements: Table 3 (element 21)
+---
+TABLE 3: Comparison of runtime (in milliseconds), averaged over 400 trials. MVSEC: 30k events. DSEC: 500k events.
+|  | MVSEC | MVSEC | DSEC | DSEC |
+| --- | --- | --- | --- | --- |
+|  | Var. | Grad. | Var. | Grad. |
+| No regularizer | 7.3 | 7.9 | 111.3 | 112.9 |
+| Whitening [24] | 8.2 | 8.4 | 205.5 | 206.9 |
+| Deformation [23] | 20.2 | 21.1 | 304.4 | 307.6 |
+| Div. + Def. [23] | 32.4 | 31.6 | 505.0 | 506.1 |
+| Ours | 7.4 | 8.0 | 111.4 | 113.5 |
+
+=== chunk 34 · pages 7 · 1120 chars ===
+headings: 4 EXPERIMENTS > 4.3 Runtime Comparison
+blocks: text
+elements: -
+reference: Table 3: TABLE 3: Comparison of runtime (in milliseconds), averaged over 400 trials. MVSEC: 30k events. DSEC: 500k events.
+reference: Figure 6: Fig. 6: Runtime comparison for the DSEC experiment. Runtime is relative to that of the original CMax (“No regularizer”). Our method has desirable properties: small AEE and runtime.
+---
+Table 3 reports the runtime comparison of the methods, notably with respect to the original CMax (“No regularizer”). We use Python (3.9.12) on a CPU (Mac M1 2020, 8 Cores), and average the runtime over 400 trials. The whitening technique [24] is slower than the original CMax (“No regularizer”). The runtime difference is due to an extra SVD step on the events, which is more noticeable (2× slower) in the DSEC dataset than in MVSEC because it uses more events. The “Deformation” regularizer in [23] is also two to three times slower than the original CMax. When both regularizers in [23] are combined (“Div. + Def.”), the runtime becomes even larger. Finally, our regularized approach has almost the same runtime as the original CMax, since its complexity is O(1), thus it is two to four times faster than competing methods.
+
+Figure 6 visualizes the accuracy and runtime of the methods (on DSEC data). Runtime is reported relative to the “No regularizer” case. It clearly shows that the proposed regularizer is the only effective approach against event collapse that does not compromise the speed of the CMax framework.
+
+=== chunk 35 · pages 7 · 673 chars ===
+headings: 4 EXPERIMENTS > 4.4 Results on Well-Posed Warps
+blocks: text
+elements: -
+reference: Table 4: TABLE 4: Results on ECD dataset [46].
+reference: Figure 5: Fig. 5: Qualitative results. (a) Original events. (b)-(d) Results without regularization: 1-DOF motion results (MVSEC [43] and DSEC [42]) are trapped in global optima of event collapse, as shown in the IWEs (b). The regularizers in such collapse cases (c)-(d) are very large compared with the well-posed warp cases (boxes rot and dynamic rot rows). (e) Results with the proposed regularizer: it mitigates collapse for MVSEC and DSEC scenes while it does not harm the ECD scenes. Best viewed in the el
+---
+To confirm that the proposed regularizer does not harm well-posed warps (e.g., 3-DOF rotational motion), we report results on the ECD dataset in Table 4. We use the variance as data fidelity and the Adam optimizer. In both rotational sequences, the results of “No regularizer” and ours produce very similar RMS and FWL values. This is because R values are small and do not affect the landscape of the objective function. As qualitatively shown in Figure 5, for the 3 DOF experiments the absolute values of $\mathcal{R}_{\mathbf{x}(0)}$ are approximately less than 0.1, while for the collapse-enabled warps they are larger than 10 (i.e., two orders of magnitude difference).
+
+=== chunk 36 · pages 7 · 180 chars ===
+headings: 4 EXPERIMENTS > 4.4 Results on Well-Posed Warps
+blocks: chart
+elements: Figure 6 (element 22)
+---
+Fig. 6: Runtime comparison for the DSEC experiment. Runtime is relative to that of the original CMax (“No regularizer”). Our method has desirable properties: small AEE and runtime.
+
+=== chunk 37 · pages 7 · 407 chars ===
+headings: 4 EXPERIMENTS > 4.4 Results on Well-Posed Warps
+blocks: table
+elements: Table 4 (element 23)
+---
+TABLE 4: Results on ECD dataset [46].
+|  | boxes rot | boxes rot | dynamic rot | dynamic rot |
+| --- | --- | --- | --- | --- |
+|  | RMS ↓ | FWL ↑ | RMS ↓ | FWL ↑ |
+| Ground truth pose | - | 1.559 | - | 1.414 |
+| No regularizer | 8.858 | 1.562 | 4.823 | 1.420 |
+| Deformation [23] | 8.664 | 1.561 | 4.822 | 1.420 |
+| Div. + Def. [23] | 6.885 | 1.562 | 4.822 | 1.420 |
+| Ours | 6.877 | 1.562 | 4.822 | 1.420 |
+
+=== chunk 38 · pages 7 · 1039 chars ===
+headings: 4 EXPERIMENTS > 4.5 Application: Time-to-contact
+blocks: text, equation
+elements: Equation (element 24), Equation (17) (element 25)
+---
+The parametrization of collapse-enabled warps has useful implications toward future application on intelligent vehicles, such as advanced driver-assistance system (ADAS). Let us introduce another interpretation of the parameter $h_{z}$ . For a freely moving camera with linear and angular velocities V and ω, respectively, the apparent velocity v(x) on the image plane of a 3D point $\mathbf{X} = (x,y,Z(\mathbf{x}))^{\top}$ (at depth $Z(\mathbf{x})$ with respect to the camera) can be computed using the $2 \times 6$ feature sensitivity matrix [51]:
+
+$$\mathbf {v} (\mathbf {x}) = \left( \begin{array}{c c c c c c} \frac {- 1}{Z (\mathbf {x})} & 0 & \frac {x}{Z (\mathbf {x})} & x y & - (1 + x ^ {2}) & y \\ 0 & \frac {- 1}{Z (\mathbf {x})} & \frac {y}{Z (\mathbf {x})} & 1 + y ^ {2} & - x y & x \end{array} \right) \left( \begin{array}{c} \mathbf {V} \\ \boldsymbol {\omega} \end{array} \right),$$
+
+which can be used to warp events:
+
+(16)
+
+$$\mathbf {x} _ {k} ^ {\prime} = \mathbf {x} _ {k} - \mathbf {v} (\mathbf {x}) t _ {k}.\tag{17}$$
+
+=== chunk 39 · pages 7, 8 · 1165 chars ===
+headings: 4 EXPERIMENTS > 4.5 Application: Time-to-contact
+blocks: text, equation
+elements: Equation (18) (element 26)
+reference: Equation (17): \mathbf {x} _ {k} ^ {\prime} = \mathbf {x} _ {k} - \mathbf {v} (\mathbf {x}) t _ {k}.\tag{17}
+reference: Figure 7: Fig. 7: Time to Contact application example. The parametrization with $h_{z}$ in the 1-DOF warp can be used to approximate the TTC for the dominant depth of the scene represented by the events (e.g., the trees).
+---
+Assuming a vehicle with body-frame velocity $v_{z}$ i.e., $\mathbf{V}\equiv(0,0,\stackrel{\circ}{v_{z}})^{\top},\boldsymbol{\omega}\equiv(0,0,0)^{\top}$ , the motion field (16) becomes $\mathbf{v}(\mathbf{x}) = (v_{z} / Z(\mathbf{x}))\mathbf{x},$ and substituting in (17) gives $\mathbf{x}_{k}^{\prime} = (1 - v_{z} / Z(\mathbf{x}))t_{k}$ . Comparing this expression to (6), and assuming $Z(\mathbf{x})$ is spatially invariant, we identify
+
+$$h _ {z} = \frac {v _ {z}}{Z},\tag{18}$$
+
+i.e., the parameter $h_{z}$ is inverse of the time-to-contact or time-to-collision (TTC) [52].
+
+Figure 7 shows two examples of TTC from the MVSEC dataset. It is remarkable that this 1-DOF warp model can be related to the popular concept in ADAS, and our regularizer plays an important role toward real-time computation of TTC given its runtime. Also note that (18) establishes a relation between TTC, vehicle speed and scene depth, and that the TTC can be used to estimate the scene depth given the vehicle speed, or vice versa, the vehicle speed given the scene depth. We hope this connection helps future implementation of event-camera application in collision avoidance systems.
+
+=== chunk 40 · pages 8 · 211 chars ===
+headings: 4 EXPERIMENTS > 4.5 Application: Time-to-contact
+blocks: image
+elements: Figure 7 (element 27)
+---
+Fig. 7: Time to Contact application example. The parametrization with $h_{z}$ in the 1-DOF warp can be used to approximate the TTC for the dominant depth of the scene represented by the events (e.g., the trees).
+
+=== chunk 41 · pages 8 · 1355 chars ===
+headings: 5 LIMITATIONS
+blocks: text
+elements: -
+---
+As in many regularized problems, the regularizer weight λ is empirically set. It depends on the paired objective function and on the data, i.e., on the scene. The proposed method also has a heuristically selected threshold (margin) that allows us to account for small natural deformations of the motion field. It would be desirable to develop automatic strategies to balance both data fidelity and regularizing terms (including the threshold) for best optimization convergence and results.
+
+While we have obtained formulas to measure the rate of change of area deformation along point trajectories for low-DOF motions (up to 8-DOF homographies in Appendix A), the regularizer requires aggregation in the form of integrals (e.g., (15)), which are evaluated via numerical integration. Extending the ideas in this work to higher DOFs (e.g., optical flow) and developing efficient numerical approaches is an important research direction.
+
+Our current implementation of the regularized CMax framework is not real time. This is especially relevant as the spatial resolution of event cameras increases (VGA size [42] and 1Mpixel event cameras [2]), which also increases the number of events to be processed. Therefore, in the future it will be important to speed up the method (both the data fidelity term and the regularizer) to enable interactive applications.
+
+=== chunk 42 · pages 8 · 515 chars ===
+headings: 5 LIMITATIONS
+blocks: text
+elements: -
+---
+Finally, while in the time-to-contact application (Section 4.5) we established the connection between scene depth and vehicle speed, the example warp is 1-DOF (assumes a single depth for the whole scene), which may be an oversimplification. The warp does not consider where events happen from a user perspective (e.g., on the road or on the side of the road). A more elaborate model would consider the location of the events and decide whether there will be an actual contact along the predicted vehicle trajectory.
+
+=== chunk 43 · pages 8 · 809 chars ===
+headings: 6 CONCLUSION
+blocks: text
+elements: -
+---
+We proposed a novel regularizer to mitigate event collapse in the CMax framework, based on aggregating differential deformations of the motion field. The experimental results show its efficacy, achieving on-par state-of-the-art accuracy in low-DOF motion estimation problems. Furthermore, the proposed regularizer is the only effective approach to date against event collapse that does not compromise the runtime of the CMax framework. Since the low-DOF motion estimation forms a foundation of more complex motion models, it would be important to analyze more complex warps, such as dense optical flow, to alleviate event collapse effectively and efficiently. We hope this work encourages future research towards this paramount application of the CMax framework that leverages the advantages of event cameras.
+
+=== chunk 44 · pages 8 · 1166 chars ===
+headings: APPENDIX A
+blocks: text, equation
+elements: Equation (19) (element 28), Equation (20) (element 29), Equation (21) (element 30), Equation (22) (element 31)
+---
+In homogeneous coordinates, a homographic warp W is given by [22]
+
+$$\mathbf {x} _ {k} ^ {h \prime} \sim \mathrm{H} ^ {- 1} (t _ {k}; \boldsymbol {\theta}) \mathbf {x} _ {k} ^ {h},\tag{19}$$
+
+and the point trajectories are represented by
+
+$$\mathbf {x} ^ {h} (t) \sim \mathrm{H} (t; \boldsymbol {\theta}) \mathbf {x} ^ {h} (0).\tag{20}$$
+
+Hence, the differential transformation from t to $t + \Delta t$ is given also by a homography $\mathrm{H}_{t,t + \Delta t};$
+
+$$\mathbf {x} ^ {h} (t + \Delta t) \sim \underbrace {\mathrm{H} (t + \Delta t ; \boldsymbol {\theta})   \mathrm{H} ^ {- 1} (t ; \boldsymbol {\theta})} _ {\mathrm{H} _ {t, t + \Delta t}} \mathbf {x} ^ {h} (t).\tag{21}$$
+
+Using Result 1 in Appendix A of [12], the determinant of the Jacobian J of the transformation (from t to $t + \Delta t)$ in Euclidean coordinates is
+
+$$\det \big (\mathsf {J} _ {t, t + \Delta t} \big) = \frac {\det (\mathsf {H} _ {t , t + \Delta t})}{(\mathbf {e} _ {3} ^ {\top} \mathsf {H} _ {t , t + \Delta t} \mathbf {x} ^ {h} (t)) ^ {3}},\tag{22}$$
+
+where $\mathbf{e}_3 = (0,0,1)^\top ,\mathbf{x}^h (t) = (x(t),y(t),1)^{\top}$
+
+The 8-DOF motion admits several particular cases.
+
+=== chunk 45 · pages 8, 9 · 1245 chars ===
+headings: APPENDIX A > A.1 Rotational Camera Motion
+blocks: text, equation
+elements: Equation (23) (element 32), Equation (24) (element 33)
+reference: Equation (20): \mathbf {x} ^ {h} (t) \sim \mathrm{H} (t; \boldsymbol {\theta}) \mathbf {x} ^ {h} (0).\tag{20}
+---
+Here, $\mathrm{H}(t;\boldsymbol {\theta})\equiv \mathrm{R}(t\omega)$ in (20) is a $3 \times 3$ rotation matrix. Rotation matrices have unit determinant and simplify: $\mathrm{H}_{t,t + \Delta t} =$ $\mathrm{R}((t + \Delta t)\boldsymbol{\omega})\mathrm{R}^{-1}(t\boldsymbol{\omega}) = \exp \big(((t + \Delta t)\boldsymbol{\omega})^{\wedge}\big)\exp \big((-t\boldsymbol{\omega})^{\wedge}\big) =$ $\exp ((\Delta t\omega)^{\wedge}) = \mathtt{R}(\omega \Delta t)$ . This holds because the rotation axis ω is unique. Hence (22) becomes:
+
+$$\det \bigl (\mathrm{J} _ {t, t + \Delta t} \bigr) = \frac {1}{(\mathbf {e} _ {3} ^ {\top} \mathsf {R} (\boldsymbol {\omega} \Delta t) \mathbf {x} ^ {h}) ^ {3}},\tag{23}$$
+
+which is (13). Computing the derivative yields (14):
+
+$$\begin{array}{l} \frac {d \left| \mathrm{J} _ {t , t + \Delta t} \right|}{d \Delta t} \Bigg | _ {\Delta t = 0} = \frac {- 3 \mathbf {x} ^ {h ^ {\top}} (t)}{\left(\mathbf {r} _ {3} ^ {\top} (\boldsymbol {\omega} \Delta t) \mathbf {x} ^ {h} (t)\right) ^ {4}} \frac {d}{d \Delta t} \mathbf {r} _ {3} (\boldsymbol {\omega} \Delta t) \Bigg | _ {\Delta t = 0} \\ = 3 \mathbf {x} ^ {h ^ {\top}} (t) \boldsymbol {\omega} ^ {\wedge} \mathbf {e} _ {3}, \end{array} \tag {24}\tag{24}$$
+
+because
+
+=== chunk 46 · pages 9 · 441 chars ===
+headings: APPENDIX A > A.1 Rotational Camera Motion
+blocks: equation
+elements: Equation (25) (element 34)
+---
+$$\begin{array}{r l} \frac {d}{d \Delta t} \mathbf {r} _ {3} (\boldsymbol {\omega} \Delta t) & = \frac {d}{d \Delta t} \mathbb {R} ^ {\top} (\boldsymbol {\omega} \Delta t) \mathbf {e} _ {3} \\ & \approx \frac {d}{d \Delta t} \big (\mathrm{Id} - (\boldsymbol {\omega} \Delta t) ^ {\wedge} \big) \mathbf {e} _ {3} \\ & = - \boldsymbol {\omega} ^ {\wedge} \mathbf {e} _ {3} \\ & = (- \omega_ {y}, \omega_ {x}, 0) ^ {\top}. \end{array}\tag{25}$$
+
+=== chunk 47 · pages 9 · 1403 chars ===
+headings: APPENDIX A > A.2 Similarity Transformation on the Image Plane, Sim(2)
+blocks: text, equation
+elements: Equation (26) (element 35), Equation (27) (element 36)
+reference: Equation (20): \mathbf {x} ^ {h} (t) \sim \mathrm{H} (t; \boldsymbol {\theta}) \mathbf {x} ^ {h} (0).\tag{20}
+reference: Equation (22): \det \big (\mathsf {J} _ {t, t + \Delta t} \big) = \frac {\det (\mathsf {H} _ {t , t + \Delta t})}{(\mathbf {e} _ {3} ^ {\top} \mathsf {H} _ {t , t + \Delta t} \mathbf {x} ^ {h} (t)) ^ {3}},\tag{22}
+---
+A planar similarity transformation has 4 DOFs and can be parametrized using linear image velocity, angular velocity around Z, and scaling speed on the image plane, $\boldsymbol{\theta} = (\mathbf{v}, \omega_{z}, s)^{\top}$ [24]. The point trajectories are given by (20) with
+
+$$\mathbb {H} ^ {S} (t; \boldsymbol {\theta}) \doteq \left( \begin{array}{c c} \beta (t; s) \mathbb {R} (t \omega_ {z}) & t \mathbf {v} \\ \mathbf {0} ^ {\top} & 1 \end{array} \right).\tag{26}$$
+
+Using (21) it gives $\mathrm{H}_{t,t + \Delta t} = \mathrm{H}^{S}(t + \Delta t;\boldsymbol {\theta})$ $(\mathrm{H}^S)^{-1}(t;\boldsymbol {\theta})$ . Similarities form a matrix Lie group, hence the inverse and the product of two similarities is also a similarity. Since $\mathrm{H}_{t,t + \Delta t}$ is a similarity, its third row is $\mathbf{e}_{3}^{\top}\mathrm{H}_{t,t + \Delta t} = (0,0,1)$ , which makes the denominator in (22) equal to one. Substituting in (22) produces
+
+$$\begin{array}{l} | \mathrm{J} _ {t, t + \Delta t} | = \left| \det \big (\mathrm{H} ^ {S} (t + \Delta t; \boldsymbol {\theta})   (\mathrm{H} ^ {S}) ^ {- 1} (t; \boldsymbol {\theta}) \big) \right| \\ = \left| \frac {\det \big (\mathrm{H} ^ {S} (t + \Delta t ; \boldsymbol {\theta}) \big)}{\det \big (\mathrm{H} ^ {S} (t ; \boldsymbol {\theta}) \big)} \right| \\ = \left(\frac {\beta (t + \Delta t ; s)}{\beta (t ; s)}\right) ^ {2}. \end{array}\tag{27}$$
+
+=== chunk 48 · pages 9 · 625 chars ===
+headings: APPENDIX A > A.2 Similarity Transformation on the Image Plane, Sim(2)
+blocks: text
+elements: -
+reference: Equation (27): \begin{array}{l} | \mathrm{J} _ {t, t + \Delta t} | = \left| \det \big (\mathrm{H} ^ {S} (t + \Delta t; \boldsymbol {\theta}) (\mathrm{H} ^ {S}) ^ {- 1} (t; \boldsymbol {\theta}) \big) \right| \\ = \left| \frac {\det \big (\mathrm{H} ^ {S} (t + \Delta t ; \boldsymbol {\theta}) \big)}{\det \big (\mathrm{H} ^ {S} (t ; \boldsymbol {\theta}) \big)} \right| \\ = \left(\frac {\beta (t + \Delta t ; s)}{\beta (t ; s)}\right) ^ {2}. \end{array}\tag{27}
+---
+Two intuitive remarks about (27): (i) it only depends on the scaling DOF (i.e., one out of the four DOFs) since $\omega_{z}$ and v do not appear; and (ii) it can be used to derive the 1-DOF formula (7): the 1-DOF scaling transformation is modeled by $\mathrm{H}^{S}$ with $\omega_{z} = 0,\mathbf{v} = \mathbf{0}$ and $\beta (t;h_z) = (1 - th_z)^{-1}$ Substituting this choice of β in (27) makes it coincide with (7).
+
+The 4-DOF transformation in [34] has a similar geometric meaning but a different parametrization. Hence, we use the above result and penalize collapse by means of the corresponding scaling parameter in [34].
+
+=== chunk 49 · pages 9 · 1140 chars ===
+headings: APPENDIX A > A.3 Affine Transformation on the Image Plane, Aff(2)
+blocks: text, equation
+elements: Equation (28) (element 37), Equation (29) (element 38)
+reference: Equation (27): \begin{array}{l} | \mathrm{J} _ {t, t + \Delta t} | = \left| \det \big (\mathrm{H} ^ {S} (t + \Delta t; \boldsymbol {\theta}) (\mathrm{H} ^ {S}) ^ {- 1} (t; \boldsymbol {\theta}) \big) \right| \\ = \left| \frac {\det \big (\mathrm{H} ^ {S} (t + \Delta t ; \boldsymbol {\theta}) \big)}{\det \big (\mathrm{H} ^ {S} (t ; \boldsymbol {\theta}) \big)} \right| \\ = \left(\frac {\beta (t + \Delta t ; s)}{\beta (t ; s)}\right) ^ {2}. \end{array}\tag{27}
+---
+A planar affine transformation has 6 DOFs in θ. Letting
+
+$$\mathrm{H} ^ {A} (t; \boldsymbol {\theta}) \doteq \left( \begin{array}{c c} \mathsf {A} (t; \boldsymbol {\theta}) & t \mathbf {b} \\ \mathbf {0} ^ {\top} & 1 \end{array} \right),\tag{28}$$
+
+and using (21) gives $\mathrm{H}_{t,t + \Delta t} = \mathrm{H}^{A}(t + \Delta t;\boldsymbol{\theta})(\mathrm{H}^{A})^{-1}(t;\boldsymbol{\theta})$ Affinities also form a matrix Lie group, hence $\mathrm{H}_{t,t + \Delta t}$ is an affinity. Moreover, its third row is also $\mathbf{e}_{3}^{\top}\mathrm{H}_{t,t + \Delta t} = (0,0,1)$ and following similar steps as those in (27) yields
+
+$$\begin{array}{c} | \mathrm{J} _ {t, t + \Delta t} | = \left| \det \bigl (\mathrm{H} ^ {A} (t + \Delta t; \boldsymbol {\theta})   (\mathrm{H} ^ {A}) ^ {- 1} (t; \boldsymbol {\theta}) \bigr) \right| \\ = \left| \frac {\det \bigl (\mathrm{A} (t + \Delta t ; \boldsymbol {\theta}) \bigr)}{\det \bigl (\mathrm{A} (t ; \boldsymbol {\theta}) \bigr)} \right|. \end{array}\tag{29}$$
+
+Notice that the $2 \times 2$ matrix A includes not only a scaling parameter but also a shear, which affects the area deformation.
+
+=== chunk 50 · pages 9 · 336 chars ===
+headings: APPENDIX A > ACKNOWLEDGMENTS
+blocks: text
+elements: -
+---
+This research was funded by the German Academic Exchange Service (DAAD), Research Grant-Bi-nationally Supervised Doctoral Degrees/Cotutelle, 2021/22 (57552338) and the Deutsche Forschungsgemeinschaft (DFG, German Research Foundation) under Germany’s Excellence Strategy – EXC 2002/1 “Science of Intelligence” – project number 390523135.
+
+=== chunk 51 · pages 9 · 1506 chars ===
+headings: APPENDIX A > REFERENCES
+blocks: ref_text
+bibliography: yes
+elements: -
+---
+[1] P. Lichtsteiner, C. Posch, and T. Delbruck, “A 128×128 120 dB 15 µs latency asynchronous temporal contrast vision sensor,” IEEE J. Solid-State Circuits, vol. 43, no. 2, pp. 566–576, 2008.
+
+[2] T. Finateu, A. Niwa, D. Matolin, K. Tsuchimoto, A. Mascheroni, E. Reynaud, P. Mostafalu, F. Brady, L. Chotard, F. LeGoff, H. Takahashi, H. Wakabayashi, Y. Oike, and C. Posch, “A 1280x720 backilluminated stacked temporal contrast event-based vision sensor with 4.86µm pixels, 1.066Geps readout, programmable event-rate controller and compressive data-formatting pipeline,” in IEEE Intl. Solid-State Circuits Conf. (ISSCC), 2020, pp. 112–114.
+
+[3] G. Chen, H. Cao, J. Conradt, H. Tang, F. Rohrbein, and A. Knoll, “Event-based neuromorphic vision for autonomous driving: A paradigm shift for bio-inspired visual sensing and perception,” IEEE Signal Process. Mag., vol. 37, no. 4, pp. 34–49, 2020.
+
+[4] P. K. Murali, M. Kaboli, and R. Dahiya, “Intelligent in-vehicle interaction technologies,” Adv. Intell. Syst., vol. 4, no. 2, p. 2100122, 2022.
+
+[5] W. Wang, E. Covi, A. Milozzi, M. Farronato, S. Ricci, C. Sbandati, G. Pedretti, and D. Ielmini, “Neuromorphic motion detection and orientation selectivity by volatile resistive switching memories,” Adv. Intell. Syst., vol. 3, no. 4, p. 2000224, 2021.
+
+[6] S. Zhong, Y. Zhang, H. Zheng, F. Yu, and R. Zhao, “Spikebased spatiotemporal processing enabled by oscillation neuron for energy-efficient artificial sensory systems,” Adv. Intell. Syst., p. 2200076, 2022.
+
+=== chunk 52 · pages 9 · 1521 chars ===
+headings: APPENDIX A > REFERENCES
+blocks: ref_text
+bibliography: yes
+elements: -
+---
+[7] H. Kim, S. Leutenegger, and A. J. Davison, “Real-time 3D reconstruction and 6-DoF tracking with an event camera,” in Eur. Conf. Comput. Vis. (ECCV), 2016, pp. 349–364.
+
+[8] H. Rebecq, T. Horstschafer, G. Gallego, and D. Scaramuzza, “EVO: ¨ A geometric approach to event-based 6-DOF parallel tracking and mapping in real-time,” IEEE Robot. Autom. Lett., vol. 2, no. 2, pp. 593–600, 2017.
+
+[9] A. Z. Zhu, N. Atanasov, and K. Daniilidis, “Event-based visual inertial odometry,” in IEEE Conf. Comput. Vis. Pattern Recog. (CVPR), 2017, pp. 5816–5824.
+
+[10] Y. Zhou, G. Gallego, and S. Shen, “Event-based stereo visual odometry,” IEEE Trans. Robot., vol. 37, no. 5, pp. 1433–1450, 2021.
+
+[11] A. Rosinol Vidal, H. Rebecq, T. Horstschaefer, and D. Scaramuzza, “Ultimate SLAM? combining events, images, and IMU for robust visual SLAM in HDR and high speed scenarios,” IEEE Robot. Autom. Lett., vol. 3, no. 2, pp. 994–1001, Apr. 2018.
+
+[12] H. Rebecq, G. Gallego, E. Mueggler, and D. Scaramuzza, “EMVS: Event-based multi-view stereo—3D reconstruction with an event camera in real-time,” Int. J. Comput. Vis., vol. 126, no. 12, pp. 1394–1414, Dec. 2018.
+
+[13] R. Benosman, C. Clercq, X. Lagorce, S.-H. Ieng, and C. Bartolozzi, “Event-based visual flow,” IEEE Trans. Neural Netw. Learn. Syst., vol. 25, no. 2, pp. 407–417, 2014.
+
+[14] A. Z. Zhu, L. Yuan, K. Chaney, and K. Daniilidis, “Unsupervised event-based learning of optical flow, depth, and egomotion,” in IEEE Conf. Comput. Vis. Pattern Recog. (CVPR), 2019, pp. 989–997.
+
+=== chunk 53 · pages 9, 10 · 1558 chars ===
+headings: APPENDIX A > REFERENCES
+blocks: ref_text
+bibliography: yes
+elements: -
+---
+[15] J. J. Hagenaars, F. Paredes-Valles, and G. C. H. E. de Croon, “Self-supervised learning of event-based optical flow with spiking neural networks,” in Advances in Neural Information Processing Systems (NeurIPS), vol. 34, 2021, pp. 7167–7179.
+
+[16] S. Shiba, Y. Aoki, and G. Gallego, “Secrets of event-based optical flow,” in Eur. Conf. Comput. Vis. (ECCV), 2022, pp. 628–645.
+
+[17] C. E. Willert and J. Klinner, “Event-based imaging velocimetry: an assessment of event-based cameras for the measurement of fluid flows,” Exp. Fluids, vol. 63, no. 6, pp. 1–20, 2022.
+
+[18] T. Stoffregen, G. Gallego, T. Drummond, L. Kleeman, and D. Scaramuzza, “Event-based motion segmentation by motion compensation,” in Int. Conf. Comput. Vis. (ICCV), 2019, pp. 7243–7252.
+
+[19] Y. Zhou, G. Gallego, X. Lu, S. Liu, and S. Shen, “Event-based motion segmentation with spatio-temporal graph cuts,” IEEE Trans. Neural Netw. Learn. Syst., pp. 1–13, 2021.
+
+[20] D. Falanga, K. Kleber, and D. Scaramuzza, “Dynamic obstacle avoidance for quadrotors with event cameras,” Science Robotics, vol. 5, no. 40, p. eaaz9712, Mar. 2020.
+
+[21] G. Cohen, S. Afshar, B. Morreale, T. Bessell, A. Wabnitz, M. Rutten, and A. van Schaik, “Event-based sensing for space situational awareness,” J. Astronaut. Sci., vol. 66, no. 2, pp. 125–141, 2019.
+
+[22] G. Gallego, H. Rebecq, and D. Scaramuzza, “A unifying contrast maximization framework for event cameras, with applications to motion, depth, and optical flow estimation,” in IEEE Conf. Comput. Vis. Pattern Recog. (CVPR), 2018, pp. 3867–3876.
+
+=== chunk 54 · pages 10 · 1490 chars ===
+headings: APPENDIX A > REFERENCES
+blocks: ref_text
+bibliography: yes
+elements: -
+---
+[23] S. Shiba, Y. Aoki, and G. Gallego, “Event collapse in contrast maximization frameworks,” Sensors, vol. 22, no. 14, pp. 1–20, 2022.
+
+[24] U. M. Nunes and Y. Demiris, “Robust event-based vision model estimation by dispersion minimisation,” IEEE Trans. Pattern Anal. Mach. Intell., 2021.
+
+[25] G. Gallego, M. Gehrig, and D. Scaramuzza, “Focus is all you need: Loss functions for event-based vision,” in IEEE Conf. Comput. Vis. Pattern Recog. (CVPR), 2019, pp. 12 272–12 281.
+
+[26] G. Gallego, T. Delbruck, G. Orchard, C. Bartolozzi, B. Taba, A. Censi, S. Leutenegger, A. Davison, J. Conradt, K. Daniilidis, and D. Scaramuzza, “Event-based vision: A survey,” IEEE Trans. Pattern Anal. Mach. Intell., vol. 44, no. 1, pp. 154–180, 2022.
+
+[27] C. Gu, E. Learned-Miller, D. Sheldon, G. Gallego, and P. Bideau, “The spatio-temporal Poisson point process: A simple model for the alignment of event camera data,” in Int. Conf. Comput. Vis. (ICCV), 2021, pp. 13 495–13 504.
+
+[28] G. Gallego and D. Scaramuzza, “Accurate angular velocity estimation with an event camera,” IEEE Robot. Autom. Lett., vol. 2, no. 2, pp. 632–639, 2017.
+
+[29] H. Kim and H. J. Kim, “Real-time rotational motion estimation with contrast maximization over globally aligned events,” IEEE Robot. Autom. Lett., vol. 6, no. 3, pp. 6016–6023, 2021.
+
+[30] A. Z. Zhu, N. Atanasov, and K. Daniilidis, “Event-based feature tracking with probabilistic data association,” in IEEE Int. Conf. Robot. Autom. (ICRA), 2017, pp. 4465–4470.
+
+=== chunk 55 · pages 10 · 1581 chars ===
+headings: APPENDIX A > REFERENCES
+blocks: ref_text
+bibliography: yes
+elements: -
+---
+[31] H. Seok and J. Lim, “Robust feature tracking in dvs event stream using Bezier mapping,” in IEEE Winter Conf. Appl. Comput. Vis. (WACV), 2020, pp. 1647–1656.
+
+[32] T. Stoffregen and L. Kleeman, “Event cameras, contrast maximization and reward functions: an analysis,” in IEEE Conf. Comput. Vis. Pattern Recog. (CVPR), 2019, pp. 12 292–12 300.
+
+[33] X. Peng, L. Gao, Y. Wang, and L. Kneip, “Globally-optimal contrast maximisation for event cameras,” IEEE Trans. Pattern Anal. Mach. Intell., vol. 44, no. 7, pp. 3479–3495, 2022.
+
+[34] A. Mitrokhin, C. Fermuller, C. Parameshwara, and Y. Aloimonos, “Event-based moving object detection and tracking,” in IEEE/RSJ Int. Conf. Intell. Robot. Syst. (IROS), 2018, pp. 1–9.
+
+[35] C. M. Parameshwara, N. J. Sanket, C. D. Singh, C. Fermuller, ¨ and Y. Aloimonos, “0-MMS: Zero-shot multi-motion segmentation with a monocular event camera,” in IEEE Int. Conf. Robot. Autom. (ICRA), 2021, pp. 9594–9600.
+
+[36] S. Ghosh and G. Gallego, “Multi-event-camera depth estimation and outlier rejection by refocused events fusion,” Adv. Intell. Syst., 2022.
+
+[37] P. Charbonnier, L. Blanc-Feraud, G. Aubert, and M. Barlaud, “Deterministic edge-preserving regularization in computed imaging,” IEEE Trans. Image Process., vol. 6, no. 2, pp. 298–311, 1997.
+
+[38] T. Ozawa, Y. Sekikawa, and H. Saito, “Accuracy and speed improvement of event camera motion estimation using a bird’s-eye view transformation,” Sensors, vol. 22, no. 3, 2022.
+
+[39] T. D. Barfoot, State Estimation for Robotics - A Matrix Lie Group Approach. Cambridge University Press, 2015.
+
+=== chunk 56 · pages 10 · 1436 chars ===
+headings: APPENDIX A > REFERENCES
+blocks: ref_text
+bibliography: yes
+elements: -
+---
+[40] G. Gallego and A. Yezzi, “A compact formula for the derivative of a 3-D rotation in exponential coordinates,” J. Math. Imaging Vis., vol. 51, no. 3, pp. 378–384, Aug. 2014.
+
+[41] A. Z. Zhu, L. Yuan, K. Chaney, and K. Daniilidis, “EV-FlowNet: Self-supervised optical flow estimation for event-based cameras,” in Robotics: Science and Systems (RSS), 2018, pp. 1–9.
+
+[42] M. Gehrig, W. Aarents, D. Gehrig, and D. Scaramuzza, “DSEC: A stereo event camera dataset for driving scenarios,” IEEE Robot. Autom. Lett., vol. 6, no. 3, pp. 4947–4954, 2021.
+
+[43] A. Z. Zhu, D. Thakur, T. Ozaslan, B. Pfrommer, V. Kumar, and K. Daniilidis, “The multivehicle stereo event camera dataset: An event camera dataset for 3D perception,” IEEE Robot. Autom. Lett., vol. 3, no. 3, pp. 2032–2039, Jul. 2018.
+
+[44] M. Gehrig, M. Millhausler, D. Gehrig, and D. Scaramuzza, “E- ¨ RAFT: Dense optical flow from event cameras,” in Int. Conf. 3D Vision (3DV), 2021, pp. 197–206.
+
+[45] G. Taverni, D. P. Moeys, C. Li, C. Cavaco, V. Motsnyi, D. S. S. Bello, and T. Delbruck, “Front and back illuminated Dynamic and Active Pixel Vision Sensors comparison,” IEEE Trans. Circuits Syst. II, vol. 65, no. 5, pp. 677–681, 2018.
+
+[46] E. Mueggler, H. Rebecq, G. Gallego, T. Delbruck, and D. Scaramuzza, “The event-camera dataset and simulator: Event-based data for pose estimation, visual odometry, and SLAM,” Int. J. Robot. Research, vol. 36, no. 2, pp. 142–149, 2017.
+
+=== chunk 57 · pages 10 · 1134 chars ===
+headings: APPENDIX A > REFERENCES
+blocks: ref_text
+bibliography: yes
+elements: -
+---
+[47] E. Mueggler, G. Gallego, H. Rebecq, and D. Scaramuzza, “Continuous-time visual-inertial odometry for event cameras,” IEEE Trans. Robot., vol. 34, no. 6, pp. 1425–1440, Dec. 2018.
+
+[48] C. Brandli, R. Berner, M. Yang, S.-C. Liu, and T. Delbruck, “A 240x180 130dB 3µs latency global shutter spatiotemporal vision sensor,” IEEE J. Solid-State Circuits, vol. 49, no. 10, pp. 2333–2341, 2014.
+
+[49] T. Stoffregen, C. Scheerlinck, D. Scaramuzza, T. Drummond, N. Barnes, L. Kleeman, and R. Mahony, “Reducing the sim-to-real gap for event cameras,” in Eur. Conf. Comput. Vis. (ECCV), 2020, pp. 534–549.
+
+[50] J. Bergstra, R. Bardenet, Y. Bengio, and B. Kegl, “Algorithms for ´ hyper-parameter optimization,” in Advances in Neural Information Processing Systems (NeurIPS), vol. 24, 2011, pp. 2546–2554.
+
+[51] P. Corke, Robotics, Vision and Control: Fundamental Algorithms in MATLAB, ser. Springer Tracts in Advanced Robotics. Springer, 2017.
+
+[52] X. Clady, C. Clercq, S.-H. Ieng, F. Houseini, M. Randazzo, L. Natale, C. Bartolozzi, and R. Benosman, “Asynchronous visual eventbased time-to-contact,” Front. Neurosci., vol. 8, no. 9, 2014.

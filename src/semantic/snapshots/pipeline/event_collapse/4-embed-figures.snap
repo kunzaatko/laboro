@@ -1,0 +1,58 @@
+---
+source: src/semantic/pipeline_snapshots.rs
+expression: text
+---
+figure level, dense, embedded by [embeddings.qwen3] (model qwen3-embedding:0.6b, document prefix ""); 6 points
+
+=== Figure 2 (element 0) · chunk 5 ===
+A Fast Geometric Regularizer to Mitigate Event Collapse in the Contrast Maximization Framework
+1 INTRODUCTION
+
+Fig. 2: Method overview. The proposed regularizer (blue line) is based on geometric principles and solely relies on motion parameters θ, while previous approaches (dashed line) are built from warped events [23]. Adapted with permission from Ref. [25], 2019, Gallego et al.
+
+[stub description of Figure 2 (element 0)]
+
+=== Figure 3 (element 6) · chunk 15 ===
+A Fast Geometric Regularizer to Mitigate Event Collapse in the Contrast Maximization Framework
+3 METHODOLOGY > 3.2 Regularized Contrast Maximization > 3.2.2 Previous regularizers
+
+Fig. 3: Rate of change of area deformation. The warp W defines point trajectories $\boldsymbol{\gamma}(t) = (\mathbf{x}(t), t)$ in the space-time image domain. We define the regularizer R based on differential area deformation along γ(t) . The rate of change of area is given by the derivative of the Jacobian $\mathrm{J}_{t,t + \Delta t}$
+
+[stub description of Figure 3 (element 6)]
+
+=== Figure 4 (element 11) · chunk 18 ===
+A Fast Geometric Regularizer to Mitigate Event Collapse in the Contrast Maximization Framework
+3 METHODOLOGY > 3.3 Proposed Motion-based Regularizer > 3.3.1 Collapse-enabled warp with 1 DOF
+
+Fig. 4: Regularizer R for the 1-DOF warp, (10).
+
+[stub description of Figure 4 (element 11)]
+
+=== Figure 5 (element 20) · chunk 29 ===
+A Fast Geometric Regularizer to Mitigate Event Collapse in the Contrast Maximization Framework
+4 EXPERIMENTS > 4.1 Setup: Datasets and Evaluation Metrics > 4.1.1 Datasets
+
+(a) Input events
+(b) Best IWE
+(c) Deformation [23]
+(d) Ours
+(e) Best IWE
+Fig. 5: Qualitative results. (a) Original events. (b)-(d) Results without regularization: 1-DOF motion results (MVSEC [43] and DSEC [42]) are trapped in global optima of event collapse, as shown in the IWEs (b). The regularizers in such collapse cases (c)-(d) are very large compared with the well-posed warp cases (boxes rot and dynamic rot rows). (e) Results with the proposed regularizer: it mitigates collapse for MVSEC and DSEC scenes while it does not harm the ECD scenes. Best viewed in the electronic version.
+
+[stub description of Figure 5 (element 20)]
+
+=== Figure 6 (element 22) · chunk 36 ===
+A Fast Geometric Regularizer to Mitigate Event Collapse in the Contrast Maximization Framework
+4 EXPERIMENTS > 4.4 Results on Well-Posed Warps
+
+Fig. 6: Runtime comparison for the DSEC experiment. Runtime is relative to that of the original CMax (“No regularizer”). Our method has desirable properties: small AEE and runtime.
+
+[stub description of Figure 6 (element 22)]
+
+=== Figure 7 (element 27) · chunk 40 ===
+A Fast Geometric Regularizer to Mitigate Event Collapse in the Contrast Maximization Framework
+4 EXPERIMENTS > 4.5 Application: Time-to-contact
+
+Fig. 7: Time to Contact application example. The parametrization with $h_{z}$ in the 1-DOF warp can be used to approximate the TTC for the dominant depth of the scene represented by the events (e.g., the trees).
+
+[stub description of Figure 7 (element 27)]

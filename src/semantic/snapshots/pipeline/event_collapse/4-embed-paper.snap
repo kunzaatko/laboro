@@ -1,0 +1,10 @@
+---
+source: src/semantic/pipeline_snapshots.rs
+expression: text
+---
+document level, dense, embedded by [embeddings.qwen3] (model qwen3-embedding:0.6b, document prefix ""); 1 points
+
+=== document EVCOLL22 ===
+title: A Fast Geometric Regularizer to Mitigate Event Collapse in the Contrast Maximization Framework
+abstractNote: Event cameras are emerging vision sensors and their advantages are suitable for various applications such as autonomous robots. Contrast maximization (CMax), which provides state-of-the-art accuracy on motion estimation using events, may suffer from an overfitting problem called event collapse. Prior works are computationally expensive or cannot alleviate the overfitting, which undermines the benefits of the CMax framework. We propose a novel, computationally efficient regularizer based on geometric principles to mitigate event collapse. The experiments show that the proposed regularizer achieves state-of-the-art accuracy results, while its reduced computational complexity makes it two to four times faster than previous approaches. To the best of our knowledge, our regularizer is the only effective solution for event collapse without trading off runtime. We hope our work opens the door for future applications that unlocks the advantages of event cameras.
+tags: event cameras, contrast maximization

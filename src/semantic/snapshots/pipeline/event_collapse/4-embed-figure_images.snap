@@ -1,0 +1,23 @@
+---
+source: src/semantic/pipeline_snapshots.rs
+expression: text
+---
+figure level, image, embedded by [embeddings.images] (model image-embedding, document prefix ""); 6 points
+
+=== Figure 2 (element 0) · chunk 5 ===
+<image images/page_1_image_1.webp>
+
+=== Figure 3 (element 6) · chunk 15 ===
+<image images/page_2_image_18.webp>
+
+=== Figure 4 (element 11) · chunk 18 ===
+<image images/page_3_chart_1.webp>
+
+=== Figure 5 (element 20) · chunk 29 ===
+<image images/page_5_image_4.webp>
+
+=== Figure 6 (element 22) · chunk 36 ===
+<image images/page_6_chart_10.webp>
+
+=== Figure 7 (element 27) · chunk 40 ===
+<image images/page_7_image_1.webp>
