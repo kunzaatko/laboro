@@ -1,4 +1,4 @@
-<p align="center"><img src="docs/assets/banner.jpg" alt="Laboro" width="420"></p>
+<img src="docs/assets/banner.jpg" alt="Laboro" width="100%">
 
 # Laboro
 

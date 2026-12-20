@@ -4,7 +4,7 @@ icon: lucide/house
 
 # Laboro
 
-![Laboro](assets/banner.jpg){ width="420" }
+![Laboro](assets/banner.jpg){ width="100%" }
 
 Laboro gives an AI assistant your Zotero library. It is one Rust binary with two
 jobs:
