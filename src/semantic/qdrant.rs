@@ -13,9 +13,9 @@ use qdrant_client::qdrant::{
     CollectionInfo, Condition, CreateCollectionBuilder, CreateFieldIndexCollectionBuilder, DeletePointsBuilder,
     Distance, Document, FacetCountsBuilder, FieldType, Filter, Fusion as QdrantFusion, GetPointsBuilder, Modifier,
     PayloadIncludeSelector, PointId, PointStruct, PointsSelector, PointsUpdateOperation, PrefetchQuery,
-    PrefetchQueryBuilder, Query, QueryPointGroups, QueryPointGroupsBuilder, QueryPoints, QueryPointsBuilder, Rrf,
-    ScoredPoint, ScrollPointsBuilder, SparseVectorParamsBuilder, SparseVectorsConfigBuilder, UpdateBatchPointsBuilder,
-    UpsertPointsBuilder, Vector, VectorParamsBuilder, VectorsConfigBuilder, points_update_operation,
+    PrefetchQueryBuilder, Query, QueryPoints, QueryPointsBuilder, Rrf, ScoredPoint, ScrollPointsBuilder,
+    SparseVectorParamsBuilder, SparseVectorsConfigBuilder, UpdateBatchPointsBuilder, UpsertPointsBuilder, Vector,
+    VectorParamsBuilder, VectorsConfigBuilder, points_update_operation,
 };
 use qdrant_client::{Payload, Qdrant};
 use reqwest::Url;
@@ -35,6 +35,7 @@ pub(crate) const UPSERT_BATCH: usize = 256;
 
 const ATTACHMENT_KEY: &str = "zotero.attachment.key";
 pub(crate) const ITEM_KEY: &str = "zotero.parent_item.key";
+const ITEM_TITLE: &str = "zotero.parent_item.title";
 pub(crate) const LEVEL: &str = "index.level";
 /// The point ID of the chunk an attachment's point belongs to: grouped search's group key.
 pub(crate) const CHUNK_ID: &str = "index.chunk_id";
@@ -173,7 +174,7 @@ pub(crate) enum QdrantError {
     },
     #[error(
         "collection {collection:?} of index {index:?} does not hold the configured vectors ({differences}); Qdrant \
-         cannot change the vectors of a collection, so run `laboro index rebuild --index {index}`"
+         cannot change the vectors of a collection, so run `laboro index rebuild --all --index {index}`"
     )]
     SchemaMismatch {
         collection: String,
@@ -295,6 +296,8 @@ pub(crate) struct IndexedAttachment {
     pub(crate) fingerprints: BTreeSet<String>,
     /// `index.parent_hash` values on its points (empty when absent).
     pub(crate) parent_hashes: BTreeSet<String>,
+    /// The parent item's title on one of its points, when present.
+    pub(crate) title: Option<String>,
 }
 
 /// Everything a collection holds, read back by scrolling it.
@@ -365,8 +368,6 @@ pub(crate) struct PointQuery {
     /// Applied to the fused result (each branch carries its own).
     pub(crate) filter: Option<Filter>,
     pub(crate) limit: u64,
-    /// Best point per value of this payload field.
-    pub(crate) group_by: Option<String>,
 }
 
 /// The `qdrant/bm25` inference document for `text`: the language's stemmer and stopwords plus the
@@ -392,7 +393,7 @@ pub(crate) fn bm25_document(text: &str, config: &Bm25Config) -> Document {
     }
 }
 
-/// The request for a query without grouping.
+/// The request for a query.
 pub(crate) fn query_points(collection: &str, query: &PointQuery) -> QueryPoints {
     let mut request = QueryPointsBuilder::new(collection).limit(query.limit).with_payload(true);
     match query.branches.as_slice() {
@@ -412,30 +413,6 @@ pub(crate) fn query_points(collection: &str, query: &PointQuery) -> QueryPoints 
             }
         }
     }
-    request.build()
-}
-
-/// The request for a query grouped by `group_by`, one point per group.
-pub(crate) fn query_groups(collection: &str, query: &PointQuery, group_by: &str) -> QueryPointGroups {
-    let mut request =
-        QueryPointGroupsBuilder::new(collection, group_by).limit(query.limit).group_size(1u64).with_payload(true);
-    match query.branches.as_slice() {
-        [single] if query.fusion.is_none() => {
-            request = request.query(single.input.query()).using(&single.vector);
-            if let Some(filter) = &single.filter {
-                request = request.filter(filter.clone());
-            }
-        }
-        branches => {
-            request = request
-                .prefetch(branches.iter().map(prefetch).collect::<Vec<_>>())
-                .query(query.fusion.as_ref().unwrap_or(&Fusion::RRF).query());
-            if let Some(filter) = &query.filter {
-                request = request.filter(filter.clone());
-            }
-        }
-    }
-    // The builder only fails without a collection name or group field, both always set.
     request.build()
 }
 
@@ -581,8 +558,8 @@ impl QdrantStore {
         self.ensure_collection(desired, index).await
     }
 
-    /// Reads every indexed attachment's and item's fingerprints and parent hashes by scrolling the
-    /// collection with a payload selector and no vectors.
+    /// Reads every indexed attachment's and item's fingerprints, parent hashes and title by
+    /// scrolling the collection with a payload selector and no vectors.
     pub(crate) async fn indexed_state(&self) -> Result<IndexedState, QdrantError> {
         let mut state = IndexedState::default();
         let mut offset = None;
@@ -590,7 +567,7 @@ impl QdrantStore {
             let mut request = ScrollPointsBuilder::new(&self.collection)
                 .limit(SCROLL_PAGE_SIZE)
                 .with_payload(PayloadIncludeSelector::from(
-                    [ATTACHMENT_KEY, ITEM_KEY, LEVEL, FINGERPRINT, PARENT_HASH].map(str::to_owned).to_vec(),
+                    [ATTACHMENT_KEY, ITEM_KEY, ITEM_TITLE, LEVEL, FINGERPRINT, PARENT_HASH].map(str::to_owned).to_vec(),
                 ))
                 .with_vectors(false);
             if let Some(next) = offset.take() {
@@ -616,6 +593,10 @@ impl QdrantStore {
                 entry.parent_hashes.insert(
                     payload.pointer("/index/parent_hash").and_then(Value::as_str).unwrap_or_default().to_owned(),
                 );
+                if entry.title.is_none() {
+                    entry.title =
+                        payload.pointer("/zotero/parent_item/title").and_then(Value::as_str).map(str::to_owned);
+                }
             }
             match page.next_page_offset {
                 Some(next) => offset = Some(next),
@@ -689,29 +670,14 @@ impl QdrantStore {
         }
     }
 
-    /// Runs one query, best first, as `(score, payload)`; a grouped query yields the best point
-    /// of each group.
+    /// Runs one query, best first, as `(score, payload)`.
     pub(crate) async fn query(&self, query: &PointQuery) -> Result<Vec<(f32, Value)>, QdrantError> {
-        let points: Vec<ScoredPoint> = match &query.group_by {
-            None => {
-                self.client
-                    .query(query_points(&self.collection, query))
-                    .await
-                    .map_err(|error| self.request_error(error))?
-                    .result
-            }
-            Some(field) => self
-                .client
-                .query_groups(query_groups(&self.collection, query, field))
-                .await
-                .map_err(|error| self.request_error(error))?
-                .result
-                .map(|result| result.groups)
-                .unwrap_or_default()
-                .into_iter()
-                .filter_map(|group| group.hits.into_iter().next())
-                .collect(),
-        };
+        let points: Vec<ScoredPoint> = self
+            .client
+            .query(query_points(&self.collection, query))
+            .await
+            .map_err(|error| self.request_error(error))?
+            .result;
         Ok(points.into_iter().map(|point| (point.score, Value::from(Payload::from(point.payload)))).collect())
     }
 
@@ -1086,7 +1052,6 @@ mod tests {
                 fusion: None,
                 filter: None,
                 limit: 10,
-                group_by: None,
             },
         );
         assert!(request.prefetch.is_empty());
@@ -1113,7 +1078,6 @@ mod tests {
             }),
             filter: Some(fused_filter.clone()),
             limit: 10,
-            group_by: None,
         };
         let request = query_points("c", &query);
         assert_eq!(request.prefetch.len(), 2);
@@ -1138,13 +1102,6 @@ mod tests {
         assert_eq!(request.filter, Some(fused_filter));
         assert_eq!(request.using, None);
 
-        let grouped = query_groups("c", &query, ITEM_KEY);
-        assert_eq!((grouped.group_by.as_str(), grouped.group_size, grouped.limit), (ITEM_KEY, Some(1), Some(10)));
-        assert_eq!(grouped.prefetch.len(), 2);
-        assert!(matches!(
-            grouped.query.and_then(|query| query.variant),
-            Some(query::Variant::Rrf(rrf)) if rrf.weights == [3.0, 1.0]
-        ));
         let unweighted = query_points(
             "c",
             &PointQuery {
@@ -1200,7 +1157,7 @@ mod tests {
         assert!(created.differences.is_empty());
         let mismatch = store.ensure_collection(&schema(&[("body", 4)], &["keywords"]), "main").await;
         let mismatch = mismatch.expect_err("size mismatch").to_string();
-        assert!(mismatch.contains("index rebuild --index main"), "{mismatch}");
+        assert!(mismatch.contains("index rebuild --all --index main"), "{mismatch}");
         let added = store.ensure_collection(&schema(&[("body", 3)], &["keywords", "more"]), "main").await;
         assert!(added.expect_err("added vector").to_string().contains("`more` is missing"));
 
@@ -1256,19 +1213,10 @@ mod tests {
             fusion: None,
             filter: None,
             limit,
-            group_by: None,
         };
         let hits = store.query(&dense(2, None)).await.expect("searches");
         assert_eq!(hits.len(), 2);
         assert!(hits[0].0 >= hits[1].0, "best first");
-        let grouped = store
-            .query(&PointQuery {
-                group_by: Some(ITEM_KEY.to_owned()),
-                ..dense(10, None)
-            })
-            .await
-            .expect("groups");
-        assert_eq!(grouped.len(), 1, "one hit per item");
         let retrieved = store.retrieve(&[ids[1].to_owned(), "00000000-0000-5000-8000-0000000000ff".to_owned()]).await;
         let retrieved = retrieved.expect("retrieves");
         assert_eq!(retrieved.len(), 1, "absent IDs are skipped");
@@ -1390,7 +1338,6 @@ mod tests {
             fusion: None,
             filter: None,
             limit: 10,
-            group_by: None,
         };
         let items = |hits: Vec<(f32, Value)>| -> Vec<String> {
             hits.iter()

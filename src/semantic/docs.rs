@@ -518,9 +518,6 @@ pub(crate) fn retrieval_profiles_markdown(profiles: &Profiles) -> String {
                  returns its passage; a passage scores as its best point.\n",
             );
         }
-        if profile.group_by_item {
-            out.push_str("- **Grouping:** one hit per item (its best point).\n");
-        }
         let embeddings = profile
             .prefetch
             .iter()

@@ -1254,7 +1254,7 @@ mod tests {
              [retrieval.hybrid]\ndescription = \"General.\"\nindex = \"main\"\nfusion = \"rrf\"\nrrf_k = 10\n\
              prefetch = [{ vector = \"body\" }, { vector = \"keywords\", candidates = 80 }]\n\
              rerank = { reranker = \"bge\", candidates = 30 }\n\
-             [retrieval.papers]\ndescription = \"Papers.\"\nindex = \"main\"\ngroup_by_item = true\n\
+             [retrieval.papers]\ndescription = \"Papers.\"\nindex = \"main\"\n\
              prefetch = [{ vector = \"paper\" }]\n\
              [retrieval.in-papers]\ndescription = \"Passages of the best papers.\"\nindex = \"main\"\n\
              documents = { vector = \"paper\" }\nprefetch = [{ vector = \"body\" }]\n",
@@ -1275,7 +1275,7 @@ mod tests {
         let rerank = hybrid.rerank.as_ref().expect("rerank");
         assert_eq!(rerank.candidates, 30);
         let papers = &retrieval.profiles["papers"];
-        assert!(papers.group_by_item && papers.fusion.is_none());
+        assert!(papers.fusion.is_none());
         assert_eq!(papers.prefetch[0].level, Level::Document);
         assert!(retrieval.profiles["in-papers"].documents.is_some());
         assert!(config.reranker_api_key("bge").expect("no key").is_none());

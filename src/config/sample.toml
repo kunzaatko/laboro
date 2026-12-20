@@ -113,7 +113,7 @@ fields = ["title", "abstractNote", "tags"]  # Zotero fields, plus "creators" and
 # embedding = "cohere"
 
 # Indexes, by name: one Qdrant collection each, with a fixed set of vectors.
-# Changing an index's vectors needs `laboro index rebuild --index NAME`.
+# Changing an index's vectors needs `laboro index rebuild --all --index NAME`.
 [indexes.main]
 collection = "laboro_main"
 vectors = ["body", "keywords", "paper"]
@@ -198,7 +198,6 @@ prefetch = [
 fusion = "rrf"                         # with several prefetches: rrf | dbsf
 # rrf_k = 60                           # rrf only; default: Qdrant's
 # rrf_weights = [2, 1]                 # rrf only: one weight per prefetch, in order; default: equal
-group_by_item = false                  # true: one hit per item
 # rerank = { reranker = "cohere", candidates = 50, text = ["title", "headings", "element_descriptions", "text"] }
 #                                      # recommended (see the search docs); text also: "abstract"; min_relevance = 0.3 drops weak hits
 # documents = { vector = "paper", candidates = 10 }  # papers first: search passages of the best items only

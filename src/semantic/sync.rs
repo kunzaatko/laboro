@@ -5,7 +5,9 @@
 //! distinct chunking), enriched, embedded (once per vector, through the [`EmbeddingCache`]) and
 //! upserted, then their stale points are deleted. Every write is idempotent (deterministic point
 //! IDs), so a rerun after any interruption converges. [`plan_deletions`] decides which indexed
-//! attachments and items an unscoped sync removes.
+//! attachments and items an unscoped sync removes. A rebuild is a sync that first plans each
+//! collection with [`plan_rebuild`]: it replaces the selection's points in place, or recreates a
+//! collection whose layout differs, guarded by what that removes.
 //!
 //! Targets run through the concurrent [`pipeline`]: extraction runs ahead while earlier targets
 //! are chunked, enriched, embedded and written. An attachment's points in one index are upserted
@@ -134,10 +136,224 @@ pub(crate) fn plan_deletions(
         return Deletion::IncompleteListing;
     }
     let absent: Vec<String> = indexed.keys().filter(|key| !listed.contains(*key)).cloned().collect();
-    if !force && absent.len() > DELETION_GUARD_MIN && absent.len() * 2 > indexed.len() {
+    if !force && exceeds_guard(absent.len(), indexed.len()) {
         return Deletion::Refused(absent.len());
     }
     Deletion::Delete(absent)
+}
+
+/// Whether removing `removed` of `indexed` attachments or items needs `--force`: more than
+/// [`DELETION_GUARD_MIN`] and more than half.
+fn exceeds_guard(removed: usize, indexed: usize) -> bool {
+    removed > DELETION_GUARD_MIN && removed * 2 > indexed
+}
+
+/// What a listing can (re-)index: the listed attachments that are not skipped and the items that
+/// get a document point.
+pub(crate) struct Selection {
+    attachments: BTreeSet<String>,
+    items: BTreeSet<String>,
+    /// Every parent's attachment listing and every item lookup succeeded.
+    complete: bool,
+    /// `--all`: the selection is the library.
+    all: bool,
+}
+
+impl Selection {
+    pub(crate) fn of(plan: &ExtractPlan, all: bool) -> Self {
+        Self {
+            attachments: plan
+                .rows
+                .iter()
+                .filter(|row| !row.attachment_key.is_empty() && row.status != TargetStatus::Skipped)
+                .map(|row| row.attachment_key.clone())
+                .collect(),
+            items: plan
+                .parents
+                .iter()
+                .filter(|parent| documentable(&parent.data))
+                .map(|parent| parent.key.clone())
+                .collect(),
+            complete: plan.rows.iter().all(|row| !row.attachment_key.is_empty()),
+            all,
+        }
+    }
+}
+
+/// Titles a recreation warning names at most.
+const REMOVED_TITLES: usize = 5;
+
+/// What a rebuild does with one index's collection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Rebuild {
+    /// The collection does not exist: create it and index the selection.
+    Create,
+    /// The layout matches: replace the selection's points and keep the others.
+    InPlace,
+    /// The layout differs: drop and recreate the collection, which loses what is outside the
+    /// selection; `refused` without `--force` when that is not allowed.
+    Recreate {
+        differences: Vec<String>,
+        removed: Removed,
+        refused: bool,
+    },
+}
+
+/// The indexed attachments and items outside the selection, which a recreation removes.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Removed {
+    pub(crate) attachments: usize,
+    pub(crate) items: usize,
+    /// The first distinct titles from their payloads, at most [`REMOVED_TITLES`].
+    pub(crate) titles: Vec<String>,
+}
+
+impl Removed {
+    fn count(&self) -> usize {
+        self.attachments + self.items
+    }
+}
+
+/// Plans one index's rebuild from its collection: whether it `exists`, how its layout differs
+/// from the configuration and what it holds. Recreating removes everything outside the
+/// selection; without `force` a scoped selection refuses any removal and `--all` refuses what the
+/// guard of [`plan_deletions`] refuses, or anything when the listing is incomplete.
+pub(crate) fn plan_rebuild(
+    exists: bool,
+    differences: Vec<String>,
+    state: &IndexedState,
+    selection: &Selection,
+    force: bool,
+) -> Rebuild {
+    if !exists {
+        return Rebuild::Create;
+    }
+    if differences.is_empty() {
+        return Rebuild::InPlace;
+    }
+    let outside = |indexed: &'_ BTreeMap<String, IndexedAttachment>, selected: &BTreeSet<String>| {
+        indexed.iter().filter(|(key, _)| !selected.contains(*key)).map(|(_, entry)| entry.clone()).collect::<Vec<_>>()
+    };
+    let attachments = outside(&state.attachments, &selection.attachments);
+    let items = outside(&state.documents, &selection.items);
+    let refuses = |removed: usize, indexed: usize, complete: bool| {
+        removed > 0 && (!selection.all || !complete || exceeds_guard(removed, indexed))
+    };
+    let refused = !force
+        && (refuses(attachments.len(), state.attachments.len(), selection.complete)
+            || refuses(items.len(), state.documents.len(), true));
+    let mut titles: Vec<String> = Vec::new();
+    for title in attachments.iter().chain(&items).filter_map(|entry| entry.title.as_deref()) {
+        if titles.len() == REMOVED_TITLES {
+            break;
+        }
+        if !titles.iter().any(|known| known == title) {
+            titles.push(title.to_owned());
+        }
+    }
+    Rebuild::Recreate {
+        differences,
+        removed: Removed {
+            attachments: attachments.len(),
+            items: items.len(),
+            titles,
+        },
+        refused,
+    }
+}
+
+impl Rebuild {
+    fn is_refused(&self) -> bool {
+        matches!(
+            self,
+            Self::Recreate {
+                refused: true,
+                ..
+            }
+        )
+    }
+
+    /// The state the targets are classified against: the collection as the rebuild leaves it
+    /// before writing. In place, the selection's fingerprints are forgotten so that every
+    /// selected attachment and item is written again.
+    fn state(&self, mut state: IndexedState, selection: &Selection) -> IndexedState {
+        match self {
+            Self::InPlace => {
+                for (key, indexed) in &mut state.attachments {
+                    if selection.attachments.contains(key) {
+                        indexed.fingerprints.clear();
+                    }
+                }
+                for (key, indexed) in &mut state.documents {
+                    if selection.items.contains(key) {
+                        indexed.fingerprints.clear();
+                    }
+                }
+                state
+            }
+            Self::Create
+            | Self::Recreate {
+                ..
+            } => IndexedState::default(),
+        }
+    }
+
+    /// The plan row naming what happens to the index's collection.
+    fn row(&self, index: &IndexConfig) -> Row {
+        let collection = &index.collection;
+        let (change, action, tail) = match self {
+            Self::Create => (Change::Add, "create", format!("collection {collection}")),
+            Self::InPlace => (Change::Modify, "rebuild", format!("collection {collection} in place")),
+            Self::Recreate {
+                differences,
+                ..
+            } => (
+                Change::Modify,
+                "recreate",
+                format!("collection {collection} (layout differs: {})", differences.join("; ")),
+            ),
+        };
+        Row {
+            change,
+            head: plan_head(action, &index.name),
+            title: None,
+            tail,
+        }
+    }
+
+    /// The warning about what recreating the collection removes, when it removes anything.
+    fn warning(&self, index: &str, dry_run: bool) -> Option<String> {
+        let Self::Recreate {
+            removed,
+            refused,
+            ..
+        } = self
+        else {
+            return None;
+        };
+        if removed.count() == 0 {
+            return None;
+        }
+        let titles: Vec<String> = removed.titles.iter().map(|title| format!("\"{}\"", safe_text(title))).collect();
+        let what = format!(
+            "{} and {} outside the selection{}",
+            crate::format::counted(removed.attachments as u64, "attachment"),
+            crate::format::counted(removed.items as u64, "item"),
+            if titles.is_empty() {
+                String::new()
+            } else {
+                format!(", among them {}", titles.join(", "))
+            }
+        );
+        Some(match (refused, dry_run) {
+            (true, true) => {
+                format!("{index}: recreating the collection would remove {what}; refused without --force")
+            }
+            (true, false) => format!("{index}: refused to recreate the collection, which would remove {what}"),
+            (false, true) => format!("{index}: recreating the collection would remove {what}"),
+            (false, false) => format!("{index}: recreating the collection removes {what}"),
+        })
+    }
 }
 
 /// Fixed inputs of one sync run.
@@ -202,8 +418,12 @@ pub(crate) fn vector_schema(profiles: &Profiles, index: &IndexConfig) -> VectorS
 }
 
 pub(crate) enum Mode<'a> {
-    /// Reads Zotero, the caches and the collections only; never contacts an endpoint.
-    DryRun,
+    /// Reads Zotero, the caches and the collections only; never contacts an endpoint. Plans with
+    /// the run's `force` and `rebuild`.
+    DryRun {
+        force: bool,
+        rebuild: bool,
+    },
     Write {
         /// Clients of the embedding endpoints the selected indexes use, by endpoint name.
         embedders: &'a BTreeMap<String, EmbeddingClient>,
@@ -211,7 +431,7 @@ pub(crate) enum Mode<'a> {
         /// Present when an `[enrichment.TARGET]` is configured.
         enricher: Option<&'a Enricher>,
         force: bool,
-        /// Drop and recreate the selected collections first.
+        /// Rebuild the selection: plan each collection with [`plan_rebuild`] first.
         rebuild: bool,
     },
 }
@@ -360,6 +580,22 @@ impl Summary {
             Action::Reindex => self.reindexed += 1,
             Action::UpdateMetadata => self.metadata_updated += 1,
             Action::Unchanged => self.unchanged += 1,
+        }
+    }
+
+    /// Counts what a recreation removes: deleted, or refused.
+    fn recreation(&mut self, rebuild: &Rebuild) {
+        if let Rebuild::Recreate {
+            removed,
+            refused,
+            ..
+        } = rebuild
+        {
+            if *refused {
+                self.refused_deletions += removed.count();
+            } else {
+                self.deleted += removed.count();
+            }
         }
     }
 
@@ -535,20 +771,15 @@ pub(crate) fn classify_targets<'a>(
             indexes,
         });
     }
-    let listed: BTreeSet<String> = plan
-        .rows
-        .iter()
-        .filter(|row| !row.attachment_key.is_empty() && row.status != TargetStatus::Skipped)
-        .map(|row| row.attachment_key.clone())
-        .collect();
-    let complete = plan.rows.iter().all(|row| !row.attachment_key.is_empty());
+    let selection = Selection::of(plan, all);
     let empty = IndexedState::default();
     for (position, config) in settings.indexes.iter().enumerate() {
         let state = states.get(position).unwrap_or(&empty);
         let has_chunks = !chunk_definitions[position].is_empty();
-        classification
-            .deletions
-            .push((all && has_chunks).then(|| plan_deletions(&listed, &state.attachments, complete, force)));
+        classification.deletions.push(
+            (all && has_chunks)
+                .then(|| plan_deletions(&selection.attachments, &state.attachments, selection.complete, force)),
+        );
         let definitions = settings.document_definitions(config);
         if !definitions.is_empty() {
             classification.documents.push(plan_documents(plan, state, settings, position, definitions, all, force));
@@ -741,47 +972,46 @@ pub(crate) async fn run<S: IndexingSource>(
     let stores: Vec<QdrantStore> =
         settings.indexes.iter().map(|index| store.for_collection(&index.collection)).collect();
 
-    progress.step(Step::ConnectingQdrant);
-    let mut states = Vec::with_capacity(stores.len());
-    match &mode {
-        Mode::DryRun => {
-            progress.step(Step::ReadingCollection);
-            for store in &stores {
-                states.push(index_state(store).await?);
-            }
-        }
+    let (dry_run, force, rebuild) = match &mode {
+        Mode::DryRun {
+            force,
+            rebuild,
+        } => (true, *force, *rebuild),
         Mode::Write {
+            force,
             rebuild,
             ..
-        } => {
-            // A rebuild re-indexes every target, so a target without a cached extraction needs
-            // MinerU: check it before the collections are emptied, not after.
-            if *rebuild && plan.rows.iter().any(|row| row.prepared.is_some() && !row.is_cached()) {
-                progress.step(Step::CheckingMineru);
-                service.ensure_server().await?;
-            }
-            for (index, store) in settings.indexes.iter().zip(&stores) {
-                let desired = vector_schema(settings.profiles, index);
-                if *rebuild {
-                    store.recreate(&desired, &index.name).await?;
-                } else {
-                    store.ensure_collection(&desired, &index.name).await?;
-                }
-            }
-            progress.step(Step::ReadingCollection);
-            for store in &stores {
-                states.push(store.indexed_state().await?);
-            }
+        } => (false, *force, *rebuild),
+    };
+    let selection = Selection::of(&plan, selectors.all);
+
+    progress.step(Step::ConnectingQdrant);
+    // A sync ensures the collections before reading them; a rebuild only reads them, and changes
+    // them once it is known to proceed.
+    if !dry_run && !rebuild {
+        for (index, store) in settings.indexes.iter().zip(&stores) {
+            store.ensure_collection(&vector_schema(settings.profiles, index), &index.name).await?;
         }
     }
-
-    let force = matches!(
-        mode,
-        Mode::Write {
-            force: true,
-            ..
+    progress.step(Step::ReadingCollection);
+    let mut states = Vec::with_capacity(stores.len());
+    let mut rebuilds = Vec::new();
+    for (index, store) in settings.indexes.iter().zip(&stores) {
+        if !rebuild {
+            states.push(index_state(store).await?);
+            continue;
         }
-    );
+        let status = store.collection_status(&vector_schema(settings.profiles, index)).await?;
+        let state = if status.exists {
+            store.indexed_state().await?
+        } else {
+            IndexedState::default()
+        };
+        let planned = plan_rebuild(status.exists, status.differences, &state, &selection, force);
+        states.push(planned.state(state, &selection));
+        rebuilds.push(planned);
+    }
+
     let Classification {
         planned,
         notes,
@@ -800,6 +1030,19 @@ pub(crate) async fn run<S: IndexingSource>(
             Ok(row) => progress.row(row),
             Err(error) => progress.log(LogLevel::Error, error),
         }
+    }
+    for (index, rebuild) in settings.indexes.iter().zip(&rebuilds) {
+        progress.row(&rebuild.row(index));
+        if let Some(warning) = rebuild.warning(&index.name, dry_run) {
+            progress.log(LogLevel::Warning, &warning);
+        }
+        summary.recreation(rebuild);
+    }
+    if !dry_run && rebuilds.iter().any(Rebuild::is_refused) {
+        anyhow::bail!(
+            "rebuild refused: recreating a collection would remove points outside the selection; add --force or \
+             widen the selection"
+        );
     }
 
     let Mode::Write {
@@ -868,9 +1111,20 @@ pub(crate) async fn run<S: IndexingSource>(
         return Ok(summary);
     };
 
+    // Every selected target of a rebuild is re-indexed, so this check also precedes any rebuild
+    // write.
     if planned.iter().any(Planned::needs_extraction) {
         progress.step(Step::CheckingMineru);
         service.ensure_server().await?;
+    }
+    for ((index, store), rebuild) in settings.indexes.iter().zip(&stores).zip(&rebuilds) {
+        let desired = vector_schema(settings.profiles, index);
+        match rebuild {
+            Rebuild::Recreate {
+                ..
+            } => store.recreate(&desired, &index.name).await?,
+            Rebuild::Create | Rebuild::InPlace => store.ensure_collection(&desired, &index.name).await?,
+        }
     }
     for item in planned.iter().filter(|item| item.is_unchanged()) {
         summary.unchanged += item.indexes.len();
@@ -905,6 +1159,7 @@ pub(crate) async fn run<S: IndexingSource>(
         },
         settings,
         planned: &planned,
+        rebuilds: &rebuilds,
         pages: weights.iter().map(|weight| (weight.id, weight.pages)).collect(),
         cancel: &cancel,
         progress,
@@ -1519,6 +1774,8 @@ struct Run<'a, S> {
     composer: Composer<'a>,
     settings: &'a Settings<'a>,
     planned: &'a [Planned<'a>],
+    /// Per index, when rebuilding: an in-place index deletes a target's points before writing it.
+    rebuilds: &'a [Rebuild],
     /// The weighed pages of each target, for MinerU's parse timeout.
     pages: BTreeMap<TargetId, u32>,
     cancel: &'a CancellationToken,
@@ -1632,6 +1889,9 @@ impl<S: IndexingSource> Run<'_, S> {
             let written = async {
                 let points = result?;
                 let count = points.len();
+                if self.rebuilds.get(index.index) == Some(&Rebuild::InPlace) {
+                    store.delete_attachments(&[attachment_key.to_owned()]).await?;
+                }
                 if !points.is_empty() {
                     store.upsert(points).await?;
                 }
@@ -1723,6 +1983,7 @@ mod tests {
         IndexedAttachment {
             fingerprints: fingerprints.iter().map(|value| (*value).to_owned()).collect(),
             parent_hashes: hashes.iter().map(|value| (*value).to_owned()).collect(),
+            title: None,
         }
     }
 
@@ -1946,6 +2207,157 @@ mod tests {
         assert!(!documentable(&json!({"itemType": "journalArticle"})));
         assert!(!documentable(&json!({"itemType": "note", "title": "A note"})));
         assert!(!documentable(&json!({"itemType": "attachment", "title": "PDF"})));
+    }
+
+    /// A collection holding `attachments` (titled `T{n}`, two attachments per title) and
+    /// `documents` items `K000…`.
+    fn collection(attachments: usize, documents: usize) -> IndexedState {
+        let titled = |count: usize| -> BTreeMap<String, IndexedAttachment> {
+            state(count)
+                .into_iter()
+                .enumerate()
+                .map(|(position, (key, entry))| {
+                    let title = Some(format!("T{}", position / 2));
+                    (
+                        key,
+                        IndexedAttachment {
+                            title,
+                            ..entry
+                        },
+                    )
+                })
+                .collect()
+        };
+        IndexedState {
+            attachments: titled(attachments),
+            documents: titled(documents),
+        }
+    }
+
+    fn selection(attachments: std::ops::Range<usize>, items: std::ops::Range<usize>, all: bool) -> Selection {
+        Selection {
+            attachments: listed(attachments),
+            items: listed(items),
+            complete: true,
+            all,
+        }
+    }
+
+    fn differs() -> Vec<String> {
+        vec!["dense vector `body` is missing".to_owned()]
+    }
+
+    /// The removed set and refusal of a recreation.
+    fn recreated(rebuild: Rebuild) -> (Removed, bool) {
+        match rebuild {
+            Rebuild::Recreate {
+                removed,
+                refused,
+                ..
+            } => (removed, refused),
+            other => panic!("expected a recreation, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_missing_collection_is_created_and_a_matching_one_rebuilt_in_place() {
+        let state = collection(4, 2);
+        let one = selection(1..2, 0..1, false);
+        assert_eq!(plan_rebuild(false, differs(), &IndexedState::default(), &one, false), Rebuild::Create);
+        let rebuild = plan_rebuild(true, Vec::new(), &state, &one, false);
+        assert_eq!(rebuild, Rebuild::InPlace);
+        let planned = rebuild.state(state.clone(), &one);
+        assert!(planned.attachments["K001"].fingerprints.is_empty(), "the selection is written again");
+        assert!(planned.documents["K000"].fingerprints.is_empty());
+        for key in ["K000", "K002", "K003"] {
+            assert_eq!(planned.attachments[key], state.attachments[key], "{key} outside the selection is kept");
+        }
+        assert_eq!(planned.documents["K001"], state.documents["K001"]);
+        assert_eq!(
+            classify("fp", "h", planned.attachments.get("K001")),
+            Action::Reindex,
+            "an indexed selected attachment is re-indexed"
+        );
+        assert_eq!(classify("fp", "h", planned.attachments.get("K000")), Action::Unchanged);
+    }
+
+    #[test]
+    fn a_scoped_recreation_removes_everything_outside_and_needs_force() {
+        let state = collection(12, 3);
+        let (removed, refused) = recreated(plan_rebuild(true, differs(), &state, &selection(0..2, 0..1, false), false));
+        assert!(refused);
+        assert_eq!((removed.attachments, removed.items), (10, 2));
+        assert_eq!(removed.titles, ["T1", "T2", "T3", "T4", "T5"], "the first distinct titles, at most five");
+        let (_, refused) = recreated(plan_rebuild(true, differs(), &state, &selection(0..2, 0..1, false), true));
+        assert!(!refused, "--force allows the removal");
+        let (removed, refused) =
+            recreated(plan_rebuild(true, differs(), &state, &selection(0..12, 0..3, false), false));
+        assert_eq!(removed, Removed::default());
+        assert!(!refused, "nothing outside the selection: nothing to refuse");
+        let planned = plan_rebuild(true, differs(), &state, &selection(0..2, 0..1, false), true)
+            .state(state, &selection(0..2, 0..1, false));
+        assert_eq!(planned, IndexedState::default(), "a recreated collection starts empty");
+    }
+
+    #[test]
+    fn a_recreation_of_the_library_applies_the_deletion_guard() {
+        let state = collection(40, 40);
+        let (removed, refused) =
+            recreated(plan_rebuild(true, differs(), &state, &selection(0..38, 0..39, true), false));
+        assert_eq!((removed.attachments, removed.items), (2, 1));
+        assert!(!refused, "a few attachments no longer in the library go without --force");
+        let (_, refused) = recreated(plan_rebuild(true, differs(), &state, &selection(0..3, 0..40, true), false));
+        assert!(refused, "more than half and more than ten attachments");
+        let (_, refused) = recreated(plan_rebuild(true, differs(), &state, &selection(0..40, 0..3, true), false));
+        assert!(refused, "the guard applies to items too");
+        let (_, refused) = recreated(plan_rebuild(true, differs(), &state, &selection(0..0, 0..0, true), false));
+        assert!(refused, "an empty listing removes everything, unlike a sync");
+        let (_, refused) = recreated(plan_rebuild(true, differs(), &state, &selection(0..3, 0..40, true), true));
+        assert!(!refused);
+
+        let incomplete = Selection {
+            complete: false,
+            ..selection(0..39, 0..40, true)
+        };
+        let (_, refused) = recreated(plan_rebuild(true, differs(), &state, &incomplete, false));
+        assert!(refused, "an incomplete listing proves nothing about the attachment it misses");
+        let complete_items = Selection {
+            complete: false,
+            ..selection(0..40, 0..39, true)
+        };
+        let (_, refused) = recreated(plan_rebuild(true, differs(), &state, &complete_items, false));
+        assert!(!refused, "the item listing is complete");
+    }
+
+    #[test]
+    fn a_recreation_counts_its_removal_as_deleted_or_refused() {
+        let recreate = |refused: bool| Rebuild::Recreate {
+            differences: differs(),
+            removed: Removed {
+                attachments: 3,
+                items: 2,
+                titles: Vec::new(),
+            },
+            refused,
+        };
+        let mut summary = Summary::default();
+        summary.recreation(&recreate(false));
+        summary.recreation(&Rebuild::InPlace);
+        assert_eq!((summary.deleted, summary.refused_deletions), (5, 0));
+        summary.recreation(&recreate(true));
+        assert_eq!((summary.deleted, summary.refused_deletions), (5, 5));
+        assert!(summary.is_failure());
+        assert!(recreate(true).is_refused() && !recreate(false).is_refused());
+        assert!(
+            Rebuild::Recreate {
+                differences: differs(),
+                removed: Removed::default(),
+                refused: false,
+            }
+            .warning("main", true)
+            .is_none()
+        );
+        assert!(recreate(false).warning("main", false).is_some());
     }
 
     mod embedding {

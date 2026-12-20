@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: Element prefetches SHALL return grouped chunks
-A profile that prefetches an equation, figure or table vector SHALL fuse its prefetches once, group the fused points by `index.chunk_id` in fused order, up to three points per chunk, and return one chunk hit per group, scored by its best point. Chunks missing from their group SHALL be fetched by ID in one request. `group_by_item` SHALL apply after this grouping. Such a profile SHALL return no element hits.
+A profile that prefetches an equation, figure or table vector SHALL fuse its prefetches once, group the fused points by `index.chunk_id` in fused order, up to three points per chunk, and return one chunk hit per group, scored by its best point. Chunks missing from their group SHALL be fetched by ID in one request. Such a profile SHALL return no element hits.
 
 #### Scenario: Equation leads to its passage
 - **WHEN** an equation point ranks first and the chunk that holds it is not among the fused points

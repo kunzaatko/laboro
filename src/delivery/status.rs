@@ -689,7 +689,7 @@ impl StatusReport {
                         "layout matches config".to_owned()
                     } else {
                         format!(
-                            "{}; run `laboro index rebuild --index {name}`",
+                            "{}; run `laboro index rebuild --all --index {name}`",
                             changed(
                                 &format!("layout differs ({})", collection.differences.join("; ")),
                                 Change::Modify,

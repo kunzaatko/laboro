@@ -14,7 +14,7 @@
 
 - [x] 3.1 `index.chunk_id` on chunk and element points with a keyword payload index; drop `element.chunk_ordinal`.
 - [x] 3.2 Equation runs and `labels` (D5); context part `preceding`; dense equation vectors require a `description` part (D6).
-- [x] 3.3 Grouped search: groups by `index.chunk_id` (in Laboro, see D7 as built), parent fetch, `matched` on chunk hits, `group_by_item` after grouping; remove standalone element hits.
+- [x] 3.3 Grouped search: groups by `index.chunk_id` (in Laboro, see D7 as built), parent fetch, `matched` on chunk hits; remove standalone element hits.
 - [x] 3.4 Rerank text part `element_descriptions`.
 - [x] 3.5 Measure: hybrid chunk profile against the same plus equation, figure and table prefetches, grouped, with and without rerank. Without rerank: Phase 3 results; with Cohere Rerank 5 Pro and Fast through OpenRouter: Rerank results.
 

@@ -646,7 +646,6 @@ fn profile(name: &str, raw: ProfileRaw, profiles: &Profiles) -> Result<Retrieval
         prefetch,
         fusion,
         rerank,
-        group_by_item: raw.group_by_item,
         documents,
     })
 }

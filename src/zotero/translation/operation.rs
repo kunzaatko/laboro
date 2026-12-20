@@ -1379,7 +1379,8 @@ fn planned(
         result.message = Some(format!("the Zotero schema has no item type `{}`", item.item_type()));
         return result;
     };
-    let merge = plan(&item.data, &translation.item, fields);
+    let source = translation.item.get("itemType").and_then(Value::as_str).and_then(|name| catalog.item_type(name));
+    let merge = plan(&item.data, &translation.item, fields, source);
     result.filled = merge.fills;
     result.conflicts = merge.conflicts;
     result.warnings.extend(merge.warnings);
@@ -1478,7 +1479,8 @@ async fn replan(
     let item_type = data.get("itemType").and_then(Value::as_str).unwrap_or_default().to_owned();
     let fields =
         catalog.item_type(&item_type).ok_or_else(|| format!("the Zotero schema has no item type `{item_type}`"))?;
-    let merge = plan(&data, translated, fields);
+    let source = translated.get("itemType").and_then(Value::as_str).and_then(|name| catalog.item_type(name));
+    let merge = plan(&data, translated, fields, source);
     result.filled = merge.fills;
     result.conflicts = merge.conflicts;
     if result.filled.is_empty() {

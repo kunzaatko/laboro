@@ -43,7 +43,6 @@ A profile has these keys:
 | `fusion` | `rrf` or `dbsf`; required with several prefetches, not allowed with one. |
 | `rrf_k` | The RRF constant; Qdrant's default when unset. |
 | `rrf_weights` | With `fusion = "rrf"`: one positive weight per prefetch, in prefetch order; equal weights when unset. |
-| `group_by_item` | `true` returns at most one hit per Zotero item (after the grouping by chunk, in a profile that searches elements). |
 | `documents` | `{ vector = "NAME", candidates = 10 }`: a [two-step search](#two-step-search). |
 | `rerank` | `{ reranker = "NAME", candidates = 50, text = [...], min_relevance = 0.3 }`: [rerank](#rerank) the fused candidates, dropping those below the [threshold](#relevance-threshold). |
 

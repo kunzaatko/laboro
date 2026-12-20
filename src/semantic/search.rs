@@ -407,7 +407,6 @@ pub(crate) fn compile_documents(
         fusion: None,
         filter: None,
         limit: stage.candidates,
-        group_by: None,
     }))
 }
 
@@ -424,10 +423,10 @@ fn wanted(profile: &RetrievalProfile, limit: u64) -> u64 {
 }
 
 /// The profile's main query for `limit` hits: one branch per prefetch with `max(candidates,
-/// limit)` results, fused when there are several, grouped by item when configured. With a rerank
+/// limit)` results, fused when there are several. With a rerank
 /// stage the query returns the rerank candidates instead. A profile that searches elements asks for
 /// every fused point instead (the sum of the branch limits) and is not grouped by Qdrant: Laboro
-/// groups the points by chunk ([`group_by_chunk`]) and then by item.
+/// groups the points by chunk ([`group_by_chunk`]).
 pub(crate) fn compile(
     profiles: &Profiles,
     profile: &RetrievalProfile,
@@ -451,7 +450,6 @@ pub(crate) fn compile(
         fusion: profile.fusion.clone(),
         filter: None,
         limit,
-        group_by: (profile.group_by_item && !grouped).then(|| ITEM_KEY.to_owned()),
     })
 }
 
@@ -500,8 +498,7 @@ pub(crate) fn missing_chunks(groups: &[Vec<(f32, Value)>]) -> Vec<String> {
 /// the chunk payloads fetched by ID) scored by the group's best point, with the element roots of
 /// its element points under `matched`. A group whose chunk is not found is dropped, and with
 /// `by_item` so is every group after the first of an item.
-pub(crate) fn chunk_candidates(groups: Vec<Vec<(f32, Value)>>, parents: &[Value], by_item: bool) -> Vec<(f32, Value)> {
-    let mut items = std::collections::BTreeSet::new();
+pub(crate) fn chunk_candidates(groups: Vec<Vec<(f32, Value)>>, parents: &[Value]) -> Vec<(f32, Value)> {
     let mut candidates = Vec::with_capacity(groups.len());
     for group in groups {
         let Some(score) = group.first().map(|(score, _)| *score) else {
@@ -516,10 +513,6 @@ pub(crate) fn chunk_candidates(groups: Vec<Vec<(f32, Value)>>, parents: &[Value]
         let Some(mut chunk) = found else {
             continue;
         };
-        let item = chunk.pointer("/zotero/parent_item/key").and_then(Value::as_str).map(str::to_owned);
-        if by_item && !items.insert(item) {
-            continue;
-        }
         let matched: Vec<Value> =
             elements.into_iter().filter_map(|(_, mut payload)| payload.get_mut("element").map(Value::take)).collect();
         if let (Some(object), false) = (chunk.as_object_mut(), matched.is_empty()) {
@@ -801,13 +794,9 @@ impl Searcher {
         let mut points = store.query(&main).await?;
         if is_grouped(profile) {
             let mut groups = group_by_chunk(points);
-            // Enough groups for the item grouping to leave `wanted` chunks, when it can.
-            if !profile.group_by_item {
-                groups.truncate(usize::try_from(wanted(profile, limit)).unwrap_or(usize::MAX));
-            }
+            groups.truncate(usize::try_from(wanted(profile, limit)).unwrap_or(usize::MAX));
             let parents = store.retrieve(&missing_chunks(&groups)).await?;
-            points = chunk_candidates(groups, &parents, profile.group_by_item);
-            points.truncate(usize::try_from(wanted(profile, limit)).unwrap_or(usize::MAX));
+            points = chunk_candidates(groups, &parents);
         }
         let mut threshold = None;
         if let Some(stage) = &profile.rerank {
@@ -970,7 +959,7 @@ mod tests {
         assert!(!groups[0].iter().any(|(_, payload)| is_chunk(payload)), "the chunk came fourth in its group");
         assert_eq!(missing_chunks(&groups), ["c1", "c2", "gone"], "fetched by ID in one call");
         let parents = [chunk("c2", "K2"), chunk("c1", "K1")];
-        let candidates = chunk_candidates(groups.clone(), &parents, false);
+        let candidates = chunk_candidates(groups, &parents);
         let ids: Vec<(f32, &str)> =
             candidates.iter().map(|(score, payload)| (*score, chunk_id(payload).unwrap_or_default())).collect();
         assert_eq!(ids, [(0.9, "c1"), (0.8, "c2"), (0.7, "c3")], "scored by the best point; unknown chunks dropped");
@@ -986,9 +975,6 @@ mod tests {
         assert_eq!(equation_hit.matched[0].description.as_deref(), Some("The loss."));
         assert!(hit_from_payload(0.7, &candidates[2].1).expect("hit").matched.is_empty());
 
-        let by_item = chunk_candidates(groups, &parents, true);
-        let ids: Vec<&str> = by_item.iter().filter_map(|(_, payload)| chunk_id(payload)).collect();
-        assert_eq!(ids, ["c1", "c2"], "one chunk per item, after grouping by chunk");
         assert_eq!(
             rerank_text(&candidates[0].1, &[RerankText::Headings, RerankText::ElementDescriptions, RerankText::Text]),
             "3 Results\n\nFigure 5: Plots the error.\nEquation (2): The loss.\n\nChunk c1."
@@ -1007,7 +993,7 @@ mod tests {
         use crate::semantic::profiles::{
             Bm25Config, Composition, DocumentsStage, IndexConfig, Prefetch, RerankStage, VectorConfig,
         };
-        use crate::semantic::qdrant::{Fusion, query_groups, query_points};
+        use crate::semantic::qdrant::{Fusion, query_points};
 
         fn profiles() -> Profiles {
             let vector = |name: &str, kind: VectorKind, composition: Composition| {
@@ -1080,7 +1066,6 @@ mod tests {
                     .collect(),
                 fusion: (prefetch.len() > 1).then_some(Fusion::RRF),
                 rerank: None,
-                group_by_item: false,
                 documents: None,
             }
         }
@@ -1150,19 +1135,15 @@ mod tests {
                 ("equations", 30, Level::Equation),
             ]);
             assert!(is_grouped(&with_equations) && !is_grouped(&profile(&[("body", 50, Level::Chunk)])));
-            let per_item = RetrievalProfile {
-                group_by_item: true,
-                ..with_equations
-            };
-            let query = compile(&profiles, &per_item, &inputs, 10).expect("compiles");
-            assert_eq!((query.limit, query.group_by), (130, None), "grouped by Laboro, by chunk and then by item");
+            let query = compile(&profiles, &with_equations, &inputs, 10).expect("compiles");
+            assert_eq!(query.limit, 130, "every fused point, grouped by chunk in Laboro");
             let levels: Vec<_> =
                 query.branches.iter().map(|branch| branch.filter.as_ref().map(|f| f.must.clone())).collect();
             assert_eq!(levels[2], Some(vec![level_condition(Level::Equation)]), "each branch keeps its level");
         }
 
         #[test]
-        fn single_prefetch_queries_its_vector_directly_and_groups_by_item() {
+        fn single_prefetch_queries_its_vector_directly() {
             let profiles = profiles();
             let embedded = embedded();
             let inputs = QueryInputs {
@@ -1171,22 +1152,17 @@ mod tests {
                 filter: None,
                 items: None,
             };
-            let papers = RetrievalProfile {
-                group_by_item: true,
-                ..profile(&[("paper", 50, Level::Document)])
-            };
+            let papers = profile(&[("paper", 50, Level::Document)]);
             let query = compile(&profiles, &papers, &inputs, 5).expect("compiles");
             assert_eq!(query.fusion, None);
-            assert_eq!(query.group_by.as_deref(), Some("zotero.parent_item.key"));
             assert_eq!(query.branches[0].input, VectorValue::Dense(vec![0.0, 1.0]), "the other endpoint");
             assert_eq!(
                 query.branches[0].filter.as_ref().map(|filter| filter.must.clone()),
                 Some(vec![level_condition(Level::Document)])
             );
-            let request = query_groups("c", &query, "zotero.parent_item.key");
+            let request = query_points("c", &query);
             assert_eq!(request.using.as_deref(), Some("paper"));
-            assert_eq!(request.group_by, "zotero.parent_item.key");
-            assert_eq!((request.group_size, request.limit), (Some(1), Some(5)));
+            assert_eq!(request.limit, Some(5));
             assert!(request.prefetch.is_empty());
         }
 

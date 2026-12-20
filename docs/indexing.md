@@ -29,7 +29,7 @@ with or without a PDF, written after the attachments.
 |---|---|---|---|
 | `index extract` | parses PDFs into the cache only | Zotero, MinerU | cache |
 | `index sync` | all five stages for the selected attachments, in every index | Zotero, MinerU, embedding endpoints, Qdrant (and the chat endpoint, with enrichment) | cache, Qdrant |
-| `index rebuild` | deletes and recreates the collections, then syncs the whole library | as `sync` | cache, Qdrant |
+| `index rebuild` | deletes and re-indexes the selected attachments and items, recreating a collection whose vectors changed | as `sync` | cache, Qdrant |
 | `index status` | reports configuration, Qdrant, coverage per index and caches | Zotero, Qdrant | nothing |
 | `index eval` | measures retrieval profiles for a query file | Qdrant, the profiles' embedding endpoints and rerankers | nothing |
 | `index search` | runs one query with a retrieval profile | as `eval` | nothing |
@@ -52,8 +52,11 @@ laboro index sync --all
 # Only parse PDFs into the cache (needs MinerU, not the embedding endpoint or Qdrant).
 laboro index extract --all
 
-# Recreate one index's collection (for example after adding a vector) and re-sync.
-laboro index rebuild --index main
+# Re-index one paper from scratch in every index; nothing else changes.
+laboro index rebuild --item ABCD1234
+
+# Recreate one index's collection (for example after adding a vector) and refill it.
+laboro index rebuild --all --index main
 
 # Measure retrieval profiles side by side for a query file (read-only).
 laboro index eval --queries my-queries.toml --all-profiles
@@ -66,18 +69,58 @@ laboro index search "How is the illumination phase estimated?"
 overnight, before the embedding endpoint and Qdrant are set up: a later `sync`
 finds every PDF in the cache.
 
-`index rebuild` deletes the collections, so search returns nothing until it is
-done. It re-parses nothing and, thanks to the embedding cache
+## Rebuilding
+
+`index rebuild` takes the selectors of `sync` (at least one), `--dry-run`,
+`--force` and `--index`. It re-indexes the selection from scratch, whatever its
+fingerprints say, and reads each index's collection first to decide how:
+
+- **missing**: it creates the collection and indexes the selection;
+- **layout matches** the configuration: it rebuilds in place. Each selected
+  attachment's points are deleted right before its new points are written, so
+  one that fails keeps its old points, and the selected items' document points
+  are rewritten. Points outside the selection stay as they are. With `--all`,
+  attachments and items no longer in the library are deleted as by
+  `sync --all`, with the same guard;
+- **layout differs** (a vector added or removed, a changed dimension: the case
+  in which `sync` refuses and points here): Qdrant cannot change a collection's
+  vectors, so the collection is deleted and recreated, and everything outside
+  the selection is lost.
+
+Before a recreation, rebuild warns with the number of attachments and items
+indexed outside the selection and the first titles. With `--collection` or
+`--item`, it refuses to remove any of them without `--force`: it writes
+nothing, exits non-zero and asks to add `--force` or widen the selection. With
+`--all`, the ones outside are those no longer in the library, and the guard of
+`sync --all` applies instead: only an incomplete listing, or more than half of
+the indexed attachments or items (and more than 10), needs `--force`.
+
+```text
+~ recreate        main         collection laboro_main (layout differs: dense vector `paper` is missing)
+warning: main: refused to recreate the collection, which would remove 40 attachments and 38 items outside the selection, among them "Structured illumination microscopy", "Neural radiance fields for view synthesis"
+error: rebuild refused: recreating a collection would remove points outside the selection; add --force or widen the selection
+```
+
+`rebuild --dry-run` prints the same rows and warnings, then the plan of
+`sync --dry-run`, and writes nothing; like other dry runs it takes no lock and
+contacts neither MinerU nor an embedding endpoint. A refused recreation counts
+in its `refused-deletions` and makes it exit non-zero.
+
+A rebuild re-parses nothing and, thanks to the embedding cache
 (`<cache_dir>/embeddings`, keyed by the endpoint and the exact text), sends no
 embedding request for texts embedded before: on the test library, a rebuild of
-two indexes took 6 seconds instead of 2.5 minutes.
+two indexes took 6 seconds instead of 2.5 minutes. While a collection is being
+recreated, search finds only what is written so far. Before deleting or
+recreating anything, a rebuild checks that MinerU answers when a selected PDF
+is not in the extraction cache.
 
 ## Selectors
 
-`extract`, `sync` and `status` take selectors, and so do `item enrich` and
-`item list`. `--collection` and `--item` take one or more values each and are
-repeatable; everything selected forms one union. `extract` and `sync` need at
-least one selector, `status` and `item list` default to `--all`.
+`extract`, `sync`, `rebuild` and `status` take selectors, and so do
+`item enrich` and `item list`. `--collection` and `--item` take one or more
+values each and are repeatable; everything selected forms one union. `extract`,
+`sync` and `rebuild` need at least one selector, `status` and `item list`
+default to `--all`.
 
 | Selector | Selects |
 |---|---|
@@ -96,8 +139,8 @@ flag: in `item enrich`, put identifiers before `--item` or after `--`.
 
 ## Dry runs
 
-`--dry-run` on `extract` and `sync` lists the targets and the action each would
-get in each index, and changes nothing. It reads Zotero, the cache directory and
+`--dry-run` on `extract`, `sync` and `rebuild` lists the targets and the action
+each would get in each index, and changes nothing. It reads Zotero, the cache directory and
 the collections only: it never contacts MinerU or the embedding endpoint, writes
 nothing to Qdrant and takes no lock.
 
@@ -170,22 +213,24 @@ picks up the rest once the server is back.
 
 ## Deletions and `--force`
 
-Only an unscoped `index sync --all` deletes. It removes the points of
+Only an unscoped `index sync --all` deletes (and `index rebuild`, see
+[Rebuilding](#rebuilding)). It removes the points of
 attachments and items that are in a collection but no longer in the library,
 and only when the library listing is complete:
 
 - an empty or failed listing deletes nothing;
 - a deletion of more than half of the indexed attachments (and more than 10) is
   refused unless `--force` is given. The summary reports it as
-  `refused-deletions`.
+  `refused-deletions`. A dry run with `--force` plans the deletions as the
+  forced run makes them.
 
 A sync with `--collection` or `--item` never deletes points of attachments
 outside its scope.
 
 ## The lock
 
-One writing index command runs at a time. `extract`, `sync` without
-`--dry-run` and `rebuild` hold an advisory lock on `<cache_dir>/index.lock`; a
+One writing index command runs at a time. `extract`, `sync` and `rebuild`
+without `--dry-run` hold an advisory lock on `<cache_dir>/index.lock`; a
 second one fails at once with a clear message. Dry runs, `status`, `eval` and
 the MCP server take no lock, so you can search while a sync runs.
 
@@ -424,7 +469,7 @@ embedding endpoint, writes nothing and takes no lock. It reports:
   its vectors and payload take, and whether its layout matches the
   configuration: the named vectors with their sizes, distance and BM25
   modifier. A mismatch reads `layout differs (…)`, names the vector and says to
-  run `index rebuild --index NAME`;
+  run `index rebuild --all --index NAME`;
 - per index, the PDF attachments in scope that are up to date (with their
   share), need re-indexing, a metadata update or indexing, or are skipped, and,
   with `--all`, the indexed attachments no longer in the library; and the

@@ -390,8 +390,6 @@ pub(crate) struct ProfileRaw {
     #[serde(default)]
     pub(crate) rerank: Option<RerankStageRaw>,
     #[serde(default)]
-    pub(crate) group_by_item: bool,
-    #[serde(default)]
     pub(crate) documents: Option<DocumentsRaw>,
 }
 
