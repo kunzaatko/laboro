@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.18.1](https://github.com/kunzaatko/laboro/compare/v0.18.0...v0.18.1) - 2026-12-20
+
+### Bug Fixes
+- *(progress)* Every run reaches an overall estimate by [@kunzaatko](https://github.com/kunzaatko)
+
+### Documentation
+- Put the name and tagline in the banner and round its corners by [@kunzaatko](https://github.com/kunzaatko)
+- Widen the banner to the page width by [@kunzaatko](https://github.com/kunzaatko)
+- Add the Laboro logo and banner by [@kunzaatko](https://github.com/kunzaatko)
+
+### Build and CI
+- *(release)* Push the Homebrew formula once, normalized by [@kunzaatko](https://github.com/kunzaatko)
+
 ## [0.18.0](https://github.com/kunzaatko/laboro/compare/v0.17.0...v0.18.0) - 2026-12-20
 
 ### Features
