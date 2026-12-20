@@ -27,7 +27,7 @@ use reqwest::Url;
 use serde::Serialize;
 
 pub(crate) use super::meter::Concurrency;
-use super::meter::{ExtractPhase, Meter, Spend, StageState, StageView, Target, Track, View};
+use super::meter::{Activity, ExtractPhase, Meter, Spend, StageState, StageView, Target, Track, View};
 use crate::config::ResolvedConfig;
 use crate::format::{count, duration};
 use crate::semantic::profiles::{Composition, ContextPart, VectorConfig, VectorKind};
@@ -993,7 +993,16 @@ fn stage_head(stage: &StageView, work: &Work, phase: usize, look: Look) -> Strin
     };
     let rate = stage.rate.map(throughput).unwrap_or_default();
     let spend = stage.spend.map_or_else(|| " ".repeat(COST_WIDTH), |spend| spent(spend, look));
-    format!("{label:>7} {shown} {counts} {unit:<8} {rate:>8} {spend}")
+    let (mark, label) = match stage.activity {
+        Activity::Working => {
+            (look.paint(&SPINNER[phase % SPINNER.len()].to_string(), Style::new().fg(colour)), format!("{label:>7}"))
+        }
+        Activity::Waiting => {
+            (look.paint("·", Style::new().dim()), look.paint(&format!("{label:>7}"), Style::new().dim()))
+        }
+        Activity::Done => (look.paint("✓", Style::new().green()), format!("{label:>7}")),
+    };
+    format!("{mark} {label} {shown} {counts} {unit:<8} {rate:>8} {spend}")
 }
 
 /// A stage's cost so far, padded to a column: `$0.013`; `≥ $0.013` when some requests had no
@@ -1052,13 +1061,13 @@ fn overall_row(view: &View, phase: usize, look: Look) -> String {
     let elapsed = duration(view.elapsed);
     match (view.share, view.left) {
         (Some(share), Some(left)) => format!(
-            "{:>7} {} {:>6}  {elapsed} elapsed, {} left",
+            "{:>9} {} {:>6}  {elapsed} elapsed, {} left",
             "overall",
             bar(share, Color::Green, look),
             crate::format::percent(share),
             approx_in(&duration(left), look)
         ),
-        _ => format!("{:>7} {}  {elapsed} elapsed, no estimate yet", "overall", wave(phase, Color::Green, look)),
+        _ => format!("{:>9} {}  {elapsed} elapsed, no estimate yet", "overall", wave(phase, Color::Green, look)),
     }
 }
 
@@ -1842,7 +1851,7 @@ mod tests {
         assert!(frame.rows[0].ends_with("5.0s elapsed, no estimate yet"), "{:#?}", frame.rows);
         let frame = live.frame_at(t0 + secs(20), 40, 100);
         assert_eq!(frame.rows.len(), 1, "{:#?}", frame.rows);
-        assert!(frame.rows[0].starts_with("extract [======>"), "{:#?}", frame.rows);
+        assert!(frame.rows[0].starts_with("· extract [======>"), "{:#?}", frame.rows);
         assert!(frame.rows[0].ends_with("10/40 pages      30/min  20.0s elapsed, ≈ 1m 00s left"), "{:#?}", frame.rows);
     }
 
@@ -1915,7 +1924,7 @@ mod tests {
         live.meter.finished(0, true, t0 + secs(120));
         live.meter.started(1, "query 2".into(), t0 + secs(120));
         let frame = live.frame_at(t0 + secs(200), 40, 100);
-        assert!(frame.rows[0].starts_with(" search [============>"), "{:#?}", frame.rows);
+        assert!(frame.rows[0].contains(" search [============>"), "{:#?}", frame.rows);
     }
 
     #[test]

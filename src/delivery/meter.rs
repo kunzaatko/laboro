@@ -323,6 +323,18 @@ pub(super) struct StageView {
     pub(super) spend: Option<Spend>,
     /// `None` until a unit has been worked.
     pub(super) left: Option<Duration>,
+    pub(super) activity: Activity,
+}
+
+/// Whether a stage has work in hand.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Activity {
+    /// Some of its units are queued or in flight.
+    Working,
+    /// It has nothing in hand, but documents still to reach it.
+    Waiting,
+    /// No document has work left for it.
+    Done,
 }
 
 /// What the display shows at one moment.
@@ -692,6 +704,36 @@ impl Meter {
         }
     }
 
+    /// Whether `track` has work in hand: extraction while a started document is not extracted,
+    /// enrichment and embedding while queued units are not done, and a run without stages while a
+    /// started target is unfinished.
+    fn activity(&self, track: Track) -> Activity {
+        let (working, pending) = match track {
+            Track::Lane(lane) => {
+                let at = slot(lane);
+                let runs: Vec<&Target> = self.unfinished().filter(|target| target.runs[at]).collect();
+                match lane {
+                    Lane::Extract => (
+                        runs.iter().any(|target| target.started.is_some() && !target.extracted),
+                        runs.iter().any(|target| !target.extracted),
+                    ),
+                    Lane::Enrich | Lane::Embed => (
+                        self.queues[at].left() > 0,
+                        runs.iter().any(|target| !target.settled[at] || target.done[at] < target.queued[at]),
+                    ),
+                }
+            }
+            Track::Targets => {
+                (self.unfinished().any(|target| target.started.is_some()), self.unfinished().next().is_some())
+            }
+        };
+        match (working, pending) {
+            (true, _) => Activity::Working,
+            (false, true) => Activity::Waiting,
+            (false, false) => Activity::Done,
+        }
+    }
+
     fn unfinished(&self) -> impl Iterator<Item = &Target> {
         self.targets.values().filter(|target| target.finished.is_none())
     }
@@ -991,6 +1033,7 @@ impl Meter {
                     rate: queue.rate(),
                     spend: self.spend.get(&track).copied(),
                     left: self.stage_left(track, now).and_then(seconds),
+                    activity: self.activity(track),
                 }
             })
             .collect();
@@ -1324,6 +1367,31 @@ mod tests {
         let view = meter.view(t0 + secs(48));
         assert_eq!(view.left, Some(secs(28)));
         assert_eq!(view.share.map(|share| (share * 100.0).round()), Some(63.0));
+    }
+
+    #[test]
+    fn a_stage_works_while_it_has_units_in_hand_and_waits_otherwise() {
+        let t0 = Instant::now();
+        let mut meter = Meter::new(concurrency(2, 1));
+        meter.planned(&[document(0, 10, true, true), document(1, 10, true, true)], t0);
+        let activity = |meter: &mut Meter| meter.view(t0).stages.iter().map(|stage| stage.activity).collect::<Vec<_>>();
+        use Activity::{Done, Waiting, Working};
+        assert_eq!(activity(&mut meter), [Waiting, Waiting, Waiting], "nothing started");
+        meter.started(0, "first".into(), t0);
+        assert_eq!(activity(&mut meter), [Working, Waiting, Waiting]);
+        extract(&mut meter, 0, 10, t0, secs(10));
+        meter.stage(0, Stage::Enrich);
+        meter.queued(0, Lane::Enrich, 2);
+        assert_eq!(activity(&mut meter), [Waiting, Working, Waiting], "the second is not started");
+        meter.working(0, Lane::Enrich, 2, t0 + secs(10));
+        meter.advance(0, Lane::Enrich, 2, t0 + secs(20));
+        assert_eq!(activity(&mut meter), [Waiting, Waiting, Waiting], "the first is between stages");
+        embed(&mut meter, 0, 8, t0 + secs(20), secs(8));
+        meter.finished(0, true, t0 + secs(28));
+        meter.started(1, "second".into(), t0 + secs(28));
+        assert_eq!(activity(&mut meter), [Working, Waiting, Waiting]);
+        meter.finished(1, false, t0 + secs(30));
+        assert_eq!(activity(&mut meter), [Done, Done, Done]);
     }
 
     #[test]
