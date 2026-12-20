@@ -602,6 +602,11 @@ impl Profiles {
         if let (Some(definition), Value::Object(kind)) = (definition.as_object_mut(), kind) {
             definition.extend(kind);
         }
+        // Which images get a vector; outside `embedding`, so the embedding space stays the same.
+        let limit = self.endpoint(vector).and_then(|endpoint| endpoint.max_image_pixels);
+        if let (true, Some(limit), Some(definition)) = (vector.is_image(), limit, definition.as_object_mut()) {
+            definition.insert("max_image_pixels".into(), json!(limit));
+        }
         definition
     }
 

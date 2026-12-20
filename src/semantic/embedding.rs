@@ -70,6 +70,8 @@ pub(crate) struct EmbeddingConfig {
     pub(crate) document_prefix: String,
     /// Whether the endpoint embeds images (`type = "image"` vectors).
     pub(crate) image: bool,
+    /// Images with more pixels get no image vector.
+    pub(crate) max_image_pixels: Option<u64>,
     /// `price` (reporting only; not a fingerprint or cache input).
     pub(crate) prices: Prices,
 }
@@ -114,6 +116,7 @@ impl EmbeddingConfig {
             query_prefix: String::new(),
             document_prefix: String::new(),
             image: false,
+            max_image_pixels: None,
             prices: Prices::default(),
         }
     }

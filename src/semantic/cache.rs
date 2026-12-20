@@ -172,6 +172,34 @@ pub(crate) fn image_data_url(name: &str, bytes: &[u8]) -> Option<String> {
         .then(|| format!("data:{mime};base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes)))
 }
 
+/// The width times the height of a JPEG or PNG image, read from its header; `None` for other or
+/// malformed data.
+pub(crate) fn image_pixels(bytes: &[u8]) -> Option<u64> {
+    let be16 = |at: usize| Some(u64::from(u16::from_be_bytes(bytes.get(at..at + 2)?.try_into().ok()?)));
+    let be32 = |at: usize| Some(u64::from(u32::from_be_bytes(bytes.get(at..at + 4)?.try_into().ok()?)));
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") && bytes.get(12..16) == Some(b"IHDR") {
+        return Some(be32(16)? * be32(20)?);
+    }
+    if !bytes.starts_with(&[0xFF, 0xD8]) {
+        return None;
+    }
+    // JPEG: walk the segments to the frame header (SOF0-SOF15 but DHT, JPG and DAC), which holds
+    // the height and width.
+    let mut at = 2;
+    loop {
+        if *bytes.get(at)? != 0xFF {
+            return None;
+        }
+        let marker = *bytes.get(at + 1)?;
+        match marker {
+            0xFF => at += 1,
+            0xD8 | 0x01 | 0xD0..=0xD7 => at += 2,
+            0xC0..=0xCF if !matches!(marker, 0xC4 | 0xC8 | 0xCC) => return Some(be16(at + 5)? * be16(at + 7)?),
+            _ => at += 2 + usize::try_from(be16(at + 2)?).ok()?,
+        }
+    }
+}
+
 /// Entries and bytes of a cache directory.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
 pub(crate) struct Usage {
@@ -276,6 +304,23 @@ mod tests {
 
     fn valid_zip(content: &[u8]) -> Vec<u8> {
         test_zip(&[("markdown.md", b"# hi"), (STRUCTURED_CONTENT, content), ("images/page_0_image_0.png", b"png")])
+    }
+
+    #[test]
+    fn image_pixels_come_from_the_header() {
+        let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec();
+        png.extend(7000u32.to_be_bytes());
+        png.extend(8200u32.to_be_bytes());
+        assert_eq!(image_pixels(&png), Some(57_400_000));
+        // A JPEG with an APP0 segment before its frame header.
+        let mut jpeg = vec![0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10];
+        jpeg.extend([0; 14]);
+        jpeg.extend([0xFF, 0xC2, 0x00, 0x11, 0x08]);
+        jpeg.extend(600u16.to_be_bytes());
+        jpeg.extend(800u16.to_be_bytes());
+        assert_eq!(image_pixels(&jpeg), Some(480_000));
+        assert_eq!(image_pixels(&jpeg[..12]), None, "cut off before the frame header");
+        assert_eq!(image_pixels(b"GIF89a"), None);
     }
 
     #[test]
