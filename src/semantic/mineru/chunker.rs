@@ -1224,6 +1224,24 @@ mod tests {
     }
 
     #[test]
+    fn text_drawn_inside_a_figure_is_left_out() {
+        let at = |block: Block, bbox: [f64; 4]| Block {
+            bbox: Some(bbox),
+            ..block
+        };
+        let figure = at(captioned("chart", "", &["Figure 2. Error."], Some("images/f.jpg")), [0.1, 0.1, 0.9, 0.6]);
+        let chunks = chunks(vec![
+            at(text("Before the figure."), [0.1, 0.02, 0.9, 0.09]),
+            figure,
+            at(text("(a)"), [0.2, 0.09, 0.25, 0.12]),
+            at(block("equation", "x = 1"), [0.4, 0.3, 0.5, 0.35]),
+            at(text("Below it."), [0.1, 0.55, 0.9, 0.7]),
+        ]);
+        assert_eq!(texts(&chunks), ["Before the figure.\n\nBelow it.", "Figure 2. Error."]);
+        assert_eq!(chunks.iter().map(|chunk| chunk.elements.len()).sum::<usize>(), 1, "no equation element");
+    }
+
+    #[test]
     fn the_preceding_text_starts_at_a_sentence_and_keeps_at_most_300_characters() {
         let long = "word ".repeat(100);
         let text = format!("First sentence. {long}ends here\n\n$$x$$");

@@ -223,15 +223,13 @@ Section: 6 Results
 Element: Figure 9
 
 <context>
-ase shift value of $\varphi = 120^{\circ}$ , and three different orientations corresponding to θ values of 0˚, 60˚, and 120˚).
+me phase shift value of $\varphi = 120^{\circ}$ , and three different orientations corresponding to θ values of 0˚, 60˚, and 120˚).
 
 2D spatial frequency spectra of these raw images are also shown in Fig 9. Peaks corresponding to illumination pattern modulations are clearly visible in 2D spatial frequency spectra.
 
 Fig 9 shows an exemplary pair of images obtained with wide-field illumination and SIM reconstruction, together with the corresponding 2D spatial frequency spectra.
 
 The image with wide-field illumination image is recorded by keeping all DMD mirrors in their on state. For the image obtained using wide-field illumination (Fig 9(a)), it is seen that the 2D spatial frequency spectrum is dominated by relatively low spatial frequency
-
-(a)
 
 Fig 9. Cos7 cells were labelled for tubulin (Alexa Fluor 488). Microtubule images obtained with (a) wide-field illumination and (b) SIM reconstruction are shown together with their Fourier transforms. Scale bar indicates 10 μm. Yellow circles indicates the limits of assumed OTF.
 [https://doi.org/10.1371/journal.pone.0273990.g009](https://doi.org/10.1371/journal.pone.0273990.g009)

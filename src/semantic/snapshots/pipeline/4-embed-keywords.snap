@@ -251,8 +251,6 @@ Fig 9 shows an exemplary pair of images obtained with wide-field illumination an
 
 The image with wide-field illumination image is recorded by keeping all DMD mirrors in their on state. For the image obtained using wide-field illumination (Fig 9(a)), it is seen that the 2D spatial frequency spectrum is dominated by relatively low spatial frequency
 
-(a)
-
 === chunk 39 ===
 Fig 9. Cos7 cells were labelled for tubulin (Alexa Fluor 488). Microtubule images obtained with (a) wide-field illumination and (b) SIM reconstruction are shown together with their Fourier transforms. Scale bar indicates 10 μm. Yellow circles indicates the limits of assumed OTF.
 [https://doi.org/10.1371/journal.pone.0273990.g009](https://doi.org/10.1371/journal.pone.0273990.g009)

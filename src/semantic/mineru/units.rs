@@ -359,18 +359,28 @@ pub(super) struct Section {
     pub(super) units: Vec<Unit>,
 }
 
-/// The document with MinerU's block slips mended, read by both the units and the labels: a text
-/// block that is only an equation number (`(13a)`), right after a display equation without a tag,
-/// becomes that equation's `\tag`. Blocks of the drop list are kept and skipped.
+/// The document with MinerU's block slips mended, read by both the units and the labels:
+/// - a block lying mostly inside the box of a figure (`image`, `chart`) of its page is text drawn in
+///   the figure (a panel letter, an axis label) and is removed;
+/// - a text block that is only an equation number (`(13a)`), right after a display equation
+///   without a tag, becomes that equation's `\tag`.
+///
+/// Blocks of the drop list are kept and skipped.
 pub(super) fn normalize(document: &Document, config: &ChunkingConfig) -> Document {
     let mut pages: Vec<Page> = Vec::with_capacity(document.pages.len());
     // `(page, block)` in `pages` of the last kept block, when it is an untagged display equation.
     let mut untagged: Option<(usize, usize)> = None;
     for page in &document.pages {
+        let figures: Vec<[f64; 4]> =
+            page.blocks.iter().filter(|block| is_figure(block)).filter_map(|block| block.bbox).collect();
         let mut blocks: Vec<Block> = Vec::with_capacity(page.blocks.len());
         for block in &page.blocks {
             if config.drop.contains(&block.block_type) {
                 blocks.push(block.clone());
+                continue;
+            }
+            let inside = |figure: &[f64; 4]| block.bbox.is_some_and(|bbox| mostly_inside(bbox, *figure));
+            if !is_figure(block) && block.block_type != "table" && figures.iter().any(inside) {
                 continue;
             }
             let number = (block.block_type == "text").then(|| equation_number(&block.content)).flatten();
@@ -399,6 +409,19 @@ pub(super) fn normalize(document: &Document, config: &ChunkingConfig) -> Documen
         producer_version: document.producer_version.clone(),
         pages,
     }
+}
+
+fn is_figure(block: &Block) -> bool {
+    matches!(block.block_type.as_str(), "image" | "chart")
+}
+
+/// Whether at least half of box `inner` lies inside box `outer`.
+fn mostly_inside(inner: [f64; 4], outer: [f64; 4]) -> bool {
+    let [x0, y0, x1, y1] = inner;
+    let area = (x1 - x0) * (y1 - y0);
+    let width = x1.min(outer[2]) - x0.max(outer[0]);
+    let height = y1.min(outer[3]) - y0.max(outer[1]);
+    area > 0.0 && width > 0.0 && height > 0.0 && width * height >= area / 2.0
 }
 
 static EQUATION_NUMBER: Lazy<Regex> = lazy_regex!(r"^\(\s*([A-Z]?\.?\d+(?:\.\d+)*[a-z]?)\s*\)$");

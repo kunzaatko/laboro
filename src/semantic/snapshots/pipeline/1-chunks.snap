@@ -394,7 +394,7 @@ elements: Figure 8 (element 25)
 Fig 8. Cos7 cells were labelled with anti-tubulin and secondary Alexa-488. Raw fluorescence images of microtubules modulated with sinusoidal illumination patterns with the same phase angle of φ = 120˚, and three different orientation angles of θ = 0˚, 60˚, are shown in (a), (b), and (c), respectively. Bottom row shows the frequency spectra of the corresponding raw images at the top row. Scale bar indicates 5 μm.
 [https://doi.org/10.1371/journal.pone.0273990.g008](https://doi.org/10.1371/journal.pone.0273990.g008)
 
-=== chunk 38 · pages 14, 15 · 1410 chars ===
+=== chunk 38 · pages 14 · 1405 chars ===
 headings: 6 Results
 blocks: text
 elements: -
@@ -406,8 +406,6 @@ Raw images are used for obtaining single super-resolution images with the develo
 Fig 9 shows an exemplary pair of images obtained with wide-field illumination and SIM reconstruction, together with the corresponding 2D spatial frequency spectra.
 
 The image with wide-field illumination image is recorded by keeping all DMD mirrors in their on state. For the image obtained using wide-field illumination (Fig 9(a)), it is seen that the 2D spatial frequency spectrum is dominated by relatively low spatial frequency
-
-(a)
 
 === chunk 39 · pages 15 · 382 chars ===
 headings: 6 Results

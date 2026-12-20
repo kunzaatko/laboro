@@ -431,8 +431,6 @@ Fig 9 shows an exemplary pair of images obtained with wide-field illumination an
 
 The image with wide-field illumination image is recorded by keeping all DMD mirrors in their on state. For the image obtained using wide-field illumination (Fig 9(a)), it is seen that the 2D spatial frequency spectrum is dominated by relatively low spatial frequency
 
-(a)
-
 === chunk 39 ===
 An LED-Based structured illumination microscope using a digital micromirror device and GPU accelerated image reconstruction
 6 Results
