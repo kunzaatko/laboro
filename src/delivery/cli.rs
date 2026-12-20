@@ -305,9 +305,12 @@ pub(crate) struct StatusArgs {
 #[derive(clap::Args, Debug)]
 pub(crate) struct EvalArgs {
     /// TOML file of `[[query]]` tables (`text`, `item_key` or `attachment_key`, `pages`, optional
-    /// `contains` and `kind`).
+    /// `contains`, `grade`, `kind`, `element`, `split` and `[[query.relevant]]` passages).
     #[arg(long, value_name = "FILE")]
     pub(crate) queries: std::path::PathBuf,
+    /// The queries to run: those of `split = "dev"` (the default for a query), of `test`, or all.
+    #[arg(long, value_enum, default_value_t)]
+    pub(crate) split: eval::Splits,
     /// Hits retrieved per query; also the largest rank that counts.
     #[arg(long, default_value_t = eval::DEFAULT_LIMIT, value_parser = clap::value_parser!(u64).range(1..=1000))]
     pub(crate) limit: u64,
@@ -620,7 +623,7 @@ async fn run_index_sync(source: ConfigSource, args: SyncArgs) -> anyhow::Result<
 async fn run_index_eval(source: ConfigSource, args: EvalArgs) -> anyhow::Result<std::process::ExitCode> {
     let text = std::fs::read_to_string(&args.queries)
         .with_context(|| format!("failed to read query file {}", args.queries.display()))?;
-    let queries = eval::parse_queries(&text)?;
+    let queries = args.split.select(eval::parse_queries(&text)?)?;
     let file = config_file(&source);
     let resolved = load_config(source)?;
     let searcher = mcp::server::semantic_search(&resolved).map_err(anyhow::Error::msg)?;

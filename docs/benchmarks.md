@@ -9,7 +9,9 @@ of the OpenSpec changes in
 [`openspec/changes/archive/`](https://github.com/kunzaatko/laboro/tree/trunk/openspec/changes/archive),
 and each table names its source. They are small, single-machine measurements:
 read them as evidence for the defaults, not as guarantees for your library, and
-measure your own with [`index eval`](indexing.md#index-eval).
+measure your own with [`index eval`](indexing.md#index-eval);
+[Evaluation](evaluation.md) explains how to write a query set for it and how
+large a difference has to be to mean something.
 
 ## MinerU tiers
 
@@ -97,7 +99,8 @@ rank is the rank of the first hit from the right item and pages.
   counting 0 (since the retrieval profiles).
 
 With 48 queries, **one query moves recall@k by 0.021**, so differences of one
-or two queries are noise.
+or two queries are noise (see [how many queries a difference
+needs](evaluation.md#how-many-queries-a-difference-needs)).
 
 !!! note "The query set is private"
 

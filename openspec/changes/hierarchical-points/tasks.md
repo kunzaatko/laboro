@@ -7,8 +7,8 @@
 
 ## 2. Evaluation set and guide (D11)
 
-- [ ] 2.1 Query format: several relevant passages with optional `grade`, `element`, `split`; `index eval --split`; metrics with graded relevance and the element share.
-- [ ] 2.2 `docs/evaluation.md` in the advanced documentation (D11 topics); benchmarks page links it.
+- [x] 2.1 Query format: several relevant passages with optional `grade`, `element`, `split`; `index eval --split`; metrics with graded relevance and the element share.
+- [x] 2.2 `docs/evaluation.md` in the advanced documentation (D11 topics); benchmarks page links it.
 
 ## 3. Hierarchy (D4–D7)
 

@@ -456,19 +456,21 @@ report as JSON on stdout.
 `index eval` measures how well retrieval profiles find the passages you
 expect. It runs each query of a TOML file through the same search path as
 `zotero_semantic_search` and reports, per profile, recall@1/5/10/20, MRR,
-nDCG@10, the mean and 95th-percentile query latency, recall@10 per kind, and
-each query's rank, side by side, and what each profile spent on query
-embeddings and reranking. It takes no lock and writes nothing but its lines of
+graded nDCG@10, the element share, the mean and 95th-percentile query latency,
+recall@10 per kind, and each query's rank, side by side, and what each profile
+spent on query embeddings and reranking. It takes no lock and writes nothing but its lines of
 the [usage log](#the-usage-log).
 
 ```bash
 laboro index eval --queries my-queries.toml                                   # [retrieval].default
 laboro index eval --queries my-queries.toml --profile hybrid --profile notation
 laboro index eval --queries my-queries.toml --all-profiles --limit 50 --json  # {profile: report}
+laboro index eval --queries my-queries.toml --all-profiles --split test       # confirm on the held-out queries
 ```
 
-A query file lists questions with the item or attachment and the pages that
-answer them:
+A query file lists questions with the passages that answer them: the item or
+attachment and the pages, written inline for the first passage and as
+`[[query.relevant]]` tables for more:
 
 ```toml
 [[query]]
@@ -476,27 +478,46 @@ text = "How is the phase of the illumination pattern estimated?"
 attachment_key = "ABCD1234"   # or item_key
 pages = [3]                   # 1-based; a hit on any of these pages counts
 contains = "phase"            # optional substring the passage must contain
+grade = 3                     # optional, 1 to 3 (default 1): how well the passage answers
 kind = "equation"             # optional label; recall@10 is reported per kind
+element = "equation 4"        # optional: the equation, figure or table that answers it
+split = "dev"                 # optional, "dev" (default) or "test"
+
+[[query.relevant]]            # another passage that answers it, less well
+attachment_key = "ABCD1234"
+pages = [7]
+contains = "phase retrieval"
+grade = 1
 
 [[query]]
 text = "What is the boiling point of tungsten?"
-answer = false                # the library holds no answer: no item, attachment or pages
+answer = false                # the library holds no answer: no passages or element
 ```
 
-A chunk hit matches a query when it is from the same item or attachment, its
+A chunk hit matches a passage when it is from the same item or attachment, its
 pages intersect `pages`, and its text contains `contains` (case and whitespace
-ignored) when given. A document hit matches when it is the query's item (for a query that names an
+ignored) when given. A document hit matches when it is the passage's item (for a passage that names an
 attachment, the parent item the index records for it), so a paper-level profile is scored on finding the right
-paper, not the passage. The rank of the first matching hit is the query's rank;
-`--limit` (default 20) is the number of hits retrieved and the largest rank that
-counts.
+paper, not the passage. The rank of the first hit that matches any of the
+query's passages is the query's rank; `--limit` (default 20) is the number of
+hits retrieved and the largest rank that counts.
+
+`--split` selects the queries to run: `dev` (the default, and the split of a
+query without `split`), `test` or `all`. Queries keep their position in the
+file, so query 12 is query 12 in every split.
 
 - **recall@k** is the share of answerable queries whose rank is *k* or better.
 - **MRR** (mean reciprocal rank) averages 1/rank over the answerable queries,
-  counting a miss as 0: 1.0 means every answer was the first hit.
-- **nDCG@10** averages 1/log2(1 + rank) over the answerable queries, counting a
-  rank above 10 or a miss as 0. With one relevant answer per query, it rewards rank 1
-  fully, rank 2 with 0.63 and rank 10 with 0.29.
+  counting a miss as 0: 1.0 means every first relevant hit was the first hit.
+- **nDCG@10** (normalised discounted cumulative gain) averages, over the
+  answerable queries, the grades of the passages found in the first 10 hits,
+  each divided by log2(1 + rank), relative to the best possible order of the
+  query's passages. Each passage counts once, at its first hit. With one
+  passage per query it rewards rank 1 fully, rank 2 with 0.63 and rank 10 with
+  0.29; with graded passages it also rewards finding the best passage first.
+- **element@10** is the share of the answerable queries with `element` whose
+  element a relevant hit in the first 10 shows. It is reported only when a query names an
+  element.
 - **latency** is the wall time of each query, embedding, fusion and rerank
   included; the 95th percentile is the nearest rank.
 - **empty answerable** counts the answerable queries that returned no hits,
@@ -508,7 +529,8 @@ counts.
 
 To compare setups, define them as indexes or vectors of one configuration file
 and as profiles over them, and run `index eval --all-profiles`. The [Benchmarks](benchmarks.md#retrieval) page shows
-the evaluation that chose Laboro's defaults.
+the evaluation that chose Laboro's defaults; [Evaluation](evaluation.md) explains
+how to write a query set that tells setups apart.
 
 ## Costs
 

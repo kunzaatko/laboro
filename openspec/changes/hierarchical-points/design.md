@@ -99,7 +99,9 @@ The cache key is the target, model, prompt version and a hash of the inputs (inc
 The answer unit is the chunk, since grouped search returns chunks: the query fields `item_key` or `attachment_key`, `pages` and `contains` keep their meaning, and phase 1's element-level matching goes away. The format gains:
 - **Several relevant passages** per query, each optionally graded (`grade` 1–3, default 1), for nDCG with graded relevance; a query's first relevant hit gives its MRR.
 - **`element`** (optional, e.g. `"equation 3"`, `"figure 2"`): reported separately as the share of queries whose element is in a relevant hit's `matched`.
-- **`split`** (`dev` or `test`, default `dev`) and `index eval --split`: tune on `dev`, confirm on `test`.
+- **`split`** (`dev` or `test`, default `dev`) and `index eval --split` (`dev`, `test` or `all`, default `dev`, so the test queries run only when asked for): tune on `dev`, confirm on `test`.
+
+As built: the first passage stays inline (the former single-target fields), more come as `[[query.relevant]]`; nDCG@10 uses linear gains (the grade) and credits each passage once, at its first hit, so a one-passage query scores `1 / log2(1 + rank)` as before; `element@10` counts relevant hits in the first 10.
 
 A guide in the advanced documentation (`docs/evaluation.md`) covers writing queries from reading the papers rather than from the index, LLM-drafted queries and their bias toward the text's own wording, query kinds and plain-text queries that guard against element prefetches pushing good chunks down, graded labels, the run-to-run noise measured so far (about one query at rank 1), how many queries a difference needs before it means something, ablating one change at a time, and keeping the query file private.
 
