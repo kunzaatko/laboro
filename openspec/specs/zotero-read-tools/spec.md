@@ -41,8 +41,7 @@ Every read tool SHALL return structured output that preserves relevant Zotero ve
 
 At minimum, read-tool outputs SHALL include:
 
-- a short text summary suitable for MCP `content`,
-- structured result data suitable for MCP `structuredContent`,
+- a short text summary in the result,
 - the active library identity,
 - the backend source used for the read,
 - the most relevant Zotero version context available for the response, and
@@ -90,7 +89,7 @@ The tools SHALL reject unknown top-level fields. `zotero_search_items` filters: 
 - **THEN** the tool reads that PDF and names its attachment key in the result
 
 ### Requirement: Read outputs SHALL use a common structured envelope
-Every read tool SHALL return `summary`, `context` (`library.type`, `library.id`, `source`, `library_version` when available), `warnings` and `partial_failures`, and one primary field: `items` plus `page` for `zotero_search_items`, `items` for `zotero_get_items`, `collections` for `zotero_list_collections`, `tags` plus `page` for `zotero_list_tags`, `document` for `zotero_read_document`, whose text is a separate content block.
+Every read tool SHALL return `summary`, `context` (`library.type`, `library.id`, `source`, `library_version` when available), `warnings` and `partial_failures`, and one primary field: `items` plus `page` for `zotero_search_items`, `items` for `zotero_get_items`, `collections` for `zotero_list_collections`, `tags` plus `page` for `zotero_list_tags`, `document` for `zotero_read_document`, whose `text` holds the part's Markdown.
 
 #### Scenario: Caller reads a paginated search result
 - **WHEN** `zotero_search_items` returns one page of matches
@@ -98,7 +97,7 @@ Every read tool SHALL return `summary`, `context` (`library.type`, `library.id`,
 
 #### Scenario: Caller reads an attachment result
 - **WHEN** `zotero_read_document` returns a part
-- **THEN** the output holds the part's text and `summary`, `context`, `document` (attachment key, part, total characters, offset, `next_offset` when cut), `warnings` and `partial_failures`
+- **THEN** the output holds `summary`, `context`, `document` (attachment key, part, total characters, offset, `next_offset` when cut, `text`), `warnings` and `partial_failures`
 
 ### Requirement: Read tools SHALL prefer local reads and fall back to authenticated remote reads
 The system SHALL route Zotero-native read tools through a shared read-service selection policy that selects one backend per request: it prefers a validated enabled local Zotero API path, otherwise selects an authenticated enabled web API path, and fails explicitly when neither usable path exists. It SHALL NOT retry an operation through the alternative backend after the selected backend returns an operation-level error.
@@ -176,3 +175,14 @@ Every accepted read-tool option SHALL be sent to Zotero as a query parameter or 
 #### Scenario: Tags of a collection by prefix
 - **WHEN** `zotero_list_tags` is called with `filters = {"prefix": "ml", "collection_key": "ABCD2345"}`
 - **THEN** the MCP rejects the request as invalid parameters before reading anything
+
+### Requirement: Tool results SHALL be structured content with an output schema
+Every MCP tool SHALL declare an `outputSchema` derived from its result type and SHALL return its result as `structuredContent` conforming to that schema. `content` SHALL hold the same result as one JSON text block; for `zotero_read_document`, that copy SHALL leave out `document.text` and SHALL be followed by the text as a Markdown block.
+
+#### Scenario: Client reads a tool result
+- **WHEN** a tool call succeeds
+- **THEN** `structuredContent` holds the result, it validates against the tool's `outputSchema`, and `content` holds the same result as JSON text
+
+#### Scenario: Client reads a document part
+- **WHEN** `zotero_read_document` returns a part
+- **THEN** `structuredContent.document.text` holds the part's Markdown, and `content` holds the JSON without the text followed by the Markdown
