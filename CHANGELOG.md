@@ -1,5 +1,38 @@
 # Changelog
 
+## [0.13.0](https://github.com/kunzaatko/laboro/compare/v0.12.0...v0.13.0) - 2026-12-20
+
+### Features
+- *(mcp)* [**breaking**] Drop or reject read options Zotero cannot apply by [@kunzaatko](https://github.com/kunzaatko)
+- *(cli)* Brief help, more --json, usage errors exit 2, generated reference by [@kunzaatko](https://github.com/kunzaatko)
+- *(config)* Name the release and replacement of removed keys; add config check by [@kunzaatko](https://github.com/kunzaatko)
+- *(cli)* Add --version, --verbose, --quiet and --color by [@kunzaatko](https://github.com/kunzaatko)
+
+### Bug Fixes
+- *(zotero)* Compile the test-support driver helpers only with that feature by [@kunzaatko](https://github.com/kunzaatko)
+- *(config)* Print the cause of a read or parse error once by [@kunzaatko](https://github.com/kunzaatko)
+
+### Refactoring
+- *(zotero)* Slim the indexing source and read services to what is used by [@kunzaatko](https://github.com/kunzaatko)
+
+### Specifications
+- Archive cli-global-options, cli-surface, config-check and honour-read-options by [@kunzaatko](https://github.com/kunzaatko)
+- Propose cli-surface by [@kunzaatko](https://github.com/kunzaatko)
+- Archive search-filters and hierarchical-points by [@kunzaatko](https://github.com/kunzaatko)
+
+### Documentation
+- Add a troubleshooting page and mention config check by [@kunzaatko](https://github.com/kunzaatko)
+
+### Build and CI
+- Add cargo-deny, Dependabot and a pull request template by [@kunzaatko](https://github.com/kunzaatko)
+- Run lint and unit tests on pushes to trunk by [@kunzaatko](https://github.com/kunzaatko)
+
+### Maintenance
+- *(github)* Add bug report and feature request issue forms by [@kunzaatko](https://github.com/kunzaatko)
+
+### Spec
+- Propose config-check by [@kunzaatko](https://github.com/kunzaatko)
+
 ## [0.12.0](https://github.com/kunzaatko/laboro/compare/v0.11.0...v0.12.0) - 2026-12-20
 
 ### Features
