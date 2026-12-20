@@ -99,6 +99,17 @@ Each prefetch's `candidates` is its quota: a small one keeps element matches
 from crowding out passages on questions about prose. Profiles without element
 vectors are unchanged and their hits have no `matched`.
 
+A figure can also be found by its image: a `type = "image"` figure vector
+(through an embedding endpoint with `image = true`, see
+[Configuration](configuration.md#embedding-endpoints-vectors-and-indexes))
+embeds the figure's crop, and its prefetch matches the query, embedded as text
+by the same model, against it. It groups like any element vector. Prefetch it
+instead of the figure's text vector, not next to it: fusion adds the two ranks
+of the same figure point, which pushes figures above the passages of every
+other question (see [Benchmarks](benchmarks.md#figure-image-vectors)). On the
+evaluation set, whose figures have captions and descriptions, it gained
+nothing over the text vector.
+
 ### Two-step search
 
 `documents = { vector = "paper", candidates = 10 }` first searches the item
@@ -110,32 +121,43 @@ vector's endpoint differs).
 
 ### Rerank
 
-`[rerankers.NAME]` is a rerank endpoint with the Cohere request shape
-(`POST {base_url}/rerank`), which Cohere, Jina, Voyage, vLLM, Infinity and
-llama.cpp's `llama-server --reranking` accept:
+`[rerankers.NAME]` is a rerank endpoint, `POST {base_url}/rerank`. `api`
+says its shape: `cohere` (the default: `query` and `documents` in,
+`results[].relevance_score` out), which Cohere, OpenRouter, Jina, Voyage,
+vLLM, Infinity and llama.cpp's `llama-server --reranking` accept, or `tei`
+(`query` and `texts` in, a bare list of `{index, score}` out), Hugging Face
+Text Embeddings Inference:
 
 ```toml
 [rerankers.bge]
 base_url = "http://127.0.0.1:8080/v1"
 model = "bge-reranker-v2-m3"
 concurrency = 1            # requests in flight
-# api_key_env = "COHERE_API_KEY"
+# api = "tei"              # for Text Embeddings Inference
 # price = { searches = 2.0 }   # see Costs in Indexing; a request without reported units is one search
+
+[rerankers.cohere]         # Cohere Rerank through OpenRouter: the query and the candidates' text go to the provider
+base_url = "https://openrouter.ai/api/v1"
+model = "cohere/rerank-5-fast"
+api_key_env = "OPENROUTER_API_KEY"
+price = { input = 0.02 }   # OpenRouter also reports what it charged
 ```
 
 A profile's `rerank = { reranker = "bge", candidates = 50 }` fetches
 `candidates` hits, sends their text to the reranker and returns the best by its
 relevance score. `text` chooses what the reranker reads, in order, from
 `title`, `abstract`, `headings`, `element_descriptions` (the descriptions of
-the chunk's equations, figures and tables, when enriched with the `elements`
-target) and `text` (default `title`, `headings`, `text`). It always reads
+the chunk's equations, figures and tables, when enriched by their targets)
+and `text` (default `title`, `headings`, `text`). It always reads
 passages or papers: in a profile that searches elements, the chunks they
 belong to. A reranker reads every candidate in full, so it adds latency in
 proportion to `candidates`: with `bge-reranker-v2-m3` (4-bit) in
-`llama-server` on a laptop, 50 candidates took about 8 seconds per query. On
-the evaluation set it raised recall@1 from 0.69 to 0.81 (see
-[Benchmarks](benchmarks.md#retrieval-profiles)), so it pays off where a slow,
-precise answer is worth it.
+`llama-server` on a laptop, 50 candidates took about 8 seconds per query; Cohere
+Rerank 5 through OpenRouter took about 0.7–0.8 seconds. On the evaluation set
+the local reranker raised recall@1 from 0.69 to 0.81, and Cohere Rerank 5 Pro
+from about 0.63 to 0.98, with element descriptions in its text (see
+[Benchmarks](benchmarks.md#rerank)), so it pays off where a precise answer is
+worth a second and a hosted provider.
 
 ### Relevance threshold
 
@@ -224,7 +246,7 @@ Each hit has:
 - `matched`: in a profile that searches equations, figures or tables, those of
   the chunk that matched the query: `kind`, `labels`, `content` (the LaTeX, one
   equation per line, the caption, or the table), `description` (when enriched
-  with the `elements` target), `page`, and for figures and tables the `image`
+  by the target of its kind), `page`, and for figures and tables the `image`
   resource URI;
 - `references`: equations, figures and tables elsewhere in the document that the
   text cites ("Eq. (3)", "Figure 2"), with their LaTeX or caption and page;

@@ -28,3 +28,20 @@ An index with an element-level vector SHALL hold one point per display-equation 
 #### Scenario: Grouping key
 - **WHEN** an equation of chunk 4 is indexed
 - **THEN** its `index.chunk_id` equals the point ID of chunk 4, computed without a lookup
+
+## MODIFIED Requirements
+
+### Requirement: Points SHALL record the usage that produced them
+`index.usage` SHALL hold, per dense vector of the point, `{tokens?, image_tokens?, cost?}`, and for an enriched chunk `enrichment: {TARGET: {input_tokens, output_tokens, cached_input_tokens?, cache_write_tokens?, cost?}}`, per target that enriched the chunk or its elements. A request's tokens SHALL be split over its inputs by character length; `cost` SHALL appear only when reported. Cache hits SHALL record the cached usage. Unknown usage SHALL be absent, not zero.
+
+#### Scenario: Batch attribution
+- **WHEN** one embedding request for three texts of 100, 100 and 200 characters reports 40 tokens
+- **THEN** the three points record 10, 10 and 20 tokens for that vector
+
+#### Scenario: Cache hit
+- **WHEN** a point's vector comes from the embedding cache
+- **THEN** its `index.usage` records the tokens stored with the cache entry
+
+#### Scenario: Element descriptions
+- **WHEN** a chunk's context note and the description of its one figure were generated
+- **THEN** its `index.usage.enrichment` holds a `context` and a `figures` entry

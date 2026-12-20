@@ -93,8 +93,8 @@ it, and sends the MinerU key only to the configured MinerU server.
 | `[zotero].api_key_env` | `ZOTERO_API_KEY` | web reads and web writes |
 | `[mineru].api_key_env` | none | a MinerU server behind a bearer token |
 | `[embeddings.NAME].api_key_env` | none | hosted embedding endpoints, e.g. `OPENAI_API_KEY` |
-| `[rerankers.NAME].api_key_env` | none | hosted rerankers, e.g. `COHERE_API_KEY` |
-| `[enrichment].api_key_env` | none | hosted chat endpoints |
+| `[rerankers.NAME].api_key_env` | none | hosted rerankers, e.g. `OPENROUTER_API_KEY` |
+| `[models.NAME].api_key_env` | none | hosted chat models (enrichment) |
 | `[qdrant].api_key_env` | none | Qdrant Cloud or a secured server |
 
 ### Example: a test profile next to your library
@@ -128,7 +128,9 @@ letters, digits, `-` and `_`.
   size, sent to the endpoint, which must return vectors of that size),
   `batch_size`,
   `concurrency` (requests in flight to this endpoint), `query_prefix`,
-  `document_prefix`, `api_key_env` and `price = { input = … }` (see
+  `document_prefix`, `api_key_env`, `image` (`true` when the endpoint also
+  embeds images, for `type = "image"` vectors; default `false`) and
+  `price = { input = …, image = … }` (per million text and image tokens; see
   [Costs](indexing.md#costs)). Several vectors can share one endpoint; each
   endpoint has one request limit, however many vectors and indexes use it.
 - **`[vectors.NAME]`** is one named vector of a point: what text is embedded and
@@ -138,21 +140,24 @@ letters, digits, `-` and `_`.
       vector from the text, with `language` (a lowercase Snowball language,
       default `english`, or `"none"` for no stemming and no stopwords) and
       `stopwords` (extra words to ignore; the default is a list of LaTeX markup
-      commands such as `mathbf` and `left`).
+      commands such as `mathbf` and `left`). `type = "image"` (with
+      `level = "figure"` and an `embedding` whose endpoint has `image = true`)
+      embeds each figure's image from the MinerU result; the query is embedded
+      as text by the same endpoint. It takes no text keys.
     - `level = "chunk"` composes the text from a chunk: `context` lists the
       lines put before the chunk text (`title`, `abstract`, `headings`,
       `enrichment`, `element_descriptions`, `references`, always in this order;
       default none), and `blocks` keeps only these MinerU block types of the
       chunk (default all kept types). `element_descriptions` adds one line per
-      described equation, figure and table of the chunk (enrichment target
-      `elements`).
+      described equation, figure and table of the chunk (enrichment targets
+      `equations`, `figures` and `tables`).
     - `level = "equation"`, `"figure"` or `"table"` gives one point per run of
       consecutive display equations, figure (MinerU `image` and `chart`
       blocks, panels joined with their labelled caption) or table of a PDF,
       linked to the chunk that holds it: `parts` lists what of the element is
       embedded, in the given order (`content`: the LaTeX, the captions, or the
       table with its caption; `description`: its LLM description from the
-      enrichment target `elements`; default `["content", "description"]`), and
+      enrichment target of its kind; default `["content", "description"]`), and
       `context` the lines before it (`title`, `abstract`, `headings`, and
       `preceding`, the sentence before the element in its chunk, at most 300
       characters; default none). A dense equation vector must include
@@ -168,6 +173,13 @@ letters, digits, `-` and `_`.
   across indexes) and `vectors`, the vectors every point of it carries (those of
   the point's level). `chunking` overrides `[chunking]` keys for this index, for
   example `chunking = { target_chars = 1000 }`.
+
+!!! note "Hosted endpoints see your papers"
+    An embedding endpoint, chat model or reranker on a provider's server
+    receives what it works on: the text of your papers' chunks and elements,
+    their figures for image vectors and vision models, and your queries. Use
+    local endpoints (Ollama, a local reranker) for papers that must not leave
+    your machine.
 
 `index sync` writes every index (or those given with `--index`). It parses
 each PDF once, chunks and enriches it once per distinct chunking, and embeds a
@@ -186,8 +198,9 @@ points there. Changing any of these changes the fingerprints, so the next
 - the definition of a chunk- or element-level vector of the index: its
   type, `context`, `blocks`, `parts`, BM25 `language` and `stopwords`, or its
   endpoint's `api`, `base_url`, `model`, `dimensions` or `document_prefix`;
-- the enrichment endpoint, model, `targets` or `window_chars`, when enrichment
-  is on;
+- an enabled enrichment target, or its model's `base_url`, `model` or
+  `reasoning_effort`, or its `window_chars`; for `figures`, whether the model
+  has `vision`;
 - a new Laboro version that changes the chunker or the payload.
 
 Document points have their own fingerprint, over the document-level vectors and
@@ -222,9 +235,10 @@ one index) and compare retrieval profiles over them with
 | `[embeddings.NAME]` | embedding endpoints: URL, model, prefixes, request limit | [above](#embedding-endpoints-vectors-and-indexes) |
 | `[vectors.NAME]` | dense or BM25 vectors of chunks, equations, figures, tables or items, and what text each embeds | [above](#embedding-endpoints-vectors-and-indexes), [Chunking](chunking.md#what-is-embedded) |
 | `[indexes.NAME]` | Qdrant collections, their vectors and chunking overrides | [above](#embedding-endpoints-vectors-and-indexes) |
-| `[enrichment]` | optional LLM annotations; off unless present; prices of uncached, cached and cache-write prompt tokens | [Enrichment](chunking.md#enrichment), [Costs](indexing.md#costs) |
+| `[models.NAME]` | chat models: URL, model, `vision`, `reasoning_effort`, request limit, timeout, prices of input, output, cached and cache-write tokens | [Enrichment](chunking.md#enrichment), [Costs](indexing.md#costs) |
+| `[enrichment.TARGET]` | optional LLM annotations per target (`context`, `equations`, `figures`, `tables`): the model and the text window; off without any | [Enrichment](chunking.md#enrichment) |
 | `[qdrant]` | the Qdrant gRPC URL, the REST URL `index status` reads collection sizes from (default: the gRPC host on port 6333) and the API key variable | [Indexing](indexing.md#index-status) |
-| `[rerankers.NAME]` | rerank endpoints (Cohere-style `/rerank`) and their default relevance threshold | [Search](search.md#relevance-threshold) |
+| `[rerankers.NAME]` | rerank endpoints (`/rerank`, `api = "cohere"` or `"tei"`) and their default relevance threshold | [Search](search.md#rerank) |
 | `[retrieval]`, `[retrieval.NAME]` | retrieval profiles and the default one; fusion weights and threshold overrides | [Search](search.md#retrieval-profiles) |
 | `[translator]` | the Zotero translation server URL, lookup timeout and concurrency | [Adding and enriching items](items.md#the-translation-server) |
 | `[usage]` | whether the usage log is written (costs are in US dollars) | [Indexing](indexing.md#costs) |

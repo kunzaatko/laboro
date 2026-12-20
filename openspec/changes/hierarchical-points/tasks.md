@@ -16,20 +16,20 @@
 - [x] 3.2 Equation runs and `labels` (D5); context part `preceding`; dense equation vectors require a `description` part (D6).
 - [x] 3.3 Grouped search: groups by `index.chunk_id` (in Laboro, see D7 as built), parent fetch, `matched` on chunk hits, `group_by_item` after grouping; remove standalone element hits.
 - [x] 3.4 Rerank text part `element_descriptions`.
-- [ ] 3.5 Measure: hybrid chunk profile against the same plus equation, figure and table prefetches, grouped, with and without rerank. Without rerank measured (Phase 3 results); rerank open: no local reranker was available.
+- [x] 3.5 Measure: hybrid chunk profile against the same plus equation, figure and table prefetches, grouped, with and without rerank. Without rerank: Phase 3 results; with Cohere Rerank 5 Pro and Fast through OpenRouter: Rerank results.
 
 ## 4. Enrichment per target (D8–D9)
 
-- [ ] 4.1 `[models.*]` chat endpoints; `[enrichment.TARGET]` tables; remove the flat `[enrichment]` keys and the chunk-level `equations`, `tables`, `figures` targets.
-- [ ] 4.2 Prompts per element kind; vision input for figures; cache key and fingerprint per target (D9).
-- [ ] 4.3 Measure: descriptions folded into chunks and in element points, against phase 3.
+- [x] 4.1 `[models.*]` chat endpoints; `[enrichment.TARGET]` tables; remove the flat `[enrichment]` keys and the chunk-level `equations`, `tables`, `figures` targets.
+- [x] 4.2 Prompts per element kind; vision input for figures; cache key and fingerprint per target (D9).
+- [x] 4.3 Measure: descriptions folded into chunks and in element points, against phase 3 (Phase 4 results; `deepseek-v4.1-flash`, figures also `glm-5.3-flash`).
 
 ## 5. Figure image vectors and rerankers (D3, D10)
 
-- [ ] 5.1 Verify OpenRouter's embeddings image input and rerank response; `image = true` on embedding endpoints; `type = "image"` figure vectors.
-- [ ] 5.2 Reranker `api` = `cohere` | `tei` response shapes.
-- [ ] 5.3 Measure: figure image vectors on figure queries; local reranker against Cohere through OpenRouter.
+- [x] 5.1 Verify OpenRouter's embeddings image input and rerank response; `image = true` on embedding endpoints; `type = "image"` figure vectors.
+- [x] 5.2 Reranker `api` = `cohere` | `tei` response shapes.
+- [ ] 5.3 Measure: figure image vectors on figure queries; local reranker against Cohere through OpenRouter. Image vectors and Cohere through OpenRouter measured (Phase 5 results, Rerank results); the local reranker is open: none is installed.
 
 ## 6. Each phase
 
-- [ ] 6.1 Spec deltas updated to the phase as built; docs (configuration with the privacy note, search, benchmarks); `just format`, clippy, `just test`, `just docs-build`, `openspec validate hierarchical-points --strict`.
+- [x] 6.1 Spec deltas updated to the phase as built; docs (configuration with the privacy note, search, benchmarks); `just format`, clippy, `just test`, `just docs-build`, `openspec validate hierarchical-points --strict`.
