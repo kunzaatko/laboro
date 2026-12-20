@@ -369,6 +369,9 @@ fn describe(vector: &VectorConfig) -> String {
             let parts: Vec<&str> = parts.iter().map(|part| part.as_str()).collect();
             context(format!("{kind}, {}: {}", level.as_str(), parts.join(", ")), lines)
         }
+        Composition::Image {
+            level,
+        } => format!("{kind}, {}: image", level.as_str()),
     }
 }
 

@@ -162,6 +162,16 @@ impl MineruCache {
     }
 }
 
+/// A result image as a `data:` URL, when it is in a format embedding and chat endpoints read
+/// (JPEG, PNG, GIF, WebP) and not empty.
+pub(crate) fn image_data_url(name: &str, bytes: &[u8]) -> Option<String> {
+    use base64::Engine as _;
+    let mime = crate::zotero::service::mime_type_from_extension(name);
+    let readable = matches!(mime, "image/jpeg" | "image/png" | "image/gif" | "image/webp");
+    (readable && !bytes.is_empty())
+        .then(|| format!("data:{mime};base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes)))
+}
+
 /// Entries and bytes of a cache directory.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
 pub(crate) struct Usage {

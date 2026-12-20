@@ -345,6 +345,9 @@ fn composition(profiles: &Profiles, vector: &str) -> String {
             let parts: Vec<&str> = parts.iter().map(|part| part.as_str()).collect();
             with_lines(format!("the {} of each {}", parts.join(" and "), level.as_str()), context)
         }
+        Composition::Image {
+            level,
+        } => format!("the image of each {} (the query is embedded as text)", level.as_str()),
     };
     format!("`{vector}` ({}-level, {kind}): {what}", config.level().as_str())
 }

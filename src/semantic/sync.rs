@@ -168,9 +168,10 @@ impl Settings<'_> {
     }
 
     /// Whether processing a target needs its result's images: figures described by a vision
-    /// model.
+    /// model or embedded by an image vector.
     fn needs_images(&self) -> bool {
         self.enrichment.is_some_and(EnrichmentConfig::needs_images)
+            || self.indexes.iter().any(|index| self.profiles.vectors_of(index).any(VectorConfig::is_image))
     }
 
     /// The definitions of the index's attachment-level vectors: the attachment fingerprint's input.
@@ -1135,17 +1136,42 @@ impl Vectors<'_> {
         };
         let endpoint = self.settings.profiles.embeddings.get(embedding).context("undefined embedding endpoint")?;
         let client = self.embedders.get(embedding).with_context(|| format!("no client for embeddings.{embedding}"))?;
+        // An image vector's inputs are data URLs, embedded without the document prefix.
+        let (images, prefix) = (vector.is_image(), endpoint.document_prefix.as_str());
         let texts: Vec<Vec<String>> = groups
             .iter()
-            .map(|group| group.iter().flatten().map(|text| format!("{}{text}", endpoint.document_prefix)).collect())
+            .map(|group| {
+                group
+                    .iter()
+                    .flatten()
+                    .map(|text| {
+                        if images {
+                            text.clone()
+                        } else {
+                            format!("{prefix}{text}")
+                        }
+                    })
+                    .collect()
+            })
             .collect();
         let vector_id = embedding_cache::vector_id(&endpoint.identity());
-        let (entries, spent) = embed_cached(self.cache, &vector_id, client, texts, progress).await?;
+        let (entries, spent) = embed_cached(self.cache, &vector_id, client, texts, images, progress).await?;
         let values = groups
             .into_iter()
             .zip(entries)
             .map(|(group, entry)| {
-                let mut computed = entry.vectors.into_iter().zip(entry.usage);
+                let mut computed = entry.vectors.into_iter().zip(entry.usage.into_iter().map(|usage| {
+                    // The cache keeps one token count; an image vector's are image tokens.
+                    if images {
+                        VectorUsage {
+                            tokens: None,
+                            image_tokens: usage.tokens.or(usage.image_tokens),
+                            cost: usage.cost,
+                        }
+                    } else {
+                        usage
+                    }
+                }));
                 group
                     .into_iter()
                     .map(|text| {
@@ -1158,14 +1184,15 @@ impl Vectors<'_> {
     }
 }
 
-/// Dense vectors and their usage for each group of texts: from the cache, else from the endpoint
-/// (one batched call for every missing group), then cached; with what the call spent. A cache
-/// write failure only costs a later call.
+/// Dense vectors and their usage for each group of texts (of image data URLs when `images`): from
+/// the cache, else from the endpoint (one batched call for every missing group), then cached; with
+/// what the call spent. A cache write failure only costs a later call.
 async fn embed_cached(
     cache: &EmbeddingCache,
     vector_id: &str,
     client: &EmbeddingClient,
     groups: Vec<Vec<String>>,
+    images: bool,
     progress: &(dyn Fn(Batch) + Sync),
 ) -> anyhow::Result<(Vec<Entry>, Tally)> {
     let ids: Vec<String> = groups.iter().map(|group| embedding_cache::content_id(group)).collect();
@@ -1196,7 +1223,11 @@ async fn embed_cached(
         return Ok((lookup.into_iter().flatten().collect(), Tally::default()));
     }
     let texts: Vec<String> = missing.iter().flat_map(|at| groups[*at].iter().cloned()).collect();
-    let embedded = client.embed_with(&texts, progress).await?;
+    let embedded = if images {
+        client.embed_images(&texts, progress).await?
+    } else {
+        client.embed_with(&texts, progress).await?
+    };
     let mut fresh = embedded.vectors.into_iter().zip(embedded.shares);
     let mut results = lookup;
     let mut written = Vec::new();
@@ -1338,8 +1369,9 @@ impl Composer<'_> {
                 }
             };
             for index in members {
-                let points =
-                    self.points(id, index, &chunks, &enrichment_usage, producer_version.as_deref(), target).await;
+                let points = self
+                    .points(id, index, &chunks, images, &enrichment_usage, producer_version.as_deref(), target)
+                    .await;
                 results.push((index, points));
             }
         }
@@ -1348,13 +1380,16 @@ impl Composer<'_> {
 
     /// One index's points for a target: a point per chunk and per element (equation, figure,
     /// table) that one of the index's vectors embeds; one whose every vector selects nothing gets
-    /// no point. `enrichment` is what each chunk's enrichment cost (empty without enrichment); a
-    /// chunk's element descriptions count for it.
+    /// no point. `images` are the result's images, for image vectors. `enrichment` is what each
+    /// chunk's enrichment cost (empty without enrichment); a chunk's element descriptions count
+    /// for it.
+    #[allow(clippy::too_many_arguments)]
     async fn points(
         &self,
         id: TargetId,
         index: &IndexAction,
         chunks: &[Chunk],
+        images: &BTreeMap<String, Vec<u8>>,
         enrichment: &[BTreeMap<Target, EnrichmentUsage>],
         producer_version: Option<&str>,
         target: &TargetContext<'_>,
@@ -1378,6 +1413,7 @@ impl Composer<'_> {
                 .iter()
                 .map(|source| match source {
                     Source::Chunk(chunk) => vector.chunk_text(title, abstract_note, chunk),
+                    Source::Element(_, element) if vector.is_image() => vector.image_input(element, images),
                     Source::Element(chunk, element) => vector.element_text(title, abstract_note, chunk, element),
                 })
                 .collect();

@@ -53,10 +53,21 @@ document_prefix = ""                   # Qwen3: leave empty; nomic-embed-text: "
 dimensions = 1024                      # required: the vector size, sent to the endpoint
 # api_key_env = "OPENAI_API_KEY"
 # price = { input = 0.02 }            # US dollars per million tokens; default: unpriced (cost unknown)
+# image = false                        # true: the endpoint also embeds images, for type = "image" vectors
+#
+# A hosted endpoint that embeds text and images. Hosted endpoints receive your
+# papers' text (and, for image vectors, their figures).
+# [embeddings.cohere]
+# base_url = "https://openrouter.ai/api/v1"
+# model = "cohere/embed-5-fast"
+# dimensions = 1024
+# image = true
+# api_key_env = "OPENROUTER_API_KEY"
+# price = { input = 0.08, image = 0.40 }  # `image`: per million image tokens; default: `input`
 
 # Vectors, by name: what is embedded, at which level, and how.
 [vectors.body]                         # the chunk text with context lines, embedded densely
-type = "dense"                         # dense | bm25
+type = "dense"                         # dense | bm25 | image
 level = "chunk"                        # chunk | document | equation | figure | table
 embedding = "qwen3"                    # dense only: an [embeddings.NAME]
 context = ["title", "headings", "enrichment"]  # also: "abstract", "references", "element_descriptions"; default: none
@@ -83,7 +94,7 @@ fields = ["title", "abstractNote", "tags"]  # Zotero fields, plus "creators" and
 # type = "dense"
 # level = "equation"                   # equation | figure | table
 # embedding = "qwen3"
-# parts = ["description", "content"]   # in this order; the description (enrichment target "elements") and the
+# parts = ["description", "content"]   # in this order; the description (an [enrichment.TARGET]) and the
 #                                      # LaTeX, caption or table; default: both. Dense equation vectors need "description"
 # context = ["headings", "preceding"]  # also: "title", "abstract"; "preceding": the sentence before the element
 # [vectors.equation_keywords]          # BM25 may index the LaTeX alone
@@ -95,6 +106,10 @@ fields = ["title", "abstractNote", "tags"]  # Zotero fields, plus "creators" and
 # level = "figure"
 # embedding = "qwen3"
 # context = ["title", "headings"]
+# [vectors.figure_images]              # the figure's image, through an endpoint with image = true
+# type = "image"
+# level = "figure"
+# embedding = "cohere"
 
 # Indexes, by name: one Qdrant collection each, with a fixed set of vectors.
 # Changing an index's vectors needs `laboro index rebuild --index NAME`.
@@ -147,16 +162,23 @@ url = "http://localhost:6334"          # gRPC; collections are named by [indexes
 # rest_url = "http://localhost:6333"   # REST, for the collection sizes in `index status`; default: url's host on port 6333
 # api_key_env = "QDRANT_API_KEY"       # sent to both
 
-# Optional rerankers, by name: a Cohere-style POST {base_url}/rerank endpoint
-# (Cohere, Jina, Voyage, vLLM, llama.cpp --reranking, Infinity, TEI).
+# Optional rerankers, by name: a POST {base_url}/rerank endpoint.
 # [rerankers.bge]
-# api = "cohere"
+# api = "cohere"                       # cohere: Cohere, OpenRouter, Jina, Voyage, vLLM, llama.cpp, Infinity;
+#                                      # tei: Hugging Face Text Embeddings Inference
 # base_url = "http://localhost:8080/v1"
 # model = "bge-reranker-v2-m3"
 # concurrency = 4
 # api_key_env = "RERANK_API_KEY"
 # price = { searches = 2.0, input = 0.05 }  # US dollars per thousand searches and per million tokens; set either or both
 # min_relevance = 0.3                  # drop reranked hits scoring below it (profiles may override); default: none
+#
+# A hosted reranker. Hosted rerankers receive the query and the candidates' text.
+# [rerankers.cohere]
+# base_url = "https://openrouter.ai/api/v1"
+# model = "cohere/rerank-5-fast"
+# api_key_env = "OPENROUTER_API_KEY"
+# price = { input = 0.02 }
 
 # Retrieval profiles, by name: how `zotero_semantic_search` and `laboro index
 # search` query an index. The MCP client chooses one by its description.

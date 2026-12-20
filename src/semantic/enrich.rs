@@ -25,7 +25,6 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use base64::Engine as _;
 use futures::{StreamExt as _, TryStreamExt as _, stream};
 use reqwest::Url;
 use secrecy::{ExposeSecret, SecretString};
@@ -270,11 +269,11 @@ impl Item {
     }
 }
 
-/// An image sent with a prompt: its MIME type and bytes.
-#[derive(Debug, Clone, Copy)]
+/// An image sent with a prompt: its bytes (hashed into the cache key) and its data URL.
+#[derive(Debug, Clone)]
 struct Image<'a> {
-    mime: &'static str,
     bytes: &'a [u8],
+    url: String,
 }
 
 impl Enricher {
@@ -377,15 +376,16 @@ impl Enricher {
                         (prompt, image)
                     }
                 };
-                let key = cache_key(target, config, &input, image);
+                let key = cache_key(target, config, &input, image.as_ref());
                 let result = match self.cache.get(&key).await? {
                     Some(cached) => {
                         progress.reused(id, Lane::Enrich, 1);
                         (item, cached, None)
                     }
                     None => {
-                        let (output, reported) =
-                            client.complete(target, &input, image, &|| progress.working(id, Lane::Enrich, 1)).await?;
+                        let (output, reported) = client
+                            .complete(target, &input, image.as_ref(), &|| progress.working(id, Lane::Enrich, 1))
+                            .await?;
                         let cached = Cached {
                             output,
                             usage: EnrichmentUsage::of(&reported),
@@ -437,7 +437,7 @@ impl Enricher {
 /// The cache key of one output. Field order is the canonical JSON order (alphabetical); the
 /// optional fields are absent when unset, so a `context` key without them is the key earlier
 /// versions wrote.
-fn cache_key(target: Target, config: &TargetConfig, input: &str, image: Option<Image<'_>>) -> String {
+fn cache_key(target: Target, config: &TargetConfig, input: &str, image: Option<&Image<'_>>) -> String {
     let mut canonical = json!({
         "base_url": config.model.base_url.as_str(),
         "input": input,
@@ -458,11 +458,10 @@ fn cache_key(target: Target, config: &TargetConfig, input: &str, image: Option<I
 /// The image of a figure or table, when the result ZIP holds it in a format chat endpoints read.
 fn image_of<'a>(element: &Element, images: &'a BTreeMap<String, Vec<u8>>) -> Option<Image<'a>> {
     let name = element.image.as_deref()?;
-    let mime = crate::zotero::service::mime_type_from_extension(name);
-    let bytes = images.get(name).filter(|bytes| !bytes.is_empty())?;
-    matches!(mime, "image/jpeg" | "image/png" | "image/gif" | "image/webp").then_some(Image {
-        mime,
+    let bytes = images.get(name)?;
+    Some(Image {
         bytes,
+        url: crate::semantic::cache::image_data_url(name, bytes)?,
     })
 }
 
@@ -473,7 +472,7 @@ impl ChatClient {
         &self,
         target: Target,
         input: &str,
-        image: Option<Image<'_>>,
+        image: Option<&Image<'_>>,
         sent: &(dyn Fn() + Sync),
     ) -> Result<(String, Reported), EnrichError> {
         let _slot = self
@@ -495,20 +494,17 @@ impl ChatClient {
         }
     }
 
-    fn body(&self, target: Target, input: &str, image: Option<Image<'_>>) -> Value {
+    fn body(&self, target: Target, input: &str, image: Option<&Image<'_>>) -> Value {
         let system = match target {
             Target::Context => CONTEXT_SYSTEM_PROMPT,
             Target::Equations | Target::Figures | Target::Tables => ELEMENT_SYSTEM_PROMPT,
         };
         let user = match image {
             None => json!(input),
-            Some(image) => {
-                let data = base64::engine::general_purpose::STANDARD.encode(image.bytes);
-                json!([
-                    {"type": "text", "text": input},
-                    {"type": "image_url", "image_url": {"url": format!("data:{};base64,{data}", image.mime)}},
-                ])
-            }
+            Some(image) => json!([
+                {"type": "text", "text": input},
+                {"type": "image_url", "image_url": {"url": image.url}},
+            ]),
         };
         let mut body = json!({
             "model": self.model.model,
@@ -1177,15 +1173,13 @@ mod tests {
         assert_eq!(key, cache_key(Target::Context, context, "input", None));
         assert_ne!(key, cache_key(Target::Figures, context, "input", None));
         assert_ne!(key, cache_key(Target::Context, context, "other", None));
-        let image = |bytes: &'static [u8]| {
-            Some(Image {
-                mime: "image/png",
-                bytes,
-            })
+        let image = |bytes: &'static [u8]| Image {
+            bytes,
+            url: String::new(),
         };
-        let with_image = cache_key(Target::Context, context, "input", image(b"a"));
+        let with_image = cache_key(Target::Context, context, "input", Some(&image(b"a")));
         assert_ne!(key, with_image);
-        assert_ne!(with_image, cache_key(Target::Context, context, "input", image(b"b")), "the image bytes count");
+        assert_ne!(with_image, cache_key(Target::Context, context, "input", Some(&image(b"b"))), "the bytes count");
         let mut changed = context.clone();
         changed.window_chars = 10;
         assert_ne!(key, cache_key(Target::Context, &changed, "input", None));

@@ -1181,6 +1181,28 @@ mod tests {
             },
             "parts keep their order; context lines have a fixed one"
         );
+
+        let images = "[embeddings.img]\nmodel = \"m\"\ndimensions = 4\nimage = true\n";
+        let pictures =
+            with_base(&format!("{images}[vectors.pic]\ntype = \"image\"\nlevel = \"figure\"\nembedding = \"img\"\n"))
+                .expect("an image vector");
+        assert_eq!(
+            pictures.profiles().vectors["pic"].composition,
+            Composition::Image {
+                level: Level::Figure,
+            }
+        );
+        for (body, needles) in [
+            ("type = \"image\"\nlevel = \"figure\"\nembedding = \"e\"", &["embeddings.e", "image = true"][..]),
+            ("type = \"image\"\nlevel = \"table\"\nembedding = \"img\"", &["vectors.v.level", "figure"]),
+            ("type = \"image\"\nlevel = \"figure\"", &["vectors.v.embedding"]),
+            (
+                "type = \"image\"\nlevel = \"figure\"\nembedding = \"img\"\nparts = [\"description\"]",
+                &["vectors.v.parts"],
+            ),
+        ] {
+            rejected(&format!("{images}{}", vector(body)), needles);
+        }
     }
 
     #[test]

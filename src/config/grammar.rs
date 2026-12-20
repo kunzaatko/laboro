@@ -206,6 +206,9 @@ pub(crate) struct EmbeddingRaw {
     /// Prepended to document texts before embedding (instruction-tuned models).
     #[serde(default)]
     pub(crate) document_prefix: String,
+    /// Whether the endpoint embeds images (`type = "image"` vectors).
+    #[serde(default)]
+    pub(crate) image: bool,
     /// Reporting only.
     #[serde(default)]
     pub(crate) price: Option<EmbeddingPriceRaw>,
@@ -217,6 +220,9 @@ pub(crate) struct EmbeddingRaw {
 pub(crate) struct EmbeddingPriceRaw {
     #[serde(default)]
     pub(crate) input: Option<f64>,
+    /// Per million image tokens; default: the input price.
+    #[serde(default)]
+    pub(crate) image: Option<f64>,
 }
 
 /// `[vectors.NAME].type`.
@@ -225,6 +231,8 @@ pub(crate) struct EmbeddingPriceRaw {
 pub(crate) enum VectorTypeRaw {
     Dense,
     Bm25,
+    /// A dense vector of a figure's image, through an endpoint with `image = true`.
+    Image,
 }
 
 /// One `[vectors.NAME]`: what one named vector holds. Level-specific keys are checked during

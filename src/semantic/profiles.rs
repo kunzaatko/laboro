@@ -246,6 +246,11 @@ pub(crate) enum Composition {
         /// Context lines (title, abstract, headings, preceding), sorted and distinct.
         context: Vec<ContextPart>,
     },
+    /// An element's image, embedded by an endpoint that takes images (`type = "image"`).
+    Image {
+        /// `figure`.
+        level: Level,
+    },
 }
 
 /// One `[vectors.NAME]`.
@@ -268,8 +273,33 @@ impl VectorConfig {
             Composition::Element {
                 level,
                 ..
+            }
+            | Composition::Image {
+                level,
             } => level,
         }
+    }
+
+    /// Whether the vector embeds images rather than text.
+    pub(crate) const fn is_image(&self) -> bool {
+        matches!(self.composition, Composition::Image { .. })
+    }
+
+    /// The input of an image vector for `element`: its image from the result ZIP's `images` as a
+    /// data URL. `None` when the vector is not an image vector of the element's level or the
+    /// element has no readable image.
+    pub(crate) fn image_input(&self, element: &Element, images: &BTreeMap<String, Vec<u8>>) -> Option<String> {
+        let Composition::Image {
+            level,
+        } = &self.composition
+        else {
+            return None;
+        };
+        if *level != Level::of_element(element.kind) {
+            return None;
+        }
+        let name = element.image.as_deref()?;
+        crate::semantic::cache::image_data_url(name, images.get(name)?)
     }
 
     /// The text of a chunk vector for `chunk`: its context lines in fixed order (title, abstract,
@@ -551,6 +581,9 @@ impl Profiles {
                 "parts": parts.iter().map(|part| part.as_str()).collect::<Vec<_>>(),
                 "context": context.iter().map(|part| part.as_str()).collect::<Vec<_>>(),
             }),
+            Composition::Image {
+                level,
+            } => json!({"name": vector.name, "level": level.as_str(), "input": "image"}),
         };
         let kind = match &vector.kind {
             VectorKind::Dense {
@@ -750,6 +783,35 @@ mod tests {
             Some("A Paper\nEquation (3): Sets x to y.\n\nBody text.\n\n$$x = y$$"),
             "one line per described element"
         );
+    }
+
+    #[test]
+    fn image_vectors_take_the_figure_image_as_a_data_url() {
+        let pictures = VectorConfig {
+            name: "pictures".into(),
+            kind: VectorKind::Dense {
+                embedding: "e".into(),
+            },
+            composition: Composition::Image {
+                level: Level::Figure,
+            },
+        };
+        let images = BTreeMap::from([("images/a.png".to_owned(), vec![1, 2, 3])]);
+        let figure = |image: &str| Element {
+            image: Some(image.into()),
+            ..element(RefKind::Figure, "Figure 3. A plot.", Some("A plot."))
+        };
+        assert_eq!(
+            pictures.image_input(&figure("images/a.png"), &images).as_deref(),
+            Some("data:image/png;base64,AQID")
+        );
+        assert_eq!(pictures.image_input(&figure("images/b.png"), &images), None, "not in the result");
+        let table = Element {
+            image: Some("images/a.png".into()),
+            ..element(RefKind::Table, "Table 1.", None)
+        };
+        assert_eq!(pictures.image_input(&table, &images), None, "figures only");
+        assert_eq!(pictures.element_text("T", "", &chunk(), &figure("images/a.png")), None, "no text");
     }
 
     fn document_vector(fields: &[&str]) -> VectorConfig {

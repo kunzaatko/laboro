@@ -41,6 +41,8 @@ impl Kind {
 pub(crate) struct Reported {
     /// Embedding and prompt tokens; rerank tokens.
     pub(crate) input_tokens: Option<u64>,
+    /// Tokens of the images of an embedding request; not part of `input_tokens`.
+    pub(crate) image_tokens: Option<u64>,
     /// Prompt tokens read from the provider's prompt cache, part of `input_tokens`.
     pub(crate) cached_input_tokens: Option<u64>,
     /// Prompt tokens written to the provider's prompt cache, part of `input_tokens`.
@@ -71,6 +73,16 @@ impl Reported {
                 .or_else(|| count_at(response, "/usage/total_tokens")),
             cost: cost_at(response, "/usage/cost"),
             ..Self::default()
+        }
+    }
+
+    /// The usage of an embedding request whose inputs were all images: its tokens are image
+    /// tokens.
+    pub(crate) fn as_images(self) -> Self {
+        Self {
+            image_tokens: self.input_tokens,
+            input_tokens: None,
+            ..self
         }
     }
 
@@ -106,6 +118,9 @@ impl Reported {
 pub(crate) struct Quantities {
     pub(crate) requests: u64,
     pub(crate) input_tokens: u64,
+    /// Embedding tokens of images, priced apart from `input_tokens`.
+    #[serde(default)]
+    pub(crate) image_tokens: u64,
     /// Of `input_tokens`: read from the provider's prompt cache.
     #[serde(default)]
     pub(crate) cached_input_tokens: u64,
@@ -122,6 +137,7 @@ impl Quantities {
     fn add(&mut self, other: &Self) {
         self.requests += other.requests;
         self.input_tokens += other.input_tokens;
+        self.image_tokens += other.image_tokens;
         self.cached_input_tokens += other.cached_input_tokens;
         self.cache_write_tokens += other.cache_write_tokens;
         self.output_tokens += other.output_tokens;
@@ -152,6 +168,7 @@ impl Tally {
         let mut quantities = Quantities {
             requests: 1,
             input_tokens: reported.input_tokens.unwrap_or(0),
+            image_tokens: reported.image_tokens.unwrap_or(0),
             cached_input_tokens: reported.cached_input_tokens.unwrap_or(0),
             cache_write_tokens: reported.cache_write_tokens.unwrap_or(0),
             output_tokens: reported.output_tokens.unwrap_or(0),
@@ -159,7 +176,8 @@ impl Tally {
         };
         let tokens_known = match kind {
             Kind::Enrichment => reported.input_tokens.is_some() && reported.output_tokens.is_some(),
-            Kind::Embedding | Kind::Rerank => reported.input_tokens.is_some(),
+            Kind::Embedding => reported.input_tokens.is_some() || reported.image_tokens.is_some(),
+            Kind::Rerank => reported.input_tokens.is_some(),
         };
         if !tokens_known {
             quantities.unreported = 1;
@@ -168,6 +186,18 @@ impl Tally {
             quantities.searches = reported.searches.unwrap_or(1);
         }
         Self::split_by_cost(quantities, reported.cost)
+    }
+
+    /// A point's recorded vector share, counted as one entry.
+    pub(crate) fn of_vector(share: &VectorUsage) -> Self {
+        let mut tally = Self::of_share(share.tokens.or(share.image_tokens.map(|_| 0)), None, share.cost);
+        let quantities = if tally.has_reported_cost() {
+            &mut tally.charged
+        } else {
+            &mut tally.priced
+        };
+        quantities.image_tokens = share.image_tokens.unwrap_or(0);
+        tally
     }
 
     /// A point's recorded share, counted as one entry.
@@ -240,6 +270,8 @@ impl Tally {
 pub(crate) struct Prices {
     /// Embedding, prompt or rerank tokens.
     pub(crate) per_million_input_tokens: Option<f64>,
+    /// Embedding tokens of images; the input price when unset.
+    pub(crate) per_million_image_tokens: Option<f64>,
     /// Completion tokens.
     pub(crate) per_million_output_tokens: Option<f64>,
     /// Prompt tokens read from the provider's cache; the input price when unset.
@@ -267,7 +299,10 @@ impl Prices {
             price.map(|price| count as f64 * price / 1_000_000.0)
         };
         match kind {
-            Kind::Embedding => tokens(quantities.input_tokens, self.per_million_input_tokens),
+            Kind::Embedding => Some(
+                tokens(quantities.input_tokens, self.per_million_input_tokens)?
+                    + tokens(quantities.image_tokens, self.per_million_image_tokens.or(self.per_million_input_tokens))?,
+            ),
             Kind::Enrichment => {
                 // Cached and written prompt tokens are parts of the prompt tokens.
                 let (cached, written) = (quantities.cached_input_tokens, quantities.cache_write_tokens);
@@ -342,6 +377,9 @@ pub(crate) fn split(total: u64, weights: &[u64]) -> Vec<u64> {
 pub(crate) struct VectorUsage {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) tokens: Option<u64>,
+    /// Tokens of an image vector's image.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) image_tokens: Option<u64>,
     /// The provider-reported cost share; absent unless the provider reported one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) cost: Option<f64>,
@@ -349,17 +387,20 @@ pub(crate) struct VectorUsage {
 
 impl VectorUsage {
     pub(crate) const fn is_known(&self) -> bool {
-        self.tokens.is_some() || self.cost.is_some()
+        self.tokens.is_some() || self.image_tokens.is_some() || self.cost.is_some()
     }
 
-    /// Each text's share of one request's usage, in proportion to its length in characters.
+    /// Each input's share of one request's usage, in proportion to its length in characters (of
+    /// an image, its data URL).
     pub(crate) fn shares(reported: &Reported, texts: &[String]) -> Vec<Self> {
         let weights: Vec<u64> = texts.iter().map(|text| text.chars().count() as u64).collect();
         let tokens = reported.input_tokens.map(|total| split(total, &weights));
+        let images = reported.image_tokens.map(|total| split(total, &weights));
         let sum: u64 = weights.iter().sum();
         (0..texts.len())
             .map(|position| Self {
                 tokens: tokens.as_ref().map(|tokens| tokens[position]),
+                image_tokens: images.as_ref().map(|tokens| tokens[position]),
                 cost: reported.cost.map(|cost| {
                     if sum == 0 {
                         cost / texts.len() as f64
@@ -511,6 +552,9 @@ pub(crate) struct UsageEntry {
     /// Embedding and rerank tokens; null when no response reported them.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) tokens: Option<Option<u64>>,
+    /// Embedding tokens of images; absent when none were embedded.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub(crate) image_tokens: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) input_tokens: Option<Option<u64>>,
     /// Of `input_tokens`: read from the provider's prompt cache; absent when none were.
@@ -555,6 +599,7 @@ impl UsageEntry {
             model: key.model.clone(),
             requests: total.requests,
             tokens,
+            image_tokens: total.image_tokens,
             input_tokens,
             cached_input_tokens: total.cached_input_tokens,
             cache_write_tokens: total.cache_write_tokens,
@@ -628,7 +673,7 @@ impl Recorded {
             if let Ok(share) = serde_json::from_value::<VectorUsage>(share.clone())
                 && share.is_known()
             {
-                vectors.entry(name.clone()).or_default().add(&Tally::of_share(share.tokens, None, share.cost));
+                vectors.entry(name.clone()).or_default().add(&Tally::of_vector(&share));
             }
         }
         for (target, share) in usage.get("enrichment").and_then(Value::as_object).into_iter().flatten() {
@@ -837,6 +882,42 @@ mod tests {
     }
 
     #[test]
+    fn image_tokens_have_their_own_price() {
+        let images = Tally::of(
+            Kind::Embedding,
+            &Reported {
+                input_tokens: Some(1_000_000),
+                ..Reported::default()
+            }
+            .as_images(),
+        );
+        assert_eq!((images.priced.input_tokens, images.priced.image_tokens), (0, 1_000_000));
+        assert_eq!(images.priced.unreported, 0, "image tokens are reported usage");
+        let text_only = Prices {
+            per_million_input_tokens: Some(0.08),
+            ..Prices::default()
+        };
+        let close = |a: Option<f64>, b: f64| assert!((a.expect("priced") - b).abs() < 1e-12, "{a:?} != {b}");
+        close(Prices::cost(Some(&text_only), Kind::Embedding, &images), 0.08);
+        let priced = Prices {
+            per_million_image_tokens: Some(0.40),
+            ..text_only
+        };
+        close(Prices::cost(Some(&priced), Kind::Embedding, &images), 0.40);
+        let share = VectorUsage::shares(
+            &Reported {
+                input_tokens: Some(30),
+                ..Reported::default()
+            }
+            .as_images(),
+            &["a".repeat(10), "b".repeat(20)],
+        );
+        assert_eq!((share[1].tokens, share[1].image_tokens), (None, Some(20)));
+        let recorded = Tally::of_vector(&share[1]);
+        close(Prices::cost(Some(&priced), Kind::Embedding, &recorded), 20.0 * 0.40 / 1e6);
+    }
+
+    #[test]
     fn shares_split_tokens_and_cost_by_length() {
         let texts = vec!["a".repeat(100), "b".repeat(100), "c".repeat(200)];
         let shares = VectorUsage::shares(
@@ -860,7 +941,7 @@ mod tests {
                 "body".to_owned(),
                 VectorUsage {
                     tokens: Some(412),
-                    cost: None,
+                    ..VectorUsage::default()
                 },
             ),
             ("unknown".to_owned(), VectorUsage::default()),
