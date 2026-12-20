@@ -149,7 +149,7 @@ pub(crate) struct SemanticSearchResult {
     pub hits: Vec<crate::semantic::search::SearchHit>,
 }
 
-/// What `zotero_read_document` returned: the part's text is the second content block.
+/// What `zotero_read_document` returned, with the part's text.
 #[derive(Debug, Clone, serde::Serialize, schemars::JsonSchema)]
 pub(crate) struct ReadDocumentResult {
     #[serde(flatten)]
@@ -171,6 +171,9 @@ pub(crate) struct DocumentRead {
     /// Pass it as `offset` to read on; absent when the text is complete.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub next_offset: Option<usize>,
+    /// The text read, as Markdown; absent when nothing was read.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
 }
 
 // =========================================================================

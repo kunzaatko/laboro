@@ -54,5 +54,347 @@ expression: definition
       "items"
     ],
     "type": "object"
+  },
+  "outputSchema": {
+    "$defs": {
+      "EnrichResult": {
+        "description": "The result for one selected item or identifier.",
+        "properties": {
+          "conflicts": {
+            "description": "Fields whose value differs from the translation; they keep their current value.",
+            "items": {
+              "$ref": "#/$defs/FieldConflict"
+            },
+            "type": "array"
+          },
+          "filled": {
+            "additionalProperties": true,
+            "description": "Fields that were (`filled`) or would be (`would_fill`) filled, with their new values.",
+            "type": "object"
+          },
+          "identifier": {
+            "description": "The identifier used, e.g. `doi:10.2307/4486062`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "key": {
+            "description": "The library item.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "message": {
+            "description": "Why the status is `skipped`, `not_in_library`, `conflict` or `failed`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "pdf": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/PdfReport"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The item's PDF: `present`, or what was (would be) attached."
+          },
+          "selector": {
+            "description": "The item selector or identifier as given, when the caller named one.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "$ref": "#/$defs/EnrichStatus"
+          },
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "version": {
+            "description": "The item version after the write (`filled`).",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "warnings": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "status"
+        ],
+        "type": "object"
+      },
+      "EnrichStatus": {
+        "description": "Status of one item of [`enrich`].",
+        "oneOf": [
+          {
+            "const": "filled",
+            "description": "Empty fields were filled (written).",
+            "type": "string"
+          },
+          {
+            "const": "would_fill",
+            "description": "Empty fields would be filled; `apply` writes them.",
+            "type": "string"
+          },
+          {
+            "const": "unchanged",
+            "description": "Nothing to fill (there may still be `conflicts`).",
+            "type": "string"
+          },
+          {
+            "const": "skipped",
+            "description": "Not enriched: no identifier, not a regular item, or no metadata found.",
+            "type": "string"
+          },
+          {
+            "const": "not_in_library",
+            "description": "The identifier is not in the library (add it with `zotero_lookup_identifier`).",
+            "type": "string"
+          },
+          {
+            "const": "conflict",
+            "description": "The item changed since it was read (HTTP 412); nothing was written, read it again and retry.",
+            "type": "string"
+          },
+          {
+            "const": "failed",
+            "description": "Reading, translating or writing failed.",
+            "type": "string"
+          },
+          {
+            "const": "declined",
+            "description": "Declined in an interactive review; nothing was written.",
+            "type": "string"
+          }
+        ]
+      },
+      "FieldConflict": {
+        "description": "A field whose current value differs from the translation; it is left unchanged unless an\ninteractive review overwrites it.",
+        "properties": {
+          "current": {
+            "description": "The item's value, kept."
+          },
+          "field": {
+            "description": "The Zotero field name (`creators` for the creator list).",
+            "type": "string"
+          },
+          "translated": {
+            "description": "The translated value, not written."
+          }
+        },
+        "required": [
+          "field",
+          "current",
+          "translated"
+        ],
+        "type": "object"
+      },
+      "LibraryIdentity": {
+        "description": "Active Zotero library identity for tool-result `context`.\n\nCanonical library identity shared by the driver and the MCP result\nenvelopes; serialized with the `type`/`id` wire shape required by the\n`context` contract.",
+        "properties": {
+          "id": {
+            "description": "Library ID (numeric user ID or group ID).",
+            "type": "string"
+          },
+          "type": {
+            "description": "Library type: `\"users\"` or `\"groups\"`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "id"
+        ],
+        "type": "object"
+      },
+      "PartialFailure": {
+        "description": "A partial failure for a single item or operation.",
+        "properties": {
+          "message": {
+            "description": "Human-readable error message.",
+            "type": "string"
+          },
+          "retryable": {
+            "description": "Whether the caller may retry this operation.",
+            "type": "boolean"
+          },
+          "target": {
+            "description": "The target identifier (item key, collection key, etc.).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "target",
+          "message",
+          "retryable"
+        ],
+        "type": "object"
+      },
+      "PdfReport": {
+        "description": "The PDF part of a result.",
+        "properties": {
+          "key": {
+            "description": "The attachment item (`attached`, `present`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "message": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "$ref": "#/$defs/PdfStatus"
+          },
+          "url": {
+            "description": "Where it is (or would be) downloaded from.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "version": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/PdfVersion"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Which version the PDF is (`would_attach`, `attached`)."
+          }
+        },
+        "required": [
+          "status"
+        ],
+        "type": "object"
+      },
+      "PdfStatus": {
+        "description": "What happened (or would happen) with a PDF for an item.",
+        "oneOf": [
+          {
+            "const": "present",
+            "description": "The item already has a PDF attachment; nothing is looked up.",
+            "type": "string"
+          },
+          {
+            "const": "would_attach",
+            "description": "An open-access PDF is known; `add`/`apply` downloads and attaches it.",
+            "type": "string"
+          },
+          {
+            "const": "attached",
+            "description": "Attached as a child of the item.",
+            "type": "string"
+          },
+          {
+            "const": "none_found",
+            "description": "No open-access PDF is known, or no candidate URL served a PDF.",
+            "type": "string"
+          },
+          {
+            "const": "failed",
+            "description": "The lookup or the upload failed; the item's own result stands.",
+            "type": "string"
+          }
+        ]
+      },
+      "PdfVersion": {
+        "description": "Which version of the work a PDF is.",
+        "enum": [
+          "published",
+          "accepted",
+          "submitted"
+        ],
+        "type": "string"
+      },
+      "ToolContext": {
+        "description": "Execution context included in every tool result.\n\nCarries the active library identity, the backend source used, and the\nmost relevant Zotero version context. Satisfies the spec requirement:\n\"context SHALL include at least library.type, library.id, source, and\nlibrary_version when available.\"",
+        "properties": {
+          "library": {
+            "$ref": "#/$defs/LibraryIdentity",
+            "description": "The active Zotero library identity."
+          },
+          "library_version": {
+            "description": "The Zotero library version from `Last-Modified-Version`, when available.\nForward this as `If-Unmodified-Since-Version` on subsequent writes.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "source": {
+            "description": "The backend source: `\"local-api\"` (reads) or `\"web-api\"` (writes).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "library",
+          "source",
+          "library_version"
+        ],
+        "type": "object"
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "properties": {
+      "context": {
+        "$ref": "#/$defs/ToolContext",
+        "description": "Execution context (library, source, version)."
+      },
+      "partial_failures": {
+        "description": "Partial failures for items or operations that did not succeed.",
+        "items": {
+          "$ref": "#/$defs/PartialFailure"
+        },
+        "type": "array"
+      },
+      "results": {
+        "items": {
+          "$ref": "#/$defs/EnrichResult"
+        },
+        "type": "array"
+      },
+      "summary": {
+        "description": "Short text summary suitable for MCP `content`.",
+        "type": "string"
+      },
+      "warnings": {
+        "description": "Non-fatal warnings.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "summary",
+      "context",
+      "warnings",
+      "partial_failures",
+      "results"
+    ],
+    "type": "object"
   }
 }

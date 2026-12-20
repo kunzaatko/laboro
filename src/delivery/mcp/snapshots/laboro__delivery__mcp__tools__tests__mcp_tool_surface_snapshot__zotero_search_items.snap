@@ -179,5 +179,1563 @@ expression: definition
       "query"
     ],
     "type": "object"
+  },
+  "outputSchema": {
+    "$defs": {
+      "Creator": {
+        "description": "A creator on an item.",
+        "properties": {
+          "creatorType": {
+            "type": "string"
+          },
+          "firstName": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "lastName": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "creatorType"
+        ],
+        "type": "object"
+      },
+      "FulltextContent": {
+        "$ref": "#/$defs/FulltextContent2",
+        "description": "Full-text content for an attachment, serialized identically to the\nZotero API full-text response."
+      },
+      "FulltextContent2": {
+        "description": "Full-text content and indexing stats.",
+        "properties": {
+          "content": {
+            "type": "string"
+          },
+          "indexedChars": {
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "indexedPages": {
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "totalChars": {
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "totalPages": {
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "content"
+        ],
+        "type": "object"
+      },
+      "Item": {
+        "$ref": "#/$defs/Item2",
+        "description": "A Zotero item with its full metadata, serialized identically to the\nZotero API item JSON."
+      },
+      "Item2": {
+        "description": "A Zotero item.",
+        "properties": {
+          "data": {
+            "$ref": "#/$defs/ReadItemData"
+          },
+          "key": {
+            "type": "string"
+          },
+          "library": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Library"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "links": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Links"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "meta": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Meta"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "version": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "data",
+          "key",
+          "version"
+        ],
+        "type": "object"
+      },
+      "ItemSummary": {
+        "description": "What search results and `zotero_get_items` return for an item.",
+        "properties": {
+          "DOI": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "attachments": {
+            "description": "`include.attachments`: every child attachment record.",
+            "items": {
+              "$ref": "#/$defs/Item"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "citation_key": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "collections": {
+            "description": "Keys of the collections holding the item.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "creators": {
+            "description": "Zotero's creator summary, such as `Doe and Roe` or `Doe et al.`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "fields": {
+            "description": "`include.fields`: the item's complete Zotero data."
+          },
+          "fulltext": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/FulltextContent"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "`include.fulltext`: Zotero's full text."
+          },
+          "item_type": {
+            "type": "string"
+          },
+          "key": {
+            "description": "The item key; pass it to `zotero_get_items` or, for a PDF, `zotero_read_document`.",
+            "type": "string"
+          },
+          "link": {
+            "description": "`zotero://select/...`: opens the item in Zotero desktop on the user's machine.",
+            "type": "string"
+          },
+          "notes": {
+            "description": "`include.notes`: the child notes.",
+            "items": {
+              "$ref": "#/$defs/Item"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "parent_item": {
+            "description": "The parent item of an attachment or note.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "pdfs": {
+            "description": "The item's PDF attachments.",
+            "items": {
+              "$ref": "#/$defs/PdfAttachment"
+            },
+            "type": "array"
+          },
+          "tags": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "year": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "key",
+          "item_type",
+          "link"
+        ],
+        "type": "object"
+      },
+      "Library": {
+        "description": "Library that the object belongs to.",
+        "properties": {
+          "id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "links": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Links"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "type": {
+            "$ref": "#/$defs/LibraryObjectType"
+          }
+        },
+        "required": [
+          "id",
+          "type"
+        ],
+        "type": "object"
+      },
+      "LibraryIdentity": {
+        "description": "Active Zotero library identity for tool-result `context`.\n\nCanonical library identity shared by the driver and the MCP result\nenvelopes; serialized with the `type`/`id` wire shape required by the\n`context` contract.",
+        "properties": {
+          "id": {
+            "description": "Library ID (numeric user ID or group ID).",
+            "type": "string"
+          },
+          "type": {
+            "description": "Library type: `\"users\"` or `\"groups\"`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "id"
+        ],
+        "type": "object"
+      },
+      "LibraryObjectType": {
+        "description": "`LibraryObjectType`",
+        "enum": [
+          "user",
+          "group"
+        ],
+        "type": "string"
+      },
+      "Link": {
+        "description": "A single HAL link.",
+        "properties": {
+          "href": {
+            "type": "string"
+          },
+          "length": {
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "type": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "href"
+        ],
+        "type": "object"
+      },
+      "Links": {
+        "description": "HAL-style links.",
+        "properties": {
+          "alternate": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Link"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "enclosure": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Link"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "first": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Link"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "last": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Link"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "next": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Link"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "prev": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Link"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "self": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Link"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "up": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Link"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "Meta": {
+        "description": "Object metadata.",
+        "properties": {
+          "creatorSummary": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "numChildren": {
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "numCollections": {
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "numItems": {
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "parsedDate": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "PageInfo": {
+        "description": "Pagination metadata for paginated read results.",
+        "properties": {
+          "next_offset": {
+            "description": "The `offset` of the next page; absent at the end.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "offset": {
+            "description": "Position of the first returned result in the whole result set.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "returned": {
+            "description": "Number of results returned in this page.",
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "total": {
+            "description": "Number of results in the whole result set, when Zotero reports it.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "offset",
+          "returned"
+        ],
+        "type": "object"
+      },
+      "PartialFailure": {
+        "description": "A partial failure for a single item or operation.",
+        "properties": {
+          "message": {
+            "description": "Human-readable error message.",
+            "type": "string"
+          },
+          "retryable": {
+            "description": "Whether the caller may retry this operation.",
+            "type": "boolean"
+          },
+          "target": {
+            "description": "The target identifier (item key, collection key, etc.).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "target",
+          "message",
+          "retryable"
+        ],
+        "type": "object"
+      },
+      "PdfAttachment": {
+        "description": "A PDF attachment of an item.",
+        "properties": {
+          "extracted": {
+            "description": "An extraction is cached: its outline, sections and pages can be read.",
+            "type": "boolean"
+          },
+          "key": {
+            "description": "The attachment key; read it with `zotero_read_document`.",
+            "type": "string"
+          },
+          "outline": {
+            "description": "`laboro://attachments/{key}/sections` when extracted: the outline with section sizes.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "pages": {
+            "description": "Pages of the PDF, when an extraction is cached.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "key",
+          "extracted"
+        ],
+        "type": "object"
+      },
+      "ReadItemData": {
+        "additionalProperties": true,
+        "description": "Editable JSON for an item. Every field of Zotero's `itemFields` is named as an optional property (those present depend on itemType); additionalProperties keeps fields of future Zotero versions. The Extra field (`extra`) is not declared: the generated type keeps it, with every other undeclared field, in its flattened `extra` map (typify names that map `extra`, so a declared `extra` property would collide).",
+        "properties": {
+          "DOI": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ISBN": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ISSN": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "PMCID": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "PMID": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "abstractNote": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "accessDate": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "applicationNumber": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "archive": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "archiveID": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "archiveLocation": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "artworkMedium": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "artworkSize": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "assignee": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "audioFileType": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "audioRecordingFormat": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "authority": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "billNumber": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "blogTitle": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "bookTitle": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "callNumber": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "caseName": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "charset": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "citationKey": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "code": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "codeNumber": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "codePages": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "codeVolume": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "collections": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "committee": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "company": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "conferenceName": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "contentType": {
+            "description": "Attachment MIME content type.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "country": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "court": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "creators": {
+            "items": {
+              "$ref": "#/$defs/Creator"
+            },
+            "type": "array"
+          },
+          "date": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "dateAdded": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "dateDecided": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "dateEnacted": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "dateModified": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "deleted": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ReadTrashFlag"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "dictionaryTitle": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "distributor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "docketNumber": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "documentNumber": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "edition": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "encyclopediaTitle": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "episodeNumber": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "eventPlace": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "filename": {
+            "description": "Attachment filename.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "filingDate": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "firstPage": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "format": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "forumTitle": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "genre": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "history": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "identifier": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "institution": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "interviewMedium": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "issue": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "issueDate": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "issuingAuthority": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "itemType": {
+            "type": "string"
+          },
+          "journalAbbreviation": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "key": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "label": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "language": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "legalStatus": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "legislativeBody": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "letterType": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "libraryCatalog": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "linkMode": {
+            "description": "Attachment link mode.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "manuscriptType": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "mapType": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "md5": {
+            "description": "MD5 hash of the attachment file content.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "medium": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "meetingName": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "mtime": {
+            "description": "Attachment file modification time in milliseconds since epoch.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "nameOfAct": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "network": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "note": {
+            "description": "Note HTML content (note and note-like items).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "numPages": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "number": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "numberOfVolumes": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "organization": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "originalDate": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "originalPlace": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "originalPublisher": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "pages": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "parentItem": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "partNumber": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "partTitle": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "patentNumber": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "place": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "postType": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "presentationType": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "priorityDate": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "priorityNumbers": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "proceedingsTitle": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "programTitle": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "programmingLanguage": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "publicLawNumber": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "publicationTitle": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "publisher": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "references": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "relations": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ReadRelations"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "reportNumber": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reportType": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reporter": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reporterVolume": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "repository": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "repositoryLocation": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "rights": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "runningTime": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "scale": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "section": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "series": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "seriesNumber": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "seriesText": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "seriesTitle": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "session": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "sessionTitle": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "shortTitle": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "studio": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "subject": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "system": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "tags": {
+            "items": {
+              "$ref": "#/$defs/Tag"
+            },
+            "type": "array"
+          },
+          "thesisType": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "type": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "university": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "version": {
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "versionNumber": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "videoRecordingFormat": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "volume": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "websiteTitle": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "websiteType": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "itemType"
+        ],
+        "type": "object"
+      },
+      "ReadRelationValue": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        ],
+        "description": "`ReadRelationValue`"
+      },
+      "ReadRelations": {
+        "additionalProperties": {
+          "$ref": "#/$defs/ReadRelationValue"
+        },
+        "description": "`ReadRelations`",
+        "type": "object"
+      },
+      "ReadTrashFlag": {
+        "anyOf": [
+          {
+            "type": "boolean"
+          },
+          {
+            "format": "int64",
+            "type": "integer"
+          }
+        ],
+        "description": "`ReadTrashFlag`"
+      },
+      "Tag": {
+        "description": "A tag on an item.",
+        "properties": {
+          "tag": {
+            "type": "string"
+          },
+          "type": {
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "tag"
+        ],
+        "type": "object"
+      },
+      "ToolContext": {
+        "description": "Execution context included in every tool result.\n\nCarries the active library identity, the backend source used, and the\nmost relevant Zotero version context. Satisfies the spec requirement:\n\"context SHALL include at least library.type, library.id, source, and\nlibrary_version when available.\"",
+        "properties": {
+          "library": {
+            "$ref": "#/$defs/LibraryIdentity",
+            "description": "The active Zotero library identity."
+          },
+          "library_version": {
+            "description": "The Zotero library version from `Last-Modified-Version`, when available.\nForward this as `If-Unmodified-Since-Version` on subsequent writes.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "source": {
+            "description": "The backend source: `\"local-api\"` (reads) or `\"web-api\"` (writes).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "library",
+          "source",
+          "library_version"
+        ],
+        "type": "object"
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "properties": {
+      "context": {
+        "$ref": "#/$defs/ToolContext",
+        "description": "Execution context (library, source, version)."
+      },
+      "items": {
+        "items": {
+          "$ref": "#/$defs/ItemSummary"
+        },
+        "type": "array"
+      },
+      "page": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/PageInfo"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "partial_failures": {
+        "description": "Partial failures for items or operations that did not succeed.",
+        "items": {
+          "$ref": "#/$defs/PartialFailure"
+        },
+        "type": "array"
+      },
+      "summary": {
+        "description": "Short text summary suitable for MCP `content`.",
+        "type": "string"
+      },
+      "warnings": {
+        "description": "Non-fatal warnings.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "summary",
+      "context",
+      "warnings",
+      "partial_failures",
+      "items"
+    ],
+    "type": "object"
   }
 }

@@ -108,5 +108,197 @@ expression: definition
       "part"
     ],
     "type": "object"
+  },
+  "outputSchema": {
+    "$defs": {
+      "DocumentPart": {
+        "description": "What `zotero_read_document` returns of an attachment.",
+        "oneOf": [
+          {
+            "const": "outline",
+            "description": "The heading tree with the size of every section, the document and Zotero's full text; no body text.",
+            "type": "string"
+          },
+          {
+            "const": "section",
+            "description": "One section (`section`): its own text and the summaries of its subsections.",
+            "type": "string"
+          },
+          {
+            "const": "pages",
+            "description": "The pages `pages.start` to `pages.end` of the extracted Markdown.",
+            "type": "string"
+          },
+          {
+            "const": "document",
+            "description": "The whole extracted Markdown.",
+            "type": "string"
+          },
+          {
+            "const": "fulltext",
+            "description": "Zotero's own full text of the PDF.",
+            "type": "string"
+          },
+          {
+            "const": "metadata",
+            "description": "The attachment record (file name, content type, md5, parent item).",
+            "type": "string"
+          }
+        ]
+      },
+      "DocumentRead": {
+        "description": "Which part of which attachment was read, and where the text continues.",
+        "properties": {
+          "attachment_key": {
+            "description": "The attachment read (a regular item's key reads its first PDF); absent when none was found.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "next_offset": {
+            "description": "Pass it as `offset` to read on; absent when the text is complete.",
+            "format": "uint",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "offset": {
+            "description": "The character the returned text starts at.",
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "part": {
+            "$ref": "#/$defs/DocumentPart"
+          },
+          "text": {
+            "description": "The text read, as Markdown; absent when nothing was read.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "total_chars": {
+            "description": "Characters of the part's whole text.",
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "part",
+          "total_chars",
+          "offset"
+        ],
+        "type": "object"
+      },
+      "LibraryIdentity": {
+        "description": "Active Zotero library identity for tool-result `context`.\n\nCanonical library identity shared by the driver and the MCP result\nenvelopes; serialized with the `type`/`id` wire shape required by the\n`context` contract.",
+        "properties": {
+          "id": {
+            "description": "Library ID (numeric user ID or group ID).",
+            "type": "string"
+          },
+          "type": {
+            "description": "Library type: `\"users\"` or `\"groups\"`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "id"
+        ],
+        "type": "object"
+      },
+      "PartialFailure": {
+        "description": "A partial failure for a single item or operation.",
+        "properties": {
+          "message": {
+            "description": "Human-readable error message.",
+            "type": "string"
+          },
+          "retryable": {
+            "description": "Whether the caller may retry this operation.",
+            "type": "boolean"
+          },
+          "target": {
+            "description": "The target identifier (item key, collection key, etc.).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "target",
+          "message",
+          "retryable"
+        ],
+        "type": "object"
+      },
+      "ToolContext": {
+        "description": "Execution context included in every tool result.\n\nCarries the active library identity, the backend source used, and the\nmost relevant Zotero version context. Satisfies the spec requirement:\n\"context SHALL include at least library.type, library.id, source, and\nlibrary_version when available.\"",
+        "properties": {
+          "library": {
+            "$ref": "#/$defs/LibraryIdentity",
+            "description": "The active Zotero library identity."
+          },
+          "library_version": {
+            "description": "The Zotero library version from `Last-Modified-Version`, when available.\nForward this as `If-Unmodified-Since-Version` on subsequent writes.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "source": {
+            "description": "The backend source: `\"local-api\"` (reads) or `\"web-api\"` (writes).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "library",
+          "source",
+          "library_version"
+        ],
+        "type": "object"
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "properties": {
+      "context": {
+        "$ref": "#/$defs/ToolContext",
+        "description": "Execution context (library, source, version)."
+      },
+      "document": {
+        "$ref": "#/$defs/DocumentRead"
+      },
+      "partial_failures": {
+        "description": "Partial failures for items or operations that did not succeed.",
+        "items": {
+          "$ref": "#/$defs/PartialFailure"
+        },
+        "type": "array"
+      },
+      "summary": {
+        "description": "Short text summary suitable for MCP `content`.",
+        "type": "string"
+      },
+      "warnings": {
+        "description": "Non-fatal warnings.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "summary",
+      "context",
+      "warnings",
+      "partial_failures",
+      "document"
+    ],
+    "type": "object"
   }
 }

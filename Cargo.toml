@@ -277,6 +277,9 @@ httpmock = "0.9"
 # Terminal-width detection so the `list_tools` example can size and center its
 # table, with a graceful fallback when output is piped or headless.
 terminal_size = "0.4"
+# Checks MCP tool results against their published output schemas. Already built
+# for progenitor's code generation, without default features (no HTTP/file resolving).
+jsonschema = { version = "0.61", default-features = false }
 # Captures tracing output in tests via `#[traced_test]` and `logs_contain(...)`
 # so driver verification log-level/field contracts can be asserted.
 tracing-test = "0.2"

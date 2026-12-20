@@ -331,5 +331,413 @@ expression: definition
       "query"
     ],
     "type": "object"
+  },
+  "outputSchema": {
+    "$defs": {
+      "HitAttachment": {
+        "description": "A PDF attachment of a document hit.",
+        "properties": {
+          "key": {
+            "description": "The attachment key; read it with `zotero_read_document`.",
+            "type": "string"
+          },
+          "outline": {
+            "description": "`laboro://attachments/{key}/sections`, when its extraction is cached: the outline with\nsection sizes.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "key"
+        ],
+        "type": "object"
+      },
+      "HitLinks": {
+        "description": "The `links` payload root of a hit.",
+        "properties": {
+          "item": {
+            "description": "`zotero://select/...`: selects the parent item in the library.",
+            "type": "string"
+          },
+          "pages": {
+            "description": "Chunk hits: `zotero://open-pdf/...?page=N` for each entry of `pages`, in order.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "pdf": {
+            "description": "Chunk hits: `zotero://open-pdf/...`, opens the PDF.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "item"
+        ],
+        "type": "object"
+      },
+      "Level": {
+        "description": "The point level a vector describes.",
+        "oneOf": [
+          {
+            "const": "chunk",
+            "description": "One point per chunk of an attachment.",
+            "type": "string"
+          },
+          {
+            "const": "document",
+            "description": "One point per Zotero item, built from its metadata.",
+            "type": "string"
+          },
+          {
+            "const": "equation",
+            "description": "One point per display equation of an attachment.",
+            "type": "string"
+          },
+          {
+            "const": "figure",
+            "description": "One point per figure (MinerU `image` and `chart` blocks) of an attachment.",
+            "type": "string"
+          },
+          {
+            "const": "table",
+            "description": "One point per table of an attachment.",
+            "type": "string"
+          }
+        ]
+      },
+      "LibraryIdentity": {
+        "description": "Active Zotero library identity for tool-result `context`.\n\nCanonical library identity shared by the driver and the MCP result\nenvelopes; serialized with the `type`/`id` wire shape required by the\n`context` contract.",
+        "properties": {
+          "id": {
+            "description": "Library ID (numeric user ID or group ID).",
+            "type": "string"
+          },
+          "type": {
+            "description": "Library type: `\"users\"` or `\"groups\"`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "id"
+        ],
+        "type": "object"
+      },
+      "MatchedElement": {
+        "description": "An equation run, figure or table of a chunk hit that matched the query.",
+        "properties": {
+          "content": {
+            "description": "The equations' LaTeX (one per line), the figure's caption, or the table's caption and rows.",
+            "type": "string"
+          },
+          "description": {
+            "description": "LLM-written description, when the index was enriched with element descriptions.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "image": {
+            "description": "Figures and tables: `laboro://attachments/{key}/images/...`, the element's own image.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "kind": {
+            "$ref": "#/$defs/RefKind",
+            "description": "`equation`, `figure` or `table`."
+          },
+          "labels": {
+            "description": "The equation tags of the run, or the figure or table number, as `references` give them.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "page": {
+            "description": "1-based PDF page.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "kind",
+          "content",
+          "page"
+        ],
+        "type": "object"
+      },
+      "PartialFailure": {
+        "description": "A partial failure for a single item or operation.",
+        "properties": {
+          "message": {
+            "description": "Human-readable error message.",
+            "type": "string"
+          },
+          "retryable": {
+            "description": "Whether the caller may retry this operation.",
+            "type": "boolean"
+          },
+          "target": {
+            "description": "The target identifier (item key, collection key, etc.).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "target",
+          "message",
+          "retryable"
+        ],
+        "type": "object"
+      },
+      "RefKind": {
+        "enum": [
+          "equation",
+          "figure",
+          "table"
+        ],
+        "type": "string"
+      },
+      "Reference": {
+        "description": "A resolved in-text reference: what the chunk points at.",
+        "properties": {
+          "kind": {
+            "$ref": "#/$defs/RefKind",
+            "description": "What is referred to: `equation`, `figure` or `table`."
+          },
+          "label": {
+            "description": "The object's label, such as `3` for `\\tag{3}` or `Figure 3`.",
+            "type": "string"
+          },
+          "page": {
+            "description": "1-based page of the referenced object.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "text": {
+            "description": "The equation LaTeX or the caption, truncated to 500 characters.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "label",
+          "page",
+          "text"
+        ],
+        "type": "object"
+      },
+      "SearchHit": {
+        "description": "One matching point with the facts needed to cite it: a chunk (a passage of a PDF, with the\nequations, figures and tables of it that matched) or a document (an item's metadata).",
+        "properties": {
+          "abstract": {
+            "description": "Document hits: the item's abstract, when it has one.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "attachment_key": {
+            "description": "Chunk hits: the Zotero key of the PDF attachment the chunk comes from.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "attachments": {
+            "description": "Document hits over MCP: the item's PDF attachments with their outline URIs.",
+            "items": {
+              "$ref": "#/$defs/HitAttachment"
+            },
+            "type": "array"
+          },
+          "creators": {
+            "description": "Creator display names, `Last, First` or a single name.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "heading_path": {
+            "description": "Chunk hits: headings above the chunk, outermost first.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "item_key": {
+            "description": "Zotero key of the parent item; pass it to `zotero_get_items`.",
+            "type": "string"
+          },
+          "item_type": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "level": {
+            "$ref": "#/$defs/Level",
+            "description": "`chunk` (a passage, with pages and text) or `document` (an item, with its abstract)."
+          },
+          "links": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/HitLinks"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Zotero desktop links: open them in Zotero to show the item or a page to the user; cite a\npassage with its page link."
+          },
+          "matched": {
+            "description": "Chunk hits of a profile that searches equations, figures or tables: those of the chunk that\nmatched the query, best first; they are why the chunk was returned.",
+            "items": {
+              "$ref": "#/$defs/MatchedElement"
+            },
+            "type": "array"
+          },
+          "pages": {
+            "description": "Chunk hits: PDF page numbers the chunk spans.",
+            "items": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          "references": {
+            "description": "Equations, figures and tables the chunk refers to, resolved within the document: `kind`,\n`label`, `page` and `text` (the LaTeX or the caption). Omitted when the chunk has none.",
+            "items": {
+              "$ref": "#/$defs/Reference"
+            },
+            "type": "array"
+          },
+          "resources": {
+            "description": "MCP resource URIs for the hit's pages (Markdown text) and images; empty without an\nattachment key. Read them with `resources/read`.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "score": {
+            "description": "Relevance to the query; higher is better. It is the score of the profile's last stage:\ncosine similarity (one dense prefetch), BM25 score (one keyword prefetch), fused score\n(several prefetches; for a chunk with matched elements, its best point's) or the reranker's\nscore. Scores compare only within one response.",
+            "format": "float",
+            "type": "number"
+          },
+          "section": {
+            "description": "Chunk hits over MCP: `laboro://attachments/{key}/sections/{position}`, the section that holds\nthe chunk, when its extraction is cached. Read it for the surrounding text; the outline\n(`.../sections`) lists every section with its size.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "text": {
+            "description": "Chunk hits: the chunk text.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "year": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "score",
+          "level",
+          "item_key",
+          "creators"
+        ],
+        "type": "object"
+      },
+      "ToolContext": {
+        "description": "Execution context included in every tool result.\n\nCarries the active library identity, the backend source used, and the\nmost relevant Zotero version context. Satisfies the spec requirement:\n\"context SHALL include at least library.type, library.id, source, and\nlibrary_version when available.\"",
+        "properties": {
+          "library": {
+            "$ref": "#/$defs/LibraryIdentity",
+            "description": "The active Zotero library identity."
+          },
+          "library_version": {
+            "description": "The Zotero library version from `Last-Modified-Version`, when available.\nForward this as `If-Unmodified-Since-Version` on subsequent writes.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "source": {
+            "description": "The backend source: `\"local-api\"` (reads) or `\"web-api\"` (writes).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "library",
+          "source",
+          "library_version"
+        ],
+        "type": "object"
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "properties": {
+      "context": {
+        "$ref": "#/$defs/ToolContext",
+        "description": "Execution context (library, source, version)."
+      },
+      "hits": {
+        "description": "Matching chunks, best score first.",
+        "items": {
+          "$ref": "#/$defs/SearchHit"
+        },
+        "type": "array"
+      },
+      "partial_failures": {
+        "description": "Partial failures for items or operations that did not succeed.",
+        "items": {
+          "$ref": "#/$defs/PartialFailure"
+        },
+        "type": "array"
+      },
+      "summary": {
+        "description": "Short text summary suitable for MCP `content`.",
+        "type": "string"
+      },
+      "warnings": {
+        "description": "Non-fatal warnings.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "summary",
+      "context",
+      "warnings",
+      "partial_failures",
+      "hits"
+    ],
+    "type": "object"
   }
 }

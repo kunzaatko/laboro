@@ -27,8 +27,10 @@ use std::sync::Arc;
 
 use rmcp::service::RequestContext;
 use rmcp::{
-    ErrorData as McpError, RoleServer, ServerHandler, handler::server::wrapper::Parameters, model::*, tool,
-    tool_handler, tool_router,
+    ErrorData as McpError, RoleServer, ServerHandler,
+    handler::server::{tool::schema_for_output, wrapper::Parameters},
+    model::*,
+    tool, tool_handler, tool_router,
 };
 
 use crate::semantic::search::{SearchError, Searcher, SemanticFilters};
@@ -245,9 +247,10 @@ impl ZoteroLibraryTools {
                 total_chars: 0,
                 offset: 0,
                 next_offset: None,
+                text: None,
             },
         };
-        success(&result.envelope.summary, &result)
+        success(&result)
     }
 
     /// Returns the active library identity for tool result context.
@@ -355,7 +358,7 @@ impl ZoteroLibraryTools {
     /// search results. Semantic retrieval is a separate capability.
     ///
     /// Uses the active configured library.
-    #[tool(description = "Search Zotero items by query with filters and sort. Pages by `offset` and `limit` \
+    #[tool(output_schema = schema_for_output::<SearchItemsResult>(), description = "Search Zotero items by query with filters and sort. Pages by `offset` and `limit` \
                        (at most 100); continue with `page.next_offset` until it is absent.")]
     async fn zotero_search_items(
         &self,
@@ -409,7 +412,7 @@ impl ZoteroLibraryTools {
             items,
             page: Some(page),
         };
-        Ok(success(&result.envelope.summary, &result))
+        Ok(success(&result))
     }
 
     /// Searches the indexed PDF passages by meaning.
@@ -417,7 +420,7 @@ impl ZoteroLibraryTools {
     /// Distinct from `zotero_search_items` (native metadata search): this runs a configured
     /// retrieval profile over the points written by `laboro index sync`. Hits carry everything
     /// needed to cite them from the Qdrant payload; no Zotero request is made.
-    #[tool(description = "Search the indexed library by meaning or keywords with a retrieval profile: returns the \
+    #[tool(output_schema = schema_for_output::<SemanticSearchResult>(), description = "Search the indexed library by meaning or keywords with a retrieval profile: returns the \
                        best matching passages (level chunk: item key, title, creators, year, pages, text; with \
                        `matched`, the equations, figures or tables of the passage that matched: LaTeX or caption, \
                        description, page and image resource) or papers (level document: item fields and \
@@ -482,13 +485,13 @@ impl ZoteroLibraryTools {
             },
             hits,
         };
-        Ok(success(&result.envelope.summary, &result))
+        Ok(success(&result))
     }
 
     /// Gets one or more Zotero items by key with optional expansions.
     ///
     /// Uses the active configured library.
-    #[tool(description = "Get many Zotero items in one call: pass every key you need in `item_keys` (up to 100) \
+    #[tool(output_schema = schema_for_output::<GetItemsResult>(), description = "Get many Zotero items in one call: pass every key you need in `item_keys` (up to 100) \
                        instead of calling once per item. Each item is summarized (key, citation key, title, \
                        creators, year, type, DOI, collections, tags, PDF attachments with their outline URI, Zotero \
                        link); `include` adds the full fields, notes, attachment records or Zotero full text.")]
@@ -539,13 +542,13 @@ impl ZoteroLibraryTools {
             },
             items,
         };
-        Ok(success(&result.envelope.summary, &result))
+        Ok(success(&result))
     }
 
     /// Lists the Zotero collection tree.
     ///
     /// Uses the active configured library.
-    #[tool(description = "List the library's collections as one tree in one call: key, name, parent, item count \
+    #[tool(output_schema = schema_for_output::<ListCollectionsResult>(), description = "List the library's collections as one tree in one call: key, name, parent, item count \
                        and subcollections of each. `parent` returns only that collection and its subcollections. \
                        Collection filters of the other tools take these keys, not names.")]
     async fn zotero_list_collections(
@@ -566,13 +569,13 @@ impl ZoteroLibraryTools {
             envelope: Envelope::new(summary, self.library_context(source, None)),
             collections,
         };
-        Ok(success(&result.envelope.summary, &result))
+        Ok(success(&result))
     }
 
     /// Lists Zotero tags with filters and pagination.
     ///
     /// Uses the active configured library.
-    #[tool(description = "List Zotero tags, optionally by prefix or collection. Pages by `offset` and `limit` (at \
+    #[tool(output_schema = schema_for_output::<ListTagsResult>(), description = "List Zotero tags, optionally by prefix or collection. Pages by `offset` and `limit` (at \
                        most 100); continue with `page.next_offset` until it is absent.")]
     async fn zotero_list_tags(
         &self,
@@ -604,11 +607,11 @@ impl ZoteroLibraryTools {
             tags: resp.data,
             page: Some(page),
         };
-        Ok(success(&result.envelope.summary, &result))
+        Ok(success(&result))
     }
 
     /// Reads one part of an attachment, as the attachment resources do.
-    #[tool(description = "Read a PDF attachment step by step, cheapest first. `part`: `outline` (the heading tree \
+    #[tool(output_schema = schema_for_output::<ReadDocumentResult>(), description = "Read a PDF attachment step by step, cheapest first. `part`: `outline` (the heading tree \
                           with every section's position, pages, size in tokens and characters and its images, tables \
                           and equations, plus the size of the whole document and of Zotero's full text; no body \
                           text), `section` (one section by its outline position in `section`, e.g. `2.3`: its own \
@@ -692,11 +695,10 @@ impl ZoteroLibraryTools {
                 total_chars: excerpt.total,
                 offset: excerpt.offset,
                 next_offset: excerpt.next_offset(),
+                text: Some(body),
             },
         };
-        let mut response = success(&result.envelope.summary, &result);
-        response.content.push(ContentBlock::text(body));
-        Ok(response)
+        Ok(document_response(result))
     }
 
     // --- V1 Write tools ---
@@ -704,7 +706,7 @@ impl ZoteroLibraryTools {
     /// Batch item mutations: create, patch, trash, notes, tags, relations, collection membership.
     ///
     /// Uses the active configured library and the session's write backend.
-    #[tool(description = "Batch item mutations: create, patch, trash, notes, tags, relations, collection \
+    #[tool(output_schema = schema_for_output::<WriteResultEnvelope>(), description = "Batch item mutations: create, patch, trash, notes, tags, relations, collection \
                           membership. Writes go to the local Zotero API when Zotero 10 or later runs and Laboro \
                           may write there, else to the web API; `context.source` names the API written to. \
                           Versions are per API: an `expected_version` must come from a read whose \
@@ -726,13 +728,13 @@ impl ZoteroLibraryTools {
         let outcomes = svc.execute_item_operations(&params.operations, &options).await;
 
         let envelope = build_write_envelope(self, &svc, &outcomes, &options, "items");
-        Ok(success(&envelope.envelope.summary, &envelope))
+        Ok(success(&envelope))
     }
 
     /// Batch collection mutations: create, rename, reparent, trash.
     ///
     /// Uses the active configured library and the session's write backend.
-    #[tool(description = "Batch collection mutations: create, rename, reparent, trash. Writes go to the local \
+    #[tool(output_schema = schema_for_output::<WriteResultEnvelope>(), description = "Batch collection mutations: create, rename, reparent, trash. Writes go to the local \
                           Zotero API when Zotero 10 or later runs and Laboro may write there, else to the web API; \
                           `context.source` names the API written to. Versions are per API: an `expected_version` \
                           must come from a read whose `context.source` is the API written to. The first local \
@@ -747,13 +749,13 @@ impl ZoteroLibraryTools {
         let outcomes = svc.execute_collection_operations(&params.operations, &options).await;
 
         let envelope = build_write_envelope(self, &svc, &outcomes, &options, "collections");
-        Ok(success(&envelope.envelope.summary, &envelope))
+        Ok(success(&envelope))
     }
 
     /// Batch attachment operations: attach file, replace file, trash.
     ///
     /// Uses the active configured library and the session's write backend.
-    #[tool(description = "Batch attachment operations: attach file, replace file, trash. Writes go to the local \
+    #[tool(output_schema = schema_for_output::<WriteResultEnvelope>(), description = "Batch attachment operations: attach file, replace file, trash. Writes go to the local \
                           Zotero API when Zotero 10 or later runs and Laboro may write there (files are stored by \
                           Zotero itself), else to the web API (files go to Zotero storage); `context.source` names \
                           the API written to. Versions are per API: an `expected_version` must come from a read \
@@ -769,13 +771,13 @@ impl ZoteroLibraryTools {
         let outcomes = svc.execute_attachment_operations(&params.operations, &options).await;
 
         let envelope = build_write_envelope(self, &svc, &outcomes, &options, "attachments");
-        Ok(success(&envelope.envelope.summary, &envelope))
+        Ok(success(&envelope))
     }
 
     // --- Metadata translation tools (reads local-first; writes through the selected write backend) ---
 
     /// Looks up identifiers with the Zotero translators and optionally adds them.
-    #[tool(description = "Look up DOIs, ISBNs, PMIDs or arXiv IDs with Zotero's translators (the translation \
+    #[tool(output_schema = schema_for_output::<LookupIdentifierResult>(), description = "Look up DOIs, ISBNs, PMIDs or arXiv IDs with Zotero's translators (the translation \
                        server) and optionally add them to the library. `add` defaults to false: nothing is \
                        written, and each result carries the translated item data (`item`) and whether the library \
                        already has it. With `add: true`, identifiers not yet in the library are created (in \
@@ -827,11 +829,11 @@ impl ZoteroLibraryTools {
             envelope: self.translation_envelope(&report, summary, failures, hint),
             results: report.results,
         };
-        Ok(success(&result.envelope.summary, &result))
+        Ok(success(&result))
     }
 
     /// Fills empty fields of library items from their identifiers.
-    #[tool(description = "Fill empty metadata fields of library items from their DOI, ISBN, PMID or arXiv ID with \
+    #[tool(output_schema = schema_for_output::<EnrichItemsResult>(), description = "Fill empty metadata fields of library items from their DOI, ISBN, PMID or arXiv ID with \
                        Zotero's translators. Each entry of `items` names a library item by `key`, an `identifier` \
                        the library already holds, or both (the identifier then replaces the one read from the \
                        item). Only empty fields that the item's type has are filled; the item type, `extra`, \
@@ -910,7 +912,7 @@ impl ZoteroLibraryTools {
             envelope: self.translation_envelope(&report, summary, failures, hint),
             results: report.results,
         };
-        Ok(success(&result.envelope.summary, &result))
+        Ok(success(&result))
     }
 }
 
@@ -996,11 +998,26 @@ impl ServerHandler for ZoteroLibraryTools {
 // Helpers
 // =========================================================================
 
-/// Wraps a result into a successful [`CallToolResult`] with a text mirror of
-/// `summary` followed by the payload as a JSON content block.
-fn success(summary: &str, result: &impl serde::Serialize) -> CallToolResult {
-    match ContentBlock::json(result) {
-        Ok(content) => CallToolResult::success(vec![ContentBlock::text(summary), content]),
+/// A read's result: the whole result as `structuredContent`, and for clients that read `content`,
+/// its JSON without the text followed by the text itself as Markdown.
+fn document_response(mut result: ReadDocumentResult) -> CallToolResult {
+    let Some(text) = result.document.text.take() else {
+        return success(&result);
+    };
+    let mut response = success(&result);
+    if let Some(structured) = response.structured_content.as_mut().and_then(|value| value.get_mut("document")) {
+        structured["text"] = serde_json::Value::String(text.clone());
+    }
+    response.content.push(ContentBlock::text(text));
+    response
+}
+
+/// Wraps a result into a successful [`CallToolResult`]: the result as `structuredContent`, which
+/// the tool's `outputSchema` describes, and its JSON as a text block for clients that read
+/// `content`.
+fn success(result: &impl serde::Serialize) -> CallToolResult {
+    match serde_json::to_value(result) {
+        Ok(value) => CallToolResult::structured(value),
         Err(e) => CallToolResult::error(vec![ContentBlock::text(format!("Failed to serialize response: {e}"))]),
     }
 }
@@ -1297,10 +1314,30 @@ mod tests {
     }
 
     fn structured_json(result: &CallToolResult) -> serde_json::Value {
-        match &result.content[1] {
-            ContentBlock::Text(tc) => serde_json::from_str(&tc.text).expect("structured content must be valid JSON"),
-            other => panic!("expected JSON text content block, got {other:?}"),
-        }
+        let value = result.structured_content.clone().expect("results carry structured content");
+        let tools = LaboroServer::tool_router().list_all();
+        assert!(
+            tools.iter().any(|tool| output_errors(tool, &value).is_empty()),
+            "a result must match some tool's output schema: {value}"
+        );
+        value
+    }
+
+    /// Where `value` breaks `tool`'s published output schema.
+    fn output_errors(tool: &Tool, value: &serde_json::Value) -> Vec<String> {
+        let schema =
+            serde_json::Value::Object(tool.output_schema.as_deref().expect("every tool has an output schema").clone());
+        let validator = jsonschema::validator_for(&schema).expect("output schema compiles");
+        validator.iter_errors(value).map(|error| format!("{} at {}", error, error.instance_path())).collect()
+    }
+
+    /// Checks a result against the output schema the named tool publishes.
+    fn assert_matches_output_schema(name: &str, result: &CallToolResult) {
+        let tool =
+            LaboroServer::tool_router().list_all().into_iter().find(|tool| tool.name == name).expect("tool exists");
+        let value = result.structured_content.as_ref().expect("results carry structured content");
+        assert_eq!(output_errors(&tool, value), Vec::<String>::new(), "{name} result against its output schema");
+        assert_eq!(result.content.len(), 1, "{name} result has one JSON text copy");
     }
 
     // --- validate_set_vs_incremental ---
@@ -1506,19 +1543,23 @@ mod tests {
     }
 
     #[test]
-    fn success_mirrors_summary_and_flattens_envelope_fields() {
+    fn success_returns_structured_content_with_a_json_copy() {
         let result = SearchItemsResult {
             envelope: Envelope::new("Found 3 items", test_context("local-api")),
             items: vec![],
             page: None,
         };
-        let tool_result = success(&result.envelope.summary, &result);
-        assert_eq!(tool_result.content.len(), 2, "result must have exactly text + JSON");
-        match &tool_result.content[0] {
-            ContentBlock::Text(tc) => assert_eq!(tc.text, "Found 3 items", "text mirror must equal summary"),
-            other => panic!("expected Text content block, got {other:?}"),
-        }
+        let tool_result = success(&result);
         let json = structured_json(&tool_result);
+        match tool_result.content.as_slice() {
+            [ContentBlock::Text(tc)] => assert_eq!(
+                serde_json::from_str::<serde_json::Value>(&tc.text).expect("JSON copy"),
+                json,
+                "the text copy must equal the structured content"
+            ),
+            other => panic!("expected one JSON text block, got {other:?}"),
+        }
+        assert_eq!(json["summary"], "Found 3 items");
         for field in ["summary", "context", "items", "warnings", "partial_failures"] {
             assert!(json.get(field).is_some(), "JSON must have '{field}'");
         }
@@ -1619,13 +1660,13 @@ mod tests {
             }))
             .await
             .expect("search handler should succeed");
-        assert_eq!(search_result.content.len(), 2);
+        assert_matches_output_schema("zotero_search_items", &search_result);
 
         let list_collections_result = server
             .zotero_list_collections(Parameters(ListCollectionsParams::default()))
             .await
             .expect("list_collections handler should succeed");
-        assert_eq!(list_collections_result.content.len(), 2);
+        assert_matches_output_schema("zotero_list_collections", &list_collections_result);
 
         let get_items_result = server
             .zotero_get_items(Parameters(GetItemsParams {
@@ -1634,7 +1675,7 @@ mod tests {
             }))
             .await
             .expect("get_items handler should succeed");
-        assert_eq!(get_items_result.content.len(), 2);
+        assert_matches_output_schema("zotero_get_items", &get_items_result);
 
         let write_items_result = server
             .zotero_write_items(Parameters(WriteItemsParams {
@@ -1645,7 +1686,7 @@ mod tests {
             }))
             .await
             .expect("write_items handler should succeed");
-        assert_eq!(write_items_result.content.len(), 2);
+        assert_matches_output_schema("zotero_write_items", &write_items_result);
 
         let write_attachments_result = server
             .zotero_write_attachments(Parameters(WriteAttachmentsParams {
@@ -1657,7 +1698,7 @@ mod tests {
             }))
             .await
             .expect("write_attachments handler should succeed");
-        assert_eq!(write_attachments_result.content.len(), 2);
+        assert_matches_output_schema("zotero_write_attachments", &write_attachments_result);
 
         assert_eq!(search_mock.calls(), 1, "search handler must dispatch to list_items");
         assert_eq!(collections_mock.calls(), 1, "list_collections handler must dispatch to list_collections");
@@ -1687,10 +1728,15 @@ mod tests {
     }
 
     fn body_text(result: &CallToolResult) -> &str {
-        match result.content.get(2) {
+        let text = match result.content.get(1) {
             Some(ContentBlock::Text(text)) => &text.text,
-            other => panic!("expected the part's text as the third block, got {other:?}"),
-        }
+            other => panic!("expected the part's text as the second block, got {other:?}"),
+        };
+        assert_eq!(structured_json(result)["document"]["text"], text.as_str(), "structured content carries the text");
+        let tool = LaboroServer::tool_router().list_all().into_iter().find(|tool| tool.name == "zotero_read_document");
+        let value = result.structured_content.as_ref().expect("structured content");
+        assert_eq!(output_errors(&tool.expect("tool exists"), value), Vec::<String>::new());
+        text
     }
 
     #[tokio::test]
