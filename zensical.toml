@@ -36,6 +36,8 @@ nav = [
 
 [project.theme]
 language = "en"
+logo = "assets/logo.png"
+favicon = "assets/favicon.png"
 features = [
   "content.action.edit",
   "content.code.annotate",
@@ -56,7 +58,6 @@ features = [
 ]
 
 [project.theme.icon]
-logo = "lucide/library"
 repo = "fontawesome/brands/github"
 
 [[project.theme.palette]]
@@ -67,16 +68,16 @@ toggle.name = "Switch to light mode"
 [[project.theme.palette]]
 media = "(prefers-color-scheme: light)"
 scheme = "default"
-primary = "indigo"
-accent = "indigo"
+primary = "red"
+accent = "red"
 toggle.icon = "lucide/sun"
 toggle.name = "Switch to dark mode"
 
 [[project.theme.palette]]
 media = "(prefers-color-scheme: dark)"
 scheme = "slate"
-primary = "indigo"
-accent = "indigo"
+primary = "red"
+accent = "red"
 toggle.icon = "lucide/moon"
 toggle.name = "Switch to system preference"
 

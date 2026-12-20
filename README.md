@@ -1,3 +1,5 @@
+<p align="center"><img src="docs/assets/banner.jpg" alt="Laboro" width="420"></p>
+
 # Laboro
 
 [![Docs](https://img.shields.io/badge/docs-stable-blue.svg)](https://kunzaatko.github.io/laboro/)
