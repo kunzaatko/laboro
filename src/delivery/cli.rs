@@ -242,6 +242,8 @@ pub(crate) enum ConfigCommand {
     Init,
     /// Print the configuration file that would be loaded and the cache directory.
     Path,
+    /// Load the configuration without contacting any service; print `ok` or the error.
+    Check,
 }
 
 /// Subcommands for the `index` command.
@@ -430,6 +432,7 @@ pub(crate) async fn run() -> std::process::ExitCode {
             Ok(std::process::ExitCode::SUCCESS)
         }
         Command::Config(ConfigCommand::Path) => Ok(run_config_path(source)),
+        Command::Config(ConfigCommand::Check) => run_config_check(source),
         Command::Zotero(ZoteroCommand::Authorize(args)) => run_zotero_authorize(source, args).await,
         Command::Usage(args) => run_usage(source, args).await,
     };
@@ -485,6 +488,15 @@ fn run_config_path(source: ConfigSource) -> std::process::ExitCode {
             std::process::ExitCode::FAILURE
         }
     }
+}
+
+/// `config check`: loads and resolves the configuration; the error, if any, is reported by `run`.
+fn run_config_check(source: ConfigSource) -> anyhow::Result<std::process::ExitCode> {
+    let file = config_file(&source);
+    load_config(source)?;
+    let file = file.map_or_else(|| "built-in defaults".to_owned(), |path| path.display().to_string());
+    println!("{file}: ok");
+    Ok(std::process::ExitCode::SUCCESS)
 }
 
 /// Loads one typed configuration for an invocation.
