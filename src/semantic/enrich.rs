@@ -98,6 +98,8 @@ pub(crate) struct ChatModel {
     pub(crate) name: String,
     pub(crate) base_url: Url,
     pub(crate) model: String,
+    /// `model.cache_as`: replaces the base URL and model in the cache key and fingerprint when set.
+    pub(crate) cache_as: Option<String>,
     pub(crate) api_key_env: Option<String>,
     /// Whether the model reads images.
     pub(crate) vision: bool,
@@ -108,6 +110,21 @@ pub(crate) struct ChatModel {
     pub(crate) timeout: Duration,
     /// `price` (reporting only).
     pub(crate) prices: Prices,
+}
+
+impl ChatModel {
+    /// Adds what identifies the model to a cache key or fingerprint: its base URL and model, or
+    /// only its `cache_as` name, which the same model at another provider or under another name
+    /// shares.
+    fn identify(&self, value: &mut Value) {
+        match &self.cache_as {
+            Some(name) => value["model"] = json!(name),
+            None => {
+                value["base_url"] = json!(self.base_url.as_str());
+                value["model"] = json!(self.model);
+            }
+        }
+    }
 }
 
 /// Resolved `[enrichment.TARGET]`.
@@ -141,11 +158,10 @@ impl EnrichmentConfig {
             .iter()
             .map(|(target, config)| {
                 let mut value = json!({
-                    "base_url": config.model.base_url.as_str(),
-                    "model": config.model.model,
                     "prompt_version": target.prompt_version(),
                     "window_chars": config.window_chars,
                 });
+                config.model.identify(&mut value);
                 if let Some(effort) = &config.model.reasoning_effort {
                     value["reasoning_effort"] = json!(effort);
                 }
@@ -442,13 +458,12 @@ impl Enricher {
 /// versions wrote.
 fn cache_key(target: Target, config: &TargetConfig, input: &str, image: Option<&Image<'_>>) -> String {
     let mut canonical = json!({
-        "base_url": config.model.base_url.as_str(),
         "input": input,
-        "model": config.model.model,
         "prompt_version": target.prompt_version(),
         "target": target.as_str(),
         "window_chars": config.window_chars,
     });
+    config.model.identify(&mut canonical);
     if let Some(image) = image {
         canonical["image"] = json!(hex::encode(Sha256::digest(image.bytes)));
     }
@@ -942,6 +957,7 @@ mod tests {
             name: name.into(),
             base_url: Url::parse(&server.url(format!("/{name}/v1/"))).expect("url"),
             model: "gemma".into(),
+            cache_as: None,
             api_key_env: None,
             vision: false,
             reasoning_effort: None,
@@ -1401,6 +1417,19 @@ mod tests {
         changed.window_chars = context.window_chars;
         changed.model.model = "other".into();
         assert_ne!(key, cache_key(Target::Context, &changed, "input", None));
+        // The same model under another name and at another provider, both named `m` for the caches.
+        changed.model.cache_as = Some("m".into());
+        let mut local = context.clone();
+        local.model.cache_as = Some("m".into());
+        local.model.base_url = Url::parse("http://localhost:11434/v1/").expect("url");
+        let shared = cache_key(Target::Context, &local, "input", None);
+        assert_ne!(key, shared);
+        assert_eq!(shared, cache_key(Target::Context, &changed, "input", None));
+        assert_eq!(
+            config_with(&[(Target::Context, &changed.model)]).fingerprint_value(),
+            config_with(&[(Target::Context, &local.model)]).fingerprint_value()
+        );
+        changed.model.cache_as = None;
         changed.model.model = context.model.model.clone();
         changed.model.reasoning_effort = Some("low".into());
         assert_ne!(key, cache_key(Target::Context, &changed, "input", None));

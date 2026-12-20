@@ -59,6 +59,8 @@ pub(crate) struct EmbeddingConfig {
     pub(crate) api: EmbeddingApi,
     pub(crate) base_url: Url,
     pub(crate) model: String,
+    /// `model.cache_as`: replaces the provider and model in [`Self::identity`] when set.
+    pub(crate) cache_as: Option<String>,
     pub(crate) api_key_env: Option<String>,
     pub(crate) dimensions: u32,
     pub(crate) batch_size: usize,
@@ -74,14 +76,18 @@ pub(crate) struct EmbeddingConfig {
 
 impl EmbeddingConfig {
     /// What determines the vectors the endpoint returns for a text: adapter, base URL, model and
-    /// configured dimensions. The embedding cache is keyed by it.
+    /// configured dimensions; with `cache_as`, that name and the dimensions alone, so the same model
+    /// at another provider or under another name shares them. The embedding cache is keyed by it.
     pub(crate) fn identity(&self) -> serde_json::Value {
-        json!({
-            "api": self.api.as_str(),
-            "base_url": self.base_url.as_str(),
-            "model": self.model,
-            "dimensions": self.dimensions,
-        })
+        match &self.cache_as {
+            Some(name) => json!({"model": name, "dimensions": self.dimensions}),
+            None => json!({
+                "api": self.api.as_str(),
+                "base_url": self.base_url.as_str(),
+                "model": self.model,
+                "dimensions": self.dimensions,
+            }),
+        }
     }
 }
 
@@ -93,6 +99,7 @@ impl EmbeddingConfig {
             api: EmbeddingApi::Openai,
             base_url: base_url.parse().expect("url"),
             model: model.to_owned(),
+            cache_as: None,
             api_key_env: None,
             dimensions: 4,
             batch_size: 32,

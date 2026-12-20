@@ -100,8 +100,11 @@ fn embedding(name: &str, raw: EmbeddingRaw) -> Result<EmbeddingConfig, ConfigErr
     if !matches!(base_url.scheme(), "http" | "https") {
         return Err(invalid(format!("{} must be http(s)", key("base_url"))));
     }
-    if raw.model.is_empty() {
+    if raw.model.id.is_empty() {
         return Err(invalid(format!("{} must be non-empty", key("model"))));
+    }
+    if raw.model.cache_as.as_deref().is_some_and(str::is_empty) {
+        return Err(invalid(format!("{} must be non-empty when set", key("model.cache_as"))));
     }
     if raw.api_key_env.as_deref().is_some_and(str::is_empty) {
         return Err(invalid(format!("{} must be non-empty when set", key("api_key_env"))));
@@ -118,7 +121,8 @@ fn embedding(name: &str, raw: EmbeddingRaw) -> Result<EmbeddingConfig, ConfigErr
     Ok(EmbeddingConfig {
         api: raw.api,
         base_url,
-        model: raw.model,
+        model: raw.model.id,
+        cache_as: raw.model.cache_as,
         api_key_env: raw.api_key_env,
         dimensions: raw.dimensions,
         batch_size: raw.batch_size,
@@ -426,8 +430,11 @@ fn reranker(name: &str, raw: RerankerRaw) -> Result<RerankerConfig, ConfigError>
     if !matches!(raw.base_url.scheme(), "http" | "https") {
         return Err(invalid(format!("{} must be http(s)", key("base_url"))));
     }
-    if raw.model.is_empty() {
+    if raw.model.id.is_empty() {
         return Err(invalid(format!("{} must be non-empty", key("model"))));
+    }
+    if raw.model.cache_as.is_some() {
+        return Err(invalid(format!("{} has no effect: rerank results are not cached", key("model.cache_as"))));
     }
     if raw.api_key_env.as_deref().is_some_and(str::is_empty) {
         return Err(invalid(format!("{} must be non-empty when set", key("api_key_env"))));
@@ -438,7 +445,7 @@ fn reranker(name: &str, raw: RerankerRaw) -> Result<RerankerConfig, ConfigError>
     Ok(RerankerConfig {
         api: raw.api,
         base_url: raw.base_url,
-        model: raw.model,
+        model: raw.model.id,
         api_key_env: raw.api_key_env,
         concurrency: raw.concurrency,
         prices: {

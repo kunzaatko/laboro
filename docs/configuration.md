@@ -218,6 +218,15 @@ vector, or changing a dense vector's size, changes the collection's schema:
 --index NAME`, which recreates the collection and fills it, mostly from the
 caches.
 
+The provider and the model name are part of the caches and fingerprints. To
+switch between providers or names of the same model (a local and a hosted
+copy, a cheaper `:flex` tier) without re-indexing, give it a cache name:
+`model = { id = "deepseek-v4.1-flash:flex", cache_as = "deepseek-v4.1-flash" }`
+in `[models.NAME]` or `[embeddings.NAME]`. Every endpoint with the same
+`cache_as` (and, for embeddings, `dimensions`) shares the caches. Use it only
+for the same model: a quantized local copy gives close but not identical
+vectors.
+
 Settings that do **not** re-index: `[retrieval]` (including `rrf_weights`),
 `[rerankers]` (including `min_relevance` thresholds), `[usage]`, prices (every
 `price` table), `query_prefix`, `batch_size`, `concurrency`, timeouts, and the parent item's

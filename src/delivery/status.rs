@@ -937,6 +937,7 @@ mod tests {
             name: "local".into(),
             base_url: "http://localhost:11434/v1".parse().expect("url"),
             model: "gemma4:e2b".into(),
+            cache_as: None,
             api_key_env: None,
             vision: false,
             reasoning_effort: None,

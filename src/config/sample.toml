@@ -112,7 +112,8 @@ vectors = ["body", "keywords", "paper"]
 # A hosted vision model; it receives your papers' text and figures.
 # [models.flash]
 # base_url = "https://api.neuralwatt.com/v1"
-# model = "deepseek-v4.1-flash"
+# model = "deepseek-v4.1-flash"        # or { id = "deepseek-v4.1-flash:flex", cache_as = "deepseek-v4.1-flash" }:
+#                                      # any name or provider of the same model shares the caches of cache_as
 # vision = true
 # reasoning_effort = "none"
 # api_key_env = "NEURALWATT_API_KEY"

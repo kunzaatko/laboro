@@ -856,6 +856,19 @@ mod tests {
         let vector = document_vector(&["title"]);
         let base = profiles.definition(&vector);
         assert_eq!(base["embedding"]["model"], "m");
+        // The same model at a provider under another name and locally, both named `m` for the cache.
+        let aliased = |base_url: &str, model: &str| {
+            let mut aliased = profiles.clone();
+            let endpoint = EmbeddingConfig {
+                cache_as: Some("m".into()),
+                ..EmbeddingConfig::for_test(base_url, model)
+            };
+            aliased.embeddings.insert("e".to_owned(), endpoint);
+            aliased.definition(&vector)
+        };
+        let hosted = aliased("https://provider.example/v1", "m:flex");
+        assert_eq!(hosted, aliased("http://localhost:11434/v1", "m-q4"));
+        assert_ne!(hosted, base);
         assert_eq!(base["type"], "dense");
         assert_eq!(base["level"], "document");
         let scheduling = EmbeddingConfig {
