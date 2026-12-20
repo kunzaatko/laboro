@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.17.0](https://github.com/kunzaatko/laboro/compare/v0.16.0...v0.17.0) - 2026-12-20
+
+### Features
+- *(embeddings)* Max_image_pixels skips images over a provider's limit by [@kunzaatko](https://github.com/kunzaatko)
+
 ## [0.16.0](https://github.com/kunzaatko/laboro/compare/v0.15.0...v0.16.0) - 2026-12-20
 
 ### Features
