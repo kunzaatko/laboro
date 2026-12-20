@@ -283,25 +283,23 @@ elements: -
 ---
 The phase shifts can be obtained through Eq 12. The process of finding phase shifts and peak positions is repeated for all images in each angular orientation, thus a total of nine phase values and peak positions are obtained for three different angular orientations. For the specific case shown in Fig 4 our peak finding algorithm reveals experimental $(\theta ,\varphi)$ values of (−2.04˚, −21.6˚), (57.09˚, 144.19˚), and (−120.06˚, 75.3˚) corresponding to those numerically defined in DMD patterns of (0˚, 120˚), (60˚, 120˚), and (120˚, 120˚) in (a), (b), and (c), respectively. The first pixel of the DMD doesn’t correspond to the first pixel of the camera. Hence the phase of the sinusoidal is shifted.
 
-=== chunk 26 · pages 10 · 1129 chars ===
+=== chunk 26 · pages 10 · 1132 chars ===
 headings: 4 Estimation of the experimental parameters and SIM reconstruction > 4.2 Estimation of experimental spatial frequency vector of an illumination pattern
 blocks: text, equation
-elements: Equation (element 18), Equation (13b) (element 19)
+elements: Equations (13a), (13b) (element 18)
 ---
 In our SIM implementation, each illumination pattern was created as a 6 px/period binary image in order to create a $\varphi = 120^{\circ}$ phase difference between the illumination patterns. During the execution of the SIM image reconstruction algorithm, each frequency component should be shifted to their correct positions after the separation of frequency components with the solution of Eq 11.
 
 Using the Fourier shift theorem given below, the separated frequency components obtained from the solution of Eq 11 are shifted by an amount of the spatial frequency vector $k_{\theta}$ of the illumination pattern [30].
 
-$$\mathcal {F} [ \mathcal {F} ^ {- 1} \{\tilde {S} (\boldsymbol {k} - \boldsymbol {k} _ {\theta}) \} \times e ^ {- i 2 \pi (\boldsymbol {k} _ {\theta} \cdot \boldsymbol {r})} ] = \tilde {S} _ {s} (\boldsymbol {k} - \boldsymbol {k} _ {\theta}),$$
-
-(13a)
+$$\mathcal {F} [ \mathcal {F} ^ {- 1} \{\tilde {S} (\boldsymbol {k} - \boldsymbol {k} _ {\theta}) \} \times e ^ {- i 2 \pi (\boldsymbol {k} _ {\theta} \cdot \boldsymbol {r})} ] = \tilde {S} _ {s} (\boldsymbol {k} - \boldsymbol {k} _ {\theta}), \tag{13a}$$
 
 $$\mathcal {F} [ \mathcal {F} ^ {- 1} \{\tilde {S} (\boldsymbol {k} + \boldsymbol {k} _ {\theta}) \} \times e ^ {+ i 2 \pi (\boldsymbol {k} _ {\theta} \cdot \boldsymbol {r})} ] = \tilde {S} _ {s} (\boldsymbol {k} + \boldsymbol {k} _ {\theta}).\tag{13b}$$
 
 === chunk 27 · pages 10 · 1187 chars ===
 headings: 4 Estimation of the experimental parameters and SIM reconstruction > 4.2 Estimation of experimental spatial frequency vector of an illumination pattern
 blocks: text, equation
-elements: Equation (14) (element 20)
+elements: Equation (14) (element 19)
 ---
 In order to calculate the spatial frequency of the illumination pattern, a low-pass filter is applied to each acquired image to suppress the high frequency components outside the OTF cutoff frequency, $k_{c}$ using:
 
@@ -312,7 +310,7 @@ where σ is a small positive constant that prevents division by zero error. Afte
 === chunk 28 · pages 10, 11 · 1566 chars ===
 headings: 4 Estimation of the experimental parameters and SIM reconstruction > 4.3 SIM reconstruction
 blocks: text, equation
-elements: Equation (15) (element 21), Equation (16) (element 22)
+elements: Equation (15) (element 20), Equation (16) (element 21)
 ---
 After experimental phase shift and spatial illumination frequency values are obtained, nine images are combined to form a single high resolution image. In the final step of the SIM image reconstruction, the generalized Wiener filter was used to generate the high-resolution image. The Wiener filter is a statistical filter model that aims to minimize the mean square error by removing the added noise in general image reconstruction [31]. Equations below are used to
 
@@ -327,7 +325,7 @@ $$S _ {s} (\boldsymbol {r}) = \mathcal {F} ^ {- 1} \left[ S _ {\text {SIM}} (\bo
 === chunk 29 · pages 11 · 258 chars ===
 headings: 4 Estimation of the experimental parameters and SIM reconstruction > 4.3 SIM reconstruction
 blocks: image
-elements: Figure 5 (element 23)
+elements: Figure 5 (element 22)
 ---
 Fig 5. Combined frequency spectrum of images shifted by the k<sub>θ</sub> in the angular direction of $\theta = 0^{\circ},60^{\circ}$ , 120˚, respectively. [https://doi.org/10.1371/journal.pone.0273990.g005](https://doi.org/10.1371/journal.pone.0273990.g005)
 
@@ -343,7 +341,7 @@ Element-wise matrix operations on GPU cores are executed simultaneously with CUD
 === chunk 31 · pages 12 · 174 chars ===
 headings: 5 GPU acceleration
 blocks: image
-elements: Figure 6 (element 24)
+elements: Figure 6 (element 23)
 ---
 Fig 6. CUDA threading and block organisation of two-dimensional matrix.
 [https://doi.org/10.1371/journal.pone.0273990.g006](https://doi.org/10.1371/journal.pone.0273990.g006)
@@ -365,7 +363,7 @@ In Fig 6, the matrix consists of a total of 12 blocks and each block consists of
 === chunk 34 · pages 13 · 194 chars ===
 headings: 5 GPU acceleration
 blocks: image
-elements: Figure 7 (element 25)
+elements: Figure 7 (element 24)
 ---
 Fig 7. The diagram of parameter passing and communication architecture between MATLAB-CUDA.
 [https://doi.org/10.1371/journal.pone.0273990.g007](https://doi.org/10.1371/journal.pone.0273990.g007)
@@ -391,7 +389,7 @@ First, a CUDA kernel function is developed to perform calculations with the GPU,
 === chunk 37 · pages 14 · 518 chars ===
 headings: 5 GPU acceleration
 blocks: image
-elements: Figure 8 (element 26)
+elements: Figure 8 (element 25)
 ---
 Fig 8. Cos7 cells were labelled with anti-tubulin and secondary Alexa-488. Raw fluorescence images of microtubules modulated with sinusoidal illumination patterns with the same phase angle of φ = 120˚, and three different orientation angles of θ = 0˚, 60˚, are shown in (a), (b), and (c), respectively. Bottom row shows the frequency spectra of the corresponding raw images at the top row. Scale bar indicates 5 μm.
 [https://doi.org/10.1371/journal.pone.0273990.g008](https://doi.org/10.1371/journal.pone.0273990.g008)
@@ -414,7 +412,7 @@ The image with wide-field illumination image is recorded by keeping all DMD mirr
 === chunk 39 · pages 15 · 382 chars ===
 headings: 6 Results
 blocks: image
-elements: Figure 9 (element 27)
+elements: Figure 9 (element 26)
 ---
 Fig 9. Cos7 cells were labelled for tubulin (Alexa Fluor 488). Microtubule images obtained with (a) wide-field illumination and (b) SIM reconstruction are shown together with their Fourier transforms. Scale bar indicates 10 μm. Yellow circles indicates the limits of assumed OTF.
 [https://doi.org/10.1371/journal.pone.0273990.g009](https://doi.org/10.1371/journal.pone.0273990.g009)
@@ -437,7 +435,7 @@ In order to quantify the improvement in computation time caused by GPU accelerat
 === chunk 41 · pages 16 · 326 chars ===
 headings: 6 Results
 blocks: chart
-elements: Figure 10 (element 28)
+elements: Figure 10 (element 27)
 ---
 Fig 10. Line profiles of intensity values in areas indicated with red boxes in Fig 9. Insets show the zoomed wide-field and SIM images of microtubules. Line profiles were plotted along yellow lines presented in the figures.
 [https://doi.org/10.1371/journal.pone.0273990.g010](https://doi.org/10.1371/journal.pone.0273990.g010)
@@ -445,7 +443,7 @@ Fig 10. Line profiles of intensity values in areas indicated with red boxes in F
 === chunk 42 · pages 17 · 298 chars ===
 headings: 6 Results
 blocks: chart
-elements: Figure 11 (element 29)
+elements: Figure 11 (element 28)
 ---
 Fig 11. Cos7 cells were labelled for tubulin (Alexa Fluor 488). Microtubule images obtained with (a) wide-field illumination and (b) SIM reconstruction together with line profiles in selected regions. Line profiles were plotted along yellow lines presented in the insets. Scale bar indicates 10 μm.
 
@@ -461,7 +459,7 @@ Fig 12 shows the total execution times of all steps in the SIM reconstruction al
 === chunk 44 · pages 18 · 223 chars ===
 headings: 6 Results
 blocks: chart
-elements: Figure 12 (element 30)
+elements: Figure 12 (element 29)
 ---
 Fig 12. Total GPU and CPU computation times of SIM reconstruction algorithms executed using images with different sizes. [https://doi.org/10.1371/journal.pone.0273990.g012](https://doi.org/10.1371/journal.pone.0273990.g012)
 

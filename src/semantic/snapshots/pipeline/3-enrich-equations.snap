@@ -2,7 +2,7 @@
 source: src/semantic/pipeline_snapshots.rs
 expression: text
 ---
-19 requests; body besides model and messages: {"stream":false,"temperature":0}
+18 requests; body besides model and messages: {"stream":false,"temperature":0}
 
 system prompt:
 You describe the equations, figures and tables of scientific documents for a search index. Answer in plain sentences: no preamble, no list, no Markdown and no LaTeX.
@@ -384,73 +384,41 @@ The fluorescence images that reveal these 2D spatial frequency spectra following
 
 State in plain sentences what these equations express: the quantity each one defines, computes or constrains and what it depends on, and what each symbol means, as the context defines it. Write formulas in words, without LaTeX. At most four sentences.
 
-=== Equation (element 18) · chunk 26 · model gemma4:e2b ===
+=== Equations (13a), (13b) (element 18) · chunk 26 · model gemma4:e2b ===
 Document title: An LED-Based structured illumination microscope using a digital micromirror device and GPU accelerated image reconstruction
 Section: 4 Estimation of the experimental parameters and SIM reconstruction > 4.2 Estimation of experimental spatial frequency vector of an illumination pattern
-Element: Equation
+Element: Equations (13a), (13b)
 
 <context>
 In our SIM implementation, each illumination pattern was created as a 6 px/period binary image in order to create a $\varphi = 120^{\circ}$ phase difference between the illumination patterns. During the execution of the SIM image reconstruction algorithm, each frequency component should be shifted to their correct positions after the separation of frequency components with the solution of Eq 11.
 
 Using the Fourier shift theorem given below, the separated frequency components obtained from the solution of Eq 11 are shifted by an amount of the spatial frequency vector $k_{\theta}$ of the illumination pattern [30].
 
-$$\mathcal {F} [ \mathcal {F} ^ {- 1} \{\tilde {S} (\boldsymbol {k} - \boldsymbol {k} _ {\theta}) \} \times e ^ {- i 2 \pi (\boldsymbol {k} _ {\theta} \cdot \boldsymbol {r})} ] = \tilde {S} _ {s} (\boldsymbol {k} - \boldsymbol {k} _ {\theta}),$$
-
-(13a)
+$$\mathcal {F} [ \mathcal {F} ^ {- 1} \{\tilde {S} (\boldsymbol {k} - \boldsymbol {k} _ {\theta}) \} \times e ^ {- i 2 \pi (\boldsymbol {k} _ {\theta} \cdot \boldsymbol {r})} ] = \tilde {S} _ {s} (\boldsymbol {k} - \boldsymbol {k} _ {\theta}), \tag{13a}$$
 
 $$\mathcal {F} [ \mathcal {F} ^ {- 1} \{\tilde {S} (\boldsymbol {k} + \boldsymbol {k} _ {\theta}) \} \times e ^ {+ i 2 \pi (\boldsymbol {k} _ {\theta} \cdot \boldsymbol {r})} ] = \tilde {S} _ {s} (\boldsymbol {k} + \boldsymbol {k} _ {\theta}).\tag{13b}$$
 
 In order to calculate the spatial frequency of the illumination pattern, a low-pass filter is applied to each acquired image to suppress the high frequency components outside the OTF cutoff frequency, $k_{c}$ using:
 
-$$\tilde {D} _ {n - f i l t e r e d} (\boldsymbol {k}) = \frac {\left(O T F (\boldsymbol {k})\right) ^ {*} \cdot \tilde {D} _ {n} (\boldsymbol {k})}{| O
+$$\tilde {D} _ {n - f i l t e r e d} (\boldsymbol {k}) = \frac {\left(O T F (\boldsymbol {k})\right) ^ {*} \cdot \tilde {D} _ {n} (\boldsymbol {k})}{
 </context>
 
 <latex>
-\mathcal {F} [ \mathcal {F} ^ {- 1} \{\tilde {S} (\boldsymbol {k} - \boldsymbol {k} _ {\theta}) \} \times e ^ {- i 2 \pi (\boldsymbol {k} _ {\theta} \cdot \boldsymbol {r})} ] = \tilde {S} _ {s} (\boldsymbol {k} - \boldsymbol {k} _ {\theta}),
-</latex>
-
-State in plain sentences what these equations express: the quantity each one defines, computes or constrains and what it depends on, and what each symbol means, as the context defines it. Write formulas in words, without LaTeX. At most four sentences.
-
-=== Equation (13b) (element 19) · chunk 26 · model gemma4:e2b ===
-Document title: An LED-Based structured illumination microscope using a digital micromirror device and GPU accelerated image reconstruction
-Section: 4 Estimation of the experimental parameters and SIM reconstruction > 4.2 Estimation of experimental spatial frequency vector of an illumination pattern
-Element: Equation (13b)
-
-<context>
-= 120^{\circ}$ phase difference between the illumination patterns. During the execution of the SIM image reconstruction algorithm, each frequency component should be shifted to their correct positions after the separation of frequency components with the solution of Eq 11.
-
-Using the Fourier shift theorem given below, the separated frequency components obtained from the solution of Eq 11 are shifted by an amount of the spatial frequency vector $k_{\theta}$ of the illumination pattern [30].
-
-$$\mathcal {F} [ \mathcal {F} ^ {- 1} \{\tilde {S} (\boldsymbol {k} - \boldsymbol {k} _ {\theta}) \} \times e ^ {- i 2 \pi (\boldsymbol {k} _ {\theta} \cdot \boldsymbol {r})} ] = \tilde {S} _ {s} (\boldsymbol {k} - \boldsymbol {k} _ {\theta}),$$
-
-(13a)
-
-$$\mathcal {F} [ \mathcal {F} ^ {- 1} \{\tilde {S} (\boldsymbol {k} + \boldsymbol {k} _ {\theta}) \} \times e ^ {+ i 2 \pi (\boldsymbol {k} _ {\theta} \cdot \boldsymbol {r})} ] = \tilde {S} _ {s} (\boldsymbol {k} + \boldsymbol {k} _ {\theta}).\tag{13b}$$
-
-In order to calculate the spatial frequency of the illumination pattern, a low-pass filter is applied to each acquired image to suppress the high frequency components outside the OTF cutoff frequency, $k_{c}$ using:
-
-$$\tilde {D} _ {n - f i l t e r e d} (\boldsymbol {k}) = \frac {\left(O T F (\boldsymbol {k})\right) ^ {*} \cdot \tilde {D} _ {n} (\boldsymbol {k})}{| O T F (\boldsymbol {k}) | + \sigma},\tag{14}$$
-
-where σ is a small positive constant that prevents division by zero error. Aft
-</context>
-
-<latex>
+\mathcal {F} [ \mathcal {F} ^ {- 1} \{\tilde {S} (\boldsymbol {k} - \boldsymbol {k} _ {\theta}) \} \times e ^ {- i 2 \pi (\boldsymbol {k} _ {\theta} \cdot \boldsymbol {r})} ] = \tilde {S} _ {s} (\boldsymbol {k} - \boldsymbol {k} _ {\theta}), \tag{13a}
 \mathcal {F} [ \mathcal {F} ^ {- 1} \{\tilde {S} (\boldsymbol {k} + \boldsymbol {k} _ {\theta}) \} \times e ^ {+ i 2 \pi (\boldsymbol {k} _ {\theta} \cdot \boldsymbol {r})} ] = \tilde {S} _ {s} (\boldsymbol {k} + \boldsymbol {k} _ {\theta}).\tag{13b}
 </latex>
 
 State in plain sentences what these equations express: the quantity each one defines, computes or constrains and what it depends on, and what each symbol means, as the context defines it. Write formulas in words, without LaTeX. At most four sentences.
 
-=== Equation (14) (element 20) · chunk 27 · model gemma4:e2b ===
+=== Equation (14) (element 19) · chunk 27 · model gemma4:e2b ===
 Document title: An LED-Based structured illumination microscope using a digital micromirror device and GPU accelerated image reconstruction
 Section: 4 Estimation of the experimental parameters and SIM reconstruction > 4.2 Estimation of experimental spatial frequency vector of an illumination pattern
 Element: Equation (14)
 
 <context>
-ination pattern [30].
+tion pattern [30].
 
-$$\mathcal {F} [ \mathcal {F} ^ {- 1} \{\tilde {S} (\boldsymbol {k} - \boldsymbol {k} _ {\theta}) \} \times e ^ {- i 2 \pi (\boldsymbol {k} _ {\theta} \cdot \boldsymbol {r})} ] = \tilde {S} _ {s} (\boldsymbol {k} - \boldsymbol {k} _ {\theta}),$$
-
-(13a)
+$$\mathcal {F} [ \mathcal {F} ^ {- 1} \{\tilde {S} (\boldsymbol {k} - \boldsymbol {k} _ {\theta}) \} \times e ^ {- i 2 \pi (\boldsymbol {k} _ {\theta} \cdot \boldsymbol {r})} ] = \tilde {S} _ {s} (\boldsymbol {k} - \boldsymbol {k} _ {\theta}), \tag{13a}$$
 
 $$\mathcal {F} [ \mathcal {F} ^ {- 1} \{\tilde {S} (\boldsymbol {k} + \boldsymbol {k} _ {\theta}) \} \times e ^ {+ i 2 \pi (\boldsymbol {k} _ {\theta} \cdot \boldsymbol {r})} ] = \tilde {S} _ {s} (\boldsymbol {k} + \boldsymbol {k} _ {\theta}).\tag{13b}$$
 
@@ -467,7 +435,7 @@ where σ is a small positive constant that prevents division by zero error. Afte
 
 State in plain sentences what these equations express: the quantity each one defines, computes or constrains and what it depends on, and what each symbol means, as the context defines it. Write formulas in words, without LaTeX. At most four sentences.
 
-=== Equation (15) (element 21) · chunk 28 · model gemma4:e2b ===
+=== Equation (15) (element 20) · chunk 28 · model gemma4:e2b ===
 Document title: An LED-Based structured illumination microscope using a digital micromirror device and GPU accelerated image reconstruction
 Section: 4 Estimation of the experimental parameters and SIM reconstruction > 4.3 SIM reconstruction
 Element: Equation (15)
@@ -490,7 +458,7 @@ $$S _ {s} (\boldsymbol {r}) = \mathcal {F} ^ {
 
 State in plain sentences what these equations express: the quantity each one defines, computes or constrains and what it depends on, and what each symbol means, as the context defines it. Write formulas in words, without LaTeX. At most four sentences.
 
-=== Equation (16) (element 22) · chunk 28 · model gemma4:e2b ===
+=== Equation (16) (element 21) · chunk 28 · model gemma4:e2b ===
 Document title: An LED-Based structured illumination microscope using a digital micromirror device and GPU accelerated image reconstruction
 Section: 4 Estimation of the experimental parameters and SIM reconstruction > 4.3 SIM reconstruction
 Element: Equation (16)

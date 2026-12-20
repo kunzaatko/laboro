@@ -10,7 +10,7 @@ use lazy_regex::{Lazy, Regex, lazy_regex};
 use super::chunker::{
     BibliographyPolicy, ChunkBox, ChunkPart, ChunkUnit, ChunkingConfig, Element, sentences, split_text,
 };
-use super::document::{Block, Document, Note};
+use super::document::{Block, Document, Note, Page};
 use super::references::{Defined, RefKind, defined_by};
 use super::table;
 
@@ -357,6 +357,55 @@ pub(super) struct Section {
     pub(super) path: Vec<String>,
     pub(super) bibliography: bool,
     pub(super) units: Vec<Unit>,
+}
+
+/// The document with MinerU's block slips mended, read by both the units and the labels: a text
+/// block that is only an equation number (`(13a)`), right after a display equation without a tag,
+/// becomes that equation's `\tag`. Blocks of the drop list are kept and skipped.
+pub(super) fn normalize(document: &Document, config: &ChunkingConfig) -> Document {
+    let mut pages: Vec<Page> = Vec::with_capacity(document.pages.len());
+    // `(page, block)` in `pages` of the last kept block, when it is an untagged display equation.
+    let mut untagged: Option<(usize, usize)> = None;
+    for page in &document.pages {
+        let mut blocks: Vec<Block> = Vec::with_capacity(page.blocks.len());
+        for block in &page.blocks {
+            if config.drop.contains(&block.block_type) {
+                blocks.push(block.clone());
+                continue;
+            }
+            let number = (block.block_type == "text").then(|| equation_number(&block.content)).flatten();
+            if let (Some(number), Some((at_page, at_block))) = (number, untagged.take()) {
+                let equation = if at_page == pages.len() {
+                    blocks.get_mut(at_block)
+                } else {
+                    pages.get_mut(at_page).and_then(|page| page.blocks.get_mut(at_block))
+                };
+                if let Some(equation) = equation {
+                    equation.content = format!("{} \\tag{{{number}}}", equation.content.trim_end());
+                    continue;
+                }
+            }
+            let latex = block.content.trim();
+            untagged = (block.block_type == "equation" && !latex.is_empty() && defined_by(block).is_empty())
+                .then_some((pages.len(), blocks.len()));
+            blocks.push(block.clone());
+        }
+        pages.push(Page {
+            page_idx: page.page_idx,
+            blocks,
+        });
+    }
+    Document {
+        producer_version: document.producer_version.clone(),
+        pages,
+    }
+}
+
+static EQUATION_NUMBER: Lazy<Regex> = lazy_regex!(r"^\(\s*([A-Z]?\.?\d+(?:\.\d+)*[a-z]?)\s*\)$");
+
+/// The label of a text that is only an equation number: `13a` for `(13a)`.
+fn equation_number(text: &str) -> Option<String> {
+    EQUATION_NUMBER.captures(text.trim()).and_then(|captures| captures.get(1)).map(|label| label.as_str().to_owned())
 }
 
 /// Builds the sections of a document: the element policy applied to every block.

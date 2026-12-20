@@ -50,7 +50,7 @@ vectors: body, keywords
   },
   "index": {
     "chunk_id": "4b866784-f11e-5800-9990-e6b782d8a17e",
-    "chunker_version": "5",
+    "chunker_version": "6",
     "fingerprint": "<fingerprint>",
     "indexed_at": "<indexed_at>",
     "level": "chunk",
@@ -133,7 +133,7 @@ vectors: figure_images, figures
   },
   "index": {
     "chunk_id": "4b866784-f11e-5800-9990-e6b782d8a17e",
-    "chunker_version": "5",
+    "chunker_version": "6",
     "fingerprint": "<fingerprint>",
     "indexed_at": "<indexed_at>",
     "level": "figure",

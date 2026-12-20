@@ -2,7 +2,7 @@
 source: src/semantic/pipeline_snapshots.rs
 expression: render_elements(&chunks)
 ---
-31 elements
+30 elements
 
 === element 0 · Equation (1) · chunk 9 · page 3 ===
 headings: 2 Theory of structured illumination microscopy
@@ -122,44 +122,39 @@ preceding:
 ---
 Fig 4. 2D spatial frequency spectra of raw images obtained with DMD patterns generated with $\varphi = 120^{\circ}$ and different θ values of $0^{\circ},60^{\circ}$ , and $120^{\circ}$ are shown in (a), (b), and (c), respectively. Second row shows the same 2D spatial frequency spectra after band-pass filtering. Peak finder algorithm reveals experimental φ and θ values of $(\theta = -2.04^{\circ},\varphi = -21.6^{\circ}),(\theta = 57.09^{\circ},\varphi = 144.19^{\circ}),(\theta = -120.06^{\circ},\varphi = 75.3^{\circ})$ for (a), (b), and (c), respectively.
 
-=== element 18 · Equation · chunk 26 · page 10 ===
+=== element 18 · Equations (13a), (13b) · chunk 26 · page 10 ===
 headings: 4 Estimation of the experimental parameters and SIM reconstruction > 4.2 Estimation of experimental spatial frequency vector of an illumination pattern
 preceding: Using the Fourier shift theorem given below, the separated frequency components obtained from the solution of Eq 11 are shifted by an amount of the spatial frequency vector $k_{\theta}$ of the illumination pattern [30].
 ---
-\mathcal {F} [ \mathcal {F} ^ {- 1} \{\tilde {S} (\boldsymbol {k} - \boldsymbol {k} _ {\theta}) \} \times e ^ {- i 2 \pi (\boldsymbol {k} _ {\theta} \cdot \boldsymbol {r})} ] = \tilde {S} _ {s} (\boldsymbol {k} - \boldsymbol {k} _ {\theta}),
-
-=== element 19 · Equation (13b) · chunk 26 · page 10 ===
-headings: 4 Estimation of the experimental parameters and SIM reconstruction > 4.2 Estimation of experimental spatial frequency vector of an illumination pattern
-preceding: (13a)
----
+\mathcal {F} [ \mathcal {F} ^ {- 1} \{\tilde {S} (\boldsymbol {k} - \boldsymbol {k} _ {\theta}) \} \times e ^ {- i 2 \pi (\boldsymbol {k} _ {\theta} \cdot \boldsymbol {r})} ] = \tilde {S} _ {s} (\boldsymbol {k} - \boldsymbol {k} _ {\theta}), \tag{13a}
 \mathcal {F} [ \mathcal {F} ^ {- 1} \{\tilde {S} (\boldsymbol {k} + \boldsymbol {k} _ {\theta}) \} \times e ^ {+ i 2 \pi (\boldsymbol {k} _ {\theta} \cdot \boldsymbol {r})} ] = \tilde {S} _ {s} (\boldsymbol {k} + \boldsymbol {k} _ {\theta}).\tag{13b}
 
-=== element 20 · Equation (14) · chunk 27 · page 10 ===
+=== element 19 · Equation (14) · chunk 27 · page 10 ===
 headings: 4 Estimation of the experimental parameters and SIM reconstruction > 4.2 Estimation of experimental spatial frequency vector of an illumination pattern
 preceding: In order to calculate the spatial frequency of the illumination pattern, a low-pass filter is applied to each acquired image to suppress the high frequency components outside the OTF cutoff frequency, $k_{c}$ using:
 ---
 \tilde {D} _ {n - f i l t e r e d} (\boldsymbol {k}) = \frac {\left(O T F (\boldsymbol {k})\right) ^ {*} \cdot \tilde {D} _ {n} (\boldsymbol {k})}{| O T F (\boldsymbol {k}) | + \sigma},\tag{14}
 
-=== element 21 · Equation (15) · chunk 28 · page 11 ===
+=== element 20 · Equation (15) · chunk 28 · page 11 ===
 headings: 4 Estimation of the experimental parameters and SIM reconstruction > 4.3 SIM reconstruction
 preceding: combine nine images using the Wiener filter:
 ---
 \begin{array}{c} R _ {1} (\boldsymbol {k}) = \tilde {S} _ {1} (\boldsymbol {k}), \\ R _ {2} (\boldsymbol {k}) = \tilde {S} _ {2} (\boldsymbol {k} - \boldsymbol {k} _ {\boldsymbol {\theta}}), \\ R _ {3} (\boldsymbol {k}) = \tilde {S} _ {3} (\boldsymbol {k} + \boldsymbol {k} _ {\boldsymbol {\theta}}), \\ S _ {S I M} (\boldsymbol {k}) = \frac {\sum_ {n = 1} ^ {N} O T F _ {n} (\boldsymbol {k}) ^ {*} R _ {n} (\boldsymbol {k})}{\sum_ {n = 1} ^ {N} | O T F _ {n} (\boldsymbol {k}) | ^ {2} + w}, \end{array}\tag{15}
 
-=== element 22 · Equation (16) · chunk 28 · page 11 ===
+=== element 21 · Equation (16) · chunk 28 · page 11 ===
 headings: 4 Estimation of the experimental parameters and SIM reconstruction > 4.3 SIM reconstruction
 preceding: The high resolution image in real space $S_{s}(\boldsymbol{r})$ is then obtained by inverse Fourier transform of $S_{SIM}(\boldsymbol{k})$ as:
 ---
 S _ {s} (\boldsymbol {r}) = \mathcal {F} ^ {- 1} \left[ S _ {\text {SIM}} (\boldsymbol {k}) \right].\tag{16}
 
-=== element 23 · Figure 5 · chunk 29 · page 11 ===
+=== element 22 · Figure 5 · chunk 29 · page 11 ===
 headings: 4 Estimation of the experimental parameters and SIM reconstruction > 4.3 SIM reconstruction
 image: images/page_10_image_2.jpg
 preceding: 
 ---
 Fig 5. Combined frequency spectrum of images shifted by the k<sub>θ</sub> in the angular direction of $\theta = 0^{\circ},60^{\circ}$ , 120˚, respectively. [https://doi.org/10.1371/journal.pone.0273990.g005](https://doi.org/10.1371/journal.pone.0273990.g005)
 
-=== element 24 · Figure 6 · chunk 31 · page 12 ===
+=== element 23 · Figure 6 · chunk 31 · page 12 ===
 headings: 5 GPU acceleration
 image: images/page_11_image_2.jpg
 preceding: 
@@ -167,7 +162,7 @@ preceding:
 Fig 6. CUDA threading and block organisation of two-dimensional matrix.
 [https://doi.org/10.1371/journal.pone.0273990.g006](https://doi.org/10.1371/journal.pone.0273990.g006)
 
-=== element 25 · Figure 7 · chunk 34 · page 13 ===
+=== element 24 · Figure 7 · chunk 34 · page 13 ===
 headings: 5 GPU acceleration
 image: images/page_12_image_2.jpg
 preceding: 
@@ -175,7 +170,7 @@ preceding:
 Fig 7. The diagram of parameter passing and communication architecture between MATLAB-CUDA.
 [https://doi.org/10.1371/journal.pone.0273990.g007](https://doi.org/10.1371/journal.pone.0273990.g007)
 
-=== element 26 · Figure 8 · chunk 37 · page 14 ===
+=== element 25 · Figure 8 · chunk 37 · page 14 ===
 headings: 5 GPU acceleration
 image: images/page_13_image_2.jpg
 preceding: 
@@ -183,7 +178,7 @@ preceding:
 Fig 8. Cos7 cells were labelled with anti-tubulin and secondary Alexa-488. Raw fluorescence images of microtubules modulated with sinusoidal illumination patterns with the same phase angle of φ = 120˚, and three different orientation angles of θ = 0˚, 60˚, are shown in (a), (b), and (c), respectively. Bottom row shows the frequency spectra of the corresponding raw images at the top row. Scale bar indicates 5 μm.
 [https://doi.org/10.1371/journal.pone.0273990.g008](https://doi.org/10.1371/journal.pone.0273990.g008)
 
-=== element 27 · Figure 9 · chunk 39 · page 15 ===
+=== element 26 · Figure 9 · chunk 39 · page 15 ===
 headings: 6 Results
 image: images/page_14_image_0.jpg
 preceding: 
@@ -191,7 +186,7 @@ preceding:
 Fig 9. Cos7 cells were labelled for tubulin (Alexa Fluor 488). Microtubule images obtained with (a) wide-field illumination and (b) SIM reconstruction are shown together with their Fourier transforms. Scale bar indicates 10 μm. Yellow circles indicates the limits of assumed OTF.
 [https://doi.org/10.1371/journal.pone.0273990.g009](https://doi.org/10.1371/journal.pone.0273990.g009)
 
-=== element 28 · Figure 10 · chunk 41 · page 16 ===
+=== element 27 · Figure 10 · chunk 41 · page 16 ===
 headings: 6 Results
 image: images/page_15_chart_2.jpg
 preceding: 
@@ -199,14 +194,14 @@ preceding:
 Fig 10. Line profiles of intensity values in areas indicated with red boxes in Fig 9. Insets show the zoomed wide-field and SIM images of microtubules. Line profiles were plotted along yellow lines presented in the figures.
 [https://doi.org/10.1371/journal.pone.0273990.g010](https://doi.org/10.1371/journal.pone.0273990.g010)
 
-=== element 29 · Figure 11 · chunk 42 · page 17 ===
+=== element 28 · Figure 11 · chunk 42 · page 17 ===
 headings: 6 Results
 image: images/page_16_chart_4.jpg
 preceding: 
 ---
 Fig 11. Cos7 cells were labelled for tubulin (Alexa Fluor 488). Microtubule images obtained with (a) wide-field illumination and (b) SIM reconstruction together with line profiles in selected regions. Line profiles were plotted along yellow lines presented in the insets. Scale bar indicates 10 μm.
 
-=== element 30 · Figure 12 · chunk 44 · page 18 ===
+=== element 29 · Figure 12 · chunk 44 · page 18 ===
 headings: 6 Results
 image: images/page_17_chart_2.jpg
 preceding: 

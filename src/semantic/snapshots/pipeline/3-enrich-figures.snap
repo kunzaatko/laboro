@@ -119,7 +119,7 @@ Fig 4. 2D spatial frequency spectra of raw images obtained with DMD patterns gen
 The figure's image is attached. Describe it for someone searching for it: what kind of chart or picture it is; for a chart, its axes and units, the key values and trends; and the questions the figure answers. Take names and units from the caption and the context. At most four sentences.
 [image_url] <image images/page_8_image_8.jpg>
 
-=== Figure 5 (element 23) · chunk 29 · model vision-model ===
+=== Figure 5 (element 22) · chunk 29 · model vision-model ===
 Document title: An LED-Based structured illumination microscope using a digital micromirror device and GPU accelerated image reconstruction
 Section: 4 Estimation of the experimental parameters and SIM reconstruction > 4.3 SIM reconstruction
 Element: Figure 5
@@ -145,7 +145,7 @@ Fig 5. Combined frequency spectrum of images shifted by the k<sub>θ</sub> in th
 The figure's image is attached. Describe it for someone searching for it: what kind of chart or picture it is; for a chart, its axes and units, the key values and trends; and the questions the figure answers. Take names and units from the caption and the context. At most four sentences.
 [image_url] <image images/page_10_image_2.jpg>
 
-=== Figure 6 (element 24) · chunk 31 · model vision-model ===
+=== Figure 6 (element 23) · chunk 31 · model vision-model ===
 Document title: An LED-Based structured illumination microscope using a digital micromirror device and GPU accelerated image reconstruction
 Section: 5 GPU acceleration
 Element: Figure 6
@@ -169,7 +169,7 @@ Fig 6. CUDA threading and block organisation of two-dimensional matrix.
 The figure's image is attached. Describe it for someone searching for it: what kind of chart or picture it is; for a chart, its axes and units, the key values and trends; and the questions the figure answers. Take names and units from the caption and the context. At most four sentences.
 [image_url] <image images/page_11_image_2.jpg>
 
-=== Figure 7 (element 25) · chunk 34 · model vision-model ===
+=== Figure 7 (element 24) · chunk 34 · model vision-model ===
 Document title: An LED-Based structured illumination microscope using a digital micromirror device and GPU accelerated image reconstruction
 Section: 5 GPU acceleration
 Element: Figure 7
@@ -193,7 +193,7 @@ Fig 7. The diagram of parameter passing and communication architecture between M
 The figure's image is attached. Describe it for someone searching for it: what kind of chart or picture it is; for a chart, its axes and units, the key values and trends; and the questions the figure answers. Take names and units from the caption and the context. At most four sentences.
 [image_url] <image images/page_12_image_2.jpg>
 
-=== Figure 8 (element 26) · chunk 37 · model vision-model ===
+=== Figure 8 (element 25) · chunk 37 · model vision-model ===
 Document title: An LED-Based structured illumination microscope using a digital micromirror device and GPU accelerated image reconstruction
 Section: 5 GPU acceleration
 Element: Figure 8
@@ -217,7 +217,7 @@ Fig 8. Cos7 cells were labelled with anti-tubulin and secondary Alexa-488. Raw f
 The figure's image is attached. Describe it for someone searching for it: what kind of chart or picture it is; for a chart, its axes and units, the key values and trends; and the questions the figure answers. Take names and units from the caption and the context. At most four sentences.
 [image_url] <image images/page_13_image_2.jpg>
 
-=== Figure 9 (element 27) · chunk 39 · model vision-model ===
+=== Figure 9 (element 26) · chunk 39 · model vision-model ===
 Document title: An LED-Based structured illumination microscope using a digital micromirror device and GPU accelerated image reconstruction
 Section: 6 Results
 Element: Figure 9
@@ -249,7 +249,7 @@ Fig 9. Cos7 cells were labelled for tubulin (Alexa Fluor 488). Microtubule image
 The figure's image is attached. Describe it for someone searching for it: what kind of chart or picture it is; for a chart, its axes and units, the key values and trends; and the questions the figure answers. Take names and units from the caption and the context. At most four sentences.
 [image_url] <image images/page_14_image_0.jpg>
 
-=== Figure 10 (element 28) · chunk 41 · model vision-model ===
+=== Figure 10 (element 27) · chunk 41 · model vision-model ===
 Document title: An LED-Based structured illumination microscope using a digital micromirror device and GPU accelerated image reconstruction
 Section: 6 Results
 Element: Figure 10
@@ -277,7 +277,7 @@ Fig 10. Line profiles of intensity values in areas indicated with red boxes in F
 The figure's image is attached. Describe it for someone searching for it: what kind of chart or picture it is; for a chart, its axes and units, the key values and trends; and the questions the figure answers. Take names and units from the caption and the context. At most four sentences.
 [image_url] <image images/page_15_chart_2.jpg>
 
-=== Figure 11 (element 29) · chunk 42 · model vision-model ===
+=== Figure 11 (element 28) · chunk 42 · model vision-model ===
 Document title: An LED-Based structured illumination microscope using a digital micromirror device and GPU accelerated image reconstruction
 Section: 6 Results
 Element: Figure 11
@@ -304,7 +304,7 @@ Fig 11. Cos7 cells were labelled for tubulin (Alexa Fluor 488). Microtubule imag
 The figure's image is attached. Describe it for someone searching for it: what kind of chart or picture it is; for a chart, its axes and units, the key values and trends; and the questions the figure answers. Take names and units from the caption and the context. At most four sentences.
 [image_url] <image images/page_16_chart_4.jpg>
 
-=== Figure 12 (element 30) · chunk 44 · model vision-model ===
+=== Figure 12 (element 29) · chunk 44 · model vision-model ===
 Document title: An LED-Based structured illumination microscope using a digital micromirror device and GPU accelerated image reconstruction
 Section: 6 Results
 Element: Figure 12

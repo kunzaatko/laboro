@@ -2,7 +2,7 @@
 source: src/semantic/pipeline_snapshots.rs
 expression: text
 ---
-equation level, BM25, computed by Qdrant from the text (language english); 19 points
+equation level, BM25, computed by Qdrant from the text (language english); 18 points
 
 === Equation (1) (element 0) · chunk 9 ===
 D (\boldsymbol {r}) = [ E _ {m} (\boldsymbol {r}) \otimes P S F (\boldsymbol {r}) ],\tag{1}
@@ -47,17 +47,15 @@ M = \left[ \begin{array}{c c c} 1 & \frac {m}{2} e ^ {i \varphi_ {1}} & \frac {m
 === Equation (12) (element 16) · chunk 23 ===
 \varphi_ {n} = t a n ^ {- 1} \left\{\frac {I m [ \tilde {D} _ {n} (\boldsymbol {k} _ {n - p e a k}) ]}{R e [ \tilde {D} _ {n} (\boldsymbol {k} _ {n - p e a k}) ]} \right\}.\tag{12}
 
-=== Equation (element 18) · chunk 26 ===
-\mathcal {F} [ \mathcal {F} ^ {- 1} \{\tilde {S} (\boldsymbol {k} - \boldsymbol {k} _ {\theta}) \} \times e ^ {- i 2 \pi (\boldsymbol {k} _ {\theta} \cdot \boldsymbol {r})} ] = \tilde {S} _ {s} (\boldsymbol {k} - \boldsymbol {k} _ {\theta}),
-
-=== Equation (13b) (element 19) · chunk 26 ===
+=== Equations (13a), (13b) (element 18) · chunk 26 ===
+\mathcal {F} [ \mathcal {F} ^ {- 1} \{\tilde {S} (\boldsymbol {k} - \boldsymbol {k} _ {\theta}) \} \times e ^ {- i 2 \pi (\boldsymbol {k} _ {\theta} \cdot \boldsymbol {r})} ] = \tilde {S} _ {s} (\boldsymbol {k} - \boldsymbol {k} _ {\theta}), \tag{13a}
 \mathcal {F} [ \mathcal {F} ^ {- 1} \{\tilde {S} (\boldsymbol {k} + \boldsymbol {k} _ {\theta}) \} \times e ^ {+ i 2 \pi (\boldsymbol {k} _ {\theta} \cdot \boldsymbol {r})} ] = \tilde {S} _ {s} (\boldsymbol {k} + \boldsymbol {k} _ {\theta}).\tag{13b}
 
-=== Equation (14) (element 20) · chunk 27 ===
+=== Equation (14) (element 19) · chunk 27 ===
 \tilde {D} _ {n - f i l t e r e d} (\boldsymbol {k}) = \frac {\left(O T F (\boldsymbol {k})\right) ^ {*} \cdot \tilde {D} _ {n} (\boldsymbol {k})}{| O T F (\boldsymbol {k}) | + \sigma},\tag{14}
 
-=== Equation (15) (element 21) · chunk 28 ===
+=== Equation (15) (element 20) · chunk 28 ===
 \begin{array}{c} R _ {1} (\boldsymbol {k}) = \tilde {S} _ {1} (\boldsymbol {k}), \\ R _ {2} (\boldsymbol {k}) = \tilde {S} _ {2} (\boldsymbol {k} - \boldsymbol {k} _ {\boldsymbol {\theta}}), \\ R _ {3} (\boldsymbol {k}) = \tilde {S} _ {3} (\boldsymbol {k} + \boldsymbol {k} _ {\boldsymbol {\theta}}), \\ S _ {S I M} (\boldsymbol {k}) = \frac {\sum_ {n = 1} ^ {N} O T F _ {n} (\boldsymbol {k}) ^ {*} R _ {n} (\boldsymbol {k})}{\sum_ {n = 1} ^ {N} | O T F _ {n} (\boldsymbol {k}) | ^ {2} + w}, \end{array}\tag{15}
 
-=== Equation (16) (element 22) · chunk 28 ===
+=== Equation (16) (element 21) · chunk 28 ===
 S _ {s} (\boldsymbol {r}) = \mathcal {F} ^ {- 1} \left[ S _ {\text {SIM}} (\boldsymbol {k}) \right].\tag{16}

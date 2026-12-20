@@ -13,7 +13,7 @@ use super::references::{Labels, RefKind, Reference};
 use super::units::{self, Kind, Meta, Section, UNIT_SEPARATOR};
 
 /// Bumped whenever chunk boundaries or chunk contents change.
-pub(crate) const CHUNKER_VERSION: &str = "5";
+pub(crate) const CHUNKER_VERSION: &str = "6";
 
 /// What to do with bibliography blocks (`ref_text` and sections under a bibliography heading).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -196,10 +196,11 @@ impl Chunk {
 
 /// Chunks a parsed document.
 pub(crate) fn chunk_document(document: &Document, config: &ChunkingConfig) -> Vec<Chunk> {
-    let labels = Labels::collect(document);
+    let document = units::normalize(document, config);
+    let labels = Labels::collect(&document);
     let mut chunks: Vec<Chunk> = Vec::new();
     let mut seen: Vec<Element> = Vec::new();
-    for section in units::build_sections(document, config) {
+    for section in units::build_sections(&document, config) {
         for packed in pack(&section, config) {
             let text = packed
                 .units
@@ -1199,6 +1200,27 @@ mod tests {
             ],
             "text between equations ends a run"
         );
+    }
+
+    #[test]
+    fn an_equation_number_in_its_own_text_block_tags_the_equation_before_it() {
+        let chunks = chunks(vec![
+            text("The shifted spectra read"),
+            block("equation", "a = b"),
+            block("page_number", "10"),
+            text("(13a)"),
+            block("equation", "c = d \\tag{13b}"),
+            text("(7)"),
+            text("Later, Eq. (13a) is used."),
+        ]);
+        let runs: Vec<(&str, Vec<String>)> = chunks
+            .iter()
+            .flat_map(|chunk| &chunk.elements)
+            .map(|run| (run.content.as_str(), run.labels.clone()))
+            .collect();
+        assert_eq!(runs, [("a = b \\tag{13a}\nc = d \\tag{13b}", vec!["13a".to_owned(), "13b".to_owned()])]);
+        assert!(chunks[0].text.contains("$$a = b \\tag{13a}$$\n\n$$c = d"), "{}", chunks[0].text);
+        assert!(chunks[0].text.contains("(7)"), "a number after a tagged equation stays text");
     }
 
     #[test]
