@@ -172,13 +172,36 @@ pub(crate) fn image_data_url(name: &str, bytes: &[u8]) -> Option<String> {
         .then(|| format!("data:{mime};base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes)))
 }
 
-/// The width times the height of a JPEG or PNG image, read from its header; `None` for other or
-/// malformed data.
+/// The width times the height of a JPEG, PNG, WebP or GIF image, read from its header; `None` for
+/// other or malformed data.
 pub(crate) fn image_pixels(bytes: &[u8]) -> Option<u64> {
     let be16 = |at: usize| Some(u64::from(u16::from_be_bytes(bytes.get(at..at + 2)?.try_into().ok()?)));
     let be32 = |at: usize| Some(u64::from(u32::from_be_bytes(bytes.get(at..at + 4)?.try_into().ok()?)));
+    let le = |at: usize, len: usize| {
+        let field = bytes.get(at..at + len)?;
+        Some(field.iter().rev().fold(0u64, |value, byte| value << 8 | u64::from(*byte)))
+    };
     if bytes.starts_with(b"\x89PNG\r\n\x1a\n") && bytes.get(12..16) == Some(b"IHDR") {
         return Some(be32(16)? * be32(20)?);
+    }
+    if bytes.starts_with(b"GIF8") {
+        return Some(le(6, 2)? * le(8, 2)?);
+    }
+    if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") {
+        return match bytes.get(12..16)? {
+            // Lossy: 14-bit width and height after the frame tag and start code.
+            b"VP8 " if bytes.get(23..26) == Some(&[0x9D, 0x01, 0x2A]) => {
+                Some((le(26, 2)? & 0x3FFF) * (le(28, 2)? & 0x3FFF))
+            }
+            // Lossless: 14-bit width - 1 and height - 1 after the signature byte.
+            b"VP8L" if bytes.get(20) == Some(&0x2F) => {
+                let packed = le(21, 4)?;
+                Some(((packed & 0x3FFF) + 1) * ((packed >> 14 & 0x3FFF) + 1))
+            }
+            // Extended: 24-bit canvas width - 1 and height - 1.
+            b"VP8X" => Some((le(24, 3)? + 1) * (le(27, 3)? + 1)),
+            _ => None,
+        };
     }
     if !bytes.starts_with(&[0xFF, 0xD8]) {
         return None;
@@ -320,7 +343,19 @@ mod tests {
         jpeg.extend(800u16.to_be_bytes());
         assert_eq!(image_pixels(&jpeg), Some(480_000));
         assert_eq!(image_pixels(&jpeg[..12]), None, "cut off before the frame header");
+        assert_eq!(image_pixels(b"GIF89a\x58\x02\x20\x03"), Some(600 * 800));
         assert_eq!(image_pixels(b"GIF89a"), None);
+        let webp = |chunk: &[u8], data: &[u8]| [b"RIFF\0\0\0\0WEBP".as_slice(), chunk, b"\0\0\0\0", data].concat();
+        // Lossy: frame tag, start code, 14-bit width and height (top bits are scaling).
+        let lossy = webp(b"VP8 ", &[0, 0, 0, 0x9D, 0x01, 0x2A, 0x58, 0x42, 0x20, 0x03]);
+        assert_eq!(image_pixels(&lossy), Some(600 * 800));
+        // Lossless: signature, then 14-bit width - 1 and height - 1.
+        let packed: u32 = 599 | (799 << 14);
+        let lossless = webp(b"VP8L", &[[0x2F].as_slice(), &packed.to_le_bytes()].concat());
+        assert_eq!(image_pixels(&lossless), Some(600 * 800));
+        // Extended: flags, then 24-bit canvas width - 1 and height - 1.
+        let extended = webp(b"VP8X", &[0, 0, 0, 0, 0x57, 0x02, 0, 0x1F, 0x03, 0]);
+        assert_eq!(image_pixels(&extended), Some(600 * 800));
     }
 
     #[test]

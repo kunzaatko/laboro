@@ -134,8 +134,10 @@ letters, digits, `-` and `_`.
   `concurrency` (requests in flight to this endpoint), `query_prefix`,
   `document_prefix`, `api_key_env`, `image` (`true` when the endpoint also
   embeds images, for `type = "image"` vectors; default `false`),
-  `max_image_pixels` (an image with more pixels gets no image vector and the
-  run notes it, for providers with a size limit; default none),
+  `max_image_pixels` (the most image pixels one request may carry, for
+  providers with a size limit: image batches close before they pass it, and
+  an image with more pixels alone gets no image vector and the run notes it;
+  JPEG, PNG, WebP and GIF; default none),
   `max_input_tokens` (a chunk text over it, estimated at 2 characters per
   token, leaves out element descriptions, then its context note; default
   none) and
