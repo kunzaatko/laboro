@@ -245,9 +245,11 @@ pub(crate) enum IndexCommand {
     /// and items in every configured index (or those named by `--index`). `--all` also removes
     /// points of attachments and items no longer in the library.
     Sync(SyncArgs),
-    /// Recreate the indexes' Qdrant collections (all, or those named by `--index`), then sync the
-    /// whole library into them.
-    Rebuild(RebuildArgs),
+    /// Delete and re-index the selected attachments and items in every configured index (or those
+    /// named by `--index`), keeping the points outside the selection. A collection whose vectors
+    /// differ from the configuration is recreated, which removes the points outside the selection:
+    /// that needs `--force` (with `--all`, only for a large share).
+    Rebuild(SyncArgs),
     /// Measure retrieval quality of one or more retrieval profiles for a TOML query file (reads
     /// only: no lock, no writes).
     Eval(EvalArgs),
@@ -264,13 +266,6 @@ pub(crate) struct IndexNames {
     /// Restrict to these configured indexes (repeatable); default every index.
     #[arg(long = "index", value_name = "NAME")]
     pub(crate) index: Vec<String>,
-}
-
-/// Arguments of `index rebuild`.
-#[derive(clap::Args, Debug)]
-pub(crate) struct RebuildArgs {
-    #[command(flatten)]
-    pub(crate) indexes: IndexNames,
 }
 
 /// Arguments of `index search`.
@@ -322,14 +317,15 @@ pub(crate) struct EvalArgs {
     pub(crate) json: bool,
 }
 
-/// Arguments of `index sync`.
+/// Arguments of `index sync` and `index rebuild`.
 #[derive(clap::Args, Debug)]
 pub(crate) struct SyncArgs {
     #[command(flatten)]
     pub(crate) selectors: IndexSelectors,
     #[command(flatten)]
     pub(crate) indexes: IndexNames,
-    /// Allow `--all` to delete a large share of the indexed attachments.
+    /// Allow `--all` to delete a large share of the indexed attachments, and `rebuild` to recreate
+    /// a collection although that removes the points outside the selection.
     #[arg(long)]
     pub(crate) force: bool,
 }
@@ -401,8 +397,8 @@ pub(crate) async fn run() -> std::process::ExitCode {
     let result = match cli.command {
         Command::Mcp(args) => run_mcp(source, args).await,
         Command::Index(IndexCommand::Extract(selectors)) => run_index_extract(source, selectors).await,
-        Command::Index(IndexCommand::Sync(args)) => run_index_sync(source, args).await,
-        Command::Index(IndexCommand::Rebuild(args)) => run_index_rebuild(source, args).await,
+        Command::Index(IndexCommand::Sync(args)) => run_index_sync(source, args, false).await,
+        Command::Index(IndexCommand::Rebuild(args)) => run_index_sync(source, args, true).await,
         Command::Index(IndexCommand::Eval(args)) => run_index_eval(source, args).await,
         Command::Index(IndexCommand::Search(args)) => run_index_search(source, args).await,
         Command::Index(IndexCommand::Status(args)) => run_index_status(source, args).await,
@@ -608,11 +604,12 @@ fn write_lock(resolved: &ResolvedConfig, dry_run: bool) -> anyhow::Result<Option
     })
 }
 
-/// `index sync`: converge the collection to the selected part of the library.
-async fn run_index_sync(source: ConfigSource, args: SyncArgs) -> anyhow::Result<std::process::ExitCode> {
+/// `index sync`: converge the collections to the selected part of the library; `index rebuild`:
+/// re-index the selection, recreating collections whose layout differs.
+async fn run_index_sync(source: ConfigSource, args: SyncArgs, rebuild: bool) -> anyhow::Result<std::process::ExitCode> {
     let selectors = args.selectors.union();
     selectors.require_selection()?;
-    sync_collection(source, &selectors, &args.indexes.index, args.selectors.dry_run, args.force, false).await
+    sync_collection(source, &selectors, &args.indexes.index, args.selectors.dry_run, args.force, rebuild).await
 }
 
 /// `index eval`: run a query file through the `zotero_semantic_search` path, once per profile, and
@@ -774,11 +771,6 @@ async fn run_index_status(source: ConfigSource, args: StatusArgs) -> anyhow::Res
     Ok(exit_code(report.is_failure()))
 }
 
-/// `index rebuild`: recreate the collections, then sync the whole library.
-async fn run_index_rebuild(source: ConfigSource, args: RebuildArgs) -> anyhow::Result<std::process::ExitCode> {
-    sync_collection(source, &SelectorUnion::new(&[], &[], true), &args.indexes.index, false, false, true).await
-}
-
 async fn sync_collection(
     source: ConfigSource,
     selectors: &SelectorUnion,
@@ -843,7 +835,10 @@ async fn sync_collection(
         indexes: &indexes,
     };
     let mode = if dry_run {
-        sync::Mode::DryRun
+        sync::Mode::DryRun {
+            force,
+            rebuild,
+        }
     } else {
         sync::Mode::Write {
             embedders: &embedders,
