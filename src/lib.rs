@@ -53,7 +53,6 @@ mod schema_codegen_tests;
 /// module tree is compiled once, as part of the library.
 #[doc(hidden)]
 pub async fn run() -> std::process::ExitCode {
-    delivery::output::init_tracing();
     delivery::cli::run().await
 }
 

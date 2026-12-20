@@ -44,13 +44,25 @@ use crate::zotero::translation::operation::{
 
 /// Top-level CLI for the Zotero MCP server and indexing pipeline.
 #[derive(Parser)]
-#[command(name = "laboro")]
+#[command(name = "laboro", version, propagate_version = true)]
 #[command(about = "Zotero research workflows over MCP, with a semantic index of your library's PDFs")]
 pub(crate) struct Cli {
     /// Configuration file; omit to use ~/.config/laboro/config.toml or the platform configuration
     /// directory (`laboro config path` shows which). Without any file, built-in defaults apply.
     #[arg(long = "config", value_name = "PATH", global = true)]
     pub(crate) config: Option<std::path::PathBuf>,
+    /// More logs on stderr: `-v` warnings, `-vv` info, `-vvv` debug, `-vvvv` trace. `RUST_LOG`,
+    /// when set, decides alone.
+    #[arg(short, long, action = clap::ArgAction::Count, global = true)]
+    pub(crate) verbose: u8,
+    /// Only problems and results: no configuration header, progress, notes or summary on stderr.
+    /// Errors, warnings, failures and the output on stdout stay.
+    #[arg(short, long, global = true, conflicts_with = "verbose")]
+    pub(crate) quiet: bool,
+    /// When to use colours on stdout, stderr and in logs; `auto` colours terminals unless
+    /// `NO_COLOR` is set.
+    #[arg(long, value_enum, value_name = "WHEN", default_value_t = output::ColorChoice::Auto, global = true)]
+    pub(crate) color: output::ColorChoice,
     #[command(subcommand)]
     pub(crate) command: Command,
 }
@@ -400,6 +412,7 @@ pub(crate) async fn run() -> std::process::ExitCode {
     clap_complete::CompleteEnv::with_factory(Cli::command).complete();
 
     let cli = Cli::parse();
+    output::init(cli.color, cli.quiet, cli.verbose);
     let source = cli.config.map_or(ConfigSource::Default, ConfigSource::Explicit);
     let result = match cli.command {
         Command::Mcp(args) => run_mcp(source, args).await,
@@ -487,8 +500,8 @@ fn config_file(source: &ConfigSource) -> Option<std::path::PathBuf> {
     }
 }
 
-/// Prints the configuration header of an index command on stderr; returns the services'
-/// concurrency for the live display.
+/// Prints the configuration header of an index command on stderr unless `--quiet`; returns the
+/// services' concurrency for the live display.
 fn print_header(
     title: &str,
     file: Option<&std::path::Path>,
@@ -496,7 +509,9 @@ fn print_header(
     profiles: Vec<String>,
 ) -> Concurrency {
     let summary = ConfigSummary::new(file, resolved, profiles);
-    eprint!("{}", summary.header(title));
+    if !output::quiet() {
+        eprint!("{}", summary.header(title));
+    }
     summary.concurrency()
 }
 
@@ -712,12 +727,14 @@ async fn run_index_search(source: ConfigSource, args: SearchArgs) -> anyhow::Res
         if let Some(abstention) = &abstention {
             println!("{abstention}");
         }
-        eprintln!(
-            "{} in {}",
-            crate::format::counted(searched.hits.len() as u64, "hit"),
-            crate::format::millis(started.elapsed().as_secs_f64() * 1000.0)
-        );
-        eprint!("{}", spend::lines("spent ", &spend::search_rows(&searched.spent, &prices)));
+        if !output::quiet() {
+            eprintln!(
+                "{} in {}",
+                crate::format::counted(searched.hits.len() as u64, "hit"),
+                crate::format::millis(started.elapsed().as_secs_f64() * 1000.0)
+            );
+            eprint!("{}", spend::lines("spent ", &spend::search_rows(&searched.spent, &prices)));
+        }
     }
     Ok(std::process::ExitCode::SUCCESS)
 }
@@ -903,7 +920,7 @@ async fn sync_collection(
         } else {
             eprintln!("{}", spend::table("spent", &rows));
         }
-    } else {
+    } else if !output::quiet() {
         eprintln!("{}", summary.line(false));
         if rows.is_empty() {
             eprintln!("index: spent nothing (no requests)");

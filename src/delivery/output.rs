@@ -45,9 +45,55 @@ const EVENT_REDRAW: Duration = Duration::from_millis(50);
 const HOLD: Duration = Duration::from_millis(300);
 const FADE: Duration = Duration::from_secs(1);
 
-/// Whether stderr is a terminal, which selects the live display.
+/// When colours are used, from `--color`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub(crate) enum ColorChoice {
+    /// On terminals, unless `NO_COLOR` is set.
+    Auto,
+    /// Always, also into pipes and files.
+    Always,
+    /// Never.
+    Never,
+}
+
+/// Whether `--quiet` was given; set once by [`init`].
+static QUIET: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Applies the global options before anything is printed: colours on both streams, quiet, and the
+/// `tracing` subscriber for the verbosity.
+pub(crate) fn init(color: ColorChoice, quiet: bool, verbose: u8) {
+    if color != ColorChoice::Auto {
+        let on = color == ColorChoice::Always;
+        console::set_colors_enabled(on);
+        console::set_colors_enabled_stderr(on);
+    }
+    QUIET.store(quiet, std::sync::atomic::Ordering::Relaxed);
+    init_tracing(&log_filter(std::env::var("RUST_LOG").ok().as_deref(), verbose));
+}
+
+/// Whether progress, notes and summaries on stderr are hidden (`--quiet`).
+pub(crate) fn quiet() -> bool {
+    QUIET.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// The `tracing` filter: `RUST_LOG` when set, else errors, raised for Laboro's own logs by each
+/// `-v` (other crates stay at warnings at most).
+fn log_filter(rust_log: Option<&str>, verbose: u8) -> String {
+    if let Some(filter) = rust_log.filter(|filter| !filter.trim().is_empty()) {
+        return filter.to_owned();
+    }
+    match verbose {
+        0 => "error".to_owned(),
+        1 => "warn".to_owned(),
+        2 => "warn,laboro=info".to_owned(),
+        3 => "warn,laboro=debug".to_owned(),
+        _ => "warn,laboro=trace".to_owned(),
+    }
+}
+
+/// Whether stderr is a terminal, which selects the live display; never with `--quiet`.
 pub(crate) fn stderr_is_terminal() -> bool {
-    std::io::stderr().is_terminal()
+    !quiet() && std::io::stderr().is_terminal()
 }
 
 /// Whether stderr gets colours: a terminal without `NO_COLOR` (or `CLICOLOR=0`), as `console`
@@ -187,16 +233,15 @@ pub(crate) fn row(row: &Row, stream: Stream, indent: usize) -> String {
 /// Installs the global `tracing` subscriber for the binary.
 ///
 /// Logs go to **stderr**: the MCP server speaks JSON-RPC over stdout (the rmcp stdio transport),
-/// so logs on stdout would corrupt the protocol stream. `RUST_LOG` filters the levels (for example
-/// `RUST_LOG=laboro=debug laboro mcp`); without it only errors are shown. Each event is written in
-/// one piece through [`LogWriter`], which suspends a live progress bar meanwhile. ANSI styling is
-/// off when stderr is not a terminal or `NO_COLOR` is set.
+/// so logs on stdout would corrupt the protocol stream. `filter` is an `EnvFilter` directive (see
+/// [`log_filter`]). Each event is written in one piece through [`LogWriter`], which suspends a live
+/// progress bar meanwhile. ANSI styling follows the stderr colours (`--color`, `NO_COLOR`).
 ///
 /// Uses `try_init` so a subscriber already installed (e.g. by a test harness) is not clobbered.
-pub(crate) fn init_tracing() {
+fn init_tracing(filter: &str) {
     use tracing_subscriber::EnvFilter;
 
-    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("error"));
+    let filter = EnvFilter::try_new(filter).unwrap_or_else(|_| EnvFilter::new("error"));
     let _ = tracing_subscriber::fmt()
         .with_env_filter(filter)
         .with_ansi(stderr_colors())
@@ -669,6 +714,8 @@ pub(crate) struct Reporter {
     lines: Lines,
     /// The live display on stderr, while one is shown; shared with its ticker thread.
     live: Arc<Mutex<Option<Live>>>,
+    /// `--quiet` on stderr lines: only failed rows, warnings and errors are written.
+    quiet: bool,
 }
 
 /// Where a [`Reporter`] writes result lines.
@@ -700,6 +747,7 @@ impl Reporter {
                     width: None,
                 },
                 live: Arc::default(),
+                quiet: quiet(),
             }
         }
     }
@@ -724,6 +772,7 @@ impl Reporter {
             Self {
                 lines,
                 live: Arc::default(),
+                quiet: false,
             }
         }
     }
@@ -734,11 +783,12 @@ impl Reporter {
         Self {
             lines,
             live,
+            quiet: false,
         }
     }
 
     #[cfg(test)]
-    fn plain(writer: Box<dyn Write + Send>) -> Self {
+    fn plain(writer: Box<dyn Write + Send>, quiet: bool) -> Self {
         Self {
             lines: Lines::Plain {
                 writer: Mutex::new(writer),
@@ -746,6 +796,7 @@ impl Reporter {
                 width: None,
             },
             live: Arc::default(),
+            quiet,
         }
     }
 
@@ -1325,17 +1376,21 @@ impl Progress for Reporter {
 
     fn finished(&self, id: TargetId, ok: bool, row: Option<&Row>) {
         if let Some(row) = row {
-            self.write_line(|look, width| render_row(row, look, width));
+            self.row(row);
         }
         self.update(|live, now| live.meter.finished(id, ok, now));
     }
 
     fn row(&self, row: &Row) {
-        self.write_line(|look, width| render_row(row, look, width));
+        if !self.quiet || row.change == Change::Fail {
+            self.write_line(|look, width| render_row(row, look, width));
+        }
     }
 
     fn log(&self, level: Level, message: &str) {
-        self.write_line(|look, _| log_line(level, message, look));
+        if !self.quiet || level != Level::Note {
+            self.write_line(|look, _| log_line(level, message, look));
+        }
     }
 }
 
@@ -1392,7 +1447,7 @@ mod tests {
     #[test]
     fn plain_output_is_one_line_per_result_without_control_sequences() {
         let buffer = Shared::default();
-        let reporter = Reporter::plain(Box::new(buffer.clone()));
+        let reporter = Reporter::plain(Box::new(buffer.clone()), false);
         assert!(!reporter.is_live());
         reporter.step(Step::ListingLibrary);
         reporter.planned(&[weight(0, 12, true, false), weight(1, 3, false, false)]);
@@ -1422,6 +1477,48 @@ mod tests {
              + Paper [ABCD2345] main: index 12 points (1.5s)\n"
         );
         assert!(!output.contains('\u{1b}') && !output.contains('\r'), "no control sequences");
+    }
+
+    #[test]
+    fn quiet_output_keeps_only_failures_warnings_and_errors() {
+        let buffer = Shared::default();
+        let reporter = Reporter::plain(Box::new(buffer.clone()), true);
+        reporter.log(Level::Note, "listing the library");
+        reporter.row(&Row {
+            change: Change::Same,
+            head: "skip".into(),
+            title: None,
+            tail: "[SKIP0001]".into(),
+        });
+        reporter.finished(0, true, Some(&paper_row()));
+        reporter.finished(
+            1,
+            false,
+            Some(&Row {
+                change: Change::Fail,
+                head: "fail".into(),
+                title: Some("Broken".into()),
+                tail: "[FAIL0001]".into(),
+            }),
+        );
+        reporter.log(Level::Warning, "main: deletion skipped");
+        reporter.log(Level::Error, "MinerU stopped answering");
+        let output = String::from_utf8(buffer.0.lock().expect("buffer").clone()).expect("utf-8");
+        assert_eq!(
+            output,
+            "! fail Broken [FAIL0001]\n\
+             warning: main: deletion skipped\n\
+             error: MinerU stopped answering\n"
+        );
+    }
+
+    #[test]
+    fn rust_log_decides_alone_and_verbosity_raises_only_laboro() {
+        assert_eq!(log_filter(Some("hyper=debug"), 3), "hyper=debug");
+        assert_eq!(log_filter(Some("  "), 0), "error");
+        assert_eq!(log_filter(None, 0), "error");
+        assert_eq!(log_filter(None, 2), "warn,laboro=info");
+        assert_eq!(log_filter(None, 9), "warn,laboro=trace");
     }
 
     fn paper_row() -> Row {
