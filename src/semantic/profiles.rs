@@ -648,6 +648,7 @@ mod tests {
             images: Vec::new(),
             ordinal: 1,
             bibliography: false,
+            front_matter: false,
             references: Vec::new(),
             enrichment: None,
             units: vec![ChunkUnit {

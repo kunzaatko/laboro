@@ -10,7 +10,7 @@ use lazy_regex::{Lazy, Regex, lazy_regex};
 use super::chunker::{
     BibliographyPolicy, ChunkBox, ChunkPart, ChunkUnit, ChunkingConfig, Element, sentences, split_text,
 };
-use super::document::{Block, Document, Note};
+use super::document::{Block, Document, Note, Page};
 use super::references::{Defined, RefKind, defined_by};
 use super::table;
 
@@ -356,11 +356,86 @@ fn assemble<'a>(prefix: &'a str, sep: &str, parts: impl Iterator<Item = &'a str>
 pub(super) struct Section {
     pub(super) path: Vec<String>,
     pub(super) bibliography: bool,
+    /// The front matter: what precedes the body of a document that opens with its title.
+    pub(super) front_matter: bool,
     pub(super) units: Vec<Unit>,
+}
+
+/// The document with MinerU's block slips mended, read by both the units and the labels:
+/// - a block lying mostly inside the box of a figure (`image`, `chart`) of its page is text drawn in
+///   the figure (a panel letter, an axis label) and is removed;
+/// - a text block that is only an equation number (`(13a)`), right after a display equation
+///   without a tag, becomes that equation's `\tag`.
+///
+/// Blocks of the drop list are kept and skipped.
+pub(super) fn normalize(document: &Document, config: &ChunkingConfig) -> Document {
+    let mut pages: Vec<Page> = Vec::with_capacity(document.pages.len());
+    // `(page, block)` in `pages` of the last kept block, when it is an untagged display equation.
+    let mut untagged: Option<(usize, usize)> = None;
+    for page in &document.pages {
+        let figures: Vec<[f64; 4]> =
+            page.blocks.iter().filter(|block| is_figure(block)).filter_map(|block| block.bbox).collect();
+        let mut blocks: Vec<Block> = Vec::with_capacity(page.blocks.len());
+        for block in &page.blocks {
+            if config.drop.contains(&block.block_type) {
+                blocks.push(block.clone());
+                continue;
+            }
+            let inside = |figure: &[f64; 4]| block.bbox.is_some_and(|bbox| mostly_inside(bbox, *figure));
+            if !is_figure(block) && block.block_type != "table" && figures.iter().any(inside) {
+                continue;
+            }
+            let number = (block.block_type == "text").then(|| equation_number(&block.content)).flatten();
+            if let (Some(number), Some((at_page, at_block))) = (number, untagged.take()) {
+                let equation = if at_page == pages.len() {
+                    blocks.get_mut(at_block)
+                } else {
+                    pages.get_mut(at_page).and_then(|page| page.blocks.get_mut(at_block))
+                };
+                if let Some(equation) = equation {
+                    equation.content = format!("{} \\tag{{{number}}}", equation.content.trim_end());
+                    continue;
+                }
+            }
+            let latex = block.content.trim();
+            untagged = (block.block_type == "equation" && !latex.is_empty() && defined_by(block).is_empty())
+                .then_some((pages.len(), blocks.len()));
+            blocks.push(block.clone());
+        }
+        pages.push(Page {
+            page_idx: page.page_idx,
+            blocks,
+        });
+    }
+    Document {
+        producer_version: document.producer_version.clone(),
+        pages,
+    }
+}
+
+fn is_figure(block: &Block) -> bool {
+    matches!(block.block_type.as_str(), "image" | "chart")
+}
+
+/// Whether at least half of box `inner` lies inside box `outer`.
+fn mostly_inside(inner: [f64; 4], outer: [f64; 4]) -> bool {
+    let [x0, y0, x1, y1] = inner;
+    let area = (x1 - x0) * (y1 - y0);
+    let width = x1.min(outer[2]) - x0.max(outer[0]);
+    let height = y1.min(outer[3]) - y0.max(outer[1]);
+    area > 0.0 && width > 0.0 && height > 0.0 && width * height >= area / 2.0
+}
+
+static EQUATION_NUMBER: Lazy<Regex> = lazy_regex!(r"^\(\s*([A-Z]?\.?\d+(?:\.\d+)*[a-z]?)\s*\)$");
+
+/// The label of a text that is only an equation number: `13a` for `(13a)`.
+fn equation_number(text: &str) -> Option<String> {
+    EQUATION_NUMBER.captures(text.trim()).and_then(|captures| captures.get(1)).map(|label| label.as_str().to_owned())
 }
 
 /// Builds the sections of a document: the element policy applied to every block.
 pub(super) fn build_sections(document: &Document, config: &ChunkingConfig) -> Vec<Section> {
+    let body = front_matter_end(document, config);
     let mut builder = Builder {
         config,
         sections: Vec::new(),
@@ -368,14 +443,54 @@ pub(super) fn build_sections(document: &Document, config: &ChunkingConfig) -> Ve
         units: Vec::new(),
         open_statement: false,
         after_equation: false,
+        front_matter: body.is_some(),
     };
-    for page in &document.pages {
-        for block in &page.blocks {
+    for (page_index, page) in document.pages.iter().enumerate() {
+        for (block_index, block) in page.blocks.iter().enumerate() {
+            if builder.front_matter && body == Some((page_index, block_index)) {
+                builder.flush();
+                builder.front_matter = false;
+            }
             builder.push(page.page_idx + 1, block);
         }
     }
     builder.flush();
     builder.sections
+}
+
+/// Where the body starts when the document opens with its title (no heading before its first
+/// `doc_title`): `(page, block)` of the first heading of the title's page, of an abstract heading
+/// after it on that page, or of the first block after that page; `(pages, 0)` when nothing follows.
+/// What precedes it is the front matter. `None` when the document does not open with a title.
+fn front_matter_end(document: &Document, config: &ChunkingConfig) -> Option<(usize, usize)> {
+    let kept = document.pages.iter().enumerate().flat_map(|(page_index, page)| {
+        page.blocks.iter().enumerate().map(move |(block_index, block)| (page_index, block_index, block))
+    });
+    let mut title_page = None;
+    let mut first_heading = None;
+    for (page_index, block_index, block) in kept {
+        if config.drop.contains(&block.block_type) {
+            continue;
+        }
+        let heading = (block.block_type == "paragraph_title").then(|| clean_heading(&block.content));
+        let heading = heading.filter(|title| !title.is_empty());
+        match (title_page, heading) {
+            (None, Some(_)) => return None,
+            (None, None) => {
+                if block.block_type == "doc_title" {
+                    title_page = Some(page_index);
+                }
+            }
+            (Some(title), _) if title != page_index => return Some(first_heading.unwrap_or((page_index, block_index))),
+            (Some(_), Some(heading)) => match first_heading {
+                None => first_heading = Some((page_index, block_index)),
+                Some(_) if is_abstract_heading(&heading) => return Some((page_index, block_index)),
+                Some(_) => {}
+            },
+            (Some(_), None) => {}
+        }
+    }
+    title_page.map(|_| first_heading.unwrap_or((document.pages.len(), 0)))
 }
 
 struct Builder<'a> {
@@ -389,6 +504,8 @@ struct Builder<'a> {
     open_statement: bool,
     /// The last kept block was a display equation with LaTeX: a next one continues its run.
     after_equation: bool,
+    /// Blocks are front matter: titles in it are text and open no section.
+    front_matter: bool,
 }
 
 impl Builder<'_> {
@@ -398,6 +515,17 @@ impl Builder<'_> {
             return;
         }
         let after_equation = std::mem::take(&mut self.after_equation);
+        if self.front_matter && matches!(block_type, "doc_title" | "paragraph_title") {
+            let title = clean_heading(&block.content);
+            if !title.is_empty() {
+                let line = Block {
+                    content: title,
+                    ..block.clone()
+                };
+                self.text(page, &line, false);
+            }
+            return;
+        }
         match block_type {
             "doc_title" => {
                 self.flush();
@@ -448,6 +576,7 @@ impl Builder<'_> {
         self.sections.push(Section {
             path,
             bibliography,
+            front_matter: self.front_matter,
             units: join_proofs(units, self.config.max_chars),
         });
     }
@@ -461,7 +590,7 @@ impl Builder<'_> {
             }
             return;
         }
-        if block.continues_prev && self.join_previous(&text, &meta) {
+        if (block.continues_prev || self.continues_sentence(&text, bibliography)) && self.join_previous(&text, &meta) {
             return;
         }
         let block_type = block.block_type.as_str();
@@ -498,6 +627,18 @@ impl Builder<'_> {
         unit.meta.absorb(meta);
         self.update_open();
         true
+    }
+
+    /// Whether `text` continues the last paragraph of the flow although MinerU did not mark it (a
+    /// sentence broken by a page or a float): it starts lowercase and the paragraph ends without
+    /// terminal punctuation or a colon.
+    fn continues_sentence(&self, text: &str, bibliography: bool) -> bool {
+        text.chars().next().is_some_and(char::is_lowercase)
+            && self.last_flow().is_some_and(|unit| {
+                unit.bibliography == bibliography
+                    && unit.ends_in_text()
+                    && unit.parts.last().is_some_and(|part| !ends_sentence(&part.text))
+            })
     }
 
     /// The last unit of the text flow. Tables and figures are floats: MinerU places them where
@@ -557,11 +698,15 @@ impl Builder<'_> {
             format!("$${latex}$$")
         };
         let part = Part::math(text, &block.block_type);
-        if self.open_statement
-            || self
-                .last_flow()
-                .is_some_and(|unit| unit.kind == Kind::Equation && unit.parts.last().is_some_and(|p| p.math))
-        {
+        // After an equation, or after one sentence that both continues it and leads into this one.
+        let continues_group = self.last_flow().is_some_and(|unit| {
+            unit.kind == Kind::Equation
+                && unit
+                    .parts
+                    .last()
+                    .is_some_and(|last| last.math || (sentences(&last.text).len() == 1 && absorbs_whole(&last.text)))
+        });
+        if self.open_statement || continues_group {
             let mut meta = meta;
             // Right after another display equation, with no block between: the same run.
             if let Some(unit) = self.last_flow_mut().filter(|_| after_equation)
@@ -588,11 +733,27 @@ impl Builder<'_> {
     }
 
     /// The text that introduces a following equation: the preceding paragraph when it ends with a
-    /// colon or without terminal punctuation, otherwise its last sentence (the rest stays a unit).
-    /// Also returns the position where the equation group belongs.
+    /// colon or without terminal punctuation, otherwise its last sentence (the rest stays a unit);
+    /// after an equation group, the last sentence of the text that continues it. Also returns the
+    /// position where the equation group belongs.
     fn take_intro(&mut self) -> Option<(String, String, Meta, usize)> {
         let index = self.flow_index()?;
         let last = self.units.get(index)?;
+        if last.kind == Kind::Equation && last.notes.is_empty() {
+            let part = last.parts.last().filter(|part| !part.math)?;
+            let all = sentences(&part.text);
+            let sentence = all.last().filter(|_| all.len() > 1)?;
+            let cut = part.text.len() - sentence.len();
+            let meta = Meta {
+                pages: last.meta.pages.last().copied().into_iter().collect(),
+                block_types: vec![part.block_type.clone()],
+                ..Meta::default()
+            };
+            let (intro, block_type) = (part.text[cut..].trim().to_owned(), part.block_type.clone());
+            let part = self.units.get_mut(index)?.parts.last_mut()?;
+            part.text = part.text[..cut].trim_end().to_owned();
+            return Some((intro, block_type, meta, index + 1));
+        }
         if last.kind != Kind::Text || last.bibliography || !last.notes.is_empty() || last.parts.len() != 1 {
             return None;
         }
@@ -812,6 +973,11 @@ fn absorbs_whole(text: &str) -> bool {
     !trimmed.trim_end_matches(CLOSERS).ends_with(['.', '!', '?', '\u{3002}'])
 }
 
+/// Whether a paragraph ends with terminal punctuation or a colon.
+fn ends_sentence(text: &str) -> bool {
+    text.trim_end().trim_end_matches(CLOSERS).ends_with(['.', '!', '?', ':', '\u{3002}'])
+}
+
 static CONTINUATION: Lazy<Regex> = lazy_regex!(r"(?i)^(?:where|with|here|in which|for|and|such that)\b");
 
 /// Whether text after an equation continues it: it starts lowercase or with a defining word.
@@ -885,6 +1051,11 @@ const BIBLIOGRAPHY_HEADINGS: &[&str] =
 
 pub(super) fn is_bibliography_heading(heading: &str) -> bool {
     BIBLIOGRAPHY_HEADINGS.contains(&normalized_heading(heading).as_str())
+}
+
+/// Whether a heading (lowercase, numbering removed) is `abstract` or `summary`.
+fn is_abstract_heading(heading: &str) -> bool {
+    matches!(normalized_heading(heading).as_str(), "abstract" | "summary")
 }
 
 /// Lowercased heading without leading arabic (`7.`, `2.1`) or roman (`VII.`) numbering.

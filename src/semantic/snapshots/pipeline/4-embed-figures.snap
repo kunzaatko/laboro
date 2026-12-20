@@ -4,15 +4,15 @@ expression: text
 ---
 figure level, dense, embedded by [embeddings.qwen3] (model qwen3-embedding:0.6b, document prefix ""); 12 points
 
-=== Figure 1 (element 3) · chunk 10 ===
+=== Figure 1 (element 7) · chunk 10 ===
 An LED-Based structured illumination microscope using a digital micromirror device and GPU accelerated image reconstruction
 2 Theory of structured illumination microscopy
 
 Fig 1. Exemplary illumination patterns created in 3 different orientations $\theta_{1}=0^{\circ},\theta_{2}=120^{\circ},\theta_{3}=60^{\circ}$ with the same phase value of $\varphi = 120^{\circ}$ [https://doi.org/10.1371/journal.pone.0273990.g001](https://doi.org/10.1371/journal.pone.0273990.g001)
 
-[stub description of Figure 1 (element 3)]
+[stub description of Figure 1 (element 7)]
 
-=== Figure 2 (element 12) · chunk 16 ===
+=== Figure 2 (element 12) · chunk 15 ===
 An LED-Based structured illumination microscope using a digital micromirror device and GPU accelerated image reconstruction
 2 Theory of structured illumination microscopy
 
@@ -21,7 +21,7 @@ Fig 2. Schematic of the home-built LED-based SIM setup.
 
 [stub description of Figure 2 (element 12)]
 
-=== Figure 3 (element 15) · chunk 22 ===
+=== Figure 3 (element 15) · chunk 21 ===
 An LED-Based structured illumination microscope using a digital micromirror device and GPU accelerated image reconstruction
 4 Estimation of the experimental parameters and SIM reconstruction > 4.1 Estimation of experimental phase shift
 
@@ -33,7 +33,7 @@ Fig 3. Generating SIM illumination patterns with the DMD chip. (a) Representatio
 
 [stub description of Figure 3 (element 15)]
 
-=== Figure 4 (element 17) · chunk 24 ===
+=== Figure 4 (element 17) · chunk 23 ===
 An LED-Based structured illumination microscope using a digital micromirror device and GPU accelerated image reconstruction
 4 Estimation of the experimental parameters and SIM reconstruction > 4.1 Estimation of experimental phase shift
 
@@ -41,71 +41,71 @@ Fig 4. 2D spatial frequency spectra of raw images obtained with DMD patterns gen
 
 [stub description of Figure 4 (element 17)]
 
-=== Figure 5 (element 23) · chunk 29 ===
+=== Figure 5 (element 22) · chunk 28 ===
 An LED-Based structured illumination microscope using a digital micromirror device and GPU accelerated image reconstruction
 4 Estimation of the experimental parameters and SIM reconstruction > 4.3 SIM reconstruction
 
 Fig 5. Combined frequency spectrum of images shifted by the k<sub>θ</sub> in the angular direction of $\theta = 0^{\circ},60^{\circ}$ , 120˚, respectively. [https://doi.org/10.1371/journal.pone.0273990.g005](https://doi.org/10.1371/journal.pone.0273990.g005)
 
-[stub description of Figure 5 (element 23)]
+[stub description of Figure 5 (element 22)]
 
-=== Figure 6 (element 24) · chunk 31 ===
+=== Figure 6 (element 23) · chunk 31 ===
 An LED-Based structured illumination microscope using a digital micromirror device and GPU accelerated image reconstruction
 5 GPU acceleration
 
 Fig 6. CUDA threading and block organisation of two-dimensional matrix.
 [https://doi.org/10.1371/journal.pone.0273990.g006](https://doi.org/10.1371/journal.pone.0273990.g006)
 
-[stub description of Figure 6 (element 24)]
+[stub description of Figure 6 (element 23)]
 
-=== Figure 7 (element 25) · chunk 34 ===
+=== Figure 7 (element 24) · chunk 33 ===
 An LED-Based structured illumination microscope using a digital micromirror device and GPU accelerated image reconstruction
 5 GPU acceleration
 
 Fig 7. The diagram of parameter passing and communication architecture between MATLAB-CUDA.
 [https://doi.org/10.1371/journal.pone.0273990.g007](https://doi.org/10.1371/journal.pone.0273990.g007)
 
-[stub description of Figure 7 (element 25)]
+[stub description of Figure 7 (element 24)]
 
-=== Figure 8 (element 26) · chunk 37 ===
+=== Figure 8 (element 25) · chunk 35 ===
 An LED-Based structured illumination microscope using a digital micromirror device and GPU accelerated image reconstruction
 5 GPU acceleration
 
 Fig 8. Cos7 cells were labelled with anti-tubulin and secondary Alexa-488. Raw fluorescence images of microtubules modulated with sinusoidal illumination patterns with the same phase angle of φ = 120˚, and three different orientation angles of θ = 0˚, 60˚, are shown in (a), (b), and (c), respectively. Bottom row shows the frequency spectra of the corresponding raw images at the top row. Scale bar indicates 5 μm.
 [https://doi.org/10.1371/journal.pone.0273990.g008](https://doi.org/10.1371/journal.pone.0273990.g008)
 
-[stub description of Figure 8 (element 26)]
+[stub description of Figure 8 (element 25)]
 
-=== Figure 9 (element 27) · chunk 39 ===
+=== Figure 9 (element 26) · chunk 38 ===
 An LED-Based structured illumination microscope using a digital micromirror device and GPU accelerated image reconstruction
 6 Results
 
 Fig 9. Cos7 cells were labelled for tubulin (Alexa Fluor 488). Microtubule images obtained with (a) wide-field illumination and (b) SIM reconstruction are shown together with their Fourier transforms. Scale bar indicates 10 μm. Yellow circles indicates the limits of assumed OTF.
 [https://doi.org/10.1371/journal.pone.0273990.g009](https://doi.org/10.1371/journal.pone.0273990.g009)
 
-[stub description of Figure 9 (element 27)]
+[stub description of Figure 9 (element 26)]
 
-=== Figure 10 (element 28) · chunk 41 ===
+=== Figure 10 (element 27) · chunk 39 ===
 An LED-Based structured illumination microscope using a digital micromirror device and GPU accelerated image reconstruction
 6 Results
 
 Fig 10. Line profiles of intensity values in areas indicated with red boxes in Fig 9. Insets show the zoomed wide-field and SIM images of microtubules. Line profiles were plotted along yellow lines presented in the figures.
 [https://doi.org/10.1371/journal.pone.0273990.g010](https://doi.org/10.1371/journal.pone.0273990.g010)
 
-[stub description of Figure 10 (element 28)]
+[stub description of Figure 10 (element 27)]
 
-=== Figure 11 (element 29) · chunk 42 ===
+=== Figure 11 (element 28) · chunk 41 ===
 An LED-Based structured illumination microscope using a digital micromirror device and GPU accelerated image reconstruction
 6 Results
 
 Fig 11. Cos7 cells were labelled for tubulin (Alexa Fluor 488). Microtubule images obtained with (a) wide-field illumination and (b) SIM reconstruction together with line profiles in selected regions. Line profiles were plotted along yellow lines presented in the insets. Scale bar indicates 10 μm.
 
-[stub description of Figure 11 (element 29)]
+[stub description of Figure 11 (element 28)]
 
-=== Figure 12 (element 30) · chunk 44 ===
+=== Figure 12 (element 29) · chunk 43 ===
 An LED-Based structured illumination microscope using a digital micromirror device and GPU accelerated image reconstruction
 6 Results
 
 Fig 12. Total GPU and CPU computation times of SIM reconstruction algorithms executed using images with different sizes. [https://doi.org/10.1371/journal.pone.0273990.g012](https://doi.org/10.1371/journal.pone.0273990.g012)
 
-[stub description of Figure 12 (element 30)]
+[stub description of Figure 12 (element 29)]

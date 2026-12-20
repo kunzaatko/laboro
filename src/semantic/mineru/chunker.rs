@@ -6,6 +6,8 @@
 //! cross-references. Chunks never span a section boundary and the output is deterministic for a
 //! given input, [`ChunkingConfig`] and [`CHUNKER_VERSION`].
 
+use std::ops::Range;
+
 use serde::{Deserialize, Serialize};
 
 use super::document::Document;
@@ -13,7 +15,7 @@ use super::references::{Labels, RefKind, Reference};
 use super::units::{self, Kind, Meta, Section, UNIT_SEPARATOR};
 
 /// Bumped whenever chunk boundaries or chunk contents change.
-pub(crate) const CHUNKER_VERSION: &str = "5";
+pub(crate) const CHUNKER_VERSION: &str = "6";
 
 /// What to do with bibliography blocks (`ref_text` and sections under a bibliography heading).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -170,6 +172,8 @@ pub(crate) struct Chunk {
     pub(crate) ordinal: usize,
     /// The chunk belongs to a bibliography: a `ref_text` block, or a bibliography heading.
     pub(crate) bibliography: bool,
+    /// The chunk is front matter (title, authors, affiliations, journal notes before the body).
+    pub(crate) front_matter: bool,
     /// Equations, figures and tables the text refers to, resolved within the document.
     pub(crate) references: Vec<Reference>,
     /// LLM-written situating text; set by enrichment, never by the chunker.
@@ -192,14 +196,45 @@ impl Chunk {
         let units: Vec<String> = self.units.iter().filter_map(|unit| unit.text_where(&keep)).collect();
         (!units.is_empty()).then(|| units.join(UNIT_SEPARATOR))
     }
+
+    /// Where `element` is in `text`: its run's `$$…$$` blocks, or its captions or table; `None`
+    /// when the text does not hold all of it (the first piece of a split table).
+    pub(crate) fn element_range(&self, element: &Element) -> Option<Range<usize>> {
+        let start = self.text.find(&element.anchor).filter(|_| !element.anchor.is_empty())?;
+        let rest = &self.text[start..];
+        if element.kind != RefKind::Equation {
+            return rest.starts_with(&element.content).then(|| start..start + element.content.len());
+        }
+        // A run is one `$$…$$` block per equation, separated like units; its content is their
+        // LaTeX, one block per line.
+        let mut latex = String::new();
+        let mut end = start;
+        for block in rest.split(UNIT_SEPARATOR) {
+            let inner = block.strip_prefix("$$").and_then(|block| block.strip_suffix("$$"))?;
+            if !latex.is_empty() {
+                latex.push('\n');
+                end += UNIT_SEPARATOR.len();
+            }
+            latex.push_str(inner);
+            end += block.len();
+            if latex == element.content {
+                return Some(start..end);
+            }
+            if !element.content.starts_with(&latex) {
+                return None;
+            }
+        }
+        None
+    }
 }
 
 /// Chunks a parsed document.
 pub(crate) fn chunk_document(document: &Document, config: &ChunkingConfig) -> Vec<Chunk> {
-    let labels = Labels::collect(document);
+    let document = units::normalize(document, config);
+    let labels = Labels::collect(&document);
     let mut chunks: Vec<Chunk> = Vec::new();
     let mut seen: Vec<Element> = Vec::new();
-    for section in units::build_sections(document, config) {
+    for section in units::build_sections(&document, config) {
         for packed in pack(&section, config) {
             let text = packed
                 .units
@@ -231,6 +266,7 @@ pub(crate) fn chunk_document(document: &Document, config: &ChunkingConfig) -> Ve
                 images: packed.meta.images,
                 ordinal: chunks.len(),
                 bibliography,
+                front_matter: section.front_matter,
                 references,
                 enrichment: None,
                 units: packed.units,
@@ -566,15 +602,51 @@ mod tests {
     }
 
     #[test]
-    fn doc_title_resets_the_stack_and_is_not_in_any_path() {
+    fn a_later_doc_title_resets_the_stack_and_is_not_in_any_path() {
         let title = Block {
             level: Some(1),
             ..block("doc_title", "**A Paper**")
         };
-        let chunks = chunks(vec![title.clone(), text("Authors."), heading("1 Intro"), text("a"), title, text("b")]);
+        let chunks = chunks(vec![heading("1 Intro"), text("A."), title, text("B.")]);
         let paths: Vec<_> = chunks.iter().map(|chunk| chunk.heading_path.clone()).collect();
-        assert_eq!(paths, vec![Vec::<String>::new(), vec!["1 Intro".to_owned()], Vec::new()]);
-        assert_eq!(chunks[0].text, "Authors.");
+        assert_eq!(paths, vec![vec!["1 Intro".to_owned()], Vec::new()]);
+        assert_eq!(texts(&chunks), ["A.", "B."]);
+        assert!(chunks.iter().all(|chunk| !chunk.front_matter), "the document does not open with its title");
+    }
+
+    #[test]
+    fn front_matter_runs_from_the_title_to_the_first_heading_of_its_page_or_its_abstract() {
+        let title = || block("doc_title", "**A Paper**");
+        let front = |chunks: &[Chunk]| -> Vec<String> {
+            chunks.iter().filter(|chunk| chunk.front_matter).map(|chunk| chunk.text.clone()).collect()
+        };
+        let with_abstract = chunks(vec![
+            text("RESEARCH ARTICLE"),
+            title(),
+            text("Authors."),
+            heading("OPEN ACCESS"),
+            text("Citation."),
+            heading("Abstract"),
+            text("We study."),
+            heading("1 Intro"),
+            text("Body."),
+        ]);
+        assert_eq!(front(&with_abstract), ["RESEARCH ARTICLE\n\nA Paper\n\nAuthors.\n\nOPEN ACCESS\n\nCitation."]);
+        assert!(with_abstract[0].heading_path.is_empty());
+        let body: Vec<&[String]> = with_abstract[1..].iter().map(|chunk| chunk.heading_path.as_slice()).collect();
+        assert_eq!(body, [&["Abstract".to_owned()][..], &["1 Intro".to_owned()][..]]);
+
+        let first_heading = chunks(vec![title(), text("Authors."), heading("Notes"), text("Remark.")]);
+        assert_eq!(front(&first_heading), ["A Paper\n\nAuthors."]);
+        let title_page = chunk_document(
+            &document(vec![
+                page(0, vec![title(), text("Authors.")]),
+                page(1, vec![text("Body text."), heading("2 More"), text("More.")]),
+            ]),
+            &ChunkingConfig::default(),
+        );
+        assert_eq!(front(&title_page), ["A Paper\n\nAuthors."], "never past the title's page");
+        assert!(front(&chunks(vec![heading("Preface"), text("Words."), title(), text("Authors.")])).is_empty());
     }
 
     #[test]
@@ -615,7 +687,7 @@ mod tests {
     #[test]
     fn footnotes_attach_to_the_most_recent_text_unit_of_their_page() {
         let first = "a".repeat(1000);
-        let second = "b".repeat(1000);
+        let second = "B".repeat(1000);
         let attached = chunks(vec![text(&first), text(&second), block("page_footnote", "Note one.")]);
         assert_eq!(attached.len(), 2);
         assert_eq!(attached[1].text, format!("{second}\n\nNote one."));
@@ -644,6 +716,26 @@ mod tests {
             ..text("alone")
         };
         assert_eq!(texts(&self::chunks(vec![orphan])), ["alone"]);
+    }
+
+    #[test]
+    fn an_unmarked_sentence_broken_by_a_float_or_a_page_is_joined() {
+        let figure = captioned("image", "", &["Figure 6. Threads."], None);
+        let chunks = chunk_document(
+            &document(vec![
+                page(1, vec![text("Earlier. The block and thread sizes")]),
+                page(2, vec![figure, text("must be chosen first."), text("ends here."), text("Then a new one")]),
+            ]),
+            &ChunkingConfig::default(),
+        );
+        assert_eq!(
+            texts(&chunks),
+            [
+                "Earlier. The block and thread sizes must be chosen first.\n\nends here.\n\nThen a new one",
+                "Figure 6. Threads."
+            ],
+            "only a lowercase start after an unfinished sentence joins"
+        );
     }
 
     #[test]
@@ -689,8 +781,8 @@ mod tests {
 
     #[test]
     fn a_unit_between_target_and_max_is_its_own_chunk() {
-        let long = "a".repeat(2000);
-        let outro = "o".repeat(400);
+        let long = "A".repeat(2000);
+        let outro = "O".repeat(400);
         let packed = chunks(vec![text("intro"), text(&long), text(&outro)]);
         assert_eq!(texts(&packed), ["intro", long.as_str(), outro.as_str()]);
     }
@@ -698,10 +790,10 @@ mod tests {
     #[test]
     fn a_short_section_remainder_is_merged_when_it_fits() {
         let body = "a".repeat(1500);
-        let merged = chunks(vec![text(&body), text(&"b".repeat(200))]);
+        let merged = chunks(vec![text(&body), text(&"B".repeat(200))]);
         assert_eq!(merged.len(), 1);
         assert_eq!(merged[0].text.chars().count(), 1702);
-        let kept = chunks(vec![text(&body), text(&"b".repeat(400))]);
+        let kept = chunks(vec![text(&body), text(&"B".repeat(400))]);
         assert_eq!(kept.len(), 2, "a remainder of at least min_chars stays");
         let across = chunks(vec![text(&body), heading("2 Next"), text("tiny")]);
         assert_eq!(across.len(), 2, "never across sections");
@@ -860,12 +952,12 @@ mod tests {
     #[test]
     fn a_long_statement_is_split_at_paragraphs_with_the_label_repeated() {
         let blocks =
-            vec![text(&format!("Theorem 2. {}", "a".repeat(1500))), text(&"b".repeat(1500)), text(&"c".repeat(1500))];
+            vec![text(&format!("Theorem 2. {}", "a".repeat(1500))), text(&"B".repeat(1500)), text(&"C".repeat(1500))];
         let packed = chunks(blocks);
         assert_eq!(packed.len(), 3);
         assert!(packed[0].text.starts_with("Theorem 2. aaa"));
-        assert!(packed[1].text.starts_with("Theorem 2.\n\nbbb"));
-        assert!(packed[2].text.starts_with("Theorem 2.\n\nccc"));
+        assert!(packed[1].text.starts_with("Theorem 2.\n\nBBB"));
+        assert!(packed[2].text.starts_with("Theorem 2.\n\nCCC"));
     }
 
     #[test]
@@ -1199,6 +1291,77 @@ mod tests {
             ],
             "text between equations ends a run"
         );
+    }
+
+    #[test]
+    fn the_last_sentence_after_an_equation_group_introduces_the_next_equation() {
+        let blocks = |after: &str| {
+            vec![text("The model reads:"), block("equation", "a = b"), text(after), block("equation", "c = d")]
+        };
+        let split = chunks_with(blocks("where a is the size. Transforming it gives:"), &small(40, 400));
+        assert_eq!(
+            texts(&split),
+            ["The model reads:\n\n$$a = b$$\n\nwhere a is the size.", "Transforming it gives:\n\n$$c = d$$"]
+        );
+        assert_eq!(split[1].elements[0].preceding, "Transforming it gives:");
+        let one = chunks_with(blocks("where a is the size, and"), &small(40, 400));
+        assert_eq!(texts(&one), ["The model reads:\n\n$$a = b$$\n\nwhere a is the size, and\n\n$$c = d$$"]);
+    }
+
+    #[test]
+    fn an_equation_number_in_its_own_text_block_tags_the_equation_before_it() {
+        let chunks = chunks(vec![
+            text("The shifted spectra read"),
+            block("equation", "a = b"),
+            block("page_number", "10"),
+            text("(13a)"),
+            block("equation", "c = d \\tag{13b}"),
+            text("(7)"),
+            text("Later, Eq. (13a) is used."),
+        ]);
+        let runs: Vec<(&str, Vec<String>)> = chunks
+            .iter()
+            .flat_map(|chunk| &chunk.elements)
+            .map(|run| (run.content.as_str(), run.labels.clone()))
+            .collect();
+        assert_eq!(runs, [("a = b \\tag{13a}\nc = d \\tag{13b}", vec!["13a".to_owned(), "13b".to_owned()])]);
+        assert!(chunks[0].text.contains("$$a = b \\tag{13a}$$\n\n$$c = d"), "{}", chunks[0].text);
+        assert!(chunks[0].text.contains("(7)"), "a number after a tagged equation stays text");
+    }
+
+    #[test]
+    fn text_drawn_inside_a_figure_is_left_out() {
+        let at = |block: Block, bbox: [f64; 4]| Block {
+            bbox: Some(bbox),
+            ..block
+        };
+        let figure = at(captioned("chart", "", &["Figure 2. Error."], Some("images/f.jpg")), [0.1, 0.1, 0.9, 0.6]);
+        let chunks = chunks(vec![
+            at(text("Before the figure."), [0.1, 0.02, 0.9, 0.09]),
+            figure,
+            at(text("(a)"), [0.2, 0.09, 0.25, 0.12]),
+            at(block("equation", "x = 1"), [0.4, 0.3, 0.5, 0.35]),
+            at(text("Below it."), [0.1, 0.55, 0.9, 0.7]),
+        ]);
+        assert_eq!(texts(&chunks), ["Before the figure.\n\nBelow it.", "Figure 2. Error."]);
+        assert_eq!(chunks.iter().map(|chunk| chunk.elements.len()).sum::<usize>(), 1, "no equation element");
+    }
+
+    #[test]
+    fn an_element_is_located_in_its_chunk_text() {
+        let chunks = chunks(vec![
+            text("The system reads"),
+            block("equation", "a = b"),
+            block("equation", "c = d"),
+            text("where a is given."),
+            captioned("image", "", &["Figure 1. Plot.", "Source: us."], None),
+        ]);
+        let located: Vec<&str> = chunks
+            .iter()
+            .flat_map(|chunk| chunk.elements.iter().map(move |element| (chunk, element)))
+            .filter_map(|(chunk, element)| chunk.element_range(element).map(|range| &chunk.text[range]))
+            .collect();
+        assert_eq!(located, ["$$a = b$$\n\n$$c = d$$", "Figure 1. Plot.\nSource: us."]);
     }
 
     #[test]

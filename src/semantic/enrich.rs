@@ -4,7 +4,8 @@
 //! writes one note per chunk that situates it in its document ([`Chunk::enrichment`]); the
 //! `equations`, `figures` and `tables` targets write one description per element of their kind
 //! ([`Element::description`]), which the element's point and its chunk (`element_descriptions`)
-//! both use. Bibliography chunks and their elements are never enriched.
+//! both use. Bibliography chunks and their elements are never enriched, and front-matter chunks get
+//! no context note.
 //!
 //! One `POST {base_url}/chat/completions` per output (temperature 0, the model's
 //! `reasoning_effort` when set, bearer key only when configured). A figure described by a `vision`
@@ -75,7 +76,7 @@ impl Target {
     pub(crate) const fn prompt_version(self) -> &'static str {
         match self {
             Self::Context => "2",
-            Self::Equations | Self::Figures | Self::Tables => "3",
+            Self::Equations | Self::Figures | Self::Tables => "4",
         }
     }
 
@@ -314,8 +315,9 @@ impl Enricher {
         self.clients.values().map(|client| client.model.concurrency.max(1)).sum()
     }
 
-    /// Sets `enrichment` on every non-bibliography chunk with the `context` target and
-    /// `description` on every element of a non-bibliography chunk whose kind has a target.
+    /// Sets `enrichment` on every chunk outside the bibliography and the front matter with the
+    /// `context` target and `description` on every element of a non-bibliography chunk whose kind
+    /// has a target.
     /// `images` holds the result ZIP's images by entry name; a figure whose image is missing is
     /// described from its caption. Requests run concurrently within each model's shared limit.
     /// `progress` sees one [`Lane::Enrich`] unit per output: [`Progress::working`] and
@@ -334,7 +336,7 @@ impl Enricher {
             .enumerate()
             .filter(|(_, chunk)| !chunk.bibliography)
             .flat_map(|(index, chunk)| {
-                let context = enabled(Target::Context).then_some(Item::Chunk(index));
+                let context = (enabled(Target::Context) && !chunk.front_matter).then_some(Item::Chunk(index));
                 let elements = chunk.elements.iter().enumerate().filter_map(move |(element, value)| {
                     let target = Target::of(value.kind);
                     enabled(target).then_some(Item::Element {
@@ -602,8 +604,14 @@ fn clean_output(raw: &str) -> String {
 
 /// The text of the chunk's section (the contiguous chunks sharing its heading path), at most
 /// `window_chars` characters, centred on character `focus` of the chunk (its middle when `None`)
-/// when the section is longer.
-fn section_window(chunks: &[Chunk], index: usize, window_chars: usize, focus: Option<usize>) -> String {
+/// when the section is longer. `own` stands in for the chunk's text when given.
+fn section_window(
+    chunks: &[Chunk],
+    index: usize,
+    window_chars: usize,
+    focus: Option<usize>,
+    own: Option<&str>,
+) -> String {
     let path = &chunks[index].heading_path;
     let mut first = index;
     while first > 0 && chunks[first - 1].heading_path == *path {
@@ -619,11 +627,12 @@ fn section_window(chunks: &[Chunk], index: usize, window_chars: usize, focus: Op
         if !text.is_empty() {
             text.push_str("\n\n");
         }
+        let chunk_text = own.filter(|_| first + position == index).unwrap_or(&chunk.text);
         if first + position == index {
-            let length = chunk.text.chars().count();
+            let length = chunk_text.chars().count();
             centre = text.chars().count() + focus.map_or(length / 2, |focus| focus.min(length));
         }
-        text.push_str(&chunk.text);
+        text.push_str(chunk_text);
     }
     let total = text.chars().count();
     if total <= window_chars {
@@ -647,7 +656,7 @@ fn prompt_head(title: &str, chunk: &Chunk) -> String {
 fn context_prompt(title: &str, chunks: &[Chunk], index: usize, window_chars: usize) -> String {
     let chunk = &chunks[index];
     let mut prompt = prompt_head(title, chunk);
-    prompt.push_str(&format!("\n<section>\n{}\n</section>\n", section_window(chunks, index, window_chars, None)));
+    prompt.push_str(&format!("\n<section>\n{}\n</section>\n", section_window(chunks, index, window_chars, None, None)));
     prompt.push_str(&format!("\n<passage>\n{}\n</passage>\n\n", chunk.text));
     prompt.push_str(
         "Write one or two plain sentences that situate the passage within the document, so that a search for \
@@ -657,8 +666,8 @@ fn context_prompt(title: &str, chunks: &[Chunk], index: usize, window_chars: usi
 }
 
 /// The user message describing element `element` of chunk `index`: the title, the section, the
-/// section text around the element, the element and the instruction for its kind (D9). It is also
-/// the cache input.
+/// section text around the element (where the element is marked `[Equation (3)]`, `[Figure 2]`),
+/// the element and the instruction for its kind (D9). It is also the cache input.
 fn element_prompt(
     title: &str,
     chunks: &[Chunk],
@@ -671,11 +680,18 @@ fn element_prompt(
     let Some(element) = chunk.elements.get(element) else {
         return String::new();
     };
-    // The element's position in its chunk, so that the window holds the text around it.
-    let focus = chunk.text.find(&element.anchor).map(|byte| chunk.text[..byte].chars().count());
+    // The element's position in its chunk, so that the window holds the text around it, where the
+    // element itself is only a marker: it follows in full.
+    let range = chunk.element_range(element);
+    let own = range
+        .clone()
+        .map(|range| format!("{}[{}]{}", &chunk.text[..range.start], element.heading(), &chunk.text[range.end..]));
+    let start = range.map(|range| range.start).or_else(|| chunk.text.find(&element.anchor));
+    let focus = start.map(|byte| chunk.text[..byte].chars().count());
+    let window = section_window(chunks, index, window_chars, focus, own.as_deref());
     let mut prompt = prompt_head(title, chunk);
     prompt.push_str(&format!("Element: {}\n", element.heading()));
-    prompt.push_str(&format!("\n<context>\n{}\n</context>\n", section_window(chunks, index, window_chars, focus)));
+    prompt.push_str(&format!("\n<context>\n{window}\n</context>\n"));
     let tag = match element.kind {
         RefKind::Equation => "latex",
         RefKind::Figure => "caption",
@@ -784,6 +800,7 @@ mod tests {
             images: Vec::new(),
             ordinal: 0,
             bibliography: false,
+            front_matter: false,
             references: Vec::new(),
             enrichment: None,
             units: Vec::new(),
@@ -893,16 +910,16 @@ mod tests {
             chunk("gamma", &["text"], &["B"]),
             chunk("delta", &["text"], &["C"]),
         ];
-        assert_eq!(section_window(&chunks, 2, 100, None), "beta\n\ngamma");
-        assert_eq!(section_window(&chunks, 0, 100, None), "alpha");
-        assert_eq!(section_window(&chunks, 1, 6, None).chars().count(), 6);
+        assert_eq!(section_window(&chunks, 2, 100, None, None), "beta\n\ngamma");
+        assert_eq!(section_window(&chunks, 0, 100, None, None), "alpha");
+        assert_eq!(section_window(&chunks, 1, 6, None, None).chars().count(), 6);
         let long = vec![
             chunk(&"a".repeat(50), &["text"], &[]),
             chunk(&format!("{}{}", "b".repeat(50), "c".repeat(50)), &["text"], &[]),
             chunk(&"d".repeat(50), &["text"], &[]),
         ];
-        assert_eq!(section_window(&long, 1, 20, None), format!("{}{}", "b".repeat(10), "c".repeat(10)), "middle");
-        assert_eq!(section_window(&long, 1, 20, Some(90)), "c".repeat(20), "centred on the focus");
+        assert_eq!(section_window(&long, 1, 20, None, None), format!("{}{}", "b".repeat(10), "c".repeat(10)), "middle");
+        assert_eq!(section_window(&long, 1, 20, Some(90), None), "c".repeat(20), "centred on the focus");
     }
 
     #[test]
@@ -925,6 +942,30 @@ mod tests {
         );
     }
 
+    #[test]
+    fn element_prompts_mark_the_element_in_the_context_and_give_it_once() {
+        let equation = Element {
+            anchor: "$$L = x^2$$".into(),
+            ..element(RefKind::Equation, "L = x^2")
+        };
+        let chunks = vec![
+            Chunk {
+                elements: vec![equation],
+                ..chunk("The loss is\n\n$$L = x^2$$\n\nwhere x is the input.", &["text", "equation"], &["2 Model"])
+            },
+            Chunk {
+                elements: vec![element(RefKind::Figure, "Figure 1. Error.")],
+                ..chunk("Figure 1. Error.", &["image"], &["2 Model"])
+            },
+        ];
+        let equation = element_prompt("Paper", &chunks, 0, 0, 200, false);
+        assert!(equation.contains("The loss is\n\n[Equation]\n\nwhere x is the input."), "{equation}");
+        assert_eq!(equation.matches("L = x^2").count(), 1, "{equation}");
+        let figure = element_prompt("Paper", &chunks, 1, 0, 200, false);
+        assert!(figure.contains("where x is the input.\n\n[Figure]\n</context>"), "{figure}");
+        assert_eq!(figure.matches("Figure 1. Error.").count(), 1, "{figure}");
+    }
+
     #[tokio::test]
     async fn the_context_target_enriches_chunks_with_bearer_key_and_strips_reasoning() {
         let server = MockServer::start();
@@ -945,6 +986,10 @@ mod tests {
                 bibliography: true,
                 ..chunk("[1] Ref", &["ref_text"], &["References"])
             },
+            Chunk {
+                front_matter: true,
+                ..chunk("A Paper\n\nAuthors.", &["doc_title", "text"], &[])
+            },
         ];
         let enriched = enricher(&server, &[Target::Context], dir.path(), Some("secret"))
             .enrich("Paper", &mut chunks, &no_images(), 0, &NoProgress)
@@ -953,6 +998,7 @@ mod tests {
         mock.assert_calls(1);
         assert_eq!(chunks[0].enrichment.as_deref(), Some("It defines x."));
         assert_eq!(chunks[1].enrichment, None, "bibliography is not enriched");
+        assert_eq!(chunks[2].enrichment, None, "front matter gets no context note");
         assert_eq!(enriched.spent[&Target::Context].priced.unreported, 1, "the mock reports no usage");
         assert_eq!(enriched.usage[0].get(&Target::Context), Some(&EnrichmentUsage::default()), "known to be unknown");
         assert!(enriched.usage[1].is_empty());

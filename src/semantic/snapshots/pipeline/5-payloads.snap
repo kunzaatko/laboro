@@ -30,9 +30,9 @@ vectors: body, keywords
         "page": 3
       }
     ],
-    "count": 59,
+    "count": 58,
     "element_descriptions": [
-      "Figure 1: [stub description of Figure 1 (element 3)]"
+      "Figure 1: [stub description of Figure 1 (element 7)]"
     ],
     "enrichment": "[stub context note for chunk 10]",
     "heading_path": [
@@ -50,7 +50,7 @@ vectors: body, keywords
   },
   "index": {
     "chunk_id": "4b866784-f11e-5800-9990-e6b782d8a17e",
-    "chunker_version": "5",
+    "chunker_version": "6",
     "fingerprint": "<fingerprint>",
     "indexed_at": "<indexed_at>",
     "level": "chunk",
@@ -108,7 +108,7 @@ vectors: body, keywords
   }
 }
 
-=== Figure 1 (element 3) · chunk 10 · point 84669ed4-78d8-52ff-bb9b-3c178140bd71 ===
+=== Figure 1 (element 7) · chunk 10 · point 892b79ad-c4fd-5c58-b590-29ff41e4d993 ===
 vectors: figure_images, figures
 {
   "element": {
@@ -119,7 +119,7 @@ vectors: figure_images, figures
       0.856
     ],
     "content": "Fig 1. Exemplary illumination patterns created in 3 different orientations $\\theta_{1}=0^{\\circ},\\theta_{2}=120^{\\circ},\\theta_{3}=60^{\\circ}$ with the same phase value of $\\varphi = 120^{\\circ}$ [https://doi.org/10.1371/journal.pone.0273990.g001](https://doi.org/10.1371/journal.pone.0273990.g001)",
-    "description": "[stub description of Figure 1 (element 3)]",
+    "description": "[stub description of Figure 1 (element 7)]",
     "heading_path": [
       "2 Theory of structured illumination microscopy"
     ],
@@ -128,12 +128,12 @@ vectors: figure_images, figures
     "labels": [
       "1"
     ],
-    "ordinal": 3,
+    "ordinal": 7,
     "page": 3
   },
   "index": {
     "chunk_id": "4b866784-f11e-5800-9990-e6b782d8a17e",
-    "chunker_version": "5",
+    "chunker_version": "6",
     "fingerprint": "<fingerprint>",
     "indexed_at": "<indexed_at>",
     "level": "figure",

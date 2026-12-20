@@ -434,6 +434,7 @@ mod tests {
             images: vec!["images/eq.png".into()],
             ordinal: 1,
             bibliography: false,
+            front_matter: false,
             references: Vec::new(),
             enrichment: None,
             units: Vec::new(),

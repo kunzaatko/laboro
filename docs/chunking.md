@@ -14,15 +14,22 @@ PDF, tier and settings always give the same chunks.
 
 - **Page furniture is dropped.** Running headers, footers, page numbers, margin
   notes and book indexes are discarded (`[chunking].drop`). Footnotes are
-  attached to the text of their page. Paragraphs continued on the next page are
-  joined.
+  attached to the text of their page. Paragraphs continued on the next page or
+  after a figure are joined, and text drawn inside a figure (panel letters,
+  axis labels) is left out.
+- **Front matter stays together.** When a document opens with its title, what
+  comes before the first heading of the title's page (or before an `Abstract`
+  heading on that page) is front matter: the title, authors, affiliations and
+  journal notes form chunks without a heading path and get no context note.
 - **Sections never share a chunk.** Heading depth comes from the numbering:
   `2.1` is under `2`, and `Chapter 6`, `Part II` and `Appendix A` are top-level.
   Each chunk records its heading path, such as
   `3 Methods > 3.2 Phase estimation`.
 - **Equations keep their context.** Display equations are kept as LaTeX,
   together with the sentence that introduces them and the "where …" sentence
-  that defines their symbols. Consecutive equations stay together.
+  that defines their symbols. Consecutive equations stay together, and an
+  equation number MinerU returned as separate text, such as `(13a)`, becomes
+  the equation's tag.
 - **Statements stay whole.** Theorems, lemmas, propositions, corollaries,
   definitions, remarks, examples and their proofs, as well as lists and code,
   stay in one chunk when they fit.
@@ -151,7 +158,8 @@ another a hosted vision model:
 | `tables` | per table: what it compares and its main finding | the table's `description` part; chunk vectors with `element_descriptions` |
 
 The element targets get the title, the heading path, up to `window_chars`
-(default 1,500) of the text around the element, and the element itself. Each
+(default 1,500) of the text around the element, in which the element is marked
+as `[Equation (3)]` or `[Figure 2]`, and the element itself. Each
 element is described once, and the description serves both its own point and
 the chunk that holds it. Enrichment is off without any `[enrichment.TARGET]`
 table. It works with any OpenAI-compatible `/chat/completions` endpoint, for
