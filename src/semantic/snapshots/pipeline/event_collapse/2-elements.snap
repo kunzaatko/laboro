@@ -263,7 +263,7 @@ preceding: Hence (22) becomes:
 ---
 \det \bigl (\mathrm{J} _ {t, t + \Delta t} \bigr) = \frac {1}{(\mathbf {e} _ {3} ^ {\top} \mathsf {R} (\boldsymbol {\omega} \Delta t) \mathbf {x} ^ {h}) ^ {3}},\tag{23}
 
-=== element 33 · Equation (24) · chunk 45 · page 8 ===
+=== element 33 · Equation (24) · chunk 46 · page 8 ===
 headings: APPENDIX A > A.1 Rotational Camera Motion
 preceding: Computing the derivative yields (14):
 ---
@@ -271,7 +271,7 @@ preceding: Computing the derivative yields (14):
 
 === element 34 · Equation (25) · chunk 46 · page 9 ===
 headings: APPENDIX A > A.1 Rotational Camera Motion
-preceding: 
+preceding: because
 ---
 \begin{array}{r l} \frac {d}{d \Delta t} \mathbf {r} _ {3} (\boldsymbol {\omega} \Delta t) & = \frac {d}{d \Delta t} \mathbb {R} ^ {\top} (\boldsymbol {\omega} \Delta t) \mathbf {e} _ {3} \\ & \approx \frac {d}{d \Delta t} \big (\mathrm{Id} - (\boldsymbol {\omega} \Delta t) ^ {\wedge} \big) \mathbf {e} _ {3} \\ & = - \boldsymbol {\omega} ^ {\wedge} \mathbf {e} _ {3} \\ & = (- \omega_ {y}, \omega_ {x}, 0) ^ {\top}. \end{array}\tag{25}
 

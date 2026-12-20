@@ -73,7 +73,7 @@ h _ {z} = \frac {v _ {z}}{Z},\tag{18}
 === Equation (23) (element 32) · chunk 45 ===
 \det \bigl (\mathrm{J} _ {t, t + \Delta t} \bigr) = \frac {1}{(\mathbf {e} _ {3} ^ {\top} \mathsf {R} (\boldsymbol {\omega} \Delta t) \mathbf {x} ^ {h}) ^ {3}},\tag{23}
 
-=== Equation (24) (element 33) · chunk 45 ===
+=== Equation (24) (element 33) · chunk 46 ===
 \begin{array}{l} \frac {d \left| \mathrm{J} _ {t , t + \Delta t} \right|}{d \Delta t} \Bigg | _ {\Delta t = 0} = \frac {- 3 \mathbf {x} ^ {h ^ {\top}} (t)}{\left(\mathbf {r} _ {3} ^ {\top} (\boldsymbol {\omega} \Delta t) \mathbf {x} ^ {h} (t)\right) ^ {4}} \frac {d}{d \Delta t} \mathbf {r} _ {3} (\boldsymbol {\omega} \Delta t) \Bigg | _ {\Delta t = 0} \\ = 3 \mathbf {x} ^ {h ^ {\top}} (t) \boldsymbol {\omega} ^ {\wedge} \mathbf {e} _ {3}, \end{array} \tag {24}\tag{24}
 
 === Equation (25) (element 34) · chunk 46 ===

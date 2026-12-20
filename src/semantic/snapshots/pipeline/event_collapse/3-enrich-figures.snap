@@ -13,13 +13,15 @@ Section: 1 INTRODUCTION
 Element: Figure 2
 
 <context>
-arizer is designed based on geometric principles of motion field deformation (measuring area rate of change along point trajectories). In contrast to previous methods, the regularizer does not depend on the event data; it only depends on the motion hypothesis (i.e., the warp). This is desirable because events may not be equally distributed on the space-time image domain, and motion hypotheses provide information even in homogeneous brightness regions (where events are scarce). From a practical point of view, the proposed regularizer drastically reduces computational complexity, being two to four times faster than previous solutions, while achieving state-of-the-art results to mitigate event collapse.
+int of paper accepted at Advanced Intelligent Systems, 2022. doi: 10.1002/aisy.202200251.
+
+This paper proposes a novel, computationally efficient regularizer to mitigate event collapse in the CMax framework (Figure 1). From a theoretical point of view, the regularizer is designed based on geometric principles of motion field deformation (measuring area rate of change along point trajectories). In contrast to previous methods, the regularizer does not depend on the event data; it only depends on the motion hypothesis (i.e., the warp). This is desirable because events may not be equally distributed on the space-time image domain, and motion hypotheses provide information even in homogeneous brightness regions (where events are scarce). From a practical point of view, the proposed regularizer drastically reduces computational complexity, being two to four times faster than previous solutions, while achieving state-of-the-art results to mitigate event collapse.
 
 1 Department of Electronics and Electrical Engineering, Faculty of Science and Technology, Keio University, Kanagawa, Japan. <sup>2</sup> Department of Electrical Engineering and Computer Science, Technische Universität Berlin, Berlin, Germany. <sup>3</sup> Einstein Center Digital Future and Science of Intelligence Excellence Cluster, Berlin, Germany.
 
 The above contributions open the door to efficient and interpretable regularizers for motion estimation problems with geometrically-meaningful parametrizations.
 
-Fig. 2: Method overview. The proposed regularizer (blue line) is based on geometric principles and solely relies on motion parameters θ, while previous approaches (dashed line) are built from warped events [23]. Adapted with permission from Ref. [25], 2019, Gallego et al.
+[Figure 2]
 </context>
 
 <caption>
@@ -35,13 +37,13 @@ Section: 3 METHODOLOGY > 3.2 Regularized Contrast Maximization > 3.2.2 Previous 
 Element: Figure 3
 
 <context>
-lated into too few pixels or lines, resulting in an undesired global optimum G (overfitting). Two regularizers are proposed in [23] by averaging some collapse quantities attached to each event (Figure 2, dashed line). Specifically, they use the divergence of the flow $\mathcal{D}(\mathcal{E},\boldsymbol{\theta})$ and the area-based deformation of the warp $\mathcal{A}(\mathcal{E},\boldsymbol{\theta})$ , which are given by:
+The regularizer term R in (1) penalizes event collapse in certain types of warps. When event collapse happens, the warped events are accumulated into too few pixels or lines, resulting in an undesired global optimum G (overfitting). Two regularizers are proposed in [23] by averaging some collapse quantities attached to each event (Figure 2, dashed line). Specifically, they use the divergence of the flow $\mathcal{D}(\mathcal{E},\boldsymbol{\theta})$ and the area-based deformation of the warp $\mathcal{A}(\mathcal{E},\boldsymbol{\theta})$ , which are given by:
 
 $$\begin{array}{l} \mathcal {D} (\boldsymbol {\mathcal {E}}, \boldsymbol {\theta}) \doteq \{\nabla \cdot \mathbf {f} _ {k} \} _ {k = 1} ^ {N _ {e}}, \\ \mathcal {A} (\boldsymbol {\mathcal {E}}, \boldsymbol {\theta}) \doteq \big \{| \det (\mathrm{J} (e _ {k})) | \big \} _ {k = 1} ^ {N _ {e}}, \end{array}\tag{5}$$
 
 where the flow $\mathbf{d} \doteq \partial \mathbf{W}(\mathbf{x}, t; \boldsymbol{\theta}) / \partial t,$ and Jacobian of warp $J(x,t;\boldsymbol{\theta})\doteq\partial\mathbf{W}(x,t;\boldsymbol{\theta})/\partial x,$ are the space-time derivatives of W. Just like (3), D and A are used to create images of average divergence and area deformation per pixel. Finally, [23] computes R as the trimmed mean of such images.
 
-Fig. 3: Rate of change of area deformation. The warp W defines point trajectories $\boldsymbol{\gamma}(t) = (\mathbf{x}(t), t)$ in the space-time image domain. We define the regularizer R based on differential area deformation along γ(t) . The rate of change of area is given by the derivative of the Jacobian $\mathrm{J}_{t,t + \Delta t}$
+[Figure 3]
 </context>
 
 <caption>
@@ -67,13 +69,13 @@ Since the first term is always 1 (i.e., is trivial), we focus on the second term
 
 $$\frac {d | \mathsf {J} _ {t , t + \Delta t} |}{d \Delta t} \bigg | _ {\Delta t = 0} = \frac {2 h _ {z}}{1 - t h _ {z}}.\tag{9}$$
 
-Fig. 4: Regularizer R for the 1-DOF warp, (10).
+[Figure 4]
 
 Finally, the total rate of change of the deformation along the observation time window is
 
 $$\mathcal {R} \doteq \int_ {0} ^ {1} \frac {d | \mathrm{J} _ {t , t + \Delta t} |}{d \Delta t} \bigg | _ {\Delta t = 0} d t \stackrel {(9)} {=} - 2 \log | 1 - h _ {z} |.\tag{10}$$
 
-The regularizer (10) is plotted in Figure 4. It solely depends on $\theta \equiv h_z$ and has computational complexity $O(1)$ In addition, it is developed from geometric principles, and it is interpretable: $h_{z} = 0$ (identity warp) gives $\mathcal{R} = 0;$ $h_{z}\in(0,1)$ (contraction; collapsing warp) gives large $\mathcal{R} > 0;$ and $h_{z}<0$ (expansion warp) gives $\mathcal{R}<0.$ Moreover, notice that R behaves like
+The regularizer (10) is plotted in Figure 4. It solely depends on $\theta \equiv h_z$ and has computational complexity $O(1)$ In addition, it is developed from geometric principles, and it is interpretable: $h_{z} = 0$ (identity warp) gives $\mathcal{R} = 0;$ $h_{z}\in(0,1)$ (contraction; collapsing warp) gives large $\mathcal{R} > 0;$ and $h_{z}<0$ (expansion warp) gives $\mathcal{R}<0.$ Moreover, notice that R behaves like a barrier function, approaching infi
 </context>
 
 <caption>
@@ -89,16 +91,13 @@ Section: 4 EXPERIMENTS > 4.1 Setup: Datasets and Evaluation Metrics > 4.1.1 Data
 Element: Figure 5
 
 <context>
-ncludes more complex scenes (e.g., moving objects, higher dynamic range) with a higher resolution event camera (Prophesee Gen3, 640 × 480 pixels). Ground truth optical flow is computed as the motion field, using the scene depth from a LiDAR [44]. In total, we evaluate on 380 million events spanning 40 s from the zurich city 11 sequence.
+ frames and IMU data from an event camera (mDAVIS346, 346 × 260 pixels [45]), camera poses, LiDAR data, and ground truth optical flow provided by [41]. We use the outdoor sequences, where the event camera is mounted on a car. Following previous work [23], we select several excerpts from the outdoor day1 sequence that have a dominant forward motion, which is reasonably well approximated by collapse-enabled warps such as 1 DOF and 4 DOF cases. In total, we evaluate on 3.2 million events spanning 10 s.
+
+The DSEC dataset [42] is another recent dataset of driving sequences. It includes more complex scenes (e.g., moving objects, higher dynamic range) with a higher resolution event camera (Prophesee Gen3, 640 × 480 pixels). Ground truth optical flow is computed as the motion field, using the scene depth from a LiDAR [44]. In total, we evaluate on 380 million events spanning 40 s from the zurich city 11 sequence.
 
 The ECD dataset [46] is widely used to assess camera ego-motion [8]–[11], [23], [27], [28], [47]. Each sequence provides events, frames, calibration information, and IMU data from a DAVIS240C camera (240 × 180 pixels [48]), as well as ground truth camera poses from a motion capture sys- tem (at 200Hz). We use boxes rotation and dynamic rotation sequences for 3-DOF rotational motion estimation, to consistently compare with previous work. In total, we evaluate on 43 million events (10 s) of the box sequence, and on 15 million events (11 s) of the dynamic sequence.
 
-(a) Input events
-(b) Best IWE
-(c) Deformation [23]
-(d) Ours
-(e) Best IWE
-Fig. 5: Qualitative results. (a) Original events. (b)-(d) Results without regularization: 1-DOF motion results (MVSEC [43] and DSEC [42]) are trapped in global optima of event collapse, as shown in the IWEs (b). The regularizers in such collapse cases (c)-(d) are very large compared with the well-posed warp cases (boxes rot and dynamic rot rows). (e) Results with the proposed regularizer: it mitigates collapse for MVSEC and DSEC scenes while it does not harm the ECD scenes. Best viewed in the electronic version.
+[Figure 5]
 </context>
 
 <caption>
@@ -121,7 +120,7 @@ Element: Figure 6
 <context>
 To confirm that the proposed regularizer does not harm well-posed warps (e.g., 3-DOF rotational motion), we report results on the ECD dataset in Table 4. We use the variance as data fidelity and the Adam optimizer. In both rotational sequences, the results of “No regularizer” and ours produce very similar RMS and FWL values. This is because R values are small and do not affect the landscape of the objective function. As qualitatively shown in Figure 5, for the 3 DOF experiments the absolute values of $\mathcal{R}_{\mathbf{x}(0)}$ are approximately less than 0.1, while for the collapse-enabled warps they are larger than 10 (i.e., two orders of magnitude difference).
 
-Fig. 6: Runtime comparison for the DSEC experiment. Runtime is relative to that of the original CMax (“No regularizer”). Our method has desirable properties: small AEE and runtime.
+[Figure 6]
 
 TABLE 4: Results on ECD dataset [46].
 |  | boxes rot | boxes rot | dynamic rot | dynamic rot |
@@ -147,7 +146,9 @@ Section: 4 EXPERIMENTS > 4.5 Application: Time-to-contact
 Element: Figure 7
 
 <context>
-to warp events:
+ {- 1}{Z (\mathbf {x})} & \frac {y}{Z (\mathbf {x})} & 1 + y ^ {2} & - x y & x \end{array} \right) \left( \begin{array}{c} \mathbf {V} \\ \boldsymbol {\omega} \end{array} \right),$$
+
+which can be used to warp events:
 
 (16)
 
@@ -161,7 +162,7 @@ i.e., the parameter $h_{z}$ is inverse of the time-to-contact or time-to-collisi
 
 Figure 7 shows two examples of TTC from the MVSEC dataset. It is remarkable that this 1-DOF warp model can be related to the popular concept in ADAS, and our regularizer plays an important role toward real-time computation of TTC given its runtime. Also note that (18) establishes a relation between TTC, vehicle speed and scene depth, and that the TTC can be used to estimate the scene depth given the vehicle speed, or vice versa, the vehicle speed given the scene depth. We hope this connection helps future implementation of event-camera application in collision avoidance systems.
 
-Fig. 7: Time to Contact application example. The parametrization with $h_{z}$ in the 1-DOF warp can be used to approximate the TTC for the dominant depth of the scene represented by the events (e.g., the trees).
+[Figure 7]
 </context>
 
 <caption>

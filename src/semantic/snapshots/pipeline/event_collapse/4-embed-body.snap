@@ -6,7 +6,8 @@ chunk level, dense, embedded by [embeddings.qwen3] (model qwen3-embedding:0.6b, 
 
 === chunk 0 ===
 A Fast Geometric Regularizer to Mitigate Event Collapse in the Contrast Maximization Framework
-[stub context note for chunk 0]
+
+A Fast Geometric Regularizer to Mitigate Event Collapse in the Contrast Maximization Framework
 
 Shintaro Shiba<sup>1,2</sup>, Yoshimitsu Aoki<sup>1</sup>, Guillermo Gallego<sup>2,3</sup>
 
@@ -244,7 +245,9 @@ Hence, the area element at x(t) deforms according to:
 
 $$\det \bigg (\frac {d \mathbf {x} (t + \Delta t)}{d \mathbf {x} (t)} \bigg) = \left(\mathbf {r} _ {3} ^ {\top} (\boldsymbol {\omega} \Delta t) \mathbf {x} ^ {h} (t)\right) ^ {- 3},\tag{13}$$
 
-where $\mathbf{r}_{3}^{\top}$ is the third row of $\mathsf{R}(\omega \Delta t)$ (see Section A.1). The derivative of (13) at $\Delta t = 0$ is given by:
+where $\mathbf{r}_{3}^{\top}$ is the third row of $\mathsf{R}(\omega \Delta t)$ (see Section A.1).
+
+The derivative of (13) at $\Delta t = 0$ is given by:
 
 $$\frac {d | \mathsf {J} _ {t , t + \Delta t} |}{d \Delta t} \bigg | _ {\Delta t = 0} = 3 \mathbf {x} ^ {h ^ {\top}} (t) \boldsymbol {\omega} ^ {\wedge} \mathbf {e} _ {3}.\tag{14}$$
 
@@ -530,23 +533,25 @@ A Fast Geometric Regularizer to Mitigate Event Collapse in the Contrast Maximiza
 APPENDIX A > A.1 Rotational Camera Motion
 [stub context note for chunk 45]
 Equation (23): [stub description of Equation (23) (element 32)]
-Equation (24): [stub description of Equation (24) (element 33)]
 
 Here, $\mathrm{H}(t;\boldsymbol {\theta})\equiv \mathrm{R}(t\omega)$ in (20) is a $3 \times 3$ rotation matrix. Rotation matrices have unit determinant and simplify: $\mathrm{H}_{t,t + \Delta t} =$ $\mathrm{R}((t + \Delta t)\boldsymbol{\omega})\mathrm{R}^{-1}(t\boldsymbol{\omega}) = \exp \big(((t + \Delta t)\boldsymbol{\omega})^{\wedge}\big)\exp \big((-t\boldsymbol{\omega})^{\wedge}\big) =$ $\exp ((\Delta t\omega)^{\wedge}) = \mathtt{R}(\omega \Delta t)$ . This holds because the rotation axis ω is unique. Hence (22) becomes:
 
 $$\det \bigl (\mathrm{J} _ {t, t + \Delta t} \bigr) = \frac {1}{(\mathbf {e} _ {3} ^ {\top} \mathsf {R} (\boldsymbol {\omega} \Delta t) \mathbf {x} ^ {h}) ^ {3}},\tag{23}$$
 
-which is (13). Computing the derivative yields (14):
-
-$$\begin{array}{l} \frac {d \left| \mathrm{J} _ {t , t + \Delta t} \right|}{d \Delta t} \Bigg | _ {\Delta t = 0} = \frac {- 3 \mathbf {x} ^ {h ^ {\top}} (t)}{\left(\mathbf {r} _ {3} ^ {\top} (\boldsymbol {\omega} \Delta t) \mathbf {x} ^ {h} (t)\right) ^ {4}} \frac {d}{d \Delta t} \mathbf {r} _ {3} (\boldsymbol {\omega} \Delta t) \Bigg | _ {\Delta t = 0} \\ = 3 \mathbf {x} ^ {h ^ {\top}} (t) \boldsymbol {\omega} ^ {\wedge} \mathbf {e} _ {3}, \end{array} \tag {24}\tag{24}$$
-
-because
+which is (13).
 
 === chunk 46 ===
 A Fast Geometric Regularizer to Mitigate Event Collapse in the Contrast Maximization Framework
 APPENDIX A > A.1 Rotational Camera Motion
 [stub context note for chunk 46]
+Equation (24): [stub description of Equation (24) (element 33)]
 Equation (25): [stub description of Equation (25) (element 34)]
+
+Computing the derivative yields (14):
+
+$$\begin{array}{l} \frac {d \left| \mathrm{J} _ {t , t + \Delta t} \right|}{d \Delta t} \Bigg | _ {\Delta t = 0} = \frac {- 3 \mathbf {x} ^ {h ^ {\top}} (t)}{\left(\mathbf {r} _ {3} ^ {\top} (\boldsymbol {\omega} \Delta t) \mathbf {x} ^ {h} (t)\right) ^ {4}} \frac {d}{d \Delta t} \mathbf {r} _ {3} (\boldsymbol {\omega} \Delta t) \Bigg | _ {\Delta t = 0} \\ = 3 \mathbf {x} ^ {h ^ {\top}} (t) \boldsymbol {\omega} ^ {\wedge} \mathbf {e} _ {3}, \end{array} \tag {24}\tag{24}$$
+
+because
 
 $$\begin{array}{r l} \frac {d}{d \Delta t} \mathbf {r} _ {3} (\boldsymbol {\omega} \Delta t) & = \frac {d}{d \Delta t} \mathbb {R} ^ {\top} (\boldsymbol {\omega} \Delta t) \mathbf {e} _ {3} \\ & \approx \frac {d}{d \Delta t} \big (\mathrm{Id} - (\boldsymbol {\omega} \Delta t) ^ {\wedge} \big) \mathbf {e} _ {3} \\ & = - \boldsymbol {\omega} ^ {\wedge} \mathbf {e} _ {3} \\ & = (- \omega_ {y}, \omega_ {x}, 0) ^ {\top}. \end{array}\tag{25}$$
 
@@ -585,7 +590,9 @@ A planar affine transformation has 6 DOFs in θ. Letting
 
 $$\mathrm{H} ^ {A} (t; \boldsymbol {\theta}) \doteq \left( \begin{array}{c c} \mathsf {A} (t; \boldsymbol {\theta}) & t \mathbf {b} \\ \mathbf {0} ^ {\top} & 1 \end{array} \right),\tag{28}$$
 
-and using (21) gives $\mathrm{H}_{t,t + \Delta t} = \mathrm{H}^{A}(t + \Delta t;\boldsymbol{\theta})(\mathrm{H}^{A})^{-1}(t;\boldsymbol{\theta})$ Affinities also form a matrix Lie group, hence $\mathrm{H}_{t,t + \Delta t}$ is an affinity. Moreover, its third row is also $\mathbf{e}_{3}^{\top}\mathrm{H}_{t,t + \Delta t} = (0,0,1)$ and following similar steps as those in (27) yields
+and using (21) gives $\mathrm{H}_{t,t + \Delta t} = \mathrm{H}^{A}(t + \Delta t;\boldsymbol{\theta})(\mathrm{H}^{A})^{-1}(t;\boldsymbol{\theta})$ Affinities also form a matrix Lie group, hence $\mathrm{H}_{t,t + \Delta t}$ is an affinity.
+
+Moreover, its third row is also $\mathbf{e}_{3}^{\top}\mathrm{H}_{t,t + \Delta t} = (0,0,1)$ and following similar steps as those in (27) yields
 
 $$\begin{array}{c} | \mathrm{J} _ {t, t + \Delta t} | = \left| \det \bigl (\mathrm{H} ^ {A} (t + \Delta t; \boldsymbol {\theta})   (\mathrm{H} ^ {A}) ^ {- 1} (t; \boldsymbol {\theta}) \bigr) \right| \\ = \left| \frac {\det \bigl (\mathrm{A} (t + \Delta t ; \boldsymbol {\theta}) \bigr)}{\det \bigl (\mathrm{A} (t ; \boldsymbol {\theta}) \bigr)} \right|. \end{array}\tag{29}$$
 

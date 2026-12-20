@@ -52,7 +52,7 @@ vectors: body, keywords
   },
   "index": {
     "chunk_id": "bc3bf2c4-2bf0-51b3-9237-a2e1422926e3",
-    "chunker_version": "5",
+    "chunker_version": "6",
     "fingerprint": "<fingerprint>",
     "indexed_at": "<indexed_at>",
     "level": "chunk",
@@ -128,7 +128,7 @@ vectors: tables
   },
   "index": {
     "chunk_id": "bc3bf2c4-2bf0-51b3-9237-a2e1422926e3",
-    "chunker_version": "5",
+    "chunker_version": "6",
     "fingerprint": "<fingerprint>",
     "indexed_at": "<indexed_at>",
     "level": "table",

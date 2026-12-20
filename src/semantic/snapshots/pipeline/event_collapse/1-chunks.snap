@@ -4,11 +4,14 @@ expression: "render_chunks(&chunks, &indexes[0])"
 ---
 58 chunks; target 1600 / max 3200 / min 300 chars; bibliography Flag; dropped: aside_text, footer, header, index, page_number
 
-=== chunk 0 · pages 1 · 1076 chars ===
+=== chunk 0 · pages 1 · 1172 chars ===
 headings: 
-blocks: text
+blocks: doc_title, text
+front matter: yes
 elements: -
 ---
+A Fast Geometric Regularizer to Mitigate Event Collapse in the Contrast Maximization Framework
+
 Shintaro Shiba<sup>1,2</sup>, Yoshimitsu Aoki<sup>1</sup>, Guillermo Gallego<sup>2,3</sup>
 
 **Abstract**—Event cameras are emerging vision sensors and their advantages are suitable for various applications such as autonomous robots. Contrast maximization (CMax), which provides state-of-the-art accuracy on motion estimation using events, may suffer from an overfitting problem called event collapse. Prior works are computationally expensive or cannot alleviate the overfitting, which undermines the benefits of the CMax framework. We propose a novel, computationally efficient regularizer based on geometric principles to mitigate event collapse. The experiments show that the proposed regularizer achieves state-of-the-art accuracy results, while its reduced computational complexity makes it two to four times faster than previous approaches. To the best of our knowledge, our regularizer is the only effective solution for event collapse without trading off runtime. We hope our work opens the door for future applications that unlocks the advantages of event cameras.
@@ -218,7 +221,7 @@ elements: -
 ---
 The 2-DOF translational motion (feature flow) in image space is a well-posed warp, since collapse never happens because the motion lines are parallel. The warp is given by $\mathbf{W}(\mathbf{x},t;\boldsymbol{\theta}) = \mathbf{x} + (t - t_{\mathrm{ref}})\boldsymbol{\theta}$ with $\boldsymbol{\theta}\equiv(v_{x},v_{y})^{\top}$ , assuming constant velocity θ for all pixels. Translations do not change the area element, i.e., $\mathrm{J}_{t,t + \Delta t} = 1$ , hence $\mathcal{R}\equiv\int_{0}^{1}\frac{d|J|}{d\Delta t}=0.$ Since the resulting regularizer vanishes, it does not affect the landscape of the composite objective function (1), as expected.
 
-=== chunk 21 · pages 4 · 1484 chars ===
+=== chunk 21 · pages 4 · 1485 chars ===
 headings: 3 METHODOLOGY > 3.3 Proposed Motion-based Regularizer > 3.3.3 Well-posed warp with 3 DOFs
 blocks: text, equation
 elements: Equation (11) (element 13), Equation (12) (element 14), Equation (13) (element 15), Equation (14) (element 16)
@@ -237,7 +240,9 @@ Hence, the area element at x(t) deforms according to:
 
 $$\det \bigg (\frac {d \mathbf {x} (t + \Delta t)}{d \mathbf {x} (t)} \bigg) = \left(\mathbf {r} _ {3} ^ {\top} (\boldsymbol {\omega} \Delta t) \mathbf {x} ^ {h} (t)\right) ^ {- 3},\tag{13}$$
 
-where $\mathbf{r}_{3}^{\top}$ is the third row of $\mathsf{R}(\omega \Delta t)$ (see Section A.1). The derivative of (13) at $\Delta t = 0$ is given by:
+where $\mathbf{r}_{3}^{\top}$ is the third row of $\mathsf{R}(\omega \Delta t)$ (see Section A.1).
+
+The derivative of (13) at $\Delta t = 0$ is given by:
 
 $$\frac {d | \mathsf {J} _ {t , t + \Delta t} |}{d \Delta t} \bigg | _ {\Delta t = 0} = 3 \mathbf {x} ^ {h ^ {\top}} (t) \boldsymbol {\omega} ^ {\wedge} \mathbf {e} _ {3}.\tag{14}$$
 
@@ -515,27 +520,29 @@ where $\mathbf{e}_3 = (0,0,1)^\top ,\mathbf{x}^h (t) = (x(t),y(t),1)^{\top}$
 
 The 8-DOF motion admits several particular cases.
 
-=== chunk 45 · pages 8, 9 · 1245 chars ===
+=== chunk 45 · pages 8 · 720 chars ===
 headings: APPENDIX A > A.1 Rotational Camera Motion
 blocks: text, equation
-elements: Equation (23) (element 32), Equation (24) (element 33)
+elements: Equation (23) (element 32)
 reference: Equation (20): \mathbf {x} ^ {h} (t) \sim \mathrm{H} (t; \boldsymbol {\theta}) \mathbf {x} ^ {h} (0).\tag{20}
 ---
 Here, $\mathrm{H}(t;\boldsymbol {\theta})\equiv \mathrm{R}(t\omega)$ in (20) is a $3 \times 3$ rotation matrix. Rotation matrices have unit determinant and simplify: $\mathrm{H}_{t,t + \Delta t} =$ $\mathrm{R}((t + \Delta t)\boldsymbol{\omega})\mathrm{R}^{-1}(t\boldsymbol{\omega}) = \exp \big(((t + \Delta t)\boldsymbol{\omega})^{\wedge}\big)\exp \big((-t\boldsymbol{\omega})^{\wedge}\big) =$ $\exp ((\Delta t\omega)^{\wedge}) = \mathtt{R}(\omega \Delta t)$ . This holds because the rotation axis ω is unique. Hence (22) becomes:
 
 $$\det \bigl (\mathrm{J} _ {t, t + \Delta t} \bigr) = \frac {1}{(\mathbf {e} _ {3} ^ {\top} \mathsf {R} (\boldsymbol {\omega} \Delta t) \mathbf {x} ^ {h}) ^ {3}},\tag{23}$$
 
-which is (13). Computing the derivative yields (14):
+which is (13).
+
+=== chunk 46 · pages 8, 9 · 967 chars ===
+headings: APPENDIX A > A.1 Rotational Camera Motion
+blocks: text, equation
+elements: Equation (24) (element 33), Equation (25) (element 34)
+---
+Computing the derivative yields (14):
 
 $$\begin{array}{l} \frac {d \left| \mathrm{J} _ {t , t + \Delta t} \right|}{d \Delta t} \Bigg | _ {\Delta t = 0} = \frac {- 3 \mathbf {x} ^ {h ^ {\top}} (t)}{\left(\mathbf {r} _ {3} ^ {\top} (\boldsymbol {\omega} \Delta t) \mathbf {x} ^ {h} (t)\right) ^ {4}} \frac {d}{d \Delta t} \mathbf {r} _ {3} (\boldsymbol {\omega} \Delta t) \Bigg | _ {\Delta t = 0} \\ = 3 \mathbf {x} ^ {h ^ {\top}} (t) \boldsymbol {\omega} ^ {\wedge} \mathbf {e} _ {3}, \end{array} \tag {24}\tag{24}$$
 
 because
 
-=== chunk 46 · pages 9 · 441 chars ===
-headings: APPENDIX A > A.1 Rotational Camera Motion
-blocks: equation
-elements: Equation (25) (element 34)
----
 $$\begin{array}{r l} \frac {d}{d \Delta t} \mathbf {r} _ {3} (\boldsymbol {\omega} \Delta t) & = \frac {d}{d \Delta t} \mathbb {R} ^ {\top} (\boldsymbol {\omega} \Delta t) \mathbf {e} _ {3} \\ & \approx \frac {d}{d \Delta t} \big (\mathrm{Id} - (\boldsymbol {\omega} \Delta t) ^ {\wedge} \big) \mathbf {e} _ {3} \\ & = - \boldsymbol {\omega} ^ {\wedge} \mathbf {e} _ {3} \\ & = (- \omega_ {y}, \omega_ {x}, 0) ^ {\top}. \end{array}\tag{25}$$
 
 === chunk 47 · pages 9 · 1403 chars ===
@@ -563,7 +570,7 @@ Two intuitive remarks about (27): (i) it only depends on the scaling DOF (i.e., 
 
 The 4-DOF transformation in [34] has a similar geometric meaning but a different parametrization. Hence, we use the above result and penalize collapse by means of the corresponding scaling parameter in [34].
 
-=== chunk 49 · pages 9 · 1140 chars ===
+=== chunk 49 · pages 9 · 1141 chars ===
 headings: APPENDIX A > A.3 Affine Transformation on the Image Plane, Aff(2)
 blocks: text, equation
 elements: Equation (28) (element 37), Equation (29) (element 38)
@@ -573,7 +580,9 @@ A planar affine transformation has 6 DOFs in θ. Letting
 
 $$\mathrm{H} ^ {A} (t; \boldsymbol {\theta}) \doteq \left( \begin{array}{c c} \mathsf {A} (t; \boldsymbol {\theta}) & t \mathbf {b} \\ \mathbf {0} ^ {\top} & 1 \end{array} \right),\tag{28}$$
 
-and using (21) gives $\mathrm{H}_{t,t + \Delta t} = \mathrm{H}^{A}(t + \Delta t;\boldsymbol{\theta})(\mathrm{H}^{A})^{-1}(t;\boldsymbol{\theta})$ Affinities also form a matrix Lie group, hence $\mathrm{H}_{t,t + \Delta t}$ is an affinity. Moreover, its third row is also $\mathbf{e}_{3}^{\top}\mathrm{H}_{t,t + \Delta t} = (0,0,1)$ and following similar steps as those in (27) yields
+and using (21) gives $\mathrm{H}_{t,t + \Delta t} = \mathrm{H}^{A}(t + \Delta t;\boldsymbol{\theta})(\mathrm{H}^{A})^{-1}(t;\boldsymbol{\theta})$ Affinities also form a matrix Lie group, hence $\mathrm{H}_{t,t + \Delta t}$ is an affinity.
+
+Moreover, its third row is also $\mathbf{e}_{3}^{\top}\mathrm{H}_{t,t + \Delta t} = (0,0,1)$ and following similar steps as those in (27) yields
 
 $$\begin{array}{c} | \mathrm{J} _ {t, t + \Delta t} | = \left| \det \bigl (\mathrm{H} ^ {A} (t + \Delta t; \boldsymbol {\theta})   (\mathrm{H} ^ {A}) ^ {- 1} (t; \boldsymbol {\theta}) \bigr) \right| \\ = \left| \frac {\det \bigl (\mathrm{A} (t + \Delta t ; \boldsymbol {\theta}) \bigr)}{\det \bigl (\mathrm{A} (t ; \boldsymbol {\theta}) \bigr)} \right|. \end{array}\tag{29}$$
 

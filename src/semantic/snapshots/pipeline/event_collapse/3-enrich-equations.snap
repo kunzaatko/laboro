@@ -15,7 +15,7 @@ Element: Equation (1)
 <context>
 The regularized CMax framework [23] aims at finding the motion parameters θ that optimize the objective function:
 
-$$\boldsymbol {\theta} ^ {*} = \underset {\boldsymbol {\theta}} {\operatorname{argmin}} \left(- G (\boldsymbol {\theta}) + \lambda \mathcal {R} (\boldsymbol {\theta})\right).\tag{1}$$
+[Equation (1)]
 
 Here, G is the data fidelity term and R is a regularizer with weight $\lambda >0$ . The overall steps of the framework are described in Figure 2, where black lines indicate the previous approaches, and blue lines indicate our proposal.
 </context>
@@ -34,7 +34,7 @@ Element: Equation (2)
 <context>
 The term $G(\pmb {\theta})$ measures the alignment of the events with respect to the candidate motion θ (Figure 2, black solid line). The original events $\mathcal{E} = \{e_k\}_{k = 1}^{N_e}$ are transformed according to the motion hypothesis into a set of warped events $\mathcal{E}^{\prime} =$ $\{e_k'\}_{k=1}^{N_e}$
 
-$$e _ {k} \doteq (\mathbf {x} _ {k}, t _ {k}, p _ {k}) \quad \stackrel {{\mathbf {W}}} {{\mapsto}} \quad e _ {k} ^ {\prime} \doteq (\mathbf {x} _ {k} ^ {\prime}, t _ {\mathrm{ref}}, p _ {k}).\tag{2}$$
+[Equation (2)]
 
 The warp function $\mathbf{x}_{k}^{\prime}= \mathbf{W}(\mathbf{x}_{k},t_{k};\boldsymbol{\theta})$ transports every event along its motion trajectory until a reference time $t_\mathrm{ref}$ is reached. Point trajectories are parametrized by θ, which consists of motion or scene unknowns (e.g., scene depth, moving objects).
 
@@ -42,7 +42,11 @@ Powerful objective functions are designed based on the count of warped events [2
 
 $$I (\mathbf {x}; \boldsymbol {\theta}) \doteq \sum_ {k = 1} ^ {N _ {e}} b _ {k} \delta (\mathbf {x} - \mathbf {x} _ {k} ^ {\prime} (\boldsymbol {\theta})).\tag{3}$$
 
-Each pixel of IWE counts how many events $e_{k}^{\prime}$ are warped into pixel x. The event polarity can be used by setting $b_{k} = p_{k},$ and not used if $b_{k}=1$ . The Dirac delta δ is approximated by a Gaussian: $\delta (\mathbf{x} - \pmb {\mu})\approx \mathcal{N}(\mathbf{x};\pmb {\epsilon}^{2})$ whe
+Each pixel of IWE counts how many events $e_{k}^{\prime}$ are warped into pixel x. The event polarity can be used by setting $b_{k} = p_{k},$ and not used if $b_{k}=1$ . The Dirac delta δ is approximated by a Gaussian: $\delta (\mathbf{x} - \pmb {\mu})\approx \mathcal{N}(\mathbf{x};\pmb {\epsilon}^{2})$ where € = 1 pixel.
+
+Finally, the objective function, such as the IWE variance is calculated:
+
+$$G (\boldsymbol {\theta}) \equiv \mathrm{Var} \big (I (\mathbf {x}; \boldsymbol {\theta}) \big
 </context>
 
 <latex>
@@ -65,13 +69,15 @@ The warp function $\mathbf{x}_{k}^{\prime}= \mathbf{W}(\mathbf{x}_{k},t_{k};\bol
 
 Powerful objective functions are designed based on the count of warped events [25]. The representation of event count as an image is defined by the image of warped events (IWE):
 
-$$I (\mathbf {x}; \boldsymbol {\theta}) \doteq \sum_ {k = 1} ^ {N _ {e}} b _ {k} \delta (\mathbf {x} - \mathbf {x} _ {k} ^ {\prime} (\boldsymbol {\theta})).\tag{3}$$
+[Equation (3)]
 
 Each pixel of IWE counts how many events $e_{k}^{\prime}$ are warped into pixel x. The event polarity can be used by setting $b_{k} = p_{k},$ and not used if $b_{k}=1$ . The Dirac delta δ is approximated by a Gaussian: $\delta (\mathbf{x} - \pmb {\mu})\approx \mathcal{N}(\mathbf{x};\pmb {\epsilon}^{2})$ where € = 1 pixel.
 
 Finally, the objective function, such as the IWE variance is calculated:
 
-$$G (\boldsymbol {\theta}) \equiv \mathrm{Var} \big (I (\mathbf {x}; \boldsymbol {\theta}) \big) \doteq \frac {1}{| \Omega |} \int_ {\Omega} (I (\mathbf {x}; \boldsymbol {\theta}) - \m
+$$G (\boldsymbol {\theta}) \equiv \mathrm{Var} \big (I (\mathbf {x}; \boldsymbol {\theta}) \big) \doteq \frac {1}{| \Omega |} \int_ {\Omega} (I (\mathbf {x}; \boldsymbol {\theta}) - \mu_ {I}) ^ {2} d \mathbf {x},\tag{4}$$
+
+with mean $\dot{I}_{\Omega} = \frac{1}{|\Omega|} \int_{\Omega} I(\mathbf{x}; \boldsymbol{\theta}) dx$ and image 
 </context>
 
 <latex>
@@ -86,7 +92,9 @@ Section: 3 METHODOLOGY > 3.2 Regularized Contrast Maximization > 3.2.1 Data fide
 Element: Equation (4)
 
 <context>
-ong its motion trajectory until a reference time $t_\mathrm{ref}$ is reached. Point trajectories are parametrized by θ, which consists of motion or scene unknowns (e.g., scene depth, moving objects).
+rime} \doteq (\mathbf {x} _ {k} ^ {\prime}, t _ {\mathrm{ref}}, p _ {k}).\tag{2}$$
+
+The warp function $\mathbf{x}_{k}^{\prime}= \mathbf{W}(\mathbf{x}_{k},t_{k};\boldsymbol{\theta})$ transports every event along its motion trajectory until a reference time $t_\mathrm{ref}$ is reached. Point trajectories are parametrized by θ, which consists of motion or scene unknowns (e.g., scene depth, moving objects).
 
 Powerful objective functions are designed based on the count of warped events [25]. The representation of event count as an image is defined by the image of warped events (IWE):
 
@@ -96,7 +104,7 @@ Each pixel of IWE counts how many events $e_{k}^{\prime}$ are warped into pixel 
 
 Finally, the objective function, such as the IWE variance is calculated:
 
-$$G (\boldsymbol {\theta}) \equiv \mathrm{Var} \big (I (\mathbf {x}; \boldsymbol {\theta}) \big) \doteq \frac {1}{| \Omega |} \int_ {\Omega} (I (\mathbf {x}; \boldsymbol {\theta}) - \mu_ {I}) ^ {2} d \mathbf {x},\tag{4}$$
+[Equation (4)]
 
 with mean $\dot{I}_{\Omega} = \frac{1}{|\Omega|} \int_{\Omega} I(\mathbf{x}; \boldsymbol{\theta}) dx$ and image domain Ω. The interpretation of (4) is as follows: the larger the IWE variance (contrast of the IWE), the better the alignment of the warped events $\mathcal{E}^{\prime}$ Contrast is related to sharpness and focus [25].
 </context>
@@ -115,11 +123,11 @@ Element: Equation (5)
 <context>
 The regularizer term R in (1) penalizes event collapse in certain types of warps. When event collapse happens, the warped events are accumulated into too few pixels or lines, resulting in an undesired global optimum G (overfitting). Two regularizers are proposed in [23] by averaging some collapse quantities attached to each event (Figure 2, dashed line). Specifically, they use the divergence of the flow $\mathcal{D}(\mathcal{E},\boldsymbol{\theta})$ and the area-based deformation of the warp $\mathcal{A}(\mathcal{E},\boldsymbol{\theta})$ , which are given by:
 
-$$\begin{array}{l} \mathcal {D} (\boldsymbol {\mathcal {E}}, \boldsymbol {\theta}) \doteq \{\nabla \cdot \mathbf {f} _ {k} \} _ {k = 1} ^ {N _ {e}}, \\ \mathcal {A} (\boldsymbol {\mathcal {E}}, \boldsymbol {\theta}) \doteq \big \{| \det (\mathrm{J} (e _ {k})) | \big \} _ {k = 1} ^ {N _ {e}}, \end{array}\tag{5}$$
+[Equation (5)]
 
 where the flow $\mathbf{d} \doteq \partial \mathbf{W}(\mathbf{x}, t; \boldsymbol{\theta}) / \partial t,$ and Jacobian of warp $J(x,t;\boldsymbol{\theta})\doteq\partial\mathbf{W}(x,t;\boldsymbol{\theta})/\partial x,$ are the space-time derivatives of W. Just like (3), D and A are used to create images of average divergence and area deformation per pixel. Finally, [23] computes R as the trimmed mean of such images.
 
-Fig. 3: Rate of change of area deformation. The warp W defines point trajectories $\boldsymbol{\gamma}(t) = (\mathbf{x}(t), t)$ in the space-time image domain. We define the regularizer R based on dif
+Fig. 3: Rate of change of area deformation. The warp W defines point trajectories $\boldsymbol{\gamma}(t) = (\mathbf{x}(t), t)$ in the space-time image domain. We define the regularizer R based on differential area deformation along γ(t) . The rate of change of area is given by the derivative of the Jacobian $\mathrm{J}_{t,t + \Delta t}$
 </context>
 
 <latex>
@@ -136,7 +144,7 @@ Element: Equation (6)
 <context>
 To illustrate our approach, consider the simplest example: a 1-DOF motion that approximates the translation of camera along its optical axis Z. This is a simplified zoom-in/out motion without knowledge of scene depth, as used in [34]. The warp W is given by
 
-$$\mathbf {x} _ {k} ^ {\prime} = \left(1 - t _ {k} h _ {z}\right) \mathbf {x} _ {k},\tag{6}$$
+[Equation (6)]
 
 where $\theta \equiv h_z,$ and the coordinate frame is at the center of the image plane. For simplicity, $t\in [t_{1},t_{N_{e}}]$ is normalized to [0, 1].
 
@@ -150,7 +158,9 @@ $$\left| \mathrm{J} _ {t, t + \Delta t} \right| = 1 + \left. \frac {d \left| \ma
 
 Since the first term is always 1 (i.e., is trivial), we focus on the second term, which conveys the meaning of "speed" of area deformation. The derivative of (7) at $\Delta t = 0$ conveys the rate of change or differential amplification factor of the area:
 
-$$\frac {d | \mathsf {J} _ {t , t + \Delta t} |}{d \Delta t}
+$$\frac {d | \mathsf {J} _ {t , t + \Delta t} |}{d \Delta t} \bigg | _ {\Delta t = 0} = \frac {2 h _ {z}}{1 - t h _ {z}}.\tag{9}$$
+
+Fig. 4:
 </context>
 
 <latex>
@@ -173,7 +183,7 @@ where $\theta \equiv h_z,$ and the coordinate frame is at the center of the imag
 
 Assuming an area element attached to each point of the motion trajectory $\pmb{\gamma}(t) = (\mathbf{x}(t), t)$ (Figure 3), the change of area (i.e., area deformation) from t to $t + \Delta t$ is given by:
 
-$$\left| \mathrm{J} _ {t, t + \Delta t} \right| \doteq \left| \det \left(\frac {d \mathbf {x} (t + \Delta t)}{d \mathbf {x} (t)}\right) \right| = \left(\frac {1 - t h _ {z}}{1 - (t + \Delta t) h _ {z}}\right) ^ {2}.\tag{7}$$
+[Equation (7)]
 
 The Taylor series expansion of (7) at $\Delta t = 0$ is
 
@@ -181,7 +191,11 @@ $$\left| \mathrm{J} _ {t, t + \Delta t} \right| = 1 + \left. \frac {d \left| \ma
 
 Since the first term is always 1 (i.e., is trivial), we focus on the second term, which conveys the meaning of "speed" of area deformation. The derivative of (7) at $\Delta t = 0$ conveys the rate of change or differential amplification factor of the area:
 
-$$\frac {d | \mathsf {J} _ {t , t + \Delta t} |}{d \Delta t}
+$$\frac {d | \mathsf {J} _ {t , t + \Delta t} |}{d \Delta t} \bigg | _ {\Delta t = 0} = \frac {2 h _ {z}}{1 - t h _ {z}}.\tag{9}$$
+
+Fig. 4: Regularizer R for the 1-DOF warp, (10).
+
+Finally, the total rate of change of the deformation along the observation time window is
 </context>
 
 <latex>
@@ -208,7 +222,7 @@ $$\left| \mathrm{J} _ {t, t + \Delta t} \right| \doteq \left| \det \left(\frac {
 
 The Taylor series expansion of (7) at $\Delta t = 0$ is
 
-$$\left| \mathrm{J} _ {t, t + \Delta t} \right| = 1 + \left. \frac {d \left| \mathrm{J} _ {t , t + \Delta t} \right|}{d \Delta t} \right| _ {\Delta t = 0} \Delta t + \dots\tag{8}$$
+[Equation (8)]
 
 Since the first term is always 1 (i.e., is trivial), we focus on the second term, which conveys the meaning of "speed" of area deformation. The derivative of (7) at $\Delta t = 0$ conveys the rate of change or differential amplification factor of the area:
 
@@ -218,7 +232,9 @@ Fig. 4: Regularizer R for the 1-DOF warp, (10).
 
 Finally, the total rate of change of the deformation along the observation time window is
 
-$$\mathcal {R} \doteq \int_ {0} ^ {1} 
+$$\mathcal {R} \doteq \int_ {0} ^ {1} \frac {d | \mathrm{J} _ {t , t + \Delta t} |}{d \Delta t} \bigg | _ {\Delta t = 0} d t \stackrel {(9)} {=} - 2 \log | 1 - h _ {z} |.\tag{10}$$
+
+The regularizer (10) i
 </context>
 
 <latex>
@@ -243,7 +259,7 @@ $$\left| \mathrm{J} _ {t, t + \Delta t} \right| = 1 + \left. \frac {d \left| \ma
 
 Since the first term is always 1 (i.e., is trivial), we focus on the second term, which conveys the meaning of "speed" of area deformation. The derivative of (7) at $\Delta t = 0$ conveys the rate of change or differential amplification factor of the area:
 
-$$\frac {d | \mathsf {J} _ {t , t + \Delta t} |}{d \Delta t} \bigg | _ {\Delta t = 0} = \frac {2 h _ {z}}{1 - t h _ {z}}.\tag{9}$$
+[Equation (9)]
 
 Fig. 4: Regularizer R for the 1-DOF warp, (10).
 
@@ -251,7 +267,7 @@ Finally, the total rate of change of the deformation along the observation time 
 
 $$\mathcal {R} \doteq \int_ {0} ^ {1} \frac {d | \mathrm{J} _ {t , t + \Delta t} |}{d \Delta t} \bigg | _ {\Delta t = 0} d t \stackrel {(9)} {=} - 2 \log | 1 - h _ {z} |.\tag{10}$$
 
-The regularizer (10) is plotted in Figure 4. It solely depends on $\theta \equiv h_z$ and has computational complexity $O(1)$ In addition, it is developed from geometric principles, and it is interpretable: $h_{z} = 0$ (identity warp) gives $\mathcal{R} = 0;$ $h_{z}\in(0,1)$ (contraction; collap
+The regularizer (10) is plotted in Figure 4. It solely depends on $\theta \equiv h_z$ and has computational complexity $O(1)$ In addition, it is developed from geometric principles, and it is interpretable: $h_{z} = 0$ (identity warp) gives $\mathcal{R} = 0;$ $h_{z}\in(0,1)$ (contraction; collapsing warp) gives large $\mathcal{R} > 0;$ and $h_{z}<0$ (expansion warp) gives $\mathcal{R}<0.$ Moreover, notice tha
 </context>
 
 <latex>
@@ -266,7 +282,9 @@ Section: 3 METHODOLOGY > 3.3 Proposed Motion-based Regularizer > 3.3.1 Collapse-
 Element: Equation (10)
 
 <context>
-xpansion of (7) at $\Delta t = 0$ is
+right) \right| = \left(\frac {1 - t h _ {z}}{1 - (t + \Delta t) h _ {z}}\right) ^ {2}.\tag{7}$$
+
+The Taylor series expansion of (7) at $\Delta t = 0$ is
 
 $$\left| \mathrm{J} _ {t, t + \Delta t} \right| = 1 + \left. \frac {d \left| \mathrm{J} _ {t , t + \Delta t} \right|}{d \Delta t} \right| _ {\Delta t = 0} \Delta t + \dots\tag{8}$$
 
@@ -278,9 +296,9 @@ Fig. 4: Regularizer R for the 1-DOF warp, (10).
 
 Finally, the total rate of change of the deformation along the observation time window is
 
-$$\mathcal {R} \doteq \int_ {0} ^ {1} \frac {d | \mathrm{J} _ {t , t + \Delta t} |}{d \Delta t} \bigg | _ {\Delta t = 0} d t \stackrel {(9)} {=} - 2 \log | 1 - h _ {z} |.\tag{10}$$
+[Equation (10)]
 
-The regularizer (10) is plotted in Figure 4. It solely depends on $\theta \equiv h_z$ and has computational complexity $O(1)$ In addition, it is developed from geometric principles, and it is interpretable: $h_{z} = 0$ (identity warp) gives $\mathcal{R} = 0;$ $h_{z}\in(0,1)$ (contraction; collapsing warp) gives large $\mathcal{R} > 0;$ and $h_{z}<0$ (expansion warp) gives $\mathcal{R}<0.$ Moreover, notice that R behaves like a barrier function, approaching infinity (i.e., large penalty) for values close to $\bar{h_{z}} = 1$ (maximum allowed contraction before ev
+The regularizer (10) is plotted in Figure 4. It solely depends on $\theta \equiv h_z$ and has computational complexity $O(1)$ In addition, it is developed from geometric principles, and it is interpretable: $h_{z} = 0$ (identity warp) gives $\mathcal{R} = 0;$ $h_{z}\in(0,1)$ (contraction; collapsing warp) gives large $\mathcal{R} > 0;$ and $h_{z}<0$ (expansion warp) gives $\mathcal{R}<0.$ Moreover, notice that R behaves like a barrier function, approaching infinity (i.e., large penalty) for values close to $\bar{h_{z}} = 1$ (maximum allowed contraction before events flip side with respect to the image center).
 </context>
 
 <latex>
@@ -297,7 +315,7 @@ Element: Equation (11)
 <context>
 Angular velocity estimation of a purely rotating event camera is a common research problem [24], [27], [28], [33]. This 3-DOF motion is another well-posed warp, although it involves small amounts of deformation [23]. Assuming a small time interval, the warp is parametrized by the angular velocity $\boldsymbol{\theta}\equiv\boldsymbol{\omega}=(\omega_{x},\omega_{y},\omega_{z})^{\top}$ . In calibrated homogeneous coordinates $\mathbf{x}^{h}$ , the point trajectories are described by [22]:
 
-$$\mathbf {x} ^ {h} (t) \sim \mathrm{R} (\boldsymbol {\omega} t)   \mathbf {x} ^ {h} (0),\tag{11}$$
+[Equation (11)]
 
 where $t\in[0,1]$ is normalized and $\mathrm{R}(\phi) \doteq \exp (\phi^{\wedge})$ is parametrized using exponential coordinates [39], [40].
 
@@ -309,11 +327,13 @@ Hence, the area element at x(t) deforms according to:
 
 $$\det \bigg (\frac {d \mathbf {x} (t + \Delta t)}{d \mathbf {x} (t)} \bigg) = \left(\mathbf {r} _ {3} ^ {\top} (\boldsymbol {\omega} \Delta t) \mathbf {x} ^ {h} (t)\right) ^ {- 3},\tag{13}$$
 
-where $\mathbf{r}_{3}^{\top}$ is the third row of $\mathsf{R}(\omega \Delta t)$ (see Section A.1). The derivative of (13) at $\Delta t = 0$ is given by:
+where $\mathbf{r}_{3}^{\top}$ is the third row of $\mathsf{R}(\omega \Delta t)$ (see Section A.1).
+
+The derivative of (13) at $\Delta t = 0$ is given by:
 
 $$\frac {d | \mathsf {J} _ {t , t + \Delta t} |}{d \Delta t} \bigg | _ {\Delta t = 0} = 3 \mathbf {x} ^ {h ^ {\top}} (t) \boldsymbol {\omega} ^ {\wedge} \mathbf {e} _ {3}.\tag{14}$$
 
-Finally, the i
+Finally, the integral of (14) over the point trajectory (parametrized by the initial point x(0)) 
 </context>
 
 <latex>
@@ -336,17 +356,21 @@ where $t\in[0,1]$ is normalized and $\mathrm{R}(\phi) \doteq \exp (\phi^{\wedge}
 
 The incremental rotation between t and $t + \Delta t$ yields
 
-$$\mathbf {x} ^ {h} (t + \Delta t) \sim \mathrm{R} (\omega \Delta t) \mathbf {x} ^ {h} (t).\tag{12}$$
+[Equation (12)]
 
 Hence, the area element at x(t) deforms according to:
 
 $$\det \bigg (\frac {d \mathbf {x} (t + \Delta t)}{d \mathbf {x} (t)} \bigg) = \left(\mathbf {r} _ {3} ^ {\top} (\boldsymbol {\omega} \Delta t) \mathbf {x} ^ {h} (t)\right) ^ {- 3},\tag{13}$$
 
-where $\mathbf{r}_{3}^{\top}$ is the third row of $\mathsf{R}(\omega \Delta t)$ (see Section A.1). The derivative of (13) at $\Delta t = 0$ is given by:
+where $\mathbf{r}_{3}^{\top}$ is the third row of $\mathsf{R}(\omega \Delta t)$ (see Section A.1).
+
+The derivative of (13) at $\Delta t = 0$ is given by:
 
 $$\frac {d | \mathsf {J} _ {t , t + \Delta t} |}{d \Delta t} \bigg | _ {\Delta t = 0} = 3 \mathbf {x} ^ {h ^ {\top}} (t) \boldsymbol {\omega} ^ {\wedge} \mathbf {e} _ {3}.\tag{14}$$
 
-Finally, the integral of (14) over the point trajectory (param
+Finally, the integral of (14) over the point trajectory (parametrized by the initial point x(0)) is given by:
+
+$$\begin{array}{l} \mathcal {R} _ {\
 </context>
 
 <latex>
@@ -373,15 +397,19 @@ $$\mathbf {x} ^ {h} (t + \Delta t) \sim \mathrm{R} (\omega \Delta t) \mathbf {x}
 
 Hence, the area element at x(t) deforms according to:
 
-$$\det \bigg (\frac {d \mathbf {x} (t + \Delta t)}{d \mathbf {x} (t)} \bigg) = \left(\mathbf {r} _ {3} ^ {\top} (\boldsymbol {\omega} \Delta t) \mathbf {x} ^ {h} (t)\right) ^ {- 3},\tag{13}$$
+[Equation (13)]
 
-where $\mathbf{r}_{3}^{\top}$ is the third row of $\mathsf{R}(\omega \Delta t)$ (see Section A.1). The derivative of (13) at $\Delta t = 0$ is given by:
+where $\mathbf{r}_{3}^{\top}$ is the third row of $\mathsf{R}(\omega \Delta t)$ (see Section A.1).
+
+The derivative of (13) at $\Delta t = 0$ is given by:
 
 $$\frac {d | \mathsf {J} _ {t , t + \Delta t} |}{d \Delta t} \bigg | _ {\Delta t = 0} = 3 \mathbf {x} ^ {h ^ {\top}} (t) \boldsymbol {\omega} ^ {\wedge} \mathbf {e} _ {3}.\tag{14}$$
 
 Finally, the integral of (14) over the point trajectory (parametrized by the initial point x(0)) is given by:
 
-$$\begin{array}{l} \mathcal {R} _ {\mathbf {x} (0)} = \int_ {0} ^ {1} \frac {d | \mathrm{J} _ {t , t + \Delta
+$$\begin{array}{l} \mathcal {R} _ {\mathbf {x} (0)} = \int_ {0} ^ {1} \frac {d | \mathrm{J} _ {t , t + \Delta t} |}{d \Delta t} \bigg | _ {\Delta t = 0} d t \\ \qquad = 3 \omega_ {x} \int_ {0} ^ {1} y (t) d t - 3 \omega_ {y} \int_ {0} ^ {1} x (t) d t. \end{array}\tag{15}$$
+
+The integ
 </context>
 
 <latex>
@@ -396,7 +424,7 @@ Section: 3 METHODOLOGY > 3.3 Proposed Motion-based Regularizer > 3.3.3 Well-pose
 Element: Equation (14)
 
 <context>
-} t)   \mathbf {x} ^ {h} (0),\tag{11}$$
+ t)   \mathbf {x} ^ {h} (0),\tag{11}$$
 
 where $t\in[0,1]$ is normalized and $\mathrm{R}(\phi) \doteq \exp (\phi^{\wedge})$ is parametrized using exponential coordinates [39], [40].
 
@@ -408,15 +436,17 @@ Hence, the area element at x(t) deforms according to:
 
 $$\det \bigg (\frac {d \mathbf {x} (t + \Delta t)}{d \mathbf {x} (t)} \bigg) = \left(\mathbf {r} _ {3} ^ {\top} (\boldsymbol {\omega} \Delta t) \mathbf {x} ^ {h} (t)\right) ^ {- 3},\tag{13}$$
 
-where $\mathbf{r}_{3}^{\top}$ is the third row of $\mathsf{R}(\omega \Delta t)$ (see Section A.1). The derivative of (13) at $\Delta t = 0$ is given by:
+where $\mathbf{r}_{3}^{\top}$ is the third row of $\mathsf{R}(\omega \Delta t)$ (see Section A.1).
 
-$$\frac {d | \mathsf {J} _ {t , t + \Delta t} |}{d \Delta t} \bigg | _ {\Delta t = 0} = 3 \mathbf {x} ^ {h ^ {\top}} (t) \boldsymbol {\omega} ^ {\wedge} \mathbf {e} _ {3}.\tag{14}$$
+The derivative of (13) at $\Delta t = 0$ is given by:
+
+[Equation (14)]
 
 Finally, the integral of (14) over the point trajectory (parametrized by the initial point x(0)) is given by:
 
 $$\begin{array}{l} \mathcal {R} _ {\mathbf {x} (0)} = \int_ {0} ^ {1} \frac {d | \mathrm{J} _ {t , t + \Delta t} |}{d \Delta t} \bigg | _ {\Delta t = 0} d t \\ \qquad = 3 \omega_ {x} \int_ {0} ^ {1} y (t) d t - 3 \omega_ {y} \int_ {0} ^ {1} x (t) d t. \end{array}\tag{15}$$
 
-The integrals in (15) have units of absement. To obtain the regularizer R, we threshold $\mathcal{R}_{\mathbf{x}(0)}$ at −0.2 and compute its mean, which allows small amounts of nat
+The integrals in (15) have units of absement. To obtain the regularizer R, we threshold $\mathcal{R}_{\mathbf{x}(0)}$ at −0.2 and compute its mean, which allows small amounts of natural deformation caused by rotation. Similar to (10), (15) does not depend on the events. However, in contrast to (10), (15) is spatially varying, providing an aggreg
 </context>
 
 <latex>
@@ -431,21 +461,25 @@ Section: 3 METHODOLOGY > 3.3 Proposed Motion-based Regularizer > 3.3.3 Well-pose
 Element: Equation (15)
 
 <context>
-} (\omega \Delta t) \mathbf {x} ^ {h} (t).\tag{12}$$
+ (\omega \Delta t) \mathbf {x} ^ {h} (t).\tag{12}$$
 
 Hence, the area element at x(t) deforms according to:
 
 $$\det \bigg (\frac {d \mathbf {x} (t + \Delta t)}{d \mathbf {x} (t)} \bigg) = \left(\mathbf {r} _ {3} ^ {\top} (\boldsymbol {\omega} \Delta t) \mathbf {x} ^ {h} (t)\right) ^ {- 3},\tag{13}$$
 
-where $\mathbf{r}_{3}^{\top}$ is the third row of $\mathsf{R}(\omega \Delta t)$ (see Section A.1). The derivative of (13) at $\Delta t = 0$ is given by:
+where $\mathbf{r}_{3}^{\top}$ is the third row of $\mathsf{R}(\omega \Delta t)$ (see Section A.1).
+
+The derivative of (13) at $\Delta t = 0$ is given by:
 
 $$\frac {d | \mathsf {J} _ {t , t + \Delta t} |}{d \Delta t} \bigg | _ {\Delta t = 0} = 3 \mathbf {x} ^ {h ^ {\top}} (t) \boldsymbol {\omega} ^ {\wedge} \mathbf {e} _ {3}.\tag{14}$$
 
 Finally, the integral of (14) over the point trajectory (parametrized by the initial point x(0)) is given by:
 
-$$\begin{array}{l} \mathcal {R} _ {\mathbf {x} (0)} = \int_ {0} ^ {1} \frac {d | \mathrm{J} _ {t , t + \Delta t} |}{d \Delta t} \bigg | _ {\Delta t = 0} d t \\ \qquad = 3 \omega_ {x} \int_ {0} ^ {1} y (t) d t - 3 \omega_ {y} \int_ {0} ^ {1} x (t) d t. \end{array}\tag{15}$$
+[Equation (15)]
 
-The integrals in (15) have units of absement. To obtain the regularizer R, we threshold $\mathcal{R}_{\mathbf{x}(0)}$ at −0.2 and compute its mean, which allows small amounts of natural deformation caused by rotation. Similar to (10), (15) does not depend on the events. However, in contrast to (10), (15) is spatially varying, providing an aggregated deformation map: it is smaller in the center of the image and larger (in absolute value) in the periphery. The computationa
+The integrals in (15) have units of absement. To obtain the regularizer R, we threshold $\mathcal{R}_{\mathbf{x}(0)}$ at −0.2 and compute its mean, which allows small amounts of natural deformation caused by rotation. Similar to (10), (15) does not depend on the events. However, in contrast to (10), (15) is spatially varying, providing an aggregated deformation map: it is smaller in the center of the image and larger (in absolute value) in the periphery. The computational complexity of R is $O(N_{p})$ , which can be further reduced if only a subset of the pixels is used.
+
+Although 3-DOF rotations involve small deformations, their values (14) are considerably smaller than those of collapse-enabled warps like (6), and R does 
 </context>
 
 <latex>
@@ -462,7 +496,7 @@ Element: Equation
 <context>
 The parametrization of collapse-enabled warps has useful implications toward future application on intelligent vehicles, such as advanced driver-assistance system (ADAS). Let us introduce another interpretation of the parameter $h_{z}$ . For a freely moving camera with linear and angular velocities V and ω, respectively, the apparent velocity v(x) on the image plane of a 3D point $\mathbf{X} = (x,y,Z(\mathbf{x}))^{\top}$ (at depth $Z(\mathbf{x})$ with respect to the camera) can be computed using the $2 \times 6$ feature sensitivity matrix [51]:
 
-$$\mathbf {v} (\mathbf {x}) = \left( \begin{array}{c c c c c c} \frac {- 1}{Z (\mathbf {x})} & 0 & \frac {x}{Z (\mathbf {x})} & x y & - (1 + x ^ {2}) & y \\ 0 & \frac {- 1}{Z (\mathbf {x})} & \frac {y}{Z (\mathbf {x})} & 1 + y ^ {2} & - x y & x \end{array} \right) \left( \begin{array}{c} \mathbf {V} \\ \boldsymbol {\omega} \end{array} \right),$$
+[Equation]
 
 which can be used to warp events:
 
@@ -472,7 +506,11 @@ $$\mathbf {x} _ {k} ^ {\prime} = \mathbf {x} _ {k} - \mathbf {v} (\mathbf {x}) t
 
 Assuming a vehicle with body-frame velocity $v_{z}$ i.e., $\mathbf{V}\equiv(0,0,\stackrel{\circ}{v_{z}})^{\top},\boldsymbol{\omega}\equiv(0,0,0)^{\top}$ , the motion field (16) becomes $\mathbf{v}(\mathbf{x}) = (v_{z} / Z(\mathbf{x}))\mathbf{x},$ and substituting in (17) gives $\mathbf{x}_{k}^{\prime} = (1 - v_{z} / Z(\mathbf{x}))t_{k}$ . Comparing this expression to (6), and assuming $Z(\mathbf{x})$ is spatially invariant, we identify
 
-$$h _ {z} = \frac 
+$$h _ {z} = \frac {v _ {z}}{Z},\tag{18}$$
+
+i.e., the parameter $h_{z}$ is inverse of the time-to-contact or time-to-collision (TTC) [52].
+
+Figure 7 shows two examples of TTC from the MVSEC dataset. It is remarkable that this 1-DOF warp model can be related to the popular concept in ADAS, and our regularizer plays an important role toward real-time compu
 </context>
 
 <latex>
@@ -495,7 +533,7 @@ which can be used to warp events:
 
 (16)
 
-$$\mathbf {x} _ {k} ^ {\prime} = \mathbf {x} _ {k} - \mathbf {v} (\mathbf {x}) t _ {k}.\tag{17}$$
+[Equation (17)]
 
 Assuming a vehicle with body-frame velocity $v_{z}$ i.e., $\mathbf{V}\equiv(0,0,\stackrel{\circ}{v_{z}})^{\top},\boldsymbol{\omega}\equiv(0,0,0)^{\top}$ , the motion field (16) becomes $\mathbf{v}(\mathbf{x}) = (v_{z} / Z(\mathbf{x}))\mathbf{x},$ and substituting in (17) gives $\mathbf{x}_{k}^{\prime} = (1 - v_{z} / Z(\mathbf{x}))t_{k}$ . Comparing this expression to (6), and assuming $Z(\mathbf{x})$ is spatially invariant, we identify
 
@@ -503,7 +541,7 @@ $$h _ {z} = \frac {v _ {z}}{Z},\tag{18}$$
 
 i.e., the parameter $h_{z}$ is inverse of the time-to-contact or time-to-collision (TTC) [52].
 
-Figure 7 shows two examples of TTC from the MVSEC dataset. It is remark
+Figure 7 shows two examples of TTC from the MVSEC dataset. It is remarkable that this 1-DOF warp model can be related to the popular concept in ADAS, and
 </context>
 
 <latex>
@@ -528,13 +566,13 @@ $$\mathbf {x} _ {k} ^ {\prime} = \mathbf {x} _ {k} - \mathbf {v} (\mathbf {x}) t
 
 Assuming a vehicle with body-frame velocity $v_{z}$ i.e., $\mathbf{V}\equiv(0,0,\stackrel{\circ}{v_{z}})^{\top},\boldsymbol{\omega}\equiv(0,0,0)^{\top}$ , the motion field (16) becomes $\mathbf{v}(\mathbf{x}) = (v_{z} / Z(\mathbf{x}))\mathbf{x},$ and substituting in (17) gives $\mathbf{x}_{k}^{\prime} = (1 - v_{z} / Z(\mathbf{x}))t_{k}$ . Comparing this expression to (6), and assuming $Z(\mathbf{x})$ is spatially invariant, we identify
 
-$$h _ {z} = \frac {v _ {z}}{Z},\tag{18}$$
+[Equation (18)]
 
 i.e., the parameter $h_{z}$ is inverse of the time-to-contact or time-to-collision (TTC) [52].
 
 Figure 7 shows two examples of TTC from the MVSEC dataset. It is remarkable that this 1-DOF warp model can be related to the popular concept in ADAS, and our regularizer plays an important role toward real-time computation of TTC given its runtime. Also note that (18) establishes a relation between TTC, vehicle speed and scene depth, and that the TTC can be used to estimate the scene depth given the vehicle speed, or vice versa, the vehicle speed given the scene depth. We hope this connection helps future implementation of event-camera application in collision avoidance systems.
 
-Fig. 7: Time to Contact 
+Fig. 7: Time to Contact application example. The p
 </context>
 
 <latex>
@@ -551,7 +589,7 @@ Element: Equation (19)
 <context>
 In homogeneous coordinates, a homographic warp W is given by [22]
 
-$$\mathbf {x} _ {k} ^ {h \prime} \sim \mathrm{H} ^ {- 1} (t _ {k}; \boldsymbol {\theta}) \mathbf {x} _ {k} ^ {h},\tag{19}$$
+[Equation (19)]
 
 and the point trajectories are represented by
 
@@ -588,7 +626,7 @@ $$\mathbf {x} _ {k} ^ {h \prime} \sim \mathrm{H} ^ {- 1} (t _ {k}; \boldsymbol {
 
 and the point trajectories are represented by
 
-$$\mathbf {x} ^ {h} (t) \sim \mathrm{H} (t; \boldsymbol {\theta}) \mathbf {x} ^ {h} (0).\tag{20}$$
+[Equation (20)]
 
 Hence, the differential transformation from t to $t + \Delta t$ is given also by a homography $\mathrm{H}_{t,t + \Delta t};$
 
@@ -625,7 +663,7 @@ $$\mathbf {x} ^ {h} (t) \sim \mathrm{H} (t; \boldsymbol {\theta}) \mathbf {x} ^ 
 
 Hence, the differential transformation from t to $t + \Delta t$ is given also by a homography $\mathrm{H}_{t,t + \Delta t};$
 
-$$\mathbf {x} ^ {h} (t + \Delta t) \sim \underbrace {\mathrm{H} (t + \Delta t ; \boldsymbol {\theta})   \mathrm{H} ^ {- 1} (t ; \boldsymbol {\theta})} _ {\mathrm{H} _ {t, t + \Delta t}} \mathbf {x} ^ {h} (t).\tag{21}$$
+[Equation (21)]
 
 Using Result 1 in Appendix A of [12], the determinant of the Jacobian J of the transformation (from t to $t + \Delta t)$ in Euclidean coordinates is
 
@@ -662,7 +700,7 @@ $$\mathbf {x} ^ {h} (t + \Delta t) \sim \underbrace {\mathrm{H} (t + \Delta t ; 
 
 Using Result 1 in Appendix A of [12], the determinant of the Jacobian J of the transformation (from t to $t + \Delta t)$ in Euclidean coordinates is
 
-$$\det \big (\mathsf {J} _ {t, t + \Delta t} \big) = \frac {\det (\mathsf {H} _ {t , t + \Delta t})}{(\mathbf {e} _ {3} ^ {\top} \mathsf {H} _ {t , t + \Delta t} \mathbf {x} ^ {h} (t)) ^ {3}},\tag{22}$$
+[Equation (22)]
 
 where $\mathbf{e}_3 = (0,0,1)^\top ,\mathbf{x}^h (t) = (x(t),y(t),1)^{\top}$
 
@@ -683,15 +721,17 @@ Element: Equation (23)
 <context>
 Here, $\mathrm{H}(t;\boldsymbol {\theta})\equiv \mathrm{R}(t\omega)$ in (20) is a $3 \times 3$ rotation matrix. Rotation matrices have unit determinant and simplify: $\mathrm{H}_{t,t + \Delta t} =$ $\mathrm{R}((t + \Delta t)\boldsymbol{\omega})\mathrm{R}^{-1}(t\boldsymbol{\omega}) = \exp \big(((t + \Delta t)\boldsymbol{\omega})^{\wedge}\big)\exp \big((-t\boldsymbol{\omega})^{\wedge}\big) =$ $\exp ((\Delta t\omega)^{\wedge}) = \mathtt{R}(\omega \Delta t)$ . This holds because the rotation axis ω is unique. Hence (22) becomes:
 
-$$\det \bigl (\mathrm{J} _ {t, t + \Delta t} \bigr) = \frac {1}{(\mathbf {e} _ {3} ^ {\top} \mathsf {R} (\boldsymbol {\omega} \Delta t) \mathbf {x} ^ {h}) ^ {3}},\tag{23}$$
+[Equation (23)]
 
-which is (13). Computing the derivative yields (14):
+which is (13).
+
+Computing the derivative yields (14):
 
 $$\begin{array}{l} \frac {d \left| \mathrm{J} _ {t , t + \Delta t} \right|}{d \Delta t} \Bigg | _ {\Delta t = 0} = \frac {- 3 \mathbf {x} ^ {h ^ {\top}} (t)}{\left(\mathbf {r} _ {3} ^ {\top} (\boldsymbol {\omega} \Delta t) \mathbf {x} ^ {h} (t)\right) ^ {4}} \frac {d}{d \Delta t} \mathbf {r} _ {3} (\boldsymbol {\omega} \Delta t) \Bigg | _ {\Delta t = 0} \\ = 3 \mathbf {x} ^ {h ^ {\top}} (t) \boldsymbol {\omega} ^ {\wedge} \mathbf {e} _ {3}, \end{array} \tag {24}\tag{24}$$
 
 because
 
-$$\begin{array}{r l} \frac {d}{d \Delta t} \mathbf {r} _ {3} (\boldsymbol {\omega} \Delta t) & = \frac {d}{d \Delta t} \mathbb {R} ^ {\top} (\boldsymbol {\omega} \Delta t) \mathbf {e} _ {3} \\ & \approx \frac {d}{d \Delta t} \big (\mathrm{Id} - (\boldsy
+$$\begin{array}{r l} \frac {d}{d \Delta t} \mathbf {r} _ {3} (\boldsymbol {\omega} \Delta t) & = \frac {d}{d \Delta t} \mathbb {R} ^ {\top} (\boldsymbol {\omega} \Delta t) \mathbf {e} _ {3} \\ & \approx \frac {d}{d \Delta t} \big (\mathrm{Id} - (\boldsymbol {\omega} \Delta t) ^ {\wedge} \big) \mathbf {e} _ {3} \\ & = - \boldsymbol {\omega} ^ {\wedge} \mathbf {e} _ {3} \\ & = (- \omega_ {y}, \omega_ {x}, 0)
 </context>
 
 <latex>
@@ -700,23 +740,25 @@ $$\begin{array}{r l} \frac {d}{d \Delta t} \mathbf {r} _ {3} (\boldsymbol {\omeg
 
 State in plain sentences what these equations express: the quantity each one defines, computes or constrains and what it depends on, and what each symbol means, as the context defines it. Write formulas in words, without LaTeX. At most four sentences.
 
-=== Equation (24) (element 33) · chunk 45 · model gemma4:e2b ===
+=== Equation (24) (element 33) · chunk 46 · model gemma4:e2b ===
 Document title: A Fast Geometric Regularizer to Mitigate Event Collapse in the Contrast Maximization Framework
 Section: APPENDIX A > A.1 Rotational Camera Motion
 Element: Equation (24)
 
 <context>
-thrm{H}(t;\boldsymbol {\theta})\equiv \mathrm{R}(t\omega)$ in (20) is a $3 \times 3$ rotation matrix. Rotation matrices have unit determinant and simplify: $\mathrm{H}_{t,t + \Delta t} =$ $\mathrm{R}((t + \Delta t)\boldsymbol{\omega})\mathrm{R}^{-1}(t\boldsymbol{\omega}) = \exp \big(((t + \Delta t)\boldsymbol{\omega})^{\wedge}\big)\exp \big((-t\boldsymbol{\omega})^{\wedge}\big) =$ $\exp ((\Delta t\omega)^{\wedge}) = \mathtt{R}(\omega \Delta t)$ . This holds because the rotation axis ω is unique. Hence (22) becomes:
+Here, $\mathrm{H}(t;\boldsymbol {\theta})\equiv \mathrm{R}(t\omega)$ in (20) is a $3 \times 3$ rotation matrix. Rotation matrices have unit determinant and simplify: $\mathrm{H}_{t,t + \Delta t} =$ $\mathrm{R}((t + \Delta t)\boldsymbol{\omega})\mathrm{R}^{-1}(t\boldsymbol{\omega}) = \exp \big(((t + \Delta t)\boldsymbol{\omega})^{\wedge}\big)\exp \big((-t\boldsymbol{\omega})^{\wedge}\big) =$ $\exp ((\Delta t\omega)^{\wedge}) = \mathtt{R}(\omega \Delta t)$ . This holds because the rotation axis ω is unique. Hence (22) becomes:
 
 $$\det \bigl (\mathrm{J} _ {t, t + \Delta t} \bigr) = \frac {1}{(\mathbf {e} _ {3} ^ {\top} \mathsf {R} (\boldsymbol {\omega} \Delta t) \mathbf {x} ^ {h}) ^ {3}},\tag{23}$$
 
-which is (13). Computing the derivative yields (14):
+which is (13).
 
-$$\begin{array}{l} \frac {d \left| \mathrm{J} _ {t , t + \Delta t} \right|}{d \Delta t} \Bigg | _ {\Delta t = 0} = \frac {- 3 \mathbf {x} ^ {h ^ {\top}} (t)}{\left(\mathbf {r} _ {3} ^ {\top} (\boldsymbol {\omega} \Delta t) \mathbf {x} ^ {h} (t)\right) ^ {4}} \frac {d}{d \Delta t} \mathbf {r} _ {3} (\boldsymbol {\omega} \Delta t) \Bigg | _ {\Delta t = 0} \\ = 3 \mathbf {x} ^ {h ^ {\top}} (t) \boldsymbol {\omega} ^ {\wedge} \mathbf {e} _ {3}, \end{array} \tag {24}\tag{24}$$
+Computing the derivative yields (14):
+
+[Equation (24)]
 
 because
 
-$$\begin{array}{r l} \frac {d}{d \Delta t} \mathbf {r} _ {3} (\boldsymbol {\omega} \Delta t) & = \frac {d}{d \Delta t} \mathbb {R} ^ {\top} (\boldsymbol {\omega} \Delta t) \mathbf {e} _ {3} \\ & \approx \frac {d}{d \Delta t} \big (\mathrm{Id} - (\boldsymbol {\ome
+$$\begin{array}{r l} \frac {d}{d \Delta t} \mathbf {r} _ {3} (\boldsymbol {\omega} \Delta t) & = \frac {d}{d \Delta t} \mathbb {R} ^ {\top} (\boldsymbol {\omega} \Delta t) \mathbf {e} _ {3} \\ & \approx \frac {d}{d \Delta t} \big (\mathrm{Id} - (\boldsymbol {\omega} \Delta t) ^ {\wedge} \big) \mathbf {e} _ {3} \\ & = - \boldsymbol {\omega} ^ {\wedge} \mathbf {e} _ {3} \\ & = (- \omega_ {y}, \omega_ {x}, 0) ^ {\top}. \end{array}\tag{25}$$
 </context>
 
 <latex>
@@ -731,17 +773,19 @@ Section: APPENDIX A > A.1 Rotational Camera Motion
 Element: Equation (25)
 
 <context>
-lta t} =$ $\mathrm{R}((t + \Delta t)\boldsymbol{\omega})\mathrm{R}^{-1}(t\boldsymbol{\omega}) = \exp \big(((t + \Delta t)\boldsymbol{\omega})^{\wedge}\big)\exp \big((-t\boldsymbol{\omega})^{\wedge}\big) =$ $\exp ((\Delta t\omega)^{\wedge}) = \mathtt{R}(\omega \Delta t)$ . This holds because the rotation axis ω is unique. Hence (22) becomes:
+Here, $\mathrm{H}(t;\boldsymbol {\theta})\equiv \mathrm{R}(t\omega)$ in (20) is a $3 \times 3$ rotation matrix. Rotation matrices have unit determinant and simplify: $\mathrm{H}_{t,t + \Delta t} =$ $\mathrm{R}((t + \Delta t)\boldsymbol{\omega})\mathrm{R}^{-1}(t\boldsymbol{\omega}) = \exp \big(((t + \Delta t)\boldsymbol{\omega})^{\wedge}\big)\exp \big((-t\boldsymbol{\omega})^{\wedge}\big) =$ $\exp ((\Delta t\omega)^{\wedge}) = \mathtt{R}(\omega \Delta t)$ . This holds because the rotation axis ω is unique. Hence (22) becomes:
 
 $$\det \bigl (\mathrm{J} _ {t, t + \Delta t} \bigr) = \frac {1}{(\mathbf {e} _ {3} ^ {\top} \mathsf {R} (\boldsymbol {\omega} \Delta t) \mathbf {x} ^ {h}) ^ {3}},\tag{23}$$
 
-which is (13). Computing the derivative yields (14):
+which is (13).
+
+Computing the derivative yields (14):
 
 $$\begin{array}{l} \frac {d \left| \mathrm{J} _ {t , t + \Delta t} \right|}{d \Delta t} \Bigg | _ {\Delta t = 0} = \frac {- 3 \mathbf {x} ^ {h ^ {\top}} (t)}{\left(\mathbf {r} _ {3} ^ {\top} (\boldsymbol {\omega} \Delta t) \mathbf {x} ^ {h} (t)\right) ^ {4}} \frac {d}{d \Delta t} \mathbf {r} _ {3} (\boldsymbol {\omega} \Delta t) \Bigg | _ {\Delta t = 0} \\ = 3 \mathbf {x} ^ {h ^ {\top}} (t) \boldsymbol {\omega} ^ {\wedge} \mathbf {e} _ {3}, \end{array} \tag {24}\tag{24}$$
 
 because
 
-$$\begin{array}{r l} \frac {d}{d \Delta t} \mathbf {r} _ {3} (\boldsymbol {\omega} \Delta t) & = \frac {d}{d \Delta t} \mathbb {R} ^ {\top} (\boldsymbol {\omega} \Delta t) \mathbf {e} _ {3} \\ & \approx \frac {d}{d \Delta t} \big (\mathrm{Id} - (\boldsymbol {\omega} \Delta t) ^ {\wedge} \big) \mathbf {e} _ {3} \\ & = - \boldsymbol {\omega} ^ {\wedge} \mathbf {e} _ {3} \\ & = (- \omega_ {y}, \omega_ {x}, 0) ^ {\top}. \end{array}\tag{25}$$
+[Equation (25)]
 </context>
 
 <latex>
@@ -758,13 +802,13 @@ Element: Equation (26)
 <context>
 A planar similarity transformation has 4 DOFs and can be parametrized using linear image velocity, angular velocity around Z, and scaling speed on the image plane, $\boldsymbol{\theta} = (\mathbf{v}, \omega_{z}, s)^{\top}$ [24]. The point trajectories are given by (20) with
 
-$$\mathbb {H} ^ {S} (t; \boldsymbol {\theta}) \doteq \left( \begin{array}{c c} \beta (t; s) \mathbb {R} (t \omega_ {z}) & t \mathbf {v} \\ \mathbf {0} ^ {\top} & 1 \end{array} \right).\tag{26}$$
+[Equation (26)]
 
 Using (21) it gives $\mathrm{H}_{t,t + \Delta t} = \mathrm{H}^{S}(t + \Delta t;\boldsymbol {\theta})$ $(\mathrm{H}^S)^{-1}(t;\boldsymbol {\theta})$ . Similarities form a matrix Lie group, hence the inverse and the product of two similarities is also a similarity. Since $\mathrm{H}_{t,t + \Delta t}$ is a similarity, its third row is $\mathbf{e}_{3}^{\top}\mathrm{H}_{t,t + \Delta t} = (0,0,1)$ , which makes the denominator in (22) equal to one. Substituting in (22) produces
 
 $$\begin{array}{l} | \mathrm{J} _ {t, t + \Delta t} | = \left| \det \big (\mathrm{H} ^ {S} (t + \Delta t; \boldsymbol {\theta})   (\mathrm{H} ^ {S}) ^ {- 1} (t; \boldsymbol {\theta}) \big) \right| \\ = \left| \frac {\det \big (\mathrm{H} ^ {S} (t + \Delta t ; \boldsymbol {\theta}) \big)}{\det \big (\mathrm{H} ^ {S} (t ; \boldsymbol {\theta}) \big)} \right| \\ = \left(\frac {\beta (t + \Delta t ; s)}{\beta (t ; s)}\right) ^ {2}. \end{array}\tag{27}$$
 
-Two intuitive remarks about (27): (i) it only depends on the scaling DOF (i.e., one out of the 
+Two intuitive remarks about (27): (i) it only depends on the scaling DOF (i.e., one out of the four DOFs) since $\omega_{z}$ and v do not appear; and (ii) it can be used to derive the 1-DOF formula (7): the 1-DOF scaling transformation is modeled by $\mathrm{H}^{S}$ with $\
 </context>
 
 <latex>
@@ -779,15 +823,17 @@ Section: APPENDIX A > A.2 Similarity Transformation on the Image Plane, Sim(2)
 Element: Equation (27)
 
 <context>
-\omega_{z}, s)^{\top}$ [24]. The point trajectories are given by (20) with
+ocity, angular velocity around Z, and scaling speed on the image plane, $\boldsymbol{\theta} = (\mathbf{v}, \omega_{z}, s)^{\top}$ [24]. The point trajectories are given by (20) with
 
 $$\mathbb {H} ^ {S} (t; \boldsymbol {\theta}) \doteq \left( \begin{array}{c c} \beta (t; s) \mathbb {R} (t \omega_ {z}) & t \mathbf {v} \\ \mathbf {0} ^ {\top} & 1 \end{array} \right).\tag{26}$$
 
 Using (21) it gives $\mathrm{H}_{t,t + \Delta t} = \mathrm{H}^{S}(t + \Delta t;\boldsymbol {\theta})$ $(\mathrm{H}^S)^{-1}(t;\boldsymbol {\theta})$ . Similarities form a matrix Lie group, hence the inverse and the product of two similarities is also a similarity. Since $\mathrm{H}_{t,t + \Delta t}$ is a similarity, its third row is $\mathbf{e}_{3}^{\top}\mathrm{H}_{t,t + \Delta t} = (0,0,1)$ , which makes the denominator in (22) equal to one. Substituting in (22) produces
 
-$$\begin{array}{l} | \mathrm{J} _ {t, t + \Delta t} | = \left| \det \big (\mathrm{H} ^ {S} (t + \Delta t; \boldsymbol {\theta})   (\mathrm{H} ^ {S}) ^ {- 1} (t; \boldsymbol {\theta}) \big) \right| \\ = \left| \frac {\det \big (\mathrm{H} ^ {S} (t + \Delta t ; \boldsymbol {\theta}) \big)}{\det \big (\mathrm{H} ^ {S} (t ; \boldsymbol {\theta}) \big)} \right| \\ = \left(\frac {\beta (t + \Delta t ; s)}{\beta (t ; s)}\right) ^ {2}. \end{array}\tag{27}$$
+[Equation (27)]
 
-Two intuitive remarks about (27): (i) it only depends on the scaling DOF (i.e., one out of the four DOFs) since $\omega_{z}$ and v do not appear; and (ii) it can be used to derive the 1-DOF formula (7): the 1-DOF scaling transformation is modeled by $\mathrm{H}^{S}$ with $\omega_{z} = 0,\mathbf
+Two intuitive remarks about (27): (i) it only depends on the scaling DOF (i.e., one out of the four DOFs) since $\omega_{z}$ and v do not appear; and (ii) it can be used to derive the 1-DOF formula (7): the 1-DOF scaling transformation is modeled by $\mathrm{H}^{S}$ with $\omega_{z} = 0,\mathbf{v} = \mathbf{0}$ and $\beta (t;h_z) = (1 - th_z)^{-1}$ Substituting this choice of β in (27) makes it coincide with (7).
+
+The 4-DOF transformation in [34] has a similar geometric meaning but a different parametrization. Hence, we use the above result and penalize collapse by means of the corresponding scaling parameter in [34].
 </context>
 
 <latex>
@@ -804,9 +850,11 @@ Element: Equation (28)
 <context>
 A planar affine transformation has 6 DOFs in θ. Letting
 
-$$\mathrm{H} ^ {A} (t; \boldsymbol {\theta}) \doteq \left( \begin{array}{c c} \mathsf {A} (t; \boldsymbol {\theta}) & t \mathbf {b} \\ \mathbf {0} ^ {\top} & 1 \end{array} \right),\tag{28}$$
+[Equation (28)]
 
-and using (21) gives $\mathrm{H}_{t,t + \Delta t} = \mathrm{H}^{A}(t + \Delta t;\boldsymbol{\theta})(\mathrm{H}^{A})^{-1}(t;\boldsymbol{\theta})$ Affinities also form a matrix Lie group, hence $\mathrm{H}_{t,t + \Delta t}$ is an affinity. Moreover, its third row is also $\mathbf{e}_{3}^{\top}\mathrm{H}_{t,t + \Delta t} = (0,0,1)$ and following similar steps as those in (27) yields
+and using (21) gives $\mathrm{H}_{t,t + \Delta t} = \mathrm{H}^{A}(t + \Delta t;\boldsymbol{\theta})(\mathrm{H}^{A})^{-1}(t;\boldsymbol{\theta})$ Affinities also form a matrix Lie group, hence $\mathrm{H}_{t,t + \Delta t}$ is an affinity.
+
+Moreover, its third row is also $\mathbf{e}_{3}^{\top}\mathrm{H}_{t,t + \Delta t} = (0,0,1)$ and following similar steps as those in (27) yields
 
 $$\begin{array}{c} | \mathrm{J} _ {t, t + \Delta t} | = \left| \det \bigl (\mathrm{H} ^ {A} (t + \Delta t; \boldsymbol {\theta})   (\mathrm{H} ^ {A}) ^ {- 1} (t; \boldsymbol {\theta}) \bigr) \right| \\ = \left| \frac {\det \bigl (\mathrm{A} (t + \Delta t ; \boldsymbol {\theta}) \bigr)}{\det \bigl (\mathrm{A} (t ; \boldsymbol {\theta}) \bigr)} \right|. \end{array}\tag{29}$$
 
@@ -829,9 +877,11 @@ A planar affine transformation has 6 DOFs in θ. Letting
 
 $$\mathrm{H} ^ {A} (t; \boldsymbol {\theta}) \doteq \left( \begin{array}{c c} \mathsf {A} (t; \boldsymbol {\theta}) & t \mathbf {b} \\ \mathbf {0} ^ {\top} & 1 \end{array} \right),\tag{28}$$
 
-and using (21) gives $\mathrm{H}_{t,t + \Delta t} = \mathrm{H}^{A}(t + \Delta t;\boldsymbol{\theta})(\mathrm{H}^{A})^{-1}(t;\boldsymbol{\theta})$ Affinities also form a matrix Lie group, hence $\mathrm{H}_{t,t + \Delta t}$ is an affinity. Moreover, its third row is also $\mathbf{e}_{3}^{\top}\mathrm{H}_{t,t + \Delta t} = (0,0,1)$ and following similar steps as those in (27) yields
+and using (21) gives $\mathrm{H}_{t,t + \Delta t} = \mathrm{H}^{A}(t + \Delta t;\boldsymbol{\theta})(\mathrm{H}^{A})^{-1}(t;\boldsymbol{\theta})$ Affinities also form a matrix Lie group, hence $\mathrm{H}_{t,t + \Delta t}$ is an affinity.
 
-$$\begin{array}{c} | \mathrm{J} _ {t, t + \Delta t} | = \left| \det \bigl (\mathrm{H} ^ {A} (t + \Delta t; \boldsymbol {\theta})   (\mathrm{H} ^ {A}) ^ {- 1} (t; \boldsymbol {\theta}) \bigr) \right| \\ = \left| \frac {\det \bigl (\mathrm{A} (t + \Delta t ; \boldsymbol {\theta}) \bigr)}{\det \bigl (\mathrm{A} (t ; \boldsymbol {\theta}) \bigr)} \right|. \end{array}\tag{29}$$
+Moreover, its third row is also $\mathbf{e}_{3}^{\top}\mathrm{H}_{t,t + \Delta t} = (0,0,1)$ and following similar steps as those in (27) yields
+
+[Equation (29)]
 
 Notice that the $2 \times 2$ matrix A includes not only a scaling parameter but also a shear, which affects the area deformation.
 </context>
