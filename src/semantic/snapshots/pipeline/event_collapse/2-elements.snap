@@ -1,5 +1,6 @@
 ---
 source: src/semantic/pipeline_snapshots.rs
+assertion_line: 649
 expression: render_elements(&chunks)
 ---
 39 elements
@@ -7,7 +8,7 @@ expression: render_elements(&chunks)
 === element 0 · Figure 2 · chunk 5 · page 2 ===
 headings: 1 INTRODUCTION
 image: images/page_1_image_1.webp
-preceding: 
+preceding: <sup>3</sup> Einstein Center Digital Future and Science of Intelligence Excellence Cluster, Berlin, Germany.
 mention: Figure 2 shows the input events (red and blue dots $(\mathbf{x}_k,t_k)$ in spacetime, with color representing polarity).
 mention: The overall steps of the framework are described in Figure 2, where black lines indicate the previous approaches, and blue lines indicate our proposal.
 mention: The term $G(\pmb {\theta})$ measures the alignment of the events with respect to the candidate motion θ (Figure 2, black solid line). The original events $\mathcal{E} = \{e_k\}_{k = 1}^{N_e}$ are transformed according to the motion hypothesis into a set of warped events $\mathcal{E}^{\prime} =$ $\{e_k'\}_{k=1}^{N_e}$
@@ -50,7 +51,7 @@ preceding: Specifically, they use the divergence of the flow $\mathcal{D}(\mathc
 === element 6 · Figure 3 · chunk 15 · page 3 ===
 headings: 3 METHODOLOGY > 3.2 Regularized Contrast Maximization > 3.2.2 Previous regularizers
 image: images/page_2_image_18.webp
-preceding: 
+preceding: Finally, [23] computes R as the trimmed mean of such images.
 mention: Figure 3 shows the geometric interpretation: R is obtained as the integral of the rate-of-change of the area element deformation along the space-time point trajectories $(\mathbf{x}(t), t)$ defined by the motion.
 mention: Assuming an area element attached to each point of the motion trajectory $\pmb{\gamma}(t) = (\mathbf{x}(t), t)$ (Figure 3), the change of area (i.e., area deformation) from t to $t + \Delta t$ is given by:
 ---
@@ -133,7 +134,7 @@ mention: The integrals in (15) have units of absement. To obtain the regularizer
 === element 18 · Figure 5 · chunk 26 · page 6 ===
 headings: 4 EXPERIMENTS > 4.1 Setup: Datasets and Evaluation Metrics > 4.1.1 Datasets
 image: images/page_5_image_4.webp
-preceding: 
+preceding: In total, we evaluate on 43 million events (10 s) of the box sequence, and on 15 million events (11 s) of the dynamic sequence.
 mention: Qualitative results are shown in Figure 5 (MVSEC and DSEC rows). Our regularizer (last column) provides the best IWEs, which reveal the sharp edges of the scene, while the IWEs without regularizer produce event collapse (second column).
 mention: As qualitatively shown in Figure 5, for the 3 DOF experiments the absolute values of $\mathcal{R}_{\mathbf{x}(0)}$ are approximately less than 0.1, while for the collapse-enabled warps they are larger than 10 (i.e., two orders of magnitude difference).
 ---

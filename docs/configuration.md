@@ -171,7 +171,7 @@ letters, digits, `-` and `_`.
       table with its caption; `description`: its LLM description from the
       enrichment target of its kind; default `["content", "description"]`), and
       `context` the lines before it (`title`, `abstract`, `headings`, and
-      `preceding`, the sentence before the element in its chunk, at most 300
+      `preceding`, the sentence before the element in its section, at most 300
       characters; default none). A dense equation vector must include
       `description`, since LaTeX alone embeds poorly; a BM25 vector may index
       the LaTeX alone. An element without text (an image-only equation, a

@@ -102,8 +102,9 @@ pub(crate) struct Element {
     /// What the element starts with in its chunk's text: `$$LaTeX$$` of a run's first block, or
     /// the first line of a figure's or table's content.
     pub(crate) anchor: String,
-    /// The text just before the element in its chunk, from the last sentence boundary, at most
-    /// [`PRECEDING_CHARS`] characters; empty at the start of a chunk.
+    /// The text just before the element in its section's blocks (its own block, else the block
+    /// before), from the last sentence boundary, at most [`PRECEDING_CHARS`] characters; empty at
+    /// the start of a section. Independent of chunk sizes.
     pub(crate) preceding: String,
     /// The result-ZIP entry of its image, when it has one.
     pub(crate) image: Option<String>,
@@ -152,11 +153,29 @@ impl Element {
 
 /// The text of `text` before `anchor`, from the last paragraph and sentence boundary, at most
 /// [`PRECEDING_CHARS`] characters (cut at a word); empty when `anchor` is not in `text` or starts it.
-fn preceding(text: &str, anchor: &str) -> String {
-    let Some(at) = text.find(anchor).filter(|_| !anchor.is_empty()) else {
+/// The text before `anchor` in the blocks of `section`: the block `block` up to `anchor`, after the
+/// block before it unless that is a table, figure, code or bibliography.
+fn preceding_in(section: &Section, block: usize, anchor: &str) -> String {
+    let text = |unit: &units::Unit| unit.whole().text_where(&|_| true).unwrap_or_default();
+    let Some(at) = section.units.iter().position(|unit| unit.id == block) else {
         return String::new();
     };
-    let before = text[..at].trim_end();
+    let own = text(&section.units[at]);
+    let Some(offset) = own.find(anchor).filter(|_| !anchor.is_empty()) else {
+        return String::new();
+    };
+    let prose =
+        |unit: &&units::Unit| !matches!(unit.kind, Kind::Table | Kind::Figure | Kind::Code) && !unit.bibliography;
+    let before = match at.checked_sub(1).map(|previous| &section.units[previous]).filter(prose) {
+        Some(previous) => format!("{}{UNIT_SEPARATOR}{}", text(previous), &own[..offset]),
+        None => own[..offset].to_owned(),
+    };
+    preceding_text(&before)
+}
+
+/// The last sentence of the last paragraph of `before`, cut to [`PRECEDING_CHARS`].
+fn preceding_text(before: &str) -> String {
+    let before = before.trim_end();
     let paragraph = before.rsplit(UNIT_SEPARATOR).next().unwrap_or_default();
     let sentence = sentences(paragraph).last().copied().unwrap_or_default().trim();
     let count = sentence.chars().count();
@@ -333,7 +352,7 @@ pub(super) fn build_chunks(
                     elements.push(Element {
                         ordinal: seen.len() - 1,
                         chunk_ordinal: chunks.len(),
-                        preceding: preceding(&text, &element.anchor),
+                        preceding: preceding_in(section, element.block, &element.anchor),
                         ..element
                     });
                 }
@@ -1496,7 +1515,7 @@ mod tests {
         assert!(holder.text.contains("$$L = ") && holder.elements.contains(equation), "the chunk holds it");
         let table = elements[1];
         assert_eq!((table.kind, table.labels.as_slice(), table.ordinal), (RefKind::Table, &["2".to_owned()][..], 1));
-        assert_eq!(table.preceding, "", "a table chunk starts with its table");
+        assert_eq!(table.preceding, "where f is the model.", "the block before it, though its chunk starts with it");
         assert!(table.content.starts_with("Table 2. Errors.\n") && table.content.contains("| a | b |"));
         assert_eq!(chunks[table.chunk_ordinal].text, table.content, "a table chunk is its element");
     }
@@ -1622,15 +1641,40 @@ mod tests {
     }
 
     #[test]
+    fn elements_keep_their_preceding_text_at_any_chunk_size() {
+        let fixtures: [&[u8]; 2] = [
+            include_bytes!("fixtures/standard_structured_content_full.json"),
+            include_bytes!("fixtures/event_collapse_structured_content.json"),
+        ];
+        for structured in fixtures {
+            let parsed = crate::semantic::mineru::document::parse(structured).expect("parses");
+            let preceding = |target_chars, max_chars| {
+                let config = ChunkingConfig {
+                    target_chars,
+                    max_chars,
+                    ..ChunkingConfig::default()
+                };
+                chunk_paper(&parsed, &config)
+                    .chunks
+                    .iter()
+                    .flat_map(|chunk| chunk.elements.iter().map(|element| (element.block, element.preceding.clone())))
+                    .collect::<std::collections::BTreeSet<_>>()
+            };
+            let small = preceding(1600, 3200);
+            assert!(small.iter().filter(|(_, text)| !text.is_empty()).count() > 10, "the fixture has elements");
+            assert_eq!(small, preceding(2400, 4800));
+            assert_eq!(small, preceding(800, 1600));
+        }
+    }
+
+    #[test]
     fn the_preceding_text_starts_at_a_sentence_and_keeps_at_most_300_characters() {
         let long = "word ".repeat(100);
-        let text = format!("First sentence. {long}ends here\n\n$$x$$");
-        let kept = preceding(&text, "$$x$$");
+        let kept = preceding_text(&format!("First sentence. {long}ends here\n\n"));
         assert!(kept.ends_with("ends here") && kept.chars().count() <= PRECEDING_CHARS, "{kept}");
         assert!(kept.starts_with("word "), "starts at a word: {kept}");
-        assert_eq!(preceding("Done. Then\n\n$$x$$", "$$x$$"), "Then", "the last paragraph's last sentence");
-        assert_eq!(preceding("$$x$$ and more", "$$x$$"), "", "at the start of the chunk");
-        assert_eq!(preceding("no anchor here", "$$x$$"), "");
+        assert_eq!(preceding_text("Done. Then\n\n"), "Then", "the last paragraph's last sentence");
+        assert_eq!(preceding_text(""), "", "at the start of the section");
     }
 
     #[test]

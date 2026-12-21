@@ -1,5 +1,6 @@
 ---
 source: src/semantic/pipeline_snapshots.rs
+assertion_line: 649
 expression: render_elements(&chunks)
 ---
 30 elements
@@ -118,7 +119,7 @@ preceding: $$\varphi = \frac {2 \pi}{3}$$
 === element 15 · Figure 3 · chunk 20 · page 8 ===
 headings: 4 Estimation of the experimental parameters and SIM reconstruction > 4.1 Estimation of experimental phase shift
 image: images/page_7_chart_20.jpg
-preceding: 
+preceding: $$\varphi = \frac {4 \pi}{3}$$
 mention: Fig 3 illustrates how illumination patterns are created by programming DMD mirrors.
 mention: As shown in Fig 3(b), all pixels are shifted horizontally by 2 positions to create a $\varphi_{n}=120^{\circ}$ phase difference between the three illumination patterns. Fig 3(c) shows three illumination patterns with the same angular orientation and a phase difference of $\varphi_{n}=120^{\circ}$ between them.
 mention: The phase shift of illumination patterns in a specific region of raw images obtained in a $\theta = 0^{\circ}$ orientation and modulated with three separate phase values is schematically shown in Fig 3. The region marked with a yellow line on the images in Fig 3 shows the beginning of the period of the illumination pattern that modulates the image.
@@ -139,7 +140,7 @@ mention: The phase shifts can be obtained through Eq 12. The process of finding 
 === element 17 · Figure 4 · chunk 22 · page 9 ===
 headings: 4 Estimation of the experimental parameters and SIM reconstruction > 4.1 Estimation of experimental phase shift
 image: images/page_8_image_8.jpg
-preceding: 
+preceding: 2D spatial frequency spectra in the second row in Fig 4 show the peak positions, $k_{n - peak}$ with respect to the origin after band-pass filtering operation.
 mention: Exemplary two-dimensional (2D) spatial frequency spectra analyzed for extraction of the phase shifts and angular orientations from peak positions are shown in Fig 4.
 mention: The DMD patterns used to obtain Fig 4(a)-4(c) had the same phase shift of $\varphi = 120^{\circ}$ , and three different angular orientations of $\theta = 0^{\circ},60^{\circ}$ , and 120˚, respectively. 2D spatial frequency spectra in the second row in Fig 4 show the peak positions, $k_{n - peak}$ with respect to the origin after band-pass filtering operation.
 mention: For the specific case shown in Fig 4 our peak finding algorithm reveals experimental $(\theta ,\varphi)$ values of (−2.04˚, −21.6˚), (57.09˚, 144.19˚), and (−120.06˚, 75.3˚) corresponding to those numerically defined in DMD patterns of (0˚, 120˚), (60˚, 120˚), and (120˚, 120˚) in (a), (b), and (c), respectively. The first pixel of the DMD doesn’t correspond to the first pixel of the camera.
@@ -184,7 +185,7 @@ S _ {s} (\boldsymbol {r}) = \mathcal {F} ^ {- 1} \left[ S _ {\text {SIM}} (\bold
 === element 23 · Figure 6 · chunk 29 · page 12 ===
 headings: 5 GPU acceleration
 image: images/page_11_image_2.jpg
-preceding: 
+preceding: Fig 6 shows the organisation of CUDA threads and block sizes designed for a two-dimensional matrix.
 mention: Fig 6 shows the organisation of CUDA threads and block sizes designed for a two-dimensional matrix.
 mention: In Fig 6, the matrix consists of a total of 12 blocks and each block consists of a total of 16 threads. The thread in each block has a unique block number.
 mention: Fig 6 shows the calculation of a matrix element’s global index value for Block (1,2). In this structure, there are a total of 192 threads that operate simultaneously with the Matrix items.
@@ -204,7 +205,7 @@ Fig 7. The diagram of parameter passing and communication architecture between M
 === element 25 · Figure 8 · chunk 33 · page 14 ===
 headings: 5 GPU acceleration
 image: images/page_13_image_2.jpg
-preceding: 
+preceding: The list of functions optimized with CUDA is provided in Section 2 of the S1 File.
 mention: The fluorescence images that reveal these 2D spatial frequency spectra following Fourier transform are discussed later in Fig 8. The DMD patterns used to obtain Fig 4(a)-4(c) had the same phase shift of $\varphi = 120^{\circ}$ , and three different angular orientations of $\theta = 0^{\circ},60^{\circ}$ , and 120˚, respectively.
 mention: Fig 8 shows exemplary raw images illuminated by sinusoidal illumination patterns at 6 px/period spatial frequency with the same phase shift value of $\varphi = 120^{\circ}$ , and three different orientations corresponding to θ values of 0˚, 60˚, and 120˚).
 ---
@@ -232,7 +233,7 @@ Fig 11. Cos7 cells were labelled for tubulin (Alexa Fluor 488). Microtubule imag
 === element 28 · Figure 9 · chunk 36 · page 15 ===
 headings: 6 Results
 image: images/page_14_image_0.jpg
-preceding: 
+preceding: On the other hand, Fig 9(b) shows that with the usage of SIM, the observable bandwidth in the 2D spatial frequency spectrum has increased considerably, and as such, more information from the high frequency components is included in the image.
 mention: 2D spatial frequency spectra of these raw images are also shown in Fig 9. Peaks corresponding to illumination pattern modulations are clearly visible in 2D spatial frequency spectra.
 mention: Fig 9 shows an exemplary pair of images obtained with wide-field illumination and SIM reconstruction, together with the corresponding 2D spatial frequency spectra.
 mention: For the image obtained using wide-field illumination (Fig 9(a)), it is seen that the 2D spatial frequency spectrum is dominated by relatively low spatial frequency components.
@@ -243,7 +244,7 @@ Fig 9. Cos7 cells were labelled for tubulin (Alexa Fluor 488). Microtubule image
 === element 29 · Figure 12 · chunk 39 · page 18 ===
 headings: 6 Results
 image: images/page_17_chart_2.jpg
-preceding: 
+preceding: Such a performance improvement can not be achieved using a multi-core CPU parallel threads
 mention: Total computation times elapsed for different cases are shown in Fig 12.
 mention: Fig 12 shows the total execution times of all steps in the SIM reconstruction algorithm including reading images, data transfers between CPU and GPU, performing all calculations, and plotting of the results. For CPU and GPU algorithms execution times given in Fig 12, all algorithms were run 10 times on both CPU and GPU, and the average of these times determines the execution time.
 ---

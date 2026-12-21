@@ -126,9 +126,10 @@ chunks hold no elements.
 
 A vector composes its `context` lines (`title`, `abstract`, `headings`,
 `preceding`), a blank line, then its `parts` in the configured order, separated
-by a blank line. `preceding` is the text just before the element in its chunk,
-from the last sentence boundary and at most 300 characters: for an equation,
-usually the sentence that introduces it ("The loss is defined as"). For
+by a blank line. `preceding` is the text just before the element in its block
+or the block before (not a table, figure or code), from the last sentence
+boundary and at most 300 characters, whatever the chunk sizes: for an
+equation, usually the sentence that introduces it ("The loss is defined as"). For
 example, `parts = ["description", "content"]` with
 `context = ["headings", "preceding"]` embeds an equation as its section, the
 sentence before it, its description and its LaTeX. A dense equation vector
