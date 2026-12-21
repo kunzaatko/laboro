@@ -173,6 +173,12 @@ pub(crate) fn changed(text: &str, change: Change, stream: Stream) -> String {
 /// A plan or result row: its change symbol coloured, an unchanged row dim as a whole, outcomes
 /// highlighted (`ok` green, `FAILED` red), and the title shortened so that the row fits `width`.
 pub(crate) fn render_row(row: &Row, look: Look, width: Option<usize>) -> String {
+    // Linked before the title is shortened, so that a link keeps its whole URL.
+    let row = &Row {
+        title: row.title.as_deref().map(|title| look.linkify(title)),
+        tail: look.linkify(&row.tail),
+        ..row.clone()
+    };
     let title = match (&row.title, width) {
         (Some(title), Some(width)) => {
             let without = Row {
@@ -208,9 +214,29 @@ pub(crate) fn render_row(row: &Row, look: Look, width: Option<usize>) -> String 
     format!("{}{rest}", look.paint(&fitted.change.symbol().to_string(), change_style(fitted.change).bold()))
 }
 
+/// URL schemes [`Look::linkify`] makes clickable.
+const LINK_SCHEMES: [&str; 3] = ["https://", "http://", "zotero://"];
+
+/// The start of an OSC 8 hyperlink sequence, before its parameters.
+const OSC8: &str = "\x1b]8;";
+
+/// `url` without trailing punctuation that belongs to the sentence: `.,;:!?'` and a `)` or `]`
+/// the URL does not open.
+fn trim_url(mut url: &str) -> &str {
+    loop {
+        let unopened =
+            |close: char, open: char| url.ends_with(close) && url.matches(close).count() > url.matches(open).count();
+        if url.ends_with(['.', ',', ';', ':', '!', '?', '\'']) || unopened(')', '(') || unopened(']', '[') {
+            url = &url[..url.len() - 1];
+        } else {
+            return url;
+        }
+    }
+}
+
 /// A log line: a level marker (`error:` red, `warning:` yellow, `note:` dim) and the message.
 fn log_line(level: Level, message: &str, look: Look) -> String {
-    format!("{} {message}", level_marker(level, look))
+    format!("{} {}", level_marker(level, look), look.linkify(message))
 }
 
 fn level_marker(level: Level, look: Look) -> String {
@@ -635,6 +661,7 @@ pub(crate) fn key_values(rows: &[(&str, String)], stream: Stream) -> String {
     let width = rows.iter().map(|(label, _)| label.chars().count()).max().unwrap_or(0);
     let mut out = String::new();
     for (label, value) in rows {
+        let value = stream.look().linkify(value);
         let mut lines = value.split('\n');
         match lines.next() {
             Some(first) if !first.is_empty() => {
@@ -913,6 +940,31 @@ impl Look {
         colors: false,
         greys: false,
     };
+
+    /// `text` with each `http(s)://` and `zotero://` URL in it as a terminal hyperlink (OSC 8),
+    /// shown as itself, when the look is styled; trailing punctuation stays outside the link.
+    /// Text that already holds a hyperlink is returned unchanged.
+    pub(crate) fn linkify(self, text: &str) -> String {
+        if !self.colors || text.contains(OSC8) {
+            return text.to_owned();
+        }
+        let mut out = String::with_capacity(text.len());
+        let mut rest = text;
+        while let Some(start) = LINK_SCHEMES.iter().filter_map(|scheme| rest.find(scheme)).min() {
+            let (before, from) = rest.split_at(start);
+            out.push_str(before);
+            let end = from.find(|c: char| c.is_whitespace() || c.is_control() || "\"<>`".contains(c));
+            let url = trim_url(&from[..end.unwrap_or(from.len())]);
+            if LINK_SCHEMES.iter().any(|scheme| url.len() > scheme.len() && url.starts_with(scheme)) {
+                out.push_str(&format!("{OSC8};{url}\x1b\\{url}{OSC8};\x1b\\"));
+            } else {
+                out.push_str(url);
+            }
+            rest = &from[url.len()..];
+        }
+        out.push_str(rest);
+        out
+    }
 
     fn stderr() -> Self {
         let colors = stderr_colors();
@@ -1598,6 +1650,43 @@ mod tests {
         colors: true,
         greys: false,
     };
+
+    /// `url` as the OSC 8 hyperlink [`Look::linkify`] writes.
+    fn linked(url: &str) -> String {
+        format!("\x1b]8;;{url}\x1b\\{url}\x1b]8;;\x1b\\")
+    }
+
+    #[test]
+    fn urls_become_hyperlinks_on_a_styled_terminal_only() {
+        let text = "see https://doi.org/10.1/x(2), then zotero://select/library/items/ABCD2345. Not laboro://a.";
+        assert_eq!(Look::PLAIN.linkify(text), text);
+        let linked_text = COLOURS.linkify(text);
+        assert_eq!(
+            linked_text,
+            format!(
+                "see {}, then {}. Not laboro://a.",
+                linked("https://doi.org/10.1/x(2)"),
+                linked("zotero://select/library/items/ABCD2345")
+            )
+        );
+        assert_eq!(COLOURS.linkify(&linked_text), linked_text, "a linked text is not linked again");
+        assert_eq!(COLOURS.linkify("(at http://localhost:6334)"), format!("(at {})", linked("http://localhost:6334")));
+        assert_eq!(COLOURS.linkify("bare https:// scheme"), "bare https:// scheme");
+        assert_eq!(console::measure_text_width(&linked_text), console::measure_text_width(text));
+    }
+
+    #[test]
+    fn a_shortened_row_keeps_its_links_whole_url() {
+        let row = Row {
+            change: Change::Add,
+            head: "pdf".into(),
+            title: Some("https://example.org/a/very/long/path/to/the/paper.pdf".into()),
+            tail: String::new(),
+        };
+        let shown = render_row(&row, COLOURS, Some(30));
+        assert!(shown.contains("\x1b]8;;https://example.org/a/very/long/path/to/the/paper.pdf\x1b\\"), "{shown:?}");
+        assert!(console::measure_text_width(&shown) <= 30, "{shown:?}");
+    }
 
     #[test]
     fn a_plan_row_colours_its_symbol_only_with_colours() {

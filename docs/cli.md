@@ -11,6 +11,9 @@ as one JSON value on stdout: `config path`, `index extract`, `index sync`,
 `index rebuild`, `index eval`, `index search`, `index status`, `item add`,
 `item enrich`, `item list` and `usage`, dry runs included.
 
+On a terminal with colours, `http(s)://` and `zotero://` URLs are clickable
+links (OSC 8). Terminals without support show them as plain text.
+
 | Status | Meaning |
 | --- | --- |
 | 0 | Success. |

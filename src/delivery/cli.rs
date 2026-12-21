@@ -795,7 +795,8 @@ fn render_hits(hits: &[SearchHit]) -> String {
             out.push_str(&format!("     pages {}{section}\n", pages.join(", ")));
         }
         if let Some(links) = &hit.links {
-            out.push_str(&format!("     {}\n", links.pages.first().unwrap_or(&links.item)));
+            let link = links.pages.first().unwrap_or(&links.item);
+            out.push_str(&format!("     {}\n", Stream::Stdout.look().linkify(link)));
         }
         if !hit.matched.is_empty() {
             let matched: Vec<String> = hit
