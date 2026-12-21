@@ -29,6 +29,7 @@ use crate::semantic::mineru::chunker::ChunkingConfig;
 use crate::semantic::mineru::{MineruConfig, ParseTimeout};
 use crate::semantic::profiles::{IndexConfig, Profiles, RetrievalConfig};
 use crate::semantic::qdrant::QdrantConfig;
+use crate::semantic::tags::{StateNames, TagsConfig};
 use crate::semantic::usage::{Kind, PriceBook, Prices};
 use crate::zotero::indexing_source::LibraryIdentity;
 use crate::zotero::translation::TranslatorConfig;
@@ -134,6 +135,7 @@ pub(crate) struct ResolvedConfig {
     enrichment: Option<EnrichmentConfig>,
     qdrant: QdrantConfig,
     translator: TranslatorConfig,
+    tags: TagsConfig,
     usage: UsageConfig,
 }
 
@@ -297,6 +299,11 @@ impl ResolvedConfig {
 
     pub(crate) fn qdrant(&self) -> QdrantConfig {
         self.qdrant.clone()
+    }
+
+    /// Resolved `[tags]` settings.
+    pub(crate) fn tags(&self) -> &TagsConfig {
+        &self.tags
     }
 
     /// Resolved `[translator]` settings.
@@ -553,6 +560,7 @@ fn load_from_sources(source: Option<(&Path, &str)>, env: &[(String, String)]) ->
     let enrichment = validate_enrichment(raw.enrichment.unwrap_or_default(), &models)?;
     let qdrant = validate_qdrant(raw.qdrant.unwrap_or_default())?;
     let translator = validate_translator(raw.translator.unwrap_or_default())?;
+    let tags = validate_tags(raw.tags.unwrap_or_default())?;
     let usage = validate_usage(raw.usage.unwrap_or_default());
 
     Ok(ResolvedConfig {
@@ -566,6 +574,7 @@ fn load_from_sources(source: Option<(&Path, &str)>, env: &[(String, String)]) ->
         enrichment,
         qdrant,
         translator,
+        tags,
         usage,
     })
 }
@@ -903,6 +912,28 @@ fn validate_mcp(raw: grammar::McpRaw) -> Result<McpConfig, ConfigError> {
         bind,
         path: raw.path,
         max_response_chars: raw.max_response_chars,
+    })
+}
+
+fn validate_tags(raw: grammar::TagsRaw) -> Result<TagsConfig, ConfigError> {
+    let names = StateNames {
+        indexed: raw.indexed,
+        reindex: raw.reindex,
+        stale_metadata: raw.stale_metadata,
+        not_indexed: raw.not_indexed,
+        failed: raw.failed,
+    };
+    let all = [&raw.exclude, &names.indexed, &names.reindex, &names.stale_metadata, &names.not_indexed, &names.failed];
+    let distinct: std::collections::BTreeSet<&str> = all.iter().map(|name| name.trim()).collect();
+    if distinct.len() != all.len() || distinct.contains("") || all.iter().any(|name| name.contains(':')) {
+        return Err(ConfigError::InvalidCrossField {
+            message: "[tags]: the tag names must be distinct, non-empty and without `:`".to_owned(),
+        });
+    }
+    Ok(TagsConfig {
+        exclude: raw.exclude,
+        states: raw.states,
+        names,
     })
 }
 

@@ -187,6 +187,7 @@ Usage: laboro index status [OPTIONS]
 | `--item <TITLE_OR_KEY>...` | Items by key, citation key or exact title |
 | `--all` | The whole library |
 | `--index <NAME>...` | Only these indexes (default: all) |
+| `--tag` | Write the state tags to Zotero (needs `[tags].states`) |
 | `--json` | Print JSON |
 
 ## `laboro item`

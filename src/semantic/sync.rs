@@ -32,7 +32,7 @@ use crate::semantic::embedding::{Batch, EmbeddingClient};
 use crate::semantic::embedding_cache::{self, EmbeddingCache, Entry};
 use crate::semantic::enrich::{EnrichStats, Enricher, EnrichmentConfig, Target};
 use crate::semantic::extract::{
-    ExtractPlan, ExtractService, ITEM_NOT_FOUND, Prepared, SelectorUnion, TargetRow, TargetStatus, no_chunks,
+    ExtractPlan, ExtractService, ITEM_NOT_FOUND, Prepared, SelectorUnion, TargetRow, TargetStatus, Withdrawn, no_chunks,
 };
 use crate::semantic::index::{self, DocumentFingerprintInputs, FingerprintInputs, IndexStamp};
 use crate::semantic::links::{AttachmentLinks, item_links};
@@ -45,8 +45,11 @@ use crate::semantic::pipeline;
 use crate::semantic::profiles::{IndexConfig, Level, Profiles, VectorConfig, VectorKind};
 use crate::semantic::progress::{Change, Lane, Level as LogLevel, Progress, Row, Stage, Step, TargetId, TargetWeight};
 use crate::semantic::qdrant::{IndexedAttachment, IndexedState, Point, QdrantStore, VectorSchema, VectorValue};
+use crate::semantic::tags::{ItemStates, State, StateNames, TagsConfig, retag};
 use crate::semantic::usage::{self, EnrichmentUsage, Key, Kind, Ledger, Tally, VectorUsage};
 use crate::text::safe_text;
+use crate::zotero::contracts::{ItemOperation, PatchChanges, WriteOptions, WriteOutcomeStatus};
+use crate::zotero::driver::ZoteroDriver;
 use crate::zotero::indexing_source::LibraryIdentity;
 
 /// A deletion set larger than this and larger than half of the indexed attachments needs `--force`.
@@ -114,14 +117,23 @@ fn removal_rows(
     }
 }
 
-/// Why an unqualified document point goes: its item is trashed or no longer qualifies.
-fn unqualified_reason(trash: &BTreeSet<String>) -> impl Fn(&str) -> &'static str + '_ {
+/// Why a withdrawn attachment's points go: its own reason, or its parent's.
+fn withdrawn_reason<'a>(
+    withdrawn: &'a BTreeMap<String, Withdrawn>,
+    indexed: &'a BTreeMap<String, IndexedAttachment>,
+) -> impl Fn(&str) -> &'static str + 'a {
     move |key| {
-        if trash.contains(key) {
-            "document, in trash"
-        } else {
-            "document, no longer qualifies"
-        }
+        let parent = || indexed.get(key)?.parent.as_ref().and_then(|parent| withdrawn.get(parent));
+        withdrawn.get(key).or_else(parent).map_or("withdrawn", |reason| reason.reason())
+    }
+}
+
+/// Why an unqualified document point goes: its item is trashed, excluded or no longer qualifies.
+fn unqualified_reason(withdrawn: &BTreeMap<String, Withdrawn>) -> impl Fn(&str) -> &'static str + '_ {
+    move |key| match withdrawn.get(key) {
+        Some(Withdrawn::Trashed) => "document, in trash",
+        Some(Withdrawn::Excluded) => "document, excluded",
+        None => "document, no longer qualifies",
     }
 }
 
@@ -194,7 +206,10 @@ impl Selection {
             attachments: plan
                 .rows
                 .iter()
-                .filter(|row| !row.attachment_key.is_empty() && row.status != TargetStatus::Skipped)
+                .filter(|row| {
+                    !row.attachment_key.is_empty()
+                        && !matches!(row.status, TargetStatus::Skipped | TargetStatus::Excluded)
+                })
                 .map(|row| row.attachment_key.clone())
                 .collect(),
             items: plan
@@ -394,9 +409,15 @@ pub(crate) struct Settings<'a> {
     pub(crate) profiles: &'a Profiles,
     /// The indexes the run converges: every configured one, or those named by `--index`.
     pub(crate) indexes: &'a [IndexConfig],
+    pub(crate) tags: &'a TagsConfig,
 }
 
 impl Settings<'_> {
+    /// The parent projection of an item's `data`, without laboro's state tags.
+    fn parent_payload(&self, data: &Value) -> Value {
+        parent_item_payload(&self.tags.names.without_state_tags(data))
+    }
+
     /// The index's vectors of one level, in configuration order.
     fn vectors_at<'v>(&'v self, index: &'v IndexConfig, level: Level) -> Vec<&'v VectorConfig> {
         self.profiles.vectors_of(index).filter(|vector| vector.level() == level).collect()
@@ -729,22 +750,23 @@ pub(crate) struct Classification<'a> {
     skipped: usize,
     /// Per index: the attachment deletion check of an unscoped sync.
     deletions: Vec<Option<Deletion>>,
-    /// Per index: indexed attachments in Zotero's trash, or whose parent is; removed by every sync.
-    trashed: Vec<Vec<String>>,
+    /// Per index: withdrawn indexed attachments (trashed or excluded, or whose parent is);
+    /// removed by every sync.
+    withdrawn: Vec<Vec<String>>,
     documents: Vec<DocumentPlan>,
 }
 
-/// The indexed keys in Zotero's trash (`trash`), directly or through their parent, and the indexed
-/// state without them, for the absence check.
-fn split_trashed(
+/// The indexed keys that are withdrawn, directly or through their parent, and the indexed state
+/// without them, for the absence check.
+fn split_withdrawn(
     indexed: &BTreeMap<String, IndexedAttachment>,
-    trash: &BTreeSet<String>,
+    withdrawn: &BTreeMap<String, Withdrawn>,
 ) -> (Vec<String>, BTreeMap<String, IndexedAttachment>) {
-    let (trashed, kept): (BTreeMap<_, _>, BTreeMap<_, _>) =
+    let (gone, kept): (BTreeMap<_, _>, BTreeMap<_, _>) =
         indexed.iter().map(|(k, v)| (k.clone(), v.clone())).partition(|(key, indexed)| {
-            trash.contains(key) || indexed.parent.as_ref().is_some_and(|parent| trash.contains(parent))
+            withdrawn.contains_key(key) || indexed.parent.as_ref().is_some_and(|parent| withdrawn.contains_key(parent))
         });
-    (trashed.into_keys().collect(), kept)
+    (gone.into_keys().collect(), kept)
 }
 
 /// Whether an item gets a document point: a regular item with a title.
@@ -768,7 +790,7 @@ pub(crate) fn classify_targets<'a>(
         failed: 0,
         skipped: 0,
         deletions: Vec::new(),
-        trashed: Vec::new(),
+        withdrawn: Vec::new(),
         documents: Vec::new(),
     };
     let chunk_definitions: Vec<Vec<Value>> =
@@ -796,7 +818,7 @@ pub(crate) fn classify_targets<'a>(
             }
             continue;
         };
-        let parent_item = parent_item_payload(&prepared.parent.data);
+        let parent_item = settings.parent_payload(&prepared.parent.data);
         let links = AttachmentLinks::new(settings.library, &prepared.parent.key, &row.attachment_key);
         let parent_hash = index::parent_hash(&parent_item, &links.shared());
         let indexes = settings
@@ -824,11 +846,11 @@ pub(crate) fn classify_targets<'a>(
     for (position, config) in settings.indexes.iter().enumerate() {
         let state = states.get(position).unwrap_or(&empty);
         let has_chunks = !chunk_definitions[position].is_empty();
-        let (trashed, kept) = split_trashed(&state.attachments, &plan.trashed);
+        let (withdrawn, kept) = split_withdrawn(&state.attachments, &plan.withdrawn);
         classification.deletions.push(
             (all && has_chunks).then(|| plan_deletions(&selection.attachments, &kept, selection.complete, force)),
         );
-        classification.trashed.push(trashed);
+        classification.withdrawn.push(withdrawn);
         let definitions = settings.document_definitions(config);
         if !definitions.is_empty() {
             classification.documents.push(plan_documents(plan, state, settings, position, definitions, all, force));
@@ -854,8 +876,8 @@ fn plan_documents(
         unqualified: Vec::new(),
         deletion: None,
     };
-    let (trashed, kept) = split_trashed(&state.documents, &plan.trashed);
-    documents.unqualified = trashed;
+    let (withdrawn, kept) = split_withdrawn(&state.documents, &plan.withdrawn);
+    documents.unqualified = withdrawn;
     let mut listed = BTreeSet::new();
     for parent in &plan.parents {
         if !documentable(&parent.data) {
@@ -865,7 +887,7 @@ fn plan_documents(
             continue;
         }
         listed.insert(parent.key.clone());
-        let parent_item = parent_item_payload(&parent.data);
+        let parent_item = settings.parent_payload(&parent.data);
         let links = item_links(settings.library, &parent.key);
         let parent_hash = index::parent_hash(&parent_item, &links);
         let fingerprint = index::document_fingerprint(&DocumentFingerprintInputs {
@@ -896,6 +918,16 @@ fn plan_documents(
 }
 
 impl<'a> Classification<'a> {
+    /// Each listed item's planned state per index, for `index status --tag`.
+    pub(crate) fn item_states(
+        &self,
+        plan: &ExtractPlan,
+        states: &[IndexedState],
+        settings: &Settings<'_>,
+    ) -> ItemStates {
+        item_states(plan, &self.planned, &self.documents, states, settings, &Outcomes::new(), &BTreeMap::new())
+    }
+
     /// The listed targets the index at `position` of [`Settings::indexes`] would (re-)embed: not
     /// indexed yet or due for re-indexing.
     pub(crate) fn to_embed(&self, position: usize) -> Vec<&'a TargetRow> {
@@ -916,7 +948,7 @@ impl<'a> Classification<'a> {
             .flat_map(|item| item.indexes.iter().filter(|index| index.index == position).map(|index| index.action));
         let mut coverage =
             Coverage::count(actions, self.skipped, self.failed, self.deletions.get(position).and_then(Option::as_ref));
-        coverage.no_longer_in_library = with_removed(coverage.no_longer_in_library, self.trashed[position].len());
+        coverage.no_longer_in_library = with_removed(coverage.no_longer_in_library, self.withdrawn[position].len());
         coverage.documents = self.documents.iter().find(|plan| plan.index == position).map(|plan| {
             let up_to_date = plan.unchanged + plan.stale.len();
             DocumentCoverage {
@@ -1081,10 +1113,10 @@ pub(crate) async fn run(
         failed,
         skipped,
         deletions,
-        trashed,
+        withdrawn,
         documents,
     } = classify_targets(&plan, &states, settings, selectors.all, force);
-    let trash = &plan.trashed;
+    let gone = &plan.withdrawn;
     let mut summary = Summary {
         failed,
         skipped,
@@ -1147,14 +1179,9 @@ pub(crate) async fn run(
             }
             summary.deletion(deletion, "attachments", name, true, progress);
         }
-        for (position, keys) in trashed.iter().enumerate() {
-            removal_rows(
-                progress,
-                &settings.indexes[position].name,
-                keys,
-                &states[position].attachments,
-                |_| "in trash",
-            );
+        for (position, keys) in withdrawn.iter().enumerate() {
+            let indexed = &states[position].attachments;
+            removal_rows(progress, &settings.indexes[position].name, keys, indexed, withdrawn_reason(gone, indexed));
             summary.deleted += keys.len();
         }
         for plan in &documents {
@@ -1173,7 +1200,7 @@ pub(crate) async fn run(
             summary.documents += plan.write.len();
             summary.deleted += plan.unqualified.len();
             let indexed = &states[plan.index].documents;
-            removal_rows(progress, name, &plan.unqualified, indexed, unqualified_reason(trash));
+            removal_rows(progress, name, &plan.unqualified, indexed, unqualified_reason(gone));
             if let Some(deletion) = &plan.deletion {
                 if let Deletion::Delete(keys) = deletion {
                     removal_rows(progress, name, keys, indexed, |_| "document, not in library");
@@ -1237,6 +1264,7 @@ pub(crate) async fn run(
         cancel: &cancel,
         progress,
     };
+    let mut outcomes = Outcomes::new();
     pipeline::run(
         cached
             .into_iter()
@@ -1273,6 +1301,7 @@ pub(crate) async fn run(
                     .into_iter()
                     .map(|(position, action, result)| {
                         summary.record(action, result.is_ok());
+                        outcomes.insert((item.row.attachment_key.clone(), position), result.is_ok());
                         IndexOutcome {
                             index: settings.indexes[position].name.clone(),
                             action,
@@ -1303,22 +1332,20 @@ pub(crate) async fn run(
         }
         summary.deletion(deletion, "attachments", name, false, progress);
     }
-    for (position, keys) in trashed.iter().enumerate() {
+    for (position, keys) in withdrawn.iter().enumerate() {
         if !keys.is_empty() {
             stores[position].delete_attachments(keys).await?;
-            removal_rows(
-                progress,
-                &settings.indexes[position].name,
-                keys,
-                &states[position].attachments,
-                |_| "in trash",
-            );
+            let indexed = &states[position].attachments;
+            removal_rows(progress, &settings.indexes[position].name, keys, indexed, withdrawn_reason(gone, indexed));
             summary.deleted += keys.len();
         }
     }
+    let mut documents_ok = BTreeMap::new();
     for plan in &documents {
         let name = &settings.indexes[plan.index].name;
-        match run.write_documents(plan, &stores[plan.index]).await {
+        let written = run.write_documents(plan, &stores[plan.index]).await;
+        documents_ok.insert(plan.index, written.is_ok());
+        match written {
             Ok(written) => {
                 if written > 0 || !plan.stale.is_empty() || !plan.unqualified.is_empty() {
                     progress.row(&Row {
@@ -1335,7 +1362,7 @@ pub(crate) async fn run(
                     name,
                     &plan.unqualified,
                     &states[plan.index].documents,
-                    unqualified_reason(trash),
+                    unqualified_reason(gone),
                 );
             }
             Err(error) => {
@@ -1358,7 +1385,133 @@ pub(crate) async fn run(
         }
     }
     summary.spent = run.composer.spent.into_inner().unwrap_or_else(PoisonError::into_inner);
+    if settings.tags.states {
+        let items = item_states(&plan, &planned, &documents, &states, settings, &outcomes, &documents_ok);
+        let written =
+            write_state_tags(service.source(), &plan, &items, &settings.tags.names, settings.indexes, progress).await;
+        if written > 0 {
+            progress.log(
+                LogLevel::Note,
+                &format!("state tags: {} updated", crate::format::counted(written as u64, "item")),
+            );
+        }
+    }
     Ok(summary)
+}
+
+/// What a run did to a target in an index, by attachment key and index position: written or failed.
+type Outcomes = BTreeMap<(String, usize), bool>;
+
+/// A planned action as a state tag.
+fn planned_state(action: Action) -> State {
+    match action {
+        Action::Index => State::NotIndexed,
+        Action::Reindex => State::Reindex,
+        Action::UpdateMetadata => State::StaleMetadata,
+        Action::Unchanged => State::Indexed,
+    }
+}
+
+/// Each listed item's state per index: a target's run outcome when it was processed
+/// (`outcomes`, `documents_ok` by index position), else its planned action.
+fn item_states(
+    plan: &ExtractPlan,
+    planned: &[Planned<'_>],
+    documents: &[DocumentPlan],
+    states: &[IndexedState],
+    settings: &Settings<'_>,
+    outcomes: &Outcomes,
+    documents_ok: &BTreeMap<usize, bool>,
+) -> ItemStates {
+    let mut items = ItemStates::default();
+    let name = |position: usize| settings.indexes[position].name.as_str();
+    for item in planned {
+        for index in &item.indexes {
+            let state = match outcomes.get(&(item.row.attachment_key.clone(), index.index)) {
+                Some(true) => State::Indexed,
+                Some(false) => State::Failed,
+                None => planned_state(index.action),
+            };
+            items.note(&item.row.parent_key, name(index.index), state);
+        }
+    }
+    let chunked: Vec<usize> = (0..settings.indexes.len())
+        .filter(|position| !settings.attachment_definitions(&settings.indexes[*position]).is_empty())
+        .collect();
+    for row in plan.rows.iter().filter(|row| matches!(row.status, TargetStatus::Unavailable(_))) {
+        if row.prepared.is_none() && !row.parent_key.is_empty() {
+            for position in &chunked {
+                items.note(&row.parent_key, name(*position), State::Failed);
+            }
+        }
+    }
+    for document in documents {
+        let writing: BTreeSet<&str> = document.write.iter().map(|target| target.key.as_str()).collect();
+        let stale: BTreeSet<&str> = document.stale.iter().map(|(key, _)| key.as_str()).collect();
+        let indexed = states.get(document.index).map(|state| &state.documents);
+        for parent in plan.parents.iter().filter(|parent| documentable(&parent.data)) {
+            let key = parent.key.as_str();
+            let state = match (writing.contains(key), documents_ok.get(&document.index)) {
+                (true, Some(true)) | (false, Some(_)) => State::Indexed,
+                (true, Some(false)) => State::Failed,
+                (true, None) if indexed.is_some_and(|indexed| indexed.contains_key(key)) => State::Reindex,
+                (true, None) => State::NotIndexed,
+                (false, None) if stale.contains(key) => State::StaleMetadata,
+                (false, None) => State::Indexed,
+            };
+            items.note(key, name(document.index), state);
+        }
+    }
+    items
+}
+
+/// Writes the state tags of the listed items whose tags differ (excluded items lose theirs);
+/// returns how many items were written. Failures are warnings.
+pub(crate) async fn write_state_tags(
+    source: &ZoteroDriver,
+    plan: &ExtractPlan,
+    items: &ItemStates,
+    names: &StateNames,
+    indexes: &[IndexConfig],
+    progress: &dyn Progress,
+) -> usize {
+    let covered: BTreeSet<&str> = indexes.iter().map(|index| index.name.as_str()).collect();
+    let none = BTreeMap::new();
+    let operations: Vec<ItemOperation> = plan
+        .parents
+        .iter()
+        .map(|parent| (parent, Some(items.of(&parent.key).unwrap_or(&none))))
+        .chain(plan.excluded.iter().map(|parent| (parent, None)))
+        .filter_map(|(parent, states)| {
+            let tags = retag(names, &parent.data, &covered, states)?;
+            Some(ItemOperation::PatchItem {
+                item_key: parent.key.clone(),
+                expected_version: parent.version,
+                changes: PatchChanges {
+                    fields: serde_json::json!({ "tags": tags }),
+                },
+            })
+        })
+        .collect();
+    if operations.is_empty() {
+        return 0;
+    }
+    let service = match source.write_service().await {
+        Ok(service) => service,
+        Err(error) => {
+            progress.log(LogLevel::Warning, &format!("state tags not written: {}", safe_text(&error.to_string())));
+            return 0;
+        }
+    };
+    let outcomes = service.execute_item_operations(&operations, &WriteOptions::default()).await;
+    for outcome in outcomes.iter().filter(|outcome| outcome.status != WriteOutcomeStatus::Success) {
+        let why = outcome.error_message.as_deref().unwrap_or("changed in Zotero since it was read");
+        progress.log(
+            LogLevel::Warning,
+            &format!("[{}] state tags not written: {}", outcome.target_key.as_deref().unwrap_or("?"), safe_text(why)),
+        );
+    }
+    outcomes.iter().filter(|outcome| outcome.status == WriteOutcomeStatus::Success).count()
 }
 
 /// The ledger key of an embedding request.
@@ -1997,7 +2150,7 @@ pub(super) async fn compose_points(
     };
     let key = |data: &Value| data.get("key").and_then(Value::as_str).unwrap_or_default().to_owned();
     let (parent_key, attachment_key) = (key(parent), key(attachment));
-    let parent_item = parent_item_payload(parent);
+    let parent_item = settings.parent_payload(parent);
     let links = AttachmentLinks::new(settings.library, &parent_key, &attachment_key);
     let target = TargetContext {
         attachment_key: &attachment_key,
@@ -2157,7 +2310,7 @@ impl Run<'_> {
     async fn write(&self, id: TargetId, item: &Planned<'_>) -> anyhow::Result<Written> {
         let attachment_key = item.row.attachment_key.as_str();
         let prepared = item.row.prepared.as_ref().context("target was not inspected")?;
-        let parent_item = parent_item_payload(&prepared.parent.data);
+        let parent_item = self.settings.parent_payload(&prepared.parent.data);
         let links = AttachmentLinks::new(self.settings.library, &prepared.parent.key, attachment_key);
         let target = TargetContext {
             attachment_key,
@@ -2485,12 +2638,14 @@ mod tests {
                 ..indexed(&["fp"], &["h"])
             },
         )]);
-        let trash = BTreeSet::from(["TRASHED1".to_owned()]);
-        let keys = ["TRASHED1".to_owned(), "UNTITLED".to_owned()];
-        removal_rows(&rows, "main", &keys, &indexed, unqualified_reason(&trash));
+        let withdrawn =
+            BTreeMap::from([("TRASHED1".to_owned(), Withdrawn::Trashed), ("EXCLUDED".to_owned(), Withdrawn::Excluded)]);
+        let keys = ["TRASHED1".to_owned(), "EXCLUDED".to_owned(), "UNTITLED".to_owned()];
+        removal_rows(&rows, "main", &keys, &indexed, unqualified_reason(&withdrawn));
         let rows = rows.0.into_inner().expect("lock");
         assert!(rows[0].ends_with("main         A Paper [TRASHED1] document, in trash"), "{rows:?}");
-        assert!(rows[1].ends_with("main         [UNTITLED] document, no longer qualifies"), "{rows:?}");
+        assert!(rows[1].ends_with("main         [EXCLUDED] document, excluded"), "{rows:?}");
+        assert!(rows[2].ends_with("main         [UNTITLED] document, no longer qualifies"), "{rows:?}");
         assert!(rows.iter().all(|row| row.starts_with('-')), "{rows:?}");
     }
 
@@ -2694,6 +2849,7 @@ mod tests {
             mineru: MineruConfig,
             embedders: BTreeMap<String, EmbeddingClient>,
             cache: EmbeddingCache,
+            tags: crate::semantic::tags::TagsConfig,
             _dir: tempfile::TempDir,
         }
 
@@ -2755,6 +2911,7 @@ mod tests {
                         EmbeddingClient::new(&endpoint, None).expect("client"),
                     )]),
                     cache: EmbeddingCache::new(dir.path()),
+                    tags: Default::default(),
                     _dir: dir,
                 }
             }
@@ -2766,6 +2923,7 @@ mod tests {
                     enrichment: None,
                     profiles: &self.profiles,
                     indexes: &self.indexes,
+                    tags: &self.tags,
                 }
             }
 
@@ -2831,6 +2989,47 @@ mod tests {
         }
 
         #[test]
+        fn items_take_their_state_per_index_from_the_plan_and_the_run() {
+            use crate::semantic::tags::State;
+            let server = MockServer::start();
+            let fixture = Fixture::new(&server);
+            let settings = fixture.settings();
+            let mut cached = TargetRow::new("PARENT01".into(), "ATTACH01".into());
+            cached.status = TargetStatus::Cached;
+            let mut unavailable = TargetRow::new("PARENT02".into(), "ATTACH02".into());
+            unavailable.status = TargetStatus::Unavailable("file_missing");
+            let plan = ExtractPlan {
+                rows: vec![cached, unavailable],
+                parents: Vec::new(),
+                withdrawn: BTreeMap::new(),
+                excluded: Vec::new(),
+            };
+            let action = |index, action| IndexAction {
+                index,
+                fingerprint: String::new(),
+                action,
+            };
+            let planned = [Planned {
+                row: &plan.rows[0],
+                indexes: vec![action(0, Action::Unchanged), action(1, Action::Index)],
+            }];
+            let states =
+                |outcomes: &Outcomes| item_states(&plan, &planned, &[], &[], &settings, outcomes, &BTreeMap::new());
+            let before = states(&Outcomes::new());
+            assert_eq!(
+                before.of("PARENT01"),
+                Some(&BTreeMap::from([("a".to_owned(), State::Indexed), ("b".to_owned(), State::NotIndexed)]))
+            );
+            assert_eq!(
+                before.of("PARENT02"),
+                Some(&BTreeMap::from([("a".to_owned(), State::Failed), ("b".to_owned(), State::Failed)])),
+                "a PDF that cannot be read fails in every chunked index"
+            );
+            let after = states(&Outcomes::from([(("ATTACH01".to_owned(), 1), false)]));
+            assert_eq!(after.of("PARENT01").and_then(|states| states.get("b")), Some(&State::Failed));
+        }
+
+        #[test]
         fn trashed_items_and_their_children_are_removed_by_a_scoped_sync() {
             let server = MockServer::start();
             let fixture = Fixture::new(&server);
@@ -2849,13 +3048,17 @@ mod tests {
             let plan = ExtractPlan {
                 rows: Vec::new(),
                 parents: Vec::new(),
-                trashed: BTreeSet::from(["TRASHED1".to_owned(), "TRASHED2".to_owned()]),
+                withdrawn: BTreeMap::from([
+                    ("TRASHED1".to_owned(), Withdrawn::Trashed),
+                    ("TRASHED2".to_owned(), Withdrawn::Excluded),
+                ]),
+                excluded: Vec::new(),
             };
             let classification = classify_targets(&plan, &[state.clone(), state], &fixture.settings(), false, false);
             assert_eq!(
-                classification.trashed[0],
+                classification.withdrawn[0],
                 ["CHILD001", "TRASHED1"],
-                "the attachment, and the child of a trashed parent"
+                "the trashed attachment, and the child of an excluded parent"
             );
             assert!(classification.deletions[0].is_none(), "a scoped sync deletes nothing else");
             assert_eq!(classification.coverage(0).no_longer_in_library, Some(2));

@@ -603,6 +603,7 @@ async fn snapshot_pipeline(paper: Paper) {
         enrichment: Some(&enrichment),
         profiles: &profiles,
         indexes: &indexes,
+        tags: &Default::default(),
     };
 
     let chunks = chunk_document(&document::parse(paper.structured).expect("parses"), &indexes[0].chunking);

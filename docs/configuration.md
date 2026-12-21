@@ -268,6 +268,7 @@ one index) and compare retrieval profiles over them with
 | `[retrieval]`, `[retrieval.NAME]` | retrieval profiles and the default one; fusion weights and threshold overrides | [Search](search.md#retrieval-profiles) |
 | `[translator]` | the Zotero translation server URL, lookup timeout and concurrency | [Adding and enriching items](items.md#the-translation-server) |
 | `[usage]` | whether the usage log is written (costs are in US dollars) | [Indexing](indexing.md#costs) |
+| `[tags]` | the exclusion tag, and whether and with which names items are tagged by index state | [Indexing](indexing.md#tags) |
 
 `library_id = "0"` means the local library of the running Zotero. For web
 access and web writes, set it to your numeric user ID (or a group ID with

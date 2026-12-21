@@ -442,10 +442,10 @@ async fn tags_patch_preserves_other_fields(setup: Setup) {
     let version = item.version;
     let original_title = item.data.title.clone().unwrap_or_default();
     let patch = types::ItemPatch {
-        tags: vec![types::Tag {
+        tags: Some(vec![types::Tag {
             tag: format!("{}-test-tag", guard.prefix()),
             type_: Some(1),
-        }],
+        }]),
         ..Default::default()
     };
     let ws = setup.driver.write_service().await.expect("write service");

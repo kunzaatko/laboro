@@ -5416,19 +5416,25 @@
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/Creator"
-            }
+            },
+            "nullable": true,
+            "description": "The full creator list; [] removes all."
           },
           "tags": {
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/Tag"
-            }
+            },
+            "nullable": true,
+            "description": "The full tag list; [] removes all."
           },
           "collections": {
             "type": "array",
             "items": {
               "type": "string"
-            }
+            },
+            "nullable": true,
+            "description": "The full collection list; [] removes the item from all."
           },
           "relations": {
             "$ref": "#/components/schemas/Relations"

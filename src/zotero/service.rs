@@ -1271,7 +1271,7 @@ where
         };
 
         let patch = types::ItemPatch {
-            tags: new_tags,
+            tags: Some(new_tags),
             ..Default::default()
         };
         self.patch_item(item_key, expected_version, patch).await
@@ -1360,7 +1360,7 @@ where
         };
 
         let patch = types::ItemPatch {
-            collections: new_collections,
+            collections: Some(new_collections),
             ..Default::default()
         };
         self.patch_item(item_key, expected_version, patch).await
