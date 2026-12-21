@@ -13,6 +13,7 @@ The `index` command SHALL provide `extract`, `sync`, `rebuild`, `eval` and `stat
 - **WHEN** `extract`, `sync` or `rebuild` is invoked
 - **THEN** it accepts `--collection NAME_OR_KEY`, `--item TITLE_OR_KEY`, `--all` and `--dry-run`, and requires at least one selector
 - **AND** `sync` and `rebuild` also accept `--force` and `--index`
+- **AND** `sync` also accepts `--update`
 
 #### Scenario: No selector
 - **WHEN** `index sync` or `index rebuild` runs without selectors
@@ -625,13 +626,33 @@ Element and context prompts SHALL be built from the section's blocks in document
 - **WHEN** `[chunking]` changes `target_chars` from 1,600 to 2,400 and `max_chars` from 3,200 to 4,800, and the index is synced again
 - **THEN** no enrichment request is sent and every chunk is embedded again
 
-### Requirement: A one-time command SHALL carry cached enrichment to the new inputs
-`laboro index migrate` SHALL take the sync selectors, `--dry-run` and the index lock, chunk each selected attachment with a cached MinerU result the former and the current way under the current configuration, and copy each cached answer to its current key: element descriptions by element, a region's note from the former chunk holding the region's middle, marked `migrated`. It SHALL send no model, embedding or Qdrant request and report copied, present and missing answers.
+### Requirement: Re-indexing that needs model requests SHALL wait for --update
+Without `--update`, `index sync` SHALL re-index an outdated attachment only from the caches (MinerU result, enrichment outputs, embeddings). On a miss, the attachment SHALL be deferred in that index before any request: its points stay, changed parent metadata is refreshed, and it counts as `deferred`. With `--update`, outdated attachments in the selection SHALL be re-indexed. New attachments and document points SHALL never be deferred.
 
-#### Scenario: Migrating before a chunk size change
-- **WHEN** a library enriched by 0.20 is migrated, then synced with the same settings
-- **THEN** no enrichment request is sent
+#### Scenario: Cached re-index
+- **WHEN** a chunking option changes and every output is cached
+- **THEN** `index sync` re-indexes the attachments without a model request
 
-#### Scenario: Settings changed before migrating
-- **WHEN** `[enrichment.figures]` names another model than the cache was written with
-- **THEN** the figure descriptions are reported missing and the next sync requests them
+#### Scenario: Deferred re-index
+- **WHEN** the enrichment model changes and its outputs are not cached
+- **THEN** `index sync` sends no enrichment request for indexed attachments, counts them as deferred and names `--update`
+- **AND** the run succeeds
+
+#### Scenario: Update
+- **WHEN** `index sync --update --collection Thesis` runs after that change
+- **THEN** the outdated attachments of `Thesis` are re-indexed and others stay deferred
+
+#### Scenario: Not extracted
+- **WHEN** the MinerU tier changes
+- **THEN** `index sync` extracts nothing for indexed attachments and defers them
+
+### Requirement: A changed embedding space SHALL need --update
+Sync SHALL compare each indexed attachment's `index.space` with the index's current space. When one differs, `index sync` without `--update` SHALL fail before writing anything, naming the index and `--update`; a dry run SHALL warn. Points without `index.space` SHALL count as matching.
+
+#### Scenario: Embedding model replaced
+- **WHEN** the model of the `body` vector's endpoint changes without `cache_as`
+- **THEN** `index sync` writes nothing and fails naming `--update`
+
+#### Scenario: Same model under another name
+- **WHEN** the endpoint's model changes to `{ id = "m:flex", cache_as = "m" }` from `m`
+- **THEN** the space is unchanged
