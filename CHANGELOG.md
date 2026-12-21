@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.20.0](https://github.com/kunzaatko/laboro/compare/v0.19.1...v0.20.0) - 2026-12-21
+
+### Features
+- *(mcp)* Scope the server to collections by [@kunzaatko](https://github.com/kunzaatko)
+- *(index)* Exclusion tag and index state tags by [@kunzaatko](https://github.com/kunzaatko)
+
+### Bug Fixes
+- *(mcp)* List a collection's tags through its items by [@kunzaatko](https://github.com/kunzaatko)
+- *(zotero)* Send empty tag, collection and creator lists in item patches by [@kunzaatko](https://github.com/kunzaatko)
+
+### Specifications
+- Archive index-tags by [@kunzaatko](https://github.com/kunzaatko)
+- Archive mcp-scope by [@kunzaatko](https://github.com/kunzaatko)
+- Propose mcp-scope by [@kunzaatko](https://github.com/kunzaatko)
+- Propose index-tags by [@kunzaatko](https://github.com/kunzaatko)
+
 ## [0.19.1](https://github.com/kunzaatko/laboro/compare/v0.19.0...v0.19.1) - 2026-12-21
 
 ### Features
