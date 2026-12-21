@@ -1,12 +1,14 @@
 # Changelog
 
-## [0.18.4](https://github.com/kunzaatko/laboro/compare/v0.18.3...v0.18.4) - 2026-12-21
+## [0.19.0](https://github.com/kunzaatko/laboro/compare/v0.18.3...v0.19.0) - 2026-12-21
 
 ### Features
 - *(cli)* Print search hits as readable blocks by [@kunzaatko](https://github.com/kunzaatko)
 - *(cli)* Print URLs as clickable terminal hyperlinks by [@kunzaatko](https://github.com/kunzaatko)
 
 ### Bug Fixes
+- *(index)* Remove trashed items in every sync by [@kunzaatko](https://github.com/kunzaatko)
+- *(zotero)* Move and detach attachments reliably by [@kunzaatko](https://github.com/kunzaatko)
 - *(mcp)* Back off on rate limits and report tool failures honestly by [@kunzaatko](https://github.com/kunzaatko)
 
 ### Documentation
