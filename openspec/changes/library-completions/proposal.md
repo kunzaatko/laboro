@@ -4,8 +4,8 @@ Item and collection arguments take Zotero keys or exact titles, which are tediou
 
 ## What Changes
 
-- A library map cache (`<cache_dir>/library/<library>.json`) of item keys with titles and collection keys with paths, updated by every listing the CLI or MCP server does.
-- Shell completion of `--item`, `--collection` and `--scope` from the map (nothing until it exists), and of `--index` and `--profile` from the configuration.
+- A library map cache (`<cache_dir>/library/<library>.json`) of item keys with titles, collection keys with paths and tags, updated by every listing the CLI or MCP server does.
+- Shell completion of `--item`, `--collection`, `--scope` and `--tag` from the map (nothing until it exists), file paths for `--config` and `--queries`, and of `--index` and `--profile` from the configuration.
 
 ## Impact
 

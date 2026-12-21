@@ -666,6 +666,7 @@ impl ZoteroLibraryTools {
             (None, _) => svc.list_tags_paged(&list_params).await,
         }
         .map_err(map_read_error)?;
+        self.driver.remember_tags(&resp.data).await;
 
         let context = self.library_context(source, resp.library_version);
         let page = page_info(params.offset, resp.total_results, resp.data.len(), params.limit);

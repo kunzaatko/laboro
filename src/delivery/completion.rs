@@ -27,6 +27,14 @@ fn own_name(path: &str) -> &str {
     path.rsplit(" / ").next().unwrap_or(path)
 }
 
+pub(crate) fn tags(current: &OsStr) -> Vec<CompletionCandidate> {
+    let prefix = prefix(current);
+    library().map_or_else(Vec::new, |entries| {
+        let tags = entries.tags.into_iter().filter(|tag| tag.to_lowercase().starts_with(&prefix));
+        tags.map(CompletionCandidate::new).collect()
+    })
+}
+
 /// Collections for arguments that take keys only.
 pub(crate) fn collection_keys(current: &OsStr) -> Vec<CompletionCandidate> {
     library().map_or_else(Vec::new, |entries| keys(&entries.collections, &prefix(current)))

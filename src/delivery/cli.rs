@@ -56,7 +56,7 @@ const GLOBAL: &str = "Global Options";
 #[command(about = "Zotero research workflows over MCP, with a semantic index of your library's PDFs")]
 pub(crate) struct Cli {
     /// Configuration file (default: see `laboro config path`).
-    #[arg(long = "config", value_name = "PATH", global = true, help_heading = GLOBAL)]
+    #[arg(long = "config", value_name = "PATH", global = true, help_heading = GLOBAL, value_hint = clap::ValueHint::FilePath)]
     pub(crate) config: Option<std::path::PathBuf>,
     /// More logs on stderr: -v warnings, -vv info, -vvv debug, -vvvv trace.
     #[arg(short, long, action = clap::ArgAction::Count, global = true, help_heading = GLOBAL)]
@@ -210,7 +210,7 @@ pub(crate) struct ItemAddArgs {
     #[arg(long = "collection", value_name = "KEY", num_args = 1.., add = ArgValueCompleter::new(completion::collection_keys))]
     pub(crate) collections: Vec<String>,
     /// Tag the added items.
-    #[arg(long = "tag", value_name = "TAG", num_args = 1..)]
+    #[arg(long = "tag", value_name = "TAG", num_args = 1.., add = ArgValueCompleter::new(completion::tags))]
     pub(crate) tags: Vec<String>,
     /// Ignore cached translation server answers.
     #[arg(long)]
@@ -334,7 +334,7 @@ pub(crate) struct StatusArgs {
 #[derive(clap::Args, Debug)]
 pub(crate) struct EvalArgs {
     /// TOML file of `[[query]]` tables.
-    #[arg(long, value_name = "FILE")]
+    #[arg(long, value_name = "FILE", value_hint = clap::ValueHint::FilePath)]
     pub(crate) queries: std::path::PathBuf,
     /// Which queries to run.
     #[arg(long, value_enum, default_value_t)]

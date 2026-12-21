@@ -881,8 +881,19 @@ impl ZoteroDriver {
     /// Records listed items in the library map; `whole` when the whole library was listed.
     async fn remember_items(&self, parents: &[ResolvedParentItem], whole: bool) {
         if let Some(map) = self.library_map.clone() {
-            let items = crate::zotero::library_map::LibraryMap::items_of(parents);
-            let _ = tokio::task::spawn_blocking(move || map.record_items(items, whole)).await;
+            let listed = crate::zotero::library_map::Listed::of(parents);
+            let _ = tokio::task::spawn_blocking(move || map.record_items(listed, whole)).await;
+        }
+    }
+
+    /// Records listed tags (as the API returns them) in the library map.
+    pub(crate) async fn remember_tags<T: serde::Serialize>(&self, listed: &[T]) {
+        if let Some(map) = self.library_map.clone() {
+            let tags: Vec<String> = listed
+                .iter()
+                .filter_map(|tag| serde_json::to_value(tag).ok()?.get("tag")?.as_str().map(str::to_owned))
+                .collect();
+            let _ = tokio::task::spawn_blocking(move || map.record_tags(tags)).await;
         }
     }
 
