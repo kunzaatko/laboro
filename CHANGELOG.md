@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.22.0](https://github.com/kunzaatko/laboro/compare/v0.21.2...v0.22.0) - 2026-12-21
+
+### Features
+- *(cli)* Complete tags and file paths by [@kunzaatko](https://github.com/kunzaatko)
+- *(cli)* Complete items, collections, indexes and profiles by [@kunzaatko](https://github.com/kunzaatko)
+
+### Specifications
+- Archive library-completions
+
 ## [0.21.2](https://github.com/kunzaatko/laboro/compare/v0.21.1...v0.21.2) - 2026-12-21
 
 ### Features
