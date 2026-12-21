@@ -12,7 +12,9 @@
 
 use anyhow::Context as _;
 use clap::{CommandFactory as _, Parser, Subcommand};
+use clap_complete::engine::ArgValueCompleter;
 
+use super::completion;
 use super::mcp;
 use super::output::{self, Concurrency, ConfigSummary, Look, Reporter, Stream, Work, summary_table};
 use super::review;
@@ -54,7 +56,7 @@ const GLOBAL: &str = "Global Options";
 #[command(about = "Zotero research workflows over MCP, with a semantic index of your library's PDFs")]
 pub(crate) struct Cli {
     /// Configuration file (default: see `laboro config path`).
-    #[arg(long = "config", value_name = "PATH", global = true, help_heading = GLOBAL)]
+    #[arg(long = "config", value_name = "PATH", global = true, help_heading = GLOBAL, value_hint = clap::ValueHint::FilePath)]
     pub(crate) config: Option<std::path::PathBuf>,
     /// More logs on stderr: -v warnings, -vv info, -vvv debug, -vvvv trace.
     #[arg(short, long, action = clap::ArgAction::Count, global = true, help_heading = GLOBAL)]
@@ -101,7 +103,7 @@ pub(crate) struct McpArgs {
     pub(crate) bind: Option<std::net::SocketAddr>,
     /// Limit the server to this collection (key or unique name) and its subcollections;
     /// repeatable. Default: `LABORO_MCP_SCOPE` (comma-separated).
-    #[arg(long, value_name = "COLLECTION")]
+    #[arg(long, value_name = "COLLECTION", add = ArgValueCompleter::new(completion::collections))]
     pub(crate) scope: Vec<String>,
     #[command(flatten)]
     pub(crate) write_backend: WriteBackendArg,
@@ -205,10 +207,10 @@ pub(crate) struct ItemAddArgs {
     #[arg(long)]
     pub(crate) allow_duplicate: bool,
     /// Add the items to these collections (keys).
-    #[arg(long = "collection", value_name = "KEY", num_args = 1..)]
+    #[arg(long = "collection", value_name = "KEY", num_args = 1.., add = ArgValueCompleter::new(completion::collection_keys))]
     pub(crate) collections: Vec<String>,
     /// Tag the added items.
-    #[arg(long = "tag", value_name = "TAG", num_args = 1..)]
+    #[arg(long = "tag", value_name = "TAG", num_args = 1.., add = ArgValueCompleter::new(completion::tags))]
     pub(crate) tags: Vec<String>,
     /// Ignore cached translation server answers.
     #[arg(long)]
@@ -290,7 +292,7 @@ pub(crate) enum IndexCommand {
 #[derive(clap::Args, Debug, Default)]
 pub(crate) struct IndexNames {
     /// Only these indexes (default: all).
-    #[arg(long = "index", value_name = "NAME")]
+    #[arg(long = "index", value_name = "NAME", add = ArgValueCompleter::new(completion::indexes))]
     pub(crate) index: Vec<String>,
 }
 
@@ -300,7 +302,7 @@ pub(crate) struct SearchArgs {
     /// Query text.
     pub(crate) query: String,
     /// Retrieval profile (default: `[retrieval].default`).
-    #[arg(long, value_name = "NAME")]
+    #[arg(long, value_name = "NAME", add = ArgValueCompleter::new(completion::profiles))]
     pub(crate) profile: Option<String>,
     /// Hits to return.
     #[arg(long, default_value_t = 10, value_parser = clap::value_parser!(u64).range(1..=1000))]
@@ -332,7 +334,7 @@ pub(crate) struct StatusArgs {
 #[derive(clap::Args, Debug)]
 pub(crate) struct EvalArgs {
     /// TOML file of `[[query]]` tables.
-    #[arg(long, value_name = "FILE")]
+    #[arg(long, value_name = "FILE", value_hint = clap::ValueHint::FilePath)]
     pub(crate) queries: std::path::PathBuf,
     /// Which queries to run.
     #[arg(long, value_enum, default_value_t)]
@@ -341,7 +343,7 @@ pub(crate) struct EvalArgs {
     #[arg(long, default_value_t = eval::DEFAULT_LIMIT, value_parser = clap::value_parser!(u64).range(1..=1000))]
     pub(crate) limit: u64,
     /// Profiles to measure (default: `[retrieval].default`).
-    #[arg(long, value_name = "NAME", conflicts_with = "all_profiles")]
+    #[arg(long, value_name = "NAME", conflicts_with = "all_profiles", add = ArgValueCompleter::new(completion::profiles))]
     pub(crate) profile: Vec<String>,
     /// Measure every profile.
     #[arg(long)]
@@ -392,10 +394,10 @@ pub(crate) struct IndexSelectors {
 #[derive(clap::Args, Debug)]
 pub(crate) struct IndexScope {
     /// Collections, with subcollections, by name or key.
-    #[arg(long = "collection", value_name = "NAME_OR_KEY", num_args = 1..)]
+    #[arg(long = "collection", value_name = "NAME_OR_KEY", num_args = 1.., add = ArgValueCompleter::new(completion::collections))]
     pub(crate) collection: Vec<String>,
     /// Items by key, citation key or exact title.
-    #[arg(long = "item", value_name = "TITLE_OR_KEY", num_args = 1..)]
+    #[arg(long = "item", value_name = "TITLE_OR_KEY", num_args = 1.., add = ArgValueCompleter::new(completion::items))]
     pub(crate) item: Vec<String>,
     /// The whole library.
     #[arg(long)]
@@ -1156,7 +1158,9 @@ fn exit_code(failed: bool) -> std::process::ExitCode {
 async fn zotero_driver(resolved: &ResolvedConfig) -> anyhow::Result<ZoteroDriver> {
     use secrecy::ExposeSecret;
     let secret = resolved.zotero_api_key()?.map(|secret| secret.expose_secret().to_owned());
-    Ok(ZoteroDriver::new(&resolved.zotero_capability_value(secret), TransportEnablement::all()).await?)
+    Ok(ZoteroDriver::new(&resolved.zotero_capability_value(secret), TransportEnablement::all())
+        .await?
+        .with_library_map(&resolved.storage().cache_dir))
 }
 
 pub(super) async fn extract_service(

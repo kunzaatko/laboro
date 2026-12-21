@@ -12,6 +12,7 @@
 //! integration layer may depend on delivery.
 
 pub(crate) mod cli;
+mod completion;
 pub(crate) mod mcp;
 mod meter;
 pub(crate) mod output;
