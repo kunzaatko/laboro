@@ -21,6 +21,7 @@ mod format;
 mod retry;
 mod semantic;
 mod text;
+mod theme;
 mod zotero;
 
 /// Narrow public facade for the MCP server surface.

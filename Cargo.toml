@@ -227,6 +227,11 @@ comfy-table = { version = "8", features = ["custom_styling"] }
 # NO_COLOR detection. Already in the tree through indicatif and comfy-table (readable-output).
 console = "0.16"
 
+# Whether the terminal's background is light (OSC 11 query, Unix and Windows), so secondary text
+# and fading lines stay readable there; dim text is faint on a light background. A reliable query
+# (no hang on terminals that do not answer) is more than a small hand-written one.
+terminal-colorsaurus = "1"
+
 # Number scales and thousands separators for text output (`1.3K tokens`, `19.5 MiB`); Laboro
 # rounds before formatting (`crate::format`). Small, no dependencies (readable-output).
 numfmt = "1.2"

@@ -12,7 +12,9 @@ as one JSON value on stdout: `config path`, `index extract`, `index sync`,
 `item enrich`, `item list` and `usage`, dry runs included.
 
 On a terminal with colours, `http(s)://` and `zotero://` URLs are clickable
-links (OSC 8). Terminals without support show them as plain text.
+links (OSC 8). Terminals without support show them as plain text. Laboro asks
+the terminal for its background colour once: on a light one, secondary text is
+a mid grey instead of dimmed.
 
 | Status | Meaning |
 | --- | --- |

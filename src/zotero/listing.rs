@@ -166,7 +166,7 @@ pub(crate) fn table(items: &[Value], width: usize) -> Vec<String> {
     let mut lines = vec![render(HEADERS, &|_, cell| console::style(cell).bold().to_string())];
     lines.extend(rows.iter().map(|row| {
         render(row.each_ref().map(String::as_str), &|column, cell| match column {
-            KEY => console::style(cell).dim().to_string(),
+            KEY => crate::theme::muted().apply_to(cell).to_string(),
             TITLE => console::style(cell).italic().to_string(),
             _ => cell.to_owned(),
         })

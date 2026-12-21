@@ -904,7 +904,7 @@ fn render_hits(hits: &[SearchHit], look: Look, width: Option<usize>) -> String {
         .into_iter()
         .flatten()
         .collect();
-        lines.push(fit(format!("{indent}{}", look.paint(&meta.join(" · "), Style::new().dim()))));
+        lines.push(fit(format!("{indent}{}", look.paint(&meta.join(" · "), crate::theme::muted()))));
         if !hit.heading_path.is_empty() {
             lines.push(fit(format!("{indent}{}", safe_text(&hit.heading_path.join(" › ")))));
         }
@@ -921,7 +921,7 @@ fn render_hits(hits: &[SearchHit], look: Look, width: Option<usize>) -> String {
                     format!("{kind} {}", safe_text(&element.labels.join(", "))).trim_end().to_owned()
                 })
                 .collect();
-            lines.push(fit(format!("{indent}{} {}", look.paint("matched", Style::new().dim()), matched.join("; "))));
+            lines.push(fit(format!("{indent}{} {}", look.paint("matched", crate::theme::muted()), matched.join("; "))));
         }
         let text = hit.text.as_deref().or(hit.abstract_note.as_deref()).unwrap_or_default();
         let words = safe_text(text).split_whitespace().collect::<Vec<_>>().join(" ");
@@ -929,7 +929,7 @@ fn render_hits(hits: &[SearchHit], look: Look, width: Option<usize>) -> String {
         if words.chars().count() > EXCERPT_CHARS {
             excerpt = format!("{}…", excerpt.trim_end());
         }
-        let bar = look.paint("│", Style::new().dim());
+        let bar = look.paint("│", crate::theme::muted());
         let room = width.map(|width| width.saturating_sub(indent.len() + 2));
         for line in wrap(&excerpt, room) {
             lines.push(format!("{indent}{bar} {}", look.paint(line, Style::new().italic())));

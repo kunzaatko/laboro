@@ -163,7 +163,7 @@ impl Outcome {
 
 /// `+2 applied  ~1 partial  -1 declined  8 left`, the signs coloured.
 pub(super) fn tally_line(applied: usize, partial: usize, declined: usize, left: usize, look: Look) -> String {
-    let dim = Style::new().dim();
+    let dim = crate::theme::muted();
     let count = |change, sign: &str, count: usize, word: &str| {
         format!(
             "{}{}",
@@ -272,7 +272,7 @@ impl Checklist {
                 line
             });
         }
-        lines.push(look.paint(&fit(LIST_HELP, width), Style::new().dim()));
+        lines.push(look.paint(&fit(LIST_HELP, width), crate::theme::muted()));
         lines
     }
 }
@@ -327,7 +327,7 @@ impl Prompt {
         let outcome = Outcome::of(result, &decision) as usize;
         self.tally[outcome].fetch_add(1, Ordering::Relaxed);
         if matches!(decision, Decision::Apply(_)) {
-            self.term.write_str(&self.look.paint("writing…", Style::new().dim()))?;
+            self.term.write_str(&self.look.paint("writing…", crate::theme::muted()))?;
             self.term.flush()?;
             self.writing.store(true, Ordering::Relaxed);
         }
@@ -356,7 +356,7 @@ impl Prompt {
                 Some(Answer::Help) => {
                     if !lines.last().is_some_and(|line| line.contains(HELP)) {
                         self.clear(rows)?;
-                        lines.push(self.look.paint(&fit(HELP, self.width()), Style::new().dim()));
+                        lines.push(self.look.paint(&fit(HELP, self.width()), crate::theme::muted()));
                         rows = self.draw(&lines, PROMPT)?;
                     }
                     continue;

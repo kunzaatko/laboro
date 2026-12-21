@@ -111,10 +111,10 @@ pub(crate) enum Stream {
 }
 
 impl Stream {
-    fn style<D>(self, value: D) -> console::StyledObject<D> {
+    fn style<D>(self, style: Style, value: D) -> console::StyledObject<D> {
         match self {
-            Self::Stdout => console::style(value),
-            Self::Stderr => console::style(value).for_stderr(),
+            Self::Stdout => style.apply_to(value),
+            Self::Stderr => style.for_stderr().apply_to(value),
         }
     }
 
@@ -140,7 +140,7 @@ impl Stream {
 
 /// A report or section title: bold on a colour terminal.
 pub(crate) fn title(text: &str, stream: Stream) -> String {
-    stream.style(text).bold().to_string()
+    stream.style(Style::new().bold(), text).to_string()
 }
 
 /// An estimated value: `≈ $1.20`, `≈ 12 p`, the `≈` dim on a colour terminal. Measured and recorded
@@ -151,7 +151,7 @@ pub(crate) fn approx(value: &str, stream: Stream) -> String {
 
 /// [`approx`] in `look`: the live display's estimates.
 fn approx_in(value: &str, look: Look) -> String {
-    format!("{} {value}", look.paint("≈", Style::new().dim()))
+    format!("{} {value}", look.paint("≈", crate::theme::muted()))
 }
 
 /// The colour of a change: `+` green, `~` yellow, `-` and `!` red, `=` dim.
@@ -160,7 +160,7 @@ pub(super) fn change_style(change: Change) -> Style {
         Change::Add => Style::new().green(),
         Change::Modify => Style::new().yellow(),
         Change::Delete | Change::Fail => Style::new().red(),
-        Change::Same => Style::new().dim(),
+        Change::Same => crate::theme::muted(),
     }
 }
 
@@ -243,7 +243,7 @@ fn level_marker(level: Level, look: Look) -> String {
     match level {
         Level::Error => look.paint("error:", Style::new().red().bold()),
         Level::Warning => look.paint("warning:", Style::new().yellow().bold()),
-        Level::Note => look.paint("note:", Style::new().dim()),
+        Level::Note => look.paint("note:", crate::theme::muted()),
     }
 }
 
@@ -300,8 +300,8 @@ where
             tracing::Level::ERROR => level_marker(Level::Error, look),
             tracing::Level::WARN => level_marker(Level::Warning, look),
             tracing::Level::INFO => level_marker(Level::Note, look),
-            tracing::Level::DEBUG => look.paint("debug:", Style::new().dim()),
-            tracing::Level::TRACE => look.paint("trace:", Style::new().dim()),
+            tracing::Level::DEBUG => look.paint("debug:", crate::theme::muted()),
+            tracing::Level::TRACE => look.paint("trace:", crate::theme::muted()),
         };
         write!(writer, "{marker} ")?;
         context.field_format().format_fields(writer.by_ref(), event)?;
@@ -665,11 +665,11 @@ pub(crate) fn key_values(rows: &[(&str, String)], stream: Stream) -> String {
         let mut lines = value.split('\n');
         match lines.next() {
             Some(first) if !first.is_empty() => {
-                let label = stream.style(format!("{label:<width$}")).dim();
+                let label = stream.style(crate::theme::muted(), format!("{label:<width$}"));
                 let _ = writeln!(out, "  {label}  {first}");
             }
             _ => {
-                let _ = writeln!(out, "  {}", stream.style(label).dim());
+                let _ = writeln!(out, "  {}", stream.style(crate::theme::muted(), label));
             }
         }
         for line in lines {
@@ -928,7 +928,7 @@ fn terminal_size() -> (usize, usize) {
 }
 
 /// How lines are styled: colours (off with `NO_COLOR` or off a terminal) and the 256-colour greys
-/// a finished line fades through.
+/// a finished line fades through, towards the terminal's background.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Look {
     colors: bool,
@@ -975,11 +975,9 @@ impl Look {
 
     fn stderr() -> Self {
         let colors = stderr_colors();
-        let var = |name: &str| std::env::var(name).unwrap_or_default();
-        let greys = matches!(var("COLORTERM").as_str(), "truecolor" | "24bit") || var("TERM").contains("256");
         Self {
             colors,
-            greys: colors && greys,
+            greys: colors && crate::theme::greys(),
         }
     }
 
@@ -1040,7 +1038,7 @@ fn stage_head(stage: &StageView, work: &Work, phase: usize, look: Look) -> Strin
     // An estimated total reads `20/≈1.8K`; the padding counts what the terminal shows.
     let (done, total) = (count(stage.done), count(stage.total));
     let approx = if stage.estimated {
-        look.paint("≈", Style::new().dim())
+        look.paint("≈", crate::theme::muted())
     } else {
         String::new()
     };
@@ -1057,7 +1055,7 @@ fn stage_head(stage: &StageView, work: &Work, phase: usize, look: Look) -> Strin
             (look.paint(&SPINNER[phase % SPINNER.len()].to_string(), Style::new().fg(colour)), format!("{label:>7}"))
         }
         Activity::Waiting => {
-            (look.paint("·", Style::new().dim()), look.paint(&format!("{label:>7}"), Style::new().dim()))
+            (look.paint("·", crate::theme::muted()), look.paint(&format!("{label:>7}"), crate::theme::muted()))
         }
         Activity::Done => (look.paint("✓", Style::new().green()), format!("{label:>7}")),
     };
@@ -1070,7 +1068,7 @@ fn spent(spend: Spend, look: Look) -> String {
     let text = match (spend.priced, spend.unpriced) {
         (priced, false) => crate::format::usd(Some(priced)),
         (0.0, true) => "unpriced".to_owned(),
-        (priced, true) => format!("{} {}", look.paint("≥", Style::new().dim()), crate::format::usd(Some(priced))),
+        (priced, true) => format!("{} {}", look.paint("≥", crate::theme::muted()), crate::format::usd(Some(priced))),
     };
     let width = console::measure_text_width(&text);
     format!("{:pad$}{text}", "", pad = COST_WIDTH.saturating_sub(width))
@@ -1144,7 +1142,7 @@ fn stage_text(target: &Target, look: Look) -> String {
                 Lane::Embed => ("embedding", "embedded"),
             };
             match state {
-                StageState::Extracting(ExtractPhase::Queued) => look.paint("queued", Style::new().dim()),
+                StageState::Extracting(ExtractPhase::Queued) => look.paint("queued", crate::theme::muted()),
                 StageState::Extracting(phase) => {
                     let doing = match phase {
                         ExtractPhase::Uploading => "uploading",
@@ -1420,25 +1418,22 @@ impl Live {
         };
         let mut lines: Vec<String> = shown[..visible]
             .iter()
-            .map(|target| {
-                match fading(target, now) {
-                    None => item_line(target, now, self.frame, width, self.look),
-                    Some(fade) => {
-                        let line = item_line(target, now, self.frame, width, Look::PLAIN);
-                        if self.look.greys {
-                            // From light grey towards the dark end of the 256-colour grey ramp.
-                            let grey = 252 - (fade * 16.0).round() as u8;
-                            self.look.paint(&line, Style::new().color256(grey))
-                        } else {
-                            self.look.paint(&line, Style::new().dim())
-                        }
+            .map(|target| match fading(target, now) {
+                None => item_line(target, now, self.frame, width, self.look),
+                Some(fade) => {
+                    let line = item_line(target, now, self.frame, width, Look::PLAIN);
+                    if self.look.greys {
+                        let grey = crate::theme::fading_grey(fade);
+                        self.look.paint(&line, Style::new().color256(grey))
+                    } else {
+                        self.look.paint(&line, crate::theme::muted())
                     }
                 }
             })
             .collect();
         if shown.len() > visible {
             let more = format!("  +{} more", count((shown.len() - visible) as u64));
-            lines.push(self.look.paint(&more, Style::new().dim()));
+            lines.push(self.look.paint(&more, crate::theme::muted()));
         }
         lines
     }
@@ -1710,7 +1705,7 @@ mod tests {
             change: Change::Same,
             ..row
         };
-        assert_eq!(render_row(&unchanged, COLOURS, None), COLOURS.paint(&unchanged.to_string(), Style::new().dim()));
+        assert_eq!(render_row(&unchanged, COLOURS, None), COLOURS.paint(&unchanged.to_string(), crate::theme::muted()));
     }
 
     #[test]
