@@ -72,14 +72,6 @@ Check the installation:
 laboro --help
 ```
 
-!!! tip "Upgrading from `zotero-mcp`"
-
-    Laboro was called `zotero-mcp` before version 0.3. Move your configuration
-    file to one of the [configuration paths](configuration.md#where-laboro-looks),
-    move the cache from `~/Library/Caches/dev.zotero-mcp.zotero-mcp/zotero-mcp`
-    to `~/Library/Caches/laboro` so parsed PDFs are not parsed again, and change
-    `zotero-mcp mcp` to `laboro mcp` in your MCP client configuration.
-
 ## Start Qdrant and MinerU
 
 ### With the services pod
