@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.19.1](https://github.com/kunzaatko/laboro/compare/v0.19.0...v0.19.1) - 2026-12-21
+
+### Features
+- *(index)* List every removal and link the Qdrant dashboard by [@kunzaatko](https://github.com/kunzaatko)
+
 ## [0.19.0](https://github.com/kunzaatko/laboro/compare/v0.18.3...v0.19.0) - 2026-12-21
 
 ### Features
