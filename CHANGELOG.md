@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.18.4](https://github.com/kunzaatko/laboro/compare/v0.18.3...v0.18.4) - 2026-12-21
+
+### Features
+- *(cli)* Print search hits as readable blocks by [@kunzaatko](https://github.com/kunzaatko)
+- *(cli)* Print URLs as clickable terminal hyperlinks by [@kunzaatko](https://github.com/kunzaatko)
+
+### Bug Fixes
+- *(mcp)* Back off on rate limits and report tool failures honestly by [@kunzaatko](https://github.com/kunzaatko)
+
+### Documentation
+- *(getting-started)* Remove zotero-mcp upgrade guidance by [@kunzaatko](https://github.com/kunzaatko)
+
 ## [0.18.3](https://github.com/kunzaatko/laboro/compare/v0.18.2...v0.18.3) - 2026-12-20
 
 ### Features
