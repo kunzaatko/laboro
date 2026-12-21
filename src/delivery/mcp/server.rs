@@ -66,6 +66,7 @@ pub(crate) async fn serve(
             write_backend.unwrap_or(resolved.zotero_write_backend()),
         )
         .with_documents(DocumentStore::new(&resolved.storage().cache_dir, &resolved.mineru()))
+        .with_library_map(&resolved.storage().cache_dir)
         .with_max_response_chars(mcp.max_response_chars);
     if !scope.is_empty() {
         service = service.scoped(scope).await?;

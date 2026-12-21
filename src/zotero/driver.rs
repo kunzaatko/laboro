@@ -661,6 +661,8 @@ pub struct ZoteroDriver {
     write_backend: WriteBackend,
     /// Whether a local write may show Zotero's authorization prompt (the live tests never do).
     local_prompt: bool,
+    /// Where listings are remembered for shell completion, when the caller keeps a map.
+    library_map: Option<crate::zotero::library_map::LibraryMap>,
 }
 
 // Not derived: it shows which transports are available, not the services and key store.
@@ -800,6 +802,7 @@ impl ZoteroDriver {
             local_keys: None,
             write_backend: WriteBackend::Auto,
             local_prompt: true,
+            library_map: None,
         })
     }
 
@@ -866,6 +869,30 @@ impl ZoteroDriver {
     pub(crate) fn without_local_prompt(mut self) -> Self {
         self.local_prompt = false;
         self
+    }
+
+    /// Remembers every listing of the library's items and collections in the library map under
+    /// `cache_dir`, for shell completion.
+    pub(crate) fn with_library_map(mut self, cache_dir: &std::path::Path) -> Self {
+        self.library_map = Some(crate::zotero::library_map::LibraryMap::new(cache_dir, self.library));
+        self
+    }
+
+    /// Records listed items in the library map; `whole` when the whole library was listed.
+    async fn remember_items(&self, parents: &[ResolvedParentItem], whole: bool) {
+        if let Some(map) = self.library_map.clone() {
+            let items = crate::zotero::library_map::LibraryMap::items_of(parents);
+            let _ = tokio::task::spawn_blocking(move || map.record_items(items, whole)).await;
+        }
+    }
+
+    /// Records every collection of the library, as listed, in the library map.
+    pub(crate) async fn remember_collections<T: serde::Serialize>(&self, listed: &[T]) {
+        if let Some(map) = self.library_map.clone() {
+            let listed: Vec<serde_json::Value> =
+                listed.iter().filter_map(|collection| serde_json::to_value(collection).ok()).collect();
+            let _ = tokio::task::spawn_blocking(move || map.record_collections(&listed)).await;
+        }
     }
 
     /// Why the local API cannot be tried for writes, before any request.
@@ -1011,6 +1038,12 @@ impl ZoteroDriver {
         &self,
         selector: &ItemSelector,
     ) -> Result<ResolvedParentItem, IndexingSourceError> {
+        let parent = self.read_parent(selector).await?;
+        self.remember_items(std::slice::from_ref(&parent), false).await;
+        Ok(parent)
+    }
+
+    async fn read_parent(&self, selector: &ItemSelector) -> Result<ResolvedParentItem, IndexingSourceError> {
         local_first!(self, service => service.resolve_parent_item(selector).await)
     }
 
@@ -1020,6 +1053,14 @@ impl ZoteroDriver {
         &self,
         keys: &[String],
     ) -> Result<Vec<ParentKeyResolution>, IndexingSourceError> {
+        let results = self.read_parent_keys(keys).await?;
+        let parents: Vec<ResolvedParentItem> =
+            results.iter().filter_map(|(_, result)| result.as_ref().ok().cloned()).collect();
+        self.remember_items(&parents, false).await;
+        Ok(results)
+    }
+
+    async fn read_parent_keys(&self, keys: &[String]) -> Result<Vec<ParentKeyResolution>, IndexingSourceError> {
         let mut results = match (&self.local, &self.remote) {
             (Some(local), remote) => match local.resolve_parent_keys(keys).await {
                 Ok(results) => results,
@@ -1062,12 +1103,39 @@ impl ZoteroDriver {
 
     /// Resolves every parent reachable from the collection with this key or unique name.
     pub(crate) async fn collection_parents(&self, name: &str) -> Result<Vec<ResolvedParentItem>, IndexingSourceError> {
-        local_first!(self, service => service.resolve_collection_parents_by_name(name).await)
+        let (parents, collections) = self.collection_listing(name).await?;
+        self.remember_collections(&collections).await;
+        self.remember_items(&parents, false).await;
+        Ok(parents)
     }
 
-    /// Enumerates every top-level parent item of the library.
+    async fn collection_listing(
+        &self,
+        name: &str,
+    ) -> Result<(Vec<ResolvedParentItem>, Vec<zotero_web::types::Collection>), IndexingSourceError> {
+        local_first!(self, service => service.resolve_collection_listing(name).await)
+    }
+
+    /// Enumerates every top-level parent item of the library. With a library map, the collections
+    /// are listed too, so completion knows them.
     pub(crate) async fn all_parents(&self) -> Result<Vec<ResolvedParentItem>, IndexingSourceError> {
+        let parents = self.read_all_parents().await?;
+        if self.library_map.is_some() {
+            self.remember_items(&parents, true).await;
+            match self.listed_collections().await {
+                Ok(collections) => self.remember_collections(&collections).await,
+                Err(error) => tracing::debug!(%error, "collections not listed for the library map"),
+            }
+        }
+        Ok(parents)
+    }
+
+    async fn read_all_parents(&self) -> Result<Vec<ResolvedParentItem>, IndexingSourceError> {
         local_first!(self, service => service.resolve_all_parent_items().await)
+    }
+
+    async fn listed_collections(&self) -> Result<Vec<zotero_web::types::Collection>, IndexingSourceError> {
+        local_first!(self, service => service.list_all_collections(false).await)
     }
 
     /// Keys of the items in Zotero's trash, including the children of trashed parents.

@@ -152,6 +152,12 @@ impl ZoteroLibraryTools {
         self
     }
 
+    /// Remembers the library's listings in the library map under `cache_dir`, for shell completion.
+    pub(crate) fn with_library_map(mut self, cache_dir: &std::path::Path) -> Self {
+        self.driver = self.driver.with_library_map(cache_dir);
+        self
+    }
+
     /// Enables the document content resources over the MinerU result cache.
     pub(crate) fn with_documents(mut self, documents: DocumentStore) -> Self {
         self.documents = Some(documents);
@@ -603,6 +609,7 @@ impl ZoteroLibraryTools {
         let svc = self.read_service()?;
         let source = svc.source_label();
         let mut listed = svc.list_all_collections(params.include_trashed).await.map_err(map_read_error)?;
+        self.driver.remember_collections(&listed).await;
         let scope = self.scope_set().await?;
         if let Some(set) = scope.as_deref() {
             listed.retain(|collection| set.has_collection(&collection.key));

@@ -205,13 +205,23 @@ where
     }
 
     /// Resolves a collection key or exact name (a key wins) and traverses its descendants.
+    #[cfg(test)]
     pub(crate) async fn resolve_collection_parents_by_name(
         &self,
         name: &str,
     ) -> Result<Vec<ResolvedParentItem>, IndexingSourceError> {
+        Ok(self.resolve_collection_listing(name).await?.0)
+    }
+
+    /// [`Self::resolve_collection_parents_by_name`], with every collection it listed.
+    pub(crate) async fn resolve_collection_listing(
+        &self,
+        name: &str,
+    ) -> Result<(Vec<ResolvedParentItem>, Vec<types::Collection>), IndexingSourceError> {
         let collections = self.list_all_collections(false).await?;
         let root = collection_key(&collections, name)?.to_owned();
-        self.collection_parents_in(&collections, std::slice::from_ref(&root)).await
+        let parents = self.collection_parents_in(&collections, std::slice::from_ref(&root)).await?;
+        Ok((parents, collections))
     }
 
     /// Enumerates all top-level parent items through ordinary pagination.
