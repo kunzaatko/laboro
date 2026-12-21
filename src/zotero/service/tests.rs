@@ -344,8 +344,8 @@ async fn item_operations_keep_type_specific_fields() {
         then.status(200).header(LAST_MODIFIED_VERSION_HEADER, "5").json_body_obj(&response);
     });
     let fields = serde_json::json!({"DOI": "10.1000/abc", "volume": "7", "extra": "x"});
-    // `false` detaches an attachment or note from its parent.
-    let detach = serde_json::json!({"parentItem": false});
+    // `false` detaches an attachment or note from its parent; empty lists clear tags and collections.
+    let detach = serde_json::json!({"parentItem": false, "tags": [], "collections": []});
     let detached = server.mock(|when, then| {
         when.method(PATCH).path("/users/0/items/CHILDAB2").json_body(detach.clone());
         then.status(204).header(LAST_MODIFIED_VERSION_HEADER, "8");
