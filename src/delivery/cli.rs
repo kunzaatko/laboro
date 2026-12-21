@@ -14,7 +14,7 @@ use anyhow::Context as _;
 use clap::{CommandFactory as _, Parser, Subcommand};
 
 use super::mcp;
-use super::output::{self, Concurrency, ConfigSummary, Reporter, Stream, Work, summary_table};
+use super::output::{self, Concurrency, ConfigSummary, Look, Reporter, Stream, Work, summary_table};
 use super::review;
 use super::status;
 use super::usage as spend;
@@ -43,6 +43,7 @@ use crate::zotero::translation::operation::{
     self, EnrichRequest, EnrichResult, EnrichStatus, EnrichTarget, LookupRequest, LookupResult, LookupStatus,
     PdfReport, PdfStatus, Phase, Report,
 };
+use console::Style;
 
 /// The help heading of the options every command takes.
 const GLOBAL: &str = "Global Options";
@@ -753,9 +754,9 @@ async fn run_index_search(source: ConfigSource, args: SearchArgs) -> anyhow::Res
         }
         println!("{}", serde_json::to_string_pretty(&output)?);
     } else {
-        print!("{}", render_hits(&searched.hits));
+        print!("{}", render_hits(&searched.hits, Stream::Stdout.look(), Stream::Stdout.width()));
         if let Some(abstention) = &abstention {
-            println!("{abstention}");
+            println!("{}", output::log(Level::Note, abstention, Stream::Stdout));
         }
         if !output::quiet() {
             eprintln!(
@@ -772,31 +773,46 @@ async fn run_index_search(source: ConfigSource, args: SearchArgs) -> anyhow::Res
 /// Hit excerpts shorter than this are printed whole.
 const EXCERPT_CHARS: usize = 240;
 
-/// One block per hit: rank, score, level and item, then pages and links, then a text excerpt.
-fn render_hits(hits: &[SearchHit]) -> String {
-    let mut out = String::new();
+/// One block per hit, separated by blank lines: the rank and title (bold), a dim line with the item
+/// key, level, score, first creator and pages, the section, the link, the matched elements, and the
+/// excerpt in italics behind a bar. Lines are cut to `width` and the excerpt is wrapped to it.
+fn render_hits(hits: &[SearchHit], look: Look, width: Option<usize>) -> String {
+    let rank_width = hits.len().to_string().len();
+    let indent = " ".repeat(rank_width + 2);
+    let fit = |line: String| match width {
+        Some(width) => console::truncate_str(&line, width, "…").into_owned(),
+        None => line,
+    };
+    let mut blocks = Vec::new();
     for (rank, hit) in hits.iter().enumerate() {
+        let mut lines = Vec::new();
         let title = safe_text(hit.title.as_deref().unwrap_or("(untitled)"));
-        let year = hit.year.map_or_else(String::new, |year| format!(" ({year})"));
-        out.push_str(&format!(
-            "{:>3}. {:.4}  {}  [{}] {title}{year}\n",
-            rank + 1,
-            hit.score,
-            hit.level.as_str(),
-            hit.item_key
-        ));
-        if !hit.pages.is_empty() {
-            let pages: Vec<String> = hit.pages.iter().map(u64::to_string).collect();
-            let section = if hit.heading_path.is_empty() {
-                String::new()
-            } else {
-                format!(", {}", safe_text(&hit.heading_path.join(" > ")))
-            };
-            out.push_str(&format!("     pages {}{section}\n", pages.join(", ")));
+        let rank = look.paint(&format!("{:>rank_width$}.", rank + 1), Style::new().bold());
+        lines.push(fit(format!("{rank} {}", look.paint(&title, Style::new().bold()))));
+        // `Last et al. 2006`: the first creator's last name.
+        let last_name = |name: &str| safe_text(name.split(',').next().unwrap_or(name).trim());
+        let creators = match hit.creators.as_slice() {
+            [] => None,
+            [one] => Some(last_name(one)),
+            [first, ..] => Some(format!("{} et al.", last_name(first))),
+        };
+        let byline = [creators, hit.year.map(|year| year.to_string())].into_iter().flatten().collect::<Vec<_>>();
+        let meta: Vec<String> = [
+            (!byline.is_empty()).then(|| byline.join(" ")),
+            pages_text(&hit.pages),
+            Some(hit.item_key.clone()),
+            Some(format!("{} {:.4}", hit.level.as_str(), hit.score)),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        lines.push(fit(format!("{indent}{}", look.paint(&meta.join(" · "), Style::new().dim()))));
+        if !hit.heading_path.is_empty() {
+            lines.push(fit(format!("{indent}{}", safe_text(&hit.heading_path.join(" › ")))));
         }
         if let Some(links) = &hit.links {
             let link = links.pages.first().unwrap_or(&links.item);
-            out.push_str(&format!("     {}\n", Stream::Stdout.look().linkify(link)));
+            lines.push(fit(format!("{indent}{}", look.linkify(link))));
         }
         if !hit.matched.is_empty() {
             let matched: Vec<String> = hit
@@ -807,19 +823,61 @@ fn render_hits(hits: &[SearchHit]) -> String {
                     format!("{kind} {}", safe_text(&element.labels.join(", "))).trim_end().to_owned()
                 })
                 .collect();
-            out.push_str(&format!("     matched {}\n", matched.join("; ")));
+            lines.push(fit(format!("{indent}{} {}", look.paint("matched", Style::new().dim()), matched.join("; "))));
         }
         let text = hit.text.as_deref().or(hit.abstract_note.as_deref()).unwrap_or_default();
-        let mut excerpt: String = safe_text(text).chars().take(EXCERPT_CHARS).collect();
-        if text.chars().count() > EXCERPT_CHARS {
-            excerpt.push_str("...");
+        let words = safe_text(text).split_whitespace().collect::<Vec<_>>().join(" ");
+        let mut excerpt: String = words.chars().take(EXCERPT_CHARS).collect();
+        if words.chars().count() > EXCERPT_CHARS {
+            excerpt = format!("{}…", excerpt.trim_end());
         }
-        if !excerpt.is_empty() {
-            out.push_str(&format!("     {excerpt}\n"));
+        let bar = look.paint("│", Style::new().dim());
+        let room = width.map(|width| width.saturating_sub(indent.len() + 2));
+        for line in wrap(&excerpt, room) {
+            lines.push(format!("{indent}{bar} {}", look.paint(line, Style::new().italic())));
         }
-        out.push('\n');
+        blocks.push(lines.join("\n"));
     }
-    out
+    blocks.into_iter().map(|block| format!("{block}\n")).collect::<Vec<_>>().join("\n")
+}
+
+/// `p. 4`, `pp. 4–6` for a run of pages, `pp. 4, 7` otherwise; `None` without pages.
+fn pages_text(pages: &[u64]) -> Option<String> {
+    match pages {
+        [] => None,
+        [page] => Some(format!("p. {page}")),
+        [first, .., last] if pages.windows(2).all(|pair| pair[1] == pair[0] + 1) => Some(format!("pp. {first}–{last}")),
+        _ => Some(format!("pp. {}", pages.iter().map(u64::to_string).collect::<Vec<_>>().join(", "))),
+    }
+}
+
+/// `text` in lines of at most `width` characters, broken between words (a longer word is split);
+/// one line without a width.
+fn wrap(text: &str, width: Option<usize>) -> Vec<&str> {
+    let Some(width) = width.filter(|width| *width > 0) else {
+        return if text.is_empty() {
+            Vec::new()
+        } else {
+            vec![text]
+        };
+    };
+    let mut lines = Vec::new();
+    let mut rest = text.trim();
+    while !rest.is_empty() {
+        let end = rest.char_indices().nth(width).map_or(rest.len(), |(at, _)| at);
+        if end == rest.len() {
+            lines.push(rest);
+            break;
+        }
+        let cut = if rest[end..].starts_with(' ') {
+            end
+        } else {
+            rest[..end].rfind(' ').filter(|at| *at > 0).unwrap_or(end)
+        };
+        lines.push(rest[..cut].trim_end());
+        rest = rest[cut..].trim_start();
+    }
+    lines
 }
 
 /// `index status`: report the configuration, Qdrant, coverage and caches; exit 1 if a section failed.
@@ -1768,6 +1826,88 @@ mod reference {
 mod delivery_contract_tests {
     use super::*;
     use crate::semantic::extract::TargetRow;
+
+    fn search_hit(level: crate::semantic::profiles::Level, text: &str) -> SearchHit {
+        SearchHit {
+            links: None,
+            score: 0.81234,
+            level,
+            item_key: "ABCD2345".into(),
+            title: Some("Can History Be Open Source?".into()),
+            creators: vec!["Rosenzweig, Roy".into(), "Cohen, Dan".into()],
+            year: Some(2006),
+            item_type: None,
+            abstract_note: None,
+            attachment_key: None,
+            heading_path: Vec::new(),
+            pages: Vec::new(),
+            text: Some(text.into()),
+            matched: Vec::new(),
+            resources: Vec::new(),
+            section: None,
+            attachments: Vec::new(),
+            attachment_md5: None,
+            references: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn search_hits_render_as_blocks_fitted_to_the_width() {
+        use crate::semantic::profiles::Level;
+        let mut chunk = search_hit(
+            Level::Chunk,
+            "History is written by many hands,\nand the excerpt of a passage is wrapped to the width of the terminal.",
+        );
+        chunk.heading_path = vec!["3 Methods".into(), "3.2 Reconstruction".into()];
+        chunk.pages = vec![117, 118];
+        chunk.links = Some(crate::semantic::search::HitLinks {
+            item: "zotero://select/library/items/ABCD2345".into(),
+            pdf: None,
+            pages: vec!["zotero://open-pdf/library/items/PDFKEY01?page=117".into()],
+        });
+        chunk.matched = vec![crate::semantic::search::MatchedElement {
+            kind: crate::semantic::mineru::references::RefKind::Figure,
+            labels: vec!["3".into()],
+            content: String::new(),
+            description: None,
+            page: 117,
+            image: None,
+        }];
+        let mut document = search_hit(Level::Document, "");
+        document.text = None;
+        document.abstract_note = Some("A short abstract.".into());
+        document.creators.truncate(1);
+        let styled = render_hits(&[chunk.clone(), document.clone()], Look::COLOURS, Some(60));
+        let italic = console::style("A short abstract.").italic().force_styling(true).to_string();
+        assert!(styled.contains(&italic), "the excerpt is italic: {styled:?}");
+        let bold = console::style("Can History Be Open Source?").bold().force_styling(true).to_string();
+        assert!(styled.contains(&bold), "the title is bold: {styled:?}");
+        insta::assert_snapshot!(render_hits(&[chunk, document], Look::PLAIN, Some(60)), @"
+        1. Can History Be Open Source?
+           Rosenzweig et al. 2006 · pp. 117–118 · ABCD2345 · chunk …
+           3 Methods › 3.2 Reconstruction
+           zotero://open-pdf/library/items/PDFKEY01?page=117
+           matched figure 3
+           │ History is written by many hands, and the excerpt of a
+           │ passage is wrapped to the width of the terminal.
+
+        2. Can History Be Open Source?
+           Rosenzweig 2006 · ABCD2345 · document 0.8123
+           │ A short abstract.
+        ");
+    }
+
+    #[test]
+    fn page_runs_read_as_ranges_and_excerpts_wrap_between_words() {
+        assert_eq!(pages_text(&[]), None);
+        assert_eq!(pages_text(&[4]).as_deref(), Some("p. 4"));
+        assert_eq!(pages_text(&[4, 5, 6]).as_deref(), Some("pp. 4–6"));
+        assert_eq!(pages_text(&[4, 7]).as_deref(), Some("pp. 4, 7"));
+        assert_eq!(wrap("one two three", Some(7)), ["one two", "three"]);
+        assert_eq!(wrap("abcdefghij", Some(4)), ["abcd", "efgh", "ij"], "a long word is split");
+        assert_eq!(wrap("one two three", None), ["one two three"]);
+        assert!(wrap("", Some(5)).is_empty());
+    }
 
     fn parse(args: &[&str]) -> Command {
         use clap::Parser as _;
