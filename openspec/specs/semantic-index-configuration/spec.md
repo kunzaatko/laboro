@@ -7,7 +7,7 @@ Define the strict TOML configuration of Laboro: where the file and cache live, t
 ## Requirements
 
 ### Requirement: Configuration SHALL use strict namespaces
-The TOML configuration SHALL accept only `[zotero]`, `[storage]`, `[mcp]`, `[mineru]`, `[chunking]`, `[embeddings.*]`, `[vectors.*]`, `[indexes.*]`, `[models.*]`, `[enrichment.*]`, `[qdrant]`, `[rerankers.*]`, `[retrieval]` with `[retrieval.*]`, `[translator]` and `[usage]`, each rejecting unknown keys. The file location keeps its discovery rules and the global `--config` override.
+The TOML configuration SHALL accept only `[zotero]`, `[storage]`, `[mcp]`, `[mineru]`, `[chunking]`, `[embeddings.*]`, `[vectors.*]`, `[indexes.*]`, `[models.*]`, `[enrichment.*]`, `[qdrant]`, `[rerankers.*]`, `[retrieval]` with `[retrieval.*]`, `[translator]`, `[tags]` and `[usage]`, each rejecting unknown keys. The file location keeps its discovery rules and the global `--config` override.
 
 #### Scenario: An unknown namespace or key is present
 - **WHEN** the configuration contains `[search]`, `[embedding]`, `[providers.mineru]`, or an unknown key inside a known namespace
@@ -18,7 +18,7 @@ The TOML configuration SHALL accept only `[zotero]`, `[storage]`, `[mcp]`, `[min
 - **THEN** the MCP server starts with Zotero tools, and `zotero_semantic_search` and `index sync` report that an index and a retrieval profile must be configured
 
 #### Scenario: Namespaces with defaults
-- **WHEN** `[mcp]`, `[mineru]`, `[chunking]`, `[qdrant]`, `[translator]` or `[usage]` is absent
+- **WHEN** `[mcp]`, `[mineru]`, `[chunking]`, `[qdrant]`, `[translator]`, `[tags]` or `[usage]` is absent
 - **THEN** it resolves entirely from built-in defaults; indexing and search are unavailable until an index and a profile are configured, and enrichment is disabled without an `[enrichment.TARGET]` table
 
 ### Requirement: Storage SHALL default to platform directories
@@ -379,3 +379,10 @@ A key that an earlier release accepted and the current grammar does not SHALL fa
 #### Scenario: Invalid file
 - **WHEN** the selected file sets a removed key
 - **THEN** it prints the removed-key error and exits non-zero
+
+### Requirement: The tags namespace SHALL name the exclusion and state tags
+`[tags]` SHALL accept `exclude` (default `laboro-exclude`), `states` (default `false`) and the state names `indexed`, `reindex`, `stale_metadata`, `not_indexed` and `failed` (defaults `laboro-indexed`, `laboro-reindex`, `laboro-stale-metadata`, `laboro-not-indexed`, `laboro-failed`). Empty, repeated or colliding names SHALL fail loading.
+
+#### Scenario: Repeated name
+- **WHEN** `indexed` and `failed` are both `done`
+- **THEN** loading fails naming `[tags]`
