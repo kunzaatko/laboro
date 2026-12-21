@@ -284,8 +284,6 @@ pub(crate) enum IndexCommand {
     Search(SearchArgs),
     /// Report configuration, services, coverage and caches.
     Status(StatusArgs),
-    /// Carry cached enrichment answers to the 0.21 chunking (one-time; no model calls).
-    Migrate(IndexSelectors),
 }
 
 /// The repeatable `--index` flag.
@@ -441,7 +439,6 @@ pub(crate) async fn run() -> std::process::ExitCode {
         Command::Index(IndexCommand::Eval(args)) => run_index_eval(source, args).await,
         Command::Index(IndexCommand::Search(args)) => run_index_search(source, args).await,
         Command::Index(IndexCommand::Status(args)) => run_index_status(source, args).await,
-        Command::Index(IndexCommand::Migrate(selectors)) => run_index_migrate(source, selectors).await,
         Command::Item(ItemCommand::Add(args)) => run_item_add(source, args).await,
         Command::Item(ItemCommand::Enrich(args)) => run_item_enrich(source, args).await,
         Command::Item(ItemCommand::List(args)) => run_item_list(source, args).await,
@@ -676,77 +673,6 @@ async fn run_index_extract(source: ConfigSource, selectors: IndexSelectors) -> a
     }
     println!("index: extracted={extracted} failed={failed} total={}", outcomes.len());
     Ok(exit_code(failed > 0))
-}
-
-/// `index migrate`: copies the cached enrichment answers of each selected attachment with a cached
-/// MinerU result to its current inputs, once per distinct chunking. No model, embedding or Qdrant
-/// calls.
-async fn run_index_migrate(source: ConfigSource, selectors: IndexSelectors) -> anyhow::Result<std::process::ExitCode> {
-    use crate::semantic::enrich::legacy::{Migrated, migrate};
-    let file = config_file(&source);
-    let resolved = load_config(source)?;
-    print_header("laboro index migrate", file.as_deref(), &resolved, Vec::new(), selectors.json);
-    let enrichment = resolved.enrichment().context("no [enrichment.*] is configured; nothing to migrate")?;
-    let mut chunkings: Vec<crate::semantic::mineru::chunker::ChunkingConfig> = Vec::new();
-    for index in resolved.indexes(&[])? {
-        if !chunkings.contains(&index.chunking) {
-            chunkings.push(index.chunking);
-        }
-    }
-    let _lock = write_lock(&resolved, selectors.dry_run)?;
-    let reporter = Reporter::stderr(Work::default());
-    reporter.step(Step::ConnectingZotero);
-    let service = extract_service(&resolved, false).await?;
-    let plan = service.plan(&selectors.union(), &reporter).await?;
-    reporter.finish();
-    let cache_dir = resolved.storage().cache_dir.clone();
-    let mut total = Migrated::default();
-    let mut unextracted = 0;
-    for row in &plan.rows {
-        let Some(prepared) = row.prepared.as_ref().filter(|_| row.status == TargetStatus::Cached) else {
-            unextracted += usize::from(matches!(row.status, TargetStatus::NeedsExtraction(_)));
-            continue;
-        };
-        let structured = service.read_cached(prepared).await?;
-        let images = service.read_cached_images(prepared).await?;
-        let title = prepared.parent.title().unwrap_or_default().to_owned();
-        let (enrichment, chunkings, cache_dir) = (enrichment.clone(), chunkings.clone(), cache_dir.clone());
-        let dry_run = selectors.dry_run;
-        let migrated = tokio::task::spawn_blocking(move || -> anyhow::Result<Migrated> {
-            let parsed = crate::semantic::mineru::document::parse(&structured)?;
-            let mut migrated = Migrated::default();
-            for chunking in &chunkings {
-                migrated.add(migrate(&enrichment, &cache_dir, &title, &parsed, chunking, &images, dry_run)?);
-            }
-            Ok(migrated)
-        })
-        .await
-        .context("migration task failed")?
-        .with_context(|| format!("[{}] migration failed", row.attachment_key))?;
-        total.add(migrated);
-    }
-    let rows = [
-        ("copied", total.copied),
-        ("present", total.present),
-        ("missing", total.missing),
-        ("not extracted", unextracted),
-    ];
-    if selectors.json {
-        let summary: serde_json::Map<String, serde_json::Value> =
-            rows.iter().map(|(name, count)| ((*name).to_owned(), (*count).into())).collect();
-        println!("{}", serde_json::to_string_pretty(&summary)?);
-    } else {
-        let verb = if selectors.dry_run {
-            "would copy"
-        } else {
-            "copied"
-        };
-        println!(
-            "migrate: {verb} {} answers; {} present, {} missing, {unextracted} not extracted",
-            total.copied, total.present, total.missing
-        );
-    }
-    Ok(std::process::ExitCode::SUCCESS)
 }
 
 /// The advisory lock held by writing commands; dry runs take none.

@@ -33,7 +33,6 @@ with or without a PDF, written after the attachments.
 | `index status` | reports configuration, Qdrant, coverage per index and caches | Zotero, Qdrant | nothing |
 | `index eval` | measures retrieval profiles for a query file | Qdrant, the profiles' embedding endpoints and rerankers | nothing |
 | `index search` | runs one query with a retrieval profile | as `eval` | nothing |
-| `index migrate` | once after upgrading to 0.21: copies cached enrichment answers to the new chunking | Zotero | cache |
 
 `sync`, `rebuild` and `status` take `--index NAME` (repeatable) to work on some
 indexes only; the default is every configured index.
@@ -69,14 +68,6 @@ laboro index search "How is the illumination phase estimated?"
 `index extract` is useful to parse a library on a machine with a GPU, or
 overnight, before the embedding endpoint and Qdrant are set up: a later `sync`
 finds every PDF in the cache.
-
-### Upgrading to 0.21
-
-0.21 places figures and tables after the paragraph that mentions them and
-writes context notes per region, so every enrichment input changes. Before the
-first sync, run `laboro index migrate --all` (with your usual config) to copy
-the cached answers to the new inputs; the sync then only re-embeds. It makes no
-model calls, takes the selectors and `--dry-run`, and is removed in 0.22.
 
 ## Rebuilding
 
