@@ -216,6 +216,7 @@ pub mod test_support {
             collections,
             tags: Vec::new(),
             refresh: true,
+            scope: None,
         };
         let report = operation::lookup(driver, &translator, &catalog, &request, &|_| {}).await?;
         Ok(serde_json::json!({"results": report.results, "source": report.source, "warnings": report.warnings}))

@@ -49,7 +49,9 @@ use crate::zotero::{ReadError, WriteOutcome, WriteOutcomeStatus};
 use super::models::*;
 use super::reading::{DocumentStore, Part, PartText};
 use super::resources;
+use super::scope::{filed, hide_outside, run_checked};
 use crate::zotero::item_schema::ItemTypeCatalog;
+use crate::zotero::scope::{Scope, is_not_found, not_found};
 // =========================================================================
 // Server
 // =========================================================================
@@ -99,6 +101,8 @@ pub struct ZoteroLibraryTools {
     usage_log: Option<UsageLog>,
     /// The most characters one document, section or page read returns (`[mcp].max_response_chars`).
     pub(super) max_response_chars: usize,
+    /// The collections the server is limited to (`laboro mcp --scope`); `None` serves the library.
+    pub(super) scope: Option<Scope>,
 }
 
 impl ZoteroLibraryTools {
@@ -115,6 +119,7 @@ impl ZoteroLibraryTools {
             translator: Err("metadata translation is not configured".to_owned()),
             usage_log: None,
             max_response_chars: crate::config::DEFAULT_MAX_RESPONSE_CHARS,
+            scope: None,
         }
     }
 
@@ -380,6 +385,10 @@ impl ZoteroLibraryTools {
                 None,
             ));
         }
+        let scope = self.scope_set().await?;
+        if scope.is_some() && params.filters.include_trashed {
+            return Err(McpError::invalid_params("`filters.include_trashed` is unavailable in this library", None));
+        }
         let search_params = crate::zotero::SearchParams {
             query: &params.query.text,
             qmode: qmode_str,
@@ -396,13 +405,21 @@ impl ZoteroLibraryTools {
 
         let svc = self.read_service()?;
         let source = svc.source_label();
-        let resp = svc.search_items_advanced(&search_params).await.map_err(map_read_error)?;
+        let resp = match (&scope, search_params.collection_key) {
+            (Some(set), Some(key)) if !set.has_collection(key) => Err(not_found()),
+            (Some(set), None) => set.search(&svc, &search_params).await,
+            _ => svc.search_items_advanced(&search_params).await,
+        }
+        .map_err(map_read_error)?;
 
         let context = self.library_context(source, resp.library_version);
         let page = page_info(params.offset, resp.total_results, resp.data.len(), params.limit);
 
         let mut warnings = Vec::new();
-        let items = self.search_summaries(&svc, &resp.data, &params.include, &mut warnings).await;
+        let mut items = self.search_summaries(&svc, &resp.data, &params.include, &mut warnings).await;
+        if let Some(set) = scope.as_deref() {
+            items.iter_mut().for_each(|summary| hide_outside(summary, set));
+        }
 
         let result = SearchItemsResult {
             envelope: Envelope {
@@ -455,14 +472,24 @@ impl ZoteroLibraryTools {
             .map(crate::semantic::filter::check)
             .transpose()
             .map_err(|error| McpError::invalid_params(error.to_string(), None))?;
+        let scope = self.scope_set().await?;
         let filters = SemanticFilters {
             filter,
             include_bibliography: params.include_bibliography,
+            collections: scope.as_ref().map(|set| set.collections().cloned().collect()),
         };
-        let searched = searcher
+        let mut searched = searcher
             .search(&query, params.limit, &filters, params.profile.as_deref())
             .await
             .map_err(|error| search_failure(&error))?;
+        // The payload is as of the last sync: a hit whose item has left the scope since is dropped.
+        if let Some(set) = scope.as_deref()
+            && !searched.hits.is_empty()
+        {
+            let keys: Vec<String> = searched.hits.iter().map(|hit| hit.item_key.clone()).collect();
+            let held = set.held(&self.read_service()?, &keys).await.map_err(map_read_error)?;
+            searched.hits.retain(|hit| held.contains(&hit.item_key));
+        }
         if let Some(log) = &self.usage_log {
             log.record(&searched.spent, &UsageContext::now("mcp", Some("zotero_semantic_search"))).await;
         }
@@ -506,11 +533,29 @@ impl ZoteroLibraryTools {
         if params.item_keys.len() > MAX_ITEM_KEYS {
             return Err(McpError::invalid_params(format!("item_keys holds at most {MAX_ITEM_KEYS} keys"), None));
         }
+        // Outside the scope a key is not found; its item is not read further.
+        let scope = self.scope_set().await?;
+        let mut failures = Vec::new();
+        let mut keys = params.item_keys.clone();
+        if let Some(set) = scope.as_deref() {
+            keys.clear();
+            for key in &params.item_keys {
+                match set.item(&svc, key).await {
+                    Ok(_) => keys.push(key.clone()),
+                    Err(error) => failures.push(PartialFailure {
+                        target: key.clone(),
+                        message: error.to_string(),
+                        retryable: !is_not_found(&error),
+                    }),
+                }
+            }
+        }
         // Attachments are always read: the summary lists the PDFs.
-        let (bundles, failures, warnings, library_version) = svc
-            .get_items_with_expansions(&params.item_keys, params.include.notes, true, params.include.fulltext.clone())
+        let (bundles, read_failures, warnings, library_version) = svc
+            .get_items_with_expansions(&keys, params.include.notes, true, params.include.fulltext.clone())
             .await
             .map_err(map_read_error)?;
+        failures.extend(read_failures);
 
         let context = self.library_context(source, library_version);
         let library = self.driver.library();
@@ -523,6 +568,9 @@ impl ZoteroLibraryTools {
                 summary.notes = bundle.notes;
                 summary.attachments = bundle.attachments.filter(|_| params.include.attachments);
                 summary.fulltext = bundle.fulltext;
+                if let Some(set) = scope.as_deref() {
+                    hide_outside(&mut summary, set);
+                }
                 summary
             })
             .collect();
@@ -554,10 +602,20 @@ impl ZoteroLibraryTools {
     ) -> Result<CallToolResult, McpError> {
         let svc = self.read_service()?;
         let source = svc.source_label();
-        let listed = svc.list_all_collections(params.include_trashed).await.map_err(map_read_error)?;
-        let collections = super::summary::collection_tree(&listed, params.parent.as_deref()).map_err(|error| {
+        let mut listed = svc.list_all_collections(params.include_trashed).await.map_err(map_read_error)?;
+        let scope = self.scope_set().await?;
+        if let Some(set) = scope.as_deref() {
+            listed.retain(|collection| set.has_collection(&collection.key));
+        }
+        let mut collections = super::summary::collection_tree(&listed, params.parent.as_deref()).map_err(|error| {
             McpError::invalid_params(format!("{error}; list the collections without `parent`"), None)
         })?;
+        // The scoped collections are the roots.
+        if let Some(set) = scope.as_deref() {
+            for node in &mut collections {
+                node.parent = node.parent.take().filter(|parent| set.has_collection(parent));
+            }
+        }
         let summary = match params.parent.as_deref() {
             Some(parent) => format!("Collection {parent} and its subcollections"),
             None => format!("{} collection(s), {} at the top level", listed.len(), collections.len()),
@@ -594,7 +652,13 @@ impl ZoteroLibraryTools {
 
         let svc = self.read_service()?;
         let source = svc.source_label();
-        let resp = svc.list_tags_paged(&list_params).await.map_err(map_read_error)?;
+        let resp = match (self.scope_set().await?, list_params.collection_key) {
+            (Some(set), Some(key)) if !set.has_collection(key) => Err(not_found()),
+            (Some(_), Some(key)) => svc.collection_item_tags(key, params.limit, params.offset).await,
+            (Some(set), None) => set.tags(&svc, &list_params).await,
+            (None, _) => svc.list_tags_paged(&list_params).await,
+        }
+        .map_err(map_read_error)?;
 
         let context = self.library_context(source, resp.library_version);
         let page = page_info(params.offset, resp.total_results, resp.data.len(), params.limit);
@@ -722,7 +786,17 @@ impl ZoteroLibraryTools {
 
         let options = params.options.unwrap_or_default();
         let svc = self.write_service(&options).await?;
-        let outcomes = svc.execute_item_operations(&params.operations, &options).await;
+        let outcomes = match self.scope_set().await? {
+            None => svc.execute_item_operations(&params.operations, &options).await,
+            Some(set) => {
+                let checked = self.check_items(&set, params.operations).await?;
+                let (svc, options) = (&svc, &options);
+                run_checked(checked, options.atomic, |op| async move {
+                    svc.execute_item_operations(std::slice::from_ref(&op), options).await
+                })
+                .await
+            }
+        };
 
         let envelope = build_write_envelope(self, &svc, &outcomes, &options, "items");
         Ok(success(&envelope))
@@ -743,7 +817,17 @@ impl ZoteroLibraryTools {
     ) -> Result<CallToolResult, McpError> {
         let options = params.options.unwrap_or_default();
         let svc = self.write_service(&options).await?;
-        let outcomes = svc.execute_collection_operations(&params.operations, &options).await;
+        let outcomes = match self.scope_set().await? {
+            None => svc.execute_collection_operations(&params.operations, &options).await,
+            Some(set) => {
+                let checked = Self::check_collections(&set, params.operations);
+                let (svc, options) = (&svc, &options);
+                run_checked(checked, options.atomic, |op| async move {
+                    svc.execute_collection_operations(std::slice::from_ref(&op), options).await
+                })
+                .await
+            }
+        };
 
         let envelope = build_write_envelope(self, &svc, &outcomes, &options, "collections");
         Ok(success(&envelope))
@@ -765,7 +849,17 @@ impl ZoteroLibraryTools {
     ) -> Result<CallToolResult, McpError> {
         let options = params.options.unwrap_or_default();
         let svc = self.write_service(&options).await?;
-        let outcomes = svc.execute_attachment_operations(&params.operations, &options).await;
+        let outcomes = match self.scope_set().await? {
+            None => svc.execute_attachment_operations(&params.operations, &options).await,
+            Some(set) => {
+                let checked = self.check_attachments(&set, params.operations).await?;
+                let (svc, options) = (&svc, &options);
+                run_checked(checked, options.atomic, |op| async move {
+                    svc.execute_attachment_operations(std::slice::from_ref(&op), options).await
+                })
+                .await
+            }
+        };
 
         let envelope = build_write_envelope(self, &svc, &outcomes, &options, "attachments");
         Ok(success(&envelope))
@@ -800,13 +894,22 @@ impl ZoteroLibraryTools {
         check_count("identifiers", params.identifiers.len())?;
         let translator = self.translator()?;
         let catalog = self.item_types().await?;
+        let scope = self.scope_set().await?;
+        let collections = match scope.as_deref() {
+            Some(set) => filed("lookup", set, &params.collections).map_err(|outcome| {
+                let message = outcome.error_message.unwrap_or_default();
+                McpError::resource_not_found(format!("{}: {message}", outcome.target_key.unwrap_or_default()), None)
+            })?,
+            None => params.collections,
+        };
         let request = LookupRequest {
             identifiers: params.identifiers,
             add: params.add,
             allow_duplicate: params.allow_duplicate,
-            collections: params.collections,
+            collections,
             tags: params.tags,
             refresh: params.refresh,
+            scope,
         };
         let report = operation::lookup(&self.driver, translator, catalog, &request, &|_| {})
             .await
@@ -886,6 +989,7 @@ impl ZoteroLibraryTools {
             targets,
             apply: params.apply,
             refresh: params.refresh,
+            scope: self.scope_set().await?,
             ..EnrichRequest::default()
         };
         let report = operation::enrich(&self.driver, translator, catalog, &request, None, &|_| {})
@@ -951,7 +1055,7 @@ impl ServerHandler for ZoteroLibraryTools {
     }
 
     fn get_info(&self) -> ServerConfig {
-        resources::server_info(self.semantic.as_deref().map_err(String::as_str))
+        resources::server_info(self.semantic.as_deref().map_err(String::as_str), self.scope.is_some())
     }
 
     /// The router's tools, with the configured profile names as the `profile` enum of
@@ -2182,7 +2286,7 @@ mod tests {
         let searcher = offline_searcher();
         let retrieval = searcher.profiles().retrieval.clone().expect("the sample has profiles");
         let searcher = searcher.with_unavailable([(retrieval.default.clone(), UNSET.to_owned())].into());
-        let instructions = resources::instructions(Ok(&searcher));
+        let instructions = resources::instructions(Ok(&searcher), false);
         for name in retrieval.profiles.keys() {
             assert!(instructions.contains(&format!("  - `{name}`")), "{name}: {instructions}");
         }
@@ -2190,7 +2294,7 @@ mod tests {
             instructions.lines().find(|line| line.starts_with(&format!("  - `{}` (default): ", retrieval.default)));
         assert!(default.is_some_and(|line| line.contains(UNSET)), "{instructions}");
         assert!(
-            resources::instructions(Err("qdrant.api_key_env: environment variable Q is not set"))
+            resources::instructions(Err("qdrant.api_key_env: environment variable Q is not set"), false)
                 .contains("Q is not set")
         );
     }
@@ -2555,6 +2659,267 @@ mod tests {
         assert_eq!(error.code, ErrorCode::INTERNAL_ERROR);
     }
 
+    // --- A server limited to collections ---
+
+    mod scoped {
+        use serde_json::{Value, json};
+
+        use super::*;
+
+        /// An item `key` titled `title` in `collections`, or a PDF attachment under `parent`.
+        fn library_item(key: &str, title: &str, collections: &[&str], parent: Option<&str>) -> Value {
+            let mut item = match parent {
+                Some(parent) => pdf_attachment(key, parent),
+                None => item(key, 1, "book", title),
+            };
+            item.data.collections = collections.iter().map(|key| (*key).to_owned()).collect();
+            serde_json::to_value(item).expect("item")
+        }
+
+        fn get<'a>(mock: &'a httpmock::MockServer, path: &str, body: Value) -> httpmock::Mock<'a> {
+            let path = format!("/users/0{path}");
+            mock.mock(|when, then| {
+                when.method(httpmock::Method::GET).path(path);
+                then.status(200).header(LAST_MODIFIED_VERSION_HEADER, "9").json_body(body);
+            })
+        }
+
+        /// Thesis (THES2222) > Chapter 2 (CHAP2222), and Other (ELSE2222). HERE2222 is in Thesis with
+        /// its PDF HERE4444, HERE3333 in Chapter 2 and Other, AWAY2222 in Other with its PDF
+        /// AWAY3333. The server is limited to Thesis.
+        async fn thesis_server(mock: &httpmock::MockServer) -> LaboroServer {
+            let collection = |key: &str, name: &str, parent: Value| json!({"key": key, "version": 1, "data": {"key": key, "name": name, "parentCollection": parent}});
+            get(
+                mock,
+                "/collections",
+                json!([
+                    collection("THES2222", "Thesis", json!(false)),
+                    collection("CHAP2222", "Chapter 2", json!("THES2222")),
+                    collection("ELSE2222", "Other", json!(false)),
+                ]),
+            );
+            for (key, title, collections, parent) in [
+                ("HERE2222", "Beta", &["THES2222"][..], None),
+                ("HERE3333", "Alpha", &["CHAP2222", "ELSE2222"][..], None),
+                ("AWAY2222", "Gamma", &["ELSE2222"][..], None),
+                ("HERE4444", "", &[][..], Some("HERE2222")),
+                ("AWAY3333", "", &[][..], Some("AWAY2222")),
+            ] {
+                get(mock, &format!("/items/{key}"), library_item(key, title, collections, parent));
+                get(mock, &format!("/items/{key}/children"), json!([]));
+            }
+            web_only_server(mock).await.scoped(&["Thesis".to_owned()]).await.expect("scoped")
+        }
+
+        fn search(offset: u64) -> Parameters<SearchItemsParams> {
+            Parameters(
+                serde_json::from_value(
+                    json!({"query": {"text": "paper"}, "sort": {"field": "title", "direction": "asc"}, "limit": 1,
+                                              "offset": offset}),
+                )
+                .expect("params"),
+            )
+        }
+
+        #[tokio::test]
+        async fn a_search_merges_the_collections_of_the_scope_and_pages_them() {
+            let mock = httpmock::MockServer::start();
+            let server = thesis_server(&mock).await;
+            let inside = |key: &str, title: &str, collections: &[&str]| library_item(key, title, collections, None);
+            get(&mock, "/collections/THES2222/items", json!([inside("HERE2222", "Beta", &["THES2222"])]));
+            get(
+                &mock,
+                "/collections/CHAP2222/items",
+                json!([
+                    inside("HERE3333", "Alpha", &["CHAP2222", "ELSE2222"]),
+                    inside("HERE2222", "Beta", &["THES2222"])
+                ]),
+            );
+            let library = get(&mock, "/items", json!([library_item("AWAY2222", "Gamma", &["ELSE2222"], None)]));
+
+            let first = structured_json(&server.zotero_search_items(search(0)).await.expect("first page"));
+            assert_eq!(first["items"][0]["key"], "HERE3333");
+            assert_eq!(first["items"][0]["collections"], json!(["CHAP2222"]), "Other is outside the scope");
+            assert_eq!((first["page"]["total"].clone(), first["page"]["next_offset"].clone()), (json!(2), json!(1)));
+            let second = structured_json(&server.zotero_search_items(search(1)).await.expect("second page"));
+            assert_eq!(second["items"][0]["key"], "HERE2222");
+            assert!(second["page"].get("next_offset").is_none());
+            assert_eq!(library.calls(), 0, "the library is never searched as a whole");
+
+            let other: SearchItemsParams =
+                serde_json::from_value(json!({"query": {"text": "paper"}, "filters": {"collection_key": "ELSE2222"}}))
+                    .expect("params");
+            let error = server.zotero_search_items(Parameters(other)).await.expect_err("outside");
+            assert_eq!(error.code, ErrorCode::RESOURCE_NOT_FOUND);
+        }
+
+        #[tokio::test]
+        async fn items_collections_and_documents_outside_the_scope_are_not_found() {
+            let mock = httpmock::MockServer::start();
+            let server = thesis_server(&mock).await;
+            let read = server
+                .zotero_get_items(Parameters(GetItemsParams {
+                    item_keys: vec!["HERE2222".into(), "AWAY2222".into(), "AWAY3333".into(), "HERE4444".into()],
+                    include: GetItemsInclude::default(),
+                }))
+                .await
+                .expect("reads");
+            let json = structured_json(&read);
+            let keys = |field: &str, key: &str| -> Vec<Value> {
+                json[field].as_array().expect("array").iter().map(|entry| entry[key].clone()).collect()
+            };
+            assert_eq!(keys("items", "key"), [json!("HERE2222"), json!("HERE4444")]);
+            assert_eq!(keys("partial_failures", "target"), [json!("AWAY2222"), json!("AWAY3333")]);
+            assert!(json["warnings"].as_array().is_some_and(Vec::is_empty), "{json}");
+
+            let error = server
+                .zotero_read_document(Parameters(read_params("AWAY3333", DocumentPart::Metadata)))
+                .await
+                .expect_err("outside");
+            assert_eq!(error.code, ErrorCode::RESOURCE_NOT_FOUND);
+            let error = server.read_resource_uri("laboro://items/AWAY2222/abstract").await.expect_err("outside");
+            assert_eq!(error.code, ErrorCode::RESOURCE_NOT_FOUND);
+
+            let tree = structured_json(
+                &server.zotero_list_collections(Parameters(ListCollectionsParams::default())).await.expect("tree"),
+            );
+            assert_eq!(tree["collections"].as_array().map(Vec::len), Some(1));
+            assert_eq!(tree["collections"][0]["key"], "THES2222");
+            assert_eq!(tree["collections"][0]["children"][0]["key"], "CHAP2222");
+            let other = ListCollectionsParams {
+                parent: Some("ELSE2222".into()),
+                ..ListCollectionsParams::default()
+            };
+            assert!(server.zotero_list_collections(Parameters(other)).await.is_err());
+        }
+
+        #[tokio::test]
+        async fn tags_are_those_of_the_scoped_collections() {
+            let mock = httpmock::MockServer::start();
+            let server = thesis_server(&mock).await;
+            get(&mock, "/collections/THES2222/items/tags", json!([{"tag": "optics"}, {"tag": "Lasers"}]));
+            get(&mock, "/collections/CHAP2222/items/tags", json!([{"tag": "optics"}, {"tag": "microscopy"}]));
+            let library = get(&mock, "/tags", json!([{"tag": "elsewhere"}]));
+            let params: ListTagsParams = serde_json::from_value(json!({"filters": {"prefix": "l"}})).expect("params");
+            let tags = structured_json(&server.zotero_list_tags(Parameters(params)).await.expect("tags"));
+            assert_eq!(tags["tags"], json!([{"tag": "Lasers"}]));
+            let all = structured_json(
+                &server
+                    .zotero_list_tags(Parameters(serde_json::from_value(json!({})).expect("params")))
+                    .await
+                    .expect("tags"),
+            );
+            assert_eq!(all["tags"], json!([{"tag": "Lasers"}, {"tag": "microscopy"}, {"tag": "optics"}]));
+            assert_eq!(library.calls(), 0);
+        }
+
+        #[tokio::test]
+        async fn semantic_hits_are_checked_against_current_membership() {
+            let mock = httpmock::MockServer::start();
+            let server = thesis_server(&mock).await;
+            mock.mock(|when, then| {
+                when.method(httpmock::Method::GET).path("/users/0/items").query_param("itemKey", "HERE3333,AWAY2222");
+                then.status(200).json_body(json!([
+                    library_item("HERE3333", "Alpha", &["CHAP2222"], None),
+                    library_item("AWAY2222", "Gamma", &["ELSE2222"], None)
+                ]));
+            });
+            let set = server.scope_set().await.expect("scope").expect("scoped");
+            let held = set.held(&server.read_service().expect("reads"), &["HERE3333".into(), "AWAY2222".into()]).await;
+            assert_eq!(held.expect("held"), ["HERE3333".to_owned()].into());
+        }
+
+        fn writes(operations: Value) -> Parameters<WriteItemsParams> {
+            Parameters(serde_json::from_value(json!({"operations": operations})).expect("params"))
+        }
+
+        #[tokio::test]
+        async fn writes_stay_in_the_scope_and_new_objects_are_filed_into_it() {
+            let mock = httpmock::MockServer::start();
+            let server = thesis_server(&mock).await;
+            let created = mock.mock(|when, then| {
+                when.method(httpmock::Method::POST)
+                    .path("/users/0/items")
+                    .body_includes(r#""collections":["THES2222"]"#);
+                then.status(200).header(LAST_MODIFIED_VERSION_HEADER, "10").json_body(json!({
+                    "successful": {}, "success": {"0": "NEWKEY22"}, "unchanged": {}, "failed": {}
+                }));
+            });
+            // A membership change keeps the item's collections outside the scope.
+            let moved = mock.mock(|when, then| {
+                when.method(httpmock::Method::PATCH)
+                    .path("/users/0/items/HERE3333")
+                    .json_body_includes(r#"{"collections": ["ELSE2222", "THES2222"]}"#);
+                then.status(204).header(LAST_MODIFIED_VERSION_HEADER, "11");
+            });
+            let outside = mock.mock(|when, then| {
+                when.method(httpmock::Method::PATCH).path("/users/0/items/AWAY2222");
+                then.status(204).header(LAST_MODIFIED_VERSION_HEADER, "12");
+            });
+            let result = structured_json(
+                &server
+                    .zotero_write_items(writes(json!([
+                        {"op": "create_item", "item": {"itemType": "book", "title": "New"}},
+                        {"op": "update_collections", "item_key": "HERE3333", "expected_version": 1,
+                         "add": ["THES2222"], "remove": ["CHAP2222"]},
+                        {"op": "patch_item", "item_key": "AWAY2222", "expected_version": 1,
+                         "changes": {"fields": {"title": "Edited"}}},
+                        {"op": "update_collections", "item_key": "HERE2222", "expected_version": 1, "set": []},
+                        {"op": "create_item",
+                         "item": {"itemType": "book", "title": "Elsewhere", "collections": ["ELSE2222"]}}
+                    ])))
+                    .await
+                    .expect("written"),
+            );
+            let statuses: Vec<&str> =
+                result["results"].as_array().expect("results").iter().filter_map(|r| r["status"].as_str()).collect();
+            assert_eq!(statuses, ["success", "success", "error", "error", "error"], "{result}");
+            assert!(result["partial_failures"][0]["message"].as_str().is_some_and(|message| message.contains("404")));
+            assert_eq!((created.calls(), moved.calls(), outside.calls()), (1, 1, 0));
+
+            let collections = mock.mock(|when, then| {
+                when.method(httpmock::Method::POST)
+                    .path("/users/0/collections")
+                    .body_includes(r#""parentCollection":"THES2222""#);
+                then.status(200).header(LAST_MODIFIED_VERSION_HEADER, "13").json_body(json!({
+                    "successful": {}, "success": {"0": "NEWKEY33"}, "unchanged": {}, "failed": {}
+                }));
+            });
+            let trashed = mock.mock(|when, then| {
+                when.method(httpmock::Method::DELETE).path("/users/0/collections/THES2222");
+                then.status(204);
+            });
+            let params: WriteCollectionsParams = serde_json::from_value(json!({"operations": [
+                {"op": "create_collection", "name": "Chapter 3"},
+                {"op": "trash_collection", "collection_key": "THES2222", "expected_version": 1},
+                {"op": "rename_collection", "collection_key": "ELSE2222", "expected_version": 1, "name": "Mine"}
+            ]}))
+            .expect("params");
+            let result = structured_json(&server.zotero_write_collections(Parameters(params)).await.expect("written"));
+            let statuses: Vec<&str> =
+                result["results"].as_array().expect("results").iter().filter_map(|r| r["status"].as_str()).collect();
+            assert_eq!(statuses, ["success", "error", "error"], "{result}");
+            assert_eq!((collections.calls(), trashed.calls()), (1, 0));
+        }
+
+        #[tokio::test]
+        async fn a_scoped_server_says_so_in_its_instructions() {
+            let mock = httpmock::MockServer::start();
+            let scoped = ServerHandler::get_info(&thesis_server(&mock).await).instructions.expect("instructions");
+            assert!(scoped.contains(resources::INSTRUCTIONS_SCOPE));
+            let library = ServerHandler::get_info(&web_only_server(&httpmock::MockServer::start()).await);
+            assert!(!library.instructions.expect("instructions").contains(resources::INSTRUCTIONS_SCOPE));
+        }
+
+        #[tokio::test]
+        async fn an_unknown_collection_fails_the_start() {
+            let mock = httpmock::MockServer::start();
+            get(&mock, "/collections", json!([]));
+            let error = web_only_server(&mock).await.scoped(&["Nope".to_owned()]).await.err().expect("unknown");
+            assert!(format!("{error:#}").contains("\"Nope\""), "{error:#}");
+        }
+    }
+
     // --- Metadata translation tools ---
 
     mod translation {
@@ -2695,6 +3060,47 @@ mod tests {
             assert_eq!(create.calls(), 1);
             assert_eq!(doi.calls(), 1, "the add used the cached translation");
             assert_eq!(cached_entries(cache.path()), 0, "a successful write consumes the entry");
+        }
+
+        #[tokio::test]
+        async fn a_scoped_lookup_files_into_the_scope_and_keeps_duplicates_outside_it_unnamed() {
+            let (zotero, translator) = (httpmock::MockServer::start(), httpmock::MockServer::start());
+            let cache = tempfile::tempdir().expect("dir");
+            zotero.mock(|when, then| {
+                when.method(httpmock::Method::GET).path("/users/0/collections");
+                then.status(200).json_body(json!([{"key": "THES2222", "version": 1,
+                    "data": {"key": "THES2222", "name": "Thesis", "parentCollection": false}}]));
+            });
+            let server = translation_server(&zotero, &translator, cache.path())
+                .await
+                .scoped(&["Thesis".to_owned()])
+                .await
+                .expect("scoped");
+            translates(&translator, "10.2307/4486062", "doi");
+            let request = |add: bool| {
+                Parameters(LookupIdentifierParams {
+                    collections: Vec::new(),
+                    ..lookup(&["10.2307/4486062"], add).0
+                })
+            };
+            let mut search = library_search(&zotero, Vec::new());
+            let preview = structured_json(&server.zotero_lookup_identifier(request(false)).await.expect("preview"));
+            assert_eq!(preview["results"][0]["item"]["collections"], json!(["THES2222"]));
+            search.delete();
+
+            library_search(
+                &zotero,
+                vec![library_item(json!({"key": "AWAY2222", "version": 3, "itemType": "journalArticle",
+                                         "title": "Other", "DOI": "10.2307/4486062", "collections": ["ELSE2222"]}))],
+            );
+            let create = zotero.create_items(|when, then| {
+                when.library_type(types::LibraryType::Users).library_id(0);
+                then.ok(&types::MultiWriteResponse::default());
+            });
+            let result = structured_json(&server.zotero_lookup_identifier(request(true)).await.expect("add"));
+            assert_eq!(result["results"][0]["status"], "duplicate");
+            assert!(result["results"][0].get("key").is_none(), "{result}");
+            assert_eq!(create.calls(), 0);
         }
 
         #[tokio::test]

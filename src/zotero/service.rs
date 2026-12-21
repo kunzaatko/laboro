@@ -701,6 +701,35 @@ where
         Ok(Self::versioned(rv))
     }
 
+    /// The tags of the items in one collection (`/collections/<key>/items/tags`, which the local
+    /// API serves too), one page.
+    pub(crate) async fn list_collection_item_tags(
+        &self,
+        collection_key: &str,
+        limit: Option<usize>,
+        start: u64,
+    ) -> Result<VersionedResponse<Vec<types::Tag>>, ReadError> {
+        let (ck, page_limit) = (key::<types::ListCollectionItemTagsCollectionKey>(collection_key)?, page_size(limit));
+        let rv = self
+            .call(RequestClass::get(), |r| {
+                let ck = ck.clone();
+                async move {
+                    r.sdk
+                        .list_collection_item_tags()
+                        .library_type(r.lt)
+                        .library_id(r.id)
+                        .collection_key(ck)
+                        .limit(page_limit)
+                        .start(start)
+                        .zotero_api_version(3)
+                        .send()
+                        .await
+                }
+            })
+            .await?;
+        Ok(Self::versioned(rv))
+    }
+
     /// Retrieves full-text content for an attachment item.
     ///
     /// Calls the `/items/<key>/fulltext` endpoint. The generated builder

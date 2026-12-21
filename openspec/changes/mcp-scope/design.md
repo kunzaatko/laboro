@@ -27,3 +27,16 @@ The server instructions gain one paragraph: the library is limited to a set of c
 
 - One request per scoped collection for searches and tag lists; a scope with many subcollections makes those calls slower.
 - Semantic search sees only items whose points were synced while in scope; items moved into the scope after the last sync are missing until `index sync`.
+
+## Implementation notes
+
+Where the implementation settles what the decisions leave open:
+
+- A collection a write or a lookup names outside the scope fails as not found (D4's first rule) instead of being replaced by the first scoped collection.
+- Membership writes (`update_collections`, a patch of `collections`) change only the in-scope part: an item keeps its collections outside the scope. Item summaries, `fields` and the `collections` facet list only collections in scope. A child made standalone is filed into the first scoped collection; reparenting to the top level is refused.
+- `zotero_lookup_identifier` still checks the whole library for duplicates, so it never creates a second copy: a duplicate outside the scope is reported as `duplicate` without its key. `zotero_enrich_items` answers a key outside the scope as `no item matches`, like a missing key, and finds identifiers only among items in scope.
+- `filters.include_trashed` is refused while scoped: the collection endpoints take no `includeTrashed`.
+- With one collection in scope, searches and tag listings are paged by Zotero. With more, every page of each collection is read and the merge is sorted by Laboro: field values compared without case, the first creator's last name for `creator`, the parsed date for `date`, Zotero's default `dateModified` descending.
+- Scoped tag listings read `/collections/{key}/items/tags` (tags of the collection's items): the local API does not serve `/collections/{key}/tags`.
+- Semantic hits dropped by the membership check are not replaced, so a search may return fewer than `limit` hits.
+- `zotero_get_items` reads each key once more to check it before its expansions, so an out-of-scope item leaves no warnings.

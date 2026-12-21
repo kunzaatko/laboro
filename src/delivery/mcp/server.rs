@@ -38,19 +38,21 @@ use super::tools::LaboroServer;
 /// command-scoped (MCP always needs it when a key is configured). Returns an
 /// error if the driver cannot be constructed or the HTTP address cannot be
 /// bound. `write_backend` (`laboro mcp --write-backend`) overrides
-/// `[zotero].write_backend` for the whole server. Over HTTP every session shares
-/// the one server built here.
+/// `[zotero].write_backend` for the whole server. A non-empty `scope` (`laboro mcp --scope`) limits
+/// the server to those collections; an unknown or ambiguous one fails the start. Over HTTP every
+/// session shares the one server built here.
 pub(crate) async fn serve(
     resolved: ResolvedConfig,
     write_backend: Option<WriteBackend>,
     mcp: McpConfig,
+    scope: &[String],
 ) -> anyhow::Result<()> {
     let api_key = resolved
         .zotero_api_key()
         .map_err(|error| anyhow::anyhow!(error.to_string()))?
         .map(|secret| secret.expose_secret().to_owned());
     let config = resolved.zotero_capability_value(api_key);
-    let service = LaboroServer::connect(&config)
+    let mut service = LaboroServer::connect(&config)
         .await?
         .with_semantic(semantic_search(&resolved))
         .with_usage_log(resolved.usage_log())
@@ -65,6 +67,9 @@ pub(crate) async fn serve(
         )
         .with_documents(DocumentStore::new(&resolved.storage().cache_dir, &resolved.mineru()))
         .with_max_response_chars(mcp.max_response_chars);
+    if !scope.is_empty() {
+        service = service.scoped(scope).await?;
+    }
     match mcp.transport {
         McpTransport::Stdio => {
             let transport = rmcp::transport::stdio();

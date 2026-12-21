@@ -30,9 +30,13 @@ const FIELDS_SUFFIX: &str = "/fields";
 const FACETS_PREFIX: &str = "laboro://search/facets/";
 const MARKDOWN: &str = "text/markdown";
 
-const INSTRUCTIONS_HEAD: &str = "\
-Zotero research assistant over one Zotero library.
+const INSTRUCTIONS_TITLE: &str = "Zotero research assistant over one Zotero library.";
 
+pub(super) const INSTRUCTIONS_SCOPE: &str = "\
+The library is limited to a set of collections for this session: items and collections outside it do not \
+exist here. Use the tools as usual.";
+
+const INSTRUCTIONS_HEAD: &str = "\
 - Native Zotero tools (`zotero_search_items`, `zotero_get_items`, `zotero_list_collections`, \
 `zotero_list_tags`) search and read library metadata by keyword, key, collection or tag. Items come as \
 summaries with their PDF attachments; `zotero_get_items` takes many keys in one call.
@@ -67,9 +71,13 @@ their fields and creator types).
 - The write tools (`zotero_write_*`) change the library; use them only when asked.";
 
 /// The server instructions: the fixed guidance with one line per configured retrieval profile,
-/// or why semantic search cannot run.
-pub(super) fn instructions(semantic: Result<&Searcher, &str>) -> String {
-    let mut out = format!("{INSTRUCTIONS_HEAD}\n");
+/// or why semantic search cannot run, and whether the library is limited to collections.
+pub(super) fn instructions(semantic: Result<&Searcher, &str>, scoped: bool) -> String {
+    let mut out = format!("{INSTRUCTIONS_TITLE}\n\n");
+    if scoped {
+        out.push_str(&format!("{INSTRUCTIONS_SCOPE}\n\n"));
+    }
+    out.push_str(&format!("{INSTRUCTIONS_HEAD}\n"));
     match semantic.map(|searcher| (searcher.profiles().retrieval.as_ref(), searcher.unavailable())) {
         Ok((Some(retrieval), unavailable)) => {
             out.push_str("- Its `profile` input picks a retrieval profile:\n");
@@ -95,10 +103,10 @@ pub(super) fn instructions(semantic: Result<&Searcher, &str>) -> String {
 }
 
 /// The initialize result: server info, instructions and the tools and resources capabilities.
-pub(super) fn server_info(semantic: Result<&Searcher, &str>) -> ServerConfig {
+pub(super) fn server_info(semantic: Result<&Searcher, &str>, scoped: bool) -> ServerConfig {
     ServerConfig::new(ServerCapabilities::builder().enable_tools().enable_resources().build())
         .with_server_info(Implementation::from_build_env())
-        .with_instructions(instructions(semantic))
+        .with_instructions(instructions(semantic, scoped))
 }
 
 pub(super) fn list() -> ListResourcesResult {
@@ -254,18 +262,27 @@ impl ZoteroLibraryTools {
             })?),
         };
         let searcher = self.semantic.as_ref().map_err(|message| McpError::invalid_params(message.clone(), None))?;
-        let facets = searcher.facets(field, profile).await.map_err(|error| match error {
-            SearchError::NotFacetable {
-                ..
-            }
-            | SearchError::UnknownProfile {
-                ..
-            } => McpError::invalid_params(error.to_string(), None),
-            SearchError::CollectionMissing {
-                ..
-            } => McpError::resource_not_found(error.to_string(), None),
-            _ => McpError::internal_error(error.to_string(), None),
-        })?;
+        let scope = self.scope_set().await?;
+        let collections: Option<Vec<String>> = scope.as_ref().map(|set| set.collections().cloned().collect());
+        let mut facets =
+            searcher.facets(field, profile, collections.as_deref()).await.map_err(|error| match error {
+                SearchError::NotFacetable {
+                    ..
+                }
+                | SearchError::UnknownProfile {
+                    ..
+                } => McpError::invalid_params(error.to_string(), None),
+                SearchError::CollectionMissing {
+                    ..
+                } => McpError::resource_not_found(error.to_string(), None),
+                _ => McpError::internal_error(error.to_string(), None),
+            })?;
+        // Items in scope may also be in collections outside it.
+        if let Some(set) = scope.as_deref() {
+            facets.values.retain(|facet| {
+                facet.value.as_str().is_none_or(|key| field != "collections" || set.has_collection(key))
+            });
+        }
         let text = serde_json::to_string_pretty(&facets)
             .map_err(|error| McpError::internal_error(format!("could not serialize the facets: {error}"), None))?;
         Ok(ResourceContents::text(text, uri).with_mime_type("application/json"))
@@ -289,7 +306,7 @@ impl ZoteroLibraryTools {
     async fn read_content(&self, uri: &str, content: ContentUri, offset: usize) -> Result<ResourceContents, McpError> {
         let (attachment_key, part) = match content {
             ContentUri::Abstract(item_key) => {
-                let item = self.read_service()?.get_item(&item_key).await.map_err(super::tools::map_read_error)?;
+                let item = self.scoped_item(&self.read_service()?, &item_key).await?;
                 let item = serde_json::to_value(&item.data.data).unwrap_or_default();
                 let text = item.get("abstractNote").and_then(|value| value.as_str()).unwrap_or_default();
                 if text.trim().is_empty() {

@@ -83,6 +83,7 @@ free of embedding requests.
 | `ZOTERO_WEB_BASE_URL` | `[zotero].web_base_url` | |
 | `ZOTERO_LIBRARY_ID` | `[zotero].library_id` | |
 | `ZOTERO_LIBRARY_TYPE` | `[zotero].library_type` | `users` or `groups` |
+| `LABORO_MCP_SCOPE` | nothing: the default of `laboro mcp --scope` | Comma-separated collections; see [Limiting to collections](mcp-clients.md#limiting-to-collections) |
 
 The `ZOTERO_*` overrides apply on top of the file. An unset or empty variable
 counts as absent, not as an empty value.

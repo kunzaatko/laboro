@@ -18,6 +18,7 @@
 
 use std::collections::HashMap;
 use std::fmt;
+use std::sync::Arc;
 
 use futures::StreamExt as _;
 use schemars::JsonSchema;
@@ -36,6 +37,7 @@ use crate::zotero::generated::zotero_web::types;
 use crate::zotero::indexing_service::IndexingSourceError;
 use crate::zotero::indexing_source::{ItemSelector, ResolvedParentItem};
 use crate::zotero::item_schema::ItemTypeCatalog;
+use crate::zotero::scope::ScopeSet;
 use crate::zotero::service::MAX_WRITE_OBJECTS;
 
 /// Candidates read per library search; the exact identifier comparison decides.
@@ -439,6 +441,9 @@ pub(crate) struct LookupRequest {
     pub(crate) tags: Vec<String>,
     /// Ask the translation server even when the cache has an answer.
     pub(crate) refresh: bool,
+    /// The collection scope of `laboro mcp --scope`: a duplicate outside it is reported without
+    /// its key.
+    pub(crate) scope: Option<Arc<ScopeSet>>,
 }
 
 /// A library item as the operations need it.
@@ -561,7 +566,25 @@ fn translation_title(translation: &Translation) -> Option<&str> {
 /// One translated identifier of [`lookup`] with its duplicate check.
 struct Looked {
     translation: Translation,
-    duplicates: Result<Vec<String>, String>,
+    duplicates: Result<Duplicates, String>,
+}
+
+/// The library items that carry an identifier: the keys of those in scope, and whether any is
+/// outside it.
+struct Duplicates {
+    keys: Vec<String>,
+    outside: bool,
+}
+
+impl Duplicates {
+    fn new(items: Vec<LibraryItem>, scope: Option<&ScopeSet>) -> Self {
+        let (keys, outside): (Vec<_>, Vec<_>) =
+            items.into_iter().partition(|item| scope.is_none_or(|scope| scope.holds_data(&item.data)));
+        Self {
+            keys: keys.into_iter().map(|item| item.key).collect(),
+            outside: !outside.is_empty(),
+        }
+    }
 }
 
 /// Looks up identifiers and, with `add`, creates the new items (see the module documentation).
@@ -613,7 +636,7 @@ pub(crate) async fn lookup(
                     let identifiers = work_identifiers(&identifier, &translation);
                     let duplicates = library_matches(read, &identifiers, translation_title(&translation))
                         .await
-                        .map(|items| items.into_iter().map(|item| item.key).collect())
+                        .map(|items| Duplicates::new(items, request.scope.as_deref()))
                         .map_err(|error| format!("checking the library for duplicates failed: {error}"));
                     Ok(Looked {
                         translation,
@@ -661,16 +684,28 @@ pub(crate) async fn lookup(
                 result.status = LookupStatus::Failed;
                 result.message = Some(message);
             }
-            Ok(keys) if !keys.is_empty() && !request.allow_duplicate => {
+            Ok(Duplicates {
+                keys,
+                outside,
+            }) if (!keys.is_empty() || outside) && !request.allow_duplicate => {
                 result.status = LookupStatus::Duplicate;
                 result.key = keys.first().cloned();
+                if keys.is_empty() {
+                    result.message = Some(OUTSIDE.to_owned());
+                }
                 if keys.len() > 1 {
                     result.warnings.push(format!("the library holds it more than once: {}", keys.join(", ")));
                 }
             }
-            Ok(keys) => {
+            Ok(Duplicates {
+                keys,
+                outside,
+            }) => {
                 if !keys.is_empty() {
                     result.warnings.push(format!("created although the library holds it: {}", keys.join(", ")));
+                }
+                if outside {
+                    result.warnings.push(format!("created although {OUTSIDE}"));
                 }
                 pdf_works.push((index, identifiers));
                 if request.add {
@@ -724,6 +759,9 @@ pub(crate) async fn lookup(
         warnings,
     })
 }
+
+/// Why a duplicate outside the scope has no key.
+const OUTSIDE: &str = "the library holds it outside the scope";
 
 /// The item to create: the translation plus the requested collections and tags.
 fn placed(item: &Map<String, Value>, collections: &[String], tags: &[String]) -> Value {
@@ -1021,6 +1059,8 @@ pub(crate) struct EnrichRequest {
     pub(crate) apply: bool,
     /// Ask the translation server even when the cache has an answer.
     pub(crate) refresh: bool,
+    /// The collection scope of `laboro mcp --scope`: items outside it are not found.
+    pub(crate) scope: Option<Arc<ScopeSet>>,
 }
 
 /// A selection entry on its way through [`enrich`].
@@ -1084,7 +1124,13 @@ async fn select(zotero: &ZoteroDriver, request: &EnrichRequest) -> Result<Vec<En
             entries.push(entry);
             continue;
         };
+        let outside =
+            |parent: &ResolvedParentItem| request.scope.as_ref().is_some_and(|scope| !scope.holds_data(&parent.data));
         let entry = match zotero.resolve_parent(selector).await {
+            Ok(parent) if outside(&parent) => Entry::done(EnrichResult {
+                selector: label,
+                ..EnrichResult::new(EnrichStatus::Failed).with_message("no item matches")
+            }),
             Ok(parent) if parent.selected_attachment_key.is_some() => {
                 let item = LibraryItem::from_parent(parent);
                 Entry::done(
@@ -1205,7 +1251,8 @@ pub(crate) async fn enrich(
             total: finds,
         });
         found += 1;
-        *entry = find(&read, label, identifier, translations.get(identifier), &mut keys).await;
+        let scope = request.scope.as_deref();
+        *entry = find(&read, scope, label, identifier, translations.get(identifier), &mut keys).await;
     }
 
     let mut results: Vec<EnrichResult> = entries
@@ -1336,6 +1383,7 @@ async fn translate_all(
 /// Resolves an identifier given without a key to the library item that carries it (D4).
 async fn find(
     read: &SelectedReadService<'_>,
+    scope: Option<&ScopeSet>,
     label: &str,
     identifier: &Identifier,
     translation: Option<&Result<Translation, (bool, String)>>,
@@ -1356,7 +1404,7 @@ async fn find(
         Ok(matches) => matches,
         Err(error) => return failed(EnrichStatus::Failed, format!("searching the library failed: {error}")),
     };
-    let mut matches = matches.into_iter();
+    let mut matches = matches.into_iter().filter(|item| scope.is_none_or(|scope| scope.holds_data(&item.data)));
     let Some(item) = matches.next() else {
         return failed(EnrichStatus::NotInLibrary, "no library item carries this identifier".to_owned());
     };

@@ -401,7 +401,7 @@ impl ZoteroLibraryTools {
     /// item. `Err(reason)` inside `Ok` when a regular item has no PDF.
     pub(super) async fn resolve_attachment(&self, key: &str) -> Result<Result<Resolved, String>, McpError> {
         let svc = self.read_service()?;
-        let item = svc.get_item(key).await.map_err(super::tools::map_read_error)?.data;
+        let item = self.scoped_item(&svc, key).await?.data;
         if item.data.item_type == "attachment" {
             let md5 = serde_json::to_value(&item.data)
                 .ok()
