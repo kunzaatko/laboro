@@ -417,7 +417,8 @@ pub struct Relation {
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PatchChanges {
-    /// JSON merge patch applied to the item.
+    /// JSON merge patch of Zotero item fields, e.g. `{"title": "…"}`. `{"parentItem": "KEY"}` moves
+    /// an attachment or note under item KEY; `{"parentItem": false}` makes it standalone.
     pub fields: serde_json::Value,
 }
 

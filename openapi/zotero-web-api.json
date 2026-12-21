@@ -5434,8 +5434,15 @@
             "$ref": "#/components/schemas/Relations"
           },
           "parentItem": {
-            "type": "string",
-            "nullable": true
+            "description": "Key of the parent item, or false for a standalone attachment or note.",
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "boolean"
+              }
+            ]
           },
           "dateAdded": {
             "type": "string",

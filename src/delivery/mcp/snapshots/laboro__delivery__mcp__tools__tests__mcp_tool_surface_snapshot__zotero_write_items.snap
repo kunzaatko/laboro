@@ -258,7 +258,7 @@ expression: definition
         "description": "Field-level patch changes for items.",
         "properties": {
           "fields": {
-            "description": "JSON merge patch applied to the item."
+            "description": "JSON merge patch of Zotero item fields, e.g. `{\"title\": \"…\"}`. `{\"parentItem\": \"KEY\"}` moves\nan attachment or note under item KEY; `{\"parentItem\": false}` makes it standalone."
           }
         },
         "required": [

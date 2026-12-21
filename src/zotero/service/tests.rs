@@ -344,6 +344,12 @@ async fn item_operations_keep_type_specific_fields() {
         then.status(200).header(LAST_MODIFIED_VERSION_HEADER, "5").json_body_obj(&response);
     });
     let fields = serde_json::json!({"DOI": "10.1000/abc", "volume": "7", "extra": "x"});
+    // `false` detaches an attachment or note from its parent.
+    let detach = serde_json::json!({"parentItem": false});
+    let detached = server.mock(|when, then| {
+        when.method(PATCH).path("/users/0/items/CHILDAB2").json_body(detach.clone());
+        then.status(204).header(LAST_MODIFIED_VERSION_HEADER, "8");
+    });
     let patched = server.mock(|when, then| {
         when.method(PATCH).path("/users/0/items/PATCHAB2").json_body(fields.clone());
         then.status(204).header(LAST_MODIFIED_VERSION_HEADER, "7");
@@ -371,6 +377,13 @@ async fn item_operations_keep_type_specific_fields() {
                         fields: fields.clone(),
                     },
                 },
+                ItemOperation::PatchItem {
+                    item_key: "CHILDAB2".to_owned(),
+                    expected_version: 7,
+                    changes: crate::zotero::contracts::PatchChanges {
+                        fields: detach.clone(),
+                    },
+                },
             ],
             &WriteOptions::default(),
         )
@@ -378,6 +391,7 @@ async fn item_operations_keep_type_specific_fields() {
     assert!(outcomes.iter().all(|outcome| outcome.status == WriteOutcomeStatus::Success), "{outcomes:?}");
     created.assert();
     patched.assert();
+    detached.assert();
 
     // Typed reads keep them too.
     server.mock(|when, then| {
@@ -392,6 +406,7 @@ async fn item_operations_keep_type_specific_fields() {
 
 /// Regression: Zotero answers the upload registration with 204 No Content, which the generated
 /// operation reports as an unexpected response; `attach_file` used to fail on it after the upload.
+/// It also reported the version before the registration, so the next write with it conflicted.
 #[tokio::test]
 async fn attach_file_accepts_the_204_that_registers_the_upload() {
     let api_key = "test-key";
@@ -428,7 +443,7 @@ async fn attach_file_accepts_the_204_that_registers_the_upload() {
     });
     let registered = server.mock(|when, then| {
         when.method(POST).path("/users/0/items/ATTACHAB/file").body_includes("upload=UPKEY");
-        then.status(204).header(LAST_MODIFIED_VERSION_HEADER, "6");
+        then.status(204).header(LAST_MODIFIED_VERSION_HEADER, "7");
     });
     let driver = ZoteroDriver::new(
         &config_at(&server.base_url(), Some(api_key)),
@@ -451,6 +466,7 @@ async fn attach_file_accepts_the_204_that_registers_the_upload() {
         )
         .await;
     assert_eq!(attached[0].status, WriteOutcomeStatus::Success, "{attached:?}");
+    assert_eq!(attached[0].new_version, Some(7), "the version after the registration");
     for mock in [&created, &named, &authorized, &uploaded, &registered] {
         mock.assert();
     }
