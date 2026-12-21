@@ -18,7 +18,7 @@ use crate::format;
 use crate::semantic::cache::{MineruCache, Usage};
 use crate::semantic::embedding_cache::EmbeddingCache;
 use crate::semantic::enrich;
-use crate::semantic::extract::{ExtractPlan, ExtractService, SelectorUnion, TargetRow};
+use crate::semantic::extract::{ExtractPlan, ExtractService, SelectorUnion, TargetRow, TargetStatus};
 use crate::semantic::profiles::{IndexConfig, Level, Profiles, VectorKind};
 use crate::semantic::progress::{Change, Progress, Step};
 use crate::semantic::qdrant::{self, CollectionSize, CollectionStatus, QdrantStore};
@@ -169,6 +169,10 @@ pub(crate) struct ScopeEstimate {
     pub(crate) pages: u64,
     /// Some page counts are estimated from file sizes.
     pub(crate) pages_estimated: bool,
+    /// Of `pages`: those of PDFs whose cached MinerU result was checked against the caches; the
+    /// estimates count their uncached requests and texts instead of their pages.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub(crate) checked_pages: u64,
     /// Document points to write.
     pub(crate) documents: usize,
     /// The sum of the estimates' costs; null when one is unavailable.
@@ -223,6 +227,9 @@ pub(crate) struct Estimate {
     pub(crate) tokens: u64,
     /// Null when the recorded usage has no cost.
     pub(crate) cost: Option<f64>,
+    /// Texts of the checked PDFs without cached values.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub(crate) texts: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
@@ -230,24 +237,43 @@ pub(crate) struct EnrichmentEstimate {
     pub(crate) input_tokens: u64,
     pub(crate) output_tokens: u64,
     pub(crate) cost: Option<f64>,
+    /// Requests of the checked PDFs without a cached answer.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub(crate) requests: u64,
 }
 
 const fn is_zero(value: &u64) -> bool {
     *value == 0
 }
 
-/// What is left to embed in one index: from the classification and the page counts.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+/// What is left to embed in one index: from the classification, the page counts and, for the PDFs
+/// whose MinerU result is cached, what the caches lack.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Remaining {
     pub(crate) pdf_attachments: usize,
     pub(crate) pages: u64,
     pub(crate) pages_estimated: bool,
     pub(crate) documents: usize,
+    /// Of `pages`: those of the PDFs checked against the caches.
+    pub(crate) checked_pages: u64,
+    /// For the checked PDFs: per enrichment target, the requests without a cached answer.
+    pub(crate) enrichment_requests: BTreeMap<String, u64>,
+    /// For the checked PDFs: per dense vector, the texts without cached values.
+    pub(crate) vector_texts: BTreeMap<String, u64>,
 }
 
 /// Scales `amount` (spent on `basis` units) to `units`.
 fn scale(amount: f64, basis: u64, units: u64) -> Option<f64> {
     (basis > 0).then(|| amount * units as f64 / basis as f64)
+}
+
+/// [`scale`], but nothing for no units.
+fn part(amount: f64, basis: u64, units: u64) -> Option<f64> {
+    if units == 0 {
+        Some(0.0)
+    } else {
+        scale(amount, basis, units)
+    }
 }
 
 /// Known token counts of recorded shares: absent when no share records them.
@@ -304,15 +330,21 @@ pub(crate) fn index_cost(
         let points = tally.total().requests;
         let tokens = known_tokens(&tally);
         let cost = part_cost(points, &key, &tally);
-        let (basis, units) = if level.is_attachment() {
-            (pages, remaining.pages)
+        // Unchecked PDFs by their pages; checked ones by their uncached texts, at the rate per point.
+        let (basis, units, texts) = if level.is_attachment() {
+            let texts = remaining.vector_texts.get(&vector.name).copied().unwrap_or_default();
+            (pages, remaining.pages.saturating_sub(remaining.checked_pages), texts)
         } else {
-            (recorded.documents, remaining.documents as u64)
+            (recorded.documents, remaining.documents as u64, 0)
         };
+        let share = |amount: f64| Some(part(amount, basis, units)? + part(amount, points, texts)?);
         let rate = tokens.and_then(|tokens| scale(tokens as f64, basis, 1));
-        let estimate = rate.map(|rate| Estimate {
-            tokens: (rate * units as f64).round() as u64,
-            cost: cost.and_then(|cost| scale(cost, basis, units)),
+        let estimate = tokens.and_then(|tokens| {
+            Some(Estimate {
+                tokens: share(tokens as f64)?.round() as u64,
+                cost: cost.and_then(share),
+                texts,
+            })
         });
         vectors.insert(
             vector.name.clone(),
@@ -346,6 +378,10 @@ pub(crate) fn index_cost(
             let cost = part_cost(points, &key, &tally);
             let input_rate = known.then(|| scale(total.input_tokens as f64, pages, 1)).flatten();
             let output_rate = known.then(|| scale(total.output_tokens as f64, pages, 1)).flatten();
+            // Unchecked PDFs by their pages; checked ones by their uncached requests.
+            let unchecked = remaining.pages.saturating_sub(remaining.checked_pages);
+            let requests = remaining.enrichment_requests.get(target.as_str()).copied().unwrap_or_default();
+            let share = |amount: f64| Some(part(amount, pages, unchecked)? + part(amount, points, requests)?);
             let cost = EnrichmentCost {
                 endpoint: config.model.name.clone(),
                 model: model.clone(),
@@ -357,11 +393,16 @@ pub(crate) fn index_cost(
                 cost,
                 input_tokens_per_page: input_rate,
                 output_tokens_per_page: output_rate,
-                estimate: input_rate.zip(output_rate).map(|(input, output)| EnrichmentEstimate {
-                    input_tokens: (input * remaining.pages as f64).round() as u64,
-                    output_tokens: (output * remaining.pages as f64).round() as u64,
-                    cost: cost.and_then(|cost| scale(cost, pages, remaining.pages)),
-                }),
+                estimate: known
+                    .then(|| {
+                        Some(EnrichmentEstimate {
+                            input_tokens: share(total.input_tokens as f64)?.round() as u64,
+                            output_tokens: share(total.output_tokens as f64)?.round() as u64,
+                            cost: cost.and_then(share),
+                            requests,
+                        })
+                    })
+                    .flatten(),
             };
             (target.as_str().to_owned(), cost)
         })
@@ -397,6 +438,7 @@ pub(crate) fn index_cost(
             pdf_attachments: remaining.pdf_attachments,
             pages: remaining.pages,
             pages_estimated: remaining.pages_estimated,
+            checked_pages: remaining.checked_pages,
             documents: remaining.documents,
             cost: estimates.sum(),
         },
@@ -618,10 +660,40 @@ async fn coverage(
         .filter_map(|(id, count)| Some((unique.get(id)?.attachment_key.as_str(), count)))
         .collect();
 
+    // What the caches already hold for the PDFs whose MinerU result is cached.
+    let cache_dir = &resolved.storage().cache_dir;
+    let checkable: Vec<&TargetRow> =
+        unique.iter().copied().filter(|row| row.status == TargetStatus::Cached && row.prepared.is_some()).collect();
+    let mut pending: BTreeMap<&str, sync::Pending> = BTreeMap::new();
+    for (done, row) in checkable.iter().enumerate() {
+        progress.step(Step::CheckingCachedWork {
+            done,
+            total: checkable.len(),
+        });
+        let Some(prepared) = row.prepared.as_ref() else {
+            continue;
+        };
+        let positions: Vec<usize> = (0..indexes.len())
+            .filter(|position| to_embed[*position].iter().any(|other| other.attachment_key == row.attachment_key))
+            .collect();
+        let Ok(structured) = service.read_cached(prepared).await else {
+            continue;
+        };
+        let images = if settings.needs_images() {
+            service.read_cached_images(prepared).await.unwrap_or_default()
+        } else {
+            BTreeMap::new()
+        };
+        // A PDF that cannot be checked is estimated by its pages.
+        if let Ok(found) = sync::pending(&settings, cache_dir, row, &structured, &images, &positions) {
+            pending.insert(row.attachment_key.as_str(), found);
+        }
+    }
+
     progress.step(Step::ReadingCollection);
     let prices = resolved.price_book();
     let mut costs = BTreeMap::new();
-    for (index, rows) in indexes.iter().zip(&to_embed) {
+    for (position, (index, rows)) in indexes.iter().zip(&to_embed).enumerate() {
         let collection = store.for_collection(&index.collection);
         let mut recorded = Recorded::default();
         if collection.collection_exists().await? {
@@ -636,9 +708,20 @@ async fn coverage(
             ..Remaining::default()
         };
         for row in rows {
-            if let Some(count) = counts.get(row.attachment_key.as_str()) {
-                remaining.pages += u64::from(count.pages);
+            let Some(count) = counts.get(row.attachment_key.as_str()) else {
+                continue;
+            };
+            remaining.pages += u64::from(count.pages);
+            let Some(found) = pending.get(row.attachment_key.as_str()) else {
                 remaining.pages_estimated |= count.estimated;
+                continue;
+            };
+            remaining.checked_pages += u64::from(count.pages);
+            for ((_, target), missing) in found.enrichment.iter().filter(|((at, _), _)| *at == position) {
+                *remaining.enrichment_requests.entry(target.as_str().to_owned()).or_default() += *missing as u64;
+            }
+            for ((_, vector), texts) in found.vectors.iter().filter(|((at, _), _)| *at == position) {
+                *remaining.vector_texts.entry(vector.clone()).or_default() += *texts as u64;
             }
         }
         let cost = index_cost(resolved.profiles(), index, enrichment.as_ref(), &recorded, &remaining, &prices);
@@ -816,22 +899,28 @@ fn cost_rows(costs: &IndexCosts) -> Vec<(String, String)> {
                 _ => String::new(),
             };
             rows.push((label, format!("{recorded}{per}")));
-            let (units, noun) = if usage.level.is_attachment() {
-                (index.estimate.pages, "pages")
+            let units = if usage.level.is_attachment() {
+                index.estimate.pages
             } else {
-                (index.estimate.documents as u64, "documents")
+                index.estimate.documents as u64
             };
             if units > 0 {
-                let estimated_units = index.estimate.pages_estimated && usage.level.is_attachment();
+                let covered = |texts: u64| {
+                    if usage.level.is_attachment() {
+                        covering(texts, "text", &index.estimate)
+                    } else {
+                        Some(format::counted(units, "document"))
+                    }
+                };
                 let estimate = usage.estimate.map_or_else(
                     || "unavailable (nothing recorded yet)".to_owned(),
-                    |estimate| {
-                        format!(
-                            "{}, {} for {}",
+                    |estimate| match covered(estimate.texts) {
+                        None => "all cached".to_owned(),
+                        Some(covered) => format!(
+                            "{}, {} for {covered}",
                             approx(&format::counted(estimate.tokens, "token"), Stream::Stdout),
                             approx_cost(estimate.cost),
-                            approx_if(format!("{} {noun}", format::count(units)), estimated_units)
-                        )
+                        ),
                     },
                 );
                 rows.push(("  to index".to_owned(), estimate));
@@ -860,14 +949,14 @@ fn cost_rows(costs: &IndexCosts) -> Vec<(String, String)> {
             if index.estimate.pages > 0 {
                 let estimate = enrichment.estimate.map_or_else(
                     || "unavailable (nothing recorded yet)".to_owned(),
-                    |estimate| {
-                        format!(
-                            "{} in, {} out tokens, {} for {}",
+                    |estimate| match covering(estimate.requests, "request", &index.estimate) {
+                        None => "all cached".to_owned(),
+                        Some(covered) => format!(
+                            "{} in, {} out tokens, {} for {covered}",
                             approx(&format::count(estimate.input_tokens), Stream::Stdout),
                             approx(&format::count(estimate.output_tokens), Stream::Stdout),
                             approx_cost(estimate.cost),
-                            approx_if(format::counted(index.estimate.pages, "page"), index.estimate.pages_estimated)
-                        )
+                        ),
                     },
                 );
                 rows.push(("  to index".to_owned(), estimate));
@@ -896,6 +985,20 @@ fn cost_rows(costs: &IndexCosts) -> Vec<(String, String)> {
         ));
     }
     rows
+}
+
+/// What an attachment-level estimate covers: the uncached texts or requests of the PDFs checked
+/// against the caches, then the pages of the others; `None` when that is nothing.
+fn covering(count: u64, noun: &str, scope: &ScopeEstimate) -> Option<String> {
+    let unchecked = scope.pages.saturating_sub(scope.checked_pages);
+    let mut parts = Vec::new();
+    if count > 0 {
+        parts.push(format::counted(count, noun));
+    }
+    if unchecked > 0 {
+        parts.push(approx_if(format::counted(unchecked, "page"), scope.pages_estimated));
+    }
+    (!parts.is_empty()).then(|| parts.join(" + "))
 }
 
 /// An estimated cost: `≈ $1.20`; an exact `$0` and `unknown` go without `≈`.
@@ -1010,6 +1113,16 @@ mod tests {
     /// The spec's partly indexed library: 100 PDFs of 1000 pages with 400,000 `body` tokens, and
     /// 50 PDFs of 600 pages not indexed.
     fn partly_indexed() -> IndexCost {
+        partly_indexed_with(Remaining {
+            pdf_attachments: 50,
+            pages: 600,
+            pages_estimated: false,
+            documents: 5,
+            ..Remaining::default()
+        })
+    }
+
+    fn partly_indexed_with(remaining: Remaining) -> IndexCost {
         let profiles = crate::config::sample_profiles();
         let mut recorded = Recorded::default();
         for n in 0..100 {
@@ -1020,12 +1133,6 @@ mod tests {
             recorded.add(&json!({"index": {"level": "document", "usage": {"vectors": {"paper": {"tokens": 100}}}}}));
         }
         recorded.add(&json!({"index": {"level": "chunk"}}));
-        let remaining = Remaining {
-            pdf_attachments: 50,
-            pages: 600,
-            pages_estimated: false,
-            documents: 5,
-        };
         index_cost(&profiles, &profiles.indexes["main"], Some(&context_enrichment()), &recorded, &remaining, &prices())
     }
 
@@ -1050,6 +1157,38 @@ mod tests {
     }
 
     #[test]
+    fn checked_pdfs_are_estimated_by_their_uncached_texts() {
+        let remaining = |checked_pages, texts| Remaining {
+            pdf_attachments: 50,
+            pages: 600,
+            documents: 5,
+            checked_pages,
+            vector_texts: BTreeMap::from([("body".to_owned(), texts)]),
+            ..Remaining::default()
+        };
+        // 400 unchecked pages at 400 tokens per page, and 50 texts at 4000 tokens per point.
+        let partly = partly_indexed_with(remaining(200, 50)).vectors["body"].estimate.expect("estimate");
+        assert_eq!((partly.tokens, partly.texts), (360_000, 50));
+        let cached = partly_indexed_with(remaining(600, 0));
+        let estimate = cached.vectors["body"].estimate.expect("estimate");
+        assert_eq!((estimate.tokens, estimate.cost), (0, Some(0.0)), "everything is cached");
+        let scope = ScopeEstimate {
+            pdf_attachments: 50,
+            pages: 600,
+            pages_estimated: false,
+            checked_pages: 600,
+            documents: 5,
+            cost: None,
+        };
+        assert_eq!(covering(estimate.texts, "text", &scope), None);
+        let scope = ScopeEstimate {
+            checked_pages: 200,
+            ..scope
+        };
+        assert_eq!(covering(50, "text", &scope).as_deref(), Some("50 texts + 400 pages"));
+    }
+
+    #[test]
     fn nothing_indexed_has_no_estimate() {
         let profiles = crate::config::sample_profiles();
         let remaining = Remaining {
@@ -1057,6 +1196,7 @@ mod tests {
             pages: 30,
             pages_estimated: true,
             documents: 3,
+            ..Remaining::default()
         };
         let cost = index_cost(&profiles, &profiles.indexes["main"], None, &Recorded::default(), &remaining, &prices());
         assert_eq!(cost.vectors["body"].estimate, None);

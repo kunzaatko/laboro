@@ -212,8 +212,8 @@ impl Tally {
         Self::split_by_cost(quantities, cost)
     }
 
-    /// A point's recorded enrichment share, counted as one entry. Its tokens are unknown unless
-    /// both counts are.
+    /// A point's recorded enrichment share, counted as the requests it sums. Its tokens are unknown
+    /// unless both counts are.
     fn of_enrichment(share: &EnrichmentUsage) -> Self {
         let input = share.input_tokens.filter(|_| share.output_tokens.is_some());
         let mut tally = Self::of_share(input, share.output_tokens, share.cost);
@@ -224,6 +224,8 @@ impl Tally {
         };
         quantities.cached_input_tokens = share.cached_input_tokens;
         quantities.cache_write_tokens = share.cache_write_tokens;
+        quantities.requests = share.requests.max(1);
+        quantities.unreported *= quantities.requests;
         tally
     }
 
@@ -431,6 +433,9 @@ pub(crate) struct EnrichmentUsage {
     pub(crate) output_tokens: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) cost: Option<f64>,
+    /// The requests summed; absent (counted as one) in usage recorded before 0.21.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub(crate) requests: u64,
 }
 
 impl EnrichmentUsage {
@@ -441,6 +446,7 @@ impl EnrichmentUsage {
             cache_write_tokens: reported.cache_write_tokens.unwrap_or(0),
             output_tokens: reported.output_tokens,
             cost: reported.cost,
+            requests: 1,
         }
     }
 
@@ -452,6 +458,7 @@ impl EnrichmentUsage {
             cache_write_tokens: self.cache_write_tokens + other.cache_write_tokens,
             output_tokens: both(self.output_tokens, other.output_tokens),
             cost: self.cost.zip(other.cost).map(|(a, b)| a + b),
+            requests: self.requests.max(1) + other.requests.max(1),
         }
     }
 

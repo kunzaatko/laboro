@@ -689,8 +689,11 @@ Two numbers are kept apart:
 
 `index status` sums `index.usage` per index and vector, divides it by the pages
 of the indexed PDFs, and estimates the PDFs in scope that are not indexed or
-due for re-indexing from their page counts (document vectors per document to
-write). Every estimated value is marked `≈`; recorded ones are not. From the
+due for re-indexing. A PDF whose MinerU result is cached is checked against the
+caches: only the enrichment requests and texts without a cached answer count,
+at the recorded rate per request or point. Other PDFs count by their pages,
+document vectors per document to write. `all cached` means nothing is left to
+pay for. Every estimated value is marked `≈`; recorded ones are not. From the
 test library, with fictional prices:
 
 ```text
@@ -709,8 +712,8 @@ A page count estimated from a file size is marked too: `(≈ 15 pages)`.
 
 The estimate is a rate, not a forecast: enrichment in particular depends on
 how many chunks hold its targets (in the run above, the next four PDFs needed
-about twice the enrichment tokens per page). It counts re-indexing that the
-caches may serve, and with nothing indexed yet it is unavailable. Points
+about twice the enrichment tokens per page). With nothing indexed yet it is
+unavailable. Points
 without `index.usage` make the index's cost `unknown`. Usage recording came
 with a new payload version, so the first sync after upgrading from a version
 without it re-indexes every attachment, and embedding and enrichment cache

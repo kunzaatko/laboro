@@ -435,7 +435,7 @@ impl Settings<'_> {
 
     /// Whether processing a target needs its result's images: figures described by a vision
     /// model or embedded by an image vector.
-    fn needs_images(&self) -> bool {
+    pub(crate) fn needs_images(&self) -> bool {
         self.enrichment.is_some_and(EnrichmentConfig::needs_images)
             || self.indexes.iter().any(|index| self.profiles.vectors_of(index).any(VectorConfig::is_image))
     }
@@ -1641,22 +1641,7 @@ impl Vectors<'_> {
         let client = self.embedders.get(embedding).with_context(|| format!("no client for embeddings.{embedding}"))?;
         // An image vector's inputs are data URLs, embedded without the document prefix.
         let (images, prefix) = (vector.is_image(), endpoint.document_prefix.as_str());
-        let texts: Vec<Vec<String>> = groups
-            .iter()
-            .map(|group| {
-                group
-                    .iter()
-                    .flatten()
-                    .map(|text| {
-                        if images {
-                            text.clone()
-                        } else {
-                            format!("{prefix}{text}")
-                        }
-                    })
-                    .collect()
-            })
-            .collect();
+        let texts: Vec<Vec<String>> = groups.iter().map(|group| cache_texts(group, images, prefix)).collect();
         let vector_id = embedding_cache::vector_id(&endpoint.identity());
         let (entries, spent) = embed_cached(self.cache, &vector_id, client, texts, images, progress).await?;
         let values = groups
@@ -1685,6 +1670,124 @@ impl Vectors<'_> {
             .collect();
         Ok((values, spent))
     }
+}
+
+/// A group's texts as they are sent and cached: data URLs for an image vector, else each text after
+/// the endpoint's document prefix.
+fn cache_texts(group: &[Option<String>], images: bool, prefix: &str) -> Vec<String> {
+    group
+        .iter()
+        .flatten()
+        .map(|text| {
+            if images {
+                text.clone()
+            } else {
+                format!("{prefix}{text}")
+            }
+        })
+        .collect()
+}
+
+/// What re-indexing one attachment would still request, judged from its cached MinerU result and
+/// the caches alone: per index (a position in [`Settings::indexes`]) and enrichment target, the
+/// requests without a cached answer; per index and dense vector, the texts to embed (none when
+/// they are cached).
+#[derive(Debug, Default)]
+pub(crate) struct Pending {
+    pub(crate) enrichment: BTreeMap<(usize, Target), usize>,
+    pub(crate) vectors: BTreeMap<(usize, String), usize>,
+}
+
+/// [`Pending`] for `row` in the `indexes` that would re-embed it. Sends nothing; blocking (parses,
+/// chunks and reads cache files).
+pub(crate) fn pending(
+    settings: &Settings<'_>,
+    cache_dir: &std::path::Path,
+    row: &TargetRow,
+    structured: &[u8],
+    images: &BTreeMap<String, Vec<u8>>,
+    indexes: &[usize],
+) -> anyhow::Result<Pending> {
+    let prepared = row.prepared.as_ref().context("target was not inspected")?;
+    let parsed = document::parse(structured)?;
+    let parent_item = settings.parent_payload(&prepared.parent.data);
+    let links = AttachmentLinks::new(settings.library, &prepared.parent.key, &row.attachment_key);
+    let target = TargetContext {
+        attachment_key: &row.attachment_key,
+        title: prepared.parent.title().unwrap_or_default(),
+        parent_item: &parent_item,
+        attachment: attachment_payload(&prepared.metadata.data),
+        links: &links,
+    };
+    let cache = EmbeddingCache::new(cache_dir);
+    let embedders = BTreeMap::new();
+    let composer = Composer {
+        settings,
+        vectors: Vectors {
+            settings,
+            embedders: &embedders,
+            cache: &cache,
+        },
+        enricher: None,
+        progress: &crate::semantic::progress::NoProgress,
+        spent: Mutex::default(),
+    };
+    let mut chunkings: Vec<(&ChunkingConfig, Vec<usize>)> = Vec::new();
+    for &index in indexes {
+        let chunking = &settings.indexes[index].chunking;
+        match chunkings.iter_mut().find(|(config, _)| *config == chunking) {
+            Some((_, members)) => members.push(index),
+            None => chunkings.push((chunking, vec![index])),
+        }
+    }
+    let mut pending = Pending::default();
+    for (chunking, members) in chunkings {
+        let Paper {
+            mut chunks,
+            sections,
+        } = chunk_paper(&parsed, chunking);
+        if let Some(config) = settings.enrichment {
+            let counts = crate::semantic::enrich::fill_from_cache(
+                config,
+                cache_dir,
+                target.title,
+                &mut chunks,
+                &sections,
+                images,
+            );
+            for &index in &members {
+                for (target, missing) in &counts {
+                    pending.enrichment.insert((index, *target), *missing);
+                }
+            }
+        }
+        for &index in &members {
+            for (vector, texts) in composer.inputs(&settings.indexes[index], &chunks, images, &target).vectors {
+                let (
+                    VectorKind::Dense {
+                        ..
+                    },
+                    Some(endpoint),
+                ) = (&vector.kind, settings.profiles.endpoint(vector))
+                else {
+                    continue;
+                };
+                let texts = cache_texts(&texts, vector.is_image(), &endpoint.document_prefix);
+                let vector_id = embedding_cache::vector_id(&endpoint.identity());
+                let cached = texts.is_empty()
+                    || cache.get(&vector_id, &embedding_cache::content_id(&texts), texts.len()).is_some();
+                pending.vectors.insert(
+                    (index, vector.name.clone()),
+                    if cached {
+                        0
+                    } else {
+                        texts.len()
+                    },
+                );
+            }
+        }
+    }
+    Ok(pending)
 }
 
 /// Dense vectors and their usage for each group of texts (of image data URLs when `images`): from

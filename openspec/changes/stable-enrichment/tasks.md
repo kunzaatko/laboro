@@ -19,3 +19,8 @@
 
 - [x] 4.1 Tests: placement, unbreakable pairs, regions, chunk-size independence on the fixtures, migration copies
 - [x] 4.2 Docs: chunking, enrichment, the migration step
+
+## Status estimate
+
+- [x] `index status` checks PDFs with a cached MinerU result against the enrichment and embedding caches and estimates only what they lack
+- [x] Enrichment usage records its request count, so rates per request are exact

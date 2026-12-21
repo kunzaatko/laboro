@@ -176,6 +176,11 @@ pub(crate) enum Step {
         total: usize,
     },
     ScanningCaches,
+    /// Checking the cached answers and vectors of `done` of `total` PDFs to re-index.
+    CheckingCachedWork {
+        done: usize,
+        total: usize,
+    },
 }
 
 impl fmt::Display for Step {
@@ -199,6 +204,10 @@ impl fmt::Display for Step {
                 total,
             } => write!(f, "counting pages {done}/{total}"),
             Self::ScanningCaches => f.write_str("scanning the caches"),
+            Self::CheckingCachedWork {
+                done,
+                total,
+            } => write!(f, "checking cached answers {done}/{total}"),
         }
     }
 }

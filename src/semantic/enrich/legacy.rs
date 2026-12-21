@@ -7,10 +7,10 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use super::{
-    Cached, Element, EnrichmentCache, EnrichmentConfig, Target, block_at, cache_key, image_of, keyed, prompt_head,
-    region_prompt, regions, text_window, with_markers,
+    Cached, Element, EnrichmentCache, EnrichmentConfig, Item, Target, block_at, keyed, prompt_head, text_window,
+    with_markers,
 };
-use crate::semantic::mineru::chunker::{Chunk, ChunkingConfig, Paper, chunk_paper};
+use crate::semantic::mineru::chunker::{Chunk, ChunkingConfig, Paper, UNIT_SEPARATOR, chunk_paper};
 use crate::semantic::mineru::document::Document;
 use crate::semantic::mineru::references::RefKind;
 
@@ -57,42 +57,43 @@ pub(crate) fn migrate(
         sections,
     } = chunk_paper(document, chunking);
     // (new key, old key if any, whether the copy is a migrated context note)
+    let (regions, requests) = config.requests(title, &chunks, &sections, images);
     let mut pairs: Vec<(String, Option<String>, bool)> = Vec::new();
-    if let Some(target) = config.targets.get(&Target::Context) {
-        for region in regions(&chunks, &sections, target.region_chars) {
-            let input = region_prompt(title, &sections, &region, target.window_chars);
-            let section = &sections[region.section];
-            let blocks: Vec<&str> =
-                section.blocks[region.blocks.clone()].iter().map(|block| block.text.as_str()).collect();
-            let separator = crate::semantic::mineru::chunker::UNIT_SEPARATOR.chars().count();
-            let middle = blocks.iter().map(|text| text.chars().count() + separator).sum::<usize>() / 2;
-            let id = section.blocks[region.blocks.start + block_at(&blocks, middle).0].id;
-            let holder = old.iter().position(|chunk| chunk.units.iter().any(|unit| unit.origin == id));
-            let from = holder.map(|index| {
-                let input = context_prompt(title, &old, index, target.window_chars);
-                keyed(Target::Context, CONTEXT_PROMPT_VERSION, target, &input, None)
-            });
-            pairs.push((cache_key(Target::Context, target, &input, None), from, true));
-        }
-    }
-    for (index, chunk) in chunks.iter().enumerate().filter(|(_, chunk)| !chunk.bibliography) {
-        for (position, element) in chunk.elements.iter().enumerate() {
-            let kind = Target::of(element.kind);
-            let Some(target) = config.targets.get(&kind) else {
-                continue;
-            };
-            let image = target.sends_images(kind).then(|| image_of(element, images)).flatten();
-            let input =
-                super::element_prompt(title, &chunks, &sections, index, position, target.window_chars, image.is_some());
-            let from = old.iter().enumerate().filter(|(_, chunk)| !chunk.bibliography).find_map(|(at, chunk)| {
-                let same = chunk.elements.iter().position(|other| {
-                    other.kind == element.kind && other.block == element.block && other.content == element.content
-                })?;
-                let input = element_prompt(title, &old, at, same, target.window_chars, image.is_some());
-                Some(keyed(kind, ELEMENT_PROMPT_VERSION, target, &input, image.as_ref()))
-            });
-            pairs.push((cache_key(kind, target, &input, image.as_ref()), from, false));
-        }
+    for request in requests {
+        let target = request.item.target();
+        let Some(config) = config.targets.get(&target) else {
+            continue;
+        };
+        let from = match request.item {
+            Item::Region(region) => {
+                let region = &regions[region];
+                let section = &sections[region.section];
+                let blocks: Vec<&str> =
+                    section.blocks[region.blocks.clone()].iter().map(|block| block.text.as_str()).collect();
+                let separator = UNIT_SEPARATOR.chars().count();
+                let middle = blocks.iter().map(|text| text.chars().count() + separator).sum::<usize>() / 2;
+                let id = section.blocks[region.blocks.start + block_at(&blocks, middle).0].id;
+                old.iter().position(|chunk| chunk.units.iter().any(|unit| unit.origin == id)).map(|index| {
+                    let input = context_prompt(title, &old, index, config.window_chars);
+                    keyed(target, CONTEXT_PROMPT_VERSION, config, &input, None)
+                })
+            }
+            Item::Element {
+                chunk,
+                element,
+                ..
+            } => {
+                let element = &chunks[chunk].elements[element];
+                old.iter().enumerate().filter(|(_, chunk)| !chunk.bibliography).find_map(|(at, chunk)| {
+                    let same = chunk.elements.iter().position(|other| {
+                        other.kind == element.kind && other.block == element.block && other.content == element.content
+                    })?;
+                    let input = element_prompt(title, &old, at, same, config.window_chars, request.image.is_some());
+                    Some(keyed(target, ELEMENT_PROMPT_VERSION, config, &input, request.image.as_ref()))
+                })
+            }
+        };
+        pairs.push((request.key, from, target == Target::Context));
     }
     let mut migrated = Migrated::default();
     for (key, from, context) in pairs {
@@ -212,6 +213,7 @@ mod tests {
 
     use super::*;
     use crate::semantic::enrich::tests::config;
+    use crate::semantic::enrich::{cache_key, region_prompt, regions};
     use crate::semantic::usage::EnrichmentUsage;
 
     #[test]

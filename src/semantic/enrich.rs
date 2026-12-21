@@ -352,30 +352,13 @@ impl Enricher {
         id: TargetId,
         progress: &dyn Progress,
     ) -> Result<Enriched, EnrichError> {
-        let enabled = |target: Target| self.config.targets.contains_key(&target);
-        let regions = match self.config.targets.get(&Target::Context) {
-            Some(config) => regions(chunks, sections, config.region_chars),
-            None => Vec::new(),
-        };
-        let elements = chunks.iter().enumerate().filter(|(_, chunk)| !chunk.bibliography).flat_map(|(index, chunk)| {
-            chunk.elements.iter().enumerate().filter_map(move |(element, value)| {
-                let target = Target::of(value.kind);
-                enabled(target).then_some(Item::Element {
-                    chunk: index,
-                    element,
-                    target,
-                })
-            })
-        });
-        let items: Vec<Item> = (0..regions.len()).map(Item::Region).chain(elements).collect();
-        let regions = &regions;
-        progress.queued(id, Lane::Enrich, items.len() as u64);
-        let view: &[Chunk] = chunks;
+        let (regions, requests) = self.config.requests(title, chunks, sections, images);
+        progress.queued(id, Lane::Enrich, requests.len() as u64);
         // `Some` when the output was requested: what the request reported; and whether the answer
         // reached `max_output_tokens`.
-        let results: Vec<(Item, Cached, Option<Reported>, bool)> = stream::iter(items)
-            .map(|item| async move {
-                let target = item.target();
+        let results: Vec<(Item, Cached, Option<Reported>, bool)> = stream::iter(requests)
+            .map(|request| async move {
+                let target = request.item.target();
                 let config = self
                     .config
                     .targets
@@ -385,25 +368,12 @@ impl Enricher {
                     .clients
                     .get(&config.model.name)
                     .ok_or_else(|| EnrichError::Task(format!("model {:?} has no client", config.model.name)))?;
-                let (input, image) = match item {
-                    Item::Region(region) => {
-                        (region_prompt(title, sections, &regions[region], config.window_chars), None)
-                    }
-                    Item::Element {
-                        chunk,
-                        element,
-                        ..
-                    } => {
-                        let image = config
-                            .sends_images(target)
-                            .then(|| view[chunk].elements.get(element).and_then(|value| image_of(value, images)))
-                            .flatten();
-                        let prompt =
-                            element_prompt(title, view, sections, chunk, element, config.window_chars, image.is_some());
-                        (prompt, image)
-                    }
-                };
-                let key = cache_key(target, config, &input, image.as_ref());
+                let Request {
+                    item,
+                    input,
+                    image,
+                    key,
+                } = request;
                 let (cached, reported) = match self.cache.get(&key).await? {
                     Some(cached) => {
                         progress.reused(id, Lane::Enrich, 1);
@@ -424,8 +394,7 @@ impl Enricher {
                         (cached, Some(reported))
                     }
                 };
-                let runaway = cached.cut
-                    || cached.usage.output_tokens.is_some_and(|tokens| tokens >= config.model.max_output_tokens);
+                let runaway = config.runaway(&cached);
                 Ok::<_, EnrichError>((item, cached, reported, runaway))
             })
             .buffered(self.in_flight())
@@ -444,44 +413,148 @@ impl Enricher {
                 }
                 None => enriched.stats.cache_hits += 1,
             }
-            // A region's usage goes to its owner: each request is counted once.
-            let owner = match item {
-                Item::Region(region) => regions[region].owner.unwrap_or_default(),
-                Item::Element {
-                    chunk,
-                    ..
-                } => chunk,
+            let owner = apply(chunks, &regions, item, &cached.output, runaway, &mut enriched.dropped);
+            // An answer is one request, also one cached before requests were counted.
+            let usage = EnrichmentUsage {
+                requests: 1,
+                ..cached.usage
             };
-            match item {
-                Item::Region(_) if runaway => {
-                    enriched.dropped.push(format!("context note of chunk {owner}"));
-                }
-                Item::Region(region) => {
-                    for &chunk in &regions[region].chunks {
-                        chunks[chunk].enrichment = Some(cached.output.clone());
-                    }
-                }
-                Item::Element {
-                    chunk,
-                    element,
-                    ..
-                } => {
-                    if let Some(element) = chunks[chunk].elements.get_mut(element) {
-                        if runaway {
-                            enriched.dropped.push(element.heading());
-                        } else {
-                            element.description = Some(cached.output);
-                        }
-                    }
-                }
-            }
-            enriched.usage[owner]
-                .entry(target)
-                .and_modify(|usage| *usage = usage.plus(&cached.usage))
-                .or_insert(cached.usage);
+            enriched.usage[owner].entry(target).and_modify(|summed| *summed = summed.plus(&usage)).or_insert(usage);
         }
         Ok(enriched)
     }
+}
+
+/// One enrichment request of a paper: what it describes, its prompt and image, and its cache key.
+struct Request<'a> {
+    item: Item,
+    input: String,
+    image: Option<Image<'a>>,
+    key: String,
+}
+
+impl EnrichmentConfig {
+    /// A paper's context regions and its requests: one per region, then one per element of an
+    /// enabled target outside bibliography chunks.
+    fn requests<'a>(
+        &self,
+        title: &str,
+        chunks: &[Chunk],
+        sections: &[SectionBlocks],
+        images: &'a BTreeMap<String, Vec<u8>>,
+    ) -> (Vec<Region>, Vec<Request<'a>>) {
+        let regions = match self.targets.get(&Target::Context) {
+            Some(config) => regions(chunks, sections, config.region_chars),
+            None => Vec::new(),
+        };
+        let mut requests = Vec::new();
+        if let Some(config) = self.targets.get(&Target::Context) {
+            for (index, region) in regions.iter().enumerate() {
+                let input = region_prompt(title, sections, region, config.window_chars);
+                requests.push(Request {
+                    item: Item::Region(index),
+                    key: cache_key(Target::Context, config, &input, None),
+                    input,
+                    image: None,
+                });
+            }
+        }
+        for (index, chunk) in chunks.iter().enumerate().filter(|(_, chunk)| !chunk.bibliography) {
+            for (position, element) in chunk.elements.iter().enumerate() {
+                let target = Target::of(element.kind);
+                let Some(config) = self.targets.get(&target) else {
+                    continue;
+                };
+                let image = config.sends_images(target).then(|| image_of(element, images)).flatten();
+                let input =
+                    element_prompt(title, chunks, sections, index, position, config.window_chars, image.is_some());
+                requests.push(Request {
+                    item: Item::Element {
+                        chunk: index,
+                        element: position,
+                        target,
+                    },
+                    key: cache_key(target, config, &input, image.as_ref()),
+                    input,
+                    image,
+                });
+            }
+        }
+        (regions, requests)
+    }
+}
+
+impl TargetConfig {
+    /// Whether an answer reached `max_output_tokens`: such answers are dropped, not used.
+    fn runaway(&self, cached: &Cached) -> bool {
+        cached.cut || cached.usage.output_tokens.is_some_and(|tokens| tokens >= self.model.max_output_tokens)
+    }
+}
+
+/// Puts an answer where it belongs: a region's note on the chunks that take it, a description on
+/// its element; a `runaway` answer is named in `dropped` instead. Returns the chunk its usage is
+/// recorded on, so each request counts once.
+fn apply(
+    chunks: &mut [Chunk],
+    regions: &[Region],
+    item: Item,
+    output: &str,
+    runaway: bool,
+    dropped: &mut Vec<String>,
+) -> usize {
+    match item {
+        Item::Region(region) => {
+            let owner = regions[region].owner.unwrap_or_default();
+            if runaway {
+                dropped.push(format!("context note of chunk {owner}"));
+            } else {
+                for &chunk in &regions[region].chunks {
+                    chunks[chunk].enrichment = Some(output.to_owned());
+                }
+            }
+            owner
+        }
+        Item::Element {
+            chunk,
+            element,
+            ..
+        } => {
+            if let Some(element) = chunks[chunk].elements.get_mut(element) {
+                if runaway {
+                    dropped.push(element.heading());
+                } else {
+                    element.description = Some(output.to_owned());
+                }
+            }
+            chunk
+        }
+    }
+}
+
+/// Fills `chunks` with the cached answers to their enrichment requests, sending none, and counts
+/// per target the requests without an answer. Blocking file reads.
+pub(crate) fn fill_from_cache(
+    config: &EnrichmentConfig,
+    cache_dir: &Path,
+    title: &str,
+    chunks: &mut [Chunk],
+    sections: &[SectionBlocks],
+    images: &BTreeMap<String, Vec<u8>>,
+) -> BTreeMap<Target, usize> {
+    let cache = EnrichmentCache::new(cache_dir);
+    let (regions, requests) = config.requests(title, chunks, sections, images);
+    let mut missing: BTreeMap<Target, usize> = BTreeMap::new();
+    for request in requests {
+        let target = request.item.target();
+        let count = missing.entry(target).or_default();
+        match (cache.read(&request.key), config.targets.get(&target)) {
+            (Some(cached), Some(config)) => {
+                apply(chunks, &regions, request.item, &cached.output, config.runaway(&cached), &mut Vec::new());
+            }
+            _ => *count += 1,
+        }
+    }
+    missing
 }
 
 /// The cache key of one output. Field order is the canonical JSON order (alphabetical); the
@@ -1320,6 +1393,56 @@ pub(super) mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn answers_cached_at_one_chunk_size_fill_another_without_requests() {
+        use crate::semantic::mineru::chunker::{ChunkingConfig, Paper, chunk_paper};
+        let parsed = crate::semantic::mineru::document::parse(include_bytes!(
+            "mineru/fixtures/standard_structured_content_full.json"
+        ))
+        .expect("parses");
+        let paper = |target_chars, max_chars| {
+            chunk_paper(
+                &parsed,
+                &ChunkingConfig {
+                    target_chars,
+                    max_chars,
+                    ..ChunkingConfig::default()
+                },
+            )
+        };
+        let server = MockServer::start();
+        let mock = reply(&server, "Noted.");
+        let dir = tempfile::tempdir().expect("tempdir");
+        let targets = [Target::Context, Target::Tables, Target::Figures];
+        let Paper {
+            mut chunks,
+            sections,
+        } = paper(1600, 3200);
+        enricher(&server, &targets, dir.path(), None)
+            .enrich("Paper", &mut chunks, &sections, &no_images(), 0, &NoProgress)
+            .await
+            .expect("enriches");
+        let requested = mock.calls();
+        assert!(requested > 10, "the fixture has regions and elements");
+        let config = config(&server, &targets);
+        let Paper {
+            mut chunks,
+            sections,
+        } = paper(2400, 4800);
+        let missing = fill_from_cache(&config, dir.path(), "Paper", &mut chunks, &sections, &no_images());
+        assert!(missing.values().all(|count| *count == 0), "{missing:?}");
+        assert!(
+            chunks
+                .iter()
+                .filter(|chunk| !chunk.bibliography && !chunk.front_matter)
+                .all(|chunk| chunk.enrichment.is_some())
+        );
+        let empty = tempfile::tempdir().expect("tempdir");
+        let missing = fill_from_cache(&config, empty.path(), "Paper", &mut chunks, &sections, &no_images());
+        assert_eq!(missing.values().sum::<usize>(), requested, "every request is missing from an empty cache");
+        mock.assert_calls(requested);
+    }
+
     #[test]
     fn text_windows_centre_on_the_focus_and_keep_whole_paragraphs() {
         assert_eq!(text_window(&texts(&["beta", "gamma"]), (1, 0), 100), "beta\n\ngamma");
@@ -1510,7 +1633,14 @@ pub(super) mod tests {
         assert_eq!(chunks[1].enrichment, None, "bibliography is not enriched");
         assert_eq!(chunks[2].enrichment, None, "front matter gets no context note");
         assert_eq!(enriched.spent[&Target::Context].priced.unreported, 1, "the mock reports no usage");
-        assert_eq!(enriched.usage[0].get(&Target::Context), Some(&EnrichmentUsage::default()), "known to be unknown");
+        assert_eq!(
+            enriched.usage[0].get(&Target::Context),
+            Some(&EnrichmentUsage {
+                requests: 1,
+                ..EnrichmentUsage::default()
+            }),
+            "one request, tokens unknown"
+        );
         assert!(enriched.usage[1].is_empty());
     }
 
@@ -1707,6 +1837,7 @@ pub(super) mod tests {
             cache_write_tokens: 15,
             output_tokens: Some(8),
             cost: Some(0.001),
+            requests: 1,
         };
         assert_eq!(requested.usage[0][&Target::Context], one);
         assert_eq!(requested.usage[0][&Target::Equations], one.plus(&one), "the chunk's two equations, summed");
