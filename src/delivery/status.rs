@@ -187,8 +187,11 @@ pub(crate) struct VectorCost {
     pub(crate) model: String,
     /// Points that record the vector's usage.
     pub(crate) points: u64,
-    /// Null when no point records it.
+    /// Text or, for an image vector, image tokens; null when no point records them.
     pub(crate) tokens: Option<u64>,
+    /// An image vector: its tokens are image tokens.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) image: bool,
     pub(crate) cost: Option<f64>,
     /// Chunk vectors: tokens per page of the recorded attachments.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -224,7 +227,8 @@ pub(crate) struct EnrichmentCost {
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 pub(crate) struct Estimate {
-    pub(crate) tokens: u64,
+    /// Null when the provider reported only costs.
+    pub(crate) tokens: Option<u64>,
     /// Null when the recorded usage has no cost.
     pub(crate) cost: Option<f64>,
     /// Texts of the checked PDFs without cached values.
@@ -279,7 +283,7 @@ fn part(amount: f64, basis: u64, units: u64) -> Option<f64> {
 /// Known token counts of recorded shares: absent when no share records them.
 fn known_tokens(tally: &Tally) -> Option<u64> {
     let total = tally.total();
-    (total.requests > total.unreported).then_some(total.input_tokens)
+    (total.requests > total.unreported).then_some(total.input_tokens + total.image_tokens)
 }
 
 /// An index's cost from its recorded usage, the configured prices and what is left to embed.
@@ -339,13 +343,14 @@ pub(crate) fn index_cost(
         };
         let share = |amount: f64| Some(part(amount, basis, units)? + part(amount, points, texts)?);
         let rate = tokens.and_then(|tokens| scale(tokens as f64, basis, 1));
-        let estimate = tokens.and_then(|tokens| {
-            Some(Estimate {
-                tokens: share(tokens as f64)?.round() as u64,
+        // From the tokens, or from the costs alone when the provider reported no tokens.
+        let estimate = (tokens.is_some() || points > 0 && cost.is_some())
+            .then(|| Estimate {
+                tokens: tokens.and_then(|tokens| share(tokens as f64)).map(|tokens| tokens.round() as u64),
                 cost: cost.and_then(share),
                 texts,
             })
-        });
+            .filter(|estimate| estimate.tokens.is_some() || estimate.cost.is_some());
         vectors.insert(
             vector.name.clone(),
             VectorCost {
@@ -354,6 +359,7 @@ pub(crate) fn index_cost(
                 model: endpoint.model.clone(),
                 points,
                 tokens,
+                image: vector.is_image(),
                 cost,
                 tokens_per_page: rate.filter(|_| level.is_attachment()),
                 tokens_per_document: rate.filter(|_| level == Level::Document),
@@ -884,18 +890,20 @@ fn cost_rows(costs: &IndexCosts) -> Vec<(String, String)> {
     for (name, index) in &costs.indexes {
         for (vector, usage) in &index.vectors {
             let label = format!("{name} › {vector} › {}", usage.endpoint);
+            let noun = if usage.image {
+                "image token"
+            } else {
+                "token"
+            };
+            let points = format::counted(usage.points, "point");
             let recorded = match usage.tokens {
-                Some(tokens) => format!(
-                    "{} in {}, {}",
-                    format::counted(tokens, "token"),
-                    format::counted(usage.points, "point"),
-                    cost(usage.cost)
-                ),
+                Some(tokens) => format!("{} in {points}, {}", format::counted(tokens, noun), cost(usage.cost)),
+                None if usage.points > 0 => format!("{points}, {}; tokens not reported", cost(usage.cost)),
                 None => "no usage recorded".to_owned(),
             };
             let per = match (usage.tokens_per_page, usage.tokens_per_document) {
-                (Some(rate_), _) => format!("; {} tokens per page", format::rate(rate_)),
-                (_, Some(rate_)) => format!("; {} tokens per document", format::rate(rate_)),
+                (Some(rate_), _) => format!("; {} {noun}s per page", format::rate(rate_)),
+                (_, Some(rate_)) => format!("; {} {noun}s per document", format::rate(rate_)),
                 _ => String::new(),
             };
             rows.push((label, format!("{recorded}{per}")));
@@ -916,11 +924,12 @@ fn cost_rows(costs: &IndexCosts) -> Vec<(String, String)> {
                     || "unavailable (nothing recorded yet)".to_owned(),
                     |estimate| match covered(estimate.texts) {
                         None => "all cached".to_owned(),
-                        Some(covered) => format!(
-                            "{}, {} for {covered}",
-                            approx(&format::counted(estimate.tokens, "token"), Stream::Stdout),
-                            approx_cost(estimate.cost),
-                        ),
+                        Some(covered) => {
+                            let tokens = estimate.tokens.map_or_else(String::new, |tokens| {
+                                format!("{}, ", approx(&format::counted(tokens, noun), Stream::Stdout))
+                            });
+                            format!("{tokens}{} for {covered}", approx_cost(estimate.cost))
+                        }
                     },
                 );
                 rows.push(("  to index".to_owned(), estimate));
@@ -1143,10 +1152,10 @@ mod tests {
         let body = &cost.vectors["body"];
         assert_eq!((body.points, body.tokens, body.tokens_per_page), (100, Some(400_000), Some(400.0)));
         let estimate = body.estimate.expect("estimate");
-        assert_eq!(estimate.tokens, 240_000);
+        assert_eq!(estimate.tokens, Some(240_000));
         assert!((estimate.cost.expect("priced") - 0.0048).abs() < 1e-12);
         let paper = &cost.vectors["paper"];
-        assert_eq!((paper.tokens_per_document, paper.estimate.map(|e| e.tokens)), (Some(100.0), Some(500)));
+        assert_eq!((paper.tokens_per_document, paper.estimate.and_then(|e| e.tokens)), (Some(100.0), Some(500)));
         assert!(!cost.vectors.contains_key("keywords"), "BM25 is computed by Qdrant");
         let enrichment = &cost.enrichment["context"];
         assert_eq!((enrichment.points, enrichment.estimate), (0, None), "nothing recorded: no estimate");
@@ -1168,10 +1177,10 @@ mod tests {
         };
         // 400 unchecked pages at 400 tokens per page, and 50 texts at 4000 tokens per point.
         let partly = partly_indexed_with(remaining(200, 50)).vectors["body"].estimate.expect("estimate");
-        assert_eq!((partly.tokens, partly.texts), (360_000, 50));
+        assert_eq!((partly.tokens, partly.texts), (Some(360_000), 50));
         let cached = partly_indexed_with(remaining(600, 0));
         let estimate = cached.vectors["body"].estimate.expect("estimate");
-        assert_eq!((estimate.tokens, estimate.cost), (0, Some(0.0)), "everything is cached");
+        assert_eq!((estimate.tokens, estimate.cost), (Some(0), Some(0.0)), "everything is cached");
         let scope = ScopeEstimate {
             pdf_attachments: 50,
             pages: 600,
@@ -1186,6 +1195,40 @@ mod tests {
             ..scope
         };
         assert_eq!(covering(50, "text", &scope).as_deref(), Some("50 texts + 400 pages"));
+    }
+
+    /// `main` with 10 indexed PDFs of 100 pages whose `body` points record `usage`, and 5 PDFs of
+    /// 50 pages to index.
+    fn body_recorded(usage: serde_json::Value) -> VectorCost {
+        let profiles = crate::config::sample_profiles();
+        let mut recorded = Recorded::default();
+        for n in 0..10 {
+            recorded.add(&json!({"zotero": {"attachment": {"key": format!("A{n:03}")}}, "chunk": {"pages": [10]},
+                "index": {"level": "chunk", "usage": {"vectors": {"body": usage}}}}));
+        }
+        let remaining = Remaining {
+            pdf_attachments: 5,
+            pages: 50,
+            ..Remaining::default()
+        };
+        index_cost(&profiles, &profiles.indexes["main"], None, &recorded, &remaining, &prices()).vectors["body"].clone()
+    }
+
+    #[test]
+    fn image_tokens_count_as_the_vectors_tokens() {
+        let body = body_recorded(json!({"image_tokens": 700}));
+        assert_eq!((body.tokens, body.tokens_per_page), (Some(7_000), Some(70.0)));
+        assert_eq!(body.estimate.and_then(|estimate| estimate.tokens), Some(3_500));
+    }
+
+    #[test]
+    fn a_provider_cost_without_tokens_is_estimated_by_cost() {
+        let body = body_recorded(json!({"cost": 0.002}));
+        assert_eq!((body.tokens, body.tokens_per_page), (None, None), "no tokens reported");
+        assert!((body.cost.expect("charged") - 0.02).abs() < 1e-12);
+        let estimate = body.estimate.expect("estimated from the cost");
+        assert_eq!(estimate.tokens, None);
+        assert!((estimate.cost.expect("cost") - 0.01).abs() < 1e-12, "{estimate:?}");
     }
 
     #[test]

@@ -67,10 +67,12 @@ fn cost_at(value: &Value, pointer: &str) -> Option<f64> {
 
 impl Reported {
     /// An `/embeddings` response: `usage.prompt_tokens` (else `usage.total_tokens`) and `usage.cost`.
+    /// A count of 0 is not reported: a request that embedded something used tokens.
     pub(crate) fn embedding(response: &Value) -> Self {
         Self {
             input_tokens: count_at(response, "/usage/prompt_tokens")
-                .or_else(|| count_at(response, "/usage/total_tokens")),
+                .filter(|tokens| *tokens > 0)
+                .or_else(|| count_at(response, "/usage/total_tokens").filter(|tokens| *tokens > 0)),
             cost: cost_at(response, "/usage/cost"),
             ..Self::default()
         }
@@ -724,6 +726,8 @@ mod tests {
         assert_eq!(embedding.input_tokens, Some(14));
         assert_eq!(Reported::embedding(&json!({"usage": {"total_tokens": 9}})).input_tokens, Some(9));
         assert_eq!(Reported::embedding(&json!({"data": []})), Reported::default(), "no usage");
+        let zero = Reported::embedding(&json!({"usage": {"prompt_tokens": 0, "total_tokens": 0, "cost": 0.001}}));
+        assert_eq!((zero.input_tokens, zero.cost), (None, Some(0.001)), "a count of 0 is not reported");
         let openrouter = Reported::embedding(&json!({"usage": {"prompt_tokens": 5.0, "cost": 0.0004}}));
         assert_eq!((openrouter.input_tokens, openrouter.cost), (Some(5), Some(0.0004)));
         assert_eq!(Reported::embedding(&json!({"usage": {"prompt_tokens": "x", "cost": -1}})), Reported::default());

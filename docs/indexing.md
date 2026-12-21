@@ -715,7 +715,9 @@ Index cost
   u to index                           1 PDF (15 pages), 12 documents: ≈ $0.0022
 ```
 
-A page count estimated from a file size is marked too: `(≈ 15 pages)`.
+A page count estimated from a file size is marked too: `(≈ 15 pages)`. Image
+vectors count image tokens. A provider that reports only costs shows `tokens
+not reported`, and its estimate is a cost per page.
 
 The estimate is a rate, not a forecast: enrichment in particular depends on
 how many chunks hold its targets (in the run above, the next four PDFs needed
