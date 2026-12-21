@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio::sync::Semaphore;
 
-use crate::semantic::embedding::RETRY_DELAYS;
+use crate::retry::{MODEL_RETRY, RetryPolicy, Verdict, retry_after_header, retrying};
 use crate::semantic::usage::{Kind, Prices, Reported, Tally};
 use crate::text::safe_text;
 
@@ -57,6 +57,8 @@ pub(crate) enum RerankError {
     Status {
         status: u16,
         body: String,
+        /// The response's `Retry-After`.
+        retry_after: Option<Duration>,
     },
     #[error("rerank response is invalid: {0}")]
     Response(String),
@@ -102,7 +104,7 @@ pub(crate) struct RerankClient {
     api: RerankApi,
     model: String,
     api_key: Option<SecretString>,
-    retry_delays: [Duration; 2],
+    retry: RetryPolicy,
     requests: Semaphore,
 }
 
@@ -118,7 +120,7 @@ impl RerankClient {
             api: config.api,
             model: config.model.clone(),
             api_key,
-            retry_delays: RETRY_DELAYS,
+            retry: MODEL_RETRY,
             requests: Semaphore::new(config.concurrency.max(1)),
         })
     }
@@ -143,16 +145,7 @@ impl RerankClient {
             RerankApi::Cohere => json!({"model": self.model, "query": query, "documents": documents, "top_n": top_n}),
             RerankApi::Tei => json!({"query": query, "texts": documents, "truncate": true}),
         };
-        let mut attempt = 0;
-        let (response, reported) = loop {
-            match self.post(&body).await {
-                Err(error) if is_retryable(&error) && attempt < self.retry_delays.len() => {
-                    tokio::time::sleep(self.retry_delays[attempt]).await;
-                    attempt += 1;
-                }
-                result => break result?,
-            }
-        };
+        let (response, reported) = retrying(&self.retry, || self.post(&body), verdict).await?;
         Ok((ranked(response, documents.len(), top_n)?, Tally::of(Kind::Rerank, &reported)))
     }
 
@@ -164,10 +157,12 @@ impl RerankClient {
         let response = request.send().await.map_err(|error| RerankError::Transport(error.without_url().to_string()))?;
         let status = response.status();
         if !status.is_success() {
+            let retry_after = retry_after_header(response.headers());
             let text = response.text().await.unwrap_or_default();
             return Err(RerankError::Status {
                 status: status.as_u16(),
                 body: safe_text(&text.chars().take(200).collect::<String>()),
+                retry_after,
             });
         }
         let value: serde_json::Value =
@@ -194,14 +189,31 @@ fn ranked(response: Vec<(usize, f32)>, documents: usize, top_n: usize) -> Result
     Ok(results)
 }
 
-fn is_retryable(error: &RerankError) -> bool {
+fn verdict(error: &RerankError) -> Verdict {
     match error {
-        RerankError::Transport(_) => true,
+        RerankError::Transport(_) => Verdict::Retry(None),
         RerankError::Status {
             status,
+            retry_after,
             ..
-        } => *status == StatusCode::TOO_MANY_REQUESTS.as_u16() || *status >= 500,
-        RerankError::Response(_) => false,
+        } if *status == StatusCode::TOO_MANY_REQUESTS.as_u16() || *status >= 500 => Verdict::Retry(*retry_after),
+        RerankError::Status {
+            ..
+        }
+        | RerankError::Response(_) => Verdict::Final,
+    }
+}
+
+impl RerankError {
+    /// The reranker answered 429 (to the last of its retries).
+    pub(crate) fn is_rate_limited(&self) -> bool {
+        matches!(
+            self,
+            Self::Status {
+                status: 429,
+                ..
+            }
+        )
     }
 }
 
@@ -226,7 +238,11 @@ mod tests {
             min_relevance: None,
         };
         let mut client = RerankClient::new(&config, key.map(|key| SecretString::from(key.to_owned()))).expect("client");
-        client.retry_delays = [Duration::from_millis(1); 2];
+        client.retry = crate::retry::RetryPolicy {
+            base_delay: Duration::from_millis(1),
+            cap: Duration::from_millis(1),
+            ..MODEL_RETRY
+        };
         client
     }
 
@@ -345,14 +361,26 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn server_errors_are_retried_three_times() {
+    async fn server_errors_are_retried() {
         let server = MockServer::start();
         let mock = server.mock(|when, then| {
             when.method(POST).path("/v1/rerank");
             then.status(503);
         });
         assert!(client(&server, None).rerank("q", &documents(), 3).await.is_err());
-        mock.assert_calls(3);
+        mock.assert_calls(MODEL_RETRY.total_attempts.get() as usize);
+    }
+
+    #[tokio::test]
+    async fn a_rate_limit_asking_for_more_than_a_minute_fails_at_once() {
+        let server = MockServer::start();
+        let mock = server.mock(|when, then| {
+            when.method(POST).path("/v1/rerank");
+            then.status(429).header("retry-after", "120").body("busy");
+        });
+        let error = client(&server, None).rerank("q", &documents(), 3).await.expect_err("limited");
+        assert!(error.is_rate_limited(), "{error}");
+        mock.assert_calls(1);
     }
 
     /// Against a live `/rerank` server: `RERANK_URL=http://localhost:8012/v1 RERANK_MODEL=bge

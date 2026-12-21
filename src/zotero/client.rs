@@ -124,21 +124,7 @@ impl RequestClass {
     }
 }
 
-/// Retry/backoff policy for one client instance.
-///
-/// Capped exponential backoff with full jitter: each retry delay is sampled
-/// uniformly from `[0, min(cap, base * multiplier^(attempt-1))]`.
-#[derive(Debug, Clone, Copy)]
-pub struct RetryPolicy {
-    /// Total number of attempts (including the first), at least 1.
-    pub total_attempts: NonZeroU32,
-    /// Base delay for the first retry.
-    pub base_delay: Duration,
-    /// Multiplied by the attempt count for exponential backoff.
-    pub multiplier: u32,
-    /// Upper bound on any single backoff delay.
-    pub cap: Duration,
-}
+pub use crate::retry::RetryPolicy;
 
 /// Initialization-time transport-policy configuration for a [`Client`].
 ///
@@ -624,19 +610,9 @@ impl Client {
         }
     }
 
-    /// Computes a full-jitter backoff delay for the given attempt index.
-    ///
-    /// The upper bound is `min(cap, base * multiplier^(attempt-1))`; the delay
-    /// is sampled uniformly in `[0, upper]`.
+    /// The full-jitter backoff delay after failed attempt `attempt` (1-based).
     fn backoff_delay(&self, attempt: usize) -> Duration {
-        let exponent = (attempt - 1) as u32;
-        let scaled =
-            self.retry.base_delay.as_millis().saturating_mul(self.retry.multiplier.saturating_pow(exponent) as u128);
-        let cap_ms = self.retry.cap.as_millis();
-        let upper_ms = scaled.min(cap_ms).max(1);
-        // Full jitter needs no statistical quality; a random UUID is an existing entropy source.
-        let ms = uuid::Uuid::new_v4().as_u128() % (upper_ms + 1);
-        Duration::from_millis(ms as u64)
+        self.retry.delay(u32::try_from(attempt).unwrap_or(u32::MAX))
     }
 }
 
@@ -688,14 +664,7 @@ pub(crate) fn error_headers<T>(err: &zotero_web::Error<T>) -> Option<&reqwest::h
     }
 }
 
-/// Extracts a valid `Retry-After` header value from a response header map.
-pub(crate) fn retry_after_header(headers: &reqwest::header::HeaderMap) -> Option<Duration> {
-    headers
-        .get(reqwest::header::RETRY_AFTER)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|s| s.trim().parse::<u64>().ok())
-        .map(Duration::from_secs)
-}
+pub(crate) use crate::retry::retry_after_header;
 
 /// Whether a progenitor error is transient: a transport-level failure or a
 /// retryable HTTP status.

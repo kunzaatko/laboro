@@ -143,43 +143,80 @@ pub(crate) fn semantic_search(resolved: &ResolvedConfig) -> Result<Searcher, Str
     let retrieval = resolved.retrieval().map_err(|error| error.to_string())?;
     let profiles = resolved.profiles();
     let unavailable = |error: &dyn std::fmt::Display| format!("semantic search is unavailable: {error}");
-    let mut endpoints = std::collections::BTreeSet::new();
-    let mut rerankers = std::collections::BTreeSet::new();
+    // What each profile needs: its embedding endpoints and its reranker.
+    let mut needs = BTreeMap::new();
     for profile in retrieval.profiles.values() {
         let vectors = profile
             .prefetch
             .iter()
             .map(|prefetch| &prefetch.vector)
             .chain(profile.documents.as_ref().map(|stage| &stage.vector));
+        let mut needed = Vec::new();
         for vector in vectors {
             if let Some(VectorKind::Dense {
                 embedding,
             }) = profiles.vectors.get(vector).map(|vector| &vector.kind)
             {
-                endpoints.insert(embedding.clone());
+                needed.push(Need::Embedding(embedding.clone()));
             }
         }
-        rerankers.extend(profile.rerank.as_ref().map(|stage| stage.reranker.clone()));
+        needed.extend(profile.rerank.as_ref().map(|stage| Need::Reranker(stage.reranker.clone())));
+        needs.insert(profile.name.clone(), needed);
     }
+    // A client that cannot be built (its API key variable is not set) leaves out only the profiles
+    // that need it.
     let mut embedders = BTreeMap::new();
-    for name in endpoints {
-        let config = profiles.embeddings.get(&name).ok_or_else(|| unavailable(&format!("no endpoint {name}")))?;
-        let key = resolved.embedding_api_key(&name).map_err(|error| unavailable(&error))?;
-        embedders.insert(name, EmbeddingClient::new(config, key).map_err(|error| unavailable(&error))?);
-    }
     let mut clients = BTreeMap::new();
-    for name in rerankers {
-        let config = profiles.rerankers.get(&name).ok_or_else(|| unavailable(&format!("no reranker {name}")))?;
-        let key = resolved.reranker_api_key(&name).map_err(|error| unavailable(&error))?;
-        clients.insert(name, RerankClient::new(config, key).map_err(|error| unavailable(&error))?);
+    let mut missing = BTreeMap::new();
+    for need in needs.values().flatten().collect::<std::collections::BTreeSet<_>>() {
+        let built = match need {
+            Need::Embedding(name) => profiles
+                .embeddings
+                .get(name)
+                .ok_or_else(|| format!("no endpoint {name}"))
+                .and_then(|config| {
+                    let key = resolved.embedding_api_key(name).map_err(|error| error.to_string())?;
+                    EmbeddingClient::new(config, key).map_err(|error| error.to_string())
+                })
+                .map(|client| {
+                    embedders.insert(name.clone(), client);
+                }),
+            Need::Reranker(name) => profiles
+                .rerankers
+                .get(name)
+                .ok_or_else(|| format!("no reranker {name}"))
+                .and_then(|config| {
+                    let key = resolved.reranker_api_key(name).map_err(|error| error.to_string())?;
+                    RerankClient::new(config, key).map_err(|error| error.to_string())
+                })
+                .map(|client| {
+                    clients.insert(name.clone(), client);
+                }),
+        };
+        if let Err(reason) = built {
+            missing.insert(need.clone(), reason);
+        }
     }
+    let blocked = needs
+        .into_iter()
+        .filter_map(|(profile, needed)| {
+            needed.iter().find_map(|need| missing.get(need).cloned()).map(|reason| (profile, reason))
+        })
+        .collect();
     let default = profiles.default_profile().and_then(|profile| profiles.indexes.get(&profile.index));
     let collection = default.map(|index| index.collection.as_str()).unwrap_or_default();
     let store = resolved
         .qdrant_api_key()
         .map_err(|error| unavailable(&error))
         .and_then(|key| QdrantStore::new(&resolved.qdrant(), collection, key).map_err(|error| unavailable(&error)))?;
-    Ok(Searcher::new(profiles.clone(), store, embedders, clients))
+    Ok(Searcher::new(profiles.clone(), store, embedders, clients).with_unavailable(blocked))
+}
+
+/// A client a retrieval profile needs.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum Need {
+    Embedding(String),
+    Reranker(String),
 }
 
 #[cfg(test)]
@@ -293,6 +330,21 @@ mod tests {
             .filter_map(|tool| tool["name"].as_str())
             .collect();
         assert!(names.contains(&"zotero_search_items"), "{names:?}");
+
+        // A tool that fails answers with an error result the model sees; an unknown tool is a
+        // protocol error.
+        let call = |id: u64, name: &str| {
+            serde_json::json!({"jsonrpc": "2.0", "id": id, "method": "tools/call",
+                "params": {"name": name, "arguments": {"query": "attention"}}})
+        };
+        let failed =
+            post(&client, &url, Some(&session), call(3, "zotero_semantic_search")).send().await.expect("tools/call");
+        let failed = response(&failed.text().await.expect("body"), 3);
+        assert_eq!(failed["result"]["isError"], true, "{failed}");
+        assert!(failed["result"]["content"][0]["text"].as_str().is_some_and(|text| text.contains("semantic search")));
+        let unknown = post(&client, &url, Some(&session), call(4, "no_such_tool")).send().await.expect("unknown tool");
+        let unknown = response(&unknown.text().await.expect("body"), 4);
+        assert!(unknown.get("error").is_some() && unknown.get("result").is_none(), "{unknown}");
 
         // Only the endpoint path is served.
         let elsewhere = post(&client, &url.replace("/mcp", "/other"), None, initialize()).send().await.expect("other");

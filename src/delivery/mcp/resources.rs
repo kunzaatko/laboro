@@ -13,9 +13,9 @@ use rmcp::model::{
 };
 
 use crate::semantic::docs;
-use crate::semantic::profiles::Profiles;
 use crate::semantic::resource_uri::{self, ContentUri};
 use crate::semantic::search::SearchError;
+use crate::semantic::search::Searcher;
 use crate::zotero::item_schema::ItemTypeCatalog;
 
 use super::reading::{self, Part, PartText, Resolved};
@@ -66,11 +66,12 @@ their fields and creator types).
 - Collection filters take collection keys, not names: `zotero_list_collections` returns the whole tree.
 - The write tools (`zotero_write_*`) change the library; use them only when asked.";
 
-/// The server instructions: the fixed guidance with one line per configured retrieval profile.
-pub(super) fn instructions(profiles: Option<&Profiles>) -> String {
+/// The server instructions: the fixed guidance with one line per configured retrieval profile,
+/// or why semantic search cannot run.
+pub(super) fn instructions(semantic: Result<&Searcher, &str>) -> String {
     let mut out = format!("{INSTRUCTIONS_HEAD}\n");
-    match profiles.and_then(|profiles| profiles.retrieval.as_ref()) {
-        Some(retrieval) => {
+    match semantic.map(|searcher| (searcher.profiles().retrieval.as_ref(), searcher.unavailable())) {
+        Ok((Some(retrieval), unavailable)) => {
             out.push_str("- Its `profile` input picks a retrieval profile:\n");
             for profile in retrieval.profiles.values() {
                 let default = if profile.name == retrieval.default {
@@ -79,20 +80,25 @@ pub(super) fn instructions(profiles: Option<&Profiles>) -> String {
                     ""
                 };
                 let description = profile.description.split_whitespace().collect::<Vec<_>>().join(" ");
-                out.push_str(&format!("  - `{}`{default}: {description}\n", profile.name));
+                let blocked = unavailable
+                    .get(&profile.name)
+                    .map(|reason| format!(" Unavailable until the user fixes it: {reason}."))
+                    .unwrap_or_default();
+                out.push_str(&format!("  - `{}`{default}: {description}{blocked}\n", profile.name));
             }
         }
-        None => out.push_str("- Semantic search is not configured on this server.\n"),
+        Ok((None, _)) => out.push_str("- Semantic search is not configured on this server.\n"),
+        Err(reason) => out.push_str(&format!("- Semantic search cannot run: {reason}.\n")),
     }
     out.push_str(INSTRUCTIONS_TAIL);
     out
 }
 
 /// The initialize result: server info, instructions and the tools and resources capabilities.
-pub(super) fn server_info(profiles: Option<&Profiles>) -> ServerConfig {
+pub(super) fn server_info(semantic: Result<&Searcher, &str>) -> ServerConfig {
     ServerConfig::new(ServerCapabilities::builder().enable_tools().enable_resources().build())
         .with_server_info(Implementation::from_build_env())
-        .with_instructions(instructions(profiles))
+        .with_instructions(instructions(semantic))
 }
 
 pub(super) fn list() -> ListResourcesResult {

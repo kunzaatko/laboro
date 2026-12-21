@@ -17,12 +17,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio::sync::Semaphore;
 
+use crate::retry::{MODEL_RETRY, RetryPolicy, Verdict, retry_after_header, retrying};
 use crate::semantic::usage::{Kind, Prices, Reported, Tally, VectorUsage};
 use crate::text::safe_text;
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(120);
-/// Waits before the second and third attempt of a retryable request (transport error, 429 or 5xx).
-pub(crate) const RETRY_DELAYS: [Duration; 2] = [Duration::from_secs(1), Duration::from_secs(2)];
 
 /// The request shape an embedding endpoint speaks.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -133,6 +132,8 @@ pub(crate) enum EmbeddingError {
     Status {
         status: u16,
         body: String,
+        /// The response's `Retry-After`.
+        retry_after: Option<Duration>,
     },
     #[error("embedding response is invalid: {0}")]
     Response(String),
@@ -148,7 +149,7 @@ pub(crate) struct EmbeddingClient {
     /// The most image pixels one request may carry, all its images together.
     max_image_pixels: Option<u64>,
     api_key: Option<SecretString>,
-    retry_delays: [Duration; 2],
+    retry: RetryPolicy,
     /// Requests in flight, shared by every attachment.
     requests: Semaphore,
     concurrency: usize,
@@ -189,7 +190,7 @@ impl EmbeddingClient {
             batch_size: config.batch_size,
             max_image_pixels: config.max_image_pixels,
             api_key,
-            retry_delays: RETRY_DELAYS,
+            retry: MODEL_RETRY,
             requests: Semaphore::new(config.concurrency.max(1)),
             concurrency: config.concurrency.max(1),
         })
@@ -285,17 +286,8 @@ impl EmbeddingClient {
             json!(batch)
         };
         let body = json!({"model": self.model, "input": input, "dimensions": self.dimensions});
-        let mut attempt = 0;
-        loop {
-            match self.post(&body).await {
-                Err(error) if is_retryable(&error) && attempt < self.retry_delays.len() => {
-                    tokio::time::sleep(self.retry_delays[attempt]).await;
-                    attempt += 1;
-                }
-                Err(error) => return Err(error),
-                Ok((response, reported)) => return Ok((self.ordered(response, batch.len())?, reported)),
-            }
-        }
+        let (response, reported) = retrying(&self.retry, || self.post(&body), verdict).await?;
+        Ok((self.ordered(response, batch.len())?, reported))
     }
 
     async fn post(&self, body: &serde_json::Value) -> Result<(EmbeddingsResponse, Reported), EmbeddingError> {
@@ -307,10 +299,12 @@ impl EmbeddingClient {
             request.send().await.map_err(|error| EmbeddingError::Transport(error.without_url().to_string()))?;
         let status = response.status();
         if !status.is_success() {
+            let retry_after = retry_after_header(response.headers());
             let text = response.text().await.unwrap_or_default();
             return Err(EmbeddingError::Status {
                 status: status.as_u16(),
                 body: safe_text(&text.chars().take(200).collect::<String>()),
+                retry_after,
             });
         }
         let value: serde_json::Value =
@@ -345,14 +339,31 @@ impl EmbeddingClient {
     }
 }
 
-fn is_retryable(error: &EmbeddingError) -> bool {
+fn verdict(error: &EmbeddingError) -> Verdict {
     match error {
-        EmbeddingError::Transport(_) => true,
+        EmbeddingError::Transport(_) => Verdict::Retry(None),
         EmbeddingError::Status {
             status,
+            retry_after,
             ..
-        } => *status == StatusCode::TOO_MANY_REQUESTS.as_u16() || *status >= 500,
-        EmbeddingError::Response(_) => false,
+        } if *status == StatusCode::TOO_MANY_REQUESTS.as_u16() || *status >= 500 => Verdict::Retry(*retry_after),
+        EmbeddingError::Status {
+            ..
+        }
+        | EmbeddingError::Response(_) => Verdict::Final,
+    }
+}
+
+impl EmbeddingError {
+    /// The endpoint answered 429 (to the last of its retries).
+    pub(crate) fn is_rate_limited(&self) -> bool {
+        matches!(
+            self,
+            Self::Status {
+                status: 429,
+                ..
+            }
+        )
     }
 }
 
@@ -414,7 +425,11 @@ mod tests {
         };
         let mut client =
             EmbeddingClient::new(&config, key.map(|key| SecretString::from(key.to_owned()))).expect("client");
-        client.retry_delays = [Duration::from_millis(1); 2];
+        client.retry = crate::retry::RetryPolicy {
+            base_delay: Duration::from_millis(1),
+            cap: Duration::from_millis(1),
+            ..MODEL_RETRY
+        };
         client
     }
 
@@ -486,7 +501,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn retries_rate_limits_then_gives_up_after_three_attempts() {
+    async fn retries_rate_limits_then_gives_up_after_the_last_attempt() {
         let server = MockServer::start();
         let mock = server.mock(|when, then| {
             when.method(POST).path("/v1/embeddings");
@@ -503,7 +518,7 @@ mod tests {
             ),
             "{error}"
         );
-        mock.assert_calls(3);
+        mock.assert_calls(MODEL_RETRY.total_attempts.get() as usize);
     }
 
     #[tokio::test]
@@ -536,7 +551,7 @@ mod tests {
             then.status(503);
         });
         assert!(client(&server, 1, 32, None).embed(&texts(1)).await.is_err());
-        mock.assert_calls(3);
+        mock.assert_calls(MODEL_RETRY.total_attempts.get() as usize);
     }
 
     #[tokio::test]
