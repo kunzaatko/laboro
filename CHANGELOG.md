@@ -1,16 +1,24 @@
 # Changelog
 
+## [0.21.1](https://github.com/kunzaatko/laboro/compare/v0.21.0...v0.21.1) - 2026-12-21
+
+### Features
+- *(output)* Readable secondary text on light terminals by [@kunzaatko](https://github.com/kunzaatko)
+
+### Specifications
+- Archive light-background by [@kunzaatko](https://github.com/kunzaatko)
+
 ## [0.21.0](https://github.com/kunzaatko/laboro/compare/v0.20.0...v0.21.0) - 2026-12-21
 
 ### Features
-- *(chunker)* Take an element's preceding text from its section's blocks
-- *(status)* Estimate only what the caches lack
-- *(enrich)* [**breaking**] Enrichment inputs independent of chunk sizes
+- *(chunker)* Take an element's preceding text from its section's blocks by [@kunzaatko](https://github.com/kunzaatko)
+- *(status)* Estimate only what the caches lack by [@kunzaatko](https://github.com/kunzaatko)
+- *(enrich)* [**breaking**] Enrichment inputs independent of chunk sizes by [@kunzaatko](https://github.com/kunzaatko)
 
 ### Specifications
-- Archive stable-enrichment
-- Propose stable-enrichment
-- Archive the finished changes since v0.19.0
+- Archive stable-enrichment by [@kunzaatko](https://github.com/kunzaatko)
+- Propose stable-enrichment by [@kunzaatko](https://github.com/kunzaatko)
+- Archive the finished changes since v0.19.0 by [@kunzaatko](https://github.com/kunzaatko)
 
 ## [0.20.0](https://github.com/kunzaatko/laboro/compare/v0.19.1...v0.20.0) - 2026-12-21
 
