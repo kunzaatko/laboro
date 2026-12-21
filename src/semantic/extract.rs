@@ -132,6 +132,8 @@ pub(crate) enum TargetStatus {
     NeedsExtraction(&'static str),
     /// Not an extraction target (not a compatible PDF attachment).
     Skipped,
+    /// Carries the exclusion tag.
+    Excluded,
     /// The target could not be inspected; the reason is a stable label.
     Unavailable(&'static str),
 }
@@ -184,8 +186,34 @@ pub(crate) struct ExtractPlan {
     /// The resolved parent items in scope, once each and sorted by key, with or without
     /// attachments (document points cover them all).
     pub(crate) parents: Vec<ResolvedParentItem>,
-    /// Keys of the items in Zotero's trash and of their children, whatever the selection.
-    pub(crate) trashed: BTreeSet<String>,
+    /// Keys whose points every sync removes, whatever the selection: items in Zotero's trash with
+    /// their children, and the excluded items and attachments of the listing.
+    pub(crate) withdrawn: BTreeMap<String, Withdrawn>,
+    /// The listed parents carrying the exclusion tag.
+    pub(crate) excluded: Vec<ResolvedParentItem>,
+}
+
+/// Why a key's points are removed whatever the selection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Withdrawn {
+    Trashed,
+    Excluded,
+}
+
+impl Withdrawn {
+    pub(crate) fn reason(self) -> &'static str {
+        match self {
+            Self::Trashed => "in trash",
+            Self::Excluded => "excluded",
+        }
+    }
+}
+
+/// Whether an item's or attachment's `data` carries `tag`.
+pub(crate) fn has_tag(data: &serde_json::Value, tag: &str) -> bool {
+    data.get("tags")
+        .and_then(serde_json::Value::as_array)
+        .is_some_and(|tags| tags.iter().any(|entry| entry.get("tag").and_then(serde_json::Value::as_str) == Some(tag)))
 }
 
 impl ExtractPlan {
@@ -271,6 +299,8 @@ pub(crate) struct ExtractService {
     client: MineruClient,
     config: MineruConfig,
     chunking: ChunkingConfig,
+    /// The exclusion tag.
+    exclude: String,
 }
 
 impl ExtractService {
@@ -280,6 +310,7 @@ impl ExtractService {
         config: MineruConfig,
         chunking: ChunkingConfig,
         api_key: Option<secrecy::SecretString>,
+        exclude: String,
     ) -> Result<Self, ExtractError> {
         Ok(Self {
             source,
@@ -287,7 +318,13 @@ impl ExtractService {
             client: MineruClient::new(&config, api_key)?,
             config,
             chunking,
+            exclude,
         })
+    }
+
+    /// The Zotero driver the plans are read through.
+    pub(crate) fn source(&self) -> &ZoteroDriver {
+        &self.source
     }
 
     /// Fails before any attachment is processed when the MinerU server is not
@@ -310,8 +347,16 @@ impl ExtractService {
         selectors.require_selection()?;
         let mut rows = Vec::new();
         progress.step(Step::ListingLibrary);
-        let parents = self.resolve_parents(selectors, &mut rows).await?;
-        let trashed = self.source.trashed_keys().await?;
+        let (excluded, parents): (Vec<_>, Vec<_>) = self
+            .resolve_parents(selectors, &mut rows)
+            .await?
+            .into_iter()
+            .partition(|parent| has_tag(&parent.data, &self.exclude));
+        let mut withdrawn: BTreeMap<String, Withdrawn> =
+            self.source.trashed_keys().await?.into_iter().map(|key| (key, Withdrawn::Trashed)).collect();
+        for parent in &excluded {
+            withdrawn.insert(parent.key.clone(), Withdrawn::Excluded);
+        }
         let mut items: BTreeMap<String, ResolvedParentItem> = BTreeMap::new();
         for parent in &parents {
             items.entry(parent.key.clone()).or_insert_with(|| ResolvedParentItem {
@@ -369,6 +414,11 @@ impl ExtractService {
             })
             .collect()
             .await;
+        for row in &inspected {
+            if row.status == TargetStatus::Excluded {
+                withdrawn.insert(row.attachment_key.clone(), Withdrawn::Excluded);
+            }
+        }
         rows.extend(inspected);
         rows.sort_by(|left, right| {
             (&left.parent_key, &left.attachment_key, &left.selector).cmp(&(
@@ -380,7 +430,8 @@ impl ExtractService {
         Ok(ExtractPlan {
             rows,
             parents: items.into_values().collect(),
-            trashed,
+            withdrawn,
+            excluded,
         })
     }
 
@@ -472,6 +523,10 @@ impl ExtractService {
         let mut row = TargetRow::new(parent.key.clone(), key);
         row.parent_title = parent.title().map(str::to_owned);
         let metadata = match result {
+            Ok(metadata) if has_tag(&metadata.data, &self.exclude) => {
+                row.status = TargetStatus::Excluded;
+                return row;
+            }
             Ok(metadata) => metadata,
             Err(IndexingSourceError::SourceUnavailable {
                 outcome: SourceOutcome::IncompatibleAttachment {
@@ -613,6 +668,7 @@ impl ExtractService {
                 (TargetStatus::Skipped, _) => {
                     TargetOutcome::new(row, OutcomeKind::Skipped, "not a compatible PDF attachment")
                 }
+                (TargetStatus::Excluded, _) => TargetOutcome::new(row, OutcomeKind::Skipped, "excluded"),
                 (TargetStatus::Unavailable(reason), _) => TargetOutcome::new(row, OutcomeKind::Failed, reason),
                 (TargetStatus::Cached, _) => TargetOutcome::new(row, OutcomeKind::Cached, "valid extraction exists"),
                 (TargetStatus::NeedsExtraction(_), None) => TargetOutcome::new(row, OutcomeKind::Failed, "unplanned"),

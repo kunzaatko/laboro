@@ -300,6 +300,9 @@ pub(crate) struct StatusArgs {
     pub(crate) scope: IndexScope,
     #[command(flatten)]
     pub(crate) indexes: IndexNames,
+    /// Write the state tags to Zotero (needs `[tags].states`).
+    #[arg(long)]
+    pub(crate) tag: bool,
     /// Print JSON.
     #[arg(long)]
     pub(crate) json: bool,
@@ -888,13 +891,16 @@ async fn run_index_status(source: ConfigSource, args: StatusArgs) -> anyhow::Res
     }
     let file = config_file(&source);
     let resolved = load_config(source)?;
+    if args.tag && !resolved.tags().states {
+        anyhow::bail!("--tag needs `states = true` in [tags]");
+    }
     // The spinner goes to stderr on a terminal only, and never with `--json`.
     let reporter = (!args.json).then(|| Reporter::stderr(Work::default()));
     let progress: &dyn Progress = match &reporter {
         Some(reporter) => reporter,
         None => &NoProgress,
     };
-    let report = status::gather(file.as_deref(), &resolved, &selectors, &args.indexes.index, progress).await;
+    let report = status::gather(file.as_deref(), &resolved, &selectors, &args.indexes.index, args.tag, progress).await;
     if let Some(reporter) = &reporter {
         reporter.finish();
     }
@@ -982,6 +988,7 @@ async fn sync_collection(
         enrichment: enrichment.as_ref(),
         profiles,
         indexes: &indexes,
+        tags: resolved.tags(),
     };
     let mode = if dry_run {
         sync::Mode::DryRun {
@@ -1128,6 +1135,7 @@ pub(super) async fn extract_service(
         resolved.mineru(),
         resolved.chunking(),
         mineru_key,
+        resolved.tags().exclude.clone(),
     )?)
 }
 
@@ -1626,6 +1634,7 @@ fn render_plan(plan: &ExtractPlan) -> String {
             TargetStatus::Cached => (Change::Same, "cached".to_owned()),
             TargetStatus::NeedsExtraction(source) => (Change::Add, format!("needs_extraction source={source}")),
             TargetStatus::Skipped => (Change::Same, "skipped".to_owned()),
+            TargetStatus::Excluded => (Change::Same, "excluded".to_owned()),
             TargetStatus::Unavailable(reason) => (Change::Fail, format!("unavailable reason={reason}")),
         };
         let planned = Row {
@@ -1651,7 +1660,7 @@ fn render_plan(plan: &ExtractPlan) -> String {
         plan.rows.len(),
         count(|status| matches!(status, TargetStatus::Cached)),
         count(|status| matches!(status, TargetStatus::NeedsExtraction(_))),
-        count(|status| matches!(status, TargetStatus::Skipped)),
+        count(|status| matches!(status, TargetStatus::Skipped | TargetStatus::Excluded)),
         count(|status| matches!(status, TargetStatus::Unavailable(_))),
     );
     output
@@ -1671,6 +1680,7 @@ fn plan_json(plan: &ExtractPlan) -> serde_json::Value {
                 TargetStatus::Cached => ("cached", None, None),
                 TargetStatus::NeedsExtraction(source) => ("needs_extraction", Some(source), None),
                 TargetStatus::Skipped => ("skipped", None, None),
+                TargetStatus::Excluded => ("excluded", None, None),
                 TargetStatus::Unavailable(reason) => ("unavailable", None, Some(reason)),
             };
             serde_json::json!({
@@ -1693,7 +1703,7 @@ fn plan_json(plan: &ExtractPlan) -> serde_json::Value {
             "targets": plan.rows.len(),
             "cached": count(|status| matches!(status, TargetStatus::Cached)),
             "needs_extraction": count(|status| matches!(status, TargetStatus::NeedsExtraction(_))),
-            "skipped": count(|status| matches!(status, TargetStatus::Skipped)),
+            "skipped": count(|status| matches!(status, TargetStatus::Skipped | TargetStatus::Excluded)),
             "unavailable": count(|status| matches!(status, TargetStatus::Unavailable(_))),
         },
     })
@@ -2065,7 +2075,8 @@ mod delivery_contract_tests {
                 failed,
             ],
             parents: Vec::new(),
-            trashed: Default::default(),
+            withdrawn: Default::default(),
+            excluded: Vec::new(),
         };
         let json = plan_json(&plan);
         assert_eq!(

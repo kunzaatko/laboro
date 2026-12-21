@@ -62,6 +62,9 @@ pub(crate) struct RootRaw {
     pub(crate) translator: Option<TranslatorRaw>,
     /// Optional: every key has a default.
     #[serde(default)]
+    pub(crate) tags: Option<TagsRaw>,
+    /// Optional: every key has a default.
+    #[serde(default)]
     pub(crate) usage: Option<UsageRaw>,
 }
 
@@ -659,6 +662,60 @@ impl Default for TranslatorRaw {
             concurrency: default_translator_concurrency(),
         }
     }
+}
+
+/// The `[tags]` namespace: the exclusion tag and the state tags written on items.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct TagsRaw {
+    #[serde(default = "default_exclude_tag")]
+    pub(crate) exclude: String,
+    #[serde(default)]
+    pub(crate) states: bool,
+    #[serde(default = "default_indexed_tag")]
+    pub(crate) indexed: String,
+    #[serde(default = "default_reindex_tag")]
+    pub(crate) reindex: String,
+    #[serde(default = "default_stale_metadata_tag")]
+    pub(crate) stale_metadata: String,
+    #[serde(default = "default_not_indexed_tag")]
+    pub(crate) not_indexed: String,
+    #[serde(default = "default_failed_tag")]
+    pub(crate) failed: String,
+}
+
+impl Default for TagsRaw {
+    fn default() -> Self {
+        let config = crate::semantic::tags::TagsConfig::default();
+        Self {
+            exclude: config.exclude,
+            states: config.states,
+            indexed: config.names.indexed,
+            reindex: config.names.reindex,
+            stale_metadata: config.names.stale_metadata,
+            not_indexed: config.names.not_indexed,
+            failed: config.names.failed,
+        }
+    }
+}
+
+fn default_exclude_tag() -> String {
+    TagsRaw::default().exclude
+}
+fn default_indexed_tag() -> String {
+    TagsRaw::default().indexed
+}
+fn default_reindex_tag() -> String {
+    TagsRaw::default().reindex
+}
+fn default_stale_metadata_tag() -> String {
+    TagsRaw::default().stale_metadata
+}
+fn default_not_indexed_tag() -> String {
+    TagsRaw::default().not_indexed
+}
+fn default_failed_tag() -> String {
+    TagsRaw::default().failed
 }
 
 /// The `[usage]` namespace: how model usage is reported.

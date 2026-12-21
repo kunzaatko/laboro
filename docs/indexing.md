@@ -154,7 +154,7 @@ its parent item's metadata hash with what the index's collection holds:
 | `update-metadata` | same content, but the parent item's metadata changed (or stale points are left over): the payload is updated without re-embedding |
 | `unchanged` | nothing to do |
 | `skip` | not an indexable PDF, or the file is unavailable |
-| `delete` | indexed, but in Zotero's trash (any selection) or no longer in the library (`--all` only) |
+| `delete` | indexed, but in Zotero's trash or [excluded](#tags) (any selection), or no longer in the library (`--all` only) |
 
 Document points are planned per index as well: how many items need their point
 written (new, or with a changed fingerprint or metadata), how many are
@@ -178,8 +178,9 @@ Totals (dry run): indexed=1 reindexed=1 updated-metadata=0 unchanged=1 skipped=0
 ```
 
 A real run prints the same `delete` rows as it removes the points. The reason
-is `in trash`, `not in library` (`--all` only) or, for a document point,
-`no longer qualifies` (no title, or not a regular item).
+is `in trash`, `excluded`, `not in library` (`--all` only) or, for a document
+point, the same prefixed with `document,`, or `document, no longer qualifies`
+(no title, or not a regular item).
 
 `extract --dry-run` marks its rows the same way: `+ needs_extraction`,
 `= cached`, `= skipped`, `! unavailable`.
@@ -237,6 +238,21 @@ and only when the library listing is complete:
 
 A sync with `--collection` or `--item` never deletes points of attachments
 outside its scope.
+
+## Tags
+
+Tag an item or attachment `laboro-exclude` in Zotero to keep it out of every
+index: it is not extracted or indexed, and any sync removes its points. On an
+item, the tag covers its attachments.
+
+With `[tags].states = true`, Laboro also tags each item with its state per
+index, as `<state>:<index>`: `laboro-indexed:main`, `laboro-reindex:main`,
+`laboro-stale-metadata:main`, `laboro-not-indexed:main` or `laboro-failed:main`.
+An item with several PDFs gets the least finished state. A sync writes them
+after its run for the items it selected; `index status --tag` writes the
+pending states without indexing. Only tags that change are written, as
+automatic tags, and an item's other tags are kept. Excluded items lose their
+state tags. All names are set in [`[tags]`](configuration.md#sections).
 
 ## The lock
 
@@ -493,7 +509,7 @@ them does not re-index anything.
 
 `index status` takes the sync selectors (default `--all`) and answers "is my
 index in order?" without changing anything: it never contacts MinerU or the
-embedding endpoint, writes nothing and takes no lock. It reports:
+embedding endpoint, writes nothing (except with `--tag`) and takes no lock. It reports:
 
 - the configuration file, the indexes and the retrieval profiles;
 - Qdrant's version and, per index, the collection's point count, the storage
@@ -508,6 +524,9 @@ embedding endpoint, writes nothing and takes no lock. It reports:
 - per index, what its points cost to make and an estimate for the rest (see
   [Costs](#costs));
 - the size of the MinerU, enrichment, embedding and translator caches.
+
+`--tag` also writes the [state tags](#tags) to Zotero; it is the only write
+`index status` makes.
 
 ```text
 Qdrant

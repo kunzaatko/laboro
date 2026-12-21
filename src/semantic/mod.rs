@@ -36,5 +36,6 @@ pub(crate) mod rerank;
 pub(crate) mod resource_uri;
 pub(crate) mod search;
 pub(crate) mod sync;
+pub(crate) mod tags;
 pub(crate) mod usage;
 pub(crate) mod usage_log;

@@ -23,6 +23,7 @@ use crate::semantic::profiles::{IndexConfig, Level, Profiles, VectorKind};
 use crate::semantic::progress::{Change, Progress, Step};
 use crate::semantic::qdrant::{self, CollectionSize, CollectionStatus, QdrantStore};
 use crate::semantic::sync::{self, Coverage};
+use crate::semantic::tags::ItemStates;
 use crate::semantic::usage::{Key, Kind, PriceBook, Recorded, Tally};
 use crate::text::safe_text;
 
@@ -130,6 +131,9 @@ pub(crate) struct StatusReport {
     pub(crate) enrichment_cache: Section<CacheSection>,
     pub(crate) embedding_cache: Section<CacheSection>,
     pub(crate) translator_cache: Section<CacheSection>,
+    /// Items whose state tags `--tag` changed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) state_tags: Option<usize>,
 }
 
 /// What each index cost to make and what the rest of the scope would cost.
@@ -408,6 +412,7 @@ pub(crate) async fn gather(
     resolved: &ResolvedConfig,
     selectors: &SelectorUnion,
     index_names: &[String],
+    tag: bool,
     progress: &dyn Progress,
 ) -> StatusReport {
     let indexes = resolved.indexes(index_names);
@@ -449,6 +454,7 @@ pub(crate) async fn gather(
         Ok(plan) => Section::Ok(Listing::of(plan)),
         Err(error) => Section::error(error),
     };
+    let mut state_tags = None;
     let (coverage, index_cost) = match (&plan, &store, qdrant.ok(), &indexes, &service) {
         (Err(_), ..) | (.., Err(_)) => {
             let error = "needs the Zotero listing (see the zotero section)";
@@ -460,7 +466,15 @@ pub(crate) async fn gather(
         }
         (Ok(plan), Ok(store), Some(_), Ok(indexes), Ok(service)) => {
             match coverage(resolved, service, plan, store, indexes, selectors, progress).await {
-                Ok((coverage, costs)) => (Section::Ok(coverage), costs),
+                Ok((coverage, costs, items)) => {
+                    if tag {
+                        let names = &resolved.tags().names;
+                        state_tags = Some(
+                            sync::write_state_tags(service.source(), plan, &items, names, indexes, progress).await,
+                        );
+                    }
+                    (Section::Ok(coverage), costs)
+                }
                 Err(error) => {
                     let error = format!("{error:#}");
                     (Section::error(&error), Section::error(error))
@@ -507,6 +521,7 @@ pub(crate) async fn gather(
         enrichment_cache,
         embedding_cache,
         translator_cache,
+        state_tags,
     }
 }
 
@@ -564,7 +579,7 @@ async fn coverage(
     indexes: &[IndexConfig],
     selectors: &SelectorUnion,
     progress: &dyn Progress,
-) -> anyhow::Result<(BTreeMap<String, Coverage>, Section<IndexCosts>)> {
+) -> anyhow::Result<(BTreeMap<String, Coverage>, Section<IndexCosts>, ItemStates)> {
     progress.step(Step::ReadingCollection);
     let mut states = Vec::with_capacity(indexes.len());
     for index in indexes {
@@ -577,6 +592,7 @@ async fn coverage(
         enrichment: enrichment.as_ref(),
         profiles: resolved.profiles(),
         indexes,
+        tags: resolved.tags(),
     };
     let classification = sync::classify_targets(plan, &states, &settings, selectors.all, true);
     let coverage: BTreeMap<String, Coverage> = indexes
@@ -584,6 +600,7 @@ async fn coverage(
         .enumerate()
         .map(|(position, index)| (index.name.clone(), classification.coverage(position)))
         .collect();
+    let items = classification.item_states(plan, &states, &settings);
 
     // Page counts of every target some index would embed, counted once.
     let to_embed: Vec<Vec<&TargetRow>> = (0..indexes.len()).map(|position| classification.to_embed(position)).collect();
@@ -630,7 +647,7 @@ async fn coverage(
     let costs = IndexCosts {
         indexes: costs,
     };
-    Ok((coverage, Section::Ok(costs)))
+    Ok((coverage, Section::Ok(costs), items))
 }
 
 async fn cache_section(
@@ -767,6 +784,11 @@ impl StatusReport {
         section(&mut out, "Enrichment cache", &self.enrichment_cache, |cache| cache_rows(cache, "outputs"));
         section(&mut out, "Embedding cache", &self.embedding_cache, |cache| cache_rows(cache, "vector files"));
         section(&mut out, "Translator cache", &self.translator_cache, |cache| cache_rows(cache, "answers"));
+        if let Some(count) = self.state_tags {
+            section(&mut out, "State tags", &Section::Ok(count), |count| {
+                vec![("updated".into(), format!("{count} items"))]
+            });
+        }
         out
     }
 }
@@ -1160,6 +1182,7 @@ mod tests {
                     bytes: 4096,
                 },
             }),
+            state_tags: None,
         }
     }
 
@@ -1283,7 +1306,8 @@ mod tests {
                 TargetRow::new("P3".into(), "A3".into()),
             ],
             parents: Vec::new(),
-            trashed: Default::default(),
+            withdrawn: Default::default(),
+            excluded: Vec::new(),
         };
         assert_eq!(
             Listing::of(&plan),

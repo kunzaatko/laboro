@@ -198,3 +198,13 @@ concurrency = 2
 
 [usage]
 log = true                             # record spend in <cache_dir>/usage.jsonl (`laboro usage`)
+
+# Zotero tags for indexing. A state tag reads `<name>:<index>`, e.g. `laboro-indexed:main`.
+[tags]
+exclude = "laboro-exclude"             # items and attachments with this tag are never indexed
+states = false                         # tag items by index state on sync and `index status --tag`
+indexed = "laboro-indexed"
+reindex = "laboro-reindex"
+stale_metadata = "laboro-stale-metadata"
+not_indexed = "laboro-not-indexed"
+failed = "laboro-failed"
