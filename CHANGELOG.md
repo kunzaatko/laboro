@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.21.0](https://github.com/kunzaatko/laboro/compare/v0.20.0...v0.21.0) - 2026-12-21
+
+### Features
+- *(chunker)* Take an element's preceding text from its section's blocks
+- *(status)* Estimate only what the caches lack
+- *(enrich)* [**breaking**] Enrichment inputs independent of chunk sizes
+
+### Specifications
+- Archive stable-enrichment
+- Propose stable-enrichment
+- Archive the finished changes since v0.19.0
+
 ## [0.20.0](https://github.com/kunzaatko/laboro/compare/v0.19.1...v0.20.0) - 2026-12-21
 
 ### Features
